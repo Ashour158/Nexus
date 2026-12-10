@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# nexus_owner_db_urls must return every database the compose configuration names,
+# and must fail rather than return a short list.
+#
+#   bash owner-db-urls.test.sh              # the lib.sh in this worktree
+#   bash owner-db-urls.test.sh --lib PATH   # another lib.sh, e.g. the pre-image
+#
+# The docker command is stubbed, so this runs anywhere. What it proves is the
+# parse and the refusal, not that docker compose works on the host.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/../../.." && pwd)"
+LIB="$REPO/scripts/prod/lib.sh"
+while [ $# -gt 0 ]; do case "$1" in --lib) LIB="$2"; shift 2 ;; *) echo "unknown arg $1" >&2; exit 2 ;; esac; done
+[ -f "$LIB" ] || { echo "FAIL: no lib.sh at $LIB" >&2; exit 1; }
+
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+case "${STUB_MODE:-ok}" in
+  fail)  exit 1 ;;
+  empty) exit 0 ;;
+  *)     cat "$STUB_JSON" ;;
+esac
+STUB
+chmod +x "$TMP/bin/docker"
+printf 'POSTGRES_USER=nexus\nPOSTGRES_PASSWORD=ownerpw\nNEXUS_PG_HOST_PORT=5432\n' > "$TMP/env"
+
+export PATH="$TMP/bin:$PATH" NEXUS_ENV_FILE="$TMP/env"
+export NEXUS_TARGET_COMPOSE_FILES=(-f "$TMP/none.yml") NEXUS_COMPOSE_PROFILE=prod
+
+fails=0
+run() { STUB_MODE="$1" STUB_JSON="${2:-/dev/null}" bash -c 'source "$0" >/dev/null 2>&1; nexus_owner_db_urls' "$LIB"; }
+
+# -- Case 1: three databases, two of them invisible to the old filter --------
+cat > "$TMP/c1.json" <<'JSON'
+{"services":{
+ "crm":{"environment":{"CRM_DATABASE_URL":"postgresql://nexus_app:secret@pgbouncer:6432/nexus_crm"}},
+ "legacy":{"environment":{"LEGACY_DATABASE_URL":"postgresql://nexus_app:pa/ss@pgbouncer:6432/legacy_store"}},
+ "fin":{"environment":{"FIN_DATABASE_URL":"postgresql://nexus_app:secret@pgbouncer:6432/nexus-fin-eu"}}}}
+JSON
+out="$(run ok "$TMP/c1.json")"; rc=$?
+names="$(printf '%s\n' "$out" | sed -E 's#.*/([^/?]+)$#\1#' | sort | tr '\n' ' ')"
+if [ "$rc" -eq 0 ] && [ "$(printf '%s\n' "$out" | grep -c .)" -eq 3 ] \
+   && [ "$names" = "legacy_store nexus-fin-eu nexus_crm " ]; then
+  echo "ok   three databases, including a non-nexus name and one with a dash"
+else
+  echo "FAIL case 1: rc=$rc names='$names' (want legacy_store nexus-fin-eu nexus_crm)"; fails=$((fails+1))
+fi
+
+# -- Case 2: compose config fails -------------------------------------------
+out="$(run fail)"; rc=$?
+if [ "$rc" -ne 0 ] && [ -z "$out" ]; then echo "ok   compose config fails -> non-zero, nothing printed"
+else echo "FAIL case 2: rc=$rc out='$out' (want non-zero and no output)"; fails=$((fails+1)); fi
+
+# -- Case 3: compose config is empty ----------------------------------------
+out="$(run empty)"; rc=$?
+if [ "$rc" -ne 0 ] && [ -z "$out" ]; then echo "ok   empty config -> non-zero, nothing printed"
+else echo "FAIL case 3: rc=$rc out='$out' (want non-zero and no output)"; fails=$((fails+1)); fi
+
+# -- Case 4: a single database still comes back -----------------------------
+cat > "$TMP/c4.json" <<'JSON'
+{"services":{"a":{"environment":{"U":"postgresql://nexus_app:secret@pgbouncer:6432/nexus_crm"}}}}
+JSON
+out="$(run ok "$TMP/c4.json")"; rc=$?
+if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q '/nexus_crm$'; then
+  echo "ok   single database still returns"
+else echo "FAIL case 4: rc=$rc out='$out'"; fails=$((fails+1)); fi
+
+[ "$fails" -eq 0 ] || { echo "$fails case(s) failed" >&2; exit 1; }
+echo "all cases passed"

@@ -73,8 +73,9 @@ export function publishedPolicy(versions: ApiVersionPolicy[] = API_VERSIONS) {
       notes: v.notes ?? null,
     })),
     rules: {
-      transport: 'X-Nexus-Api-Version request header; the path carries the major version',
-      default: DEFAULT_API_VERSION,
+      transport: 'the major version is in the path (/api/vN/ext/...); X-Nexus-Api-Version may pin it and must agree',
+      required: 'a request that carries no version in the path is refused with 400 API_VERSION_REQUIRED; there is no default',
+      mismatch: 'a header that contradicts the path version is refused with 400 API_VERSION_MISMATCH',
       deprecation: 'a deprecated version answers normally but carries Deprecation and Sunset response headers',
       sunset: 'a sunset version answers 410 with the version table',
       unknown: 'an unknown version is refused with 400 UNSUPPORTED_API_VERSION, never served as current',
@@ -84,9 +85,26 @@ export function publishedPolicy(versions: ApiVersionPolicy[] = API_VERSIONS) {
 
 export interface ApiVersionPolicyOptions {
   versions?: ApiVersionPolicy[];
-  /** Prefix the policy applies to. Defaults to the external API. */
-  pathPrefix?: string;
+  /** Root the external API lives under. Defaults to `/api`. */
+  root?: string;
   now?: () => Date;
+}
+
+/** `/api/v1/ext/...`, `/api/v1/ext` - the version is in the path, where callers write it. */
+function matchVersionedPath(path: string, root: string): { version: string } | null {
+  const pattern = new RegExp('^' + escapeForRegExp(root) + '/v(\\d+)(?:\\.\\d+)?/ext(?:/|$)', 'i');
+  const match = pattern.exec(path);
+  return match ? { version: match[1] ?? '' } : null;
+}
+
+/** `/api/ext/...` - the external surface reached with no version at all. */
+function isUnversionedExtPath(path: string, root: string): boolean {
+  const pattern = new RegExp('^' + escapeForRegExp(root) + '/ext(?:/|$)', 'i');
+  return pattern.test(path);
+}
+
+function escapeForRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /**
@@ -99,24 +117,79 @@ export async function registerApiVersionPolicy(
   options: ApiVersionPolicyOptions = {}
 ): Promise<void> {
   const versions = options.versions ?? API_VERSIONS;
-  const prefix = options.pathPrefix ?? '/api/v1/ext';
+  const root = options.root ?? '/api';
   const now = options.now ?? (() => new Date());
 
   app.addHook('onRequest', async (request, reply) => {
     const path = request.url.split('?')[0] ?? '';
-    if (!path.startsWith(prefix)) return;
+    const versioned = matchVersionedPath(path, root);
 
-    const requested = normalizeVersion(
-      (request.headers['x-nexus-api-version'] as string | undefined) ?? DEFAULT_API_VERSION
-    );
-    const policy = requested ? findVersion(requested, versions) : null;
+    if (!versioned) {
+      if (!isUnversionedExtPath(path, root)) return;
+      // The external surface, reached with no version anywhere in the request.
+      // Answering with the default here is how an integration silently ends up
+      // on the wrong version the day a second one ships, and nobody goes looking
+      // for a default they never set. Refused instead.
+      return reply.code(400).send({
+        success: false,
+        error: {
+          code: 'API_VERSION_REQUIRED',
+          message:
+            'The external API requires a version in the path, for example ' +
+            root +
+            '/' +
+            DEFAULT_API_VERSION +
+            '/ext/...',
+          requestId: request.id,
+        },
+        ...publishedPolicy(versions),
+      });
+    }
+
+    const pathVersion = normalizeVersion(versioned.version);
+    const headerRaw = request.headers['x-nexus-api-version'] as string | undefined;
+    const headerVersion = headerRaw === undefined ? null : normalizeVersion(headerRaw);
+
+    // An unknown version is the more useful answer when both are wrong: it says
+    // the version does not exist rather than that the caller contradicted itself.
+    if (headerVersion && !findVersion(headerVersion, versions)) {
+      return reply.code(400).send({
+        success: false,
+        error: {
+          code: 'UNSUPPORTED_API_VERSION',
+          message: 'API version ' + String(headerVersion) + ' is not supported',
+          requestId: request.id,
+        },
+        ...publishedPolicy(versions),
+      });
+    }
+
+    // A caller who pins one version and addresses another is asking an
+    // unanswerable question. Say so instead of picking one of the two.
+    if (headerVersion && pathVersion && headerVersion !== pathVersion) {
+      return reply.code(400).send({
+        success: false,
+        error: {
+          code: 'API_VERSION_MISMATCH',
+          message:
+            'Path version ' +
+            pathVersion +
+            ' does not match X-Nexus-Api-Version ' +
+            headerVersion,
+          requestId: request.id,
+        },
+        ...publishedPolicy(versions),
+      });
+    }
+
+    const policy = pathVersion ? findVersion(pathVersion, versions) : null;
 
     if (!policy) {
       return reply.code(400).send({
         success: false,
         error: {
           code: 'UNSUPPORTED_API_VERSION',
-          message: 'API version ' + String(requested) + ' is not supported',
+          message: 'API version ' + String(pathVersion) + ' is not supported',
           requestId: request.id,
         },
         ...publishedPolicy(versions),

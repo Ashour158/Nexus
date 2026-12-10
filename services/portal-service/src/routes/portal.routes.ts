@@ -62,10 +62,31 @@ export async function registerPortalRoutes(
     if (!ctx) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Portal link expired or invalid', requestId: request.id } });
     await portal.recordDownload(token, rc);
     const documentUrl = process.env.DOCUMENT_SERVICE_URL ?? 'http://localhost:3016';
-    const res = await fetch(`${documentUrl}/api/v1/documents/quotes/${ctx.entityId}/pdf`, {
-      headers: { Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}` },
+    // The internal route: a portal caller has no user JWT, so the document service
+    // reads the quote with its own mesh token and this tenant, and renders it with the
+    // same template the user route uses. The user route forwards a person's JWT to
+    // finance, which a portal does not have - posting the mesh token there got a 401
+    // that surfaced to the customer as a broken download.
+    const res = await fetch(`${documentUrl}/api/v1/internal/documents/quotes/${ctx.entityId}/pdf`, {
+      headers: {
+        'x-service-token': process.env.INTERNAL_SERVICE_TOKEN ?? '',
+        'x-tenant-id': ctx.tenantId,
+      },
     });
-    if (!res.ok) return reply.code(502).send({ success: false, error: { code: 'BAD_GATEWAY', message: 'Could not generate PDF', requestId: request.id } });
+    if (!res.ok) {
+      request.log.error(
+        { entityId: ctx.entityId, status: res.status },
+        'portal download: document service could not produce the quote PDF'
+      );
+      return reply.code(502).send({
+        success: false,
+        error: {
+          code: 'BAD_GATEWAY',
+          message: `Could not generate PDF (status ${res.status})`,
+          requestId: request.id,
+        },
+      });
+    }
     return reply.header('content-type', 'application/pdf').send(Buffer.from(await res.arrayBuffer()));
   });
 

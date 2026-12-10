@@ -101,6 +101,11 @@ die()  { printf 'gate: %s\n' "$*" >&2; exit 2; }
        Without one this check cannot run, and a check that silently skips is a
        defect, so it stops here instead."
 
+# prisma prints an "Update available" banner to stderr when it can reach the
+# network. It is not a statement and it must never be read as one; this is belt
+# to the braces of the positive statement predicate below.
+export PRISMA_HIDE_UPDATE_MESSAGE=1
+
 command -v psql >/dev/null 2>&1 || die "psql is not on PATH; the gate creates and drops its scratch databases with it"
 
 if [ -n "${NEXUS_PRISMA_BIN:-}" ]; then
@@ -265,10 +270,15 @@ measure() {
     return 0
   }
 
-  stmts="$(printf '%s\n' "$out" | grep -vE '^[[:space:]]*(--|$)' || true)"
+  # A positive predicate, not a negative one: a line counts as a statement only if
+  # it starts with a DDL verb. The old filter dropped comments and blank lines and
+  # called everything else a statement, so prisma's "Update available" banner -
+  # printed only where there is network, which is to say in CI and not on a
+  # sandbox - turned eight green services into "drift with 0 statements".
+  stmts="$(printf '%s\n' "$out" | grep -E '^[[:space:]]*(ALTER|CREATE|DROP|COMMENT)[[:space:]]' || true)"
   if [ -n "$stmts" ]; then
     RESULT="datamodel-drift"; CLASS="datamodel-drift"; FAILING="-"
-    DETAIL="$(printf '%s\n' "$stmts" | grep -cE '^(ALTER|CREATE|DROP)') statement(s): $(printf '%s\n' "$stmts" | head -n3 | tr '\n' ' ' | cut -c1-200)"
+    DETAIL="$(printf '%s\n' "$stmts" | grep -cE '^[[:space:]]*(ALTER|CREATE|DROP|COMMENT)[[:space:]]') statement(s): $(printf '%s\n' "$stmts" | head -n3 | tr '\n' ' ' | cut -c1-200)"
   else
     RESULT="ok"
   fi

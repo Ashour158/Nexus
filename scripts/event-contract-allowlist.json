@@ -212,13 +212,6 @@
     },
     {
       "category": "unconsumed",
-      "service": "crm-service",
-      "event": "records.bulk.reassigned",
-      "topic": "records.bulk.reassigned",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unconsumed",
       "service": "finance-service",
       "event": "contract.deleted",
       "topic": "nexus.finance.contracts",
@@ -341,13 +334,6 @@
       "service": "auth-service",
       "event": "gdpr.export.requested",
       "topic": "gdpr.export.requested",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unknownTopic",
-      "service": "crm-service",
-      "event": "records.bulk.reassigned",
-      "topic": "records.bulk.reassigned",
       "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
     },
     {
@@ -1154,6 +1140,13 @@
       "event": "type",
       "topic": "?",
       "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
+    },
+    {
+      "category": "unsupported",
+      "service": "crm-service",
+      "event": "'records.bulk.reassigned'",
+      "topic": "reassignTopicFor(entity)",
+      "reason": "The bulk-reassign publisher resolves its topic at run time from the event catalogue (topicsForEvent), so the static scan cannot enumerate it. The topic is constrained by the catalogue entry and asserted in the use-case test."
     }
   ]
 }

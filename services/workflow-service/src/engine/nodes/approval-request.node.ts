@@ -74,6 +74,19 @@ export async function handleApprovalRequestNode(
 
   const entity = `${cfg.entityType ?? 'workflow'} ${cfg.entityId ?? context.workflowId}`;
 
+  // Dry run (AU-3): the automation-rule /test endpoint sets this so a rule can be
+  // validated without performing its effects. This node's effect is a real
+  // approval request in a queue an approver reads, so a simulated run must not
+  // create one - it describes the request it would have created instead.
+  if (context.simulate) {
+    return {
+      output: {
+        simulated: true,
+        wouldCreate: { path: '/api/v1/internal/approval/requests', body: payload },
+      },
+    };
+  }
+
   let approvalRequestId: string | undefined;
   try {
     const json = await callInternalService<{ success?: boolean; data?: { id?: string } }>({

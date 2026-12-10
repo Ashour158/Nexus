@@ -25,7 +25,7 @@ import { PrismaClient } from '../../../../node_modules/.prisma/crm-client/index.
 import { createService, createTenantScopedClient, enterTenantScope, globalErrorHandler } from '@nexus/service-utils';
 import { registerDealRoomRoutes } from '../routes/deal-room.routes.js';
 import { registerContactsRoutes } from '../routes/contacts.routes.js';
-import { OutboxPublisher } from '@nexus/outbox';
+import { OutboxPublisher, OutboxWriteRefusedError } from '@nexus/outbox';
 import { TOPICS } from '@nexus/kafka';
 // Declared here rather than imported from the enrichment suite's harness: this
 // file must stand on its own, and a test helper is not a reason to depend on a
@@ -507,6 +507,31 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
     // And with no tenant bound at all, the row is invisible rather than open.
     const unbound = await appClient.$queryRawUnsafe<{ id: string }[]>('SELECT id FROM "OutboxMessage"');
     expect(unbound, 'an unbound session can see the row').toEqual([]);
+  });
+
+  it('refuses an outbox row with no tenant and does not come back as success', async () => {
+    // The real refusal, through the real policies, with the error the callers
+    // are now required to propagate: publishing with no tenant leaves the column
+    // NULL, the policy rejects the row, and the caller must see it.
+    const outbox = new OutboxPublisher('crm-service');
+
+    await expect(
+      appClient.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SELECT set_config('app.current_tenant_id', $1, true)`, 'tenant-a');
+        await outbox.publish(
+          tx as never,
+          TOPICS.CONTACTS,
+          { id: 'contact-outbox-2' },
+          { eventType: 'contact.created', tenantId: '' as never, aggregateId: 'contact-outbox-2' }
+        );
+      })
+    ).rejects.toBeInstanceOf(OutboxWriteRefusedError);
+
+    const asA = await appClient.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(`SELECT set_config('app.current_tenant_id', $1, true)`, 'tenant-a');
+      return tx.$queryRawUnsafe<{ id: string }[]>('SELECT id FROM "OutboxMessage"');
+    });
+    expect(asA, 'a refused row must not exist').toEqual([]);
   });
 
   it("keeps tenant A's contact out of tenant B and tenant B's out of tenant A, through the routes", async () => {

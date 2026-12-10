@@ -39,6 +39,7 @@
         "@apollo/subgraph": "^2.8.0"
     },
     "devDependencies": {
+        "@nexus/testing": "workspace:*",
         "@types/node": "^20.14.9",
         "@types/supertest": "^7.2.0",
         "msw": "^2.3.1",

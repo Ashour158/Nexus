@@ -15,7 +15,6 @@ def services():
   return [
     'auth-service',
     'crm-service',
-    'contacts-service',
     'deals-service',
     'notification-service',
     'analytics-service',

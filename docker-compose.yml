@@ -328,8 +328,8 @@ services:
   # accounts-service DECOMMISSIONED — orphaned duplicate of crm-service (the wired
   # authority for accounts; web BFF → CRM_SERVICE_URL). It ran a split-brain
   # account-health.consumer writing a duplicate AccountHealthScore into nexus_accounts
-  # while crm-service owns the real one. Removed to end the split-brain.
-  # See services/accounts-service/DEPRECATED.md.
+  # while crm-service owns the real one. Removed to end the split-brain; the
+  # directory is gone, so nothing here or in Tilt/CI may name it.
 
   # leads-service DECOMMISSIONED — orphaned duplicate of crm-service (the wired
   # authority for leads). Nothing routed to it (BFF → crm-service:3001), it ran no
@@ -338,8 +338,8 @@ services:
 
   # contacts-service DECOMMISSIONED — orphaned duplicate of crm-service (the wired
   # authority for contacts; web BFF → CRM_SERVICE_URL). Nothing routed to it and its
-  # contact.* outbox duplicated crm-service. Removed to end the split-brain.
-  # See services/contacts-service/DEPRECATED.md.
+  # contact.* outbox duplicated crm-service. Removed to end the split-brain; the
+  # directory is gone, so nothing here or in Tilt/CI may name it.
 
   # deals-service DECOMMISSIONED — orphaned duplicate of crm-service (the wired deal
   # authority). Deal CRUD was served by crm-service; its only remaining live feature,
@@ -661,9 +661,7 @@ services:
       INCENTIVE_SERVICE_URL: http://incentive-service:3024
       EMAIL_SYNC_SERVICE_URL: http://email-sync-service:3026
       AUDIT_CONSUMER_URL: http://audit-consumer:3028
-      ACCOUNTS_SERVICE_URL: http://accounts-service:3031
       NOTES_SERVICE_URL: http://notes-service:3032
-      CONTACTS_SERVICE_URL: http://crm-service:3001
       ACTIVITIES_SERVICE_URL: http://activities-service:3043
       DEALS_SERVICE_URL: http://crm-service:3001
       QUOTES_SERVICE_URL: http://finance-service:3002

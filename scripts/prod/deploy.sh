@@ -19,6 +19,9 @@
 #   5. images         pull the release images (or build them on the host)
 #   6. start          docker compose up -d --wait
 #   7. health gate    every service healthy + the public edge answers 200
+#   7b. tenant smoke  the product works in the shipped configuration, and that
+#                     configuration has no database-level isolation — two claims,
+#                     tested separately, neither standing in for the other
 #   8. record         mark this release known-good so rollback has a target
 #
 # If 6 or 7 fails, the deploy rolls back to the last known-good release on its
@@ -237,7 +240,27 @@ else
   fi
 fi
 
-# ── 4a. row-level security and the application role ─────────────────────────
+# ── 4a. tenant isolation posture ────────────────────────────────────────────
+# The first deploy ships WITHOUT tenant row-level security, deliberately and on
+# the record. The policies in scripts/db/apply-rls.sh are correct, but nothing in
+# the application sets app.current_tenant_id yet, and ENABLE ROW LEVEL SECURITY
+# alone already binds a non-owner role: with the policies installed and no tenant
+# set, connected as nexus_app, SELECT returns 0 rows and INSERT raises "new row
+# violates row-level security policy". Installing them today makes the product
+# unusable. So this deploy runs as the owner role, which is a SUPERUSER, and
+# tenant isolation rests on application code alone. The tenant smoke test at 7b
+# states both facts separately instead of letting one imply the other.
+#
+# NEXUS_APPLY_RLS=1 installs the policies anyway, for the day the tenant context
+# lands. Until then it is a switch that breaks the product.
+step "tenant isolation posture"
+if [ "${NEXUS_APPLY_RLS:-0}" != "1" ]; then
+  warn "row-level security: NOT INSTALLED on this deploy (NEXUS_APPLY_RLS is not 1)."
+  warn "  the application does not set app.current_tenant_id yet, so the policies would deny"
+  warn "  every read and reject every write. Services therefore connect as the owner role,"
+  warn "  which is a SUPERUSER: there is NO database-level tenant isolation on this release,"
+  warn "  and isolation rests on application code alone. The tenant smoke test records that."
+else
 # Order is not negotiable: migrations (as the owner) create or change tables,
 # then the security slice installs the tenant policies and the non-owner
 # nexus_app role and verifies the catalog, and only then does the app start.
@@ -290,6 +313,7 @@ EOF
   fi
   ok "tenant policies and nexus_app applied to $RLS_COUNT database(s)"
 fi
+fi
 
 # ── 4b. alert routing ───────────────────────────────────────────────────────
 step "alert routing configuration"
@@ -330,6 +354,17 @@ step "health gate"
 if ! bash "$HERE/health-gate.sh" --timeout "$TIMEOUT" --env-file "$NEXUS_ENV_FILE"; then
   rollback_to_known_good "failed health gate" || true
   on_failure "health gate"
+fi
+
+# ── 7b. tenant smoke test ───────────────────────────────────────────────────
+# Two claims, tested separately: that the product works in the configuration this
+# deploy ships (owner role, no row-level security), and that this same
+# configuration has no database-level isolation. A smoke test that proves only
+# the first passes just as happily on a system with no isolation at all.
+step "tenant smoke test (two separate claims)"
+if ! bash "$HERE/tenant-smoke.sh" --env-file "$NEXUS_ENV_FILE"; then
+  rollback_to_known_good "failed tenant smoke test" || true
+  on_failure "tenant smoke test"
 fi
 
 # ── 8. record ───────────────────────────────────────────────────────────────

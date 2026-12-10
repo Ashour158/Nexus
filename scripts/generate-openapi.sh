@@ -8,7 +8,6 @@ echo "=== Generating OpenAPI specs ==="
 SERVICES=(
   "auth-service"
   "crm-service"
-  "contacts-service"
   "deals-service"
   "notification-service"
   "analytics-service"

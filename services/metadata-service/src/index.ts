@@ -16,6 +16,8 @@ import { registerRelatedListsRoutes } from './routes/related-lists.routes.js';
 import { registerConfigRoutes } from './routes/config.routes.js';
 import { registerTranslationsRoutes } from './routes/translations.routes.js';
 import { registerCustomButtonsRoutes } from './routes/custom-buttons.routes.js';
+import { registerEnvironmentsRoutes } from './routes/environments.routes.js';
+import { registerPromotionsRoutes } from './routes/promotions.routes.js';
 import { registerGraphQL } from './graphql/index.js';
 // REMOVED: Self-consuming sync consumer (anti-pattern). A service must not consume
 // its own events to update its own database — the write path already does that.
@@ -69,4 +71,6 @@ await startService(app, port, async () => {
   await registerConfigRoutes(app, prisma);
   await registerTranslationsRoutes(app, prisma);
   await registerCustomButtonsRoutes(app, prisma, producer);
+  await registerEnvironmentsRoutes(app, prisma);
+  await registerPromotionsRoutes(app, prisma);
 });

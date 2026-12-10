@@ -261,22 +261,6 @@ services:
           - /workflow
         strip_path: false
 
-  - name: accounts-service
-    url: http://accounts-service:3031
-    routes:
-      - name: accounts
-        paths:
-          - /accounts
-        strip_path: false
-
-  - name: contacts-service
-    url: http://contacts-service:3041
-    routes:
-      - name: contacts-ms
-        paths:
-          - /contacts-ms
-        strip_path: false
-
   - name: activities-service
     url: http://activities-service:3043
     routes:

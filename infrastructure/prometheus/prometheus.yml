@@ -45,13 +45,8 @@ scrape_configs:
           - 'knowledge-service:3023'
           - 'incentive-service:3024'
           - 'email-sync-service:3026'
-          - 'contacts-service:3041'
-          - 'deals-service:3042'
           - 'activities-service:3043'
-          - 'leads-service:3030'
-          - 'accounts-service:3031'
           - 'notes-service:3032'
-          - 'quotes-service:3033'
           # graphql-gateway is profile-gated as legacy and is not started by the
           # prod stack; scraping it only produces a permanently-down target.
     metrics_path: /metrics

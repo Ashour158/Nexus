@@ -96,6 +96,11 @@ export const AUTHORIZED_RESOURCES: readonly string[] = [...BY_RESOURCE.keys()].s
  * worse than leaving a segment unmapped, so only exact synonyms belong here.
  */
 export const PATH_SEGMENT_ALIASES: Readonly<Record<string, string>> = {
+  // Metadata: anything that mutates or promotes schema is a settings
+  // resource, not passive config, so the central hook gates it as well as
+  // the in-handler requirePermission(PERMISSIONS.SETTINGS.*).
+  environments: 'settings',
+  promotions: 'settings',
   // CRM
   companies: 'accounts',
   'account-health': 'accounts',

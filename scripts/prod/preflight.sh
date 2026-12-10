@@ -438,6 +438,29 @@ check_alert_routing() {
   fi
 }
 
+# ─── 8c. Tenant isolation posture ───────────────────────────────────────────
+check_tenant_isolation_posture() {
+  step "tenant isolation posture"
+  if [ "${NEXUS_APPLY_RLS:-0}" = "1" ]; then
+    mark_warn "NEXUS_APPLY_RLS=1: this deploy will install row-level security, but the application does not set app.current_tenant_id yet, so every read will return nothing and every write will be rejected"
+    return
+  fi
+  ok "row-level security will NOT be installed by this deploy (the agreed first-deploy posture)"
+  log "  services connect as the owner role, a SUPERUSER, so there is no database-level"
+  log "  isolation on this release; tenant isolation rests on application code alone, and"
+  log "  the tenant smoke test reports that as a finding rather than a pass."
+}
+
+# ─── 8d. blueprint-service is a hard precondition ───────────────────────────
+check_blueprint_dependency() {
+  step "blueprint-service dependency"
+  if ! nexus_compose config --services 2>/dev/null | grep -qx 'blueprint-service'; then
+    mark_fail "blueprint-service is not in the prod compose service list. Every deal stage move validates over HTTP against it (deals.service.ts -> blueprint-client.ts): with it down, a won/lost move is always refused and other moves are refused unless a 45s cache positively knows the transition needs no blueprint."
+    return
+  fi
+  ok "blueprint-service is in the stack; every deal stage move depends on it"
+}
+
 # ─── 9. Edge ports ──────────────────────────────────────────────────────────
 check_ports() {
   step "edge ports"
@@ -463,6 +486,8 @@ check_database
 check_release_state
 check_backup
 check_alert_routing
+check_tenant_isolation_posture
+check_blueprint_dependency
 check_ports
 
 step "summary"

@@ -2,7 +2,6 @@ resource "aws_ecr_repository" "services" {
   for_each = toset([
     "auth-service",
     "crm-service",
-    "contacts-service",
     "deals-service",
     "activities-service",
     "notification-service",

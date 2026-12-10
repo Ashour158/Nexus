@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Stand-in for `docker compose`, for the tenant-smoke harness only.
+#
+# `config` prints a compose file whose DATABASE_URLs give the smoke test three
+# databases to inspect. `exec ... psql ...` answers the two catalog queries:
+# the row-level-security table count (STUB_RLS_TABLES, default 0) and the owner
+# role plus its SUPERUSER flag. Everything else is ignored.
+#
+# Not a product component. Never deployed.
+[ "$1" = "compose" ] || exit 0
+shift
+sub=""
+for a in "$@"; do
+  case "$a" in
+    config|exec|ps|logs|up|down|pull|build) sub="$a"; break ;;
+  esac
+done
+case "$sub" in
+  config)
+    cat <<'CFG'
+services:
+  auth-service:
+    environment:
+      DATABASE_URL: postgresql://nexus:pw@postgres:5432/nexus_auth
+  crm-service:
+    environment:
+      DATABASE_URL: postgresql://nexus:pw@postgres:5432/nexus_crm
+  metadata-service:
+    environment:
+      DATABASE_URL: postgresql://nexus:pw@postgres:5432/nexus_metadata
+CFG
+    ;;
+  exec)
+    sql=""
+    for a in "$@"; do sql="$a"; done
+    case "$sql" in
+      *relrowsecurity*) echo "${STUB_RLS_TABLES:-0}" ;;
+      *rolsuper*) echo "nexus t" ;;
+      *) echo "" ;;
+    esac
+    ;;
+esac
+exit 0

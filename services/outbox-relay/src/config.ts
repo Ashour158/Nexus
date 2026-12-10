@@ -32,10 +32,6 @@ export const envSchema = z.object({
   KNOWLEDGE_DATABASE_URL: z.string().url().optional(),
   INCENTIVE_DATABASE_URL: z.string().url().optional(),
   EMAIL_SYNC_DATABASE_URL: z.string().url().optional(),
-  CONTACTS_DATABASE_URL: z.string().url().optional(),
-  DEALS_DATABASE_URL: z.string().url().optional(),
-  LEADS_DATABASE_URL: z.string().url().optional(),
-  ACCOUNTS_DATABASE_URL: z.string().url().optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -49,6 +45,20 @@ export interface ServiceConfig {
   dbUrl: string;
 }
 
+/**
+ * Service databases this relay drains.
+ *
+ * One entry per service that OWNS an `OutboxMessage` table and is actually
+ * deployed. `contacts`, `accounts` and `deals` used to be listed here: those
+ * services were decommissioned (their CRM models live in crm-service), the
+ * databases were left behind empty, and the relay spent every poll interval
+ * failing on a database that has no outbox table at all. `leads` is likewise not
+ * a separate database - leads are crm-service rows on `nexus_crm`.
+ *
+ * Adding a service here is a promise that its database exists and has the outbox
+ * table; `config.test.ts` checks each name against `services/` so a deleted
+ * service cannot linger as a phantom entry again.
+ */
 const serviceDbKeys: Array<{ name: string; envKey: keyof Env }> = [
   { name: 'auth', envKey: 'AUTH_DATABASE_URL' },
   { name: 'crm', envKey: 'CRM_DATABASE_URL' },
@@ -68,10 +78,6 @@ const serviceDbKeys: Array<{ name: string; envKey: keyof Env }> = [
   { name: 'knowledge', envKey: 'KNOWLEDGE_DATABASE_URL' },
   { name: 'incentive', envKey: 'INCENTIVE_DATABASE_URL' },
   { name: 'email-sync', envKey: 'EMAIL_SYNC_DATABASE_URL' },
-  { name: 'contacts', envKey: 'CONTACTS_DATABASE_URL' },
-  { name: 'deals', envKey: 'DEALS_DATABASE_URL' },
-  { name: 'leads', envKey: 'LEADS_DATABASE_URL' },
-  { name: 'accounts', envKey: 'ACCOUNTS_DATABASE_URL' },
 ];
 
 export function getServiceConfigs(env: Env): ServiceConfig[] {

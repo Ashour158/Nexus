@@ -32,7 +32,7 @@
 #   datamodel-drift       The chain builds, but the database and the datamodel
 #                         disagree. Fix: a new migration, never a deletion.
 #
-# allowlist-count: 23
+# allowlist-count: 20
 
 # ─── duplicate-baseline ─────────────────────────────────────────────────────
 activities-service|duplicate-baseline|0_init|in-stack|type ActivityType already exists; delete 0_init
@@ -40,7 +40,6 @@ approval-service|duplicate-baseline|0_init|in-stack|type ApprovalStatus already 
 blueprint-service|duplicate-baseline|20260423160000_init_blueprint|in-stack|relation Playbook already exists; 00000000000000_init is canonical here too, so delete 20260423160000_init_blueprint
 cadence-service|duplicate-baseline|0_init|in-stack|type ObjectType already exists; delete 0_init
 chatbot-service|duplicate-baseline|0_init|in-stack|type Channel already exists; delete 0_init
-data-service|duplicate-baseline|0_init|in-stack|type ImportStatus already exists; delete 0_init
 deals-service|duplicate-baseline|0_init|not-in-stack|type DealStatus already exists; decommissioned, deal authority is crm-service, do not repair
 document-service|duplicate-baseline|0_init|in-stack|relation Document already exists; delete 0_init
 email-sync-service|duplicate-baseline|0_init|in-stack|relation EmailConnection already exists; delete 0_init
@@ -48,8 +47,6 @@ incentive-service|duplicate-baseline|0_init|in-stack|type ContestMetric already 
 integration-service|duplicate-baseline|20260423150000_init_integration|in-stack|type DeliveryStatus already exists; delete 20260423150000_init_integration
 knowledge-service|duplicate-baseline|0_init|in-stack|type ArticleStatus already exists; delete 0_init
 leads-service|duplicate-baseline|0_init|not-in-stack|type LeadSource already exists; decommissioned, lead authority is crm-service, do not repair
-metadata-service|duplicate-baseline|0_init|in-stack|relation CustomFieldDefinition already exists; delete 0_init
-notes-service|duplicate-baseline|0_init|in-stack|relation Note already exists; delete 0_init
 notification-service|duplicate-baseline|0_init|in-stack|relation Notification already exists; delete 0_init
 portal-service|duplicate-baseline|0_init|in-stack|type EntityType already exists; delete 0_init
 quotes-service|duplicate-baseline|0_init|not-in-stack|type QuoteStatus already exists; decommissioned, quote authority is finance-service, do not repair

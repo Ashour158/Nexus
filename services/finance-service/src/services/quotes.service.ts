@@ -4,6 +4,7 @@ import {
   BusinessRuleError,
   ConflictError,
   NotFoundError,
+  callInternalService,
 } from '@nexus/service-utils';
 import type {
   CreateQuoteInput,
@@ -510,25 +511,55 @@ export function createQuotesService(
         );
 
         if (created.approvalRequired) {
-          await fetch(`${process.env.APPROVAL_SERVICE_URL}/api/v1/approval/requests`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}`,
-            },
-            body: JSON.stringify({
-              module: 'quote',
-              recordId: created.id,
-              requestedBy: data.ownerId,
-              data: {
-                amount: created.total.toString(),
-                currency: created.currency,
-                quoteNumber: created.quoteNumber,
+          // The internal surface, with the service token. The end-user route this
+          // used to call requires a JWT, so the POST was 401'd, the catch logged
+          // and swallowed it, and the quote sat PENDING_APPROVAL with no request
+          // for anyone to approve.
+          try {
+            const approval = await callInternalService<{ data?: { id?: string } }>({
+              service: 'approval-service',
+              baseUrl: process.env.APPROVAL_SERVICE_URL ?? 'http://localhost:3014',
+              path: '/api/v1/internal/approval/requests',
+              method: 'POST',
+              tenantId,
+              body: {
+                module: 'quote',
+                recordId: created.id,
+                requestedBy: data.ownerId,
+                data: {
+                  amount: created.total.toString(),
+                  currency: created.currency,
+                  quoteNumber: created.quoteNumber,
+                },
               },
-            }),
-          }).catch((err: unknown) => {
-            console.error('[quotes.service] Failed to create approval request for quote — discount may require manual approval', { quoteId: created.id, err });
-          });
+              timeoutMs: 5000,
+            });
+            if (!approval?.data?.id) {
+              throw new Error('approval-service accepted the request but returned no request id');
+            }
+          } catch (err) {
+            // The quote row exists and cannot be un-created cheaply, so the
+            // record itself has to say the approval was never requested rather
+            // than claim it is pending. REQUEST_FAILED is that state; the log
+            // carries the ids and the cause.
+            // eslint-disable-next-line no-console
+            console.error(
+              JSON.stringify({
+                level: 'error',
+                service: 'finance-service',
+                component: 'quotes.service',
+                message: 'quote needs approval but the approval request could not be created',
+                tenantId,
+                quoteId: created.id,
+                quoteNumber: created.quoteNumber,
+                cause: err instanceof Error ? err.message : String(err),
+              })
+            );
+            await prisma.quote
+              .update({ where: { id: created.id }, data: { approvalStatus: 'REQUEST_FAILED' } })
+              .catch(() => undefined);
+            created.approvalStatus = 'REQUEST_FAILED';
+          }
         }
 
         return created;

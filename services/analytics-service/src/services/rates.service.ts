@@ -13,9 +13,9 @@
  * 1:1 conversion (baseAmount = amount) and log a warning. A missing rate must
  * never lose or block an event.
  */
+import { callInternalService } from '@nexus/service-utils';
 
 const FINANCE_SERVICE_URL = process.env.FINANCE_SERVICE_URL ?? 'http://finance-service:3002';
-const INTERNAL_SERVICE_TOKEN = process.env.INTERNAL_SERVICE_TOKEN ?? '';
 const CACHE_TTL_MS = Number(process.env.ANALYTICS_RATES_TTL_MS ?? 10 * 60 * 1000); // 10 min
 const FETCH_TIMEOUT_MS = 5_000;
 const DEFAULT_BASE_CURRENCY = (process.env.ANALYTICS_DEFAULT_BASE_CURRENCY ?? 'USD').toUpperCase();
@@ -184,8 +184,8 @@ export class RatesService {
 
     try {
       const [currencies, exchangeRates] = await Promise.all([
-        this.fetchJson<FinanceCurrencyRow[]>(`/api/v1/currencies`, tenantId),
-        this.fetchJson<FinanceExchangeRateRow[]>(`/api/v1/exchange-rates`, tenantId),
+        this.fetchJson<FinanceCurrencyRow[]>(`/api/v1/internal/rates/currencies`, tenantId),
+        this.fetchJson<FinanceExchangeRateRow[]>(`/api/v1/internal/rates/exchange-rates`, tenantId),
       ]);
 
       const baseCurrency =
@@ -226,31 +226,21 @@ export class RatesService {
   }
 
   private async fetchJson<T>(path: string, tenantId: string): Promise<T> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-    try {
-      const res = await fetch(`${FINANCE_SERVICE_URL}${path}`, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${INTERNAL_SERVICE_TOKEN}`,
-          'x-service-token': INTERNAL_SERVICE_TOKEN,
-          'x-tenant-id': tenantId,
-          Accept: 'application/json',
-        },
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        throw new Error(`finance ${path} -> ${res.status}`);
-      }
-      const body = (await res.json()) as { success?: boolean; data?: T } | T;
-      // finance-service wraps responses as { success, data }
-      if (body && typeof body === 'object' && 'data' in (body as Record<string, unknown>)) {
-        return (body as { data: T }).data;
-      }
-      return body as T;
-    } finally {
-      clearTimeout(timer);
+    // The internal rates surface, with the service token. The user route this
+    // used to call requires a JWT, so every request was 401'd and the catch in
+    // fetchRates turned it into a 1:1 conversion that looked like data.
+    const body = await callInternalService<{ success?: boolean; data?: T } | T>({
+      service: 'finance-service',
+      baseUrl: FINANCE_SERVICE_URL,
+      path,
+      method: 'GET',
+      tenantId,
+      timeoutMs: FETCH_TIMEOUT_MS,
+    });
+    if (body && typeof body === 'object' && 'data' in (body as Record<string, unknown>)) {
+      return (body as { data: T }).data;
     }
+    return body as T;
   }
 }
 

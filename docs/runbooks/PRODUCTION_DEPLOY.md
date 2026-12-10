@@ -29,6 +29,7 @@ script itself. This is the real go-live checklist.
 | 5 | The release images in the registry, **or** a decision to build on the host | the deploy refuses to start a release it cannot fully pull | `--images registry` / `--images build` |
 | 6 | DNS for `DOMAIN` pointing at this host | the health gate proves the public edge answers | `dig +short $DOMAIN` |
 | 7 | Ports 80 and 443 free (vps target only) | caddy binds them | `ss -ltnp \| grep -E ':(80\|443)'` |
+| 7b | `NEXUS_SMOKE_PASSWORD` in `/etc/nexus/prod.env`, mode 0600, root-owned | the tenant smoke test signs in to its two fixture workspaces on every run after the first. A missing one stops the deploy before it calls anything: a hard stop on purpose, because a smoke test that quietly skips is worse than none | `sudo grep -c '^NEXUS_SMOKE_PASSWORD=' /etc/nexus/prod.env` |
 
 Optional but required for the full production story:
 
@@ -135,13 +136,18 @@ What it does, in order, stopping at the first failure:
 7. **start**. `docker compose up -d --wait --wait-timeout <timeout> --remove-orphans`.
 8. **health gate**. Every service running and passing its own container
    healthcheck, then a real request to the public edge that must return 200.
+   `blueprint-service` must answer its own `/health` here: every deal stage move
+   validates against it, so a release with it down is not usable.
+8b. **tenant smoke test**. Proves two separate claims against the deployed edge:
+   that the product works in the configuration this deploy ships, and that this
+   configuration has no database-level isolation. See below.
 9. **record**. Writes the release to `.nexus-last-good` and appends to
    `releases.log`, which is what rollback reads.
 10. **evidence**. Writes `/var/log/nexus/deploy-<utc>.json` with the tag, commit,
     image list, timings, snapshot path and outcome.
 
-If step 7 or 8 fails, the deploy rolls back to the last known-good release by
-itself, then exits non-zero. If there is no known-good release yet (first ever
+If step 7, 8 or 8b fails, the deploy rolls back to the last known-good release
+by itself, then exits non-zero. If there is no known-good release yet (first ever
 deploy), it says so and prints the recovery options instead of pretending.
 
 ### Database order
@@ -165,6 +171,87 @@ non-owner with no policies enforced, so isolation is application-level only.
 
 The application connects as `POSTGRES_APP_USER` (`nexus_app`). That role is not
 a superuser and owns no tables, which is what makes the policies apply.
+
+### What the first deploy does and does not install: tenant isolation
+
+The first deploy ships **without** row-level security, deliberately. The policy
+SQL in `scripts/db/apply-rls.sh` is correct, but nothing in the application sets
+`app.current_tenant_id` yet, and `ENABLE ROW LEVEL SECURITY` alone already binds
+a non-owner role. With the policies installed and no tenant set, connected as
+`nexus_app` exactly as the service `DATABASE_URL`s do, `SELECT count(*)` returns
+0 and `INSERT` raises `new row violates row-level security policy`: every read
+empty, every write rejected. So `deploy.sh` does not run `apply-rls.sh` unless
+`NEXUS_APPLY_RLS=1` is set, and it prints on stdout that it did not.
+
+Both branches are real, and neither is a middle ground:
+
+* **RLS installed now** — the product is unusable.
+* **RLS skipped, as shipped** — every service connects as the owner role, which
+  is a SUPERUSER, so there is no database-level isolation at all and isolation
+  rests on application code alone.
+
+The first deploy takes the second branch. The smoke test below states that in
+words instead of leaving it implied.
+
+### The two claims the smoke test proves
+
+`scripts/prod/tenant-smoke.sh`, run by `deploy.sh` after the health gate, proves
+two claims separately. Neither is evidence for the other, and the plan records
+them in these words:
+
+1. **The product works in the configuration this deploy ships.** Proven by an
+   ordinary user journey against the deployed edge: register a workspace, create
+   an account and a contact, read the contact back by id and in a search. That is
+   the shipped shape: owner role, no row-level security.
+2. **That same configuration has no database-level tenant isolation.** Proven
+   from the catalog: no table has row-level security enabled, and the services
+   connect as the owner role, a SUPERUSER. The cross-tenant read (a second
+   workspace asking for the first workspace's contact by id, and searching for
+   it) returns nothing, which shows what actually holds the line:
+   application-level tenant scoping, not the database.
+
+If the catalog ever shows row-level security installed, the script reports claim
+2 as refuted rather than reinterpreting it, because that is a different
+configuration from the one this test was written for. A smoke test that proves
+only the first claim passes just as happily on a system with no isolation at all.
+
+### The smoke fixtures, and how to sweep them
+
+The test does **not** create tenants per run. It uses two fixed workspaces,
+created on the first run and signed into on every later run:
+
+| Fixture | Identifier |
+|---|---|
+| workspace A | `nexus-smoke-fixture-a`, email `nexus-smoke-fixture-a@smoke.invalid` |
+| workspace B | `nexus-smoke-fixture-b`, email `nexus-smoke-fixture-b@smoke.invalid` |
+| account (in A) | `nexus-smoke-fixture-account (created by tenant-smoke)` |
+| contact (in A) | `nexus-smoke-fixture contact`, email `nexus-smoke-fixture-contact@smoke.invalid` |
+
+Everything the test owns carries the prefix `nexus-smoke-fixture`, so the sweep
+is one search for that string: account and contact search for
+`nexus-smoke-fixture` in the UI, or `name ILIKE 'nexus-smoke-fixture%'` and
+`email ILIKE 'nexus-smoke-fixture%'` against the databases. Delete them only
+when retiring the smoke test — the next deploy recreates them, which on a live
+database means the fixtures come back and the sweep has to be run again.
+
+A fixture lookup that finds more than one workspace for a fixture email, or more
+than one account or contact under the prefix, fails the run instead of creating
+another: an ambiguous fixture is a question for a person, not something the
+deploy should resolve by adding a third.
+
+### blueprint-service health is a hard precondition
+
+Every deal stage move validates over HTTP against blueprint-service
+(`deals.service.ts` → `blueprint-client.ts`). With blueprint-service down, a
+won/lost move is always refused, and other moves are refused unless a 45s cache
+positively knows the transition needs no blueprint. Its health is therefore a
+precondition, not a nice-to-have:
+
+* `preflight.sh` fails if `blueprint-service` is missing from the prod compose
+  service list.
+* `health-gate.sh` refuses the release unless `blueprint-service` is healthy and
+  answers `/health`; the deploy then rolls back instead of recording a
+  known-good release nobody can move a deal on.
 
 ### Useful flags
 

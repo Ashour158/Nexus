@@ -25,17 +25,23 @@
  * A genuine rule violation on the healthy path always blocks.
  */
 
-import { createHttpClient, BusinessRuleError } from '@nexus/service-utils';
+import { createHttpClient, BusinessRuleError, currentInternalServiceToken } from '@nexus/service-utils';
 
 const BASE_URL = process.env.BLUEPRINT_SERVICE_URL ?? 'http://localhost:3013';
-const TOKEN = process.env.BLUEPRINT_SERVICE_TOKEN ?? process.env.INTERNAL_SERVICE_TOKEN ?? '';
 
+// The token is read per call, not captured at import. A module-scope capture is invisible to
+// a rotation: the process keeps sending whatever was in the environment when it started.
+// `x-blueprint-service-token` stays the header name on the wire (post-launch cleanup unifies
+// it with x-service-token); the value is the one shared internal token.
 const client = createHttpClient({
   baseURL: BASE_URL,
-  headers: { 'x-blueprint-service-token': TOKEN },
   maxRetries: 2,
   timeoutMs: 5_000,
 });
+
+function blueprintHeaders(tenantId: string): Record<string, string> {
+  return { 'x-tenant-id': tenantId, 'x-blueprint-service-token': currentInternalServiceToken() };
+}
 
 export interface DealSnapshot {
   [key: string]: unknown;
@@ -100,7 +106,7 @@ function warmPresence(tenantId: string, pipelineId: string, from: string, to: st
     .post<{ success: boolean; data: ValidationResult }>(
       '/api/v1/blueprints/internal/validate-transition',
       { pipelineId, fromStageId: from, toStageId: to, dealSnapshot: {} },
-      { 'x-tenant-id': tenantId }
+      blueprintHeaders(tenantId)
     )
     .then((res) => {
       const data = res?.data;
@@ -138,7 +144,7 @@ export async function validateStageTransition(
     const res = await client.post<{ success: boolean; data: ValidationResult }>(
       '/api/v1/blueprints/internal/validate-transition',
       { pipelineId, fromStageId, toStageId, dealSnapshot },
-      { 'x-tenant-id': tenantId }
+      blueprintHeaders(tenantId)
     );
     const result = res.data;
     // Warm the presence cache from the authoritative result. Any real error is a

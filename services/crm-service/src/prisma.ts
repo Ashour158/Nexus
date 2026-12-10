@@ -42,7 +42,7 @@ function applySoftDeleteFilter(model: string, args: unknown): unknown {
 
 /* ─── Event publishing mapping ────────────────────────────────────────────── */
 
-const MODEL_TOPIC_MAP: Record<string, string> = {
+export const MODEL_TOPIC_MAP: Record<string, string> = {
   Contact: TOPICS.CONTACTS,
   Deal: TOPICS.DEALS,
   Account: TOPICS.ACCOUNTS,
@@ -53,7 +53,7 @@ const MODEL_TOPIC_MAP: Record<string, string> = {
   CustomFieldDefinition: 'nexus.crm.custom-fields',
 };
 
-function getEventType(model: string, operation: string): string | null {
+export function getEventType(model: string, operation: string): string | null {
   const base = model.toLowerCase().replace(/definition$/, '');
   switch (operation) {
     case 'create':

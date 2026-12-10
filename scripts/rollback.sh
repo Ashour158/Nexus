@@ -4,16 +4,29 @@ set -eu
 # Nexus CRM — rollback the production compose stack to the last release that
 # completed smoke testing. Refuses to guess when no known-good state exists.
 
-COMPOSE_DIR="${NEXUS_DIR:-/opt/nexus}"
+COMPOSE_DIR="${NEXUS_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
 STATE_FILE="${NEXUS_STATE_FILE:-$COMPOSE_DIR/.nexus-last-good}"
 RELEASES_FILE="${NEXUS_RELEASES_FILE:-$COMPOSE_DIR/releases.log}"
+
+# The runtime dotenv lives outside the repo. Without it compose renders blank
+# passwords and the rolled-back stack starts with broken credentials.
+ENV_FILE="${NEXUS_ENV_FILE:-/etc/nexus/prod.env}"
+ENV_ARG=""
+case "$ENV_FILE" in
+  *" "*) echo "⚠  ignoring env file with a space in its path: $ENV_FILE" >&2 ;;
+  *) [ -f "$ENV_FILE" ] && ENV_ARG="--env-file $ENV_FILE" ;;
+esac
+PROFILE="${NEXUS_COMPOSE_PROFILE:-prod}"
 
 cd "$COMPOSE_DIR"
 
 compose() {
+  # shellcheck disable=SC2086
   docker compose \
     -f "$COMPOSE_DIR/docker-compose.yml" \
     -f "$COMPOSE_DIR/docker-compose.prod.yml" \
+    $ENV_ARG \
+    --profile "$PROFILE" \
     "$@"
 }
 
@@ -154,7 +167,10 @@ fi
 
 echo "=== Verifying health ==="
 sleep 8
-if [ -x scripts/health-check.sh ]; then
+if [ -x scripts/prod/health-gate.sh ]; then
+  # Same gate the deploy uses: container health + the public edge answering.
+  NEXUS_ENV_FILE="$ENV_FILE" bash scripts/prod/health-gate.sh --timeout 300 --env-file "$ENV_FILE"
+elif [ -x scripts/health-check.sh ]; then
   sh scripts/health-check.sh
 else
   compose ps

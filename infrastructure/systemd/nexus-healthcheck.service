@@ -1,0 +1,16 @@
+[Unit]
+Description=Nexus service health check
+Documentation=file:@NEXUS_REPO@/docs/runbooks/PRODUCTION_DEPLOY.md
+Wants=docker.service
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+Environment=ENV_FILE=/etc/nexus/prod.env
+Environment=HEALTHCHECK_WEBHOOK_FILE=/etc/nexus/healthcheck-webhook
+WorkingDirectory=@NEXUS_REPO@
+ExecStart=/bin/bash @NEXUS_REPO@/scripts/run-healthcheck.sh
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

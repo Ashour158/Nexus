@@ -1,0 +1,66 @@
+# Target override for a managed platform: data services live outside this host,
+# the host runs application containers only.
+#
+# Copy to deploy/target-managed.yml (that exact name; it is gitignored until you
+# commit it deliberately) and set NEXUS_TARGET_KIND=managed.
+#
+# This file is the ONLY platform-specific part of the deploy. Nothing in
+# scripts/prod/ changes when the target changes: scripts/prod/target.sh picks
+# this file up and the rest of the pipeline follows.
+#
+# What it does:
+#   1. parks every local data service behind a profile nothing selects, so
+#      `--profile prod` never starts them;
+#   2. points the services at the platform endpoints through the runtime dotenv.
+#
+# Required in the runtime dotenv (/etc/nexus/prod.env) when this file is used:
+#   MANAGED_PG_HOST, MANAGED_PG_PORT, MANAGED_PG_USER, MANAGED_PG_PASSWORD
+#   MANAGED_PG_SSLMODE          (usually "require")
+#   MANAGED_REDIS_URL           redis://:password@host:port
+#   MANAGED_KAFKA_BROKERS       host:9092,host2:9092
+#   MANAGED_MEILI_URL, MANAGED_MEILI_KEY
+#   MANAGED_MINIO_ENDPOINT, MANAGED_MINIO_ACCESS_KEY, MANAGED_MINIO_SECRET_KEY
+#   MANAGED_CLICKHOUSE_URL
+#   MANAGED_KEYCLOAK_URL
+#
+# Verify before deploying:
+#   NEXUS_TARGET_KIND=managed scripts/prod/deploy.sh --dry-run
+# The preflight fails if a required endpoint is missing, and refuses to run if a
+# local data service would still start.
+
+services:
+  postgres:
+    profiles: ['local-data']
+  pgbouncer:
+    profiles: ['local-data']
+  redis:
+    profiles: ['local-data']
+  kafka:
+    profiles: ['local-data']
+  zookeeper:
+    profiles: ['local-data']
+  meilisearch:
+    profiles: ['local-data']
+  minio:
+    profiles: ['local-data']
+  clickhouse:
+    profiles: ['local-data']
+  keycloak:
+    profiles: ['local-data']
+  kong:
+    profiles: ['local-data']
+
+  # Point the application tier at the platform. Values come from the runtime
+  # dotenv, so no endpoint or credential is ever written into the repository.
+  auth-service:
+    environment:
+      AUTH_DATABASE_URL: postgresql://${MANAGED_PG_USER}:${MANAGED_PG_PASSWORD}@${MANAGED_PG_HOST}:${MANAGED_PG_PORT}/nexus_auth?sslmode=${MANAGED_PG_SSLMODE:-require}
+  crm-service:
+    environment:
+      CRM_DATABASE_URL: postgresql://${MANAGED_PG_USER}:${MANAGED_PG_PASSWORD}@${MANAGED_PG_HOST}:${MANAGED_PG_PORT}/nexus_crm?sslmode=${MANAGED_PG_SSLMODE:-require}
+  finance-service:
+    environment:
+      FINANCE_DATABASE_URL: postgresql://${MANAGED_PG_USER}:${MANAGED_PG_PASSWORD}@${MANAGED_PG_HOST}:${MANAGED_PG_PORT}/nexus_finance?sslmode=${MANAGED_PG_SSLMODE:-require}
+  # ... repeat for every service that declares its own *_DATABASE_URL.
+  # scripts/prod/preflight.sh lists the ones still pointing at pgbouncer, so the
+  # first dry run tells you exactly what is missing instead of failing at runtime.

@@ -45,7 +45,7 @@ const eventColors: Record<FeedEvent['type'], string> = {
 export function EventFeed({ events, className, maxHeight = 320 }: EventFeedProps) {
   return (
     <div
-      className={cn('space-y-3 overflow-y-auto pr-1', className)}
+      className={cn('space-y-3 overflow-y-auto pe-1', className)}
       style={{ maxHeight }}
     >
       {events.map((event) => {

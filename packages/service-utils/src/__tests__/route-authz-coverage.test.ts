@@ -100,6 +100,7 @@ const KNOWN_UNMAPPED: ReadonlyArray<[string, string]> = [
   ['history', 'crm generic history read'],
   ['inbox', 'email-sync inbox surface'],
   ['internal', 'service-to-service routes, x-service-token gated'],
+  ['invitations', 'auth-service org invitations; every handler gated by requirePermission(USERS.INVITE | USERS.READ)'],
   ['journeys', 'workflow journey config, permission-gated in-handler'],
   ['knowledge', 'knowledge base, permission-gated in-handler'],
   ['layouts', 'metadata-service layout config'],

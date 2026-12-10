@@ -7,8 +7,8 @@ After=docker.service network-online.target
 Type=oneshot
 Environment=ENV_FILE=/etc/nexus/prod.env
 Environment=BACKUP_AGE_IDENTITY_FILE=/root/.config/sops/age/nexus-prod-keys.txt
-WorkingDirectory=/opt/nexus
-ExecStart=/bin/sh /opt/nexus/scripts/nexus-backup.sh
+WorkingDirectory=@NEXUS_REPO@
+ExecStart=/bin/sh @NEXUS_REPO@/scripts/nexus-backup.sh
 UMask=0077
 Nice=10
 IOSchedulingClass=best-effort

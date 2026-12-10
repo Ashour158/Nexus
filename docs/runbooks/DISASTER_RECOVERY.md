@@ -1,6 +1,6 @@
 # Disaster Recovery Runbook
 
-This is the stressed-operator path for total droplet loss. It is recovery from
+This is the stressed-operator path for total host loss. It is recovery from
 encrypted backups, not failover. No real drill has been run in this repo state.
 
 ## Declare and Freeze
@@ -14,13 +14,13 @@ encrypted backups, not failover. No real drill has been run in this repo state.
 ## Provision Host
 
 ```sh
-ssh root@NEW_DROPLET_IP
+ssh root@NEW_HOST
 apt-get update
 apt-get install -y docker.io docker-compose-plugin postgresql-client-16 curl jq age rclone tar coreutils util-linux
 systemctl enable --now docker
 install -d -m 0755 /opt
-git clone REPLACE_WITH_REPO_URL /opt/nexus
-cd /opt/nexus
+git clone REPLACE_WITH_REPO_URL $NEXUS_DIR
+cd $NEXUS_DIR
 ```
 
 Production Compose always uses both files and the prod profile:
@@ -75,7 +75,7 @@ Meilisearch, Postgres, or MinIO counts do not match the manifest.
 
 ## Restore Production Layers
 
-1. Keep DNS pointing away from the new droplet until restore and health checks
+1. Keep DNS pointing away from the new host until restore and health checks
    pass.
    These commands replace production data. Require an explicit incident-commander
    confirmation in the current shell:
@@ -201,7 +201,7 @@ done
 7. Start Compose:
 
 ```sh
-cd /opt/nexus
+cd $NEXUS_DIR
 docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file /etc/nexus/prod.env --profile prod pull
 docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file /etc/nexus/prod.env --profile prod up -d
 docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file /etc/nexus/prod.env --profile prod ps
@@ -211,7 +211,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file /etc/
 
 ```sh
 sh scripts/healthcheck.sh
-DOMAIN=crm.example.com PUBLIC_IP=NEW_DROPLET_IP sh scripts/ssl-check.sh
+DOMAIN=crm.example.com PUBLIC_IP=NEW_HOST sh scripts/ssl-check.sh
 ```
 
 ## DNS Cutover
@@ -220,7 +220,7 @@ Only after data restore and health checks pass:
 
 ```sh
 dig +short crm.example.com
-# update A record to NEW_DROPLET_IP in DNS provider
+# update A record to NEW_HOST in DNS provider
 dig +short crm.example.com
 ```
 
@@ -247,7 +247,7 @@ the incident.
 | Meilisearch evidence | verified: dump imported into scratch v1.8, 7 index document counts equal |
 | MinIO evidence | verified: bucket round-trip via mc mirror, object manifest equal (nexus-files: 0 objects at capture time — truthful) |
 
-Measured on the production droplet against DO managed Postgres (direct port
+Measured on the production host against DO managed Postgres (direct port
 25060, `BACKUP_PGDATABASE=defaultdb`, `PGSSLMODE=require`). Off-host copy
 currently lands on the `nexusoffsite` rclone alias
 (`/var/backups/nexus-offsite`); point `BACKUP_RCLONE_DEST` at a real remote

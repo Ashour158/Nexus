@@ -2,11 +2,11 @@
 
 ## Current Topology
 
-Production is a resource-fragile single DigitalOcean droplet plus managed
+Production is a resource-fragile single Linux VPS plus a managed
 Postgres. One host is not high availability. Caddy, web, gateway, Kafka, Redis,
 ClickHouse, Meilisearch, MinIO, identity, and observability remain shared-fate
-on the droplet. Managed Postgres can survive droplet loss, but applications
-still stop when the droplet stops.
+on the host. Managed Postgres can survive host loss, but applications
+still stop when the host stops.
 
 Restore from backup is recovery, not failover. RPO and RTO are not measured in
 this environment. Measure them with:
@@ -17,7 +17,7 @@ ENV_FILE=/etc/nexus/prod.env BACKUP_AGE_IDENTITY_FILE=/root/.config/age/nexus-ba
 
 ## Residual Risks
 
-- Single droplet loss stops all application traffic until a new host is
+- Single host loss stops all application traffic until a new host is
   provisioned and restored.
 - Kafka, Redis, ClickHouse, Meilisearch, MinIO, Keycloak, Prometheus, Grafana,
   Alertmanager, and Caddy have shared host, disk, and kernel fate.
@@ -27,14 +27,14 @@ ENV_FILE=/etc/nexus/prod.env BACKUP_AGE_IDENTITY_FILE=/root/.config/age/nexus-ba
   telemetry.
 - Capacity pressure can still cause cascading failures before alerts are acted
   on.
-- Managed Postgres protects database storage better than the droplet, but DDL,
+- Managed Postgres protects database storage better than the host, but DDL,
   restore, and credentials still require disciplined operator access.
 
 ## Phased Target
 
-Phase 1 keeps the droplet model but hardens operations: encrypted off-host
+Phase 1 keeps the host model but hardens operations: encrypted off-host
 backups, restore drills, capacity alerts, off-host evidence export, and exact DR
-runbooks. Cost category: current droplet, managed Postgres, object storage or
+runbooks. Cost category: current host, managed Postgres, object storage or
 rclone target, and alert webhook.
 
 Phase 2 splits shared-fate services: managed Redis, managed object storage,
@@ -42,18 +42,18 @@ managed search or a dedicated Meilisearch node, managed ClickHouse or separate
 analytics VM, and managed log/metric endpoints. Cost category: several small
 managed services plus storage and egress.
 
-Illustrative current cost anchors, re-check before purchase:
+Cost anchors are deliberately not recorded here. The deployment target is not
+fixed yet, and a price copied from one provider's page becomes a wrong number the
+day the target changes. Re-derive them from the chosen provider at purchase time:
 
-- DigitalOcean Droplets pricing page, accessed 2026-07-19:
-  https://www.digitalocean.com/pricing/droplets. The page currently lists Basic
-  8 GiB / 4 vCPU at $48/month and General Purpose 8 GiB / 2 dedicated vCPU at
-  $63/month.
-- DigitalOcean Spaces pricing docs, accessed 2026-07-19:
-  https://docs.digitalocean.com/products/spaces/details/pricing/. The page
-  currently lists Spaces base at $5/month including 250 GiB.
-- Two app nodes are therefore roughly $96-$126/month before load balancer,
-  managed data services, logs/metrics, backup storage overages, and egress. This
-  is not a total architecture estimate.
+- one app node sized for 8 GiB RAM and 4 vCPU (the compose stack runs Postgres,
+  Kafka, OpenSearch, ClickHouse and 30+ services on one box today);
+- a second app node for the Phase 3 split;
+- object storage for backups, with egress priced separately;
+- managed Postgres, Redis and search once Phase 2 splits shared fate.
+
+Until that is measured, treat every monthly figure as unknown rather than
+inherited from an older host.
 
 Phase 3 moves the application tier to multiple hosts or a managed orchestrator
 behind a load balancer, with remote-write metrics and centralized logs. Cost
@@ -66,5 +66,5 @@ storage, log ingestion, metric retention, and on-call alerting.
 - Backup artifact age or restore drill duration exceeds business tolerance.
 - Disk or inode warning fires more than twice in a week.
 - Kafka, Redis, ClickHouse, Meilisearch, or MinIO recovery dominates drill time.
-- The droplet regularly exceeds 70 percent CPU or memory during normal traffic.
+- The host regularly exceeds 70 percent CPU or memory during normal traffic.
 - Compliance requires independently retained logs or immutable backup evidence.

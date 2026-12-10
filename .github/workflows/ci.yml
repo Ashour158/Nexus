@@ -387,6 +387,55 @@ jobs:
         run: scripts/verify-tenant-isolation.sh
         env:
           NEXUS_VERIFY_ADMIN_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+      # #105 and #107 add these. Plain bash, no install, a few seconds each: they
+      # test the scripts that decide which database an owner's data comes from and
+      # what an evidence record contains, which are exactly the kind of thing that
+      # goes wrong quietly.
+      #
+      # Each step fails with the name of the PR that adds its file rather than
+      # skipping. A step that passes because its file is missing is worse than no
+      # step at all, so until #105 and #107 land this job is red on purpose, and
+      # this change should land after them rather than before.
+      - name: Prod script tests (owner database URLs)
+        run: |
+          f=scripts/prod/__tests__/owner-db-urls.test.sh
+          if [ ! -f "$f" ]; then
+            echo "::error file=$f::missing - added by PR #105. This step fails rather than skips on purpose."
+            exit 1
+          fi
+          bash "$f"
+      - name: Prod script tests (evidence record)
+        run: |
+          f=scripts/prod/__tests__/evidence-record.test.sh
+          if [ ! -f "$f" ]; then
+            echo "::error file=$f::missing - added by PR #107. This step fails rather than skips on purpose."
+            exit 1
+          fi
+          bash "$f"
+      # The migration replay gate used to be its own job. It was never added to
+      # main's required checks, so it was advisory: a red gate blocked nothing.
+      # It runs here instead, inside a job that is already required, because a
+      # gate nobody has to pass is a log line.
+      #
+      # Every service's migration chain must build its own database from nothing
+      # and leave it at the shape its datamodel describes. The gate that came
+      # before this one checked crm-service only, so twenty-three chains that could
+      # not build a database at all were invisible for as long as it existed. One
+      # service deep is a demonstration, not a gate.
+      #
+      # The services that cannot do this today are named in
+      # scripts/db/migration-replay-allowlist.txt with the failing migration and
+      # the reason. That list is a burndown and can only shrink: a red service
+      # missing from it fails this job, and so does a listed service that has been
+      # fixed. Read the job log for the per-service table.
+      #
+      # It creates and drops a scratch database per service beside the admin URL
+      # below, so that URL must always be this job's disposable service container,
+      # never a real database.
+      - name: Replay every migration chain onto an empty database
+        env:
+          NEXUS_GATE_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+        run: scripts/db/migration-replay-gate.sh
       # The coverage upload that stood here is gone. Nothing produces it - `pnpm
       # test` passes no --coverage, and only two of the workspace configs define
       # coverage settings at all - and nothing downloads it. It was a step whose
@@ -394,55 +443,6 @@ jobs:
       # success with a warning. Collecting coverage is a separate change (it
       # slows the suite); when it lands, its upload comes back with
       # if-no-files-found: error like the others.
-
-  # Every service's migration chain must build its own database from nothing and
-  # leave it at the shape its datamodel describes. The gate that came before this
-  # one checked crm-service only, so twenty-three chains that could not build a
-  # database at all were invisible for as long as it existed. One service deep is
-  # a demonstration, not a gate.
-  #
-  # It is red on purpose: the services that cannot do this today are named in
-  # scripts/db/migration-replay-allowlist.txt with the failing migration and the
-  # reason, and that list is a burndown. A red service missing from the list fails
-  # this job; so does a listed service that has been fixed, so the list can only
-  # shrink. Read the job log for the per-service table.
-  migration-replay:
-    name: Migration replay gate
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    needs: install
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'pnpm'
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      # The gate creates and drops a scratch database per service beside the
-      # admin URL. It never migrates anything else, so the throwaway service
-      # container is all it needs.
-      - name: Replay every migration chain onto an empty database
-        env:
-          NEXUS_GATE_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
-        run: scripts/db/migration-replay-gate.sh
 
   build:
     name: Build Packages

@@ -12,6 +12,7 @@ import type { AuthPrisma } from '../prisma.js';
 import { withAuthEmail, withAuthUserId, withResetToken } from '../lib/email-scope.js';
 import { hashToken } from '../lib/crypto-utils.js';
 import { rawLookupClientForRoutes } from '../lib/raw-lookup-client.js';
+import { postEmailBroadcast } from '../lib/comm-broadcast.js';
 import { runInTenantScope } from '@nexus/service-utils';
 import { issueSession, listWorkspacesForEmail, loginWithKeycloak, loginWithPassword, refreshTokens, registerWorkspace, revokeSession } from '../services/session-auth.js';
 import { z } from 'zod';
@@ -215,18 +216,17 @@ export async function registerAuthRoutes(
           let emailQueued = false;
 
           try {
-            const resp = await fetch(`${commUrl}/api/v1/internal/outbox/email-broadcast`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-service-token': internalToken,
-              },
-              body: JSON.stringify({
+            // Deadline inside postEmailBroadcast: a comm-service that accepts and
+            // never answers must not hold this request until the fallback below.
+            const resp = await postEmailBroadcast({
+              commUrl,
+              internalToken,
+              body: {
                 tenantId: user.tenantId,
                 recipients: [user.email],
                 subject: 'Password reset requested',
                 htmlBody: `<p>Click the link below to reset your password:</p><p><a href="${resetUrl}">${resetUrl}</a></p><p>This link expires in 1 hour.</p>`,
-              }),
+              },
             });
             if (resp.ok) {
               emailQueued = true;

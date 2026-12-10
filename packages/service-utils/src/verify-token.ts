@@ -26,8 +26,17 @@ interface JwksEntry {
 const JWKS_TTL_MS = 5 * 60 * 1000;
 const jwksCache = new Map<string, JwksEntry>();
 
-async function fetchJwks(url: string): Promise<JwksEntry> {
-  const res = await fetch(url);
+/**
+ * A JWKS endpoint that accepts the connection and never answers would otherwise
+ * hold token verification - and so every authenticated request - for undici's
+ * 300 s default. Five seconds is far longer than a healthy JWKS response and far
+ * shorter than any request budget; a slower keyset is an outage to report, not
+ * latency to absorb.
+ */
+export const JWKS_FETCH_TIMEOUT_MS = 5000;
+
+async function fetchJwks(url: string, timeoutMs: number): Promise<JwksEntry> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) throw new Error(`JWKS fetch failed: ${res.status} ${url}`);
   const body = (await res.json()) as { keys?: Array<{ kid?: string; [k: string]: unknown }> };
   const keysByKid = new Map<string, string>();
@@ -43,7 +52,11 @@ async function fetchJwks(url: string): Promise<JwksEntry> {
 }
 
 /** Resolve the SPKI PEM public key for a token's `kid`, refetching JWKS on a miss. */
-export async function resolveJwksPublicKey(url: string, token: string): Promise<string> {
+export async function resolveJwksPublicKey(
+  url: string,
+  token: string,
+  timeoutMs: number = JWKS_FETCH_TIMEOUT_MS
+): Promise<string> {
   const header = JSON.parse(Buffer.from(token.split('.')[0]!, 'base64url').toString()) as { kid?: string };
   const kid = header.kid;
   if (!kid) throw new Error('Token header is missing a `kid`');
@@ -51,7 +64,7 @@ export async function resolveJwksPublicKey(url: string, token: string): Promise<
   let entry = jwksCache.get(url);
   const stale = !entry || Date.now() - entry.fetchedAt > JWKS_TTL_MS;
   if (!entry || stale || !entry.keysByKid.has(kid)) {
-    entry = await fetchJwks(url);
+    entry = await fetchJwks(url, timeoutMs);
   }
   const key = entry.keysByKid.get(kid);
   if (!key) throw new Error(`Unknown kid: ${kid}`);

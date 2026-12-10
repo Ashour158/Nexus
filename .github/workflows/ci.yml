@@ -395,6 +395,55 @@ jobs:
       # slows the suite); when it lands, its upload comes back with
       # if-no-files-found: error like the others.
 
+  # Every service's migration chain must build its own database from nothing and
+  # leave it at the shape its datamodel describes. The gate that came before this
+  # one checked crm-service only, so twenty-three chains that could not build a
+  # database at all were invisible for as long as it existed. One service deep is
+  # a demonstration, not a gate.
+  #
+  # It is red on purpose: the services that cannot do this today are named in
+  # scripts/db/migration-replay-allowlist.txt with the failing migration and the
+  # reason, and that list is a burndown. A red service missing from the list fails
+  # this job; so does a listed service that has been fixed, so the list can only
+  # shrink. Read the job log for the per-service table.
+  migration-replay:
+    name: Migration replay gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: install
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      # The gate creates and drops a scratch database per service beside the
+      # admin URL. It never migrates anything else, so the throwaway service
+      # container is all it needs.
+      - name: Replay every migration chain onto an empty database
+        env:
+          NEXUS_GATE_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+        run: scripts/db/migration-replay-gate.sh
+
   build:
     name: Build Packages
     runs-on: ubuntu-latest

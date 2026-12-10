@@ -81,6 +81,143 @@ model CampaignEvent {
   @@index([tenantId, type])
 }
 
+model Segment {
+  id              String              @id @default(cuid())
+  tenantId        String
+  name            String
+  description     String?
+  module          SegmentModule
+  match           SegmentMatch        @default(ALL)
+  definition      Json
+  status          SegmentStatus       @default(DRAFT)
+  lastEvaluatedAt DateTime?
+  lastMemberCount Int                 @default(0)
+  ownerId         String
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+  deletedAt       DateTime?
+  members         SegmentMember[]
+  evaluations     SegmentEvaluation[]
+
+  @@unique([id, tenantId])
+  @@index([tenantId, module])
+  @@index([tenantId, status])
+  @@index([tenantId, ownerId])
+}
+
+model SegmentMember {
+  id        String        @id @default(cuid())
+  tenantId  String
+  segmentId String
+  segment   Segment       @relation(fields: [segmentId], references: [id], onDelete: Cascade)
+  module    SegmentModule
+  entityId  String
+  snapshot  Json          @default("{}")
+  addedAt   DateTime      @default(now())
+  lastSeenAt DateTime     @default(now())
+
+  @@unique([tenantId, segmentId, entityId])
+  @@index([tenantId, segmentId])
+  @@index([tenantId, module, entityId])
+}
+
+model SegmentEvaluation {
+  id         String    @id @default(cuid())
+  tenantId   String
+  segmentId  String
+  segment    Segment   @relation(fields: [segmentId], references: [id], onDelete: Cascade)
+  status     String    @default("RUNNING")
+  candidates Int       @default(0)
+  matched    Int       @default(0)
+  added      Int       @default(0)
+  removed    Int       @default(0)
+  error      String?
+  durationMs Int       @default(0)
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+
+  @@index([tenantId, segmentId, startedAt])
+}
+
+enum SegmentModule {
+  CONTACT
+  ACCOUNT
+  DEAL
+}
+
+enum SegmentMatch {
+  ALL
+  ANY
+}
+
+enum SegmentStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+model MarketingJourney {
+  id                String                       @id @default(cuid())
+  tenantId          String
+  name              String
+  description       String?
+  campaignId        String
+  workflowJourneyId String
+  segmentId         String?
+  status            JourneyState                 @default(DRAFT)
+  lastLaunchedAt    DateTime?
+  enrolledCount     Int                          @default(0)
+  createdAt         DateTime                     @default(now())
+  updatedAt         DateTime                     @updatedAt
+  enrollments       MarketingJourneyEnrollment[]
+
+  @@unique([id, tenantId])
+  @@index([tenantId, status])
+  @@index([tenantId, campaignId])
+}
+
+model MarketingJourneyEnrollment {
+  id           String           @id @default(cuid())
+  tenantId     String
+  journeyId    String
+  journey      MarketingJourney @relation(fields: [journeyId], references: [id], onDelete: Cascade)
+  entityId     String
+  enrollmentId String?
+  status       String           @default("ACTIVE")
+  error        String?
+  enrolledAt   DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  @@unique([tenantId, journeyId, entityId])
+  @@index([tenantId, journeyId])
+  @@index([tenantId, status])
+}
+
+model CampaignAttribution {
+  id           String   @id @default(cuid())
+  tenantId     String
+  campaignId   String
+  dealId       String
+  contactId    String?
+  amount       Decimal  @db.Decimal(14, 2)
+  currency     String   @default("USD")
+  model        String   @default("LAST_TOUCH")
+  source       String   @default("deal.won")
+  attributedAt DateTime @default(now())
+  createdAt    DateTime @default(now())
+
+  @@unique([tenantId, campaignId, dealId])
+  @@index([tenantId, campaignId])
+  @@index([tenantId, dealId])
+}
+
+enum JourneyState {
+  DRAFT
+  ACTIVE
+  PAUSED
+  ARCHIVED
+}
+
 enum CampaignType {
   EMAIL
   SOCIAL

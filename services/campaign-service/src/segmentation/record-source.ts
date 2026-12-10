@@ -1,0 +1,110 @@
+/**
+ * Where segment records come from.
+ *
+ * A segment never reads another service's tables. It asks the service that owns
+ * the module for that module's records, through the same HTTP surface a user
+ * would use, with the internal service token. That keeps the service boundary
+ * and means a segment can only see records the tenant can see.
+ *
+ * The source returns candidate records; the matching itself is done by
+ * `matchesDefinition` in this service, so preview, evaluation and the stored
+ * members always agree.
+ */
+import type { SegmentModule } from './definition.js';
+
+export interface SegmentRecordSource {
+  /** Candidate records for a module in a tenant. */
+  list(tenantId: string, module: SegmentModule): Promise<Array<Record<string, unknown>>>;
+}
+
+export interface SegmentFieldCatalog {
+  /** Field names a segment may reference on a module: base fields are added by the caller. */
+  fieldsFor(tenantId: string, module: SegmentModule): Promise<string[]>;
+}
+
+/** How many records one evaluation will consider. Named, not silent. */
+export const MAX_CANDIDATES_PER_MODULE = 5000;
+const PAGE_SIZE = 500;
+
+const MODULE_BASE_URL: Record<SegmentModule, () => string | undefined> = {
+  contact: () => process.env.CONTACTS_SERVICE_URL ?? process.env.CRM_SERVICE_URL,
+  account: () => process.env.ACCOUNTS_SERVICE_URL ?? process.env.CRM_SERVICE_URL,
+  deal: () => process.env.DEALS_SERVICE_URL,
+};
+
+const MODULE_PATH: Record<SegmentModule, string> = {
+  contact: '/api/v1/contacts',
+  account: '/api/v1/accounts',
+  deal: '/api/v1/deals',
+};
+
+function extractRows(body: unknown): { rows: Array<Record<string, unknown>>; total: number } {
+  if (Array.isArray(body)) return { rows: body as Array<Record<string, unknown>>, total: body.length };
+  if (body && typeof body === 'object') {
+    const obj = body as Record<string, any>;
+    if (Array.isArray(obj.data)) return { rows: obj.data, total: Number(obj.pagination?.total ?? obj.data.length) };
+    if (obj.data && Array.isArray(obj.data.items)) {
+      return { rows: obj.data.items, total: Number(obj.data.pagination?.total ?? obj.data.items.length) };
+    }
+    if (Array.isArray(obj.items)) return { rows: obj.items, total: Number(obj.pagination?.total ?? obj.items.length) };
+  }
+  return { rows: [], total: 0 };
+}
+
+export function createHttpRecordSource(): SegmentRecordSource {
+  return {
+    async list(tenantId, module) {
+      const base = MODULE_BASE_URL[module]?.();
+      if (!base) {
+        throw new Error(`No service URL configured for module "${module}" (set the owning service's *_SERVICE_URL)`);
+      }
+      const path = MODULE_PATH[module];
+      const rows: Array<Record<string, unknown>> = [];
+      for (let page = 1; rows.length < MAX_CANDIDATES_PER_MODULE; page += 1) {
+        const url = `${base.replace(/\/$/, '')}${path}?page=${page}&limit=${PAGE_SIZE}`;
+        const response = await fetch(url, {
+          headers: {
+            authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}`,
+            'x-tenant-id': tenantId,
+          },
+        });
+        if (!response.ok) {
+          throw new Error(`${module} record source returned ${response.status} for ${path}`);
+        }
+        const { rows: pageRows, total } = extractRows(await response.json());
+        rows.push(...pageRows);
+        if (pageRows.length === 0 || rows.length >= total) break;
+      }
+      return rows.slice(0, MAX_CANDIDATES_PER_MODULE);
+    },
+  };
+}
+
+export function createMetadataFieldCatalog(): SegmentFieldCatalog {
+  return {
+    async fieldsFor(tenantId, module) {
+      const base = process.env.METADATA_SERVICE_URL;
+      if (!base) return [];
+      try {
+        const response = await fetch(
+          `${base.replace(/\/$/, '')}/api/v1/metadata/custom-fields?module=${module}`,
+          {
+            headers: {
+              authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}`,
+              'x-tenant-id': tenantId,
+            },
+          }
+        );
+        if (!response.ok) return [];
+        const body: any = await response.json();
+        const rows: any[] = Array.isArray(body) ? body : body?.data ?? body?.data?.items ?? [];
+        return rows
+          .map((r) => r?.name ?? r?.fieldName ?? r?.key ?? r?.apiName)
+          .filter((n): n is string => typeof n === 'string' && n.length > 0);
+      } catch {
+        // A metadata outage must not silently widen what a segment may reference.
+        return [];
+      }
+    },
+  };
+}

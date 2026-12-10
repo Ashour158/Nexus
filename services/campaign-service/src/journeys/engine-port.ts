@@ -1,0 +1,92 @@
+/**
+ * The workflow engine, as campaign-service sees it.
+ *
+ * A marketing journey does not run its own steps. campaign-service owns the
+ * audience and the record of who was enrolled; workflow-service owns the
+ * execution. This port is the only way the two talk, so there is exactly one
+ * execution engine in the platform and a journey step is a workflow step.
+ */
+export interface EngineEnrollment {
+  id: string;
+  entityId: string;
+  status: string;
+  currentStepId?: string | null;
+  error?: string | null;
+}
+
+export interface JourneyEnginePort {
+  enroll(
+    tenantId: string,
+    workflowJourneyId: string,
+    entityId: string,
+    metadata?: Record<string, unknown>
+  ): Promise<{ enrollmentId: string }>;
+  listEnrollments(
+    tenantId: string,
+    workflowJourneyId: string,
+    page: number,
+    limit: number
+  ): Promise<{ items: EngineEnrollment[]; total: number }>;
+}
+
+function baseUrl(): string {
+  const url = process.env.WORKFLOW_SERVICE_URL;
+  if (!url) throw new Error('WORKFLOW_SERVICE_URL is not set; a journey cannot be launched without the workflow engine');
+  return url.replace(/\/$/, '');
+}
+
+function headers(tenantId: string): Record<string, string> {
+  return {
+    'content-type': 'application/json',
+    authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}`,
+    'x-tenant-id': tenantId,
+  };
+}
+
+function pickEntityId(row: any): string {
+  return String(row?.contactId ?? row?.entityId ?? row?.id ?? '');
+}
+
+export function createHttpJourneyEngine(): JourneyEnginePort {
+  return {
+    async enroll(tenantId, workflowJourneyId, entityId, metadata) {
+      const response = await fetch(
+        `${baseUrl()}/api/v1/journeys/${encodeURIComponent(workflowJourneyId)}/enroll`,
+        {
+          method: 'POST',
+          headers: headers(tenantId),
+          body: JSON.stringify({ contactId: entityId, metadata: metadata ?? {} }),
+        }
+      );
+      if (!response.ok) {
+        throw new Error(`workflow-service refused the enrollment (${response.status})`);
+      }
+      const body: any = await response.json().catch(() => ({}));
+      const row = body?.data ?? {};
+      return { enrollmentId: String(row.id ?? '') };
+    },
+
+    async listEnrollments(tenantId, workflowJourneyId, page, limit) {
+      const response = await fetch(
+        `${baseUrl()}/api/v1/journeys/${encodeURIComponent(workflowJourneyId)}/enrollments?page=${page}&limit=${limit}`,
+        { headers: headers(tenantId) }
+      );
+      if (!response.ok) {
+        throw new Error(`workflow-service refused the enrollment list (${response.status})`);
+      }
+      const body: any = await response.json().catch(() => ({}));
+      const payload = body?.data ?? {};
+      const rows: any[] = Array.isArray(payload) ? payload : payload.items ?? [];
+      return {
+        items: rows.map((r) => ({
+          id: String(r.id ?? ''),
+          entityId: pickEntityId(r),
+          status: String(r.status ?? ''),
+          currentStepId: r.currentStepId ?? null,
+          error: r.error ?? null,
+        })),
+        total: Number(payload.pagination?.total ?? rows.length),
+      };
+    },
+  };
+}

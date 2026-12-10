@@ -6,6 +6,7 @@
     "dev": "turbo dev",
     "build": "turbo build",
     "test": "vitest run --workspace vitest.workspace.ts",
+    "test:live": "vitest run --config vitest.live.config.ts",
     "lint": "turbo lint",
     "typecheck": "turbo typecheck",
     "events:check": "node scripts/check-event-contracts.mjs --check",

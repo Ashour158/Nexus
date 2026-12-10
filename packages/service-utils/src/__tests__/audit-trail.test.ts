@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   AuditTrail,
   AUDIT_TOPIC,
+  auditEventsTotal,
   auditResourceForPath,
   isAuditTrailEnabled,
   isMutatingMethod,
@@ -90,5 +91,60 @@ describe('helpers', () => {
     expect(isAuditTrailEnabled()).toBe(false);
     if (original === undefined) delete process.env.AUDIT_TRAIL;
     else process.env.AUDIT_TRAIL = original;
+  });
+});
+
+describe('AuditTrail under a publisher that never settles', () => {
+  it('keeps publishing after one hung publish instead of wedging the drain', async () => {
+    const publish = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<void>(() => undefined))
+      .mockResolvedValue(undefined);
+    const trail = new AuditTrail({
+      publisher: { publish },
+      publishTimeoutMs: 25,
+      logger: { error: () => undefined },
+    });
+
+    trail.record(event({ id: 'a' }));
+    trail.record(event({ id: 'b' }));
+
+    const finished = await Promise.race([
+      trail.drain().then(() => 'drained'),
+      new Promise<string>((resolve) => setTimeout(() => resolve('wedged'), 2000)),
+    ]);
+
+    expect(finished).toBe('drained');
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(trail.stats()).toMatchObject({ published: 1, failed: 1, timedOut: 1 });
+  });
+
+  it('returns to the caller before the publish settles', () => {
+    const trail = new AuditTrail({
+      publisher: { publish: () => new Promise<void>(() => undefined) },
+      publishTimeoutMs: 1000,
+      logger: { error: () => undefined },
+    });
+    const started = Date.now();
+    expect(() => trail.record(event())).not.toThrow();
+    expect(Date.now() - started).toBeLessThan(50);
+  });
+
+  it('counts a drop in the metric an operator scrapes', async () => {
+    const droppedOf = async (): Promise<number> => {
+      const snapshot = await auditEventsTotal.get();
+      return snapshot.values.find((v) => v.labels.outcome === 'dropped')?.value ?? 0;
+    };
+    const before = await droppedOf();
+    const trail = new AuditTrail({
+      publisher: { publish: () => new Promise<void>(() => undefined) },
+      maxQueue: 1,
+      autoDrain: false,
+      logger: { error: () => undefined },
+    });
+    trail.record(event({ id: 'a' }));
+    trail.record(event({ id: 'b' }));
+    expect(trail.stats().dropped).toBe(1);
+    expect((await droppedOf()) - before).toBe(1);
   });
 });

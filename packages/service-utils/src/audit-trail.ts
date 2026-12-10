@@ -35,6 +35,18 @@
  */
 
 import { Kafka, logLevel, type Producer } from 'kafkajs';
+import { Counter } from 'prom-client';
+
+/**
+ * Prometheus counters for the trail, so a gap is visible to an operator instead
+ * of only to whoever reads the log. Registered in the default registry, which
+ * `/metrics` serves (see health.ts).
+ */
+export const auditEventsTotal = new Counter({
+  name: 'nexus_audit_events_total',
+  help: 'Audit trail events by outcome',
+  labelNames: ['outcome'],
+});
 
 /** Matches `AUDIT_TOPIC` in @nexus/audit and `TOPICS.AUDIT` in @nexus/kafka. */
 export const AUDIT_TOPIC = 'nexus.compliance.audit';
@@ -72,6 +84,14 @@ export interface AuditTrailOptions {
   topic?: string;
   /** Bounded queue: memory must not grow without limit if Kafka is unreachable. */
   maxQueue?: number;
+  /**
+   * Deadline for a single publish. Without one, a publish that never settles
+   * wedges the drain for the life of the process: drainPromise never clears, so
+   * no further event is ever published, the queue fills, and every later event
+   * is dropped. A deadline turns that into one failed event and a drain that
+   * keeps moving.
+   */
+  publishTimeoutMs?: number;
   logger?: AuditTrailLogger;
   enabled?: boolean;
   /** Start draining as soon as an event is queued (default true). */
@@ -81,8 +101,19 @@ export interface AuditTrailOptions {
 export interface AuditTrailStats {
   published: number;
   failed: number;
+  timedOut: number;
   dropped: number;
   queued: number;
+}
+
+/** Default publish deadline, overridable with AUDIT_PUBLISH_TIMEOUT_MS. */
+export const DEFAULT_PUBLISH_TIMEOUT_MS = 5000;
+
+export function resolvePublishTimeoutMs(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.AUDIT_PUBLISH_TIMEOUT_MS;
+  const parsed = raw === undefined ? NaN : Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_PUBLISH_TIMEOUT_MS;
+  return Math.floor(parsed);
 }
 
 let sharedProducer: Producer | null = null;
@@ -147,6 +178,7 @@ export class AuditTrail {
   private readonly publisher: AuditPublisher;
   private readonly topic: string;
   private readonly maxQueue: number;
+  private readonly publishTimeoutMs: number;
   private readonly logger: AuditTrailLogger;
   private readonly autoDrain: boolean;
   private readonly queue: AuditTrailEvent[] = [];
@@ -154,6 +186,7 @@ export class AuditTrail {
   private lastErrorLogAt = 0;
   private published = 0;
   private failed = 0;
+  private timedOut = 0;
   private dropped = 0;
 
   constructor(options: AuditTrailOptions = {}) {
@@ -161,6 +194,7 @@ export class AuditTrail {
     this.publisher = options.publisher ?? defaultPublisher;
     this.topic = options.topic ?? AUDIT_TOPIC;
     this.maxQueue = options.maxQueue ?? 5000;
+    this.publishTimeoutMs = options.publishTimeoutMs ?? resolvePublishTimeoutMs();
     this.logger = options.logger ?? {};
     this.autoDrain = options.autoDrain ?? true;
   }
@@ -170,7 +204,12 @@ export class AuditTrail {
     if (!this.enabled) return;
     if (this.queue.length >= this.maxQueue) {
       this.dropped += 1;
-      this.logError('audit trail queue full; dropping event', { action: event.action, dropped: this.dropped });
+      auditEventsTotal.inc({ outcome: 'dropped' });
+      this.logError('audit trail queue full; dropping event', {
+        action: event.action,
+        dropped: this.dropped,
+        queued: this.queue.length,
+      });
       return;
     }
     this.queue.push(event);
@@ -198,16 +237,22 @@ export class AuditTrail {
       while (this.queue.length > 0) {
         const batch = this.queue.splice(0, 100);
         for (const event of batch) {
-          try {
-            await this.publisher.publish(this.topic, event as unknown as Record<string, unknown>);
+          const outcome = await this.publishWithDeadline(event);
+          if (outcome === 'published') {
             this.published += 1;
-          } catch (err) {
+            auditEventsTotal.inc({ outcome: 'published' });
+          } else if (outcome === 'timed_out') {
+            this.timedOut += 1;
             this.failed += 1;
-            this.logError('audit publish failed', {
+            auditEventsTotal.inc({ outcome: 'timed_out' });
+            this.logError('audit publish timed out; event lost', {
               action: event.action,
-              failed: this.failed,
-              error: err instanceof Error ? err.message : String(err),
+              timedOut: this.timedOut,
+              timeoutMs: this.publishTimeoutMs,
             });
+          } else {
+            this.failed += 1;
+            auditEventsTotal.inc({ outcome: 'failed' });
           }
         }
       }
@@ -216,8 +261,46 @@ export class AuditTrail {
     }
   }
 
+  /**
+   * Publish one event with a deadline, so a publish that never settles cannot
+   * wedge the drain. Returns what happened instead of throwing: an audit gap
+   * must never fail a customer's request, but it must be counted.
+   */
+  private async publishWithDeadline(
+    event: AuditTrailEvent
+  ): Promise<'published' | 'failed' | 'timed_out'> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<'timed_out'>((resolve) => {
+      timer = setTimeout(() => resolve('timed_out'), this.publishTimeoutMs);
+      // Never hold the process open for an audit deadline.
+      timer.unref?.();
+    });
+    try {
+      const attempt = this.publisher
+        .publish(this.topic, event as unknown as Record<string, unknown>)
+        .then<'published'>(() => 'published')
+        .catch((err: unknown) => {
+          this.logError('audit publish failed', {
+            action: event.action,
+            failed: this.failed + 1,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return 'failed' as const;
+        });
+      return await Promise.race([attempt, deadline]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   stats(): AuditTrailStats {
-    return { published: this.published, failed: this.failed, dropped: this.dropped, queued: this.queue.length };
+    return {
+      published: this.published,
+      failed: this.failed,
+      timedOut: this.timedOut,
+      dropped: this.dropped,
+      queued: this.queue.length,
+    };
   }
 
   /** Rate-limit error logging so a Kafka outage cannot flood the log. */

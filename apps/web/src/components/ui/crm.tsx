@@ -112,7 +112,7 @@ export function CRMPageHeader({
             {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
           </div>
         </div>
-        {metrics ? <div className="border-t border-outline-variant bg-surface-container-low p-5 lg:border-l lg:border-t-0">{metrics}</div> : null}
+        {metrics ? <div className="border-t border-outline-variant bg-surface-container-low p-5 lg:border-s lg:border-t-0">{metrics}</div> : null}
       </div>
     </section>
   );
@@ -330,8 +330,8 @@ export function CRMActivityTimeline({
   if (items.length === 0) return <p className="text-sm text-on-surface-variant">{empty}</p>;
 
   return (
-    <div className="relative space-y-4 pl-6">
-      <div className="absolute bottom-2 left-2.5 top-2 w-px bg-outline-variant" />
+    <div className="relative space-y-4 ps-6">
+      <div className="absolute bottom-2 start-2.5 top-2 w-px bg-outline-variant" />
       {items.map((item) => {
         const toneClass = toneClasses[item.tone ?? 'blue'];
         return (

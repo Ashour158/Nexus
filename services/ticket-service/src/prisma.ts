@@ -44,3 +44,30 @@ export function getRawPrisma(): PrismaClient & { $read: PrismaClient } {
   if (!rawPrisma) getPrisma();
   return rawPrisma!;
 }
+
+let sweepPrisma: TicketPrisma | null = null;
+
+/**
+ * The client the SLA breach sweep runs on. This is a different identity from the
+ * application role: its grants are in prisma/migrations/20261210130000_sla_sweep_role,
+ * it can read every tenant's Ticket and write only a breach flag, a breach event and
+ * two outbox topics. The application role cannot do any of that.
+ *
+ * Returns null when TICKET_SLA_SWEEP_DATABASE_URL is not set, and the caller must
+ * refuse to start the sweep rather than fall back to the application client. A sweep
+ * that falls back finds nothing, flags nothing and logs nothing: it looks like a quiet
+ * week with no breaches, which is the failure this whole path exists to remove.
+ */
+export function getSweepPrisma(): TicketPrisma | null {
+  const url = process.env.TICKET_SLA_SWEEP_DATABASE_URL;
+  if (!url) return null;
+  if (!sweepPrisma) {
+    // Built the same way as the application client so it carries the same shape,
+    // including $read. A smaller pool: the sweep is one sequential scan a minute.
+    sweepPrisma = createPrismaClientWithReplicas(
+      (u: string) => new PrismaClient({ datasources: { db: { url: u } }, log: ['error'] }),
+      { connectionLimit: 2, poolTimeout: 10, writeUrl: url }
+    ) as unknown as TicketPrisma;
+  }
+  return sweepPrisma;
+}

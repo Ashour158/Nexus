@@ -3,10 +3,18 @@
  * with RLS enforced, must show tenant A its own ticket and hide tenant B's.
  *
  * This drives the real Fastify app with the real routes and the real database
- * user the deploy uses (`nexus_isolation_probe`, NOSUPERUSER NOBYPASSRLS). The
- * wiring under test is the same two lines `services/ticket-service/src/index.ts`
- * now uses: `createTenantScopedClient(prisma)` and `enterTenantScope()` in the
- * preHandler.
+ * user the deploy uses (`nexus_isolation_probe`, NOSUPERUSER NOBYPASSRLS).
+ *
+ * WHAT THIS DOES NOT BUILD, AND USED TO CLAIM IT DID
+ *   It builds `createTenantScopedClient(prisma)` over a plain PrismaClient. Production
+ *   builds `createTenantScopedClient(getPrisma())`, where getPrisma() is the client
+ *   from prisma.ts wrapped by createTenantPrismaExtension - application-level tenant
+ *   filtering inside the same scoped transaction. Both bind app.current_tenant_id, so
+ *   the boundary these cases test is the same boundary, but the extension layer is not
+ *   exercised here at all. This comment previously said the wiring under test was "the
+ *   same two lines services/ticket-service/src/index.ts now uses", which was false.
+ *   Rebuilding this harness from production's factory is outstanding work; until it
+ *   lands, read this file as proof about the scoped client, not about the composition.
  *
  * The negative control is the first test: the same app role with no tenant in
  * scope returns zero rows. If the wiring is removed, the API returns empty lists

@@ -254,6 +254,16 @@ if [ "$NEEDS_ROLE" -eq 1 ] && [ -z "$RELAY_PASSWORD" ]; then
   die "NEXUS_RELAY_DB_PASSWORD is empty. nexus_relay would be created with no password, the relay could not log in, and every outbox event would stop. The deploy passes POSTGRES_RELAY_PASSWORD from the environment file; set the same value here."
 fi
 
+# The SLA sweep's credential, on the same rule as the relay's: no generated
+# fallback, because a password this script invented would not be the one the sweep
+# sends. The role itself is created by ticket-service's migration
+# 20261210130000_sla_sweep_role, so it may not exist in every database here; the
+# ALTER below is guarded and this step does not fail for a database without it.
+SWEEP_PASSWORD="${NEXUS_SLA_SWEEP_DB_PASSWORD:-}"
+if [ "$NEEDS_ROLE" -eq 1 ] && [ -z "$SWEEP_PASSWORD" ]; then
+  die "NEXUS_SLA_SWEEP_DB_PASSWORD is empty. nexus_sla_sweep would keep the passwordless login its migration created, the sweep could not log in, and no SLA breach would ever be flagged. The deploy passes POSTGRES_SLA_SWEEP_PASSWORD from the environment file; set the same value here."
+fi
+
 if [ "$NEEDS_ROLE" -eq 1 ] && [ -z "$APP_PASSWORD" ]; then
   APP_PASSWORD="$(generate_password)"
   ( umask 077; printf '%s' "$APP_PASSWORD" > "$PASSWORD_FILE" )
@@ -386,6 +396,18 @@ for i in "${!DB_URLS[@]}"; do
     escaped_relay_password="${RELAY_PASSWORD//\'/\'\'}"
     psql_run "$db_url" -c "ALTER ROLE nexus_relay PASSWORD '${escaped_relay_password}'" >/dev/null
     info "nexus_relay password set from the secret source"
+    # Guarded: the sweep role exists only in the database whose service declares it,
+    # and a database without it is not a failure of this step.
+    if [ -n "$SWEEP_PASSWORD" ]; then
+      escaped_sweep_password="${SWEEP_PASSWORD//\'/\'\'}"
+      psql_run "$db_url" -c "DO \$\$ BEGIN
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_sla_sweep') THEN
+          EXECUTE format('ALTER ROLE nexus_sla_sweep PASSWORD %L', '${escaped_sweep_password}');
+          RAISE NOTICE 'nexus_sla_sweep password set from the secret source';
+        END IF;
+      END \$\$;" >/dev/null
+      info "nexus_sla_sweep password set where the role exists"
+    fi
   fi
 
   if [ "$DRY_RUN" -eq 0 ]; then

@@ -119,6 +119,11 @@ POSTGRES_APP_PASSWORD=$(rand)
 # it alongside the application role.
 POSTGRES_RELAY_USER=nexus_relay
 POSTGRES_RELAY_PASSWORD=$(rand)
+# The SLA breach sweep's own role. It crosses tenants by policy on ticket's tables
+# and nowhere else; the role is created by ticket-service's migration, this only
+# provisions its password.
+POSTGRES_SLA_SWEEP_USER=nexus_sla_sweep
+POSTGRES_SLA_SWEEP_PASSWORD=$(rand)
 REDIS_PASSWORD=$(rand)
 MINIO_ROOT_PASSWORD=$(rand)
 JWT_SECRET=$(rand)
@@ -162,7 +167,7 @@ EOF
 chmod 600 "$tmp"
 # Sanity: every critical value is present and not a placeholder.
 missing=""
-for name in DOMAIN POSTGRES_PASSWORD POSTGRES_APP_PASSWORD POSTGRES_RELAY_PASSWORD REDIS_PASSWORD MINIO_ROOT_PASSWORD JWT_SECRET INTERNAL_SERVICE_TOKEN ENCRYPTION_MASTER_KEY KEYCLOAK_ADMIN_PASSWORD GRAFANA_ADMIN_PASSWORD MEILI_MASTER_KEY; do
+for name in DOMAIN POSTGRES_PASSWORD POSTGRES_APP_PASSWORD POSTGRES_RELAY_PASSWORD POSTGRES_SLA_SWEEP_PASSWORD REDIS_PASSWORD MINIO_ROOT_PASSWORD JWT_SECRET INTERNAL_SERVICE_TOKEN ENCRYPTION_MASTER_KEY KEYCLOAK_ADMIN_PASSWORD GRAFANA_ADMIN_PASSWORD MEILI_MASTER_KEY; do
   is_placeholder "$(dotenv_value "$name" "$tmp")" && missing="$missing $name"
 done
 [ -z "$missing" ] || die "generated file is missing values for:$missing"

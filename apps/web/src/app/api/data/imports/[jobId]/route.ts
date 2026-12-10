@@ -1,8 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getImportJob } from '@/lib/server/import-jobs';
 
 const DATA_SERVICE = process.env.DATA_SERVICE_URL || 'http://localhost:3015';
 
 export async function GET(req: NextRequest, { params }: { params: { jobId: string } }) {
+  // CRM imports run synchronously and keep their result in process; everything
+  // else is still a data-service job.
+  const local = getImportJob(params.jobId);
+  if (local) {
+    return NextResponse.json({
+      status: local.status,
+      totalRows: local.total,
+      importedRows: local.imported,
+      failedRows: local.failed,
+      data: local,
+    });
+  }
+
   const tenantId = req.headers.get('x-tenant-id') || 'default';
   const res = await fetch(`${DATA_SERVICE}/api/v1/import/jobs/${params.jobId}`, {
     headers: { 'x-tenant-id': tenantId, authorization: req.headers.get('authorization') ?? '' },

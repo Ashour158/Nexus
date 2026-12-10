@@ -19,7 +19,15 @@ export async function POST(req: NextRequest) {
     .split('\n')
     .map((r) => r.split(',').map((c) => c.trim().replace(/^"|"$/g, '')));
   const headers = rows[0] ?? [];
-  const fieldMap = mapping ? (JSON.parse(mapping) as Record<string, string>) : {};
+  // With no explicit mapping, treat the header row as the field names. Before
+  // this, an unmapped import produced empty objects and every row failed, which
+  // made the dialog look broken for any CSV whose headers already matched.
+  const fieldMap = mapping
+    ? (JSON.parse(mapping) as Record<string, string>)
+    : headers.reduce<Record<string, string>>((acc, header) => {
+        if (header) acc[header] = header;
+        return acc;
+      }, {});
 
   const contacts = rows
     .slice(1)

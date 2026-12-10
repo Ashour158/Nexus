@@ -212,13 +212,6 @@
     },
     {
       "category": "unconsumed",
-      "service": "crm-service",
-      "event": "records.bulk.reassigned",
-      "topic": "records.bulk.reassigned",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unconsumed",
       "service": "finance-service",
       "event": "contract.deleted",
       "topic": "nexus.finance.contracts",
@@ -341,13 +334,6 @@
       "service": "auth-service",
       "event": "gdpr.export.requested",
       "topic": "gdpr.export.requested",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unknownTopic",
-      "service": "crm-service",
-      "event": "records.bulk.reassigned",
-      "topic": "records.bulk.reassigned",
       "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
     },
     {
@@ -1154,6 +1140,34 @@
       "event": "type",
       "topic": "?",
       "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
+    },
+    {
+      "category": "unconsumed",
+      "service": "crm-service",
+      "event": "records.bulk.reassigned",
+      "topic": "nexus.crm.contacts",
+      "reason": "Bulk reassignment is published on the record domain topic so a consumer can subscribe per domain; no consumer exists yet."
+    },
+    {
+      "category": "unconsumed",
+      "service": "crm-service",
+      "event": "records.bulk.reassigned",
+      "topic": "nexus.crm.accounts",
+      "reason": "Bulk reassignment is published on the record domain topic so a consumer can subscribe per domain; no consumer exists yet."
+    },
+    {
+      "category": "unconsumed",
+      "service": "crm-service",
+      "event": "records.bulk.reassigned",
+      "topic": "nexus.crm.deals",
+      "reason": "Bulk reassignment is published on the record domain topic so a consumer can subscribe per domain; no consumer exists yet."
+    },
+    {
+      "category": "unconsumed",
+      "service": "crm-service",
+      "event": "records.bulk.reassigned",
+      "topic": "nexus.crm.leads",
+      "reason": "Bulk reassignment is published on the record domain topic so a consumer can subscribe per domain; no consumer exists yet."
     }
   ]
 }

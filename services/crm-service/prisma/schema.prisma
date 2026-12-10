@@ -460,6 +460,9 @@ model Deal {
   @@index([tenantId, renewedFromDealId])
   @@index([tenantId, territoryId])
   @@index([tenantId, deletedAt])
+  @@index([tenantId, status, actualCloseDate], map: "deal_tenant_status_actual_close_idx")
+  @@index([tenantId, status, expectedCloseDate], map: "deal_tenant_status_expected_close_idx")
+  @@index([tenantId, status, stageId], map: "deal_tenant_status_stage_idx")
 }
 
 enum DealStatus {
@@ -945,6 +948,8 @@ model Activity {
   @@index([tenantId, status])
   @@index([tenantId, dueDate])
   @@index([tenantId, ownerId, dueDate, status])
+  @@index([tenantId, createdAt], map: "activity_tenant_created_idx")
+  @@index([tenantId, ownerId, createdAt], map: "activity_tenant_owner_created_idx")
 }
 
 enum ActivityType {

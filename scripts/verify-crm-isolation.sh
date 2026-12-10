@@ -23,19 +23,20 @@
 # application database: it creates nexus_verify_isolation_crm and leaves it for
 # inspection.
 #
-# WHY db push AND NOT migrate deploy
-#   crm's Prisma migration chain cannot replay from empty. 00000000000000_init
-#   creates all 57 tables, and four later migrations re-create nine of them
-#   (DealStakeholder, DealRoom, DealRoomDocument, MutualActionItem,
-#   WinLossReason, ValidationRule, FieldPermission, FieldChangeLog,
-#   ConsentRecord), so `migrate deploy` stops at 20260428120000 with
-#   "relation \"DealStakeholder\" already exists". The repo's depth harness works
-#   around it the same way. This script therefore builds the schema from the
-#   datamodel and then applies the one policy migration this slice adds, which is
-#   what a fresh database needs. Making the chain replay is a separate, tracked
-#   fix with its own proof (`prisma migrate diff` against the datamodel); until
-#   that lands, a fresh environment gets the datamodel and nothing checks it
-#   against the chain.
+# WHY migrate deploy
+#   The schema is built the way a deploy builds it: `prisma migrate deploy` runs
+#   services/crm-service/prisma/migrations in order, so a migration that cannot
+#   replay from empty fails here instead of in a deploy, and the migrations under
+#   test are the ones that ship.
+#
+#   This script used to build from the datamodel with `prisma db push` and then
+#   apply the crm policy migrations by hand, because the chain could not replay:
+#   00000000000000_init created all 57 tables and four later migrations re-created
+#   nine of them, so `migrate deploy` stopped at 20260428120000 with
+#   "relation \"DealStakeholder\" already exists". The chain was fixed on main in
+#   91a8609, so that workaround is gone. Two ways of getting the schema and its
+#   RLS policies into a test database is how a second recycle bin starts: the
+#   suite could stay green while the migrations a deploy runs were broken.
 #
 # WHAT IS REAL HERE
 #   Postgres, the platform policies, the crm schema, Prisma, the routes and their
@@ -75,21 +76,16 @@ DB_URL="${ADMIN_URL%/*}/${DB}"
 APP_URL="$(printf '%s' "$ADMIN_URL" | sed -E "s#^(postgres(ql)?://)[^@/]+@#\\1${APP_ROLE}:${APP_PASSWORD}@#")"
 APP_URL="${APP_URL%/*}/${DB}"
 
-say "building the crm schema from the datamodel (see the header: the chain cannot replay)"
-CRM_DATABASE_URL="$DB_URL" $PRISMA db push \
-  --schema services/crm-service/prisma/schema.prisma --skip-generate --accept-data-loss >/dev/null
+say "building the crm schema with migrate deploy (the chain replays as of 91a8609)"
+CRM_DATABASE_URL="$DB_URL" $PRISMA migrate deploy \
+  --schema services/crm-service/prisma/schema.prisma >/dev/null
 
-say "installing the platform policies, then the crm policy migrations"
+say "installing the platform policies"
 psql "$DB_URL" -q -v ON_ERROR_STOP=1 \
   -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
-# In order: the deal-room link first (it is the earlier migration), then the
-# child tables that inherit their tenant through their parent.
-for migration in \
-  services/crm-service/prisma/migrations/20261211140000_deal_room_public_slug/migration.sql \
-  services/crm-service/prisma/migrations/20261211170000_child_tables_inherit_tenant/migration.sql; do
-  [ -f "$migration" ] || { printf 'missing migration: %s\n' "$migration" >&2; exit 1; }
-  psql "$DB_URL" -q -v ON_ERROR_STOP=1 -f "$migration" >/dev/null
-done
+# The crm policy migrations are in the chain - 20261211140000_deal_room_public_slug
+# and 20261211170000_child_tables_inherit_tenant - so migrate deploy above applied
+# them. Applying them again here would be the second way in that this patch removes.
 
 if [ "$CONTROL" = "1" ]; then
   say "CONTROL: dropping the four child-table policies the slice adds"

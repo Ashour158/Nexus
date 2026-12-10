@@ -379,6 +379,49 @@ export async function registerInternalPortalRoutes(
           },
         });
       });
+      // ── Reject ─────────────────────────────────────────────────────────────
+      // The counterpart to accept, and the reason it exists: a customer
+      // rejecting a quote posted a mesh token at the user route, which needs a
+      // person's JWT with QUOTES.UPDATE, so every rejection 401'd and the quote
+      // stayed SENT with the customer told nothing.
+      //
+      // Same rules as accept: the read is by id AND tenant in one predicate, so
+      // a missing or cross-tenant id is a 404 and never a 403 that confirms the
+      // row exists; a missing tenant header is a 400, never a default tenant.
+      r.post('/internal/quotes/:id/reject', async (req, reply) => {
+        if (!verifyServiceToken(req)) return unauthorized(reply, req.id);
+        const tenantId = tenantIdFromHeader(req);
+        if (!tenantId) return badRequest(reply, req.id, 'x-tenant-id is required');
+        const { id } = req.params as { id: string };
+        if (!id) return badRequest(reply, req.id, 'quote id is required');
+
+        const existing = await prisma.quote.findFirst({
+          where: { id, tenantId },
+          select: { id: true, status: true },
+        });
+        if (!existing) return notFound(reply, req.id, 'Quote');
+
+        // A rejection with no reason is not a decision a customer can be held to,
+        // and the transition refuses it anyway - say so here rather than letting
+        // it surface as a 500 from the state machine.
+        const rawReason = (req.body as { reason?: unknown } | undefined)?.reason;
+        if (typeof rawReason !== 'string' || rawReason.trim().length === 0) {
+          return badRequest(reply, req.id, 'a rejection reason is required');
+        }
+
+        const correlationId =
+          (typeof req.headers['x-correlation-id'] === 'string' && req.headers['x-correlation-id']) || req.id;
+        const ctx = systemContext(req, tenantId, correlationId);
+
+        const rejected = await commercial.rejectQuote(ctx, id, rawReason.trim());
+        return reply.send({
+          success: true,
+          data: {
+            quoteId: id,
+            status: String((rejected as { status?: unknown }).status ?? 'REJECTED'),
+          },
+        });
+      });
     },
     { prefix: '/api/v1' }
   );

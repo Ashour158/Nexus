@@ -94,7 +94,11 @@ async function forwardDecisionToFinance(
   const base = serviceFor(entityType);
   const serviceToken = process.env.INTERNAL_SERVICE_TOKEN ?? '';
   try {
-    const res = await fetch(`${base}/api/v1/quotes/${entityId}/${decision}`, {
+    // The internal decision route, not the user one. The user route authorises a
+    // person by JWT and permission; a mesh token there is a 401, which is what
+    // every portal rejection used to be. Same shape as accept, which already had
+    // an internal counterpart.
+    const res = await fetch(`${base}/api/v1/internal/quotes/${entityId}/${decision}`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${serviceToken}`,

@@ -5,6 +5,12 @@ import type {
   CpqPricingResult,
 } from '@nexus/shared-types';
 import { NotFoundError } from '@nexus/service-utils';
+import { roundMoney } from '../lib/money.js';
+import {
+  createFlatRateTaxProvider,
+  type TaxMode,
+  type TaxProvider,
+} from './tax-engine.js';
 import {
   Prisma,
   type PrismaClient,
@@ -25,7 +31,26 @@ export type EnginePrisma = PrismaClient | FinancePrisma;
 export type CpqPricingRequestEx = CpqPricingRequest & {
   /** Price Books — when present, `PriceBookEntry` prices override list price (Rule 1). */
   priceBookId?: string | null;
+  /**
+   * Tax jurisdiction for this quote (ISO country or region, e.g. `EG`,
+   * `EG-CAIRO`, `DE`). When omitted the account's billing country is used, and
+   * failing that the tenant default rate — the pre-existing behaviour.
+   */
+  jurisdiction?: string | null;
+  /** Whether quoted prices include tax. Defaults to `EXCLUSIVE`. */
+  taxMode?: TaxMode;
 };
+
+/**
+ * Engine wiring seams. Both are optional: an engine constructed without options
+ * prices exactly as it did before the tax engine existed (one flat tenant rate).
+ */
+export interface CpqPricingOptions {
+  /** Jurisdiction-aware tax provider; overrides the tenant flat rate. */
+  taxProvider?: TaxProvider;
+  /** Jurisdiction to assume when neither the request nor the account names one. */
+  jurisdiction?: string;
+}
 
 /**
  * Locally-extended pricing result. Adds margin + multi-currency fields that are
@@ -45,6 +70,12 @@ export type CpqPricingResultEx = CpqPricingResult & {
   baseTotal?: number;
   /** Echo of the price book actually used, when resolved. */
   priceBookId?: string;
+  /** Tax jurisdiction the lines were taxed under. */
+  taxJurisdiction?: string;
+  /** `EXCLUSIVE` (tax added on top) or `INCLUSIVE` (tax backed out of the price). */
+  taxMode?: TaxMode;
+  /** Non-fatal tax problems (e.g. no rule for the jurisdiction). */
+  taxWarnings?: string[];
 };
 
 /**
@@ -107,6 +138,8 @@ interface ProductWithTiers {
   listPrice: Decimal;
   billingType: string;
   taxable: boolean;
+  /** Product tax class (Prisma `Product.taxCode`); `null` → `STANDARD`. */
+  taxCode: string | null;
   pricingRules: PricingRule[];
   priceTiers: PriceTier[];
 }
@@ -203,6 +236,7 @@ function toProductWithTiers(
     listPrice: new Decimal(row.listPrice.toString()),
     billingType: row.billingType,
     taxable: row.taxable,
+    taxCode: row.taxCode ?? null,
     pricingRules: parsePricingRules(row.pricingRules),
     priceTiers: row.priceTiers.map((t) => ({
       minQty: t.minQty,
@@ -221,7 +255,10 @@ function toDecimal(value: number | string | Prisma.Decimal | null | undefined): 
 // ─── Engine ─────────────────────────────────────────────────────────────────
 
 export class CpqPricingEngine {
-  constructor(private readonly prisma: EnginePrisma) {}
+  constructor(
+    private readonly prisma: EnginePrisma,
+    private readonly options: CpqPricingOptions = {}
+  ) {}
 
   /**
    * Runs the full 10-rule waterfall for the given request and returns the priced
@@ -503,29 +540,62 @@ export class CpqPricingEngine {
     }
 
     // ── Totals ───────────────────────────────────────────────────────────────
-    const subtotal = lineItems.reduce(
-      (sum, i) => sum.plus(new Decimal(i.total)),
-      new Decimal(0)
+    // Discount ordering is already settled above (per-line, rules 2→9); tax is
+    // applied to the POST-discount line total, never to list price. Rounding
+    // happens once, here, at the currency scale.
+    const subtotal = roundMoney(
+      lineItems.reduce((sum, i) => sum.plus(new Decimal(i.total)), new Decimal(0))
     );
-    const discountTotal = lineItems.reduce(
-      (sum, i) => sum.plus(new Decimal(i.discountAmount).times(i.quantity)),
-      new Decimal(0)
+    const discountTotal = roundMoney(
+      lineItems.reduce(
+        (sum, i) => sum.plus(new Decimal(i.discountAmount).times(i.quantity)),
+        new Decimal(0)
+      )
     );
+
+    // ── Tax engine ───────────────────────────────────────────────────────────
+    // The provider resolves a rate per line (jurisdiction × product tax class)
+    // and owns net/tax/gross reconciliation. With no provider configured we fall
+    // back to the tenant flat rate, i.e. the exact previous arithmetic — except
+    // that each line's tax is now rounded to the currency scale instead of being
+    // stored as a fraction of a cent.
     const taxRate = await this.resolveTaxRate(req.tenantId, account);
+    const taxMode: TaxMode = req.taxMode ?? 'EXCLUSIVE';
+    const jurisdiction =
+      req.jurisdiction ?? account?.country ?? this.options.jurisdiction ?? '*';
+    const taxProvider =
+      this.options.taxProvider ??
+      createFlatRateTaxProvider({ rate: taxRate * 100, name: 'TAX', mode: taxMode });
 
-    // Stamp per-line tax now that taxRate is known
-    for (const item of lineItems) {
-      const taxable = productMap.get(item.productId)?.taxable ?? false;
-      item.taxPercent = taxable ? taxRate * 100 : 0;
-      item.taxAmount = taxable ? new Decimal(item.total).times(taxRate).toNumber() : 0;
-    }
+    const computation = await taxProvider.compute({
+      tenantId: req.tenantId,
+      jurisdiction,
+      mode: taxMode,
+      currency: req.currency,
+      lines: lineItems.map((item) => {
+        const product = productMap.get(item.productId);
+        return {
+          key: item.productId,
+          productTaxClass: product?.taxCode ?? undefined,
+          taxable: product?.taxable ?? false,
+          amount: item.total,
+        };
+      }),
+    });
 
-    const taxTotal = lineItems.reduce(
-      (sum, i) => sum.plus(new Decimal(i.taxAmount)),
-      new Decimal(0)
-    );
+    lineItems.forEach((item, index) => {
+      const taxed = computation.lines[index];
+      item.taxPercent = taxed?.taxPercent ?? 0;
+      item.taxAmount = taxed?.tax ?? 0;
+    });
 
-    const total = subtotal.plus(taxTotal);
+    const taxTotal = roundMoney(computation.taxTotal);
+    // In INCLUSIVE mode the line totals already contain the tax, so the net
+    // subtotal is the provider's (gross − tax) and adding the tax back lands on
+    // the gross. In EXCLUSIVE mode the line totals are net and tax is added.
+    const netSubtotal = taxMode === 'INCLUSIVE' ? roundMoney(computation.subtotal) : subtotal;
+    const total = roundMoney(netSubtotal.plus(taxTotal));
+    const taxWarnings = computation.warnings.slice();
 
     // ── Margin totals + floor guardrail (feature 2) ──────────────────────────
     // Revenue basis for margin is the pre-tax subtotal (sum of line totals).
@@ -568,7 +638,7 @@ export class CpqPricingEngine {
 
     return {
       items: lineItems,
-      subtotal: subtotal.toNumber(),
+      subtotal: netSubtotal.toNumber(),
       discountTotal: discountTotal.toNumber(),
       taxTotal: taxTotal.toNumber(),
       total: total.toNumber(),
@@ -582,6 +652,9 @@ export class CpqPricingEngine {
       exchangeRate,
       baseTotal,
       priceBookId: resolvedPriceBookId,
+      taxJurisdiction: jurisdiction,
+      taxMode,
+      taxWarnings,
     };
   }
 

@@ -26,8 +26,6 @@ Current implementation sources:
 
 - `services/crm-service/src/services/accounts.service.ts`
 - `services/crm-service/src/services/contacts.service.ts`
-- `services/accounts-service`
-- `services/contacts-service`
 - `services/metadata-service`
 - `services/data-service`
 

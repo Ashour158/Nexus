@@ -6,7 +6,6 @@ $services = @(
     @{ Name = "cadence-service"; Port = 3018 },
     @{ Name = "chatbot-service"; Port = 3017 },
     @{ Name = "comm-service"; Port = 3009 },
-    @{ Name = "contacts-service"; Port = 3041 },
     @{ Name = "crm-service"; Port = 3001 },
     @{ Name = "data-service"; Port = 3015 },
     @{ Name = "deals-service"; Port = 3042 },

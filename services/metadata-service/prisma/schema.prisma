@@ -80,6 +80,7 @@ model ValidationRule {
   createdAt    DateTime @default(now())
 
   @@index([tenantId, objectType])
+  @@unique([tenantId, objectType, name])
   @@unique([id, tenantId])
 }
 
@@ -342,6 +343,7 @@ model PageLayout {
   rules            LayoutRule[]
 
   @@index([tenantId, module])
+  @@unique([tenantId, module, name])
   @@unique([id, tenantId])
 }
 
@@ -364,6 +366,7 @@ model LayoutRule {
   updatedAt    DateTime @updatedAt
 
   @@index([tenantId, layoutId])
+  @@unique([tenantId, layoutId, name])
   @@unique([id, tenantId])
 }
 
@@ -478,5 +481,74 @@ model CustomButton {
 
   @@index([tenantId, module, placement])
   @@index([tenantId, module, isActive])
+  @@unique([id, tenantId])
+}
+// ─── Environments and promotion (sandbox → production) ──────────────────────
+// Every tenant has exactly one production environment and at least one
+// non-production environment. Metadata changes are staged in a non-production
+// environment as MetadataChange rows and reach production only through a
+// reviewed MetadataPromotion, so production is never edited directly and every
+// change that lands has a diff, an approver and a timestamp.
+model Environment {
+  id        String   @id @default(cuid())
+  tenantId  String
+  name      String
+  // production | non_production
+  kind      String
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@unique([id, tenantId])
+}
+
+model MetadataChange {
+  id            String   @id @default(cuid())
+  tenantId      String
+  environmentId String
+  // customField | validationRule | pageLayout | layoutRule
+  objectType    String
+  // natural key of the object inside its type, e.g. "contact.email"
+  objectKey     String
+  // create | update | delete
+  operation     String
+  before        Json?
+  after         Json?
+  // hash of the production row this change was computed against, for drift
+  baseHash      String?
+  // pending | promoted | discarded | reverted
+  status        String   @default("pending")
+  promotionId   String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([tenantId, environmentId, status])
+  @@index([promotionId])
+  @@unique([id, tenantId])
+}
+
+model MetadataPromotion {
+  id                String    @id @default(cuid())
+  tenantId          String
+  sourceEnvironment String
+  targetEnvironment String
+  // requested | approved | rejected | applied | reverted
+  status            String    @default("requested")
+  diff              Json      @default("[]")
+  changeIds         String[]  @default([])
+  requestedBy       String
+  requestedAt       DateTime  @default(now())
+  approvedBy        String?
+  approvedAt        DateTime?
+  rejectedBy        String?
+  rejectedAt        DateTime?
+  rejectionReason   String?
+  appliedBy         String?
+  appliedAt         DateTime?
+  revertedAt        DateTime?
+  revertedBy        String?
+
+  @@index([tenantId, status])
   @@unique([id, tenantId])
 }

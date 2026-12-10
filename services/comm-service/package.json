@@ -13,6 +13,7 @@
     "db:migrate": "prisma migrate deploy"
   },
   "dependencies": {
+    "@fastify/jwt": "^8.0.0",
     "@fastify/rate-limit": "^9.1.0",
     "@nexus/kafka": "workspace:*",
     "@nexus/service-utils": "workspace:*",

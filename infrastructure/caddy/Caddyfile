@@ -16,5 +16,35 @@
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 	}
 
+	# Service-to-service routes are never public. This is the SECOND control, not
+	# the first: the Next.js middleware in apps/web refuses the same shapes, and
+	# it stays the first line. Do not read this block as the reason the surface is
+	# closed and delete the middleware test - it is here so that a middleware
+	# regression does not silently open an API that is gated by a shared secret.
+	#
+	# ([^/]+/)* rather than [^/]+: the depth is not fixed. /api/v1/internal/x and
+	# /api/v1/foo/internal/x must both be refused, and so must a bare
+	# /api/internal/... with no version segment.
+	#
+	# The negatives matter as much as the positives: a matcher that is too broad
+	# takes the product down at the edge and looks like a routing problem rather
+	# than a security rule. /api/v1/internal-docs and anything containing the word
+	# without it being a path segment must still reach the proxy, which is why the
+	# pattern anchors on a segment boundary before and after.
+	#
+	# 404, not 403: a 404 does not confirm the path exists.
+	@internal path_regexp internal (?i)^/(api|bff)/([^/]+/)*internal(/|$)
+	respond @internal 404
+
+	# The same surface reached without a prefix. billing-service registers
+	# /internal/entitlements with prefix: '/internal', deliberately outside its
+	# /api/v1/billing prefix, so the prefixed matcher above, the nginx rule and the
+	# Next.js middleware all pass it through. Every service port binds to 127.0.0.1
+	# today and only this edge is public, so it is not reachable from the internet -
+	# but the edge should refuse the shape regardless of which service it was meant
+	# for, and that costs one matcher.
+	@internal_bare path_regexp internal_bare (?i)^/internal(/|$)
+	respond @internal_bare 404
+
 	reverse_proxy web:3000
 }

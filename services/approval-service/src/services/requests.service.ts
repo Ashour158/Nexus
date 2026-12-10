@@ -1,4 +1,5 @@
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
+import { BusinessRuleError, NexusError } from '@nexus/service-utils';
 import type { ApprovalPrisma } from '../prisma.js';
 import type { Prisma } from '../../../../node_modules/.prisma/approval-client/index.js';
 import { resolveManager, resolveRoleApprover } from './approver-resolver.js';
@@ -126,6 +127,35 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
       const resolvedApprovers = await Promise.all(
         steps.map((step) => resolveStepApprover(step, tenantId, requestedBy))
       );
+
+      // Approver integrity (Agent 5 hardening). A policy whose ROLE/MANAGER step
+      // cannot be resolved used to fall back to `requestedBy`, which silently made
+      // the requester their own approver — an approval that approves itself is
+      // worse than a failed one. Refuse it loudly instead, naming the step.
+      // An explicit `approverId` equal to the requester is refused for the same
+      // reason. Set APPROVAL_ALLOW_UNRESOLVED_APPROVER=true to restore the old
+      // fallback while a tenant's policies are being fixed.
+      if (process.env.APPROVAL_ALLOW_UNRESOLVED_APPROVER !== 'true') {
+        const broken = steps
+          .map((step, i) => ({ step, i, resolved: resolvedApprovers[i] }))
+          .filter(({ step, resolved }) => !resolved || (!step.approverId && resolved === requestedBy) || step.approverId === requestedBy);
+        if (broken.length > 0) {
+          const detail = broken
+            .map(({ step, i, resolved }) => {
+              const what = step.approverType === 'ROLE'
+                ? `role "${step.role}" could not be resolved`
+                : step.approverType === 'MANAGER'
+                  ? `the manager of ${requestedBy} could not be resolved`
+                  : 'no approver was named';
+              return `step ${i + 1} (${step.approverType}): ${what}${resolved ? `, resolved to the requester (${resolved})` : ''}`;
+            })
+            .join('; ');
+          throw new BusinessRuleError(
+            `This approval policy cannot start: ${detail}. Name a real approver, or make sure the role/manager lookup can find one, then try again.`,
+            { code: 'APPROVER_UNRESOLVED', steps: broken.map((b) => b.i) }
+          );
+        }
+      }
       const created = await prisma.$transaction(async (tx) => {
         const req = await tx.approvalRequest.create({
           data: {
@@ -246,6 +276,15 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
         include: { steps: { orderBy: { order: 'asc' } } },
       });
       if (!req || req.status !== 'PENDING') return null;
+      // Self-approval guard: whoever raised a request may never decide it, even if
+      // a policy (or a stale step row) lists them as an approver.
+      if (req.requestedBy === approverId) {
+        throw new NexusError(
+          'SELF_APPROVAL',
+          'You raised this request, so you cannot approve or reject it. Ask another approver to decide.',
+          403
+        );
+      }
       const pendingStep = req.steps.find(
         (s) => s.status === 'PENDING' && s.approverId === approverId
       );
@@ -350,6 +389,15 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
         include: { steps: { orderBy: { order: 'asc' } } },
       });
       if (!req || req.status !== 'PENDING') return null;
+      // Self-approval guard: whoever raised a request may never decide it, even if
+      // a policy (or a stale step row) lists them as an approver.
+      if (req.requestedBy === approverId) {
+        throw new NexusError(
+          'SELF_APPROVAL',
+          'You raised this request, so you cannot approve or reject it. Ask another approver to decide.',
+          403
+        );
+      }
       const pendingStep = req.steps.find(
         (s) => s.status === 'PENDING' && s.approverId === approverId
       );

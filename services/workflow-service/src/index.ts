@@ -26,6 +26,7 @@ import { startScheduleTrigger } from './services/schedule-trigger.js';
 import { startJourneyEnrollmentConsumer } from './consumers/journey-enrollment.consumer.js';
 import { startJourneyScheduler } from './services/journey-engine.js';
 import { startScheduledActionPoller } from './services/scheduled-actions.service.js';
+import { startRuleScheduler } from './services/rule-scheduler.js';
 import { startEscalationPoller } from './services/escalation.js';
 import { startRecordScoringConsumer } from './consumers/record-scoring.consumer.js';
 import { createExecutionsService } from './services/executions.service.js';
@@ -173,6 +174,11 @@ setInterval(async () => {
     app.log.warn({ err }, 'Paused execution poll failed');
   }
 }, 30_000);
+
+// Fire recurring-schedule automation rules (triggerType === 'schedule'). Claims
+// each due occurrence atomically, so a restart or a second replica cannot
+// double-run it. Tick interval: WORKFLOW_RULE_SCHEDULE_TICK_MS (default 30 s).
+startRuleScheduler(prisma, producer, app.log);
 
 // Scan active SLA definitions for breaches (poll every 60 s)
 startSlaScanner(prisma, app.log, 60_000, producer);

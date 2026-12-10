@@ -5,6 +5,7 @@ import type { NexusProducer } from '@nexus/kafka';
 import type { ApprovalPrisma } from '../prisma.js';
 import { createPoliciesService } from '../services/policies.service.js';
 import { createRequestsService } from '../services/requests.service.js';
+import { buildApprovalTimeline, renderApprovalTimelineText } from '../services/timeline.js';
 
 const IdSchema = z.object({ id: z.string().cuid() });
 const QuerySchema = z.object({
@@ -104,6 +105,28 @@ export async function registerRequestsRoutes(
       const data = await requests.getRequest(user.tenantId, id);
       if (!data) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: request.id } });
       return reply.send({ success: true, data });
+    }
+  );
+
+  // Readable history of one request: who it went to, what each approver did, what
+  // is still outstanding. `?format=text` returns the version a human reads.
+  app.get(
+    '/api/v1/approval/requests/:id/timeline',
+    { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
+    async (request, reply) => {
+      const { id } = IdSchema.parse(request.params);
+      const q = z.object({ format: z.enum(['json', 'text']).default('json') }).parse(request.query);
+      const user = (request as any).user as { tenantId: string };
+      const data = await requests.getRequest(user.tenantId, id);
+      if (!data) {
+        return reply
+          .code(404)
+          .send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: request.id } });
+      }
+      if (q.format === 'text') {
+        return reply.type('text/plain; charset=utf-8').send(renderApprovalTimelineText(data as never));
+      }
+      return reply.send({ success: true, data: { timeline: buildApprovalTimeline(data as never) } });
     }
   );
 

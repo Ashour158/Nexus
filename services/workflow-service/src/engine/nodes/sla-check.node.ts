@@ -17,7 +17,7 @@ import type { ExecutionContext, NodeResult, WorkflowEdge, WorkflowNode } from '.
  *   When the workflow does not model branches (no matching labelled edge),
  *   `nextNodeId` is left `undefined` so the executor follows the default
  *   unconditional edge — preserving the previous linear behaviour.
- *   Fail-open: on any error we assume within-SLA and select the safe edge.
+ *   Fail-closed: on any error the node throws rather than reporting within-SLA.
  */
 function selectSlaEdge(
   nodeId: string,
@@ -47,49 +47,39 @@ export async function handleSlaCheckNode(
     slaId?: string;
   };
 
-  const slaServiceUrl = process.env.SLA_SERVICE_URL ?? process.env.WORKFLOW_SERVICE_URL ?? 'http://localhost:3007/api/v1';
+  // Fail closed. This node used to call this service's own /sla/check over HTTP
+  // with the mesh token as a Bearer; the route requires a user JWT, so every
+  // call was 401'd, the catch below assumed within-SLA, and the "within" edge was
+  // taken every time. A breached SLA therefore never fired its branch and nothing
+  // looked wrong. The evaluator is handed in by the executor now, and when it
+  // cannot answer the node raises an error that names the node, the SLA and the
+  // entity rather than reporting a pass it did not check.
+  const sla = context.sla;
+  if (!sla) {
+    throw new Error(
+      `SLA_CHECK node "${node.id}" has no SLA evaluator on its execution context; refusing to report within-SLA without checking (entity ${cfg.entityType ?? '?'}/${cfg.entityId ?? '?'})`
+    );
+  }
 
   try {
-    const url = new URL(`${slaServiceUrl}/sla/check`);
-    url.searchParams.set('entityType', cfg.entityType ?? '');
-    url.searchParams.set('entityId', cfg.entityId ?? '');
-    if (cfg.slaId) url.searchParams.set('slaId', cfg.slaId);
-
-    const res = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}`,
-        'x-tenant-id': context.tenantId,
-      },
-    });
-
-    if (!res.ok) {
-      // Fail-open: assume within SLA and take the safe edge.
-      return {
-        nextNodeId: selectSlaEdge(node.id, edges, true),
-        output: {
-          withinSla: true,
-          warning: `SLA service unavailable (${res.status}); assuming within SLA`,
-        },
-      };
-    }
-
-    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    const withinSla = data.withinSla !== false; // default true unless explicitly false
+    const result = await sla.checkSla(
+      context.tenantId,
+      cfg.entityType ?? '',
+      cfg.entityId ?? '',
+      cfg.slaId
+    );
     return {
-      nextNodeId: selectSlaEdge(node.id, edges, withinSla),
+      nextNodeId: selectSlaEdge(node.id, edges, result.withinSla),
       output: {
-        withinSla,
-        breaches: data.breaches ?? [],
+        withinSla: result.withinSla,
+        breaches: result.breaches ?? [],
       },
     };
   } catch (err) {
-    // Fail-open on network errors: assume within SLA, take the safe edge.
-    return {
-      nextNodeId: selectSlaEdge(node.id, edges, true),
-      output: {
-        withinSla: true,
-        warning: err instanceof Error ? err.message : 'SLA check failed; assuming within SLA',
-      },
-    };
+    // No pass is reported when the check did not run: an SLA branch that reads
+    // "within" because the evaluator failed is how breaches go unnoticed.
+    throw new Error(
+      `SLA_CHECK node "${node.id}" could not evaluate ${cfg.entityType ?? '?'}/${cfg.entityId ?? '?'}: ${err instanceof Error ? err.message : String(err)}`
+    );
   }
 }

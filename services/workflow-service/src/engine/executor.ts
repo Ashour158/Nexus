@@ -2,6 +2,7 @@ import type { NexusProducer } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
 import type { ExecutionContext, NodeResult, WorkflowEdge, WorkflowNode } from './types.js';
 import { createRunLog, type RunLog } from '../services/run-log.js';
+import { createSlaService } from '../services/sla.service.js';
 import { handleActionNode } from './nodes/action.node.js';
 import { handleApprovalRequestNode } from './nodes/approval-request.node.js';
 import { handleAssignNode } from './nodes/assign.node.js';
@@ -80,6 +81,7 @@ export class WorkflowExecutor {
       triggerPayload: (execution.triggerPayload ?? {}) as Record<string, unknown>,
       currentNodeId,
       producer: this.producer,
+      sla: createSlaService(this.prisma, this.producer),
     };
 
     const visitedCount = new Map<string, number>();

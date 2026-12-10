@@ -25,7 +25,13 @@ import {
   isRouteAuthorizationEnabled,
   resolveRouteRequirement,
 } from './route-authorization.js';
-import { auditResourceForPath, createAuditTrail, isAuditTrailEnabled, isMutatingMethod } from './audit-trail.js';
+import {
+  auditResourceForPath,
+  createAuditTrail,
+  isAuditTrailEnabled,
+  isMutatingMethod,
+  registerAuditTrailShutdown,
+} from './audit-trail.js';
 import { registerBodyGuards } from './input-guard.js';
 import { isInternalServiceRoute, pathOnly } from './internal-service-route.js';
 
@@ -515,6 +521,11 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
   // recorded. Publishing never fails the customer's request; gaps are logged and
   // counted (see audit-trail.ts).
   const auditTrail = createAuditTrail({ logger: app.log, enabled: isAuditTrailEnabled() });
+  // A deploy or a container restart would otherwise discard whatever is still
+  // queued: the process exits and the trail has a hole nothing counted and
+  // nothing logged. Fastify awaits this hook inside close(), so the flush
+  // finishes before startService reaches process.exit (see audit-trail.ts).
+  registerAuditTrailShutdown(app, auditTrail);
 
   app.addHook('onResponse', async (request, reply) => {
     if (!auditTrail.enabled) return;

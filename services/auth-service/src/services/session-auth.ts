@@ -2,6 +2,8 @@ import type { FastifyRequest } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { NotFoundError, ROLE_PERMISSIONS, runCrossTenant, UnauthorizedError, ValidationError } from '@nexus/service-utils';
 import type { AuthPrisma } from '../prisma.js';
+import { withAuthEmail } from '../lib/email-scope.js';
+import { runInTenantScope } from '@nexus/service-utils';
 import { verifyKeycloakAccessToken } from '../lib/keycloak.js';
 import { hashPassword, validatePasswordStrength, verifyPassword } from '@nexus/security';
 import { randomToken } from '../lib/crypto-utils.js';
@@ -46,6 +48,21 @@ export interface MfaChallengeResult {
 
 export type AuthResult = LoginResult | MfaChallengeResult;
 
+/**
+ * The unscoped client, for the lookups that run before a tenant is known. Set
+ * once at startup (src/index.ts). Every use below wraps it in withAuthEmail, so
+ * the policy admits only the rows for the email being resolved.
+ */
+let rawPrismaRef: AuthPrisma | null = null;
+
+export function useRawPrismaForAuthLookups(client: AuthPrisma): void {
+  rawPrismaRef = client;
+}
+
+function rawLookupClient(fallback: AuthPrisma): AuthPrisma {
+  return rawPrismaRef ?? fallback;
+}
+
 export async function loginWithKeycloak(
   keyStore: JwksKeyStore,
   prisma: AuthPrisma,
@@ -72,7 +89,9 @@ export async function loginWithKeycloak(
     throw new UnauthorizedError('Keycloak token carries no tenant_id claim');
   }
 
-  const tenant = await prisma.tenant.findUnique({ where: { slug: tenantSlug } });
+  // Tenant comes from the token claim, so it is known before any tenant row is
+  // touched; Tenant itself is a global table and is read on the raw client.
+  const tenant = await rawLookupClient(prisma).tenant.findUnique({ where: { slug: tenantSlug } });
 
   if (!tenant) {
     throw new NotFoundError('Tenant', tenantSlug);
@@ -87,7 +106,7 @@ export async function loginWithKeycloak(
     (typeof claims.given_name === 'string' && claims.given_name) || email.split('@')[0] || 'User';
   const lastName = (typeof claims.family_name === 'string' && claims.family_name) || '';
 
-  const user = await prisma.user.upsert({
+  const user = await runInTenantScope({ tenantId: tenant.id }, () => prisma.user.upsert({
     where: { keycloakId },
     create: {
       tenantId: tenant.id,
@@ -103,10 +122,10 @@ export async function loginWithKeycloak(
       lastName,
       lastLoginAt: new Date(),
     },
-  });
+  }));
 
   // Check MFA
-  return finalizeSession(keyStore, prisma, user, meta);
+  return runInTenantScope({ tenantId: tenant.id }, () => finalizeSession(keyStore, prisma, user, meta));
 }
 
 /**
@@ -147,7 +166,10 @@ export async function loginWithPassword(
     }
     where.tenantId = tenant.id;
   }
-  const user = await prisma.user.findFirst({ where });
+  // No tenant is known yet: the row is found through the email-keyed policy.
+  const user = await withAuthEmail(rawLookupClient(prisma), normalizedEmail, (tx) =>
+    tx.user.findFirst({ where })
+  );
   // Uniform error + a verify against a dummy hash to reduce timing/user-enumeration signal.
   if (!user || !user.passwordHash) {
     await verifyPassword(password, '$2b$10$0000000000000000000000000000000000000000000000000000').catch(() => false);
@@ -159,9 +181,11 @@ export async function loginWithPassword(
   }
 
   ((request as any).requestContext as { set: (key: string, value: string) => void }).set('tenantId', user.tenantId);
-  await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
-
-  return finalizeSession(keyStore, prisma, user, meta);
+  // From here the tenant is known, so every write runs inside it.
+  return runInTenantScope({ tenantId: user.tenantId, userId: user.id }, async () => {
+    await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
+    return finalizeSession(keyStore, prisma, user, meta);
+  });
 }
 
 /** A workspace an email belongs to — the shape the login picker consumes. */
@@ -184,10 +208,12 @@ export async function listWorkspacesForEmail(
 ): Promise<WorkspaceRef[]> {
   const normalizedEmail = email.toLowerCase().trim();
   if (!normalizedEmail) return [];
-  const users = await prisma.user.findMany({
-    where: { email: normalizedEmail, isActive: true },
-    select: { tenant: { select: { id: true, slug: true, name: true } } },
-  });
+  const users = await withAuthEmail(rawLookupClient(prisma), normalizedEmail, (tx) =>
+    tx.user.findMany({
+      where: { email: normalizedEmail, isActive: true },
+      select: { tenant: { select: { id: true, slug: true, name: true } } },
+    })
+  );
   return users
     .map((u) => u.tenant)
     .filter((t): t is { id: string; slug: string; name: string } => Boolean(t))

@@ -412,6 +412,20 @@ jobs:
             exit 1
           fi
           bash "$f"
+      # The internal-call gate lives here rather than in its own workflow. A
+      # separate job cannot be added to main's required checks without repo-owner
+      # admin the connected account does not have, so as a job of its own it was
+      # advisory; Tests is required, so inside it the gate blocks. Same reasoning
+      # as the migration replay gate below, and the same end state: one place a
+      # red mesh-credential check can be seen.
+      #
+      # Plain Node, no dependencies, no install: about a second, and it cannot be
+      # blocked by a lockfile problem. It fails the build when a service sends
+      # INTERNAL_SERVICE_TOKEN as an Authorization: Bearer credential, which is
+      # always a bug - user-JWT routes answer 401, and callers that read a 401 as
+      # "no data" fail silently, which is how cadence emails stopped being sent.
+      - name: Internal-call gate (mesh token never as a Bearer credential)
+        run: node scripts/check-internal-calls.mjs --check
       # The migration replay gate used to be its own job. It was never added to
       # main's required checks, so it was advisory: a red gate blocked nothing.
       # It runs here instead, inside a job that is already required, because a

@@ -30,6 +30,7 @@ vi.mock('../../services/crm-service/src/lib/sharing.js', () => ({
 import { registerImportRoutes } from '../../services/data-service/src/routes/import.routes.js';
 import { registerContactsRoutes } from '../../services/crm-service/src/routes/contacts.routes.js';
 import { registerAccountsRoutes } from '../../services/crm-service/src/routes/accounts.routes.js';
+import { registerCoreLoopRoutes } from '../../services/crm-service/src/routes/core-loop.routes.js';
 
 const require = createRequire(import.meta.url);
 void require;
@@ -211,6 +212,7 @@ async function createHarness(): Promise<Harness> {
   await registerImportRoutes(app as never, prisma, producer as never);
   await registerContactsRoutes(app as never, prisma, producer as never);
   await registerAccountsRoutes(app as never, prisma, producer as never);
+  await registerCoreLoopRoutes(app as never, prisma, producer as never);
   await app.ready();
 
   return { app, published, tables, close: async () => { await app.close(); } };
@@ -344,6 +346,93 @@ describe('e2e: CSV import', () => {
     expect(
       deals.map((d) => d.name),
       `import job ${jobId} reported imported=${String(job.imported)} but the deal store holds ${deals.length} deals`
+    ).toEqual(['Acme renewal', 'Globex new logo']);
+  });
+});
+
+describe('e2e: the CRM core-loop write paths', () => {
+  let harness: Harness;
+
+  beforeEach(async () => {
+    harness = await createHarness();
+  });
+
+  afterEach(async () => {
+    await harness.close();
+  });
+
+  it('POST /contacts/bulk creates contacts the CRM read path returns', async () => {
+    const res = await harness.app.inject({
+      method: 'POST',
+      url: '/api/v1/contacts/bulk',
+      payload: {
+        contacts: [
+          { firstName: 'Ada', lastName: 'Lovelace', email: 'ada@example.com' },
+          { firstName: 'Grace', lastName: 'Hopper', email: 'grace@example.com' },
+        ],
+      },
+    });
+    expect([200, 201]).toContain(res.statusCode);
+
+    const list = await harness.app.inject({ method: 'GET', url: '/api/v1/contacts?limit=50' });
+    expect(list.statusCode).toBe(200);
+    const body = JSON.parse(list.payload);
+    const rows = (Array.isArray(body.data) ? body.data : Array.isArray(body.data?.data) ? body.data.data : []) as Array<{ email?: string }>;
+    expect(
+      rows.map((r) => r.email).sort(),
+      `POST /contacts/bulk replied ${res.statusCode} but the CRM contacts read path returned ${rows.length} records`
+    ).toEqual(['ada@example.com', 'grace@example.com']);
+  });
+
+  it('POST /accounts/bulk creates accounts the CRM read path returns', async () => {
+    const res = await harness.app.inject({
+      method: 'POST',
+      url: '/api/v1/accounts/bulk',
+      payload: {
+        accounts: [
+          { name: 'Analytical Engines', website: 'https://analytical.example' },
+          { name: 'Compilers Inc', website: 'https://compilers.example' },
+        ],
+      },
+    });
+    expect([200, 201]).toContain(res.statusCode);
+
+    const list = await harness.app.inject({ method: 'GET', url: '/api/v1/accounts?limit=50' });
+    expect(list.statusCode).toBe(200);
+    const body = JSON.parse(list.payload);
+    const rows = (Array.isArray(body.data) ? body.data : Array.isArray(body.data?.data) ? body.data.data : []) as Array<{ name?: string }>;
+    expect(
+      rows.map((r) => r.name).sort(),
+      `POST /accounts/bulk replied ${res.statusCode} but the CRM accounts read path returned ${rows.length} records`
+    ).toEqual(['Analytical Engines', 'Compilers Inc']);
+  });
+
+  it('POST /deals/import creates deals that are readable back', async () => {
+    // A pipeline and a stage have to exist for an imported deal to land in one.
+    harness.tables.pipeline.push({
+      id: 'cpipeline0000000000000001', tenantId: TENANT, name: 'Sales', isDefault: true, createdAt: new Date(),
+    });
+    harness.tables.stage.push({
+      id: 'cstage000000000000000001', tenantId: TENANT, pipelineId: 'cpipeline0000000000000001',
+      name: 'Discovery', order: 1, probability: 10, createdAt: new Date(),
+    });
+
+    const res = await harness.app.inject({
+      method: 'POST',
+      url: '/api/v1/deals/import',
+      payload: {
+        rows: [
+          { name: 'Acme renewal', amount: 42000 },
+          { name: 'Globex new logo', amount: 18000 },
+        ],
+      },
+    });
+    expect([200, 201]).toContain(res.statusCode);
+
+    const deals = harness.tables.deal;
+    expect(
+      deals.map((d) => d.name).sort(),
+      `POST /deals/import replied ${res.statusCode} but the deal store holds ${deals.length} deals`
     ).toEqual(['Acme renewal', 'Globex new logo']);
   });
 });

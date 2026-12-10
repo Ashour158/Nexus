@@ -15,7 +15,7 @@
  * exercised.
  */
 import Fastify, { type FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { checkDatabase, PERMISSIONS, registerHealthRoutes } from '@nexus/service-utils';
 import { registerAuditRoutes } from '../routes/audit.routes.js';
 import { registerExportRoutes } from '../routes/export.routes.js';

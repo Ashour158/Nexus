@@ -1,6 +1,6 @@
 # Nexus: ultimate goals and the standard each surface must meet
 
-Written 10 December 2026 against `main` at `9b4cded`. The code audit read `37a3505` and `7fbec75`, so where a file is named, the audit read it at one of those two commits and later merges have not been re-read. Deadline: Thursday 17 December 2026. Excluded by instruction, and kept out of every list in this document: marketing, AI, the mobile app.
+Written 10 December 2026 against `main` at `9b4cded`, and re-cut the same day against `main` at `64fa171`. The original code audit read `37a3505` and `7fbec75`, so where a file is named and the claim was not re-read, the audit read it at one of those two commits. Every number this re-cut changed was measured at `64fa171` and says so. Deadline: Thursday 17 December 2026. Excluded by instruction, and kept out of every list in this document: marketing, AI, the mobile app.
 
 How to read this.
 
@@ -38,13 +38,13 @@ What is not a goal, now or in this document: marketing automation, AI features, 
 
 ## 2. Where Nexus stands today
 
-Four lists. Nothing here is softened, and nothing is left out because it reads badly.
+Five lists, then what landed today and what it does not prove. Nothing here is softened, and nothing is left out because it reads badly.
 
-> **The one that decides the rest.** Tenant isolation is not wired. Deployed as configured, every list is empty and every save fails. With the policies skipped, there is no database-level isolation at all. Every other claim in this document is read in that light.
+> **The one that decides the rest.** The deploy takes a tenant-isolation posture per database, `off`, `role-only`, `policies` or `enforced`, and the posture defaults to off. With it off nothing in the database refuses a cross-tenant query, so the only control is the `where` clause in application code, and twenty-two of the twenty-nine live services that touch tenant data bind no tenant at all. A cross-tenant probe sweep across all twenty-nine, with enforcement off, is the number that decides whether 17 December holds. Every other claim in this document is read in that light.
 
 ### Works
 
-- **The service map is real and its owners are clear.** 39 service directories, 30 of them with their own database. crm owns 57 models and 71 routes, finance 50 and 72, metadata 24 and 64, workflow 25 with 8 Kafka consumers, auth 18 and 51, deals 15 and 9.
+- **The service map is real and its owners are clear.** 37 service directories, 33 of them with their own schema. crm owns 57 models, finance 50, metadata 27, workflow 25 with its consumers, auth 18, deals 15.
 - **The workflow engine executes.** `workflow-service/src/engine/executor.ts` (392 lines) walks nodes and edges with a cycle cap of 100, persists `WorkflowStep` rows, supports pause, resume, fork and join, and `resumeFromApproval` claims `PAUSED` to `RUNNING` with a conditional `updateMany`, so a duplicate approval cannot resume the same run twice. 18 node types are dispatched.
 - **Blueprint and process validation executes, and it is a hard dependency.** `crm-service/src/services/deals.service.ts:1197` calls `lib/blueprint-client.ts:181` on every stage move. With blueprint down, a move into a won or lost stage is always refused, and any other move is refused unless a 45 second in-process cache positively knows the transition has no blueprint (`blueprint-client.ts:145-172`).
 - **The metadata engine executes.** Formula engine at 631 lines, custom records, page layouts, custom modules, custom buttons that publish `custom_button.workflow.trigger`.
@@ -52,9 +52,22 @@ Four lists. Nothing here is softened, and nothing is left out because it reads b
 - **CPQ executes.** `finance-service/src/cpq/pricing-engine.ts` (966 lines), tax engine 355, quote versioning 272, discount approvals 240, with a handoff to approval-service.
 - **Approvals execute.** `requests.service.ts` (586 lines) with ordered steps and all/any/N-of-M quorum, an approver resolver, and an escalation worker.
 - **Territories execute.** `rule-engine.ts` (182 lines) behind an internal route; CRM calls it on deal create as fail-open enrichment and publishes `deal.assigned` when the owner changes.
-- **The isolation policy SQL is correct.** Proven on a real PostgreSQL 16 as a non-owner role: tenant A sees its own row and only its own row, a cross-tenant read by id returns zero rows, a cross-tenant insert is rejected with `42501`, and with no tenant bound every select returns zero rows and every insert fails. The policy SQL is not the problem; the missing plumbing was.
-- **The tenant scope primitive exists on main** (merged as #36, `9b4cded`). `packages/service-utils/src/tenant-scope.ts` binds a tenant per request, runs every model and raw operation inside a transaction that first sets `app.current_tenant_id` transaction-locally, and throws rather than returning empty when no tenant is in scope. The `$transaction` path sets the tenant as its first statement inside the caller's transaction, which was a real defect found by the first wiring.
+- **The isolation policy SQL is correct.** Proven on a real PostgreSQL 16 as a non-owner role: tenant A sees its own row and only its own row, a cross-tenant read by id returns zero rows, a cross-tenant insert is rejected with `42501`, and with no tenant bound every select returns zero rows and every insert fails. The policy SQL is not the problem; the missing plumbing is.
+- **The tenant scope primitive exists on main** (merged as #36, `9b4cded`). `packages/service-utils/src/tenant-scope.ts` binds a tenant per request, runs every model and raw operation inside a transaction that first sets `app.current_tenant_id` transaction-locally, and throws rather than returning empty when no tenant is in scope. The `$transaction` path sets the tenant as its first statement inside the caller's transaction, which was a real defect found by the first wiring. Four services use it on main: auth, crm, portal and ticket. chatbot and comm use it on their public routes only. activities' wiring is delivered and held behind the pool defect recorded below, so on main it is not yet the fifth.
 - **The ticket service is wired and proven.** 23 tests green on a clean tree at `d0bb837` plus the enrichment patch: 8 unit, 5 isolation, 10 through the real ticket HTTP API as the non-owner role. Negative control: drop the wiring and 2 of the 4 API tests fail, the create returns 500 on `42501` and the list comes back empty. That is the production symptom this fixes.
+- **Login under enforced isolation has a policy and a test.** `auth-service/src/lib/email-scope.ts` opens one transaction, binds the normalised email to `app.auth_email` transaction-locally, and runs the lookup inside it; `20261211150000_auth_email_lookup_policy` admits exactly the `User` rows whose email equals that setting, and an empty email binds an empty string that the policy's `NULLIF` turns into NULL, so it admits nothing. The workspace picker goes through the same path. Not yet run on a host with policies installed.
+- **Cadence email steps reach the contact.** `cadence-service/src/services/queue.service.ts` calls CRM's internal recipient route with `x-service-token` and `x-tenant-id`. A 404 is a skip, anything else throws, so the step fails and retries instead of recording a clean `SKIPPED` with "no email found".
+- **Analytics-backed reports and scheduled reports use the internal routes.** `reporting-service/src/lib/report-engine.ts` calls `/api/v1/internal/analytics/*` and CRM's `/api/v1/internal/reporting/query` with the service token and `x-tenant-id`, and a failure throws instead of returning empty rows that look healthy. A scheduled run is no longer deals-only.
+- **One `deal.created` per create.** `createDeal` publishes through the outbox and nothing else (`deals.service.ts`), the workflow trigger consumer claims one execution per (workflow, event id) on a unique index in the execution row, and the notification consumer dedupes on `deal.created:<dealId>:<recipient>`.
+- **A new deal is not blank.** `crm-service/src/consumers/engagement-timeline.consumer.ts` consumes the deals topic and writes the `Activity` rows the timeline reads, keyed `deal:<id>:created` and `deal:<id>:stage:<from>:<to>:<at>`, so a republished event adds no second entry, and `deal.created` is in the deal consumer's handled set.
+- **The internal service token is one secret with one verifier.** `packages/service-utils/src/internal-service-token.ts` is the only place the comparison is written, `scripts/check-internal-token-compare.mjs` fails when a file outside the allowlist reads the variable and when the verifier would pass with no token configured, and the allowlist is a ratchet that names the 54 files still reading it directly.
+- **Every service can build its own database from its own migrations.** `scripts/db/migration-replay-gate.sh` creates an empty database, runs `prisma migrate deploy` the way the host does, and diffs the result against that service's datamodel: 30 green, 0 allowlisted, 3 skipped, measured on merged main after `b68b4ed`. `scripts/db/migration-replay-allowlist.txt` is the burndown, and the gate fails on a stale entry, so the list can only shrink.
+- **The restore drill restores from the artifact alone.** `scripts/db/pg-restore-drill.sh` provisions an empty scratch cluster, applies the `globals.sql` the artifact carries, and restores each dump with `pg_restore --exit-on-error --single-transaction`: 32 tables, 950,260 rows, `nexus_auth` and `nexus_ticket` both matching, RTO 6 seconds, RPO 13 seconds, merged as `5ee7db5b`. What it does not prove is below.
+- **The internal gate fails closed.** `auth-service/src/routes/internal.routes.ts` no longer returns true when no token is configured, and the test that proves it fails on the old code.
+- **The rollback path refuses rather than losing the tree.** `scripts/prod/rollback-tree.sh` refuses to reset a working tree with uncommitted changes and says why, and a recorded state that cannot be restored makes the rollback refuse instead of moving the tree somewhere else.
+- **Metadata environments and reviewed promotion are on main** (`3ff54bb`, #29). An `Environment` per tenant, `MetadataChange` and `MetadataPromotion` records, a field-by-field diff addressed by natural key, an apply that refuses an unapproved promotion, a self-approval and production that drifted after review, plus revert and discard.
+- **Public token routes are pinned.** The deal room public link, the portal token routes, comm tracking, the chatbot webhooks and the booking link through `public_booking_by_token()`, each following the shape the CSAT predicate below sets.
+- **API versioning is enforced, not documented.** `integration-service/src/api-versioning.ts` is a table in code with a hook that refuses a version outside it and an endpoint that publishes the same table, and the API key surface can be scoped, shown once and rotated.
 - **The CSAT public link is token-pinned and proven.** The policy predicate is `token = NULLIF(current_setting('app.csat_token', true), '')`, so unset, empty and non-matching all admit nothing, and each is its own test. Tenant B's valid token records an answer on B's survey while A's stays `SENT`, and a raw read with B's token returns nothing of A's.
 - **Outbound webhooks are the strongest part of the public surface.** HMAC-SHA256 signature, https-only subscribers, SSRF and private-IP block, 5 attempts with exponential backoff and jitter, 4xx (except 408 and 429) dead-lettered immediately, a delivery log, replay with the same idempotency key, and signing-secret rotation.
 - **Public API authentication is sound.** `nx_live_` tokens, tenant-bound, explicit read and write scopes, stored as a SHA-256 hash with a 12 character lookup prefix, shown once, expirable, revocable, compared in constant time, with `Idempotency-Key` replay.
@@ -63,37 +76,36 @@ Four lists. Nothing here is softened, and nothing is left out because it reads b
 ### Works, but unproven
 
 - **Everything about a real deployment.** No host exists. The tenant smoke script has only ever run against a stub stack and a fake docker shim: eight harness cases, each with the right verdict. The register, account and contact paths are checked against route schemas, not live services. The blueprint healthcheck assumes `wget` in a `node:20-alpine` image. The database bootstrap has only been run against PostgreSQL 14, not the compose version. First real run is the proof.
-- **Login.** It works today only because isolation is off. `POST /api/v1/auth/login` looks a user up by email with no tenant (`auth-service/src/routes/auth.ts:192`, `services/session-auth.ts:134` and `:188`), and `GET /api/v1/auth/workspaces` exists to answer which workspaces an email belongs to. Under enforced isolation both return nothing. A policy keyed on `app.auth_email` is designed and not built, and has no test.
-- **Four of the first five services.** crm, knowledge, activities and notes are not wired to the scoped client. Only ticket is.
+- **The auth email policy, against a real deploy.** The policy and its tests are on main and the tests fail when it is dropped. It has never run on a host with policies installed and `nexus_app` connecting, which is the only configuration that matters for sign-in.
+- **crm, portal and chatbot under enforcement.** Each has its wiring and its test on main; activities' wiring is delivered and held behind the client fix. None has run against a deployed stack with its own database at `policies`.
 - **SAML single sign-on.** Present in code (`sso.routes.ts`, passport-saml), with no end to end proof in the audit or in any CI evidence I have. **Unverified.**
 - **Interactive reports.** They forward the user's `Authorization` header and work. Under enforced isolation they have not been run.
-- **Portal.** The routes exist (`portal.routes.ts:20-58`). They cannot work once policies are on, until each gets a token-pinned policy.
 - **Forecast.** `planning-service` starts a deal-forecast consumer and a snapshot poller (`src/index.ts:73-91`), but `forecast-hierarchy.service.ts` fetches its revenue-by-rep leg from analytics with the internal token, so that leg comes back empty. The feature runs and produces an incomplete number.
 - **Email sync.** Google Gmail and Google Calendar execute. Nothing else does.
 
+### Landed today, with a limit
+
+Two things that landed today do not prove what a reader would assume from a green result. Both are recorded here rather than in a release note.
+
+- **The restore drill does not authenticate.** It proves the bytes restore and that the roles exist after `globals.sql` is applied. It never starts anything as `nexus_app`, so a role that exists and cannot log in still passes it. An app-connectivity step is being cut to close that: a `SELECT 1` to prove the connection, a tenant-bound read with a known row count to prove the data is reachable, a role that logs in and has no privilege on the tenant table as the second negative control, and the whole step running as `nexus_app` rather than the owner.
+- **The scoped client fails under pool pressure.** Prisma's interactive transactions default to a two-second `maxWait`, so a scoped request gives up waiting for a pooled connection after 2 s where the raw client queues for the 10 s `pool_timeout`. Measured with a pool of 5 and a deliberately slow count (202 ms on 1.5 million rows), 40 concurrent list requests: the old wiring returned 40 of 40, the scoped wiring returned 20 of 40 with twenty P2028 failures. At 200 concurrent the old wiring fails too, so the change moves a cliff from about 200 concurrent to about 40 rather than creating one. A `maxWait` and `timeout` fix in the shared client goes first, and nothing further is wired until it lands. The fix turns a cliff into a queue and does not make the endpoint scale, so the ceiling after it is the number to watch.
+
 ### Broken
 
-- **Tenant isolation is off, or fatal.** Nothing in application code sets the tenant. As configured, `docker-compose.prod.yml` points 30 database URLs at the non-owner role `nexus_app` and `scripts/prod/deploy.sh:243-290` installs the policies on every deploy, so a deploy in that shape ships empty lists and failed writes. Skip the policies and there is no database-level isolation at all: only application code, which 17 services bypass entirely.
-- **Cadence email steps never send.** The recipient lookup calls `GET /api/v1/contacts/:id` with `Authorization: Bearer ${INTERNAL_SERVICE_TOKEN}` (`cadence-service/src/queue.service.ts:22-50`), a random string in `.env.example:120`, against JWT-gated routes (`server.ts:387-430` only bypasses `/internal/` paths carrying a matching `x-service-token`). Result: 401, the email resolves to null, and the step is recorded `SKIPPED` with "no email found". The cadence looks like it ran.
-- **Analytics-backed reports and dashboards return empty rows and look healthy.** `lib/report-engine.ts:173-190` calls `/api/v1/analytics/*` with the internal token against permission-gated routes, gets 401, swallows it and returns empty rows. Scheduled reports have no user JWT at all, so only the `deals` dataset works (`lib/report-engine.ts:229-236`); every other dataset returns an empty result flagged degraded.
-- **One deal create publishes two events.** `createDeal` publishes `deal.created` straight to Kafka (`deals.service.ts:523`) and the Prisma extension also writes an `OutboxMessage` that outbox-relay republishes as a second `deal.created` (`crm-service/src/prisma.ts:120-160`). The producer mints a random event id per publish (`packages/kafka/src/index.ts:186`) and the outbox path uses the outbox row id, so no dedupe key can match them. The payloads differ: the direct one carries `dealId`, the outbox one does not. The workflow trigger consumer has no idempotency (`consumers/trigger.consumer.ts:73-99`), so both events start a run. Finance's auto-quote keys on the same event (`consumers/auto-quote.consumer.ts:465`). Analytics writes `p.dealId ?? ''` (`consumers/events.consumer.ts:53`), so the outbox copy lands with an empty deal id.
-- **A new deal opens blank.** The timeline reads `Activity` and `Note` rows only (`routes/timeline.routes.ts:65-82`), and `createDeal` writes neither. The deal consumer handles assigned, won, lost, stage_changed, rotten and at_risk but not created (`notification-service/src/consumers/deal.consumer.ts:169-359`), so nobody is told.
-- **17 services bypass application-level tenant scoping.** workflow, reporting, analytics, approval, portal, search, storage, data, chatbot, incentive, knowledge, realtime, email-sync, outbox-relay and audit-consumer build a bare `PrismaClient`. They are safe today only because database isolation is not enforced.
-- **29 child tables have no `tenantId` column,** so the catalog-derived policy set skips them and a parent's policy does not cover them. Named in the audit: `ContactEmail`, `ContactAddress`, `EmailMessage`, `DuplicateRecord`, `ApprovalStep`, `CadenceStep`, `StepExecution`, `DocumentVersion`, `DocumentPermission`, `DealRoomDocument`, `MutualActionItem`, `WorkflowStep`, `WorkflowForkTracker`, `Session`, `UserRole`, `MfaConfiguration`, and others.
-- **35 `queryRaw` and `executeRaw` call sites** run outside the Prisma extension, most in finance and deals. They are covered by nothing but row-level security, which is not in effect.
-- **Every public route that resolves its tenant from a token or a payload.** `isPublicRoute` (`server.ts:95`) is only one of two public mechanisms: portal-service passes `publicPrefixes: ['/portal/']` to `createService` (`services/portal-service/src/index.ts:29`). Each of these resolves a tenant from something other than a JWT and returns nothing under policies until it has its own: the deal room public link (`crm-service/src/routes/deal-room.routes.ts:30`, exempted from auto-scoping at `crm-service/src/prisma.ts:16`), the portal token routes (`portal.routes.ts:20-58`), comm tracking (`comm-service/src/routes/webhook.routes.ts:25`), the booking link (`users/:id/availability`, `users/by-booking-token/:token`, `activities/public-meeting`), and the chatbot webhooks (`chatbot-service/src/routes/telegram.routes.ts:21`, `whatsapp.routes.ts:39` and `:50`).
-- **Two quote stores, one stale.** `quotes-service` still boots with its own `Quote` table and serves reads from it; nothing copies finance's quotes into it, and the service's own comment says so (`src/services/quote-lifecycle.ts:4-6`). Every quote screen in `apps/web/src/app/api/quotes/*` calls `FINANCE_SERVICE_URL`, so a user does not see the stale store today. It is a backend correctness problem, not a user-visible one.
-- **Connectors complete with zero records and no error.** Eight entries in `connector-catalog.ts`; only Google Gmail and Google Calendar execute (`sync.service.ts`). The rest, including Microsoft 365, Slack, Teams and the three marked planned, complete with 0 records and no error. A customer reads that as "connected".
+- **Tenant isolation is mostly not wired, and with the posture off the only control is application code.** Measured at `b68b4ed`: twenty-nine live services touch tenant data. Four bind the tenant on the database session on main (auth, crm, portal, ticket), activities is wired and held, two bind it on their public routes only (chatbot, comm), and twenty-two bind nothing at all. That is twenty-four pieces of work, not the twelve an earlier count implied. Two of those shapes need their own answer rather than a wiring patch: sixteen of the twenty-nine also run background consumers and pollers with no tenant, which must stay cross-tenant by design, and four have request paths that carry no tenant at all (webhooks, token-pinned links, internal service tokens) and need a pinned lookup instead of a request binding. Breaks: the promise a customer is given about their data, for as long as the posture is off and a `where` clause is the only control.
+- **Child tables with no `tenantId` column are outside the catalog-derived policy set** unless a policy is written for them by hand. The four crm tables named in the audit (`ContactAddress`, `ContactEmail`, `EmailMessage`, `DuplicateRecord`) now carry a policy that admits a row only when its parent is visible, with a negative control that drops the four policies and requires the suite to fail (`84da7f8`), and the crm isolation suite fails when a table with no `tenantId` column has no policy and no declared parent. The rest of the 29 named in the audit, in the other services, still have neither.
+- **45 `queryRaw` and `executeRaw` call sites run outside the Prisma extension** (non-test, counted at `64fa171`), most in finance and deals. They are covered by nothing but row-level security, which is not in effect.
+- **Every connector except Google mail and calendar completes with zero records and no error.** Eight entries in `connector-catalog.ts`; only Google Gmail and Google Calendar execute (`sync.service.ts`). The rest, including Microsoft 365, Slack, Teams and the three marked planned, complete with 0 records and no error. A customer reads that as "connected".
 - **Sharing is fail-open when a module has no sharing configuration** (`lib/sharing.ts`). A module nobody configured is visible more widely than its owner would assume.
+- **Two quote stores, one stale.** `quotes-service` still boots with its own `Quote` table and serves reads from it; nothing copies finance's quotes into it, and the service's own comment says so (`src/services/quote-lifecycle.ts:4-6`). Every quote screen in `apps/web/src/app/api/quotes/*` calls `FINANCE_SERVICE_URL`, so a user does not see the stale store today. It is a backend correctness problem, not a user-visible one.
+- **Per-token rate limits do not exist.** Fastify global 300 requests per minute (`integration-service/src/index.ts:77`) and Kong 100 per minute per IP with `policy: local` (`infrastructure/kong/kong.yml`). One tenant's abuse is another tenant's latency.
 
 ### Does not exist
 
 - **Marketplace.** The word appears once, as a settings group label ("Channels & Marketplace", `apps/web/src/config/setup-registry.ts:176`), whose items are integrations, mail accounts, API keys, webhooks and AI models. There is no app registry, no third-party identity, no install, listing, review or billing flow, no UI extension host, and no OAuth authorization server for third-party clients. The only `authorization_code` use is an outbound call to Google and Microsoft (`integration-service/src/services/oauth.service.ts:229`).
 - **An object-level public API.** `docs/openapi/public-api.v1.yaml` and `public-api.routes.ts` cover quotes, invoices, products, webhooks and `whoami`: 11 paths, 13 handlers. No contacts, accounts, deals, leads, activities, tickets, notes, files or reports. `POST /ext/quotes/{id}/send` and `POST /ext/invoices/{id}/capture` return `202 PENDING_HUMAN_APPROVAL` and do nothing.
-- **API versioning and a deprecation policy.** One version, `v1`, no negotiation, no deprecation window, no changelog in code or in `docs/developer-portal/api-guidelines.md`.
-- **Per-token or per-tenant rate limits.** Fastify global 300 requests per minute (`integration-service/src/index.ts:76`) and Kong 100 per minute per IP with `policy: local` (`infrastructure/kong/kong.yml`). The seeded "API Volume Tier 2" SKU is enforced by nothing.
 - **A published event catalog.** `packages/validation/src/integration.schema.ts` declares `events: z.array(z.string())`. A subscriber cannot know what it may subscribe to.
-- **Sandbox.** A SKU exists at $6,000 a year. No implementation.
+- **A sandbox deployment.** A metadata-level `Environment` per tenant (production and sandbox) with reviewed promotion is on main (#29). A separate stack with its own data does not exist, and the $6,000-a-year SKU is enforced by nothing.
 - **Edition and entitlement enforcement.** `packages/service-utils/src/entitlement.ts` exists with two call sites, both inside billing-service. Nexus effectively ships one edition.
 - **Web-to-lead and form capture.** Nothing.
 - **SCIM, and OIDC single sign-on.** SAML only.
@@ -102,7 +114,7 @@ Four lists. Nothing here is softened, and nothing is left out because it reads b
 - **Partner relationship management.** A customer portal only.
 - **Live chat and web engagement.** A shared inbox, WhatsApp and ticketing exist; the website widget does not.
 - **Migration off Salesforce, HubSpot and Zoho.** CSV export and import only, with no object-aware importer.
-- **Three service directories that are not services.** `contacts-service` and `accounts-service` each contain one `DEPRECATED.md` and no TypeScript; `graphql-gateway` is a router configuration with no server; `router-coprocessor` is a plugin, not a business service.
+- **Two service directories that are not services.** `contacts-service` and `accounts-service` are deleted (#29). `graphql-gateway` is a router configuration with a schema set, and `router-coprocessor` is a plugin, not a business service.
 
 ## 3. The standard for each surface
 
@@ -121,7 +133,7 @@ How performance is written here. A **hard requirement** is behavioural: fail clo
 - Target, unverified: registration to first usable workspace under 60 seconds end to end on the host, measured once the host exists.
 
 **Done when.**
-- A policy keyed on `app.auth_email`, set transaction-locally from the normalised email the user just typed, is in place and tested: login succeeds with the app role and policies installed, and a wrong email returns nothing rather than another tenant's user.
+- The `app.auth_email` policy is on main and tested: login resolves the user with the app role and policies installed, and a wrong email returns nothing rather than another tenant's user. What is left is the same test on a host with the posture at `policies`.
 - `GET /api/v1/auth/workspaces` returns the correct set for a multi-workspace user under the same enforced configuration.
 - A new workspace can be created, its first admin invited, the invitation accepted, and the new user logged in, all with policies installed.
 - The tenant smoke test's claim 1 passes on a real host: register, create an account and a contact, read both back by id and in a search, through the edge.
@@ -137,8 +149,8 @@ How performance is written here. A **hard requirement** is behavioural: fail clo
 - Target, unverified: a deal list page for a workspace with 50,000 deals returns its first page in under 500ms at the measured pool configuration. Confirm on the host, then fix the number.
 
 **Done when.**
-- The duplicate-event fix is in: `createDeal` no longer publishes directly to Kafka, the outbox is the single publisher, and `trigger.consumer.ts` dedupes on event id. A test reads real consumer output, not mocks, and asserts exactly one workflow execution and one analytics row with a non-empty `deal_id`.
-- `createDeal` writes the `Activity` row the timeline already reads, and `deal.created` is in the deal consumer's handled set. A newly created deal shows a timeline entry and delivers one notification to its owner.
+- The duplicate-event fix is in: the outbox is the single publisher in `deals.service.ts`, and `trigger.consumer.ts` claims one execution per (workflow, event id) on a unique index. What is left is the test that reads real consumer output, not mocks, and asserts exactly one workflow execution and one analytics row with a non-empty `deal_id`.
+- A newly created deal shows a timeline entry and delivers one notification to its owner. The timeline entry is written by `engagement-timeline.consumer.ts` from `deal.created`, not by `createDeal`, because deals-service has its own database and only the event crosses that boundary. `deal.created` is in the deal consumer's handled set.
 - Lead conversion creates one account, one contact and one deal, and running it twice does not create a second of any of them.
 - The won/lost refusal under blueprint failure has a test that takes blueprint down and asserts the refusal, plus a test that asserts a non-won move still succeeds when the cache knows the transition is clean.
 
@@ -155,7 +167,7 @@ How performance is written here. A **hard requirement** is behavioural: fail clo
 **Done when.**
 - A test creates a custom object with three field types, a layout, a formula field and a validation rule, saves a good record and a bad one, and asserts the computed value and the rejection message.
 - A custom button publishes `custom_button.workflow.trigger` and a workflow runs from it, proved by reading the execution row.
-- The environments and promotions path (currently in PR #29, not on main) is merged and a promotion that breaks a layout is refused. **Unverified until merged.**
+- The environments and promotions path is on main (`3ff54bb`, #29). A promotion is refused when it is unapproved, self-approved, or when production drifted after review, and revert and discard are tested. **Unverified:** that a promotion which would break an existing layout is refused and names the layout, which is the case this document asked for and the tests do not cover.
 - A custom object is reportable and shareable: it appears in the report dataset list and obeys the sharing configuration, not the fail-open default.
 
 ### 3.4 Permissions and sharing
@@ -188,7 +200,7 @@ How performance is written here. A **hard requirement** is behavioural: fail clo
 - A duplicate event test: publish the same event id twice, assert one execution row.
 - A double-approval test: two approvals arrive for one paused step, assert one resume.
 - A blueprint-down test: with blueprint stopped, a won move is refused with a message naming blueprint, and a clean non-won move still succeeds from the cache.
-- Every execution can be opened and its steps read, including a skipped step and its reason. Today a cadence step records `SKIPPED` and nobody notices; a skipped step must be visible where a person looks.
+- Every execution can be opened and its steps read, including a skipped step and its reason. A skipped step must be visible where a person looks, and a step that fails must not be recorded as a clean skip. Cadence no longer does the second one; nothing yet does the first.
 
 ### 3.6 CPQ and finance
 
@@ -212,7 +224,7 @@ How performance is written here. A **hard requirement** is behavioural: fail clo
 **What it must do.** Answer a business question from the records: pipeline by stage, revenue by rep, activity by week, forecast by territory. Every report either returns rows that trace to records, or says why it cannot. Dashboards, saved reports, scheduled delivery, and exports.
 
 **What it must perform at.**
-- Hard requirement: no empty-but-healthy response. An empty result and a failed result are distinguishable in the response body, and the UI shows the difference. Today `report-engine.ts:173-190` returns empty rows on a 401 and the dashboard shows zeros.
+- Hard requirement: no empty-but-healthy response. An empty result and a failed result are distinguishable in the response body, and the UI shows the difference. The engine now throws rather than returning empty rows on a failed call; what is left is the UI rendering that failure instead of a zero.
 - Hard requirement: scheduled reports cover every dataset a person can schedule, not only deals.
 - Hard requirement: an interactive report run under enforced isolation returns only the caller's tenant's rows.
 - Target, unverified: a dashboard of six cards loads in under 2 seconds at 95th percentile. Measure, then fix.
@@ -235,7 +247,7 @@ How performance is written here. A **hard requirement** is behavioural: fail clo
 
 **Done when.**
 - Creating a deal delivers exactly one notification to the owner, proved by a consumer-level test reading real output.
-- Each of the six existing handled deal events has a test, and `deal.created` is added and tested.
+- Each of the seven handled deal events has a test, `deal.created` included.
 - A duplicate event produces no second notification.
 - WhatsApp inbound is routed to the right tenant through a written decision about the number-to-tenant table (see section 7), and a test covers a number that belongs to no tenant.
 
@@ -250,7 +262,7 @@ How performance is written here. A **hard requirement** is behavioural: fail clo
 - Hard requirement: a token never widens to a list. A public route answers one record by its credential.
 
 **Done when.**
-- Each public surface has its own token-pinned policy and its own test, both directions: CSAT (done), the deal room public link keyed on `app.deal_room_slug`, the portal token routes keyed on `app.portal_token`, comm tracking keyed on `app.tracking_token`, the booking link keyed on `app.booking_token` and `app.public_user_id`.
+- Each public surface has its own token-pinned policy and its own test, both directions. On main: CSAT on `app.csat_token`, the deal room public link, the portal token routes, comm tracking, the chatbot webhooks, and the booking link through `public_booking_by_token()`. What is left is the negative control per surface, run the way `NEXUS_VERIFY_DROP_CHILD_POLICIES` runs it: drop one policy, require its test to fail.
 - The chatbot webhooks resolve their tenant from the bot or phone number row, and that table is excluded from the catalog-derived policy loop by name, with the reason written in the migration.
 - Dropping any one policy makes its test fail. That is the negative control for each.
 
@@ -269,7 +281,8 @@ How performance is written here. A **hard requirement** is behavioural: fail clo
 - An OAuth client can be registered, consented to, refreshed and revoked, and a token issued to it can read only its scopes.
 - A rate-limit test: two tokens, one over its budget, the other unaffected.
 - Microsoft 365 mail either syncs or fails loudly, and a test asserts the failure text.
-- The event catalog is a closed list in validation, and subscribing to a name outside it is refused.
+- The event catalog is a closed list in validation, and subscribing to a name outside it is refused. Today `events` is `z.array(z.string())`.
+- The versioning table refuses a version outside it (done: `integration-service/src/api-versioning.ts`) and the API key surface can be scoped, shown once and rotated (done). What is still missing from this surface is object coverage: contacts, accounts, deals, leads, activities, tickets, notes and reports.
 
 ### 3.11 Marketplace
 
@@ -281,21 +294,33 @@ How performance is written here. A **hard requirement** is behavioural: fail clo
 
 ### 3.12 Tenant isolation
 
-**What it must do.** Make the database refuse to answer across tenants, not the application code. Every read and write runs inside a transaction that sets `app.current_tenant_id` transaction-locally. Every background path that has no request binds the tenant from the row or the message, or declares itself cross-tenant with a reason. Public routes are pinned by their own token. Child tables carry the tenant. No raw query runs outside the scoped client unless it is declared.
+**What it must do.** Make the database refuse to answer across tenants, not the application code. Every read and write runs inside a transaction that sets `app.current_tenant_id` transaction-locally. Every background path that has no request binds the tenant from the row or the message, or declares itself cross-tenant with a reason. Public routes are pinned by their own token. Child tables carry the tenant, or inherit it through a parent policy. No raw query runs outside the scoped client unless it is declared.
+
+The size of the work, measured at `b68b4ed`. Twenty-nine live services touch tenant data. Four bind the tenant on the database session on main (auth, crm, portal, ticket), activities is wired and held behind the client fix, two bind it on their public routes only (chatbot, comm), and twenty-two bind nothing. Twenty-four pieces of work, in three shapes that need different answers:
+
+- **Request paths** bind the tenant from the JWT, either one transaction per query or one per request.
+- **Background consumers and pollers**, sixteen of the twenty-nine, have no tenant and must stay cross-tenant by design. Each needs its own database-level answer: a `runCrossTenant` declaration with a written reason, a policy keyed on the row it scans, or a role that sees only the queue it drains.
+- **Request paths that carry no tenant at all**, webhooks, token-pinned links and internal service tokens, four of the twenty-nine, need a pinned lookup: a transaction-local setting bound to the value the caller presented, with a predicate that admits nothing when it is unset, empty or wrong.
+
+Enforcement is applied per database. `scripts/prod/verify-rls-posture.sh` reconciles what is installed against a declared posture for each database, `off`, `role-only`, `policies` or `enforced`, and stops the deploy when they disagree. A database that gets its policies before its service is wired goes dark rather than leaking, so enforcement follows wiring one database at a time and never runs ahead of it.
 
 **What it must perform at.**
 - Hard requirement: for every service, the same four assertions pass against a real PostgreSQL as the non-owner role: own row visible, another tenant's row by id returns nothing, a cross-tenant insert is rejected with `42501`, and a call with no tenant in scope throws rather than returning empty.
 - Hard requirement: the negative control. Remove the wiring and the test must fail. A test that passes without the plumbing proves nothing.
-- Hard requirement: no service connects as an owner role once its own test is green. The flip to `nexus_app` is per service, after its test.
+- Hard requirement: no service connects as an owner role once its own test is green. The flip to `nexus_app` is per service and per database, after its test.
+- Hard requirement: with the posture off, the `where` clause is the only control, so a cross-tenant probe of every API surface must return nothing. That sweep is the launch gate, not a hardening step, and its verdict per service is the number this section is judged by.
 - Measured, not a target: the scoped client costs about four times fewer queries per second per connection than the raw client, because each query becomes BEGIN, set_config, query, COMMIT. Measured on local PostgreSQL 16 with a Prisma pool of 5 and a trivial select: concurrency 1, raw p50 0.1ms and 6,250 queries per second against scoped p50 0.5ms and 1,316; concurrency 10, raw p50 1.0ms and 5,263 against scoped p50 5.2ms and 1,695; concurrency 50, raw p50 5.1ms and 10,000 against scoped p50 25.2ms and 1,770. Over a real network that is roughly three extra round trips per query, so a ten query request pays about 15ms at 0.5ms round trip.
+- Measured, and a defect in the change: at a pool of 5, a slow count of 202 ms and 40 concurrent list requests, the scoped client returned 20 of 40 with twenty P2028s where the raw client returned 40 of 40, because Prisma's interactive transactions default to a two-second `maxWait` against a ten-second `pool_timeout`. The requirement is that the fix is measured the same way, 40 of 40 with the same comparison, and that the header names what the user still sees: failures at 40 concurrent become waits, and the endpoint's ceiling is unchanged.
+- Hard requirement: the count question is answered rather than absorbed. A 202 ms count on 1.5 million rows is either an unindexed aggregate, in which case the fix is an index on every list endpoint in the CRM, or it is inherent, in which case the pool fix is the most that can be done and the ceiling is stated.
 - Hard requirement: the pool math must hold. Every service points at pgbouncer `pool_mode=transaction` with `default_pool_size 5` and `max_db_connections 8` per database, and 27 services at a Prisma connection limit of 5 queue behind 8 server connections per database. The scoped client adds round trips, not connections. If p95 regresses under load, the fix is binding the tenant once per request in a single transaction, which holds a server connection for the request, and that is unattractive against 8 per database. The decision recorded today is per-query binding; the threshold at which that is revisited is set on the host, not guessed here.
 
 **Done when.**
-- All five first services are wired with their own test: ticket (done, 23 tests), crm with the deal room policy, knowledge, activities, notes.
-- The 17 bare-client services are wired, each with the four assertions and a negative control.
-- The 29 child tables have `tenantId`, backfilled from the parent, `NOT NULL` after backfill, with a test that a child row is invisible across tenants.
-- All 35 raw query sites run through the scoped client or carry a declared cross-tenant reason.
-- Every public surface has its token-pinned policy and test (3.9).
+- Every one of the twenty-nine has its own test: the four assertions, a negative control, and its database moved from `off` to `policies` only after that test is green.
+- The sixteen background consumers and pollers each have a written answer, a declared cross-tenant reason, a row-keyed policy or a scoped role, with a test that a cross-tenant read from that path returns nothing.
+- The four tenant-less request paths have pinned lookups, and dropping the pin fails the test.
+- Child tables either carry `tenantId` or inherit it through a parent policy, backfilled and `NOT NULL` where they carry it, with a test that a child row is invisible across tenants.
+- The 45 raw query sites run through the scoped client or carry a declared cross-tenant reason.
+- The client fix has landed and been measured against the defect that found it, and the endpoint's ceiling after the fix is written down.
 - A staging deploy with policies installed and the app role connecting passes the tenant smoke test's claim 1, and claim 2 reports REFUTED because isolation is now real.
 
 ### 3.13 Deploy and operations
@@ -305,8 +330,9 @@ How performance is written here. A **hard requirement** is behavioural: fail clo
 **What it must perform at.**
 - Hard requirement: the smoke test proves two claims separately and prints two verdicts. Claim 1: the product works in the configuration this deploy ships. Claim 2: that same configuration has no database-level isolation, or REFUTED when isolation is present. One is not evidence for the other.
 - Hard requirement: a failed smoke rolls back and the previous release keeps serving. A smoke failure must never be recorded as a known-good release.
-- Hard requirement: `deploy.sh` prints on stdout that no row-level security is installed when `NEXUS_APPLY_RLS` is not 1, in words an operator can read.
+- Hard requirement: `deploy.sh` prints on stdout, in words an operator can read, which posture each database was given and that `off` installs no row-level security. `NEXUS_RLS_POSTURE` is the setting, a posture file can name a posture per database, and `NEXUS_APPLY_RLS` remains an alias.
 - Hard requirement: the run prints host, commit, branch and image tag, at the top and in the summary.
+- Hard requirement: a restore is proven by restoring the artifact into an empty cluster, roles and all, and by connecting to it as the application role and reading a tenant's row. A drill that restores beside the source, or that only counts rows, proves the bytes and not the restore.
 - Hard requirement: blueprint-service is a compose healthcheck, a preflight requirement, and a health-gate refusal when down, with the failure text saying why.
 - Target, unverified: a deploy from a clean host to a passing smoke in under 20 minutes, measured on the first host, then fixed.
 
@@ -314,25 +340,22 @@ How performance is written here. A **hard requirement** is behavioural: fail clo
 - The first real deploy runs and the runbook entry reads: claim 1 proven, claim 2 proven or refuted, on host X at commit Y, tag Z.
 - The eight harness cases for the smoke script still pass after any change to it.
 - The four deploy unknowns are resolved by running them, not by argument: the database bootstrap on the compose PostgreSQL version rather than 14, the `wget` healthcheck in the image, the fixture credentials in `/etc/nexus/prod.env` at 0600, and the register, login and contact paths through a live edge.
-- A restore from backup is performed once and written down.
+- The restore drill's app-connectivity step lands: a `SELECT 1` for the connection, a tenant-bound read with a known row count, a role that logs in with no privilege on the tenant table as the second negative control, and the whole step running as `nexus_app`. Its header names what it still does not prove, which today is at least pgbouncer's userlist, TLS enforcement and a grant that is lost between `globals.sql` and the dump.
+- A restore from backup is performed once on the host and written down, with the drill's measured tables, rows, RTO and RPO in the runbook entry.
 
 ## 4. The defect list, ranked
 
-Ranked by what breaks for a person using the product, not by how hard it is to fix. Each entry says what it breaks.
+Ranked by what breaks for a person using the product, not by how hard it is to fix. Each entry says what it breaks. Eight entries from the first cut are gone because they were fixed on main today, and section 8 says how to check each one.
 
-1. **Tenant isolation is off or fatal, depending on which deploy step runs.** Nothing sets the tenant. Deploy as configured and every list is empty and every save errors. Skip the policies and there is no database-level isolation at all. Breaks: either the product does not work, or the promise it makes to a customer about their data is untrue. Nothing else on this list can be trusted until this is settled, because the isolation state decides what every other test is actually testing.
-2. **Login cannot work once isolation is enforced.** `auth.ts:192` and `session-auth.ts:134`, `:188` look a user up by email with no tenant. Breaks: nobody signs in. This is the highest consequence surface in the product and it has no test today.
-3. **Every public token route dies once isolation is enforced.** Deal room, portal, comm tracking, booking, chatbot webhooks. Breaks: the customer-facing links, which are the part a buyer sees before they buy anything.
-4. **Cadence email steps never send.** A random string is sent where a JWT is required, the call returns 401, and the step is recorded `SKIPPED` with "no email found". Breaks: the follow-up sequence a sales team relies on, silently, with a log that says the work was done.
-5. **Analytics-backed reports and dashboards return empty rows and look healthy.** Breaks: every number a manager would use to decide something. A silent zero is worse than an error, because it is believed.
-6. **One deal create publishes two events, and the workflow trigger has no idempotency.** Breaks: duplicate workflow runs, duplicate quote automation, phantom analytics rows. The customer sees two quote requests and one wrong number.
-7. **A new deal opens blank: no timeline entry and no notification.** Breaks: the first thing anyone looks at. A record that looks empty reads as a broken product even when everything behind it works.
-8. **17 services bypass tenant scoping, 29 child tables have no tenant column, 35 raw queries run outside the extension.** Breaks: the completeness of item 1. Any one of them is a hole in a guarantee that is stated as absolute.
-9. **Scheduled reports only work for deals.** Breaks: the morning report most teams actually use, for every dataset except deals.
-10. **Every connector except Google mail and calendar completes with zero records and no error.** Breaks: trust in the integrations screen. A person who connects Microsoft 365 is told it worked.
-11. **Sharing fails open when a module has no sharing configuration.** Breaks: the expectation that a module nobody configured is private.
-12. **Two quote stores, and the legacy one serves reads from a table nothing writes.** Breaks: backend correctness. It is ranked last because no quote screen reads it today; every screen in `apps/web/src/app/api/quotes/*` calls finance. It becomes a user-visible defect the moment anyone builds against the legacy read path.
-13. **Three service directories that are not services.** Breaks: nothing for a user. Breaks the ability of a new engineer to know what is real, and it is the cheapest item on this list to delete.
+1. **Tenant isolation is mostly not wired, and with the posture off the only control is application code.** Twenty-two of the twenty-nine live services bind no tenant in the database session, the posture defaults to off, and the probe sweep that would make the `where` clauses defensible has not reported. Breaks: the promise a customer is given about their data. Nothing else here can be trusted until the sweep's verdict is in, because that verdict decides whether the clauses hold.
+2. **The scoped client fails under pool pressure.** A two-second `maxWait` against a ten-second pool timeout: at 40 concurrent list requests the old wiring returned 40 of 40 and the scoped wiring returned 20 of 40 with twenty P2028s. Breaks: a list endpoint at a load it used to survive. The fix converts a cliff into a queue, not into scale, and the endpoint's ceiling after it is the number nobody has yet.
+3. **Child tables outside the policy set.** A table with no `tenantId` column gets no catalog-derived policy, and the four crm tables the audit named were readable across tenants until `84da7f8`. The same shape remains in the other services. Breaks: a parent's isolation guarantee at its children.
+4. **45 raw query sites run outside the extension,** most in finance and deals. Breaks: the guarantee wherever one of those queries is the only read.
+5. **Every connector except Google mail and calendar completes with zero records and no error.** Breaks: trust in the integrations screen. A person who connects Microsoft 365 is told it worked.
+6. **Sharing fails open when a module has no sharing configuration.** Breaks: the expectation that a module nobody configured is private.
+7. **Two quote stores, and the legacy one serves reads from a table nothing writes.** Breaks: backend correctness. It is ranked below the user-visible items because every quote screen in `apps/web/src/app/api/quotes/*` calls finance; it becomes user-visible the moment anyone builds against the legacy read path.
+8. **The restore drill does not authenticate.** Breaks: the confidence a green drill is read as. A role that exists and cannot log in still passes it.
+9. **Rate limits are global, not per token.** 300 requests per minute for the whole service, 100 per minute per IP at Kong. Breaks: one tenant's abuse is another tenant's latency.
 
 Two things that look like defects and are not, so nobody "fixes" them: blueprint-service being a hard dependency for closing a deal (that is the design, and operations must treat blueprint health as a release precondition), and record validation rules failing open on evaluation error (`lib/write-guards.ts:37-51`), which is a deliberate choice with a governance mode that flips it closed. Both should stay, and both should be stated in the runbook.
 
@@ -343,9 +366,9 @@ From the competitive analysis against Zoho CRM, Salesforce and HubSpot, read on 
 | # | Gap | Size | What it unlocks | Before 17 December |
 |---|---|---|---|---|
 | 1 | Migration off Salesforce, HubSpot and Zoho | 4 to 6 weeks | The biggest switching blocker. Today only CSV. Needs object-aware importers with stage and pipeline mapping, field and permission mapping, dry run with rollback, idempotent re-run. | No |
-| 2 | Object-level public API plus OAuth app model | 6 to 8 weeks | Every integration story, the marketplace, and the "will it fit my stack" question. Contacts, accounts, deals, leads, activities, tickets, report endpoints, cursor pagination, bulk, OAuth2 authorization-code with refresh, per-app scopes and rate limits, published event catalog. | No |
+| 2 | Object-level public API plus OAuth app model | 6 to 8 weeks | Every integration story, the marketplace, and the "will it fit my stack" question. Contacts, accounts, deals, leads, activities, tickets, report endpoints, cursor pagination, bulk, OAuth2 authorization-code with refresh, per-app scopes and rate limits, published event catalog. The contract, the versioning table and key rotation are on main (#27); the object coverage is not. | No |
 | 3 | Connector breadth: Microsoft Graph mail, Teams out of beta, DocuSign as a real per-tenant OAuth connector, Zapier built, ZATCA promoted from planned | 3 to 4 weeks for the first wave | Parity on the tools buyers already run. | No. Microsoft mail is the one worth starting |
-| 4 | Sandbox environment | 3 to 4 weeks | Enterprise procurement checklists and safe admin change. All three competitors ship one; Nexus has a SKU. | No |
+| 4 | Sandbox environment | 3 to 4 weeks | Enterprise procurement checklists and safe admin change. All three competitors ship one; Nexus has a SKU and, since #29, a metadata environment with reviewed promotion. It has no separate data. | No |
 | 5 | Marketplace v1 | 8 to 12 weeks, after 2 and 4 | Ecosystem revenue and the "is there an app for X" answer. | No |
 | 6 | Edition and entitlement enforcement across the product | 2 to 3 weeks | The ability to sell the Standard, Professional and Enterprise SKUs already in the price list. Two enforcement points exist, both in billing. | No |
 | 7 | Web-to-lead and form capture | 1 to 2 weeks | Inbound demand without an external tool. Zoho includes form capture from Standard. | No, but it is the cheapest item here |
@@ -361,44 +384,44 @@ Where Nexus is ahead, and must not lose it while fixing the above: CPQ and quote
 
 ## 6. The path to Thursday 17 December
 
-Seven days. The order matters more than the pace, because three of these steps change what the others are testing. Each step states what has to be true before the next one starts.
+Seven days. The order matters more than the pace, because some of these steps change what the others are testing. Each step states what has to be true before the next one starts. The first cut's step 1 (drain the merge queue), step 3 (auth under isolation), step 4 (the public surfaces), step 5 (service-to-service auth) and step 6 (one event per deal create) are done and merged; what is below is what is left.
 
-**Step 1, today: drain the merge queue, then re-read main.** #34 the CI gate first, so the new steps are in force for everything after it, then #29, #37, #38, #40, #41 in dependency order. Must be true: main's CI green with the new gate in force, and a recorded SHA after each batch. Everything in this section is written against main at `9b4cded`; if main moves, the file references in this document are re-checked before they are quoted again.
+**Step 1, today: the probe sweep's verdict.** A cross-tenant probe across all twenty-nine services with enforcement off, findings only. Must be true: a verdict per service, and any leak filed with the route and the query that leaked. This is the step that decides whether the launch date holds, because with the posture off it is the only evidence that the `where` clauses are sufficient.
 
-**Step 2, tomorrow and Saturday: finish the first five services.** crm with the deal room policy in the same commit, then knowledge, activities, notes. Must be true: each has its own isolation test with the negative control, and each write path that opens its own transaction is checked, because the ticket wiring proved that a caller-opened transaction is where this breaks.
+**Step 2, today and tomorrow: the client fix, then the wiring that is held behind it.** Explicit `maxWait` and `timeout` in the shared client, measured the way the defect was found: pool of 5, slow count, 40 concurrent, 40 of 40. Then #128 activities merges, and nothing else is cut against the scoped client until the fix is in. Must be true: the same numbers, old wiring and new, side by side, and a header that says what the user still sees.
 
-**Step 3, Saturday: auth under isolation.** The policy on `app.auth_email`, plus the workspace list. Must be true: register, login and workspace list all pass with policies installed and the app role connecting. If this step slips, nothing else about isolation can ship, because a product nobody can log into is not a product.
+**Step 3, tomorrow: the count question.** Is a 202 ms count on 1.5 million rows the cost of an unindexed aggregate, or is it inherent? Must be true: an index decision per list endpoint, or a written answer that the count cannot be indexed and the ceiling is the ceiling. If it is a missing index, that is a defect worth more than the wiring and it applies to every list endpoint in the CRM.
 
-**Step 4, Sunday: the public surfaces.** Deal room slug, portal token, comm tracking token, booking token, and the chatbot number table decision. Must be true: each has a token-pinned policy test in both directions, and the chatbot exclusion is written into the migration with its reason.
+**Step 4, Saturday: the wiring, one service and one database at a time.** Twenty-two with nothing, plus the two partial. The sixteen services with background consumers and pollers get their cross-tenant answer written down as they are wired, and the four tenant-less request paths get their pinned lookups. Must be true: each service's four assertions with the negative control, and its database moved from `off` to `policies` only after its own test is green. A database that gets its policies first goes dark, not leaking.
 
-**Step 5, Sunday and Monday: service-to-service auth.** Either a real signed JWT for `INTERNAL_SERVICE_TOKEN` or move those calls onto the `/internal/` plus `x-service-token` path the server already trusts. Must be true: a cadence step reaches the mail stub and a report returns non-empty rows for a seeded tenant, both end to end, no mocks.
+**Step 5, Saturday and Sunday: the child tables.** `tenantId` where it belongs, backfilled from the parent, `NOT NULL` after backfill, and the parent-policy pattern from `84da7f8` for the ones that cannot carry it, with the migration reversible. Must be true: a cross-tenant child read returns nothing, and the catalog guard covers every service, not just crm.
 
-**Step 6, Monday: one event per deal create, plus the timeline and the notification.** Drop the direct publish in `createDeal`, dedupe in `trigger.consumer.ts` on event id, write the `Activity` row, add `deal.created` to the deal consumer. Must be true: one workflow execution, one analytics row with a real `deal_id`, one timeline entry, one notification, read from real consumer output.
+**Step 6, Sunday: the negative controls on the public surfaces.** Each pinned route already has its policy and its test. What is missing is the proof that the policy is what makes the test pass: drop it, require the test to fail, as `NEXUS_VERIFY_DROP_CHILD_POLICIES` does for the child tables.
 
-**Step 7, Tuesday: the child tables.** `tenantId` on the 29, backfilled from the parent, `NOT NULL` after backfill, with the migration reversible. Must be true: a cross-tenant child read returns nothing, and the policies for those tables are generated and tested, not assumed.
+**Step 7, Sunday and Monday: the restore drill's app-connectivity step,** then a restore from a real artifact on the host. Must be true: the drill goes red for a bad password and red for a role that logs in with no privilege on the tenant table, and its header names what it still does not prove.
 
-**Step 8, Tuesday and Wednesday: the remaining services, and the per-service flip.** Wire the rest, then flip each service to `nexus_app` as its test goes green. Must be true: every service's test green, then a staging deploy with policies installed where the smoke test's claim 1 passes and claim 2 reports REFUTED.
+**Step 8, Monday and Tuesday: the host.** Provision, deploy, run the smoke on a real stack for the first time, and write the runbook entry with host, commit, tag and both verdicts. Must be true: a real deploy, a real smoke, a recorded rollback test, and the four deploy unknowns closed by running them.
 
-**Step 9, Wednesday and Thursday: the host.** Provision, deploy, run the smoke on a real stack for the first time, and write the runbook entry with host, commit, tag and both verdicts. Must be true: a real deploy, a real smoke, a recorded rollback test, and the four deploy unknowns closed by running them.
+**Step 9, Wednesday: the smoke with policies installed.** Claim 1 passes and claim 2 reports REFUTED, on a stack where the services that are wired run at `policies` and the rest at `off`, with the posture file saying which is which.
 
-**Deliberately not in it.** The marketplace. The object-level API and OAuth. Migration importers. A sandbox. Entitlement enforcement. SCIM and OIDC. Field-level encryption. Data residency. Partner relationship management. Live chat. Connector breadth beyond Microsoft mail. Unifying the quote store. Deleting the three empty service directories, unless the same commit is already open. Marketing, AI and the mobile app, which are out entirely.
+**Deliberately not in it.** The marketplace. The object-level API and OAuth. Migration importers. A sandbox deployment. Entitlement enforcement. SCIM and OIDC. Field-level encryption. Data residency. Partner relationship management. Live chat. Connector breadth beyond Microsoft mail. Unifying the quote store. Marketing, AI and the mobile app, which are out entirely.
 
 Also deliberately not in it: any new feature that is not on the defect list. Seven days is enough to make the existing product true. It is not enough to make it true and bigger.
 
-**What 17 December cannot promise.** If step 3 or step 8 does not finish, the deadline delivers a product with isolation off, and that is your decision, not a thing to be absorbed quietly on the 16th (section 7).
+**What 17 December cannot promise.** If the probe sweep finds a cross-tenant read, or step 4 does not finish, the deadline delivers a product whose isolation is a promise made by application code, and that is your decision, not a thing to be absorbed quietly on the 16th (section 7).
 
 ## 7. The decisions that are yours, not ours
 
 > **These are yours to make, not ours.** Neither one should be settled by an agent, and neither should be quietly absorbed on the 16th.
 
-**First: ship with database-level isolation off, or do not ship.**
+**First: which posture each database is deployed at on the 17th.**
 
-As configured today there is no third option. `docker-compose.prod.yml` connects 30 database URLs as `nexus_app` and `deploy.sh:243-290` installs the policies on every deploy, and nothing sets the tenant, so that combination ships a product where every list is empty and every save fails. The two real choices are:
+This is no longer one switch. The deploy takes a posture per database, `off`, `role-only`, `policies` or `enforced`, and the posture file says which database gets which. The evidence for the choice is the probe sweep, because with the posture off the `where` clause is the only control and the sweep is the only thing that tests it.
 
-- **Ship with the owner role and no row-level security, and say so plainly.** Services keep the application-level tenant scoping they already have, which is today's behaviour and not a regression. Isolation is then a promise backed by application code, not by the database. This is a config change measured in minutes and it is reversible. It is what I would do, and it is what the deploy work is already built to do: `deploy.sh` prints that no isolation is installed, and the smoke test proves claim 1 and proves claim 2 as a known, stated gap.
-- **Do not ship until enforcement is on.** Then 17 December is not a launch date, because the wiring is not a config change and cannot be compressed into the last two days without shipping something nobody has tested.
+- **`off`, with the where clauses as the control, and say so plainly.** Services keep the application-level scoping they already have. Isolation is then a promise backed by application code, not by the database. `deploy.sh` prints that no isolation is installed for that database, and the smoke test proves claim 1 and proves claim 2 as a known, stated gap. This is defensible only if the sweep finds nothing, and only for the databases it covered.
+- **`policies` or `enforced` on every database whose service is wired.** Real database-level isolation, one database at a time, with the rest still at `off` and named as such. A database flipped before its service is wired goes dark rather than leaking, so this choice is bounded by how much wiring finishes, not by how much you want it.
 
-What you need to decide is which sentence you want to be able to say on the 17th. Both are defensible. What is not defensible is shipping as configured today and discovering it in the first demo.
+What you need to decide is which sentence you want to be able to say on the 17th. Both are defensible. What is not defensible is shipping a database at `policies` whose service is not wired and discovering it in the first demo.
 
 **Second: the host.**
 
@@ -408,9 +431,9 @@ There is no host. That is why every deploy claim in this document is marked unve
 - **Who holds the credentials.** The repo has no push credential in any agent's hands; the integrator holds the only one. The host's own credentials, the database owner password, and `/etc/nexus/prod.env` at 0600 need an owner who is a person.
 - **Whether the first deploy is a staging host or production.** A staging host is what makes step 8's flip testable before it is real. Without one, the first time enforced isolation runs against a full stack is the first time it runs anywhere.
 
-Two smaller decisions are ours unless you say otherwise, and are recorded here so they are visible rather than buried:
+Two smaller decisions were ours unless you said otherwise, and are recorded here so they are visible rather than buried. The first is now built:
 
-- **Auth connects through an `app.auth_email` policy, not a BYPASSRLS role.** One role for everything, a predicate as narrow as the CSAT one, and the email is the credential the user just typed.
+- **Auth connects through an `app.auth_email` policy, not a BYPASSRLS role.** One role for everything, a predicate as narrow as the CSAT one, and the email is the credential the user just typed. On main, with tests that fail when the policy is dropped.
 - **The chatbot number table is excluded from the catalog-derived policy loop by design,** because the bot or phone number row is global routing data and the tenant is only known after reading it. The conversation rows that follow are bound to the resolved tenant.
 
 ## 8. How to check any claim in this document
@@ -421,11 +444,16 @@ Two smaller decisions are ours unless you say otherwise, and are recorded here s
 | The ticket service is wired and proven | Same script: 23 tests, including 10 through the ticket HTTP API |
 | The negative control works | Remove the wiring, re-run, and watch the create fail with `42501` and the list come back empty |
 | The CSAT link is token-pinned | Drop the two CSAT policies and watch the public link 404 for both tenants |
-| One deal create produces two events | Read `deals.service.ts:523` and `crm-service/src/prisma.ts:120-160`, then count `deal.created` in the topic for one create |
-| The workflow trigger has no idempotency | `consumers/trigger.consumer.ts:73-99` |
-| Cadence email steps never send | `cadence-service/src/queue.service.ts:22-50` against `server.ts:387-430`, then read a step row: `SKIPPED`, "no email found" |
-| Dashboards return silent zeros | `lib/report-engine.ts:173-190`, then open any analytics-backed report for a seeded tenant |
-| A new deal opens blank | Create one, open the timeline (`routes/timeline.routes.ts:65-82`), and check the owner's notifications |
+| One deal create produces one event | `deals.service.ts`, `createDeal`: the outbox write is the only publisher |
+| The workflow trigger is idempotent | `consumers/trigger.consumer.ts`, `createExecutionForEvent`: one execution per (workflow, event id), claimed on a unique index |
+| Cadence email steps reach the contact | `cadence-service/src/services/queue.service.ts`, `fetchRecipient`: CRM's internal route with `x-service-token` and `x-tenant-id`; a 404 skips, anything else throws |
+| Reports do not return silent zeros | `reporting-service/src/lib/report-engine.ts`, `executeAnalyticsReport` and `executeReportViaServiceToken`: a failure throws, it does not return empty rows |
+| A new deal has a timeline entry and one notification | `crm-service/src/consumers/engagement-timeline.consumer.ts` for the `Activity` row, `notification-service/src/consumers/deal.consumer.ts` for the deduped notification, and `deals.service.ts` for the single publisher |
+| Every service can build its own database | `scripts/db/migration-replay-gate.sh`, and `scripts/db/migration-replay-allowlist.txt` for the burndown count |
+| A backup restores from the artifact alone | `scripts/db/pg-restore-drill.sh`: scratch cluster, `globals.sql`, `pg_restore --exit-on-error --single-transaction`. It does not connect as `nexus_app`, which is the gap |
+| The internal gate fails closed | `auth-service/src/routes/internal.routes.ts`, and its test, which fails on the old code |
+| Which services bind a tenant in the database | `grep -rn createTenantScopedClient services/*/src`: auth, crm, portal, ticket and the two public-route services on main |
+| The scoped client's pool behaviour | Pool of 5, a slow count, 40 concurrent list requests: `P2028` count and the p90, old wiring against new |
 | Blueprint down blocks closing | Stop blueprint-service, move a deal to won, read the refusal |
 | The marketplace does not exist | `rg -i marketplace` over the tree: one hit, `apps/web/src/config/setup-registry.ts:176` |
 | The public API covers four resource families | `docs/openapi/public-api.v1.yaml` and `public-api.routes.ts` |
@@ -434,4 +462,4 @@ Two smaller decisions are ours unless you say otherwise, and are recorded here s
 | The deploy path has never run for real | There is no host. `scripts/prod/tenant-smoke.sh` has run only against the harness in `scripts/prod/testdata` |
 | What shipped on a given day | The runbook entry: host, commit, branch, image tag, claim 1 verdict, claim 2 verdict |
 
-Where a check needs a commit, use the one the audit read: `37a3505` for the architecture findings and `7fbec75` for anything in `crm-service` routes, and note that main was at `9b4cded` when this document was written.
+Where a check needs a commit, use the one the audit read: `37a3505` for the architecture findings and `7fbec75` for anything in `crm-service` routes. Main was at `9b4cded` when this document was first written and at `64fa171` when it was re-cut, and the numbers this re-cut changed were measured at `64fa171`.

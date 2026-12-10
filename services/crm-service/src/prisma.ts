@@ -69,6 +69,26 @@ function getEventType(model: string, operation: string): string | null {
   }
 }
 
+/**
+ * Deals are the one model whose create path publishes its own event.
+ *
+ * `deals.service.createDeal` publishes `deal.created` on TOPICS.DEALS with a
+ * payload consumers were written against (`dealId`, a numeric `amount`, the
+ * forecast fields). The generic outbox path publishes the raw Prisma row, which
+ * has no `dealId` and serialises `amount` as a Decimal string, so both firing
+ * means every consumer sees the same creation twice with different shapes:
+ * blueprint-service reads `payload.dealId` and gets undefined, analytics writes
+ * a row with an empty deal id, and workflow-service starts two executions.
+ *
+ * So a Deal create is not outboxed. Everything else keeps the durable path, and
+ * Deal updates and deletes are untouched because nothing publishes those
+ * directly.
+ */
+export function shouldOutboxMutation(model: string, operation: string): boolean {
+  if (model === 'Deal' && operation === 'create') return false;
+  return true;
+}
+
 async function publishMutationEvent(
   prisma: any,
   outbox: OutboxPublisher,
@@ -80,6 +100,7 @@ async function publishMutationEvent(
   if (!topic) return;
   const eventType = getEventType(model, operation);
   if (!eventType) return;
+  if (!shouldOutboxMutation(model, operation)) return;
 
   const record = result as Record<string, unknown> | null;
   if (!record) return;

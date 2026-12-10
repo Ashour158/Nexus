@@ -175,11 +175,22 @@ for i in "${!DB_URLS[@]}"; do
       if [ -n "$first_table" ]; then
         # No tenant is bound here, so a policied table answers 0 rows. What this
         # proves is that the statement ran at all: no GRANT, no table.
-        if PGPASSWORD="$APP_PASSWORD" psql "$url_no_pw" -U "$APP_USER" -X -q -A -t \
-             -c "SELECT count(*) FROM \"${first_table}\"" >/dev/null 2>&1; then
+        #
+        # Two different faults make that read fail, and guessing between them
+        # costs more than the fault itself: a missing GRANT, or a policy on the
+        # table whose expression cannot be evaluated (a function it names that is
+        # no longer there, a setting of the wrong type). So the error Postgres
+        # gave is printed and both causes are named. This said "the GRANTs are
+        # missing" and nothing else, which would have sent whoever read it to the
+        # wrong file.
+        if read_err="$(PGPASSWORD="$APP_PASSWORD" psql "$url_no_pw" -U "$APP_USER" -X -q -A -t \
+             -c "SELECT count(*) FROM \"${first_table}\"" 2>&1 >/dev/null)"; then
           info "read \"${first_table}\" as ${APP_USER}: ok (schema grants present)"
         else
-          bad "cannot read \"${first_table}\" as ${APP_USER}: the GRANTs are missing, so the service would fail on its first query"
+          bad "cannot read \"${first_table}\" as ${APP_USER}: ${read_err:-psql failed without a message}"
+          bad "  the cause is either a missing GRANT on that table or a policy on it whose expression cannot be evaluated"
+          bad "  (a function it names that no longer exists, a setting of the wrong type). Either way the service"
+          bad "  fails on its first query against this table."
           FAILURES=$((FAILURES + 1))
         fi
       fi

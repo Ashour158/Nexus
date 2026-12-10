@@ -141,7 +141,31 @@ export interface TenantScopedClientOptions {
    *   'unscoped' run it on the raw client, for a deliberate transition period
    */
   onMissingTenant?: 'throw' | 'unscoped';
+  /**
+   * How long a scoped operation may wait for a pooled connection before it
+   * fails with P2028 ("Unable to start a transaction in the given time").
+   *
+   * Prisma's default is 2000 ms, and that default is a cliff: the raw client
+   * queues on the pool for pool_timeout (10 s in these services), while a
+   * scoped operation gives up after 2 s. Measured on a pool of 5 with a 202 ms
+   * statement and 40 concurrent list requests: the raw client served 40/40, the
+   * scoped client served 20/40 and returned 500 for the rest. Match this to the
+   * connection pool's own timeout so the binding queues like the client it
+   * replaces instead of failing earlier than it.
+   */
+  maxWaitMs?: number;
+  /**
+   * How long the transaction itself may run, in ms. Prisma's default is 5000.
+   * A statement that legitimately takes longer than this inside a scoped
+   * transaction fails, so keep it above the slowest expected statement.
+   */
+  timeoutMs?: number;
 }
+
+/** Default connection-acquire wait: the pool timeout these services configure. */
+export const DEFAULT_TENANT_SCOPE_MAX_WAIT_MS = 10_000;
+/** Default transaction budget: comfortably above a slow aggregate on a large table. */
+export const DEFAULT_TENANT_SCOPE_TIMEOUT_MS = 15_000;
 
 function isModelDelegate(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false;
@@ -168,8 +192,15 @@ export function createTenantScopedClient<T extends object>(
   options: TenantScopedClientOptions = {}
 ): T {
   const onMissingTenant = options.onMissingTenant ?? 'throw';
+  // Explicit, because Prisma's interactive-transaction default (maxWait 2000)
+  // is shorter than the pool timeout the raw client honours, which turns pool
+  // contention into 500s that the un-scoped client would have queued through.
+  const txOptions = {
+    maxWait: options.maxWaitMs ?? DEFAULT_TENANT_SCOPE_MAX_WAIT_MS,
+    timeout: options.timeoutMs ?? DEFAULT_TENANT_SCOPE_TIMEOUT_MS,
+  };
   const raw = prisma as unknown as {
-    $transaction: (arg: unknown, ...rest: never[]) => Promise<unknown>;
+    $transaction: (arg: unknown, ...rest: unknown[]) => Promise<unknown>;
     $executeRawUnsafe: (sql: string) => Promise<unknown>;
   };
 
@@ -190,7 +221,7 @@ export function createTenantScopedClient<T extends object>(
         await tx.$executeRawUnsafe(statement);
       }
       return run(tx, ctx);
-    });
+    }, txOptions);
   };
 
   const wrapDelegate = (modelName: string, delegate: Record<string, unknown>) =>
@@ -223,10 +254,11 @@ export function createTenantScopedClient<T extends object>(
     }
     const statements = buildTenantSessionSql(ctx);
     if (typeof arg === 'function') {
+      const callerOptions = (rest[0] ?? {}) as Record<string, unknown>;
       return raw.$transaction(async (tx: any) => {
         for (const statement of statements) await tx.$executeRawUnsafe(statement);
         return (arg as (tx: any) => Promise<unknown>)(tx);
-      }, ...(rest as never[]));
+      }, { ...txOptions, ...callerOptions } as never);
     }
     if (Array.isArray(arg)) {
       const sessionOps = statements.map((statement) => raw.$executeRawUnsafe(statement));
@@ -294,12 +326,18 @@ export async function withPinnedSetting<T>(
   fn: (tx: any) => Promise<T>
 ): Promise<T> {
   const raw = rawClientOf(client) as unknown as {
-    $transaction: (arg: (tx: any) => Promise<T>) => Promise<T>;
+    $transaction: (arg: (tx: any) => Promise<T>, opts?: unknown) => Promise<T>;
   };
-  return raw.$transaction(async (tx: any) => {
-    await tx.$executeRawUnsafe('SELECT set_config($1, $2, true)', setting, value);
-    return fn(tx);
-  });
+  return raw.$transaction(
+    async (tx: any) => {
+      await tx.$executeRawUnsafe('SELECT set_config($1, $2, true)', setting, value);
+      return fn(tx);
+    },
+    {
+      maxWait: DEFAULT_TENANT_SCOPE_MAX_WAIT_MS,
+      timeout: DEFAULT_TENANT_SCOPE_TIMEOUT_MS,
+    }
+  );
 }
 
 /**

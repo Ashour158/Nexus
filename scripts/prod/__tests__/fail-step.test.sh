@@ -84,6 +84,7 @@ if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>
   fails=$((fails + 1))
 else
   broken="$(mktemp)"
+  cd "$REPO"
   python3 - "$REPO/docker-compose.prod.yml" "$broken" <<'PY'
 import sys
 src, dst = sys.argv[1], sys.argv[2]
@@ -97,9 +98,19 @@ text = text.replace(
 )
 open(dst, "w").write(text)
 PY
+  # The same file list and profile the deploy uses, with the mutated copy
+  # substituted for the prod file. Nothing here restates the list: it is read
+  # from the one place that decides it, so this control cannot drift from what
+  # CI validates.
+  . "$PROD/target.sh"
+  compose_files=("${NEXUS_TARGET_COMPOSE_FILES[@]}")
+  for i in "${!compose_files[@]}"; do
+    [ "${compose_files[$i]}" = "docker-compose.prod.yml" ] && compose_files[$i]="$broken"
+  done
   env POSTGRES_PASSWORD=x REDIS_PASSWORD=x JWT_SECRET=x MINIO_ROOT_PASSWORD=x \
-      KEYCLOAK_ADMIN_PASSWORD=x APOLLO_KEY=x \
-      docker compose -f "$broken" config -q >/dev/null 2>/tmp/compose-broken.err
+      KEYCLOAK_ADMIN_PASSWORD=x APOLLO_KEY=x ENCRYPTION_MASTER_KEY=x \
+      docker compose "${compose_files[@]}" --profile "${NEXUS_COMPOSE_PROFILE:-prod}" config -q \
+      >/dev/null 2>/tmp/compose-broken.err
   rc=$?
   rm -f "$broken"
   check "a dangling depends_on is rejected by docker compose config" "1" "$rc"

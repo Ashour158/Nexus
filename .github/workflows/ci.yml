@@ -26,10 +26,32 @@ env:
   PNPM_VERSION: '9.1.0'
 
 jobs:
+  # The lockfile gate. `pnpm install --frozen-lockfile` is the first step of
+  # every job, so a stale lockfile used to surface in whichever job happened to
+  # report first — once, as an accessibility failure, which sent people looking
+  # at axe. Here it fails by name before anything else starts, and every job
+  # that installs waits on it.
+  install:
+    name: Lockfile / install
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
   quality:
     name: Lint & Typecheck
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    needs: install
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -49,6 +71,10 @@ jobs:
         run: pnpm lint
       - name: Typecheck
         run: pnpm typecheck
+      # The event contract is a shape agreement between services that no
+      # typechecker sees across process boundaries.
+      - name: Event contract suite
+        run: pnpm events:test
       - name: Event contract guard
         run: pnpm events:check
 
@@ -56,6 +82,7 @@ jobs:
     name: Accessibility (jsx-a11y)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    needs: install
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -82,6 +109,9 @@ jobs:
     # ubuntu-latest when Playwright is upgraded.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # Waits on the lockfile gate and on the web build, which is where a broken
+    # web build now fails by name instead of here.
+    needs: [install, build-web]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -95,21 +125,14 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Install Playwright browser (chromium)
         run: pnpm --filter @nexus/web exec playwright install --with-deps chromium
-      # apps/web imports @nexus/validation (zod schemas) as a value, so the
-      # workspace package dists must exist before `next build` resolves them
-      # (same reason the web Dockerfile builds ./packages/** first).
-      - name: Build workspace packages
-        run: pnpm --filter "./packages/**" run build
-      # Build the web app once; the a11y run serves this production build via
-      # Playwright's webServer (PLAYWRIGHT_WEB_SERVER_CMD=pnpm start below).
-      - name: Build web app
-        run: pnpm --filter @nexus/web build
-        env:
-          NODE_ENV: production
-          NEXT_TELEMETRY_DISABLED: 1
-          # 173 routes need more than 2.5 GB of heap; below this the build dies
-          # with a V8 mark-compact failure, an OOM kill, or SIGABRT.
-          NODE_OPTIONS: --max-old-space-size=4096
+      # The build itself is "Build (web)" now. This job downloads the result and
+      # serves it with `pnpm start` below, so a build failure never arrives
+      # dressed as an accessibility failure.
+      - name: Download the web build
+        uses: actions/download-artifact@v4
+        with:
+          name: web-next
+          path: apps/web/.next
       # Runtime WCAG 2 A/AA gate: injects axe-core into the running app and
       # asserts zero violations on the login + core authenticated routes.
       # Only the a11y spec runs, only on chromium (the browser installed above).
@@ -133,6 +156,7 @@ jobs:
     name: Tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    needs: install
     # Most of the suite is mocked or env-guarded, but the database-backed
     # suites gate themselves on a URL and call describe.skip without one:
     # tenant isolation, the revenue reports and the cross-service harnesses.
@@ -277,7 +301,55 @@ jobs:
           GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO nexus_isolation_probe;
           SQL
       - name: Run tests
-        run: pnpm test
+        run: |
+          set -euo pipefail
+          # A suite that skips itself reports the same green as a suite that
+          # passed, and five suites here gate on a database URL and call
+          # describe.skip without one: tenant isolation, auth isolation, the
+          # revenue reports, the cross-service harnesses and knowledge search.
+          # A policy guard that filters to the configured connection strings
+          # makes it worse: it reports "2 passed" while checking 3 of the 5
+          # databases, so the run looks narrower than it is rather than broken.
+          # Assert the five databases this job provides, by name, before
+          # anything runs.
+          declare -A TEST_DB=(
+            [nexus_auth]="${AUTH_TEST_ISOLATION_DATABASE_URL:-}"
+            [nexus_crm]="${NEXUS_TEST_CRM_DATABASE_URL:-}"
+            [nexus_knowledge]="${NEXUS_TEST_KNOWLEDGE_DATABASE_URL:-}"
+            [nexus_ticket]="${NEXUS_TEST_TICKET_DATABASE_URL:-}"
+            [nexus_isolation]="${NEXUS_TEST_ISOLATION_DATABASE_URL:-}"
+          )
+          missing=""
+          for db in nexus_auth nexus_crm nexus_knowledge nexus_ticket nexus_isolation; do
+            url="${TEST_DB[$db]:-}"
+            if [ -z "$url" ]; then
+              missing="$missing $db(no URL for it)"
+              continue
+            fi
+            case "${url%%\?*}" in
+              */"$db") ;;
+              *) missing="$missing $db(the URL names ${url##*/})" ;;
+            esac
+            on_server="$(PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -tAc \
+              "select 1 from pg_database where datname = '$db'")"
+            if [ "$on_server" != "1" ]; then
+              missing="$missing $db(not on the server)"
+            fi
+          done
+          for var in NEXUS_TEST_ISOLATION_APP_DATABASE_URL \
+                     AUTH_TEST_ISOLATION_APP_DATABASE_URL \
+                     NEXUS_TEST_ISOLATION_APP_PASSWORD \
+                     CRM_REPORTING_TEST_URL; do
+            if [ -z "${!var:-}" ]; then
+              missing="$missing $var(empty)"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::the Tests job cannot see databases its suites need:$missing. Those suites skip themselves when a URL is missing, so this job would pass having tested less than it claims." >&2
+            exit 1
+          fi
+          echo "five databases configured and present: nexus_auth nexus_crm nexus_knowledge nexus_ticket nexus_isolation"
+          pnpm test
         env:
           NODE_ENV: test
           JWT_SECRET: ${{ secrets.CI_JWT_SECRET || steps.jwt.outputs.secret }}
@@ -296,6 +368,17 @@ jobs:
           # skips itself unless it is given a database it may write to, so this
           # is the whole fix: a database and the variable it reads.
           CRM_REPORTING_TEST_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_reporting
+      # The verification script is a gate only if something runs it. Its output
+      # had only ever come from a machine where the packages were already built;
+      # the build step above is what makes this a real step.
+      #
+      # It creates and drops nexus_verify_* databases and roles on the admin URL
+      # below, so that URL must always be this job's disposable service
+      # container, never a real database.
+      - name: Verify tenant isolation (non-owner probe role)
+        run: scripts/verify-tenant-isolation.sh
+        env:
+          NEXUS_VERIFY_ADMIN_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
       - name: Upload coverage
         if: always()
         uses: actions/upload-artifact@v4
@@ -308,6 +391,7 @@ jobs:
     name: Build Packages
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    needs: install
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -336,11 +420,52 @@ jobs:
             packages/*/dist
           retention-days: 3
 
+  # The web build, on its own, for one reason: when it breaks, the failure must
+  # read as a build failure. It used to live inside the axe job, so a lockfile
+  # or build problem arrived as "Accessibility (axe runtime)" and cost a detour.
+  build-web:
+    name: Build (web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: install
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Generate Prisma clients
+        run: pnpm db:generate
+      # apps/web imports @nexus/validation (zod schemas) as a value, so the
+      # workspace package dists must exist before `next build` resolves them
+      # (same reason the web Dockerfile builds ./packages/** first).
+      - name: Build workspace packages
+        run: pnpm --filter "./packages/**" run build
+      - name: Build web app
+        run: pnpm --filter @nexus/web build
+        env:
+          NODE_ENV: production
+          NEXT_TELEMETRY_DISABLED: 1
+          # 173 routes need more than 2.5 GB of heap; below this the build dies
+          # with a V8 mark-compact failure, an OOM kill, or SIGABRT.
+          NODE_OPTIONS: --max-old-space-size=4096
+      - name: Upload the web build
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-next
+          path: apps/web/.next
+          retention-days: 3
+
   docker:
     name: Build & Push Docker Images
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: [quality, test, build]
+    needs: [install, quality, test, build]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     permissions:
       contents: read
@@ -480,7 +605,7 @@ jobs:
     name: Security Scan
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: build
+    needs: [install, build]
     permissions:
       contents: read
       security-events: write

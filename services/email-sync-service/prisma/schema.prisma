@@ -71,3 +71,129 @@ model OutboxMessage {
   @@index([status, createdAt])
   @@index([aggregateId])
 }
+
+// ─── Shared inbox ────────────────────────────────────────────────────────────
+// A thread is the unit a sales team shares: it carries the mailbox it came from,
+// who owns it, and the record it is about. EmailMessage.threadId still holds the
+// provider's thread id, so existing rows keep working; EmailThread is the
+// shared-inbox row layered on top of it.
+
+model EmailThread {
+  id               String    @id @default(cuid())
+  tenantId         String
+  userId           String
+  provider         String
+  providerThreadId String
+  subject          String
+  snippet          String    @default("")
+  lastMessageAt    DateTime
+  messageCount     Int       @default(0)
+  unreadCount      Int       @default(0)
+  isRead           Boolean   @default(false)
+  assigneeId       String?
+  assignedAt       DateTime?
+  assignedBy       String?
+  status           String    @default("OPEN")
+  priority         String    @default("NORMAL")
+  contactId        String?
+  dealId           String?
+  accountId        String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@unique([tenantId, userId, provider, providerThreadId])
+  @@index([tenantId, assigneeId, status], map: "email_thread_tenant_assignee_status_idx")
+  @@index([tenantId, lastMessageAt], map: "email_thread_tenant_last_message_idx")
+  @@index([tenantId, dealId], map: "email_thread_tenant_deal_idx")
+}
+
+/// Who is looking at a thread right now (shared-inbox presence). One row per
+/// user per thread, refreshed by a heartbeat; stale rows are ignored by readers.
+model ThreadPresence {
+  id         String   @id @default(cuid())
+  tenantId   String
+  threadId   String
+  userId     String
+  mode       String   @default("viewing")
+  lastSeenAt DateTime @default(now())
+
+  @@unique([threadId, userId])
+  @@index([tenantId, threadId, lastSeenAt], map: "thread_presence_tenant_thread_seen_idx")
+}
+
+model EmailTemplate {
+  id        String   @id @default(cuid())
+  tenantId  String
+  name      String
+  subject   String
+  body      String   @db.Text
+  category  String   @default("general")
+  variables String[] @default([])
+  isActive  Boolean  @default(true)
+  createdBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, name])
+  @@index([tenantId, isActive], map: "email_template_tenant_active_idx")
+}
+
+// ─── Calendar ────────────────────────────────────────────────────────────────
+
+model CalendarConnection {
+  id           String    @id @default(cuid())
+  tenantId     String
+  userId       String
+  provider     String    @default("google")
+  calendarId   String    @default("primary")
+  email        String?
+  accessToken  String?
+  refreshToken String?
+  tokenExpiry  DateTime?
+  syncToken    String?
+  syncEnabled  Boolean   @default(true)
+  lastSyncAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([tenantId, userId, provider, calendarId])
+  @@index([tenantId, syncEnabled], map: "calendar_connection_tenant_sync_idx")
+}
+
+/// One row per provider event. dealId/contactId/accountId are what makes a
+/// meeting show up on the deal and the contact it belongs to.
+model CalendarEvent {
+  id                String    @id @default(cuid())
+  tenantId          String
+  userId            String
+  provider          String
+  calendarId        String
+  externalId        String
+  iCalUid           String?
+  subject           String
+  description       String?   @db.Text
+  location          String?
+  startsAt          DateTime
+  endsAt            DateTime
+  allDay            Boolean   @default(false)
+  status            String    @default("CONFIRMED")
+  organizer         String?
+  attendees         Json      @default("[]")
+  dealId            String?
+  contactId         String?
+  accountId         String?
+  /// The CRM Activity this meeting belongs to. Set when a provider event matches
+  /// an activity's externalCalendarEventId, so the meeting shows on the activity.
+  activityId        String?
+  source            String    @default("provider")
+  externalUpdatedAt DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@unique([tenantId, provider, calendarId, externalId])
+  @@index([tenantId, startsAt, endsAt], map: "calendar_event_tenant_window_idx")
+  @@index([tenantId, dealId, startsAt], map: "calendar_event_tenant_deal_idx")
+  @@index([tenantId, contactId, startsAt], map: "calendar_event_tenant_contact_idx")
+  @@index([tenantId, userId, startsAt], map: "calendar_event_tenant_user_idx")
+  @@index([tenantId, activityId, startsAt], map: "calendar_event_tenant_activity_idx")
+}

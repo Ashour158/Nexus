@@ -1,0 +1,6 @@
+{
+  "file": "services/data-service/src/services/recycle.service.ts",
+  "call": "Restores a recycled record by calling crm-service's user-JWT restore route with the mesh token as a Bearer.",
+  "notMigrated": "crm-service has no internal restore route, and the restore path is user-scoped by design (it re-checks ownership).",
+  "removedBy": "recycle slice, with the hard-delete caller work."
+}

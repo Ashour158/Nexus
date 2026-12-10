@@ -21,7 +21,16 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 const ROOT = process.cwd();
-const ALLOWLIST_PATH = 'scripts/internal-call-allowlist.json';
+/**
+ * The allowlist is a DIRECTORY, one file per entry, not a single JSON blob.
+ *
+ * One file per entry means two patches that touch different offenders never
+ * collide on the same blob, and each entry can be read as its own decision:
+ * what the call does, why it has not been migrated, and which slice removes it.
+ * The loader is strict on purpose - a malformed entry must fail the gate rather
+ * than silently drop an offender from the allowlist.
+ */
+const ALLOWLIST_DIR = 'scripts/internal-call-allowlist';
 
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'coverage', '.git', '.turbo']);
 
@@ -73,13 +82,79 @@ function findOffenders(file) {
   return offenders;
 }
 
+/** Entry filename for a repo-relative path: slashes become double underscores. */
+function entryFilename(file) {
+  return `${file.replaceAll('/', '__')}.json`;
+}
+
+const BOILERPLATE = [
+  'known instance, not fixed in this change',
+  'known instance',
+  'not fixed in this change',
+  'todo',
+  'tbd',
+];
+
+function fail(message) {
+  console.error(`\nFail: ${message}`);
+  process.exit(1);
+}
+
+/**
+ * Reads every entry file and validates it. Any problem is fatal: an entry that
+ * cannot be read is an offender nobody is tracking.
+ */
 function loadAllowlist() {
+  const dir = join(ROOT, ALLOWLIST_DIR);
+  let names;
   try {
-    const raw = JSON.parse(readFileSync(join(ROOT, ALLOWLIST_PATH), 'utf8'));
-    return Array.isArray(raw) ? raw : [];
+    names = readdirSync(dir).filter((name) => name.endsWith('.json')).sort();
   } catch {
+    fail(`${ALLOWLIST_DIR} is missing; the internal-call allowlist must exist as a directory of entry files`);
     return [];
   }
+  if (names.length === 0) {
+    fail(`${ALLOWLIST_DIR} is empty; every known offender needs an entry that names a cause and a removal path`);
+    return [];
+  }
+
+  const entries = [];
+  const seen = new Map();
+  for (const name of names) {
+    const full = join(dir, name);
+    let entry;
+    try {
+      entry = JSON.parse(readFileSync(full, 'utf8'));
+    } catch (err) {
+      fail(`${ALLOWLIST_DIR}/${name} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
+      continue;
+    }
+    if (!entry || typeof entry !== 'object' || typeof entry.file !== 'string' || entry.file.length === 0) {
+      fail(`${ALLOWLIST_DIR}/${name} has no "file" path`);
+      continue;
+    }
+    if (name !== entryFilename(entry.file)) {
+      fail(`${ALLOWLIST_DIR}/${name} records "${entry.file}" but lives in a file named for a different path`);
+    }
+    if (seen.has(entry.file)) {
+      fail(`two entries name the same path: ${entry.file} (${seen.get(entry.file)} and ${name})`);
+    }
+    seen.set(entry.file, name);
+    for (const field of ['call', 'notMigrated', 'removedBy']) {
+      const value = entry[field];
+      if (typeof value !== 'string' || value.trim().length === 0) {
+        fail(`${ALLOWLIST_DIR}/${name} has no "${field}"; every entry says what the call does, why it is not migrated, and which slice removes it`);
+      }
+    }
+    const text = `${entry.call} ${entry.notMigrated} ${entry.removedBy}`.toLowerCase();
+    const boiler = BOILERPLATE.find((phrase) => text.includes(phrase));
+    if (boiler) {
+      fail(`${ALLOWLIST_DIR}/${name} says "${boiler}"; name the actual cause and the slice that removes it`);
+    }
+    entries.push(entry);
+  }
+  entries.sort((a, b) => a.file.localeCompare(b.file));
+  return entries;
 }
 
 const check = process.argv.includes('--check');
@@ -88,7 +163,12 @@ const allowlist = loadAllowlist();
 const allowed = new Set(allowlist.map((entry) => entry.file));
 
 if (list) {
-  for (const entry of allowlist) console.log(`${entry.file}\n  ${entry.reason}`);
+  for (const entry of allowlist) {
+    console.log(`${entry.file}`);
+    console.log(`  call:        ${entry.call}`);
+    console.log(`  not migrated: ${entry.notMigrated}`);
+    console.log(`  removed by:  ${entry.removedBy}`);
+  }
   process.exit(0);
 }
 

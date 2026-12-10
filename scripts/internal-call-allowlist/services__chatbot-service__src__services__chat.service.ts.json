@@ -1,0 +1,6 @@
+{
+  "file": "services/chatbot-service/src/services/chat.service.ts",
+  "call": "Looks a contact up by email on crm-service's user-JWT search route before answering a chat message.",
+  "notMigrated": "crm-service has an internal by-email route (/internal/contacts/by-email) but no internal equivalent of the fuzzy search this uses, and the lookup needs to match partial addresses.",
+  "removedBy": "chatbot slice: decide whether the internal by-email route is enough for this call, then move it."
+}

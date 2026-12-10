@@ -1,0 +1,6 @@
+{
+  "file": "services/data-service/src/services/export.service.ts",
+  "call": "Falls back to the mesh token when an export has no user token, reading crm, finance and ticket data on their user-JWT routes.",
+  "notMigrated": "Exports run from a background context with no user JWT, and none of the three services has an internal route for the reads it needs.",
+  "removedBy": "data export slice: mint a tenant-scoped read context rather than a mesh token; blocked on the deferred tenant-scoped capability."
+}

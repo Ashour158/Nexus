@@ -1,0 +1,6 @@
+{
+  "file": "services/crm-service/src/lib/storage.ts",
+  "call": "Writes an object to storage-service's user-JWT object route with the mesh token as a Bearer.",
+  "notMigrated": "storage-service has no internal route for object writes, and the storage route itself is the one the sweep flagged as a separate finding.",
+  "removedBy": "unowned: storage is outside this sweep; it needs its own owner before the call can move."
+}

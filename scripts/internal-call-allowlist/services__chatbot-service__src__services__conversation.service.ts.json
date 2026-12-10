@@ -1,0 +1,6 @@
+{
+  "file": "services/chatbot-service/src/services/conversation.service.ts",
+  "call": "Resolves the contact behind a conversation on crm-service's user-JWT search route while loading conversation context.",
+  "notMigrated": "Same gap as chat.service.ts: no internal fuzzy contact search on crm-service, only the exact by-email internal route.",
+  "removedBy": "chatbot slice, together with chat.service.ts."
+}

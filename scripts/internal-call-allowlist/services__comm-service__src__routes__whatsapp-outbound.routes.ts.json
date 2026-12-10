@@ -1,0 +1,6 @@
+{
+  "file": "services/comm-service/src/routes/whatsapp-outbound.routes.ts",
+  "call": "Sends an outbound WhatsApp message through comm-service's own user-JWT send route, authenticated with the mesh token.",
+  "notMigrated": "The call is a self-call into comm-service's own end-user route, which requires a user JWT; no internal send route exists on comm-service.",
+  "removedBy": "comm slice: an internal outbound route, or call the send path in-process."
+}

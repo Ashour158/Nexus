@@ -1,0 +1,6 @@
+{
+  "file": "services/integration-service/src/services/geocoding.service.ts",
+  "call": "Writes the geocoded latitude and longitude back onto a crm account with the mesh token as a Bearer.",
+  "notMigrated": "crm-service has no internal account-update route, and the geocoding write is a repair of records that were stored without coordinates.",
+  "removedBy": "geocoding slice, and it needs the backfill named in the fix: existing accounts keep null coordinates until they are re-geocoded."
+}

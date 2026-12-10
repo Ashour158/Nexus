@@ -31,6 +31,7 @@ import {
   isAuditTrailEnabled,
   isMutatingMethod,
   registerAuditTrailShutdown,
+  type AuditPublisher,
 } from './audit-trail.js';
 import { registerBodyGuards } from './input-guard.js';
 import { isInternalServiceRoute, pathOnly } from './internal-service-route.js';
@@ -66,6 +67,14 @@ export interface ServiceConfig {
   jwtPublicKey?: KeyObject | string;
   /** Additional URL prefixes that should skip JWT verification. */
   publicPrefixes?: string[];
+  /**
+   * Audit publisher override, for tests only. Left undefined everywhere in
+   * production: the trail then uses the shared Kafka producer, exactly as
+   * before. It exists so a test can put a stub that hangs behind the real
+   * `onResponse` hook and assert what the hook does with it, which needs no
+   * broker and no Kafka client.
+   */
+  auditPublisher?: AuditPublisher;
 }
 
 
@@ -520,7 +529,11 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
   // where audit-consumer stores it append-only. Bodies are deliberately not
   // recorded. Publishing never fails the customer's request; gaps are logged and
   // counted (see audit-trail.ts).
-  const auditTrail = createAuditTrail({ logger: app.log, enabled: isAuditTrailEnabled() });
+  const auditTrail = createAuditTrail({
+    logger: app.log,
+    enabled: isAuditTrailEnabled(),
+    publisher: config.auditPublisher,
+  });
   // A deploy or a container restart would otherwise discard whatever is still
   // queued: the process exits and the trail has a hole nothing counted and
   // nothing logged. Fastify awaits this hook inside close(), so the flush

@@ -50,14 +50,12 @@
  * flush starts cannot be published before the process exits; they are counted
  * as dropped and logged at error rather than vanishing.
  *
- * KNOWN LIMIT: the wiring from the `onResponse` hook in server.ts to `record()`
- * is untested, because `createService` builds its trail with no publisher
- * injection point, so a hanging publisher cannot be stubbed through an HTTP
- * test. Covering it means letting `createService` accept an `AuditPublisher`,
- * which is a larger change than this path warrants. The class below is covered
- * directly, and the shutdown hook is covered through
- * `registerAuditTrailShutdown` - the same function `createService` calls - but
- * the request-side hook remains pure delegation to `record()` with no test.
+ * TESTED AT THE HTTP LAYER: `createService` takes an optional `auditPublisher`,
+ * so a test drives the real `onResponse` hook with a stub that hangs and
+ * asserts what this file cannot assert on its own - that a later event still
+ * publishes, and that `close()` waits for the one in flight
+ * (__tests__/audit-trail-http.test.ts). Every service leaves it undefined and
+ * gets the shared Kafka producer below, so the field exists for tests only.
  */
 
 import { Kafka, logLevel, type Producer } from 'kafkajs';

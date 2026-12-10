@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import supertest from 'supertest';
 
 const baseUrl = process.env.FINANCE_SERVICE_TEST_URL ?? 'http://localhost:3002';
+const request = supertest(baseUrl);
 const token = process.env.FINANCE_TEST_TOKEN;
 const sentInvoiceId = process.env.FINANCE_TEST_SENT_INVOICE_ID;
 const paidInvoiceId = process.env.FINANCE_TEST_PAID_INVOICE_ID;
 const draftInvoiceId = process.env.FINANCE_TEST_DRAFT_INVOICE_ID;
-const request = supertest(baseUrl);
 
 describe('finance-service invoices integration', () => {
   it('GET /api/v1/invoices returns list', async () => {

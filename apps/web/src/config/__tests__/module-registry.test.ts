@@ -25,12 +25,12 @@ describe('module registry', () => {
 
   it('never attributes a module to a service directory that is only a stub', () => {
     const offenders: string[] = [];
-    for (const module of CRM_MODULES) {
-      for (const name of module.service.split(',').map((s) => s.trim())) {
+    for (const mod of CRM_MODULES) {
+      for (const name of mod.service.split(',').map((s) => s.trim())) {
         // Skip display phrases ("web", "all services"): only flag names that
         // exist as a directory but carry no source, i.e. decommissioned stubs.
         if (existsSync(path.join(SERVICES_DIR, name)) && !hasSource(name)) {
-          offenders.push(`${module.id} -> ${name}`);
+          offenders.push(`${mod.id} -> ${name}`);
         }
       }
     }
@@ -39,9 +39,9 @@ describe('module registry', () => {
 
   it('routes the contacts and accounts modules at crm-service', () => {
     for (const id of ['contacts', 'accounts']) {
-      const module = CRM_MODULES.find((m) => m.id === id);
-      expect(module, `${id} module missing`).toBeDefined();
-      expect(module!.service).toBe('crm-service');
+      const mod = CRM_MODULES.find((m) => m.id === id);
+      expect(mod, `${id} module missing`).toBeDefined();
+      expect(mod!.service).toBe('crm-service');
     }
   });
 });

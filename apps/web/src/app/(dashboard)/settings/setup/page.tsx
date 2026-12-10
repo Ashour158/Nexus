@@ -87,7 +87,7 @@ export default function SetupPage() {
     onError: (error: Error) => setFailure(error.message),
   });
 
-  const templates = templatesQuery.data?.data ?? [];
+  const templates = useMemo(() => templatesQuery.data?.data ?? [], [templatesQuery.data]);
   const active = useMemo(() => templates.find((t) => t.id === selected) ?? null, [templates, selected]);
 
   if (!canApply) {

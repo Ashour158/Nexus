@@ -20,8 +20,14 @@ function mockFetch(status: number, payload: unknown) {
   return fetchMock;
 }
 
+/** A custom hook, so the hook call itself is legal (react-hooks/rules-of-hooks). */
+function useRows(endpoint: string | null) {
+  return useBffList<{ id: string }>(endpoint);
+}
+
 function useList(endpoint: string | null = '/bff/test/rows') {
-  return renderHook(() => useBffList<{ id: string }>(endpoint));
+  // The hook is handed to renderHook directly, never called inside a callback.
+  return renderHook(useRows, { initialProps: endpoint });
 }
 
 describe('useBffList', () => {

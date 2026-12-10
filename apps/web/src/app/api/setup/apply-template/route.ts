@@ -138,30 +138,32 @@ export async function POST(req: NextRequest) {
   manifest.created.stages += template.pipeline.stages.length;
 
   // 2. Custom record types and their fields.
-  for (const module of template.modules) {
+  // `module` is the CommonJS global inside a Next route file; the record type from
+  // the template is a `recordType` here (@next/next/no-assign-module-variable).
+  for (const recordType of template.modules) {
     const moduleRes = await call(`${METADATA_SERVICE}/api/v1/custom-modules`, {
       method: 'POST',
       headers: h,
       body: {
-        name: module.name,
-        label: module.label,
-        pluralLabel: module.pluralLabel,
+        name: recordType.name,
+        label: recordType.label,
+        pluralLabel: recordType.pluralLabel,
       },
     });
-    if (!moduleRes.ok) return fail(`module:${module.name}`, messageOf(moduleRes.body) ?? `HTTP ${moduleRes.status}`);
+    if (!moduleRes.ok) return fail(`module:${recordType.name}`, messageOf(moduleRes.body) ?? `HTTP ${moduleRes.status}`);
     const moduleId = idOf(moduleRes.body);
-    manifest.steps.push({ step: `module:${module.name}`, status: 'created', id: moduleId });
+    manifest.steps.push({ step: `module:${recordType.name}`, status: 'created', id: moduleId });
     manifest.created.modules += 1;
 
-    for (const field of module.fields) {
+    for (const field of recordType.fields) {
       const fieldRes = await call(
         `${METADATA_SERVICE}/api/v1/custom-modules/${moduleId}/fields`,
         { method: 'POST', headers: h, body: field }
       );
       if (!fieldRes.ok) {
-        return fail(`field:${module.name}.${field.name}`, messageOf(fieldRes.body) ?? `HTTP ${fieldRes.status}`);
+        return fail(`field:${recordType.name}.${field.name}`, messageOf(fieldRes.body) ?? `HTTP ${fieldRes.status}`);
       }
-      manifest.steps.push({ step: `field:${module.name}.${field.name}`, status: 'created' });
+      manifest.steps.push({ step: `field:${recordType.name}.${field.name}`, status: 'created' });
       manifest.created.fields += 1;
     }
   }

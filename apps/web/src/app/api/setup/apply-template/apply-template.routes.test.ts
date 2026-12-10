@@ -41,17 +41,17 @@ function fakeServices(store: Store) {
     }
 
     if (path === '/api/v1/custom-modules' && method === 'POST') {
-      const module = { id: `mod-${store.modules.length + 1}`, name: body.name, fields: [] as Array<Record<string, unknown>> };
-      store.modules.push(module);
-      return json({ success: true, data: { id: module.id, name: module.name } }, 201);
+      const recordType = { id: `mod-${store.modules.length + 1}`, name: body.name, fields: [] as Array<Record<string, unknown>> };
+      store.modules.push(recordType);
+      return json({ success: true, data: { id: recordType.id, name: recordType.name } }, 201);
     }
 
     const fieldMatch = path.match(/^\/api\/v1\/custom-modules\/([^/]+)\/fields$/);
     if (fieldMatch && method === 'POST') {
-      const module = store.modules.find((m) => m.id === fieldMatch[1]);
-      if (!module) return json({ success: false, error: { message: 'module missing' } }, 404);
-      module.fields.push(body);
-      return json({ success: true, data: { id: `field-${module.fields.length}`, ...body } }, 201);
+      const recordType = store.modules.find((m) => m.id === fieldMatch[1]);
+      if (!recordType) return json({ success: false, error: { message: 'module missing' } }, 404);
+      recordType.fields.push(body);
+      return json({ success: true, data: { id: `field-${recordType.fields.length}`, ...body } }, 201);
     }
 
     if (path === '/api/v1/saved-reports' && method === 'POST') {

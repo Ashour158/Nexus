@@ -20,7 +20,20 @@ import { alsStore } from './request-context.js';
 //    (org/profile/permissions routes) already passes an explicit
 //    `tenantId: jwt.tenantId` in its where clause — the extension was only ever
 //    defense-in-depth for those, never the sole isolation boundary.
-const skipTenantModels = new Set(['Tenant', 'Session', 'UserRole', 'MfaConfiguration', 'PasswordReset', 'User']);
+// `Invitation` joins them for the same reason as `PasswordReset`: the public
+// accept/preview routes resolve an invitation from a token alone, before any
+// tenant is known, so an auto-injected tenant filter would make the link
+// unusable. Every authenticated invitation query in the admin surface passes an
+// explicit `tenantId`, which is the real isolation boundary there.
+const skipTenantModels = new Set([
+  'Tenant',
+  'Session',
+  'UserRole',
+  'MfaConfiguration',
+  'PasswordReset',
+  'User',
+  'Invitation',
+]);
 
 export function createAuthPrisma() {
   const base = createPrismaClientWithReplicas(

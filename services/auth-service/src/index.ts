@@ -89,6 +89,12 @@ const app = await createService({
   jwtPrivateKey: activePrivatePem,
   jwtPublicKey: activePublicPem,
   corsOrigins: optionalEnv('CORS_ORIGINS', 'http://localhost:3000').split(',').map((s) => s.trim()),
+  // The invitee has no account yet, so the invitation link itself is the
+  // credential: preview and accept must work without a bearer token. Only the
+  // invitee surface is listed here - the admin surface at `/api/v1/invitations`
+  // is authenticated and permission-gated, and deliberately NOT covered by this
+  // prefix (note the singular `invite` vs plural `invitations`).
+  publicPrefixes: ['/api/v1/auth/invite/'],
 });
 
 registerHealthRoutes(app, 'auth-service', [() => checkDatabase(prismaHealth)]);
@@ -111,7 +117,10 @@ app.addHook('onRoute', (routeOptions: RouteOptions) => {
     routeOptions.url.includes('/login') ||
     routeOptions.url.includes('/forgot-password') ||
     routeOptions.url.includes('/reset-password') ||
-    routeOptions.url.includes('/mfa/verify')
+    routeOptions.url.includes('/mfa/verify') ||
+    // Accepting an invitation creates a user and issues a session, so it gets
+    // the same tight budget as login rather than the global 300/min.
+    routeOptions.url.includes('/auth/invite/accept')
   ) {
     routeOptions.config = {
       ...routeOptions.config,

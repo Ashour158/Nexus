@@ -1,14 +1,23 @@
 import { z } from 'zod';
+import { EVENT_CONTRACTS, EVENT_TYPES } from './event-catalog.js';
 
 /* ─── Base event schema ─────────────────────────────────────────────────── */
 
 export const kafkaEventBaseSchema = z.object({
-  eventId: z.string().uuid(),
+  /**
+   * Non-empty string rather than a UUID on purpose: producers stamp
+   * `randomUUID()`, but `outbox-relay` stamps the `OutboxMessage.id` (a cuid) as
+   * `eventId` and reuses it as `correlationId`. A UUID-only rule rejected every
+   * event that travelled through the transactional outbox — which is most of
+   * them — so the contract now pins "a stable non-empty id" instead of a format
+   * the wire does not actually carry.
+   */
+  eventId: z.string().min(1),
   tenantId: z.string().min(1),
   timestamp: z.string().datetime(),
   version: z.number().int().positive(),
   source: z.string().min(1),
-  correlationId: z.string().uuid().optional(),
+  correlationId: z.string().min(1).optional(),
 });
 
 /* ─── CRM domain events ─────────────────────────────────────────────────── */
@@ -554,6 +563,52 @@ export const nexusKafkaEventSchema = z.discriminatedUnion('type', [
   gdprExportRequestedEventSchema,
 ]);
 
+/* ─── Envelope-tier contract (see event-catalog.ts) ─────────────────────── */
+
+/**
+ * Event types this repository publishes whose payload is NOT yet pinned field by
+ * field. Derived from the canonical catalogue, so this list cannot drift from it.
+ */
+export const ENVELOPE_EVENT_TYPES = EVENT_TYPES.filter(
+  (type) => EVENT_CONTRACTS[type].payload === 'envelope'
+) as unknown as [string, ...string[]];
+
+/**
+ * Envelope-tier validator: pins the event type and the envelope every event
+ * carries, and requires `payload` to be a JSON object when present. It does not
+ * pin individual payload fields — that is what the typed union above is for.
+ */
+export const nexusEnvelopeEventSchema = kafkaEventBaseSchema.extend({
+  type: z.enum(ENVELOPE_EVENT_TYPES),
+  payload: z.record(z.unknown()).optional(),
+});
+
+export type NexusEnvelopeEvent = z.infer<typeof nexusEnvelopeEventSchema>;
+
+/** Either a field-pinned (typed) event or an envelope-tier event. */
+export const nexusAnyEventSchema = z.union([
+  nexusKafkaEventSchema,
+  nexusEnvelopeEventSchema,
+]);
+export type NexusAnyEvent = z.infer<typeof nexusAnyEventSchema>;
+
+/**
+ * Validates any event this repository publishes: the typed union first, then the
+ * envelope contract.
+ *
+ * Before the catalogue existed this function only knew 24 of the 102 published
+ * event types, so a consumer that validated a real `account.created` or
+ * `deal.updated` event rejected a well-formed event its own siblings published.
+ *
+ * Callers that need a payload field guarantee should use
+ * {@link validateTypedKafkaEvent} and check `payloadTier()` from the catalogue
+ * rather than assume every known event is fully typed.
+ */
 export function validateNexusKafkaEvent(data: unknown) {
+  return nexusAnyEventSchema.safeParse(data);
+}
+
+/** Strict variant: only the field-pinned union. */
+export function validateTypedKafkaEvent(data: unknown) {
   return nexusKafkaEventSchema.safeParse(data);
 }

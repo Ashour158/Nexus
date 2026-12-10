@@ -1,0 +1,549 @@
+import { createHash, randomBytes } from 'node:crypto';
+import type { FastifyRequest } from 'fastify';
+import {
+  BusinessRuleError,
+  ConflictError,
+  NotFoundError,
+  runCrossTenant,
+  ValidationError,
+} from '@nexus/service-utils';
+import { hashPassword, validatePasswordStrength } from '@nexus/security';
+import { TOPICS } from '@nexus/kafka';
+import type { AuthPrisma } from '../prisma.js';
+import type { JwksKeyStore } from '../lib/jwt.js';
+import { loginWithPassword, type AuthResult } from './session-auth.js';
+
+/** How long an invitation link stays usable unless the caller asks otherwise. */
+export const DEFAULT_INVITE_TTL_DAYS = 7;
+/** Upper bound on the TTL — an invite link is a bearer credential. */
+export const MAX_INVITE_TTL_DAYS = 30;
+/** Role granted when the inviter does not pick one: the least-privileged sales role. */
+export const DEFAULT_INVITE_ROLE = 'SALES_REP';
+
+export type InvitationStatus = 'PENDING' | 'ACCEPTED' | 'REVOKED' | 'EXPIRED';
+
+export interface CreateInvitationInput {
+  email: string;
+  firstName?: string;
+  lastName?: string;
+  /** Tenant role ids. Empty/omitted falls back to {@link DEFAULT_INVITE_ROLE}. */
+  roleIds?: string[];
+  expiresInDays?: number;
+}
+
+export interface InvitationSummary {
+  id: string;
+  email: string;
+  firstName: string | null;
+  lastName: string | null;
+  roleIds: string[];
+  status: InvitationStatus;
+  expiresAt: Date;
+  acceptedAt: Date | null;
+  revokedAt: Date | null;
+  createdAt: Date;
+  lastSentAt: Date;
+  sendCount: number;
+  invitedBy: string | null;
+}
+
+export interface InvitationPreview {
+  organisationName: string;
+  organisationSlug: string;
+  email: string;
+  firstName: string | null;
+  lastName: string | null;
+  expiresAt: Date;
+  status: InvitationStatus;
+  /** True when the address already belongs to a member of this organisation. */
+  alreadyMember: boolean;
+}
+
+export interface InvitationsServiceDeps {
+  prisma: AuthPrisma;
+  keyStore: JwksKeyStore;
+  /** Base URL the invitee's accept link points at. */
+  frontendUrl?: string;
+  /** Injectable clock so expiry rules are testable without waiting. */
+  now?: () => Date;
+}
+
+interface InvitationRow {
+  id: string;
+  tenantId: string;
+  email: string;
+  firstName: string | null;
+  lastName: string | null;
+  roleIds: string[];
+  expiresAt: Date;
+  acceptedAt: Date | null;
+  revokedAt: Date | null;
+  createdAt: Date;
+  lastSentAt: Date;
+  sendCount: number;
+  invitedBy: string | null;
+}
+
+/** Normalise an invitee address. Invitations match on the normalised form. */
+function normaliseEmail(email: string): string {
+  const normalised = email.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalised)) {
+    throw new ValidationError('A valid email address is required');
+  }
+  return normalised;
+}
+
+/** The raw token goes in the link; only its hash is stored. */
+function hashToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+function newToken(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+/**
+ * Derive the status of an invitation from its columns plus the clock. Status is
+ * never stored, so an invitation cannot be "PENDING" in the database and expired
+ * in reality.
+ */
+export function invitationStatus(row: InvitationRow, now: Date): InvitationStatus {
+  if (row.acceptedAt) return 'ACCEPTED';
+  if (row.revokedAt) return 'REVOKED';
+  if (row.expiresAt.getTime() <= now.getTime()) return 'EXPIRED';
+  return 'PENDING';
+}
+
+function toSummary(row: InvitationRow, now: Date): InvitationSummary {
+  return {
+    id: row.id,
+    email: row.email,
+    firstName: row.firstName,
+    lastName: row.lastName,
+    roleIds: row.roleIds,
+    status: invitationStatus(row, now),
+    expiresAt: row.expiresAt,
+    acceptedAt: row.acceptedAt,
+    revokedAt: row.revokedAt,
+    createdAt: row.createdAt,
+    lastSentAt: row.lastSentAt,
+    sendCount: row.sendCount,
+    invitedBy: row.invitedBy,
+  };
+}
+
+/**
+ * Organisation invitations: the only path by which a second person joins an
+ * existing tenant.
+ *
+ * Rules this service enforces (each one is a way an invite can go wrong):
+ * - an address that already belongs to a member is rejected, not silently
+ *   invited again;
+ * - re-inviting a pending invitee rotates the token, so the previous link stops
+ *   working and only one live link exists per person;
+ * - roles are resolved against the tenant when the invitation is created, so a
+ *   deleted or foreign role cannot grant access at acceptance time;
+ * - a link is single-use, expires, and can be revoked;
+ * - accepting creates the membership and signs the person in, in one step.
+ */
+export function createInvitationsService(deps: InvitationsServiceDeps) {
+  const now = deps.now ?? (() => new Date());
+  const frontendUrl = (deps.frontendUrl ?? process.env.FRONTEND_URL ?? 'http://localhost:3000').replace(/\/+$/, '');
+
+  function acceptUrl(token: string): string {
+    return `${frontendUrl}/accept-invitation?token=${encodeURIComponent(token)}`;
+  }
+
+  /**
+   * Resolve the roles an invitation will grant, or fail.
+   *
+   * An explicit list must be entirely made of this tenant's roles. With no list,
+   * the invitation falls back to {@link DEFAULT_INVITE_ROLE}; if the tenant has
+   * no such role (a tenant created before the built-in catalogue, or one that
+   * renamed it) the lowest-privilege system role is used rather than inviting
+   * someone with no permissions at all.
+   */
+  async function resolveRoleIds(tenantId: string, roleIds?: string[]): Promise<string[]> {
+    const requested = [...new Set((roleIds ?? []).filter((id) => typeof id === 'string' && id.length > 0))];
+    if (requested.length > 0) {
+      const found = await deps.prisma.role.findMany({
+        where: { id: { in: requested }, tenantId },
+        select: { id: true },
+      });
+      if (found.length !== requested.length) {
+        const known = new Set(found.map((role) => role.id));
+        const unknown = requested.filter((id) => !known.has(id));
+        throw new ValidationError('One or more roles do not belong to this organisation', {
+          fieldErrors: { roleIds: unknown },
+        });
+      }
+      return requested;
+    }
+
+    const fallback =
+      (await deps.prisma.role.findFirst({
+        where: { tenantId, name: DEFAULT_INVITE_ROLE },
+        select: { id: true },
+      })) ??
+      (await deps.prisma.role.findFirst({
+        where: { tenantId, isSystem: true },
+        orderBy: { name: 'asc' },
+        select: { id: true },
+      }));
+
+    if (!fallback) {
+      throw new ValidationError('This organisation has no roles to grant; create a role first');
+    }
+    return [fallback.id];
+  }
+
+  async function findMember(tenantId: string, email: string): Promise<{ id: string } | null> {
+    return deps.prisma.user.findFirst({
+      where: { tenantId, email },
+      select: { id: true },
+    });
+  }
+
+  return {
+    /**
+     * Invite someone into the organisation, or re-issue a pending invitation.
+     *
+     * Returns the raw token exactly once, for the caller to put in the email and
+     * (optionally) show the inviter so they can share the link directly.
+     */
+    async createInvitation(
+      tenantId: string,
+      actorUserId: string,
+      input: CreateInvitationInput
+    ): Promise<{ invitation: InvitationSummary; token: string; invitationUrl: string; resent: boolean }> {
+      const email = normaliseEmail(input.email);
+      const ttlDays = input.expiresInDays ?? DEFAULT_INVITE_TTL_DAYS;
+      if (!Number.isFinite(ttlDays) || ttlDays <= 0 || ttlDays > MAX_INVITE_TTL_DAYS) {
+        throw new ValidationError(`expiresInDays must be between 1 and ${MAX_INVITE_TTL_DAYS}`);
+      }
+
+      const member = await findMember(tenantId, email);
+      if (member) {
+        throw new ConflictError('User', 'email');
+      }
+
+      const roleIds = await resolveRoleIds(tenantId, input.roleIds);
+      const token = newToken();
+      const tokenHash = hashToken(token);
+      const issuedAt = now();
+      const expiresAt = new Date(issuedAt.getTime() + ttlDays * 24 * 60 * 60 * 1000);
+
+      const tenant = await deps.prisma.tenant.findUnique({
+        where: { id: tenantId },
+        select: { name: true },
+      });
+      if (!tenant) throw new NotFoundError('Tenant', tenantId);
+
+      const { row, resent } = await deps.prisma.$transaction(async (tx) => {
+        const open = await tx.invitation.findFirst({
+          where: { tenantId, pendingEmail: email },
+        });
+
+        const invitation = open
+          ? await tx.invitation.update({
+              where: { id: open.id },
+              data: {
+                tokenHash,
+                roleIds,
+                firstName: input.firstName ?? open.firstName,
+                lastName: input.lastName ?? open.lastName,
+                invitedBy: actorUserId,
+                expiresAt,
+                lastSentAt: issuedAt,
+                sendCount: { increment: 1 },
+              },
+            })
+          : await tx.invitation.create({
+              data: {
+                tenantId,
+                email,
+                pendingEmail: email,
+                firstName: input.firstName ?? null,
+                lastName: input.lastName ?? null,
+                roleIds,
+                tokenHash,
+                invitedBy: actorUserId,
+                expiresAt,
+                lastSentAt: issuedAt,
+              },
+            });
+
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            userId: actorUserId,
+            action: open ? 'INVITATION_RESENT' : 'INVITATION_CREATED',
+            resource: 'invitation',
+            resourceId: invitation.id,
+            newValue: { email, roleIds, expiresAt: expiresAt.toISOString(), sendCount: invitation.sendCount },
+          },
+        });
+
+        // Delivery goes through the transactional outbox so an invitation is
+        // never created without its email: notification-service consumes
+        // `notification.requested` and sends it. The link is deliberately the
+        // only place the raw token appears.
+        await tx.outboxMessage.create({
+          data: {
+            topic: TOPICS.NOTIFICATIONS,
+            tenantId,
+            aggregateId: invitation.id,
+            eventType: 'notification.requested',
+            payload: {
+              channel: 'email',
+              to: email,
+              subject: `You have been invited to ${tenant.name}`,
+              title: `Join ${tenant.name}`,
+              body:
+                `You have been invited to join ${tenant.name} on Nexus. ` +
+                `Follow the link to set your password and sign in. This invitation expires in ${ttlDays} day(s).`,
+              actionUrl: acceptUrl(token),
+              notificationType: 'organization.invitation',
+              entityType: 'invitation',
+              entityId: invitation.id,
+              metadata: { invitationId: invitation.id, tenantId },
+            },
+            headers: {
+              eventType: 'notification.requested',
+              tenantId,
+              source: 'auth-service',
+            },
+            status: 'PENDING',
+          },
+        });
+
+        return { row: invitation as InvitationRow, resent: Boolean(open) };
+      });
+
+      return {
+        invitation: toSummary(row, issuedAt),
+        token,
+        invitationUrl: acceptUrl(token),
+        resent,
+      };
+    },
+
+    /** Invitations for this organisation, newest first, optionally filtered. */
+    async listInvitations(
+      tenantId: string,
+      filters: { status?: InvitationStatus; email?: string } = {}
+    ): Promise<InvitationSummary[]> {
+      const at = now();
+      const rows = (await deps.prisma.invitation.findMany({
+        where: {
+          tenantId,
+          ...(filters.email ? { email: normaliseEmail(filters.email) } : {}),
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 200,
+      })) as unknown as InvitationRow[];
+
+      const summaries = rows.map((row) => toSummary(row, at));
+      return filters.status ? summaries.filter((row) => row.status === filters.status) : summaries;
+    },
+
+    /** Revoke a pending invitation. Accepted invitations cannot be revoked. */
+    async revokeInvitation(tenantId: string, actorUserId: string, id: string): Promise<InvitationSummary> {
+      const row = (await deps.prisma.invitation.findFirst({
+        where: { id, tenantId },
+      })) as unknown as InvitationRow | null;
+      if (!row) throw new NotFoundError('Invitation', id);
+      if (row.acceptedAt) {
+        throw new BusinessRuleError('This invitation has already been accepted and cannot be revoked');
+      }
+      if (row.revokedAt) {
+        return toSummary(row, now());
+      }
+
+      const at = now();
+      const updated = (await deps.prisma.$transaction(async (tx) => {
+        const invitation = await tx.invitation.update({
+          where: { id: row.id },
+          // Clearing pendingEmail frees the (tenant, email) slot so the address
+          // can be invited again, while the row keeps its history.
+          data: { revokedAt: at, pendingEmail: null },
+        });
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            userId: actorUserId,
+            action: 'INVITATION_REVOKED',
+            resource: 'invitation',
+            resourceId: row.id,
+            newValue: { email: row.email, revokedAt: at.toISOString() },
+          },
+        });
+        return invitation;
+      })) as unknown as InvitationRow;
+
+      return toSummary(updated, at);
+    },
+
+    /**
+     * What an invitee sees before setting a password: which organisation invited
+     * them, to which address, and whether the link still works. Unknown, revoked
+     * and expired tokens are reported distinctly so the page can explain itself.
+     */
+    async previewInvitation(token: string): Promise<InvitationPreview> {
+      if (!token || token.length < 16) {
+        throw new ValidationError('This invitation link is not valid');
+      }
+      const at = now();
+      const row = (await runCrossTenant('invitation preview resolves the tenant from the token', () =>
+        deps.prisma.invitation.findUnique({
+          where: { tokenHash: hashToken(token) },
+          include: { tenant: { select: { name: true, slug: true } } },
+        })
+      )) as unknown as (InvitationRow & { tenant: { name: string; slug: string } }) | null;
+
+      if (!row) throw new NotFoundError('Invitation', 'token');
+      const status = invitationStatus(row, at);
+      if (status === 'REVOKED') {
+        throw new BusinessRuleError('This invitation was withdrawn. Ask the person who invited you for a new one.');
+      }
+      const alreadyMember = Boolean(await findMember(row.tenantId, row.email));
+
+      return {
+        organisationName: row.tenant.name,
+        organisationSlug: row.tenant.slug,
+        email: row.email,
+        firstName: row.firstName,
+        lastName: row.lastName,
+        expiresAt: row.expiresAt,
+        status,
+        alreadyMember,
+      };
+    },
+
+    /**
+     * Accept an invitation: create the membership, consume the link, and sign the
+     * person in. The invitation is marked accepted inside the same transaction
+     * that creates the user, so a failed acceptance cannot burn the link.
+     */
+    async acceptInvitation(
+      request: FastifyRequest,
+      input: { token: string; firstName?: string; lastName?: string; password: string },
+      meta: { userAgent?: string; ip?: string }
+    ): Promise<AuthResult> {
+      if (!input.token || input.token.length < 16) {
+        throw new ValidationError('This invitation link is not valid');
+      }
+      const strength = validatePasswordStrength(input.password);
+      if (!strength.valid) {
+        throw new ValidationError(strength.errors?.[0] ?? 'Password does not meet the security policy', {
+          fieldErrors: { password: strength.errors ?? [] },
+        });
+      }
+
+      const at = now();
+      const tokenHash = hashToken(input.token);
+
+      const created = await runCrossTenant('invitation acceptance resolves the tenant from the token', () =>
+        deps.prisma.$transaction(async (tx) => {
+          const row = (await tx.invitation.findUnique({
+            where: { tokenHash },
+            include: { tenant: { select: { id: true, slug: true, name: true } } },
+          })) as unknown as (InvitationRow & { tenant: { id: string; slug: string; name: string } }) | null;
+
+          if (!row) throw new NotFoundError('Invitation', 'token');
+
+          const status = invitationStatus(row, at);
+          if (status === 'REVOKED') {
+            throw new BusinessRuleError('This invitation was withdrawn. Ask the person who invited you for a new one.');
+          }
+          if (status === 'ACCEPTED') {
+            throw new ConflictError('Invitation', 'already accepted');
+          }
+          if (status === 'EXPIRED') {
+            throw new BusinessRuleError('This invitation has expired. Ask the person who invited you for a new one.');
+          }
+
+          const existing = await tx.user.findFirst({
+            where: { tenantId: row.tenantId, email: row.email },
+            select: { id: true },
+          });
+          if (existing) {
+            throw new ConflictError('User', 'email');
+          }
+
+          // Re-resolve the roles now: a role deleted between invite and accept
+          // must not silently produce a member with no permissions.
+          const roles = await tx.role.findMany({
+            where: { id: { in: row.roleIds }, tenantId: row.tenantId },
+            select: { id: true },
+          });
+          if (roles.length === 0) {
+            throw new BusinessRuleError(
+              'The roles on this invitation no longer exist in this organisation. Ask the person who invited you to re-send it.'
+            );
+          }
+
+          const firstName = (input.firstName ?? row.firstName ?? '').trim();
+          const lastName = (input.lastName ?? row.lastName ?? '').trim();
+          if (!firstName || !lastName) {
+            throw new ValidationError('First name and last name are required');
+          }
+
+          // The password is hashed here, not by the caller, so the plaintext never
+          // leaves this function.
+          const passwordHash = await hashPassword(input.password);
+
+          const user = await tx.user.create({
+            data: {
+              tenantId: row.tenantId,
+              email: row.email,
+              firstName,
+              lastName,
+              keycloakId: `local:${row.tenantId}:${row.email}`,
+              passwordHash,
+              emailVerified: true,
+              isActive: true,
+              mustChangePassword: false,
+              bookingToken: randomBytes(16).toString('hex'),
+              userRoles: { create: roles.map((role) => ({ roleId: role.id })) },
+            },
+            select: { id: true, tenantId: true, email: true },
+          });
+
+          await tx.invitation.update({
+            where: { id: row.id },
+            data: { acceptedAt: at, acceptedBy: user.id, pendingEmail: null },
+          });
+
+          await tx.auditLog.create({
+            data: {
+              tenantId: row.tenantId,
+              userId: user.id,
+              action: 'INVITATION_ACCEPTED',
+              resource: 'invitation',
+              resourceId: row.id,
+              newValue: { email: row.email, userId: user.id, roles: roles.map((role) => role.id) },
+            },
+          });
+
+          return { user, tenantSlug: row.tenant.slug };
+        })
+      );
+
+      // Sign the new member in with the password they just chose. Reusing the
+      // login path means MFA policy, last-login bookkeeping and token issuance
+      // behave exactly as they do for every other sign-in.
+      return loginWithPassword(
+        deps.keyStore,
+        deps.prisma,
+        request,
+        created.user.email,
+        input.password,
+        meta,
+        created.tenantSlug
+      );
+    },
+  };
+}
+
+export type InvitationsService = ReturnType<typeof createInvitationsService>;

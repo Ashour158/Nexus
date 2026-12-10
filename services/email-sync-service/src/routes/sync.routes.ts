@@ -13,7 +13,7 @@ export function registerSyncRoutes(app: FastifyInstance, deps: ServiceDeps) {
     if (!conn) return fail(reply, 404, 'NOT_CONNECTED', 'No email connection found. Connect Gmail first.');
     try {
       const result = await syncMailbox(
-        { prisma, provider: deps.mailProviderFor(conn as any), log: deps.log, resolveRecord: deps.resolveRecord, emit: deps.emit },
+        { prisma, provider: deps.mailProviderFor(conn as any), log: deps.log, resolveRecord: deps.resolveRecord, producer: deps.producer },
         conn as any
       );
       return { success: true, data: result };

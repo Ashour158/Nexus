@@ -4,7 +4,7 @@ import { startService } from '@nexus/service-utils';
 import { google } from 'googleapis';
 import { PrismaClient } from '../../../node_modules/.prisma/email-sync-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
-import { NexusProducer, TOPICS } from '@nexus/kafka';
+import { NexusProducer } from '@nexus/kafka';
 import { buildApp } from './app.js';
 import { createFieldCrypto } from './lib/crypto.js';
 import { resolveContactByEmail, resolvePrimaryDealForContact } from './lib/crm-client.js';
@@ -94,15 +94,7 @@ const deps: ServiceDeps = {
     const dealId = await resolvePrimaryDealForContact(tenantId, resolved.contactId).catch(() => null);
     return { contactId: resolved.contactId, dealId, accountId: resolved.accountId ?? null };
   },
-  emit: async (event) => {
-    await producer
-      .publish(TOPICS.ACTIVITIES, {
-        type: event.type,
-        tenantId: event.tenantId,
-        payload: { messageId: event.messageId, threadId: event.threadId },
-      })
-      .catch(() => undefined);
-  },
+  producer,
 };
 
 const app = await buildApp({
@@ -131,7 +123,7 @@ if (mailPollMs > 0) {
       const conns = await prisma.emailConnection.findMany({ where: { syncEnabled: true }, take: 500 });
       for (const c of conns) {
         await syncMailbox(
-          { prisma: prisma as any, provider: deps.mailProviderFor(c as any), log: app.log, resolveRecord: deps.resolveRecord, emit: deps.emit },
+          { prisma: prisma as any, provider: deps.mailProviderFor(c as any), log: app.log, resolveRecord: deps.resolveRecord, producer: deps.producer },
           c as any
         ).catch((err: any) => app.log.warn({ err: err?.message, userId: c.userId }, 'poller: mail sync failed'));
       }

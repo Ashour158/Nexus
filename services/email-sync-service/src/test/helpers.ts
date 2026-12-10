@@ -4,6 +4,7 @@ import { StubMailProvider } from '../providers/mail.provider.js';
 import { StubCalendarProvider } from '../providers/calendar.provider.js';
 import type { ServiceDeps } from '../routes/types.js';
 import { FakePrisma, createFakePrisma } from './fake-prisma.js';
+import { FakeProducer } from './fake-producer.js';
 
 export const TEST_JWT_SECRET = 'test-secret-that-is-at-least-32-characters-long';
 export const TENANT = 'tenant-acme';
@@ -16,6 +17,7 @@ export interface TestContext {
   prisma: FakePrisma;
   mail: StubMailProvider;
   calendar: StubCalendarProvider;
+  producer: FakeProducer;
   auth: Record<string, string>;
   authFor: (userId: string, tenantId?: string) => Record<string, string>;
   close: () => Promise<void>;
@@ -38,6 +40,7 @@ export async function makeTestApp(
   const prisma = createFakePrisma();
   const mail = options.mail ?? new StubMailProvider();
   const calendar = options.calendar ?? new StubCalendarProvider();
+  const producer = new FakeProducer();
 
   if (options.withConnection !== false) {
     await prisma.emailConnection.create({
@@ -51,6 +54,7 @@ export async function makeTestApp(
     mailProviderFor: () => mail,
     calendarProviderFor: () => calendar,
     resolveRecord: options.resolveRecord,
+    producer,
   };
 
   const app = await buildApp({
@@ -72,6 +76,7 @@ export async function makeTestApp(
     prisma,
     mail,
     calendar,
+    producer,
     auth: authFor(MAILBOX_USER),
     authFor,
     close: async () => {

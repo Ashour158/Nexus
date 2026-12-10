@@ -1,6 +1,7 @@
 import type { MailProvider } from '../providers/mail.provider.js';
 import type { CalendarProvider } from '../providers/calendar.provider.js';
 import type { RecordResolver } from '../services/mail-sync.service.js';
+import type { EventPublisher } from '../services/comm-events.service.js';
 import type { Db } from '../services/threading.service.js';
 
 export interface MailConn {
@@ -33,7 +34,8 @@ export interface ServiceDeps {
   mailProviderFor: (conn: MailConn) => MailProvider;
   calendarProviderFor: (conn: CalendarConnRow) => CalendarProvider;
   resolveRecord?: RecordResolver;
-  emit?: (event: { type: string; tenantId: string; messageId: string; threadId: string }) => Promise<void> | void;
+  /** Kafka producer for email events. Absent in tests that do not assert events. */
+  producer?: EventPublisher | null;
 }
 
 export function tenantOf(req: any): string {

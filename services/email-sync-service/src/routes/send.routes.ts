@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { ServiceDeps, fail, tenantOf } from './types.js';
 import { normalizeMessageId } from '../providers/mail.provider.js';
 import { upsertThread } from '../services/threading.service.js';
+import { publishEmailStored } from '../services/comm-events.service.js';
 import { getTemplate, renderTemplate } from '../services/template.service.js';
 
 export interface SendBody {
@@ -114,6 +115,21 @@ export async function sendEmail(deps: ServiceDeps, tenantId: string, input: Send
       dealId: input.dealId ?? parent?.dealId ?? null,
       contactId: input.contactId ?? parent?.contactId ?? null,
     },
+  });
+
+  // An outbound message we sent ourselves belongs on the CRM timeline too.
+  await publishEmailStored(deps.producer, deps.log, {
+    tenantId,
+    messageId: stored.id,
+    threadId,
+    isInbound: false,
+    subject,
+    from: conn.email,
+    to: input.to,
+    contactId: stored.contactId,
+    dealId: stored.dealId,
+    correlated: Boolean(inReplyTo),
+    occurredAt: stored.sentAt,
   });
 
   const thread = await upsertThread(prisma, {

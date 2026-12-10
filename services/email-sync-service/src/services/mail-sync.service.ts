@@ -1,5 +1,6 @@
 import { MailProvider, ProviderMessage, extractEmailAddress } from '../providers/mail.provider.js';
-import { Db, resolveThread, upsertThread } from './threading.service.js';
+import { Db, parentMessageIds, resolveThread, upsertThread } from './threading.service.js';
+import { EventPublisher, meetingActivityIdFromParents, publishEmailStored } from './comm-events.service.js';
 
 export interface RecordResolver {
   /** Resolve an email address to CRM records. Returns null when unknown. */
@@ -12,8 +13,8 @@ export interface MailSyncDeps {
   log?: { warn: (...a: unknown[]) => void; info?: (...a: unknown[]) => void };
   /** Contact/deal resolution. Defaults to no linking, which keeps sync offline-safe. */
   resolveRecord?: RecordResolver;
-  /** Optional event emission (Kafka). */
-  emit?: (event: { type: string; tenantId: string; messageId: string; threadId: string }) => Promise<void> | void;
+  /** Kafka producer for email events on nexus.comms.emails. */
+  producer?: EventPublisher | null;
 }
 
 export interface MailSyncResult {
@@ -33,7 +34,7 @@ export async function syncMailbox(
   deps: MailSyncDeps,
   conn: { tenantId: string; userId: string; provider: string; email: string; lastSyncAt?: Date | null }
 ): Promise<MailSyncResult> {
-  const { prisma, provider, log, resolveRecord, emit } = deps;
+  const { prisma, provider, log, resolveRecord, producer } = deps;
   const ids = await provider.listMessageIds({ since: conn.lastSyncAt ?? null, max: 50 });
   const result: MailSyncResult = { fetched: ids.length, stored: 0, correlated: 0, threads: 0, failures: 0 };
   const touchedThreads = new Set<string>();
@@ -67,6 +68,7 @@ export async function syncMailbox(
       });
       if (resolution.correlatedBy !== 'provider') result.correlated += 1;
 
+      const parents = parentMessageIds({ inReplyTo: msg.inReplyTo, references: msg.references });
       const counterparty = extractEmailAddress(msg.isInbound ? msg.from : msg.to);
       let links: { contactId: string | null; dealId: string | null; accountId: string | null } | null = null;
       if (resolveRecord && counterparty) {
@@ -111,11 +113,24 @@ export async function syncMailbox(
         accountId: created.accountId,
       });
 
-      if (emit) {
-        await Promise.resolve(
-          emit({ type: 'email.message.received', tenantId: conn.tenantId, messageId: created.id, threadId: resolution.threadId })
-        ).catch((err: any) => log?.warn({ err: err?.message }, 'mail-sync: emit failed'));
-      }
+      // Events for the CRM timeline and cadence reply-exit. Same rules as the
+      // pre-split publisher: linked messages only, fail-open.
+      await publishEmailStored(producer, log, {
+        tenantId: conn.tenantId,
+        messageId: created.id,
+        threadId: resolution.threadId,
+        isInbound: msg.isInbound,
+        subject: msg.subject,
+        from: msg.from,
+        to: msg.to,
+        contactId: created.contactId,
+        dealId: created.dealId,
+        accountId: created.accountId,
+        meetingActivityId: meetingActivityIdFromParents(parents),
+        correlated: resolution.correlatedBy !== 'provider',
+        isReply: resolution.correlatedBy !== 'provider' || parents.length > 0,
+        occurredAt: msg.sentAt,
+      });
     } catch (err: any) {
       result.failures += 1;
       log?.warn({ err: err?.message, id: msg.externalId }, 'mail-sync: message failed, skipping');

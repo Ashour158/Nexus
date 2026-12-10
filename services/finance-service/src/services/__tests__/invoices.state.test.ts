@@ -45,7 +45,7 @@ function fakePrisma(row: ReturnType<typeof invoiceRow>) {
     ...row,
     ...data,
   }));
-  return {
+  const prisma = {
     invoice: {
       findFirst: vi.fn(async () => row),
       update,
@@ -54,9 +54,18 @@ function fakePrisma(row: ReturnType<typeof invoiceRow>) {
       findMany: vi.fn(async () => [row]),
     },
     payment: { findMany: vi.fn(async () => []), create: vi.fn(), count: vi.fn(async () => 0) },
-    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn({} as never)),
+    // The outbox row is written through the transaction client with a raw
+    // INSERT, so whatever the callback receives has to carry $executeRaw.
+    $executeRaw: vi.fn(async () => 1),
+    $transaction: vi.fn(),
     update,
   };
+  // markPaid opens a transaction and reads and writes through `tx`. This used to
+  // hand the callback `{}`, which was enough for code that never opened one: the
+  // guard test passed without the write ever happening. The callback now gets
+  // the client itself, so the transaction body runs for real.
+  prisma.$transaction = vi.fn(async (fn: (tx: typeof prisma) => unknown) => fn(prisma));
+  return prisma;
 }
 
 const producer = { publish: vi.fn(async () => undefined) } as never;

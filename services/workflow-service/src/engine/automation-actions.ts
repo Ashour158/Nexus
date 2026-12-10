@@ -5,6 +5,7 @@ import type {
   WorkflowNode,
   WorkflowNodeType,
 } from './types.js';
+import type { ExecutionActor } from './authorization.js';
 import { handleAssignNode } from './nodes/assign.node.js';
 import { handleCreateActivityNode } from './nodes/create-activity.node.js';
 import { handleCreateTaskNode } from './nodes/create-task.node.js';
@@ -104,7 +105,7 @@ export function buildRuleExecutionContext(
   eventId: string,
   payload: Record<string, unknown>,
   producer?: NotificationProducer,
-  opts?: { simulate?: boolean; causationDepth?: number; rootEventId?: string }
+  opts?: { simulate?: boolean; causationDepth?: number; rootEventId?: string; actor?: ExecutionActor }
 ): ExecutionContext {
   return {
     tenantId,
@@ -116,6 +117,7 @@ export function buildRuleExecutionContext(
     simulate: opts?.simulate ?? false,
     causationDepth: opts?.causationDepth ?? 0,
     rootEventId: opts?.rootEventId ?? eventId,
+    actor: opts?.actor,
   };
 }
 

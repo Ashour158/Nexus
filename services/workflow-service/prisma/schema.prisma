@@ -287,6 +287,11 @@ model AutomationRule {
   isActive     Boolean             @default(true)
   runCount     Int                 @default(0)
   lastRunAt    DateTime?
+  // Recurring-schedule bookkeeping (triggerType === 'schedule' only). The cron
+  // expression + IANA zone live in triggerConfig.schedule; nextRunAt is a real
+  // column so the scheduler can claim due rows with one indexed updateMany and
+  // a restart can never double-fire a due schedule.
+  nextRunAt    DateTime?
   createdBy    String
   createdAt    DateTime            @default(now())
   updatedAt    DateTime            @updatedAt
@@ -297,6 +302,7 @@ model AutomationRule {
 
   @@index([tenantId, module, triggerEvent])
   @@index([tenantId, isActive])
+  @@index([triggerType, isActive, nextRunAt])
   @@unique([id, tenantId])
 }
 
@@ -394,6 +400,8 @@ model AutomationRuleRun {
   eventId   String         // source domain-event id — dedupe key
   status    String         @default("RUNNING") // RUNNING | SUCCESS | PARTIAL | FAILED | SKIPPED
   error     String?
+  // How the run started: the domain event type, 'schedule', or 'manual'.
+  triggerKind String       @default("event")
   ranAt     DateTime       @default(now())
 
   // One run per (rule, event) — the idempotency guard for the consumer.
@@ -600,6 +608,36 @@ model ThresholdAlertState {
 
   @@unique([alertId, recordId])
   @@index([tenantId, alertId])
+}
+
+// ─── Readable execution log ─────────────────────────────────────────────────
+//
+// One row per step of a run, whatever kind of run it is (a workflow execution,
+// an automation-rule firing, a scheduled action, an escalation tier, an approval
+// decision). The point is that when something goes wrong an admin can open ONE
+// readable timeline and see what the engine did, in order, with the reason for
+// every refusal — instead of a single flattened error string. Values are
+// redacted and truncated on write (see services/run-log.ts), so a secret pasted
+// into a webhook header never lands here.
+model RunLogEntry {
+  id         String   @id @default(cuid())
+  tenantId   String
+  // workflow_execution | automation_rule_run | scheduled_action | escalation | approval_request
+  runKind    String
+  runId      String
+  seq        Int      @default(0)
+  level      String   @default("INFO") // INFO | WARN | ERROR
+  // Machine-stable step label, e.g. 'conditions', 'action[0]:SEND_NOTIFICATION', 'node:CONDITION'.
+  step       String
+  message    String
+  data       Json?
+  durationMs Int?
+  error      String?
+  createdAt  DateTime @default(now())
+
+  @@index([tenantId, runKind, runId, seq])
+  @@index([runId])
+  @@index([tenantId, createdAt])
 }
 
 // WF-OPS (Phase-4): dead-letter replay surface. When the automation consumer

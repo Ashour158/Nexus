@@ -103,12 +103,14 @@ export async function handleApprovalRequestNode(
       },
     };
   } catch (err) {
-    return {
-      nextNodeId: null,
-      output: {
-        error: err instanceof Error ? err.message : String(err),
-        status: 'FAILED',
-      },
-    };
+    // A failed approval request must FAIL the execution, not quietly complete it.
+    // Returning a `FAILED` output here used to let the executor mark the step and
+    // the whole run COMPLETED, so a workflow whose approval never existed looked
+    // successful in the UI and in the run history. Throwing records the failure on
+    // the step, marks the execution FAILED, and writes it to the readable log.
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Approval request could not be created (${cfg.entityType ?? 'workflow'} ${cfg.entityId ?? context.workflowId}): ${message}`
+    );
   }
 }

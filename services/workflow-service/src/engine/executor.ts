@@ -1,6 +1,7 @@
 import type { NexusProducer } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
 import type { ExecutionContext, NodeResult, WorkflowEdge, WorkflowNode } from './types.js';
+import { createRunLog, type RunLog } from '../services/run-log.js';
 import { handleActionNode } from './nodes/action.node.js';
 import { handleApprovalRequestNode } from './nodes/approval-request.node.js';
 import { handleAssignNode } from './nodes/assign.node.js';
@@ -27,10 +28,38 @@ function asEdges(value: unknown): WorkflowEdge[] {
 }
 
 export class WorkflowExecutor {
+  private readonly runLog: RunLog;
+
   constructor(
     private readonly prisma: WorkflowPrisma,
     private readonly producer: NexusProducer
-  ) {}
+  ) {
+    // Every execution keeps a readable timeline (services/run-log.ts). Writes are
+    // best-effort: a logging failure never fails or changes an execution.
+    this.runLog = createRunLog(prisma as never);
+  }
+
+  /** Append one entry to a workflow execution's readable log. */
+  private log(
+    tenantId: string,
+    executionId: string,
+    level: 'INFO' | 'WARN' | 'ERROR',
+    step: string,
+    message: string,
+    extra?: { data?: unknown; durationMs?: number; error?: string }
+  ): Promise<void> {
+    return this.runLog.write({
+      tenantId,
+      runKind: 'workflow_execution',
+      runId: executionId,
+      level,
+      step,
+      message,
+      data: extra?.data,
+      durationMs: extra?.durationMs,
+      error: extra?.error,
+    });
+  }
 
   async run(executionId: string): Promise<void> {
     const execution = await this.prisma.workflowExecution.findUnique({
@@ -56,10 +85,28 @@ export class WorkflowExecutor {
     const visitedCount = new Map<string, number>();
     const CYCLE_LIMIT = 100;
 
+    await this.log(
+      execution.tenantId,
+      execution.id,
+      'INFO',
+      'start',
+      `Execution started (${execution.triggerType}). ${nodes.length} node(s), ${edges.length} edge(s).`,
+      { data: { workflowId: execution.workflowId, triggerType: execution.triggerType } }
+    );
+
     try {
       while (currentNodeId) {
         const node = nodeById.get(currentNodeId);
-        if (!node) break;
+        if (!node) {
+          await this.log(
+            execution.tenantId,
+            execution.id,
+            'WARN',
+            'graph',
+            `Execution points at node "${currentNodeId}", which is not in the workflow. Stopping here.`
+          );
+          break;
+        }
         context.currentNodeId = currentNodeId;
 
         // Cycle detection — safety cap
@@ -79,6 +126,7 @@ export class WorkflowExecutor {
           },
         });
 
+        const nodeStartedAt = Date.now();
         const result = await this.executeNode(node, context, edges);
         const latestStep = await this.prisma.workflowStep.findFirst({
           where: { executionId: execution.id, nodeId: node.id },
@@ -95,6 +143,15 @@ export class WorkflowExecutor {
           });
         }
 
+        await this.log(
+          execution.tenantId,
+          execution.id,
+          'INFO',
+          `node:${node.id}`,
+          `${node.type} node completed${result.pauseUntil ? ' and paused the execution' : ''}.`,
+          { data: result.output, durationMs: Date.now() - nodeStartedAt }
+        );
+
         if (result.pauseUntil) {
           await this.prisma.workflowExecution.update({
             where: { id: execution.id },
@@ -104,6 +161,13 @@ export class WorkflowExecutor {
               resumeAt: result.pauseUntil,
             },
           });
+          await this.log(
+            execution.tenantId,
+            execution.id,
+            'INFO',
+            'paused',
+            `Paused at node "${node.id}" until ${result.pauseUntil.toISOString()}.`
+          );
           return;
         }
 
@@ -131,6 +195,7 @@ export class WorkflowExecutor {
           resumeAt: null,
         },
       });
+      await this.log(execution.tenantId, execution.id, 'INFO', 'finish', 'Execution completed.');
       await this.producer.publish('nexus.automation.workflows', {
         type: 'workflow.completed' as never,
         tenantId: execution.tenantId,
@@ -145,14 +210,23 @@ export class WorkflowExecutor {
         await this.resume(execution.parentExecId);
       }
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
       await this.prisma.workflowExecution.update({
         where: { id: execution.id },
         data: {
           status: 'FAILED',
-          error: err instanceof Error ? err.message : String(err),
+          error: message,
           completedAt: new Date(),
         },
       });
+      await this.log(
+        execution.tenantId,
+        execution.id,
+        'ERROR',
+        'finish',
+        'Execution failed.',
+        { error: message }
+      );
       const step = await this.prisma.workflowStep.findFirst({
         where: { executionId: execution.id },
         orderBy: { startedAt: 'desc' },

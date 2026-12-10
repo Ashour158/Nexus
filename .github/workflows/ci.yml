@@ -127,11 +127,31 @@ jobs:
   test:
     name: Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    # The full suite (133 files) runs with ZERO external infrastructure —
-    # every dependency is mocked or env-guarded. Do not add service
-    # containers back here; a test that needs live infra belongs behind
-    # TEST_INFRA=1, not in this gate.
+    timeout-minutes: 20
+    # Most of the suite is mocked or env-guarded, but the database-backed
+    # suites gate themselves on a URL and call describe.skip without one:
+    # tenant isolation, the revenue reports and the cross-service harnesses.
+    # They used to skip on every run, and a suite that skips in CI is not a
+    # suite. They get a real Postgres here instead. Anything that needs live
+    # Kafka or Redis still belongs behind TEST_INFRA=1.
+    services:
+      postgres:
+        # 16 matches the local dev compose file. Pin the major version: a silent
+        # major bump changes planner behaviour under the reports' SQL.
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: nexus
+        ports:
+          - 5432:5432
+        # Without a health check the first psql races the server's startup and
+        # the job fails with "connection refused" on a healthy container.
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -156,11 +176,56 @@ jobs:
       - name: Generate ephemeral test secret
         id: jwt
         run: echo "secret=$(openssl rand -hex 32)" >> "$GITHUB_OUTPUT"
+      - name: Create test databases and the isolation probe role
+        env:
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: postgres
+        run: |
+          set -euo pipefail
+          for db in nexus_crm nexus_knowledge nexus_ticket nexus_isolation; do
+            psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db" || true
+          done
+          # tests/tenant-isolation connects twice: once as the owner and once as
+          # a non-owner role, and asserts the second sees only its own tenant.
+          # The role needs CREATEDB-free rights but full DML on the probe table.
+          psql -v ON_ERROR_STOP=1 -d nexus_isolation <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_isolation_probe') THEN
+              CREATE ROLE nexus_isolation_probe LOGIN PASSWORD 'probe-password';
+            END IF;
+          END
+          $$;
+          GRANT ALL ON SCHEMA public TO nexus_isolation_probe;
+          SQL
+      - name: Apply service schemas to the test databases
+        env:
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: postgres
+        run: |
+          set -euo pipefail
+          # Each schema names its own env var (env("CRM_DATABASE_URL") and so on),
+          # so DATABASE_URL alone leaves prisma with "Environment variable not
+          # found" and the step fails before a single table is created.
+          CRM_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_crm" \
+            pnpm --filter @nexus/crm-service exec prisma db push --skip-generate
+          KNOWLEDGE_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_knowledge" \
+            pnpm --filter @nexus/knowledge-service exec prisma db push --skip-generate
+          TICKET_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_ticket" \
+            pnpm --filter @nexus/ticket-service exec prisma db push --skip-generate
       - name: Run tests
         run: pnpm test
         env:
           NODE_ENV: test
           JWT_SECRET: ${{ secrets.CI_JWT_SECRET || steps.jwt.outputs.secret }}
+          NEXUS_TEST_CRM_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_crm
+          NEXUS_TEST_KNOWLEDGE_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_knowledge
+          NEXUS_TEST_TICKET_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_ticket
+          NEXUS_TEST_ISOLATION_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_isolation
+          NEXUS_TEST_ISOLATION_APP_DATABASE_URL: postgresql://nexus_isolation_probe:probe-password@127.0.0.1:5432/nexus_isolation
+          NEXUS_TEST_ISOLATION_APP_PASSWORD: probe-password
       - name: Upload coverage
         if: always()
         uses: actions/upload-artifact@v4

@@ -1,0 +1,134 @@
+# Tenant isolation and audit immutability
+
+What is enforced, where, and what is still open before production traffic.
+
+## 1. Where isolation actually happens today
+
+| Layer | Mechanism | Status |
+|---|---|---|
+| Application queries | `createTenantPrismaExtension` (`packages/service-utils`) injects `tenantId` and **throws** `TenantContextError` when no tenant is in context | Enforced, fail-closed, default on |
+| Application context | `createService` seeds the tenant from the **verified JWT** (`request.user.tenantId`), never from `x-tenant-id` | Enforced |
+| Database | PostgreSQL row-level security policies on every table with a `tenantId` column | **Installed, not yet forcing** — see §2 |
+
+The database layer is the one that cannot be forgotten by a query, so it is the
+one that matters. It is not switched on yet, and §2 says exactly why.
+
+## 2. Database row-level security: what is in place
+
+`infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql`:
+
+* derives the table list from `pg_class` + `information_schema` (every table in
+  the current schema with a `tenantId` column), so it cannot drift the way the
+  2025 hand-written list did;
+* creates a `tenant_isolation` policy with both `USING` and `WITH CHECK`:
+  `"tenantId" = current_setting('app.current_tenant_id', true)`;
+* fails closed: with no tenant in the session the policy matches no rows and
+  rejects inserts, instead of matching everything;
+* keeps `current_tenant_id()` working for older policies, now reading the same
+  setting the application writes (`app.current_tenant_id` — the 2025 migration
+  read `app.current_tenant`, so it could never have matched).
+
+`20261210120200_app_role.sql` creates `nexus_app` (`NOSUPERUSER NOBYPASSRLS`,
+owns nothing). Without a non-owner role, RLS never applies: the stock postgres
+image makes `POSTGRES_USER` a **superuser**, and superusers bypass every policy.
+
+### Why it is not forcing yet
+
+`FORCE ROW LEVEL SECURITY` is opt-in (`scripts/db/apply-rls.sh --enforce`)
+because it needs two things that are not in place across all 35 services:
+
+1. **The app must connect as `nexus_app`**, not as the owner/superuser. One
+   connection-string change per service, coordinated with the deploy.
+2. **Every transaction that touches tenant data must set
+   `app.current_tenant_id`.** With PgBouncer in transaction pooling mode a bare
+   `SET` can land on a different backend than the query, so the setting has to be
+   `SET LOCAL` inside the same transaction. `withTenantSession()` in
+   `@nexus/security` does that:
+
+   ```ts
+   import { withTenantSession } from '@nexus/security';
+
+   await withTenantSession(prisma, { tenantId }, async (tx) => {
+     return tx.deal.findMany();      // only this tenant's rows, by policy
+   });
+   ```
+
+   Do **not** wrap individual Prisma calls in their own transaction to get this:
+   a nested `$transaction` inside a service's existing transaction does not see
+   that transaction's uncommitted writes, and it deadlocks under a small pool.
+
+Turning on `--enforce` before both are done has one of two outcomes: nothing
+changes (still connecting as the owner), or every list in the product comes back
+empty (policies active, setting absent). That is why it is a separate,
+deliberate step rather than part of the default apply.
+
+### Rollout order (all four, in this order)
+
+```bash
+# 1. policies + role, no forcing
+scripts/db/apply-rls.sh --database "$CRM_DATABASE_URL"
+
+# 2. put the generated nexus_app password in the secret store, point the
+#    service's DATABASE_URL at nexus_app, and set the tenant session in every
+#    transaction that touches tenant data (withTenantSession)
+
+# 3. prove the policies behave, against a real server
+scripts/db/verify-rls.sh --admin-url "$PG_ADMIN_URL"
+
+# 4. force it, per database, once that service is wired
+scripts/db/apply-rls.sh --enforce --database "$CRM_DATABASE_URL"
+```
+
+`apply-rls.sh` verifies its own work from the catalog and exits non-zero if the
+result is not what it claims (policy count, forced count, role privileges).
+
+### Cross-tenant work
+
+Background sweeps, relayers and retention jobs legitimately span tenants. They
+must declare it:
+
+```ts
+await withCrossTenantSession(prisma, 'rotten-deal sweep runs across all tenants', fn);
+```
+
+Inside that transaction the policy allows every row. `grep -r withCrossTenantSession`
+is the complete list of places that can see more than one tenant.
+
+## 3. Audit immutability
+
+`20261210120100_audit_log_immutability.sql` adds a trigger to every `AuditLog`
+table that:
+
+* rejects `DELETE` outright, and
+* rejects any `UPDATE` that changes a stored value.
+
+The single permitted update is nulling a column. That is deliberate: GDPR
+erasure deletes a user, and `AuditLog.userId` is `onDelete: SetNull`, so the
+erasure path still works while the record of what happened survives. Erasure
+nulls the person out of the audit trail; it does not erase the trail.
+
+Grants are revoked as well (`UPDATE`, `DELETE`, `TRUNCATE`), so dropping the
+trigger is not enough to rewrite history.
+
+## 4. Route authorization
+
+`packages/service-utils/src/route-authorization.ts` plus one `preHandler` in
+`createService` authorizes every route whose path names a permission namespace,
+whether or not the handler remembered a `requirePermission(...)`. See the header
+of that file for the rules. Two things to know as an operator:
+
+* `NEXUS_ROUTE_AUTHZ=off` disables it fleet-wide and logs a warning at boot. It
+  is a rollback, not a configuration.
+* At boot each service logs the routes it registered whose path names no
+  permission namespace. Those are authenticated but not resource-authorized;
+  `packages/service-utils/src/__tests__/route-authz-coverage.test.ts` pins that
+  list so a new namespace cannot appear silently.
+
+## 5. What is still open
+
+| Gap | Consequence | Owner |
+|---|---|---|
+| RLS not forced (see §2) | Isolation rests on application code: a query that bypasses the Prisma extension (raw SQL, a new service, a script) can read across tenants | Deploy + service owners |
+| Per-request tenant session not wired in crm-service and friends | Cannot force RLS for them yet | Service owners |
+| `auth-service` session hardening (refresh tokens stored in plaintext, no revocation on password change, deactivated users can keep refreshing) | A database dump yields live refresh tokens; a stolen session survives a password change | auth-service owner |
+| Next.js 14 and Fastify 4 high advisories still open | See `docs/SECURITY-EXCEPTIONS.md`; both exit plans say "before commercial launch" | Platform |

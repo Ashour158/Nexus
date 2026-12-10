@@ -71,3 +71,6 @@ nexus-observability-*.tar.age
 **/.env.local
 .env*.local
 **/.env*.local
+
+# Commercial documents - kept out of the repo
+NEXUS_Sales_*.docx

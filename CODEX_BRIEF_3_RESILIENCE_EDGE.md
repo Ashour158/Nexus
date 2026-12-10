@@ -2,7 +2,7 @@
 
 Nexus monorepo (pnpm + Turborepo, ~39 Fastify services, Kafka, Prisma, ClickHouse,
 Meilisearch, Next.js 14 web). Deployed as Docker Compose on a **single DigitalOcean
-droplet** (`159.65.32.72`) with a managed Postgres instance alongside.
+droplet** (`$NEXUS_HOST`) with a managed Postgres instance alongside.
 
 **Branch + worktree (the worktree worked well last round — keep doing it):**
 ```

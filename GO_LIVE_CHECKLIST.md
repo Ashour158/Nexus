@@ -1,7 +1,10 @@
 # Nexus — Go-Live Checklist
 
 Pre-launch sign-off for the Nexus CRM production deployment (DigitalOcean droplet
-`64.225.27.128`, `/opt/nexus`, `docker-compose.yml`, branch `fix/local-boot`).
+`$NEXUS_HOST`, `/opt/nexus`, `docker-compose.yml`, branch `fix/local-boot`).
+
+The host address is deliberately not recorded here. It lives in the operator's
+private runbook and in DNS; a public document is not the place for a live target.
 
 Status is grounded in the **Release-Readiness Audit (2026-07-08)** and the
 **Production Cutover Runbook** ([PRODUCTION.md](./PRODUCTION.md)). Each item is
@@ -73,7 +76,7 @@ dependency). Do not sign off while any launch-blocker (§8) is OPEN.
 
 ## 7. External Dependency (BLOCKED)
 
-- [ ] 🚧 **TLS + domain cutover** — **blocked until a domain is provisioned.** No domain exists yet. Caddy prod profile is staged and ready: point an A record at `64.225.27.128`, set `DOMAIN=` in `.env`, then `docker compose --profile prod up -d caddy` (auto Let's Encrypt, HSTS). Until then the app is HTTP-only at `http://64.225.27.128:3100`. See [PRODUCTION.md §1](./PRODUCTION.md). This is the one hard external blocker to a public launch. 🚧
+- [ ] 🚧 **TLS + domain cutover** — **blocked until a hostname is provisioned.** No hostname exists yet. Caddy prod profile is staged and ready: point an A record at the droplet, set `DOMAIN=` in `.env`, then `docker compose --profile prod up -d caddy` (auto Let's Encrypt, HSTS). Until then the app is reachable only as plain HTTP on the host's port 3100 and **must not be exposed publicly**. See [PRODUCTION.md §1](./PRODUCTION.md) and [docs/runbooks/DEMO-ENV.md](./docs/runbooks/DEMO-ENV.md). This is the one hard external blocker to a public launch. 🚧
 
 ---
 

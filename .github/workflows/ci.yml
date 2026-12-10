@@ -142,11 +142,17 @@ jobs:
         run: pnpm db:generate
       - name: Build workspace packages
         run: pnpm --filter "./packages/**" run build
+      # A literal fallback secret in a workflow file is a secret everyone can
+      # read. Generate one per run instead, and still prefer a real repository
+      # secret when one is configured.
+      - name: Generate ephemeral test secret
+        id: jwt
+        run: echo "secret=$(openssl rand -hex 32)" >> "$GITHUB_OUTPUT"
       - name: Run tests
         run: pnpm test
         env:
           NODE_ENV: test
-          JWT_SECRET: ${{ secrets.CI_JWT_SECRET || 'test-jwt-placeholder-replace-with-secret-min-32-chars' }}
+          JWT_SECRET: ${{ secrets.CI_JWT_SECRET || steps.jwt.outputs.secret }}
       - name: Upload coverage
         if: always()
         uses: actions/upload-artifact@v4

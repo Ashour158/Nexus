@@ -247,7 +247,7 @@ the incident.
 | Meilisearch evidence | verified: dump imported into scratch v1.8, 7 index document counts equal |
 | MinIO evidence | verified: bucket round-trip via mc mirror, object manifest equal (nexus-files: 0 objects at capture time — truthful) |
 
-Measured on droplet 159.65.32.72 against DO managed Postgres (direct port
+Measured on the production droplet against DO managed Postgres (direct port
 25060, `BACKUP_PGDATABASE=defaultdb`, `PGSSLMODE=require`). Off-host copy
 currently lands on the `nexusoffsite` rclone alias
 (`/var/backups/nexus-offsite`); point `BACKUP_RCLONE_DEST` at a real remote

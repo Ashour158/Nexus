@@ -24,9 +24,11 @@ Before cutover, work the pre-launch sign-off:
 - [docs/runbooks/DISASTER_RECOVERY.md](./docs/runbooks/DISASTER_RECOVERY.md) -
   total droplet loss recovery sequence.
 
-The old runbook named `64.225.27.128`; the task brief names `159.65.32.72`.
-Treat both as unverified until the operator confirms the current droplet IP in
-DigitalOcean and confirms DNS points at that IP.
+The host address is not recorded in this repository. Confirm the current droplet
+address in the DigitalOcean console and confirm DNS points at it before running
+any procedure here; several older documents named addresses that were never
+verified against the provider. Read the address from the operator's private
+runbook, not from git.
 
 ## 1. DNS and Caddy Cutover
 

@@ -281,6 +281,10 @@ export async function registerContactsRoutes(
             fileName: body.fileName,
             mimeType: body.mimeType,
             contentBase64: body.contentBase64,
+            tenantId: jwt.tenantId,
+            entityType: 'CONTACT',
+            entityId: id,
+            uploadedBy: jwt.sub,
           }));
           const data = await attachments.createAttachment(
             jwt.tenantId,
@@ -382,6 +386,10 @@ export async function registerContactsRoutes(
             fileName: body.fileName,
             mimeType: body.mimeType,
             contentBase64: body.contentBase64,
+            tenantId: jwt.tenantId,
+            entityType: 'CONTACT',
+            entityId: id,
+            uploadedBy: jwt.sub,
           }));
           const uploadedBy = jwt.sub;
           const data = await attachments.createAttachment(

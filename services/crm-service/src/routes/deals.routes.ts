@@ -246,6 +246,10 @@ export async function registerDealsRoutes(
             fileName: body.fileName,
             mimeType: body.mimeType,
             contentBase64: body.contentBase64,
+            tenantId: jwt.tenantId,
+            entityType: 'DEAL',
+            entityId: id,
+            uploadedBy: jwt.sub,
           }));
           const data = await attachments.createAttachment(
             jwt.tenantId,
@@ -274,6 +278,10 @@ export async function registerDealsRoutes(
             fileName: body.fileName,
             mimeType: body.mimeType,
             contentBase64: body.contentBase64,
+            tenantId: jwt.tenantId,
+            entityType: 'DEAL',
+            entityId: id,
+            uploadedBy: jwt.sub,
           }));
           const data = await attachments.createAttachment(
             jwt.tenantId,

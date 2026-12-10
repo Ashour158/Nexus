@@ -1,137 +1,279 @@
 import type { CrmPrisma } from '../prisma.js';
-import { createHttpClient } from '@nexus/service-utils';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
+import {
+  resolveEnrichmentProvider,
+  type EnrichmentEntity,
+  type EnrichmentProvider,
+  type EnrichmentResult,
+} from './enrichment/provider.js';
+import { getSystemWriteBlockedFields } from './write-guards.js';
 
-interface EnrichmentResult {
-  company?: string;
-  industry?: string;
-  employees?: number;
-  revenue?: number;
-  linkedin?: string;
-  website?: string;
-  phone?: string;
-  city?: string;
-  country?: string;
-  description?: string;
-  confidence: number;
+/**
+ * Enrichment engine.
+ *
+ * One code path for both entity types: pick a provider, ask it, decide which of
+ * its answers may be written, write them, and record exactly what happened on the
+ * EnrichmentJob row.
+ *
+ * THE TWO RULES THAT MATTER
+ *   1. Never overwrite an existing value. Enrichment fills blanks; a vendor is
+ *      not allowed to replace what a salesperson typed.
+ *   2. Never write a field the tenant has restricted. FieldPermission is
+ *      evaluated for a writer with no role (see getSystemWriteBlockedFields), and
+ *      a restricted field is skipped and recorded, not silently dropped.
+ *
+ * WHAT THE JOB RECORDS
+ *   appliedFields   field -> value that was written
+ *   previousValues  field -> value before (null when the field was empty)
+ *   skippedFields   [{ field, reason }] for every field deliberately not written
+ *   rawData         the provider's answer, for audit and for a later re-run
+ * That is the "records what it changed" requirement: a support engineer can
+ * answer "why is this contact's phone +15550100" from the job row alone.
+ */
+
+export interface EnrichmentRunOptions {
+  /** Override the environment-selected provider (tests, backfills). */
+  provider?: EnrichmentProvider | null;
+  /** Actor recorded on the emitted event; the job is a system write. */
+  actorId?: string | null;
 }
 
-export async function enrichContact(
+interface SkippedField {
+  field: string;
+  reason: 'field-permission' | 'already-populated' | 'provider-empty';
+}
+
+export interface EnrichmentOutcome {
+  jobId: string;
+  status: 'COMPLETED' | 'SKIPPED' | 'FAILED';
+  appliedFields: Record<string, unknown>;
+  skippedFields: SkippedField[];
+  provider: string | null;
+  reason?: string;
+}
+
+/** Provider field -> column on the entity. Only these are ever written. */
+const CONTACT_FIELD_MAP: Record<string, string> = {
+  linkedin: 'linkedInUrl',
+  phone: 'phone',
+  city: 'city',
+  country: 'country',
+};
+
+const ACCOUNT_FIELD_MAP: Record<string, string> = {
+  industry: 'industry',
+  employees: 'employeeCount',
+  website: 'website',
+  description: 'description',
+};
+
+function isEmpty(value: unknown): boolean {
+  return value === null || value === undefined || value === '';
+}
+
+function toColumnValue(value: unknown): unknown {
+  return value === undefined ? null : value;
+}
+
+/**
+ * Build the write set for one entity.
+ *
+ * Pure and exported so the rules above can be tested without a database.
+ */
+export function planEnrichmentWrites(params: {
+  result: EnrichmentResult;
+  fieldMap: Record<string, string>;
+  existing: Record<string, unknown>;
+  restricted: Set<string>;
+}): {
+  updates: Record<string, unknown>;
+  previousValues: Record<string, unknown>;
+  skipped: SkippedField[];
+} {
+  const updates: Record<string, unknown> = {};
+  const previousValues: Record<string, unknown> = {};
+  const skipped: SkippedField[] = [];
+
+  for (const [providerKey, column] of Object.entries(params.fieldMap)) {
+    const value = (params.result as unknown as Record<string, unknown>)[providerKey];
+    if (isEmpty(value)) {
+      skipped.push({ field: column, reason: 'provider-empty' });
+      continue;
+    }
+    if (params.restricted.has(column)) {
+      skipped.push({ field: column, reason: 'field-permission' });
+      continue;
+    }
+    if (!isEmpty(params.existing[column])) {
+      skipped.push({ field: column, reason: 'already-populated' });
+      continue;
+    }
+    updates[column] = value;
+    previousValues[column] = toColumnValue(params.existing[column]);
+  }
+
+  return { updates, previousValues, skipped };
+}
+
+async function runEnrichment(
   prisma: CrmPrisma,
   tenantId: string,
-  contactId: string,
-  producer?: NexusProducer
-): Promise<void> {
-  const contact = await prisma.contact.findFirst({
-    where: { id: contactId, tenantId },
-    select: {
-      id: true,
-      email: true,
-      accountId: true,
-      ownerId: true,
-      linkedInUrl: true,
-      phone: true,
-      city: true,
-      country: true,
-    },
-  });
-  if (!contact) return;
+  entity: EnrichmentEntity,
+  entityId: string,
+  producer?: NexusProducer,
+  options: EnrichmentRunOptions = {}
+): Promise<EnrichmentOutcome | null> {
+  const resolved =
+    options.provider !== undefined
+      ? { provider: options.provider, reason: undefined as string | undefined }
+      : resolveEnrichmentProvider();
 
-  const account = contact.accountId
-    ? await prisma.account.findFirst({
-        where: { id: contact.accountId, tenantId },
-        select: { name: true },
-      })
-    : null;
-
-  const job = await prisma.enrichmentJob.create({
-    data: {
-      tenantId,
-      entityType: 'CONTACT',
-      entityId: contactId,
-      status: 'PROCESSING',
-    },
-  });
-
-  try {
-    const result = await callEnrichmentProvider('contact', {
-      email: contact.email || undefined,
-      company: account?.name || undefined,
+  const createJob = (status: 'PROCESSING' | 'SKIPPED', extra: Record<string, unknown> = {}) =>
+    prisma.enrichmentJob.create({
+      data: {
+        tenantId,
+        entityType: entity.toUpperCase(),
+        entityId,
+        status: status as never,
+        provider: resolved.provider?.name ?? 'none',
+        ...extra,
+      },
     });
 
-    if (!result) {
+  // No provider configured: record it. A silently dropped request is the
+  // failure mode that made the old endpoints look like they worked.
+  if (!resolved.provider) {
+    const job = await createJob('SKIPPED', {
+      errorMessage: resolved.reason ?? 'no enrichment provider configured',
+      skippedFields: [],
+    });
+    return {
+      jobId: job.id,
+      status: 'SKIPPED',
+      appliedFields: {},
+      skippedFields: [],
+      provider: null,
+      reason: resolved.reason,
+    };
+  }
+
+  const provider = resolved.provider;
+
+  if (entity === 'contact') {
+    const contact = await prisma.contact.findFirst({
+      where: { id: entityId, tenantId },
+      select: {
+        id: true,
+        email: true,
+        accountId: true,
+        ownerId: true,
+        linkedInUrl: true,
+        phone: true,
+        city: true,
+        country: true,
+      },
+    });
+    if (!contact) return null;
+
+    const account = contact.accountId
+      ? await prisma.account.findFirst({
+          where: { id: contact.accountId, tenantId },
+          select: { name: true },
+        })
+      : null;
+
+    const job = await createJob('PROCESSING');
+
+    try {
+      const result = await provider.enrich({
+        entity: 'contact',
+        email: contact.email ?? undefined,
+        company: account?.name ?? undefined,
+      });
+      if (!result) {
+        await prisma.enrichmentJob.update({
+          where: { id: job.id },
+          data: { status: 'SKIPPED', errorMessage: 'No data found' },
+        });
+        return {
+          jobId: job.id,
+          status: 'SKIPPED',
+          appliedFields: {},
+          skippedFields: [],
+          provider: provider.name,
+          reason: 'No data found',
+        };
+      }
+
+      const restricted = await getSystemWriteBlockedFields(prisma, tenantId, 'contact');
+      const { updates, previousValues, skipped } = planEnrichmentWrites({
+        result,
+        fieldMap: CONTACT_FIELD_MAP,
+        existing: contact as unknown as Record<string, unknown>,
+        restricted,
+      });
+
+      if (Object.keys(updates).length > 0) {
+        await prisma.contact.update({ where: { id: entityId }, data: updates as never });
+        if (producer) {
+          await producer
+            .publish(TOPICS.CONTACTS, {
+              type: 'contact.updated',
+              tenantId,
+              payload: {
+                contactId: entityId,
+                accountId: contact.accountId ?? undefined,
+                changedFields: Object.keys(updates),
+                source: 'enrichment',
+              },
+            })
+            .catch(() => undefined);
+        }
+      }
+
+      const status = Object.keys(updates).length > 0 ? 'COMPLETED' : 'SKIPPED';
       await prisma.enrichmentJob.update({
         where: { id: job.id },
-        data: { status: 'SKIPPED', errorMessage: 'No data found' },
+        data: {
+          status: status as never,
+          confidence: result.confidence,
+          appliedFields: updates as never,
+          previousValues: previousValues as never,
+          skippedFields: skipped as never,
+          rawData: result as never,
+          ...(status === 'SKIPPED' ? { errorMessage: 'Nothing to write (all fields populated or restricted)' } : {}),
+        },
       });
-      return;
-    }
 
-    const updates: Record<string, unknown> = {};
-    const applied: Record<string, unknown> = {};
-    if (result.linkedin && !contact.linkedInUrl) {
-      updates.linkedInUrl = result.linkedin;
-      applied.linkedInUrl = result.linkedin;
-    }
-    if (result.phone && !contact.phone) {
-      updates.phone = result.phone;
-      applied.phone = result.phone;
-    }
-    if (result.city && !contact.city) {
-      updates.city = result.city;
-      applied.city = result.city;
-    }
-    if (result.country && !contact.country) {
-      updates.country = result.country;
-      applied.country = result.country;
-    }
-
-    if (Object.keys(updates).length > 0) {
-      await prisma.contact.update({ where: { id: contactId }, data: updates });
-      // Nervous system: enrichment filled fields → let search/analytics/timeline learn.
-      if (producer) {
-        await producer
-          .publish(TOPICS.CONTACTS, {
-            type: 'contact.updated',
-            tenantId,
-            payload: {
-              contactId,
-              accountId: contact.accountId ?? undefined,
-              changedFields: Object.keys(updates),
-            },
-          })
-          .catch(() => undefined);
-      }
-    }
-
-    await prisma.enrichmentJob.update({
-      where: { id: job.id },
-      data: {
-        status: 'COMPLETED',
-        confidence: result.confidence,
-        appliedFields: applied,
-        rawData: result as object,
-      },
-    });
-  } catch (err: unknown) {
-    await prisma.enrichmentJob.update({
-      where: { id: job.id },
-      data: {
+      return {
+        jobId: job.id,
+        status,
+        appliedFields: updates,
+        skippedFields: skipped,
+        provider: provider.name,
+      };
+    } catch (err) {
+      await prisma.enrichmentJob.update({
+        where: { id: job.id },
+        data: {
+          status: 'FAILED',
+          errorMessage: err instanceof Error ? err.message : 'Unknown error',
+        },
+      });
+      return {
+        jobId: job.id,
         status: 'FAILED',
-        errorMessage: err instanceof Error ? err.message : 'Unknown error',
-      },
-    });
+        appliedFields: {},
+        skippedFields: [],
+        provider: provider.name,
+        reason: err instanceof Error ? err.message : 'Unknown error',
+      };
+    }
   }
-}
 
-export async function enrichAccount(
-  prisma: CrmPrisma,
-  tenantId: string,
-  accountId: string,
-  producer?: NexusProducer
-): Promise<void> {
+  // ── account ────────────────────────────────────────────────────────────────
   const account = await prisma.account.findFirst({
-    where: { id: accountId, tenantId },
+    where: { id: entityId, tenantId },
     select: {
       id: true,
       name: true,
@@ -142,74 +284,80 @@ export async function enrichAccount(
       description: true,
     },
   });
-  if (!account) return;
+  if (!account) return null;
 
-  const job = await prisma.enrichmentJob.create({
-    data: { tenantId, entityType: 'ACCOUNT', entityId: accountId, status: 'PROCESSING' },
-  });
+  const job = await createJob('PROCESSING');
 
   try {
-    const result = await callEnrichmentProvider('account', {
+    const result = await provider.enrich({
+      entity: 'account',
       name: account.name,
-      website: account.website || undefined,
+      website: account.website ?? undefined,
     });
     if (!result) {
       await prisma.enrichmentJob.update({
         where: { id: job.id },
-        data: { status: 'SKIPPED' },
+        data: { status: 'SKIPPED', errorMessage: 'No data found' },
       });
-      return;
+      return {
+        jobId: job.id,
+        status: 'SKIPPED',
+        appliedFields: {},
+        skippedFields: [],
+        provider: provider.name,
+        reason: 'No data found',
+      };
     }
 
-    const updates: Record<string, unknown> = {};
-    const applied: Record<string, unknown> = {};
-
-    if (!account.industry && result.industry) {
-      updates.industry = result.industry;
-      applied.industry = result.industry;
-    }
-    if (!account.employeeCount && result.employees) {
-      updates.employeeCount = result.employees;
-      applied.employeeCount = result.employees;
-    }
-    if (!account.website && result.website) {
-      updates.website = result.website;
-      applied.website = result.website;
-    }
-    if (result.description && !account.description) {
-      updates.description = result.description;
-      applied.description = result.description;
-    }
+    const restricted = await getSystemWriteBlockedFields(prisma, tenantId, 'account');
+    const { updates, previousValues, skipped } = planEnrichmentWrites({
+      result,
+      fieldMap: ACCOUNT_FIELD_MAP,
+      existing: account as unknown as Record<string, unknown>,
+      restricted,
+    });
 
     if (Object.keys(updates).length > 0) {
-      await prisma.account.update({ where: { id: accountId }, data: updates });
-      // Nervous system: enrichment filled fields → let search/analytics/timeline learn.
+      await prisma.account.update({ where: { id: entityId }, data: updates as never });
       if (producer) {
         await producer
           .publish(TOPICS.ACCOUNTS, {
             type: 'account.updated',
             tenantId,
             payload: {
-              accountId,
+              accountId: entityId,
               name: account.name,
               ownerId: account.ownerId,
               changedFields: Object.keys(updates),
+              source: 'enrichment',
             },
           })
           .catch(() => undefined);
       }
     }
 
+    const status = Object.keys(updates).length > 0 ? 'COMPLETED' : 'SKIPPED';
     await prisma.enrichmentJob.update({
       where: { id: job.id },
       data: {
-        status: 'COMPLETED',
+        status: status as never,
         confidence: result.confidence,
-        appliedFields: applied,
-        rawData: result as object,
+        appliedFields: updates as never,
+        previousValues: previousValues as never,
+        skippedFields: skipped as never,
+        rawData: result as never,
+        ...(status === 'SKIPPED' ? { errorMessage: 'Nothing to write (all fields populated or restricted)' } : {}),
       },
     });
-  } catch (err: unknown) {
+
+    return {
+      jobId: job.id,
+      status,
+      appliedFields: updates,
+      skippedFields: skipped,
+      provider: provider.name,
+    };
+  } catch (err) {
     await prisma.enrichmentJob.update({
       where: { id: job.id },
       data: {
@@ -217,80 +365,33 @@ export async function enrichAccount(
         errorMessage: err instanceof Error ? err.message : 'Unknown error',
       },
     });
+    return {
+      jobId: job.id,
+      status: 'FAILED',
+      appliedFields: {},
+      skippedFields: [],
+      provider: provider.name,
+      reason: err instanceof Error ? err.message : 'Unknown error',
+    };
   }
 }
 
-async function callEnrichmentProvider(
-  type: 'contact' | 'account',
-  input: { email?: string; company?: string; name?: string; website?: string }
-): Promise<EnrichmentResult | null> {
-  const clearbitKey = process.env.CLEARBIT_API_KEY;
-  const apolloKey = process.env.APOLLO_API_KEY;
+export async function enrichContact(
+  prisma: CrmPrisma,
+  tenantId: string,
+  contactId: string,
+  producer?: NexusProducer,
+  options?: EnrichmentRunOptions
+): Promise<EnrichmentOutcome | null> {
+  return runEnrichment(prisma, tenantId, 'contact', contactId, producer, options);
+}
 
-  if (clearbitKey && type === 'account' && (input.company || input.website)) {
-    const domain = input.website?.replace(/^https?:\/\//, '').split('/')[0] || '';
-    const clearbit = createHttpClient({
-      baseURL: 'https://company.clearbit.com',
-      headers: { Authorization: `Bearer ${clearbitKey}` },
-      timeoutMs: 8_000,
-      maxRetries: 2,
-      circuitBreaker: { failureThreshold: 5, resetTimeoutMs: 30_000 },
-    });
-    try {
-      const data = await clearbit.get<{
-        name?: string;
-        category?: { industry?: string };
-        metrics?: { employees?: number; annualRevenue?: number };
-        domain?: string;
-        description?: string;
-      }>(`/v2/companies/find?domain=${encodeURIComponent(domain)}`);
-      return {
-        company: data.name,
-        industry: data.category?.industry,
-        employees: data.metrics?.employees,
-        revenue: data.metrics?.annualRevenue,
-        website: data.domain ? `https://${data.domain}` : undefined,
-        description: data.description,
-        confidence: 0.9,
-      };
-    } catch {
-      // Silently skip enrichment on failure
-    }
-  }
-
-  if (apolloKey && type === 'contact' && input.email) {
-    const apollo = createHttpClient({
-      baseURL: 'https://api.apollo.io',
-      headers: { 'X-Api-Key': apolloKey, 'Content-Type': 'application/json' },
-      timeoutMs: 8_000,
-      maxRetries: 2,
-      circuitBreaker: { failureThreshold: 5, resetTimeoutMs: 30_000 },
-    });
-    try {
-      const data = await apollo.post<{
-        person?: {
-          organization?: { name?: string; industry?: string; estimated_num_employees?: number };
-          linkedin_url?: string;
-          city?: string;
-          country?: string;
-        };
-      }>('/v1/people/match', { email: input.email });
-      const person = data.person;
-      if (person) {
-        return {
-          company: person.organization?.name,
-          industry: person.organization?.industry,
-          employees: person.organization?.estimated_num_employees,
-          linkedin: person.linkedin_url,
-          city: person.city,
-          country: person.country,
-          confidence: 0.85,
-        };
-      }
-    } catch {
-      // Silently skip enrichment on failure
-    }
-  }
-
-  return null;
+export async function enrichAccount(
+  prisma: CrmPrisma,
+  tenantId: string,
+  accountId: string,
+  producer?: NexusProducer,
+  options?: EnrichmentRunOptions
+): Promise<EnrichmentOutcome | null> {
+  return runEnrichment(prisma, tenantId, 'account', accountId, producer, options);
 }

@@ -62,6 +62,16 @@ export const PERMISSIONS = {
     DELETE: 'tickets:delete',
     ASSIGN: 'tickets:assign',
   },
+  /**
+   * Knowledge base. Reading an article is a support/sales action, not an
+   * administrative one, so it gets its own namespace instead of hiding behind
+   * `settings:read` (which only admins hold, which is why agents could not open
+   * the KB at all).
+   */
+  KNOWLEDGE: {
+    READ: 'knowledge:read',
+    MANAGE: 'knowledge:manage',
+  },
   PRODUCTS: {
     READ: 'products:read',
     CREATE: 'products:create',
@@ -154,6 +164,7 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'data:*',
     'tickets:*',
     'campaigns:*',
+    'knowledge:*',
   ],
   SALES_MANAGER: [
     // Read scope for the core sales objects is bounded to the manager's team.
@@ -191,6 +202,8 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'data:read',
     'data:export',
     'data:import',
+    'tickets:read',
+    'knowledge:read',
   ],
   SALES_REP: [
     // Read scope for the core sales objects is bounded to records the rep owns.
@@ -218,6 +231,7 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'products:read',
     'analytics:read',
     'data:read',
+    'knowledge:read',
   ],
   FINANCE: [
     'invoices:*',
@@ -236,6 +250,7 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'contacts:read',
     'analytics:read',
     'analytics:export',
+    'knowledge:read',
   ],
   CUSTOMER_SUCCESS: [
     'contacts:read',
@@ -250,6 +265,7 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'tickets:update',
     'tickets:delete',
     'tickets:assign',
+    'knowledge:read',
   ],
   MARKETING: [
     'leads:read',
@@ -263,6 +279,7 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'campaigns:update',
     'campaigns:delete',
     'campaigns:send',
+    'knowledge:read',
   ],
   READ_ONLY: [
     'leads:read',
@@ -273,8 +290,47 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'activities:read',
     'analytics:read',
     'campaigns:read',
+    'knowledge:read',
   ],
 };
+
+/**
+ * Allow the request when the caller holds ANY of `permissions`.
+ *
+ * Used where a route legitimately serves two audiences with different grants:
+ * knowledge-base reads, for example, must work for an agent holding
+ * `knowledge:read` AND for an admin on a tenant whose roles were provisioned
+ * before that namespace existed (they hold `settings:read`). Prefer
+ * `requirePermission` everywhere else: a single required permission is easier to
+ * reason about than a list.
+ */
+export function requireAnyPermission(permissions: string[]) {
+  const list = permissions.filter(Boolean);
+  return async (request: FastifyRequest, reply: FastifyReply) => {
+    const user = request.user as JwtPayload | undefined;
+    if (!user) {
+      return reply.code(401).send({
+        success: false,
+        error: {
+          code: 'UNAUTHORIZED',
+          message: 'Not authenticated',
+          requestId: request.id,
+        },
+      });
+    }
+    const granted = list.some((permission) => checkPermission(user.permissions ?? [], permission));
+    if (!granted) {
+      return reply.code(403).send({
+        success: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: `Permission required: ${list.join(' or ')}`,
+          requestId: request.id,
+        },
+      });
+    }
+  };
+}
 
 export function requirePermission(permission: string) {
   return async (request: FastifyRequest, reply: FastifyReply) => {

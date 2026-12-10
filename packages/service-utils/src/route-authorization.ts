@@ -127,6 +127,14 @@ export const PATH_SEGMENT_ALIASES: Readonly<Record<string, string>> = {
   duplicates: 'contacts',
   'duplicate-rules': 'contacts',
   reports: 'analytics',
+  // Service depth: CSAT, queues and routing rules are ticket work, so they
+  // inherit the ticket permissions instead of inventing new strings no role
+  // grants. (`knowledge` deliberately stays unmapped: KB reads are gated
+  // in-handler by requireAnyPermission because they serve two audiences.)
+  csat: 'tickets',
+  queues: 'tickets',
+  'support-queues': 'tickets',
+  'routing-rules': 'tickets',
   // Finance
   'price-books': 'products',
   'product-kits': 'products',

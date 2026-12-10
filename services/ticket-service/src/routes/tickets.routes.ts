@@ -17,6 +17,7 @@ const ListQuery = z.object({
   requesterContactId: z.string().optional(),
   requesterEmail: z.string().optional(),
   teamId: z.string().optional(),
+  queueId: z.string().optional(),
   search: z.string().optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
@@ -61,6 +62,18 @@ const AssignBody = z
   });
 
 const TransitionBody = z.object({ status: z.enum(STATUSES) });
+
+/**
+ * Manual routing. Both fields are optional: send neither to re-run the routing
+ * engine (useful after a channel or priority change), send `queueId` to move the
+ * ticket into a queue, or `assigneeId` to pin an owner.
+ */
+const RouteBody = z
+  .object({
+    queueId: z.string().min(1).nullable().optional(),
+    assigneeId: z.string().min(1).nullable().optional(),
+  })
+  .default({});
 
 const SlaStatusQuery = z.object({
   status: z.enum(['at_risk', 'breached']),
@@ -147,6 +160,16 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
     const { id } = Id.parse(request.params);
     const body = AssignBody.parse(request.body);
     const data = await tickets.assign(tenantId, id, actorId, body);
+    if (!data) return notFound(reply, request);
+    return reply.send({ success: true, data });
+  });
+
+  // Route a ticket by hand, or re-run the engine with an empty body.
+  app.post('/api/v1/tickets/:id/route', { preHandler: requirePermission(R.ASSIGN) }, async (request, reply) => {
+    const { tenantId, actorId } = ctx(request);
+    const { id } = Id.parse(request.params);
+    const body = RouteBody.parse(request.body ?? {});
+    const data = await tickets.routeTicket(tenantId, id, actorId, body);
     if (!data) return notFound(reply, request);
     return reply.send({ success: true, data });
   });

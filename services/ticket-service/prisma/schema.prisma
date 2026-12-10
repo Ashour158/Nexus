@@ -53,6 +53,9 @@ model Ticket {
   accountId          String?
   assigneeId         String?
   teamId             String?
+  /// Routing target chosen by the omnichannel routing engine (see lib/routing.ts).
+  queueId            String?
+  queue              SupportQueue?   @relation(fields: [queueId], references: [id])
   slaPolicyId        String?
   entitlementId      String?
   supportLevel       SupportLevel?
@@ -71,8 +74,10 @@ model Ticket {
   updatedAt          DateTime        @updatedAt
   deletedAt          DateTime?
 
-  comments TicketComment[]
-  events   TicketEvent[]
+  comments    TicketComment[]
+  events      TicketEvent[]
+  csatSurveys CsatSurvey[]
+  articles    TicketArticle[]
 
   @@unique([tenantId, number])
   @@unique([id, tenantId])
@@ -80,6 +85,7 @@ model Ticket {
   @@index([tenantId, assigneeId])
   @@index([tenantId, accountId])
   @@index([tenantId, number])
+  @@index([tenantId, queueId])
   // Cross-tenant SLA breach sweep: unbreached, still-open tickets past a due date.
   @@index([slaBreached, firstResponseDueAt])
   @@index([slaBreached, resolutionDueAt])
@@ -150,6 +156,119 @@ model Entitlement {
   @@index([tenantId, accountId])
   @@index([tenantId, isActive])
   @@unique([id, tenantId])
+}
+
+/// A support queue an agent team works from. `strategy` decides how a routed
+/// ticket picks an owner inside the queue.
+enum QueueStrategy {
+  MANUAL
+  ROUND_ROBIN
+  LEAST_BUSY
+}
+
+model SupportQueue {
+  id             String        @id @default(cuid())
+  tenantId       String
+  name           String
+  description    String?
+  /// Restrict the queue to one inbound channel; null means "any channel".
+  channel        TicketChannel?
+  teamId         String?
+  /// Agent ids eligible to receive work from this queue.
+  memberIds      String[]
+  strategy       QueueStrategy @default(ROUND_ROBIN)
+  /// Soft ceiling used by LEAST_BUSY/queue views; null means unbounded.
+  capacity       Int?
+  isDefault      Boolean       @default(false)
+  active         Boolean       @default(true)
+  position       Int           @default(0)
+  /// Rotation cursor for ROUND_ROBIN: the member who took the last ticket.
+  lastAssigneeId String?
+  lastAssignedAt DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  tickets      Ticket[]
+  routingRules RoutingRule[]
+
+  @@unique([id, tenantId])
+  @@index([tenantId, active])
+  @@index([tenantId, channel])
+}
+
+/// One ordered rule in the omnichannel routing engine. Rules are evaluated
+/// lowest `position` first and the first match wins; an unmatched ticket falls
+/// back to the queue flagged `isDefault`.
+model RoutingRule {
+  id              String         @id @default(cuid())
+  tenantId        String
+  name            String
+  position        Int            @default(0)
+  active          Boolean        @default(true)
+  channel         TicketChannel?
+  priority        TicketPriority?
+  supportLevel    SupportLevel?
+  matchTags       String[]
+  subjectContains String?
+  queueId         String
+  queue           SupportQueue   @relation(fields: [queueId], references: [id], onDelete: Cascade)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@unique([id, tenantId])
+  @@index([tenantId, active, position])
+}
+
+enum CsatStatus {
+  PENDING
+  SENT
+  RESPONDED
+  EXPIRED
+  SKIPPED
+}
+
+/// One satisfaction survey per ticket resolution. The `token` is the only
+/// credential the customer-facing survey page needs, so it is unguessable and
+/// expires; the score is a 1-5 integer (CHECK-constrained in the migration).
+model CsatSurvey {
+  id             String     @id @default(cuid())
+  tenantId       String
+  ticketId       String
+  ticket         Ticket     @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  token          String     @unique
+  requesterEmail String?
+  status         CsatStatus @default(PENDING)
+  score          Int?
+  comment        String?
+  sentAt         DateTime?
+  respondedAt    DateTime?
+  expiresAt      DateTime
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  @@unique([id, tenantId])
+  @@index([tenantId, status])
+  @@index([tenantId, ticketId])
+  @@index([tenantId, respondedAt])
+}
+
+/// Knowledge article attached to a ticket. The article itself lives in
+/// knowledge-service's database, so only the id is stored here; the ticket
+/// routes hydrate titles through that service's internal lookup and degrade to
+/// ids when it is unreachable.
+model TicketArticle {
+  id         String   @id @default(cuid())
+  tenantId   String
+  ticketId   String
+  ticket     Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  articleId  String
+  linkedById String?
+  note       String?
+  createdAt  DateTime @default(now())
+
+  @@unique([tenantId, ticketId, articleId])
+  @@index([tenantId, ticketId])
+  @@index([tenantId, articleId])
 }
 
 /// Atomic per-tenant sequence source for gapless ticket numbers.

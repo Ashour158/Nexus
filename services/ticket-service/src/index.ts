@@ -16,6 +16,12 @@ import { registerTicketRoutes } from './routes/tickets.routes.js';
 import { registerSlaRoutes } from './routes/sla.routes.js';
 import { registerEntitlementRoutes } from './routes/entitlements.routes.js';
 import { registerInternalPortalRoutes } from './routes/internal-portal.routes.js';
+import { registerCsatRoutes } from './routes/csat.routes.js';
+import { registerQueueRoutes } from './routes/queues.routes.js';
+import { registerArticleLinkRoutes } from './routes/article-links.routes.js';
+import { createCsatService } from './services/csat.service.js';
+import { createQueuesService } from './services/queues.service.js';
+import { createArticleLinksService } from './services/article-links.service.js';
 
 startTracing({ serviceName: 'ticket-service' });
 const port = parseInt(process.env.PORT ?? '3029', 10);
@@ -61,6 +67,12 @@ await registerTicketRoutes(app, tickets);
 await registerSlaRoutes(app, tickets);
 await registerEntitlementRoutes(app, tickets);
 await registerInternalPortalRoutes(app, prisma, tickets);
+// Service depth: CSAT capture + report, omnichannel queues/routing, and the
+// knowledge-base links on a ticket. CSAT's public respond route is authorised by
+// its unguessable token (see isPublicRoute in @nexus/service-utils).
+await registerCsatRoutes(app, tickets, createCsatService(prisma, rawPrisma));
+await registerQueueRoutes(app, createQueuesService(prisma));
+await registerArticleLinkRoutes(app, createArticleLinksService(prisma));
 
 // Kafka producer is best-effort: if the broker is down we keep serving requests.
 try {

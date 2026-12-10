@@ -27,6 +27,7 @@ export * from './input-guard.js';
 
 // Tenant-scoped database access for services running with RLS enforced.
 export {
+  RLS_SETTINGS,
   buildTenantSessionSql,
   createTenantScopedClient,
   currentTenantScope,

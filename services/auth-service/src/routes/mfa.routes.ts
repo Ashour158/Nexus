@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { ValidationError, UnauthorizedError } from '@nexus/service-utils';
+import { runInTenantScope, ValidationError, UnauthorizedError } from '@nexus/service-utils';
 import type { AuthPrisma } from '../prisma.js';
 import { createSession } from '../services/session-auth.js';
 import { withAuthUserId } from '../lib/email-scope.js';
@@ -128,11 +128,17 @@ export async function registerMfaRoutes(
         // Session creation lives in session-auth so the refresh token is stored
         // hashed here too — a second, hand-rolled insert is how the MFA path ends
         // up with a token shape the refresh endpoint cannot verify.
-        const issued = await createSession(
-          prisma,
-          user,
-          { userAgent: request.headers['user-agent'], ip: request.ip },
-          { mfaVerified: true }
+        // The challenge token is verified and the person is known, so the scope can
+        // be entered for the writes that follow. Without it the session insert runs
+        // on the scoped client with no tenant and throws, which made a correct code
+        // fail at the last step.
+        const issued = await runInTenantScope({ tenantId: user.tenantId, userId: user.id }, () =>
+          createSession(
+            prisma,
+            user,
+            { userAgent: request.headers['user-agent'], ip: request.ip },
+            { mfaVerified: true }
+          )
         );
 
         const jwtPayload = {

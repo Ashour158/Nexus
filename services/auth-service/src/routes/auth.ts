@@ -9,7 +9,8 @@ import {
 } from '@nexus/validation';
 import { hashPassword, validatePasswordStrength, verifyPassword } from '@nexus/security';
 import type { AuthPrisma } from '../prisma.js';
-import { withAuthEmail, withAuthUserId } from '../lib/email-scope.js';
+import { withAuthEmail, withAuthUserId, withResetToken } from '../lib/email-scope.js';
+import { hashToken } from '../lib/crypto-utils.js';
 import { rawLookupClientForRoutes } from '../lib/raw-lookup-client.js';
 import { runInTenantScope } from '@nexus/service-utils';
 import { issueSession, listWorkspacesForEmail, loginWithKeycloak, loginWithPassword, refreshTokens, registerWorkspace, revokeSession } from '../services/session-auth.js';
@@ -242,7 +243,8 @@ export async function registerAuthRoutes(
           // while comm-service was briefly down was silently lost.
           if (!emailQueued) {
             try {
-              await prisma.outboxMessage.create({
+              await runInTenantScope({ tenantId: user.tenantId, userId: user.id }, () =>
+                prisma.outboxMessage.create({
                 data: {
                   topic: TOPICS.EMAIL_SEND,
                   payload: {
@@ -256,7 +258,8 @@ export async function registerAuthRoutes(
                   headers: { eventType: 'email.send.requested', tenantId: user.tenantId },
                   status: 'PENDING',
                 },
-              });
+                })
+              );
               request.log.info({ userId: user.id }, 'Password reset email written to local outbox');
             } catch (outboxErr) {
               request.log.error({ outboxErr, userId: user.id }, 'Failed to write password reset to outbox');
@@ -284,13 +287,16 @@ export async function registerAuthRoutes(
           throw new ValidationError('Password too weak', { fieldErrors: { newPassword: strength.errors } });
         }
 
-        // No JWT on this route: the reset token is the credential. PasswordReset
-        // has no tenantId so it is not policy-protected, but the user it points at
-        // is, so that read is admitted by id and the tenant is bound for the rest.
+        // No JWT on this route: the reset token is the credential. PasswordReset is
+        // policied by the token hash the caller presented, and the user it points at
+        // by the id that row names; the tenant is bound for everything after.
         const raw = rawLookupClientForRoutes(prisma);
-        const resetRecord = await raw.passwordReset.findFirst({
-          where: { token, usedAt: null, expiresAt: { gt: new Date() } },
-        });
+        const presentedHash = hashToken(token);
+        const resetRecord = await withResetToken(raw, presentedHash, (tx) =>
+          (tx as unknown as AuthPrisma).passwordReset.findFirst({
+            where: { token: presentedHash, usedAt: null, expiresAt: { gt: new Date() } },
+          })
+        );
         if (!resetRecord) {
           throw new ValidationError('Invalid or expired reset token');
         }

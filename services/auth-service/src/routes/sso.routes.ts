@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
+import { PERMISSIONS, requirePermission, runInTenantScope } from '@nexus/service-utils';
 import type { AuthPrisma } from '../prisma.js';
 import { createSamlStrategy } from '../lib/saml.strategy.js';
 
@@ -24,9 +24,12 @@ export async function registerSsoRoutes(app: FastifyInstance, prisma: AuthPrisma
 
       r.get('/auth/saml/login/:tenantId', async (req, reply) => {
         const { tenantId } = req.params as { tenantId: string };
-        const ssoConfig = await prisma.ssoConfiguration.findFirst({
-          where: { tenantId, isActive: true },
-        });
+        // The tenant comes from the URL and the IdP configuration; binding it is what
+        // admits this tenant's SSO row. SsoConfiguration has a tenantId column, so it
+        // is under the tenant_isolation policy and an unbound read matches nothing.
+        const ssoConfig = await runInTenantScope({ tenantId }, () =>
+          prisma.ssoConfiguration.findFirst({ where: { tenantId, isActive: true } })
+        );
         if (!ssoConfig) return reply.status(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'SSO not configured for this tenant', requestId: req.id } });
 
         const callbackUrl = `${process.env.APP_URL || 'http://localhost:3000'}/api/v1/auth/saml/callback/${tenantId}`;
@@ -42,7 +45,9 @@ export async function registerSsoRoutes(app: FastifyInstance, prisma: AuthPrisma
 
       r.post('/auth/saml/callback/:tenantId', async (req, reply) => {
         const { tenantId } = req.params as { tenantId: string };
-        const ssoConfig = await prisma.ssoConfiguration.findFirst({ where: { tenantId, isActive: true } });
+        const ssoConfig = await runInTenantScope({ tenantId }, () =>
+          prisma.ssoConfiguration.findFirst({ where: { tenantId, isActive: true } })
+        );
         if (!ssoConfig) return reply.status(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'SSO not configured', requestId: req.id } });
 
         const callbackUrl = `${process.env.APP_URL || 'http://localhost:3000'}/api/v1/auth/saml/callback/${tenantId}`;
@@ -67,7 +72,9 @@ export async function registerSsoRoutes(app: FastifyInstance, prisma: AuthPrisma
             return reply.redirect('/login?error=sso_failed');
           }
 
-          let user = await prisma.user.findFirst({ where: { tenantId, email } });
+          let user = await runInTenantScope({ tenantId }, () =>
+            prisma.user.findFirst({ where: { tenantId, email } })
+          );
           if (!user) {
             const firstName = String(
               ((profile as unknown as Record<string, unknown>)['http://schemas.xmlsoap.org/ws/2005/05/identity/claims/givenname'] as string | undefined) ??
@@ -76,17 +83,19 @@ export async function registerSsoRoutes(app: FastifyInstance, prisma: AuthPrisma
             const lastName = String(
               ((profile as unknown as Record<string, unknown>)['http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname'] as string | undefined) ?? ''
             );
-            user = await prisma.user.create({
-              data: {
-                tenantId,
-                email,
-                firstName,
-                lastName,
-                keycloakId: `saml:${tenantId}:${email}`,
-                ssoProvider: ssoConfig.provider || 'saml',
-                emailVerified: true,
-              },
-            });
+            user = await runInTenantScope({ tenantId }, () =>
+              prisma.user.create({
+                data: {
+                  tenantId,
+                  email,
+                  firstName,
+                  lastName,
+                  keycloakId: `saml:${tenantId}:${email}`,
+                  ssoProvider: ssoConfig.provider || 'saml',
+                  emailVerified: true,
+                },
+              })
+            );
           }
 
           const token = app.jwt.sign(

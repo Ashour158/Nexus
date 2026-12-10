@@ -1,6 +1,9 @@
 import type { GraphQLContext } from './context.js';
-import { withAuthEmail } from '../lib/email-scope.js';
+import { withAuthEmail, withBoundSettings, withPersonContext } from '../lib/email-scope.js';
 import { rawLookupClientForRoutes } from '../lib/raw-lookup-client.js';
+import { RLS_SETTINGS } from '@nexus/service-utils';
+import { randomUUID } from 'node:crypto';
+import type { AuthPrisma } from '../prisma.js';
 import { hashPassword, verifyPassword } from '@nexus/security';
 
 export const resolvers = {
@@ -56,15 +59,39 @@ export const resolvers = {
       // and GraphQL login answered INVALID_CREDENTIALS for a correct password.
       // Same defect as the REST MFA verify, at the other entrance. The email arm
       // on User is what admits it, exactly as it does for POST /auth/login.
-      const user = await withAuthEmail(rawLookupClientForRoutes(ctx.prisma), email, (tx) =>
-        tx.user.findFirst({ where: { email }, include: { tenant: true, userRoles: { include: { role: true } } } })
+      // Two phases, because two different settings admit the reads. The address the
+      // caller typed finds the row; the person that row names admits the tenant, the
+      // roles and the MFA configuration.
+      //
+      // Phase two is what was missing: the MFA read below it sat on the
+      // request-scoped client with no scope entered, so it threw instead of
+      // answering and every GraphQL login returned an internal error - after patch 1
+      // had already fixed the read above it.
+      const raw = rawLookupClientForRoutes(ctx.prisma);
+      const found = await withAuthEmail(raw, email, (tx) =>
+        (tx as unknown as AuthPrisma).user.findFirst({
+          where: { email },
+          select: { id: true, tenantId: true, passwordHash: true },
+        })
       );
-      if (!user || !user.passwordHash) throw new Error('INVALID_CREDENTIALS');
-      const valid = await verifyPassword(password, user.passwordHash);
+      if (!found || !found.passwordHash) throw new Error('INVALID_CREDENTIALS');
+      const valid = await verifyPassword(password, found.passwordHash);
       if (!valid) throw new Error('INVALID_CREDENTIALS');
 
-      // Check MFA
-      const mfaConfig = await ctx.prisma.mfaConfiguration.findUnique({ where: { userId: user.id } });
+      const { user, mfaConfig } = await withPersonContext(
+        raw,
+        { userId: found.id, tenantId: found.tenantId },
+        async (tx) => {
+          const client = tx as unknown as AuthPrisma;
+          const row = await client.user.findFirst({
+            where: { id: found.id },
+            include: { tenant: true, userRoles: { include: { role: true } } },
+          });
+          const config = await client.mfaConfiguration.findUnique({ where: { userId: found.id } });
+          return { user: row, mfaConfig: config };
+        }
+      );
+      if (!user) throw new Error('INVALID_CREDENTIALS');
       if (mfaConfig?.enabledAt) {
         const mfaToken = await ctx.keyStore.sign(
           { sub: user.id, type: 'mfa_challenge', tenantId: user.tenantId },
@@ -116,13 +143,23 @@ export const resolvers = {
     },
     async createTenant(_parent: unknown, { input }: { input: Record<string, unknown> }, ctx: GraphQLContext) {
       const data = input as { name: string; domain?: string; settings?: string };
-      const tenant = await ctx.prisma.tenant.create({
-        data: {
-          name: data.name,
-          slug: data.domain ?? data.name.toLowerCase().replace(/\s+/g, '-'),
-          settings: data.settings ? JSON.parse(data.settings) : {},
-        },
-      });
+      // Tenant creation binds the id it is about to write. The policy compares the
+      // row's id to the bound tenant, and a create with nothing bound is refused
+      // once this table is enforced.
+      const newTenantId = randomUUID();
+      const tenant = await withBoundSettings(
+        rawLookupClientForRoutes(ctx.prisma),
+        { [RLS_SETTINGS.tenant]: newTenantId },
+        (tx) =>
+          (tx as unknown as AuthPrisma).tenant.create({
+            data: {
+              id: newTenantId,
+              name: data.name,
+              slug: data.domain ?? data.name.toLowerCase().replace(/\s+/g, '-'),
+              settings: data.settings ? JSON.parse(data.settings) : {},
+            },
+          })
+      );
       ctx.loaders.tenantLoader.prime(tenant.id, tenant);
       return mapTenant(tenant);
     },

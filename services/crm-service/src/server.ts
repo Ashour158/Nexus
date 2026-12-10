@@ -54,23 +54,29 @@ export async function buildServer(): Promise<{ app: FastifyInstance; prismaHealt
     app.log.warn({ err }, 'Kafka producer connect failed; continuing without event publishing');
   }
 
-  const scoringConsumer = await startScoringConsumer(prisma).catch((err) => {
+  // Consumers get the scoped client, not the raw one. A Kafka handler has no
+  // request: NexusConsumer binds the tenant from the event envelope around each
+  // handler, and that binding only reaches Prisma through the scoped client. With
+  // the raw client here the consumer path was unisolated, which made this service's
+  // isolation claim true of its routes and false of its five consumers.
+  const consumerPrisma = scopedPrisma as unknown as Parameters<typeof startScoringConsumer>[0];
+  const scoringConsumer = await startScoringConsumer(consumerPrisma).catch((err) => {
     app.log.warn({ err }, 'Scoring consumer failed to start; continuing without scoring stream');
     return null;
   });
-  const gdprConsumer = await startGdprConsumer(prisma).catch((err) => {
+  const gdprConsumer = await startGdprConsumer(consumerPrisma).catch((err) => {
     app.log.warn({ err }, 'GDPR consumer failed to start; continuing without GDPR stream');
     return null;
   });
-  const financeTimelineConsumer = await startFinanceTimelineConsumer(prisma).catch((err) => {
+  const financeTimelineConsumer = await startFinanceTimelineConsumer(consumerPrisma).catch((err) => {
     app.log.warn({ err }, 'Finance timeline consumer failed to start; continuing without finance timeline projection');
     return null;
   });
-  const engagementTimelineConsumer = await startEngagementTimelineConsumer(prisma).catch((err) => {
+  const engagementTimelineConsumer = await startEngagementTimelineConsumer(consumerPrisma).catch((err) => {
     app.log.warn({ err }, 'Engagement timeline consumer failed to start; continuing without email/portal timeline projection');
     return null;
   });
-  const quoteProjectionConsumer = await startQuoteProjectionConsumer(prisma).catch((err) => {
+  const quoteProjectionConsumer = await startQuoteProjectionConsumer(consumerPrisma).catch((err) => {
     app.log.warn({ err }, 'Quote projection consumer failed to start; continuing without quote read-model');
     return null;
   });

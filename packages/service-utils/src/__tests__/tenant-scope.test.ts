@@ -9,6 +9,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { runWithTenant } from '../request-context.js';
 import {
   createTenantScopedClient,
   currentTenantScope,
@@ -92,6 +93,23 @@ describe('tenant scope', () => {
     expect(recorded.statements[1]).toContain("set_config('app.current_user_id', 'user-1', true)");
     // The delegate ran on the transaction client, not the raw client.
     expect(recorded.delegateCalls).toEqual(['probe.findMany:{"where":{"id":"x"}}']);
+  });
+
+  it('binds the tenant a consumer handler is given, so the scoped client can run inside it', async () => {
+    // NexusConsumer wraps every handler in runWithTenant(event.tenantId, ...). The
+    // tenant it binds has to be the one the scoped client reads, or a consumer in a
+    // scoped service fails closed on its first query. This is that binding, from the
+    // consumer side: the call below is the shape of a Kafka handler.
+    const recorded = emptyRecord();
+    const client = createTenantScopedClient(fakePrisma(recorded)) as any;
+
+    const rows = await runWithTenant('tenant-a', () => client.probe.findMany({ where: { id: 'x' } }));
+
+    expect(rows).toEqual([{ id: 'row-1' }]);
+    expect(recorded.statements[0]).toContain("set_config('app.current_tenant_id', 'tenant-a', true)");
+    expect(recorded.delegateCalls).toEqual(['probe.findMany:{"where":{"id":"x"}}']);
+    // And the binding does not outlive the handler.
+    expect(currentTenantScope()).toBeUndefined();
   });
 
   it('binds the tenant for raw SQL too, so a raw query cannot escape the session', async () => {

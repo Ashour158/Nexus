@@ -12,13 +12,18 @@ function makeDeps() {
   };
   const prisma = {
     user: { findFirst: vi.fn() },
-    contact: { findMany: vi.fn() },
-    deal: { findMany: vi.fn() },
-    lead: { findMany: vi.fn() },
-    account: { findMany: vi.fn() },
+    // Records the test actor (usr_test) owns: the sharing gate and the
+    // ownership-scope check both have a real answer to evaluate.
+    contact: { findMany: vi.fn(), findFirst: vi.fn().mockResolvedValue({ id: 'contact_1', ownerId: 'usr_test', territoryId: null }) },
+    deal: { findMany: vi.fn(), findFirst: vi.fn().mockResolvedValue({ id: 'deal_1', ownerId: 'usr_test', territoryId: null }) },
+    lead: { findMany: vi.fn(), findFirst: vi.fn().mockResolvedValue({ id: 'lead_1', ownerId: 'usr_test', territoryId: null }) },
+    account: { findMany: vi.fn(), findFirst: vi.fn().mockResolvedValue({ id: 'account_1', ownerId: 'usr_test', territoryId: null }) },
     recordLock: { findFirst: vi.fn().mockResolvedValue(null) },
-    orgWideDefault: { findFirst: vi.fn().mockResolvedValue(null) },
-    sharingRule: { findFirst: vi.fn().mockResolvedValue(null) },
+    // Post-backfill tenant: sharing is configured, so the gate has an answer
+    // instead of an absence. Same visibility as before the fail-closed change.
+    orgWideDefault: { findFirst: vi.fn().mockResolvedValue({ accessLevel: 'PUBLIC_READ_WRITE', grantHierarchyAccess: true }) },
+    sharingRule: { findFirst: vi.fn().mockResolvedValue(null), findMany: vi.fn().mockResolvedValue([]) },
+    manualShare: { findMany: vi.fn().mockResolvedValue([]) },
   };
   const producer = { publish: vi.fn() };
   return { services, prisma, producer };

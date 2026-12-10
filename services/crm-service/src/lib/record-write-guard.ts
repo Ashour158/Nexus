@@ -2,7 +2,7 @@ import type { CrmPrisma } from '../prisma.js';
 import type { JwtPayload } from '@nexus/shared-types';
 import { resolveRecordScope } from '@nexus/service-utils';
 import { lockBlockingWrite } from './record-lock.js';
-import { isSharingConfigured, canAccessRecord, loadRecordForAccess, type SharingModule } from './sharing.js';
+import { canAccessRecord, loadRecordForAccess, type SharingModule } from './sharing.js';
 import { resolveTeamMemberIds } from './team-resolver.js';
 
 /**
@@ -11,13 +11,17 @@ import { resolveTeamMemberIds } from './team-resolver.js';
  * Ordering (per the data-governance brief): LOCK check → SHARING/write check.
  * The review intercept and the actual write run AFTER this in the route.
  *
- * Fully OPT-IN and FAIL-OPEN:
+ * FAIL-CLOSED:
  *  - Record locking is independent: an active lock the caller cannot bypass →
  *    blocked with status 423, regardless of sharing config.
- *  - Sharing is skipped entirely unless configured for the module (no
- *    OrgWideDefault and no SharingRule ⇒ allow). When configured, a caller who
- *    cannot WRITE the record is blocked with status 403.
- *  - Any internal error → allow (the individual helpers are fail-open).
+ *  - Sharing is ALWAYS evaluated. A module with no OrgWideDefault is PRIVATE,
+ *    so a caller who cannot WRITE the record is blocked with status 403. This
+ *    used to be skipped when the module was unconfigured, which made every
+ *    unconfigured tenant's records writable by every colleague.
+ *  - A failed sharing check throws and the write fails; it never resolves to
+ *    allow. The ownership-scope block below still fails open on a resolution
+ *    fault, because that check only ever narrows a decision sharing already
+ *    made.
  *
  * Returns `{ ok: true }` to proceed, or a blocking result the route turns into
  * the given HTTP status.
@@ -40,15 +44,20 @@ export async function guardRecordWrite(
     return { ok: false, status: 423, code: 'LOCKED', message: `Record is locked${lock.reason ? `: ${lock.reason}` : ''}`, lock };
   }
 
-  // 2. Sharing (opt-in): only evaluated when configured for the module.
-  if (await isSharingConfigured(prisma, jwt.tenantId, module)) {
-    const record = await loadRecordForAccess(prisma, jwt.tenantId, module, recordId);
-    // Record missing → let the downstream write path produce its own 404.
-    if (record) {
-      const allowed = await canAccessRecord(prisma, jwt.tenantId, jwt, module, record, 'write');
-      if (!allowed) {
-        return { ok: false, status: 403, code: 'FORBIDDEN', message: 'You do not have write access to this record' };
-      }
+  // 2. Sharing (fail-closed): always evaluated.
+  const record = await loadRecordForAccess(prisma, jwt.tenantId, module, recordId);
+  // Record missing → let the downstream write path produce its own 404.
+  if (record) {
+    // Hierarchy access needs the caller's reporting sub-tree. Resolved only when
+    // the record belongs to someone else, and the resolver fails closed to the
+    // caller's own id, so an unavailable auth-service narrows rather than widens.
+    const subordinateIds =
+      record.ownerId && record.ownerId !== jwt.sub
+        ? new Set(await resolveTeamMemberIds(jwt.sub, token, jwt.tenantId))
+        : undefined;
+    const allowed = await canAccessRecord(prisma, jwt.tenantId, jwt, module, record, 'write', subordinateIds);
+    if (!allowed) {
+      return { ok: false, status: 403, code: 'FORBIDDEN', message: 'You do not have write access to this record' };
     }
   }
 
@@ -96,8 +105,8 @@ export type SkippedRecord = {
  * mass-/bulk-mutation paths so a locked or sharing-restricted record is never
  * silently mutated: blocked records are skipped and reported, the rest proceed.
  *
- * Same opt-in / fail-open semantics as {@link guardRecordWrite} — an
- * unconfigured tenant yields every id in `allowed` and an empty `skipped`.
+ * Same fail-closed semantics as {@link guardRecordWrite}: an unconfigured module
+ * is PRIVATE, so ids the caller cannot write are reported in `skipped`.
  */
 export async function partitionWritableRecords(
   prisma: CrmPrisma,

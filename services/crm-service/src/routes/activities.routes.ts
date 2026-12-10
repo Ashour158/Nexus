@@ -20,6 +20,9 @@ import {
 } from '@nexus/validation';
 import type { CrmPrisma } from '../prisma.js';
 import { createActivitiesService } from '../services/activities.service.js';
+import { canAccessRecord, filterReadableRecords, loadRecordForAccess } from '../lib/sharing.js';
+import { resolveSubordinateIds } from '../lib/access-context.js';
+import { guardRecordWrite } from '../lib/record-write-guard.js';
 
 const DealParamsSchema = z.object({ dealId: z.string().cuid() });
 const ContactParamsSchema = z.object({ contactId: z.string().cuid() });
@@ -52,6 +55,29 @@ export async function registerActivitiesRoutes(
 ): Promise<void> {
   const activities = createActivitiesService(prisma, producer);
 
+  /**
+   * Activities inherit their parent's access. An activity on a deal the caller
+   * cannot read must not be readable through `/deals/:dealId/activities`, which
+   * is the same leak as the list endpoint wearing a different URL.
+   */
+  const parentDenied = async (
+    module: 'deal' | 'contact' | 'lead',
+    id: string,
+    jwt: JwtPayload,
+    requestId: string,
+    token?: string
+  ) => {
+    const parent = await loadRecordForAccess(prisma, jwt.tenantId, module, id);
+    // Missing parent: let the service produce its own 404.
+    if (!parent) return null;
+    const allowed = await canAccessRecord(
+      prisma, jwt.tenantId, jwt, module, parent, 'read',
+      await resolveSubordinateIds(jwt, token)
+    );
+    if (allowed) return null;
+    return { success: false, error: { code: 'FORBIDDEN', message: 'You do not have read access to this record', requestId } };
+  };
+
   await app.register(
     async (r) => {
       // ─── LIST ─────────────────────────────────────────────────────────
@@ -65,7 +91,7 @@ export async function registerActivitiesRoutes(
           }
           const jwt = request.user as JwtPayload;
           const q = parsed.data;
-          const result = await activities.listActivities(jwt.tenantId, {
+          const listed = await activities.listActivities(jwt.tenantId, {
             dealId: q.dealId,
             contactId: q.contactId,
             leadId: q.leadId,
@@ -84,7 +110,18 @@ export async function registerActivitiesRoutes(
             sortBy: q.sortBy as import('../services/activities.service.js').ActivityListPagination['sortBy'],
             sortDir: q.sortDir,
           });
-          return reply.send({ success: true, data: result });
+          // Record-level sharing (fail-closed): activities are a sharing module,
+          // so the list drops rows the caller cannot read. Before this, every
+          // holder of activities:read read every activity in the tenant.
+          const filtered = await filterReadableRecords(
+            prisma,
+            jwt.tenantId,
+            jwt,
+            'activity',
+            listed.data as unknown as Record<string, unknown>[],
+            await resolveSubordinateIds(jwt, request.headers.authorization)
+          );
+          return reply.send({ success: true, data: { ...listed, data: filtered } });
         }
       );
 
@@ -223,6 +260,14 @@ export async function registerActivitiesRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           const row = await activities.getActivityById(jwt.tenantId, id);
+          // Record-level sharing (fail-closed): deny read if not accessible.
+          const allowed = await canAccessRecord(
+            prisma, jwt.tenantId, jwt, 'activity', row as unknown as Record<string, unknown>, 'read',
+            await resolveSubordinateIds(jwt, request.headers.authorization)
+          );
+          if (!allowed) {
+            return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'You do not have read access to this record', requestId: request.id } });
+          }
           return reply.send({ success: true, data: row });
         }
       );
@@ -238,6 +283,11 @@ export async function registerActivitiesRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          // Record-level sharing + lock (fail-closed): record lock (423) → sharing (403).
+          const guard = await guardRecordWrite(prisma, jwt, 'activity', id, request.headers.authorization);
+          if (!guard.ok) {
+            return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
           const row = await activities.updateActivity(jwt.tenantId, id, parsed.data);
           return reply.send({ success: true, data: row });
         }
@@ -250,6 +300,10 @@ export async function registerActivitiesRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          const guard = await guardRecordWrite(prisma, jwt, 'activity', id, request.headers.authorization);
+          if (!guard.ok) {
+            return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
           await activities.deleteActivity(jwt.tenantId, id);
           return reply.send({ success: true, data: { id, deleted: true } });
         }
@@ -261,6 +315,10 @@ export async function registerActivitiesRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          const guard = await guardRecordWrite(prisma, jwt, 'activity', id, request.headers.authorization);
+          if (!guard.ok) {
+            return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
           const activity = await activities.restoreActivity(jwt.tenantId, id);
           return reply.send({ success: true, data: activity });
         }
@@ -277,6 +335,10 @@ export async function registerActivitiesRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          const guard = await guardRecordWrite(prisma, jwt, 'activity', id, request.headers.authorization);
+          if (!guard.ok) {
+            return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
           const row = await activities.completeActivity(
             jwt.tenantId,
             id,
@@ -297,6 +359,10 @@ export async function registerActivitiesRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          const guard = await guardRecordWrite(prisma, jwt, 'activity', id, request.headers.authorization);
+          if (!guard.ok) {
+            return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
           const row = await activities.rescheduleActivity(
             jwt.tenantId,
             id,
@@ -314,6 +380,8 @@ export async function registerActivitiesRoutes(
           const { dealId } = DealParamsSchema.parse(request.params);
           const q = PaginationSchema.parse(request.query);
           const jwt = request.user as JwtPayload;
+          const denied = await parentDenied('deal', dealId, jwt, request.id, request.headers.authorization);
+          if (denied) return reply.code(403).send(denied);
           const result = await activities.listActivitiesForDeal(jwt.tenantId, dealId, {
             page: q.page,
             limit: q.limit,
@@ -330,6 +398,8 @@ export async function registerActivitiesRoutes(
           const { contactId } = ContactParamsSchema.parse(request.params);
           const q = PaginationSchema.parse(request.query);
           const jwt = request.user as JwtPayload;
+          const denied = await parentDenied('contact', contactId, jwt, request.id, request.headers.authorization);
+          if (denied) return reply.code(403).send(denied);
           const result = await activities.listActivitiesForContact(jwt.tenantId, contactId, {
             page: q.page,
             limit: q.limit,
@@ -346,6 +416,8 @@ export async function registerActivitiesRoutes(
           const { leadId } = LeadParamsSchema.parse(request.params);
           const q = PaginationSchema.parse(request.query);
           const jwt = request.user as JwtPayload;
+          const denied = await parentDenied('lead', leadId, jwt, request.id, request.headers.authorization);
+          if (denied) return reply.code(403).send(denied);
           const result = await activities.listActivitiesForLead(
             jwt.tenantId,
             leadId,

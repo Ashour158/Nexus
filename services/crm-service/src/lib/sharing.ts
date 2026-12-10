@@ -1,26 +1,30 @@
 import type { CrmPrisma } from '../prisma.js';
 import type { JwtPayload } from '@nexus/shared-types';
-import { governanceFailClosed } from './governance-mode.js';
 
 /**
  * Record-level access control — Org-Wide Defaults + Sharing Rules + Manual
  * Sharing (Zoho's "Data Sharing Settings").
  *
- * DESIGN: ADDITIVE, OPT-IN, FAIL-OPEN.
- *  - A (tenant, module) with NO OrgWideDefault row AND NO SharingRule row is
- *    UNCONFIGURED. {@link isSharingConfigured} returns false and every caller
- *    skips all checks, so behavior is byte-for-byte identical to before this
- *    feature existed.
- *  - When configured but no OrgWideDefault row exists for the module, the module
- *    default is PUBLIC_READ_WRITE (fail-open), preserving today's permissive
- *    behavior for that module.
- *  - Any internal error during resolution → allow (log + return true). We never
- *    block a legitimate operation because our own evaluation broke.
+ * DESIGN: FAIL-CLOSED.
+ *  - A (tenant, module) with NO OrgWideDefault row is PRIVATE, not public. The
+ *    owner, an admin, a caller with hierarchy access over the owner, a manual
+ *    share, or a matching sharing rule still gets through; nobody else does.
+ *    Absence of configuration is not permission, so a tenant that never opened
+ *    the sharing screen cannot read its colleagues' records by default.
+ *  - Any error while resolving access THROWS {@link SharingCheckUnavailableError}
+ *    and the request fails. Returning "allow" on a broken check is how an
+ *    access-control system reports success while leaking: every caller uses this
+ *    as a gate, so a transient database error used to make the check disappear.
+ *  - The way existing tenants keep working is data, not code: migration
+ *    20261211200000_sharing_fail_closed_backfill writes an explicit
+ *    PUBLIC_READ_WRITE OrgWideDefault row for every tenant that already has
+ *    records, in every module. Today's visibility becomes a row an admin can see
+ *    and change instead of an absence nobody can see.
  *
  * SUPER_ADMIN / ADMIN always bypass. The record owner always has full access.
  */
 
-export type SharingModule = 'account' | 'contact' | 'deal' | 'lead';
+export type SharingModule = 'account' | 'contact' | 'deal' | 'lead' | 'activity';
 export type AccessMode = 'read' | 'write';
 
 const ADMIN_ROLES = new Set(['ADMIN', 'SUPER_ADMIN']);
@@ -33,84 +37,96 @@ export interface AccessibleRecord {
   [key: string]: unknown;
 }
 
+/** An OrgWideDefault row as the decision needs it. */
+export interface OrgWideDefaultRow {
+  accessLevel: string;
+  grantHierarchyAccess: boolean;
+}
+
+/** A SharingRule row as the decision needs it. */
+export interface SharingRuleRow {
+  sourceType: string;
+  sourceValue: string;
+  targetType: string;
+  targetValue: string;
+  accessLevel: string;
+}
+
+/** A ManualShare row as the decision needs it. */
+export interface ManualShareRow {
+  recordId: string;
+  granteeType: string;
+  granteeId: string;
+  accessLevel: string;
+}
+
 /**
- * Raised when we could not determine whether sharing is configured for a module.
+ * Everything a decision needs, loaded once per request or per list page.
+ * `shares` is keyed by record id so a list of 50 records costs one query, not 50.
+ */
+export interface SharingContext {
+  owd: OrgWideDefaultRow | null;
+  rules: readonly SharingRuleRow[];
+  shares: ReadonlyMap<string, readonly ManualShareRow[]>;
+}
+
+/**
+ * Raised when we could not determine whether a caller may access a record.
  *
- * Distinct from "sharing is not configured": callers MUST NOT treat this as a
- * reason to skip access checks.
+ * Callers MUST NOT treat this as a reason to skip the check: the request fails.
  */
 export class SharingCheckUnavailableError extends Error {
   constructor(module: string, cause: unknown) {
-    super(`Could not determine sharing configuration for ${module}`);
+    super(`Could not determine sharing access for ${module}`);
     this.name = 'SharingCheckUnavailableError';
     this.cause = cause;
   }
 }
 
 /**
- * Is record-level sharing CONFIGURED for this (tenant, module)? True when at
- * least one OrgWideDefault OR one SharingRule row exists. When false, callers
- * MUST skip all sharing checks (zero behavior change). ManualShare rows alone do
- * not "configure" a module — with no OWD the module is fail-open PUBLIC_READ_WRITE
- * anyway, so a manual grant can never be the sole thing restricting access.
- *
- * FAIL-CLOSED: on any error this THROWS rather than returning false.
- *
- * Returning false on error was an access-control bypass, not a graceful
- * degradation: every caller uses this as a gate —
- * `if (await isSharingConfigured(...)) { ...check access... }` — so a transient
- * DB error made the sharing check disappear entirely and the record was
- * read/written with NO permission evaluation, leaving only a console warning.
- * A failed request is the correct outcome when we cannot evaluate access;
- * "I couldn't check" must never resolve to "allow".
+ * Load the OrgWideDefault, the active sharing rules and the manual shares for
+ * `recordIds` in one pass. FAIL-CLOSED: throws rather than returning an empty
+ * context, because an empty context is indistinguishable from "nothing is
+ * shared" and would read as a denial only by luck.
  */
-export async function isSharingConfigured(
-  prisma: CrmPrisma,
-  tenantId: string,
-  module: SharingModule
-): Promise<boolean> {
-  try {
-    const [owd, rule] = await Promise.all([
-      prisma.orgWideDefault.findFirst({ where: { tenantId, module }, select: { id: true } }),
-      prisma.sharingRule.findFirst({ where: { tenantId, module }, select: { id: true } }),
-    ]);
-    return Boolean(owd || rule);
-  } catch (err) {
-    throw new SharingCheckUnavailableError(module, err);
-  }
-}
-
-/**
- * Load the minimal owner/territory fields needed to evaluate access for a single
- * record, tenant-scoped. Returns null if the record does not exist. Used by the
- * PATCH / lock enforcement paths. FAIL-OPEN callers should treat a thrown error
- * as "skip" — this only throws on genuinely broken queries.
- */
-export async function loadRecordForAccess(
+export async function loadSharingContext(
   prisma: CrmPrisma,
   tenantId: string,
   module: SharingModule,
-  recordId: string
-): Promise<AccessibleRecord | null> {
-  switch (module) {
-    case 'lead': {
-      const r = await prisma.lead.findFirst({ where: { id: recordId, tenantId }, select: { id: true, ownerId: true, territoryId: true } });
-      return r ?? null;
+  recordIds: readonly string[]
+): Promise<SharingContext> {
+  try {
+    const [owd, rules, shares] = await Promise.all([
+      prisma.orgWideDefault.findFirst({
+        where: { tenantId, module },
+        select: { accessLevel: true, grantHierarchyAccess: true },
+      }),
+      prisma.sharingRule.findMany({
+        where: { tenantId, module, isActive: true },
+        select: {
+          sourceType: true,
+          sourceValue: true,
+          targetType: true,
+          targetValue: true,
+          accessLevel: true,
+        },
+      }),
+      recordIds.length === 0
+        ? Promise.resolve([])
+        : prisma.manualShare.findMany({
+            where: { tenantId, module, recordId: { in: [...recordIds] } },
+            select: { recordId: true, granteeType: true, granteeId: true, accessLevel: true },
+          }),
+    ]);
+    const byRecord = new Map<string, ManualShareRow[]>();
+    for (const share of shares as ManualShareRow[]) {
+      const bucket = byRecord.get(share.recordId);
+      if (bucket) bucket.push(share);
+      else byRecord.set(share.recordId, [share]);
     }
-    case 'deal': {
-      const r = await prisma.deal.findFirst({ where: { id: recordId, tenantId }, select: { id: true, ownerId: true } });
-      return r ?? null;
-    }
-    case 'account': {
-      const r = await prisma.account.findFirst({ where: { id: recordId, tenantId }, select: { id: true, ownerId: true } });
-      return r ?? null;
-    }
-    case 'contact': {
-      const r = await prisma.contact.findFirst({ where: { id: recordId, tenantId }, select: { id: true, ownerId: true } });
-      return r ?? null;
-    }
-    default:
-      return null;
+    return { owd: owd ?? null, rules: rules as SharingRuleRow[], shares: byRecord };
+  } catch (err) {
+    throw new SharingCheckUnavailableError(module, err);
   }
 }
 
@@ -167,22 +183,69 @@ function sourceMatchesRecord(sourceType: string, sourceValue: string, record: Ac
 }
 
 /**
- * Can `jwt` access `record` in `module` at `mode`? Resolution order:
- *  1. ADMIN / SUPER_ADMIN            → allow
- *  2. record owner                   → allow (full)
- *  3. hierarchy access (if OWD.grantHierarchyAccess and owner ∈ subordinateIds)
- *  4. ManualShare granting the level → allow
- *  5. OrgWideDefault:
- *       none            → PUBLIC_READ_WRITE (allow)
- *       PUBLIC_READ_WRITE → allow
- *       PUBLIC_READ       → allow read; write falls through
- *       PRIVATE           → falls through
- *  6. any active SharingRule granting the needed level → allow
- *  7. otherwise → deny
+ * The decision, with no I/O: given a loaded context, can `jwt` access `record`
+ * at `mode`? Order:
+ *  1. ADMIN / SUPER_ADMIN                        → allow
+ *  2. record owner                               → allow (full)
+ *  3. hierarchy (OWD.grantHierarchyAccess, owner ∈ subordinateIds) → allow
+ *  4. ManualShare granting the level             → allow
+ *  5. any active SharingRule granting the needed level → allow (additive, so it
+ *     applies with or without an OrgWideDefault row)
+ *  6. OrgWideDefault: none ⇒ DENY (fail-closed);
+ *       PUBLIC_READ_WRITE ⇒ allow; PUBLIC_READ ⇒ allow read; PRIVATE ⇒ deny
+ *  7. otherwise                                  → deny
+ */
+export function decideAccess(
+  context: SharingContext,
+  jwt: JwtPayload,
+  record: AccessibleRecord,
+  mode: AccessMode,
+  subordinateIds?: ReadonlySet<string>
+): boolean {
+  const roles = jwt.roles ?? [];
+  if (roles.some((r) => ADMIN_ROLES.has(r))) return true;
+
+  if (record.ownerId && record.ownerId === jwt.sub) return true;
+
+  // Manager hierarchy access: a manager sees and edits a subordinate's records
+  // when the module grants hierarchy access. No OWD row means no configuration,
+  // and the default for that is the historical one: hierarchy applies.
+  const hierarchyEnabled = context.owd ? context.owd.grantHierarchyAccess : true;
+  if (hierarchyEnabled && subordinateIds && record.ownerId && subordinateIds.has(record.ownerId)) {
+    return true;
+  }
+
+  if (record.id) {
+    for (const share of context.shares.get(record.id) ?? []) {
+      const matchesCaller =
+        (share.granteeType === 'USER' && share.granteeId === jwt.sub) ||
+        (share.granteeType === 'ROLE' && roles.includes(share.granteeId));
+      if (matchesCaller && levelGrants(share.accessLevel, mode)) return true;
+    }
+  }
+
+  // Sharing rules are additive grants: they apply whether or not the module has
+  // an OrgWideDefault row, which is how a tenant that configured only a rule
+  // gets that rule.
+  for (const rule of context.rules) {
+    if (!levelGrants(rule.accessLevel, mode)) continue;
+    if (!targetMatchesCaller(rule.targetType, rule.targetValue, jwt)) continue;
+    if (!sourceMatchesRecord(rule.sourceType, rule.sourceValue, record)) continue;
+    return true;
+  }
+
+  // No OrgWideDefault row ⇒ the module is unconfigured ⇒ deny. This is the
+  // fail-closed line: it used to return true, which made every unconfigured
+  // tenant's records public to every colleague.
+  if (!context.owd) return false;
+  return levelGrants(context.owd.accessLevel, mode);
+}
+
+/**
+ * Can `jwt` access `record` in `module` at `mode`?
  *
- * `subordinateIds` (optional) is the set of user ids reporting to the caller,
- * resolved once per request by the route; when omitted hierarchy access is
- * skipped. FAIL-OPEN: any thrown error → allow.
+ * Loads the context for this one record. FAIL-CLOSED: a failed load throws
+ * {@link SharingCheckUnavailableError} and the request fails.
  */
 export async function canAccessRecord(
   prisma: CrmPrisma,
@@ -191,98 +254,98 @@ export async function canAccessRecord(
   module: SharingModule,
   record: AccessibleRecord,
   mode: AccessMode,
-  subordinateIds?: Set<string>
+  subordinateIds?: ReadonlySet<string>
 ): Promise<boolean> {
-  try {
-    const roles = jwt.roles ?? [];
-    if (roles.some((r) => ADMIN_ROLES.has(r))) return true;
-
-    // Owner always has full access.
-    if (record.ownerId && record.ownerId === jwt.sub) return true;
-
-    // Org-Wide Default for the module (none ⇒ fail-open PUBLIC_READ_WRITE).
-    const owd = await prisma.orgWideDefault.findFirst({
-      where: { tenantId, module },
-      select: { accessLevel: true, grantHierarchyAccess: true },
-    });
-
-    // Manager hierarchy access: a manager sees/edits subordinates' records when
-    // the module grants hierarchy access (default true when no OWD row).
-    const hierarchyEnabled = owd ? owd.grantHierarchyAccess : true;
-    if (
-      hierarchyEnabled &&
-      subordinateIds &&
-      record.ownerId &&
-      subordinateIds.has(record.ownerId)
-    ) {
-      return true;
-    }
-
-    // Explicit manual shares on this record.
-    if (record.id) {
-      const shares = await prisma.manualShare.findMany({
-        where: { tenantId, module, recordId: record.id },
-        select: { granteeType: true, granteeId: true, accessLevel: true },
-      });
-      for (const s of shares) {
-        const matchesCaller =
-          (s.granteeType === 'USER' && s.granteeId === jwt.sub) ||
-          (s.granteeType === 'ROLE' && roles.includes(s.granteeId));
-        if (matchesCaller && levelGrants(s.accessLevel, mode)) return true;
-      }
-    }
-
-    // Org-Wide Default evaluation.
-    if (!owd) return true; // no OWD row ⇒ PUBLIC_READ_WRITE
-    if (levelGrants(owd.accessLevel, mode)) return true;
-
-    // Sharing rules that grant the needed level.
-    const rules = await prisma.sharingRule.findMany({
-      where: { tenantId, module, isActive: true },
-      select: { sourceType: true, sourceValue: true, targetType: true, targetValue: true, accessLevel: true },
-    });
-    for (const rule of rules) {
-      if (!levelGrants(rule.accessLevel, mode)) continue;
-      if (!targetMatchesCaller(rule.targetType, rule.targetValue, jwt)) continue;
-      if (!sourceMatchesRecord(rule.sourceType, rule.sourceValue, record)) continue;
-      return true;
-    }
-
-    return false;
-  } catch (err) {
-    if (governanceFailClosed()) return false;
-    // eslint-disable-next-line no-console
-    console.warn(`[sharing] canAccessRecord failed for ${module}; allowing (fail-open)`, err);
-    return true;
-  }
+  const context = await loadSharingContext(prisma, tenantId, module, record.id ? [record.id] : []);
+  return decideAccess(context, jwt, record, mode, subordinateIds);
 }
 
 /**
- * Filter a list of records down to those the caller may READ. Fail-open: if
- * sharing is unconfigured for the module the input is returned untouched; on any
- * error the input is returned untouched.
+ * Filter a list of records down to those the caller may READ, loading the
+ * context once for the whole page. FAIL-CLOSED: a failed load throws, so a list
+ * that cannot be evaluated is an error rather than an unfiltered page.
  */
 export async function filterReadableRecords<T extends AccessibleRecord>(
   prisma: CrmPrisma,
   tenantId: string,
   jwt: JwtPayload,
   module: SharingModule,
-  records: T[],
-  subordinateIds?: Set<string>
+  records: readonly T[],
+  subordinateIds?: ReadonlySet<string>
 ): Promise<T[]> {
+  if (records.length === 0) return [];
+  const ids = records.map((record) => record.id).filter((id): id is string => typeof id === 'string');
+  const context = await loadSharingContext(prisma, tenantId, module, ids);
+  return records.filter((record) => decideAccess(context, jwt, record, 'read', subordinateIds));
+}
+
+/**
+ * Is record-level sharing CONFIGURED for this (tenant, module)? True when at
+ * least one OrgWideDefault OR one SharingRule row exists.
+ *
+ * REPORTING ONLY. Never gate an access check on this: an unconfigured module is
+ * PRIVATE, so skipping the check when this is false is exactly the bypass this
+ * module no longer has. Kept because the settings screen shows it.
+ *
+ * FAIL-CLOSED: on any error this THROWS rather than returning false.
+ */
+export async function isSharingConfigured(
+  prisma: CrmPrisma,
+  tenantId: string,
+  module: SharingModule
+): Promise<boolean> {
   try {
-    if (records.length === 0) return records;
-    if (!(await isSharingConfigured(prisma, tenantId, module))) return records;
-    const out: T[] = [];
-    for (const rec of records) {
-      if (await canAccessRecord(prisma, tenantId, jwt, module, rec, 'read', subordinateIds)) {
-        out.push(rec);
-      }
-    }
-    return out;
+    const [owd, rule] = await Promise.all([
+      prisma.orgWideDefault.findFirst({ where: { tenantId, module }, select: { id: true } }),
+      prisma.sharingRule.findFirst({ where: { tenantId, module }, select: { id: true } }),
+    ]);
+    return Boolean(owd || rule);
   } catch (err) {
-    // eslint-disable-next-line no-console
-    console.warn(`[sharing] filterReadableRecords failed for ${module}; returning unfiltered (fail-open)`, err);
-    return records;
+    throw new SharingCheckUnavailableError(module, err);
+  }
+}
+
+/**
+ * Load the minimal owner/territory fields needed to evaluate access for a single
+ * record, tenant-scoped. Returns null if the record does not exist.
+ *
+ * `territoryId` is selected for the modules whose model HAS one: lead, deal and
+ * account. Contact and Activity have no territory column, so they select only
+ * `id` and `ownerId`, and a TERRITORY-sourced sharing rule cannot match them
+ * (sourceMatchesRecord requires a non-null territoryId, so the rule grants
+ * nothing there rather than being silently ignored).
+ */
+export async function loadRecordForAccess(
+  prisma: CrmPrisma,
+  tenantId: string,
+  module: SharingModule,
+  recordId: string
+): Promise<AccessibleRecord | null> {
+  switch (module) {
+    case 'lead': {
+      const r = await prisma.lead.findFirst({ where: { id: recordId, tenantId }, select: { id: true, ownerId: true, territoryId: true } });
+      return r ?? null;
+    }
+    case 'deal': {
+      const r = await prisma.deal.findFirst({ where: { id: recordId, tenantId }, select: { id: true, ownerId: true, territoryId: true } });
+      return r ?? null;
+    }
+    case 'account': {
+      const r = await prisma.account.findFirst({ where: { id: recordId, tenantId }, select: { id: true, ownerId: true, territoryId: true } });
+      return r ?? null;
+    }
+    case 'contact': {
+      // Contact has no territoryId column (prisma/schema.prisma, model Contact):
+      // selecting one fails Prisma validation and turns every contact read
+      // through this guard into a 500.
+      const r = await prisma.contact.findFirst({ where: { id: recordId, tenantId }, select: { id: true, ownerId: true } });
+      return r ?? null;
+    }
+    case 'activity': {
+      const r = await prisma.activity.findFirst({ where: { id: recordId, tenantId }, select: { id: true, ownerId: true } });
+      return r ?? null;
+    }
+    default:
+      return null;
   }
 }

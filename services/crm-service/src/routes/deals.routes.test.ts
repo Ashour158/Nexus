@@ -39,6 +39,10 @@ function createMockPrisma() {
     },
     sharingRule: {
       findFirst: vi.fn().mockResolvedValue(null),
+      findMany: vi.fn().mockResolvedValue([]),
+    },
+    manualShare: {
+      findMany: vi.fn().mockResolvedValue([]),
     },
     $transaction: vi.fn(async (fn: unknown) => (typeof fn === 'function' ? fn() : fn)),
     $disconnect: vi.fn(),

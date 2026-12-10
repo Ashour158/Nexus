@@ -52,3 +52,15 @@ export async function buildReadAccessContext(
 
   return { ownershipWhere, roles: jwt.roles ?? [] };
 }
+
+/**
+ * The caller plus their reporting sub-tree, for record-level sharing's
+ * hierarchy branch. A resolver failure collapses to the caller alone (see
+ * {@link resolveTeamMemberIds}), which narrows access rather than widening it.
+ */
+export async function resolveSubordinateIds(
+  jwt: JwtPayload,
+  token?: string
+): Promise<ReadonlySet<string>> {
+  return new Set(await resolveTeamMemberIds(jwt.sub, token, jwt.tenantId));
+}

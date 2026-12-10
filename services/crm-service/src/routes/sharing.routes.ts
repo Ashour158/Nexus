@@ -6,7 +6,7 @@ import type { CrmPrisma } from '../prisma.js';
 
 const IdParam = z.object({ id: z.string().cuid() });
 
-const ModuleEnum = z.enum(['account', 'contact', 'deal', 'lead']);
+const ModuleEnum = z.enum(['account', 'contact', 'deal', 'lead', 'activity']);
 const OwdAccessEnum = z.enum(['PRIVATE', 'PUBLIC_READ', 'PUBLIC_READ_WRITE']);
 const RuleAccessEnum = z.enum(['READ', 'READ_WRITE']);
 const SourceTargetTypeEnum = z.enum(['ROLE', 'GROUP', 'TERRITORY', 'OWNER', 'USER']);
@@ -63,8 +63,12 @@ function notFound(reply: import('fastify').FastifyReply, requestId: string) {
  * `/api/v1/sharing/*` — admin CRUD for Org-Wide Defaults, Sharing Rules, and
  * Manual Sharing (Zoho "Data Sharing Settings"). Enforcement lives in
  * {@link canAccessRecord} (lib/sharing.ts), wired into the accounts / contacts /
- * deals record read + PATCH paths. Everything here is OPT-IN: a tenant with no
- * OrgWideDefault and no SharingRule rows is entirely unaffected.
+ * deals / leads / activities record read + write paths. FAIL-CLOSED: a tenant
+ * with no OrgWideDefault row for a module is PRIVATE for that module, so the
+ * first thing an admin should do is set the defaults they want. Existing tenants
+ * were backfilled to PUBLIC_READ_WRITE by
+ * 20261211200000_sharing_fail_closed_backfill so nothing they could see closed
+ * underneath them.
  */
 export async function registerSharingRoutes(app: FastifyInstance, prisma: CrmPrisma): Promise<void> {
   await app.register(

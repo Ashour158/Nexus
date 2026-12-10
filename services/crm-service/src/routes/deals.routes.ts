@@ -25,10 +25,10 @@ import { createQuoteProjectionsService } from '../services/quote-projections.ser
 import { getFieldHistory } from '../lib/field-history.js';
 import { uploadToStorage } from '../lib/storage.js';
 import { createSalesRecordsUseCase } from '../use-cases/sales-records.use-case.js';
-import { buildReadAccessContext } from '../lib/access-context.js';
+import { buildReadAccessContext, resolveSubordinateIds } from '../lib/access-context.js';
 import { interceptForReview } from '../lib/review-process.js';
 import { guardRecordWrite, partitionWritableRecords } from '../lib/record-write-guard.js';
-import { canAccessRecord, filterReadableRecords, isSharingConfigured } from '../lib/sharing.js';
+import { canAccessRecord, filterReadableRecords } from '../lib/sharing.js';
 import { resolveAssignee } from '../lib/assignment.js';
 import { withIdempotency } from '../lib/idempotency.js';
 import type { EngineContext } from '@nexus/domain-core';
@@ -168,13 +168,14 @@ export async function registerDealsRoutes(
             sortBy: q.sortBy as import('../services/deals.service.js').DealListPagination['sortBy'],
             sortDir: q.sortDir,
           }, access);
-          // Record-level sharing (opt-in): drop rows the caller cannot read.
+          // Record-level sharing (fail-closed): drop rows the caller cannot read.
           const filtered = await filterReadableRecords(
             prisma,
             jwt.tenantId,
             jwt,
             'deal',
-            result.data as unknown as Record<string, unknown>[]
+            result.data as unknown as Record<string, unknown>[],
+            await resolveSubordinateIds(jwt, request.headers.authorization)
           );
           return reply.send({ success: true, data: { ...result, data: filtered } });
         }
@@ -601,9 +602,13 @@ export async function registerDealsRoutes(
           const jwt = request.user as JwtPayload;
           const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization);
           const deal = await deals.getDealById(jwt.tenantId, id, access);
-          // Record-level sharing (opt-in): deny read if not accessible.
-          if (deal && (await isSharingConfigured(prisma, jwt.tenantId, 'deal'))) {
-            const allowed = await canAccessRecord(prisma, jwt.tenantId, jwt, 'deal', deal as unknown as Record<string, unknown>, 'read');
+          // Record-level sharing (fail-closed): deny read if not accessible.
+          if (deal) {
+            const allowed = await canAccessRecord(
+              prisma, jwt.tenantId, jwt, 'deal',
+              deal as unknown as Record<string, unknown>, 'read',
+              await resolveSubordinateIds(jwt, request.headers.authorization)
+            );
             if (!allowed) {
               return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'You do not have read access to this record', requestId: request.id } });
             }

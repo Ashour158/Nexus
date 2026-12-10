@@ -94,7 +94,10 @@ export async function connectWithDeadline(
   const label = options.label ?? 'dependency';
   const sleep = options.sleep ?? defaultSleep;
 
-  let state: StartupDeadlineState = 'pending';
+  // Held on an object rather than a bare `let` so TypeScript's control-flow
+  // narrowing cannot decide, inside a closure, that the connected branch is
+  // unreachable (TS2367). The state really does change from another async frame.
+  const status: { value: StartupDeadlineState } = { value: 'pending' };
   let attempts = 0;
   let stopped = false;
   let resolveConnected: (() => void) | undefined;
@@ -103,7 +106,7 @@ export async function connectWithDeadline(
   });
 
   const settleConnected = (): void => {
-    state = 'connected';
+    status.value = 'connected';
     options.log?.info({ dependency: label, attempts }, `${label} connected`);
     resolveConnected?.();
   };
@@ -120,9 +123,9 @@ export async function connectWithDeadline(
 
   const retryLoop = async (firstDelayMs: number): Promise<void> => {
     let delay = firstDelayMs;
-    while (!stopped && state !== 'connected') {
+    while (!stopped && status.value !== 'connected') {
       await sleep(delay);
-      if (stopped || state === 'connected') return;
+      if (stopped || status.value === 'connected') return;
       const result = await attemptOnce();
       if (result.ok) {
         settleConnected();
@@ -153,7 +156,7 @@ export async function connectWithDeadline(
     settleConnected();
   } else {
     void firstAttempt.then((late) => {
-      if (late.ok && state === 'pending') settleConnected();
+      if (late.ok && status.value === 'pending') settleConnected();
     });
     const elapsedMs = (options.now ?? Date.now)() - startedAt;
     options.log?.warn(
@@ -165,14 +168,14 @@ export async function connectWithDeadline(
 
   return {
     get state() {
-      return state;
+      return status.value;
     },
     get attempts() {
       return attempts;
     },
     whenConnected: () => connected,
     stop: () => {
-      if (state !== 'connected') state = 'stopped';
+      if (status.value !== 'connected') status.value = 'stopped';
       stopped = true;
       resolveConnected?.();
     },

@@ -141,3 +141,95 @@ describe('the published policy', () => {
     expect(policy.versions.map((v) => v.version)).toEqual(['v1', 'v2']);
   });
 });
+
+/**
+ * The version in the path, not only in a header.
+ *
+ * The path is what a caller actually writes into their integration, so it is the
+ * version that has to be validated. Two wrong answers are possible and both are
+ * worse than a refusal: a v2 path that 404s as "route not found" (the caller
+ * learns nothing about versions), and a v2 path that is served because no route
+ * matched the prefix the hook was watching.
+ */
+describe('the path version', () => {
+  const SUNSET_VERSIONS: ApiVersionPolicy[] = [
+    { version: 'v1', status: 'current', since: '2026-12-01' },
+    { version: 'v0', status: 'sunset', since: '2026-01-01', sunsetAt: '2026-11-30' },
+  ];
+
+  async function pathApp(versions: ApiVersionPolicy[] = API_VERSIONS) {
+    const app = Fastify();
+    await registerApiVersionPolicy(app, { versions });
+    // Only v1 routes are mounted, as on main today.
+    app.get('/api/v1/ext/thing', async (request) => ({
+      success: true,
+      version: (request as unknown as { apiVersion?: string }).apiVersion ?? null,
+    }));
+    app.get('/api/v1/quotes', async () => ({ success: true, internal: true }));
+    await app.ready();
+    return app;
+  }
+
+  it('refuses an unsupported path version with a versioning answer, not a 404', async () => {
+    const app = await pathApp();
+    const res = await app.inject({ method: 'GET', url: '/api/v2/ext/thing' });
+    // The router has no v2 route; the policy must answer first.
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('UNSUPPORTED_API_VERSION');
+    expect(res.json().supported).toContain('v1');
+    expect(res.json().versions.map((v: { version: string }) => v.version)).toContain('v1');
+    await app.close();
+  });
+
+  it('refuses a request that carries no version at all', async () => {
+    const app = await pathApp();
+    const res = await app.inject({ method: 'GET', url: '/api/ext/thing' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('API_VERSION_REQUIRED');
+    await app.close();
+  });
+
+  it('refuses a header that contradicts the path version', async () => {
+    // v2 exists in this fixture, so the only wrong thing is the contradiction.
+    const app = await pathApp([
+      { version: 'v1', status: 'current', since: '2026-12-01' },
+      { version: 'v2', status: 'deprecated', since: '2026-06-01', deprecatedAt: '2026-11-01' },
+    ]);
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/ext/thing',
+      headers: { 'x-nexus-api-version': 'v2' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('API_VERSION_MISMATCH');
+    await app.close();
+  });
+
+  it('answers 410 for a sunset version in the path', async () => {
+    const app = await pathApp(SUNSET_VERSIONS);
+    const res = await app.inject({ method: 'GET', url: '/api/v0/ext/thing' });
+    expect(res.statusCode).toBe(410);
+    expect(res.json().error.code).toBe('API_VERSION_SUNSET');
+    await app.close();
+  });
+
+  it('still serves a supported path version, with or without a matching header', async () => {
+    const app = await pathApp();
+    for (const headers of [{}, { 'x-nexus-api-version': 'v1' }, { 'x-nexus-api-version': '1' }]) {
+      const res = await app.inject({ method: 'GET', url: '/api/v1/ext/thing', headers });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['x-nexus-api-version']).toBe('v1');
+      expect(res.json().version).toBe('v1');
+    }
+    await app.close();
+  });
+
+  it('leaves an internal path alone', async () => {
+    const app = await pathApp();
+    const res = await app.inject({ method: 'GET', url: '/api/v1/quotes' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().internal).toBe(true);
+    expect(res.headers['x-nexus-api-version']).toBeUndefined();
+    await app.close();
+  });
+});

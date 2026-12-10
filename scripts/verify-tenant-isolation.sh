@@ -103,6 +103,20 @@ for pkg in shared-types security cache service-utils kafka queue outbox validati
   fi
 done
 
+CRM_DB=nexus_verify_isolation_crm
+say "recreating ${CRM_DB} for the crm routes"
+psql "$ADMIN_URL" -c "DROP DATABASE IF EXISTS \"${CRM_DB}\" WITH (FORCE);" >/dev/null
+psql "$ADMIN_URL" -c "CREATE DATABASE \"${CRM_DB}\";" >/dev/null
+CRM_DB_URL="${ADMIN_URL%/*}/${CRM_DB}"
+CRM_APP_URL="$(printf '%s' "$APP_URL" | sed -E 's#/[^/]+$##')/${CRM_DB}"
+CRM_DATABASE_URL="$CRM_DB_URL" $PRISMA migrate deploy --schema services/crm-service/prisma/schema.prisma >/dev/null
+psql "$CRM_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
+psql "$CRM_DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
+GRANT USAGE ON SCHEMA public TO ${APP_ROLE};
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${APP_ROLE};
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${APP_ROLE};
+SQL
+
 say "unit: the wiring (no database)"
 (cd packages/service-utils && $VITEST run src/__tests__/tenant-scope.test.ts)
 
@@ -142,5 +156,15 @@ say "unit: the queue keeps its unbounded blocking read (opt-outs, not omissions)
 # idle for seconds by design. That does not fail a test, it stalls a worker, so the
 # queue's two opt-outs are asserted here and the control removes one of them.
 (cd packages/queue && $VITEST run src/__tests__/redis-options.test.ts)
+
+say "database: the crm routes as the non-owner role, including rows written before the policy"
+# The deploy-time question: rows the owner wrote before any policy existed (the
+# owner bypasses RLS, so that is exactly the shape of a live tenant's data on
+# switch-on). They must stay visible to their own tenant, a stale tenant id must
+# strand rather than destroy a row, and a NULL tenant id must be invisible to the
+# app role.
+(cd services/crm-service && CRM_TEST_ISOLATION_DATABASE_URL="$CRM_DB_URL" \
+  CRM_TEST_ISOLATION_APP_DATABASE_URL="$CRM_APP_URL" \
+  $VITEST run src/__tests__/tenant-isolation.test.ts)
 
 say "tenant isolation suites passed"

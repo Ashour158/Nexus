@@ -22,7 +22,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { PrismaClient } from '../../../../node_modules/.prisma/crm-client/index.js';
-import { createService, createTenantScopedClient, enterTenantScope, globalErrorHandler } from '@nexus/service-utils';
+import { createService, createTenantScopedClient, enterTenantScope, globalErrorHandler, runInTenantScope } from '@nexus/service-utils';
 import { registerDealRoomRoutes } from '../routes/deal-room.routes.js';
 import { registerContactsRoutes } from '../routes/contacts.routes.js';
 import { OutboxPublisher, OutboxWriteRefusedError } from '@nexus/outbox';
@@ -551,4 +551,90 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
     // talk to. Deliberately not stubbed: the point of running the real route is
     // that the real path runs.
   }, 60_000);
+
+  /**
+   * Rows that existed before the policy did.
+   *
+   * The owner bypasses RLS, so a row the owner writes is exactly a row the policy
+   * has never seen - the shape a live tenant's data has on the day the policy is
+   * switched on. Measured on a scratch database before writing this, and asserted
+   * here so the deploy-time answer cannot drift: nothing is lost, a row with a
+   * stale tenant id is stranded rather than destroyed, and a NULL tenant id is
+   * invisible to every tenant session.
+   */
+  it('keeps a row written before the policy visible to its own tenant and to nobody else', async () => {
+    const account = await seedAccount('tenant-a', cuid());
+    const pre = await owner.contact.create({
+      data: {
+        tenantId: 'tenant-a',
+        ownerId: 'user-tenant-a',
+        accountId: account.id,
+        firstName: 'Preseeded',
+        lastName: 'Row',
+      } as never,
+    });
+
+    expect(namesIn((await listContacts('tenant-a')).payload)).toContain('Preseeded');
+    expect(namesIn((await listContacts('tenant-b')).payload)).not.toContain('Preseeded');
+    // The row still exists: the control hides it from the wrong tenant, it does
+    // not delete it.
+    expect(await owner.contact.count({ where: { id: pre.id } })).toBe(1);
+  });
+
+  it('strands a row whose tenant id matches no real tenant, rather than destroying it', async () => {
+    const account = await seedAccount('tenant-ghost', cuid());
+    await owner.contact.create({
+      data: {
+        tenantId: 'tenant-ghost',
+        ownerId: 'user-tenant-ghost',
+        accountId: account.id,
+        firstName: 'Orphan',
+        lastName: 'Row',
+      } as never,
+    });
+
+    // Invisible to every real tenant...
+    expect(namesIn((await listContacts('tenant-a')).payload)).not.toContain('Orphan');
+    expect(namesIn((await listContacts('tenant-b')).payload)).not.toContain('Orphan');
+    // ...and reachable only by a session that claims that exact id, which is what
+    // makes a bad backfill recoverable instead of a data-loss event.
+    expect(namesIn((await listContacts('tenant-ghost')).payload)).toContain('Orphan');
+  });
+
+  it('hides a NULL-tenant outbox row from the app role entirely', async () => {
+    await owner.outboxMessage.create({
+      data: { topic: 'crm.events', tenantId: null, payload: {}, eventType: 'crm.account.created' } as never,
+    });
+
+    // The row exists...
+    expect(await owner.outboxMessage.count()).toBeGreaterThan(0);
+    // ...and the app role cannot see it with no tenant bound, which is the state
+    // the relay would be in if it shared the app role. It does not: it connects as
+    // nexus_relay, whose role-scoped policy reads every outbox row.
+    expect(await appClient.$queryRawUnsafe('SELECT id FROM "OutboxMessage"')).toEqual([]);
+  });
+
+  it('reports a cross-tenant write as zero rows rather than an error', async () => {
+    const account = await seedAccount('tenant-a', cuid());
+    const victim = await owner.contact.create({
+      data: {
+        tenantId: 'tenant-a',
+        ownerId: 'user-tenant-a',
+        accountId: account.id,
+        firstName: 'Untouchable',
+        lastName: 'Row',
+      } as never,
+    });
+
+    const scoped = createTenantScopedClient(appClient);
+    const deleted = await runInTenantScope({ tenantId: 'tenant-b', userId: 'user-b' }, () =>
+      scoped.contact.deleteMany({ where: { id: victim.id } })
+    );
+
+    // No throw, no row touched. This is the shape that makes a caller reading
+    // "no error" believe it succeeded: 95 of the 100 updateMany/deleteMany call
+    // sites in this service do not check the count. The row is still there.
+    expect(deleted.count).toBe(0);
+    expect(await owner.contact.count({ where: { id: victim.id } })).toBe(1);
+  });
 });

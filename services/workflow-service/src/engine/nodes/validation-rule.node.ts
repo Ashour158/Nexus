@@ -1,4 +1,5 @@
 import type { ExecutionContext, NodeResult, WorkflowEdge, WorkflowNode } from '../types.js';
+import { currentInternalServiceToken } from '@nexus/service-utils';
 
 /**
  * VALIDATION_RULE node — calls blueprint-service to validate a stage transition
@@ -65,7 +66,7 @@ export async function handleValidationRuleNode(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-blueprint-service-token': process.env.BLUEPRINT_SERVICE_TOKEN ?? '',
+        'x-blueprint-service-token': currentInternalServiceToken(),
         'x-tenant-id': context.tenantId,
       },
       body: JSON.stringify(payload),

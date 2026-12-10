@@ -13,6 +13,9 @@ log()  { printf '[%s] %s\n'        "$(_nexus_ts)" "$*" >&2; }
 step() { printf '\n[%s] == %s\n'   "$(_nexus_ts)" "$*" >&2; }
 ok()   { printf '[%s]   ok   %s\n' "$(_nexus_ts)" "$*" >&2; }
 warn() { printf '[%s]  warn  %s\n' "$(_nexus_ts)" "$*" >&2; }
+# Prints FAIL and returns 0 by design: this is a message, not a failure. A caller
+# that means it must follow with return 1, on_failure or die, and nothing in the
+# output tells you whether it did.
 fail() { printf '[%s]  FAIL  %s\n' "$(_nexus_ts)" "$*" >&2; }
 die()  { printf '[%s] ERROR  %s\n' "$(_nexus_ts)" "$*" >&2; exit "${2:-1}"; }
 
@@ -99,8 +102,13 @@ assert_safe_tag() {
 # survive unchanged.
 nexus_owner_url() {
   local url="$1" user pass rest
+  [ -n "$url" ] || die "nexus_owner_url was called with an empty URL, so there is no owner URL to build"
   user="$(dotenv_value POSTGRES_USER "$NEXUS_ENV_FILE")"; user="${user:-nexus}"
   pass="$(dotenv_value POSTGRES_PASSWORD "$NEXUS_ENV_FILE")"
+  # A URL with no password is still a URL, so this used to reach the container and
+  # come back as a Prisma connection error blamed on the migration. Refuse here,
+  # where the missing setting can be named.
+  [ -n "$pass" ] || die "POSTGRES_PASSWORD is not set in $NEXUS_ENV_FILE, so the owner URL would carry no password and the migration would fail inside the container as a connection error"
   rest="${url#*://}"
   rest="${rest#*@}"
   printf '%s://%s:%s@%s' "${url%%://*}" "$user" "$pass" "$rest"
@@ -122,6 +130,10 @@ nexus_owner_db_urls() {
   local db user pass host port config_json names text_names
   user="$(dotenv_value POSTGRES_USER "$NEXUS_ENV_FILE")"; user="${user:-nexus}"
   pass="$(dotenv_value POSTGRES_PASSWORD "$NEXUS_ENV_FILE")"
+  # Same defect as nexus_owner_url, one function over: a URL with no password
+  # still looks like a URL. Refuse before asking compose, so the message names
+  # the missing setting instead of a later connection error.
+  [ -n "$pass" ] || die "POSTGRES_PASSWORD is not set in $NEXUS_ENV_FILE, so the owner URLs would carry no password and every caller would fail later with a connection error"
   host="${NEXUS_TARGET_DB_HOST:-127.0.0.1}"
   port="${NEXUS_TARGET_DB_PORT:-$(dotenv_value NEXUS_PG_HOST_PORT "$NEXUS_ENV_FILE")}"
   port="${port:-5432}"

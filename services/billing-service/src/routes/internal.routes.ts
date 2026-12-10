@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { BillingPrisma } from '../prisma.js';
 import { resolveTenantEntitlements } from '../lib/entitlements.js';
+import { verifyInternalServiceToken } from '@nexus/service-utils';
 
 const QuerySchema = z.object({ tenantId: z.string().min(1) });
 
@@ -25,9 +26,7 @@ export async function registerInternalRoutes(
   await app.register(
     async (r) => {
       r.get('/entitlements', async (request: FastifyRequest, reply) => {
-        const expected = process.env.INTERNAL_SERVICE_TOKEN;
-        const provided = request.headers['x-service-token'];
-        if (!expected || provided !== expected) {
+        if (!verifyInternalServiceToken(request.headers['x-service-token'])) {
           return reply.code(403).send({
             success: false,
             error: { code: 'FORBIDDEN', message: 'Valid x-service-token required' },

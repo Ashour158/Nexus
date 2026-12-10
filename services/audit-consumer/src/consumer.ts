@@ -21,8 +21,22 @@ export class AuditConsumer {
     });
   }
 
-  async start(): Promise<void> {
+  /**
+   * The broker connect on its own, so the caller can put a deadline on it and
+   * retry it in the background. Subscribing needs a connection, so `start()` is
+   * called once this resolves.
+   */
+  async connectBroker(): Promise<void> {
     await this.consumer.connect();
+  }
+
+  /**
+   * Subscribe and run. The connect is the caller's, under a deadline: with no
+   * broker reachable, connecting here threw before the service listened, and
+   * `restart: always` turned that into a crash loop whose /health never answered.
+   */
+  async start(options: { connect?: boolean } = {}): Promise<void> {
+    if (options.connect !== false) await this.consumer.connect();
     await this.consumer.subscribe({ topic: TOPIC, fromBeginning: false });
     this.running = true;
 

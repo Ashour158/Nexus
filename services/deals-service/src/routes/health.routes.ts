@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
+import { registerHealthRoutes, checkDatabase, verifyInternalServiceToken } from '@nexus/service-utils';
 import { publishInternalOperationAuditWithPolicy } from '@nexus/audit';
 import type { NexusProducer } from '@nexus/kafka';
 import type { DealsPrisma } from '../prisma.js';
@@ -7,8 +7,7 @@ import { createQuoteProjectionsService } from '../services/quote-projections.ser
 import type { FinanceSourceEvent } from '../services/quote-projections.service.js';
 
 function verifyServiceToken(headers: Record<string, unknown>): boolean {
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  return Boolean(expected && headers['x-service-token'] === expected);
+  return verifyInternalServiceToken(headers['x-service-token']);
 }
 
 function operatorIdFromHeaders(headers: Record<string, unknown>): string {

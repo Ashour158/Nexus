@@ -19,14 +19,6 @@
 #      — a chain that builds a database of the wrong shape is still broken
 #   4. drop the database
 #
-# WHAT IT DOES NOT PROVE
-#   This is a build-and-shape check. It proves a chain builds a database from
-#   nothing and leaves it at the shape the datamodel declares. It says nothing
-#   about what a migration does to a database that already holds rows, nothing
-#   about whether a migration preserves data, and nothing about how long a chain
-#   takes on a populated table. A green gate is not a promise that a migration is
-#   safe; it is a promise that the tree is not shipping a chain that cannot run.
-#
 # Three results are possible, and only the first is green:
 #   ok               the chain built and the database matches the datamodel
 #   chain-conflict   a migration failed to apply; the failing migration and the
@@ -320,8 +312,21 @@ log "admin: $(printf '%s' "$NEXUS_GATE_ADMIN_URL" | sed 's#//[^@/]*@#//***@#')"
 log ""
 
 for svc in $SERVICES; do
-  measure "$svc"
   ships="$(ships_for "$svc")"
+
+  # A service the manifest excludes from the stack is not deployed, so it cannot
+  # break a fresh host and an allowlist entry for it would describe a problem
+  # nobody is going to fix. Skip it with the reason printed rather than measure
+  # it: a printed skip is a decision, a silence is not, and an entry for a
+  # service that is not deployed makes the remaining number mean less than it
+  # says. The integrity check below refuses such an entry outright.
+  if [ "$ships" = "not-in-stack" ]; then
+    SKIPPED=$((SKIPPED + 1))
+    log "$(printf '%-22s %-13s %-16s %-26s %s' "$svc" "$ships" "skip" "-" "-")  not in the stack: excluded by NOT_IN_STACK in scripts/db/migration-manifest.sh, so a fresh host never builds it"
+    continue
+  fi
+
+  measure "$svc"
   line="$(printf '%-22s %-13s %-16s %-26s %s' "$svc" "$ships" "$RESULT" "${CLASS:--}" "${FAILING:--}")"
 
   case "$RESULT" in
@@ -365,6 +370,9 @@ if [ "$USE_ALLOWLIST" -eq 1 ] && [ -z "$ONLY" ]; then
   for svc in "${!AL_CLASS[@]}"; do
     if ! printf '%s\n' "$(manifest_services_all)" | grep -qx "$svc"; then
       bad "the allowlist names $svc, which has no schema in the tree."
+      FAILS=$((FAILS + 1))
+    elif [ "$(ships_for "$svc")" = "not-in-stack" ]; then
+      bad "the allowlist names $svc, which NOT_IN_STACK excludes from the stack. A service a fresh host never builds is not a burndown item; remove the entry."
       FAILS=$((FAILS + 1))
     fi
   done

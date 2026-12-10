@@ -27,7 +27,9 @@
 #   1. the application role exists, is NOSUPERUSER NOBYPASSRLS, owns no table,
 #      and can log in with the password the services use;
 #   2. the tables carrying a tenant_isolation policy are exactly the ones the
-#      declared posture explains, printed by name;
+#      declared posture explains, printed by name, and no policy body reads
+#      nexus_cross_tenant() - the cross-tenant disjunct that 20261210120000
+#      installs and 20261211180000 removes in the same run;
 #   3. the counts it compared are printed, so "RLS off" is a statement about
 #      named tables instead of an absence.
 #
@@ -175,11 +177,22 @@ for i in "${!DB_URLS[@]}"; do
       if [ -n "$first_table" ]; then
         # No tenant is bound here, so a policied table answers 0 rows. What this
         # proves is that the statement ran at all: no GRANT, no table.
-        if PGPASSWORD="$APP_PASSWORD" psql "$url_no_pw" -U "$APP_USER" -X -q -A -t \
-             -c "SELECT count(*) FROM \"${first_table}\"" >/dev/null 2>&1; then
+        #
+        # Two different faults make that read fail, and guessing between them
+        # costs more than the fault itself: a missing GRANT, or a policy on the
+        # table whose expression cannot be evaluated (a function it names that is
+        # no longer there, a setting of the wrong type). So the error Postgres
+        # gave is printed and both causes are named. This said "the GRANTs are
+        # missing" and nothing else, which would have sent whoever read it to the
+        # wrong file.
+        if read_err="$(PGPASSWORD="$APP_PASSWORD" psql "$url_no_pw" -U "$APP_USER" -X -q -A -t \
+             -c "SELECT count(*) FROM \"${first_table}\"" 2>&1 >/dev/null)"; then
           info "read \"${first_table}\" as ${APP_USER}: ok (schema grants present)"
         else
-          bad "cannot read \"${first_table}\" as ${APP_USER}: the GRANTs are missing, so the service would fail on its first query"
+          bad "cannot read \"${first_table}\" as ${APP_USER}: ${read_err:-psql failed without a message}"
+          bad "  the cause is either a missing GRANT on that table or a policy on it whose expression cannot be evaluated"
+          bad "  (a function it names that no longer exists, a setting of the wrong type). Either way the service"
+          bad "  fails on its first query against this table."
           FAILURES=$((FAILURES + 1))
         fi
       fi
@@ -347,6 +360,33 @@ EOF
     WHERE schemaname = 'public' AND policyname = 'tenant_isolation' ORDER BY 1")"
   policied_count=0
   [ -n "$policied" ] && policied_count="$(printf '%s\n' "$policied" | grep -c .)"
+
+  # The escape hatch is gone, and this is the only check that reads what a policy
+  # SAYS. 20261210120000 creates the disjunct and 20261211180000 removes it in the
+  # same apply-rls run, and ticket's own chain does the same for its four tables.
+  # A body that still reads nexus_cross_tenant() therefore means this database was
+  # left in the window between those two files: widened, and invisible to every
+  # other check here, which asks which policies exist and not what they contain.
+  if ! widened="$(psql "$url" -X -q -A -t -v ON_ERROR_STOP=1 -c "
+    SELECT string_agg(tablename || ':' || policyname, ', ' ORDER BY tablename, policyname)
+    FROM pg_policies
+    WHERE schemaname = 'public'
+      AND coalesce(qual, '') || coalesce(with_check, '') LIKE '%nexus_cross_tenant%'")"; then
+    bad "could not read pg_policies to check what the policy bodies say."
+    bad "  a check that cannot see the catalog is not a pass; read the error above, then re-run"
+    FAILURES=$((FAILURES + 1))
+    continue
+  fi
+  if [ -n "$widened" ]; then
+    bad "these policies still read nexus_cross_tenant(): ${widened}"
+    bad "  the function is created by 20261210120000 and dropped by 20261211180000 in the same apply-rls run,"
+    bad "  so a policy naming it means this database was left mid-run: widened, and one setting away from"
+    bad "  reading every tenant's rows. Once the drop has run, evaluating that policy also fails outright."
+    bad "  fix: re-run scripts/db/apply-rls.sh against this database at its declared posture"
+    FAILURES=$((FAILURES + 1))
+  else
+    info "no policy reads nexus_cross_tenant(): the cross-tenant escape hatch is not installed here"
+  fi
 
   info "tenantId tables: ${tenant_tables:-0}, RLS enabled: ${enabled:-0}, forced: ${forced:-0}, tenant_isolation policies: ${policied_count}"
   [ "$policied_count" -gt 0 ] && info "policied tables: $(printf '%s' "$policied" | tr '\n' ' ')"

@@ -64,18 +64,90 @@ export async function registerGraphQLSubgraph(
     maskedErrors: { maskError(error) { return error as Error; } },
   });
 
+  installGraphQLBodyCapture(fastify);
+
   fastify.route({
     url: '/graphql',
     method: ['POST', 'GET', 'OPTIONS'],
     handler: async (req, reply) => {
-      const response = await yoga.handleNodeRequestAndResponse(req.raw, reply.raw, { req, reply });
-      reply.status(response.status);
-      for (const [key, value] of response.headers) {
-        void reply.header(key, value);
-      }
-      return reply.send(response.body);
+      return handleGraphQLRequest(yoga as any, req, reply);
     },
   });
 
   fastify.log.info('GraphQL subgraph registered at /graphql');
+}
+
+/**
+ * GraphQL over Fastify: the body has to survive both parsers.
+ *
+ * graphql-yoga's node adapter builds its Request from the raw Node stream
+ * (`req.raw`). Fastify's JSON content-type parser has already read that stream to
+ * produce `req.body`, so by the time yoga reads it there is nothing left: a JSON
+ * POST to /graphql answered 400 "POST body sent invalid JSON" and no resolver ran.
+ *
+ * `installGraphQLBodyCapture` adds a preParsing hook that copies the incoming
+ * chunks onto `req.rawBody` as they stream past, without consuming them: Fastify's
+ * parser still receives the same stream and still produces `req.body` for every
+ * other route. `handleGraphQLRequest` hands yoga a Request built from that buffer
+ * instead of from the drained stream.
+ *
+ * NO SERVICE CALLS THESE YET. Each of the 27 services carries its own copy of the
+ * /graphql registration and its own copy of this tee, applied there rather than
+ * swept onto this helper, because retiring 27 copies is a separate change from
+ * fixing a dead mutation path. This is the version the first service to move will
+ * get, and it carries its own test so the move is safe.
+ */
+export function installGraphQLBodyCapture(fastify: FastifyInstance): void {
+  fastify.addHook('preParsing', (request, _reply, payload, done) => {
+    const path = (request.raw.url ?? '').split('?')[0];
+    if (!path.endsWith('/graphql')) {
+      done(null, payload);
+      return;
+    }
+    const chunks: Buffer[] = [];
+    payload.on('data', (chunk: Buffer) => {
+      chunks.push(Buffer.from(chunk));
+    });
+    payload.on('end', () => {
+      (request as unknown as { rawBody?: Buffer }).rawBody = Buffer.concat(chunks);
+    });
+    payload.on('error', (err: Error) => done(err));
+    done(null, payload);
+  });
+}
+
+/** Answer one /graphql request from the body the tee captured. */
+export async function handleGraphQLRequest(
+  yoga: {
+    handleRequest: (request: Request, ctx?: unknown) => Promise<Response>;
+    handleNodeRequestAndResponse: (req: any, reply: any, ctx?: unknown) => Promise<Response>;
+  },
+  req: any,
+  reply: any
+): Promise<unknown> {
+  const rawBody = (req as unknown as { rawBody?: Buffer }).rawBody;
+  if (req.method !== 'POST' || !rawBody || rawBody.length === 0) {
+    // No initial context on this path, the same way each service's own GET
+    // fallback calls it: yoga's node adapter builds the Request itself and puts
+    // it in the context, and no service's buildContext reads req or reply.
+    const response = await yoga.handleNodeRequestAndResponse(req.raw, reply.raw);
+    reply.status(response.status);
+    response.headers.forEach((value: string, key: string) => {
+      void reply.header(key, value);
+    });
+    return reply.send(response.body);
+  }
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(req.headers as Record<string, unknown>)) {
+    if (typeof value === 'string') headers.set(key, value);
+    else if (Array.isArray(value)) headers.set(key, value.join(', '));
+  }
+  const url = `${req.protocol}://${req.headers.host ?? 'localhost'}${req.raw.url}`;
+  const request = new Request(url, { method: req.method, headers, body: new Uint8Array(rawBody) });
+  const response = await yoga.handleRequest(request, { request });
+  reply.status(response.status);
+  response.headers.forEach((value: string, key: string) => {
+    void reply.header(key, value);
+  });
+  return reply.send(response.body);
 }

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { createEnrollmentsService } from '../services/enrollments.service.js';
+import { verifyInternalServiceToken } from '@nexus/service-utils';
 
 const ReplySignalBody = z
   .object({
@@ -39,9 +40,7 @@ export async function registerInternalRoutes(
   await app.register(
     async (r) => {
       r.post('/internal/cadence/reply-signal', async (request, reply) => {
-        const svcToken = request.headers['x-service-token'];
-        const expectedToken = process.env.INTERNAL_SERVICE_TOKEN;
-        if (!expectedToken || !svcToken || svcToken !== expectedToken) {
+        if (!verifyInternalServiceToken(request.headers['x-service-token'])) {
           return reply
             .code(401)
             .send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: request.id } });
@@ -63,9 +62,7 @@ export async function registerInternalRoutes(
        * Guarded by x-service-token; idempotent per (cadence, object).
        */
       r.post('/internal/cadence/auto-enroll', async (request, reply) => {
-        const svcToken = request.headers['x-service-token'];
-        const expectedToken = process.env.INTERNAL_SERVICE_TOKEN;
-        if (!expectedToken || !svcToken || svcToken !== expectedToken) {
+        if (!verifyInternalServiceToken(request.headers['x-service-token'])) {
           return reply
             .code(401)
             .send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: request.id } });

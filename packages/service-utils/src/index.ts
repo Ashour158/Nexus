@@ -44,3 +44,23 @@ export {
 // rather than minting a user JWT, so they cannot launder permissions no human
 // granted; see internal-client.ts.
 export * from './internal-client.js';
+
+// The one place INTERNAL_SERVICE_TOKEN is compared. Every service's internal-route gate
+// delegates here; scripts/check-internal-token-compare.mjs fails the build if a comparison
+// is written anywhere else.
+export {
+  INTERNAL_SERVICE_TOKEN_HEADER,
+  currentInternalServiceToken,
+  internalServiceTokenCandidates,
+  verifyInternalServiceToken,
+} from './internal-service-token.js';
+
+// A dependency a service cannot do without, and the deadline after which it
+// serves anyway. See startup-deadline.ts for the crash loop this prevents.
+export {
+  connectWithDeadline,
+  type ConnectWithDeadlineHandle,
+  type ConnectWithDeadlineOptions,
+  type StartupDeadlineLogger,
+  type StartupDeadlineState,
+} from './startup-deadline.js';

@@ -26,6 +26,7 @@ import { registerEnrichmentRoutes } from './enrichment.routes.js';
 import { registerCustomFieldsRoutes } from './custom-fields.routes.js';
 import { registerInternalReportingRoutes } from './internal-reporting.routes.js';
 import { registerCrmInternalRoutes } from './internal.routes.js';
+import { registerInternalWorkspaceProvisionRoutes } from './internal-workspace-provision.routes.js';
 import { registerInternalAutomationRoutes } from './internal-automation.routes.js';
 import { registerInternalSearchSourceRoutes } from './internal-search-source.routes.js';
 import { registerInternalEmailSyncRoutes } from './internal-email-sync.routes.js';
@@ -85,6 +86,7 @@ export async function registerAllRoutes(
   await registerEnrichmentRoutes(app, prisma, producer);
   await registerInternalReportingRoutes(app, prisma);
   await registerCrmInternalRoutes(app, prisma, producer);
+  registerInternalWorkspaceProvisionRoutes(app, prisma);
 
   await registerInternalEmailSyncRoutes(app, prisma);
   await registerInternalAutomationRoutes(app, prisma, producer);

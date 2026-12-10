@@ -26,6 +26,45 @@ APP_PASSWORD=probe-password
 
 say() { printf '\n=== %s\n' "$*"; }
 
+# A schema deploy's exit code says the command succeeded, not that the database has
+# the schema it was supposed to create. A deploy that connects to the right database
+# and writes nothing, or writes half of it and dies, can exit 0, and the first symptom
+# is the suite failing later for a reason that looks unrelated to the deploy.
+#
+# So each deploy below is followed by a check of the tables that service's datamodel
+# declares, by name. A count would not do: "not zero" passes a deploy that created one
+# table and stopped, which is the shape this is here to catch. The expected lists are
+# the model names from each schema.prisma, which Prisma maps to table names unchanged.
+#
+# This is not a repair for a swallowed failure. The script runs under set -euo pipefail
+# and redirects only stdout, so a deploy that fails loudly already aborts here with
+# Prisma's own error on stderr. This catches the deploy that does not fail at all.
+TICKET_TABLES="Ticket TicketComment TicketEvent SlaPolicy Entitlement SupportQueue RoutingRule CsatSurvey TicketArticle TicketCounter OutboxMessage"
+AUTH_TABLES="Tenant User Invitation GdprErasureRequest SsoConfiguration PasswordReset Role UserRole Session MfaConfiguration ApiKey IpRestriction AuditLog OutboxMessage UserProfile Company Department Level"
+# crm declares 57 models. The core ten are checked here because they are the ones the
+# isolation suite reads and writes; the remaining 47 are covered by the suite's own
+# guard, which walks every model and requires each to carry a tenant policy.
+CRM_TABLES="Account Contact Deal Lead Activity Note Pipeline Stage Quote Invoice"
+
+require_tables() {
+  local url="$1" label="$2" want="$3" have t n=0 missing="" total=0
+  have=$(psql "$url" -tAc "SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+  for t in $want; do
+    total=$((total + 1))
+    if printf '%s\n' "$have" | grep -qx -- "$t"; then
+      n=$((n + 1))
+    else
+      missing="$missing $t"
+    fi
+  done
+  if [ -n "$missing" ]; then
+    printf 'FAIL: %s: %d of %d expected tables missing from %s:%s\n' \
+      "$label" "$((total - n))" "$total" "$url" "$missing" >&2
+    exit 1
+  fi
+  printf 'ok: %s: all %d expected tables present\n' "$label" "$total"
+}
+
 say "checking the admin connection"
 psql "$ADMIN_URL" -tAc 'SELECT version();' >/dev/null
 
@@ -47,6 +86,7 @@ AUTH_APP_URL="$(printf '%s' "$APP_URL" | sed -E 's#/[^/]+$##')/${AUTH_DB}"
 
 say "loading the ticket schema into ${DB} and installing the platform policies"
 TICKET_DATABASE_URL="$DB_URL" $PRISMA migrate deploy --schema services/ticket-service/prisma/schema.prisma >/dev/null
+require_tables "$DB_URL" "ticket schema" "$TICKET_TABLES"
 psql "$DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
 # The removal migration follows immediately, because the line above installs the
 # cross-tenant disjunct into every policy it creates and this one takes it out.
@@ -58,6 +98,7 @@ say "loading the auth schema into ${AUTH_DB} and installing the platform policie
 # `migrate deploy` since 20260428210000_create_sso_config was made idempotent:
 # the chain now applies from empty, which is also what the harness proves.
 AUTH_DATABASE_URL="$AUTH_DB_URL" $PRISMA migrate deploy --schema services/auth-service/prisma/schema.prisma >/dev/null
+require_tables "$AUTH_DB_URL" "auth schema" "$AUTH_TABLES"
 psql "$AUTH_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
 # The removal migration follows immediately, because the line above installs the
 # cross-tenant disjunct into every policy it creates and this one takes it out.
@@ -80,6 +121,24 @@ END \$\$;
 GRANT USAGE ON SCHEMA public TO ${APP_ROLE};
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${APP_ROLE};
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${APP_ROLE};
+SQL
+
+# A SECURITY DEFINER function revoked from PUBLIC is callable only by a role the
+# creating migration granted it to. That migration cannot grant it to this probe
+# role: the role does not exist when the migration runs here, and it holds no
+# SELECT on "Ticket" at that moment either, so both branches of the migration's
+# grant loop find nothing to grant. The grant has to happen where the role exists
+# - on a host that is 20261210120200_app_role.sql, and here it is this block.
+# Without it the sweep's guard dies with
+# 42501 permission denied for function nexus_active_tenants, which is how this
+# gate failed in CI while the same suite was green locally.
+psql "$DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
+DO \$\$
+BEGIN
+  IF to_regprocedure('public.nexus_active_tenants()') IS NOT NULL THEN
+    EXECUTE format('GRANT EXECUTE ON FUNCTION public.nexus_active_tenants() TO %I', '${APP_ROLE}');
+  END IF;
+END \$\$;
 SQL
 
 say "generating the Prisma client the suite imports"
@@ -110,11 +169,36 @@ psql "$ADMIN_URL" -c "CREATE DATABASE \"${CRM_DB}\";" >/dev/null
 CRM_DB_URL="${ADMIN_URL%/*}/${CRM_DB}"
 CRM_APP_URL="$(printf '%s' "$APP_URL" | sed -E 's#/[^/]+$##')/${CRM_DB}"
 CRM_DATABASE_URL="$CRM_DB_URL" $PRISMA migrate deploy --schema services/crm-service/prisma/schema.prisma >/dev/null
+require_tables "$CRM_DB_URL" "crm schema" "$CRM_TABLES"
 psql "$CRM_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
 psql "$CRM_DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
 GRANT USAGE ON SCHEMA public TO ${APP_ROLE};
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${APP_ROLE};
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${APP_ROLE};
+SQL
+
+QUOTES_DB=nexus_verify_isolation_quotes
+say "recreating ${QUOTES_DB} for the quote-expiry binding gate"
+psql "$ADMIN_URL" -c "DROP DATABASE IF EXISTS \"${QUOTES_DB}\" WITH (FORCE);" >/dev/null
+psql "$ADMIN_URL" -c "CREATE DATABASE \"${QUOTES_DB}\";" >/dev/null
+QUOTES_DB_URL="${ADMIN_URL%/*}/${QUOTES_DB}"
+QUOTES_APP_URL="$(printf '%s' "$APP_URL" | sed -E 's#/[^/]+$##')/${QUOTES_DB}"
+# The baseline is applied directly rather than through `prisma migrate deploy`:
+# this service carries two baseline directories (0_init and 00000000000000_init)
+# and a deploy against a fresh database picks a fight about which one is history.
+psql "$QUOTES_DB_URL" -q -v ON_ERROR_STOP=1 -f services/quotes-service/prisma/migrations/00000000000000_init/migration.sql >/dev/null
+psql "$QUOTES_DB_URL" -q -v ON_ERROR_STOP=1 -f services/quotes-service/prisma/migrations/20261212091000_nexus_active_tenants/migration.sql >/dev/null
+psql "$QUOTES_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
+psql "$QUOTES_DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
+GRANT USAGE ON SCHEMA public TO ${APP_ROLE};
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${APP_ROLE};
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${APP_ROLE};
+-- A SECURITY DEFINER function revoked from PUBLIC is callable only by a role the
+-- creating migration granted it to, and that migration cannot see this probe role:
+-- it does not exist yet, and it holds no SELECT on "Quote" at migration time.
+-- Without this line the guard dies with 42501 permission denied for function
+-- nexus_active_tenants - measured, not assumed.
+GRANT EXECUTE ON FUNCTION public.nexus_active_tenants() TO ${APP_ROLE};
 SQL
 
 say "unit: the wiring (no database)"
@@ -128,6 +212,14 @@ export NEXUS_TEST_ISOLATION_APP_PASSWORD="$APP_PASSWORD"
 say "database: the ticket API as the non-owner role (the per-service wiring gate)"
 (cd tests/tenant-isolation && $VITEST run)
 (cd services/ticket-service && $VITEST run src/__tests__/tenant-isolation.test.ts)
+
+say "post-condition: the SLA sweep actually reads rows and actually writes them"
+# A cross-tenant sweep that reads nothing returns 0, logs nothing and looks
+# exactly like a clean run. This asserts the sweep flags two seeded tenants'
+# overdue tickets and that both rows changed, with a control proving the harness
+# can tell one tenant's row from two. It is red on main before the fix, which is
+# the point: the sweep is inert there and every other gate passes.
+(cd services/ticket-service && $VITEST run src/__tests__/sla-sweep-postcondition.test.ts)
 
 say "database: the auth email lookups as the non-owner role"
 (cd services/auth-service && AUTH_TEST_ISOLATION_DATABASE_URL="$AUTH_DB_URL" \
@@ -168,3 +260,12 @@ say "database: the crm routes as the non-owner role, including rows written befo
   $VITEST run src/__tests__/tenant-isolation.test.ts)
 
 say "tenant isolation suites passed"
+
+say "post-condition: the quote-expiry poller actually expires a due quote"
+# The poller is a timer with no request context, so the tenant extension fails
+# closed inside it. Its own unit test stubs the client, which is the layer the
+# bug lived in, so this runs the real extended client against a real database
+# with the policies installed. Red on the unfixed poller, where it returns 0.
+(cd services/quotes-service && QUOTES_TEST_ISOLATION_DATABASE_URL="$QUOTES_DB_URL" \
+  QUOTES_TEST_ISOLATION_APP_DATABASE_URL="$QUOTES_APP_URL" \
+  $VITEST run src/__tests__/quote-expiry-binding.test.ts)

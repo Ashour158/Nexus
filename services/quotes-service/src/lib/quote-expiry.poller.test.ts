@@ -1,3 +1,12 @@
+/**
+ * Arithmetic only. This file stubs the database, so it cannot prove anything
+ * about tenant binding - a mocked client is the layer the binding bug lived in.
+ * The binding is proven against a real database with the policies installed in
+ * quote-expiry-binding.test.ts, which fails on the unfixed poller. What this
+ * file still earns its keep for: the claim predicate, the double-fire guard, and
+ * the empty-scan path, none of which need a database to be wrong.
+ */
+
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { startQuoteExpiryPoller } from './quote-expiry.poller.js';
 
@@ -7,11 +16,18 @@ vi.mock('../services/quote-events.js', () => ({
 
 function mockPrisma(candidates: any[], claimCounts: number[]) {
   let call = 0;
+  const quote = {
+    findMany: vi.fn().mockResolvedValue(candidates),
+    updateMany: vi.fn().mockImplementation(async () => ({ count: claimCounts[call++] ?? 0 })),
+  };
+  const tx = { $executeRawUnsafe: vi.fn().mockResolvedValue(undefined), quote };
   return {
-    quote: {
-      findMany: vi.fn().mockResolvedValue(candidates),
-      updateMany: vi.fn().mockImplementation(async () => ({ count: claimCounts[call++] ?? 0 })),
-    },
+    quote,
+    // The poller asks the function for the tenant list, then binds one tenant per
+    // transaction. Both are stubbed here; only the per-tenant loop is under test.
+    $queryRaw: vi.fn().mockResolvedValue([{ tenant_id: 't1' }]),
+    $transaction: vi.fn().mockImplementation(async (fn: any) => fn(tx)),
+    $executeRawUnsafe: vi.fn().mockResolvedValue(undefined),
   } as any;
 }
 
@@ -41,7 +57,7 @@ describe('quote-expiry poller', () => {
     expect(count).toBe(1);
     expect(prisma.quote.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ id: 'q1', status: { in: ['SENT', 'VIEWED'] } }),
+        where: expect.objectContaining({ id: 'q1', tenantId: 't1', status: { in: ['SENT', 'VIEWED'] } }),
         data: expect.objectContaining({ status: 'EXPIRED' }),
       })
     );

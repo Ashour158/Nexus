@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Nexus production preflight — read-only readiness check.
+# Nexus production preflight — readiness check that leaves the host as it found it.
 #
 # Every check here is safe to run against a live host: it reads git, the
-# registry, the running containers and the database, and changes nothing.
+# registry, the running containers and the database, and changes nothing that
+# outlives the run. One check is not strictly read-only: check_edge_config runs
+# `caddy validate` in a throwaway container (`run --rm --no-deps`) because a
+# Caddyfile that does not parse cannot be checked any other way. The container is
+# removed before the check returns, and nothing it touches is persistent.
 #
 #   scripts/prod/preflight.sh                 # full check for a deploy
 #   scripts/prod/preflight.sh --tag <sha>     # check a specific image tag
@@ -119,7 +123,8 @@ check_repo() {
   done
 
   # A tracked .env is the failure mode SECRETS.md exists to prevent: the deploy
-  # does `git fetch && git reset --hard`, which would clobber or resurrect it.
+  # reuses this checkout and never moves it, but a rollback does `git reset
+  # --hard` to the recorded commit, which would clobber or resurrect it.
   if git ls-files --error-unmatch .env >/dev/null 2>&1; then
     mark_fail ".env is tracked by git; secrets must never be committed (git rm --cached .env)"
   fi
@@ -145,7 +150,7 @@ check_env_file() {
   local root
   root="$(nexus_repo_root)"
   case "$(readlink -f "$NEXUS_ENV_FILE" 2>/dev/null || printf '%s' "$NEXUS_ENV_FILE")" in
-    "$root"/*) mark_fail "runtime dotenv lives inside the repository; a git reset would clobber it. Move it to /etc/nexus/prod.env"; return ;;
+    "$root"/*) mark_fail "runtime dotenv lives inside the repository; the rollback's git reset would clobber it. Move it to /etc/nexus/prod.env"; return ;;
   esac
   if [ ! -f "$NEXUS_ENV_FILE" ]; then
     mark_fail "runtime dotenv missing: $NEXUS_ENV_FILE
@@ -533,6 +538,33 @@ check_ports() {
   ok "80/443 bound by: $(printf '%s' "$holders" | tr '\n' ' ')"
 }
 
+# ─── 10. Edge configuration ─────────────────────────────────────────────────
+# The Caddyfile is bind-mounted from this checkout, not baked into a release
+# image, so it is the one part of the edge a rollback cannot restore: the previous
+# image tag comes back with the same file mounted into it. A malformed matcher
+# therefore takes the site down and keeps it down across the automatic rollback.
+# Validate it here, before anything on the host has changed.
+check_edge_config() {
+  step "edge configuration"
+  local edge="infrastructure/caddy/Caddyfile"
+  if [ ! -f "$edge" ]; then
+    mark_fail "$edge is missing; the edge would have nothing to load"
+    return
+  fi
+  if ! nexus_compose config --services 2>/dev/null | grep -qx 'caddy'; then
+    mark_skip "edge configuration (this target runs no caddy service)"
+    return
+  fi
+  local out
+  if out="$(nexus_compose run --rm --no-deps --entrypoint caddy caddy \
+      validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1)"; then
+    ok "the Caddyfile validates"
+  else
+    mark_fail "the Caddyfile does not validate. It is mounted from this checkout, so rolling back the image would bring the same broken file back with it: fix the file before starting the stack.
+       caddy said: $(printf '%s' "$out" | tail -3 | tr '\n' ' ')"
+  fi
+}
+
 # ─── main ───────────────────────────────────────────────────────────────────
 nexus_cd_repo
 nexus_load_runtime_settings
@@ -548,6 +580,7 @@ check_alert_routing
 check_tenant_isolation_posture
 check_blueprint_dependency
 check_ports
+check_edge_config
 
 step "summary"
 printf '  target:   %s (%s)\n' "$NEXUS_TARGET_KIND" "$NEXUS_TARGET_DESCRIPTION"

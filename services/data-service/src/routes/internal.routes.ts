@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { NexusError } from '@nexus/service-utils';
+import { NexusError, verifyInternalServiceToken } from '@nexus/service-utils';
 import type { DataPrisma } from '../prisma.js';
 import { createRecycleService } from '../services/recycle.service.js';
 
@@ -31,9 +31,7 @@ const CreateRecycleItemSchema = z.object({
 });
 
 function verifyServiceToken(req: FastifyRequest): boolean {
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  if (!expected) return false;
-  return req.headers['x-service-token'] === expected;
+  return verifyInternalServiceToken(req.headers['x-service-token']);
 }
 
 function tenantIdFromHeader(req: FastifyRequest): string | null {

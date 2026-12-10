@@ -25,7 +25,13 @@ import { PrismaClient } from '../../../../node_modules/.prisma/crm-client/index.
 import { createService, createTenantScopedClient, enterTenantScope, globalErrorHandler, runInTenantScope } from '@nexus/service-utils';
 import { registerDealRoomRoutes } from '../routes/deal-room.routes.js';
 import { registerContactsRoutes } from '../routes/contacts.routes.js';
+import { registerDealsRoutes } from '../routes/deals.routes.js';
+import { registerAccountsRoutes } from '../routes/accounts.routes.js';
+import { registerLeadsRoutes } from '../routes/leads.routes.js';
+import { registerActivitiesRoutes } from '../routes/activities.routes.js';
+import { registerNotesRoutes } from '../routes/notes.routes.js';
 import { OutboxPublisher, OutboxWriteRefusedError } from '@nexus/outbox';
+import { resetDatabase } from '@nexus/testing';
 import { TOPICS } from '@nexus/kafka';
 // Declared here rather than imported from the enrichment suite's harness: this
 // file must stand on its own, and a test helper is not a reason to depend on a
@@ -94,6 +100,14 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
     // client is what the handlers get, so every statement runs inside the
     // tenant-bound transaction.
     await registerContactsRoutes(app, scoped as never, producer as never);
+    // The other families that own a single-row update/delete-by-id route. A route
+    // that is not registered answers Fastify's own "Route ... not found", which is
+    // also a 404, so a status-only assertion would pass for the wrong reason.
+    await registerDealsRoutes(app, scoped as never, producer as never);
+    await registerAccountsRoutes(app, scoped as never, producer as never);
+    await registerLeadsRoutes(app, scoped as never, producer as never);
+    await registerActivitiesRoutes(app, scoped as never, producer as never);
+    await registerNotesRoutes(app, scoped as never);
     await app.ready();
   }, 60_000);
 
@@ -103,12 +117,12 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
     await owner?.$disconnect();
   });
 
+  // The reset is the shared one: it truncates in table-name order, holds a
+  // lock_timeout and retries a lost lock race out loud. It lives in
+  // @nexus/testing so this suite and the ticket one cannot drift apart on the
+  // thing that deadlocked them.
   beforeEach(async () => {
-    const [{ names }] = await owner.$queryRawUnsafe<{ names: string | null }[]>(
-      `SELECT string_agg(format('%I', tablename), ', ') AS names
-         FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'`
-    );
-    if (names) await owner.$executeRawUnsafe(`TRUNCATE TABLE ${names} RESTART IDENTITY CASCADE`);
+    await resetDatabase(owner);
   });
 
   async function seedRoom(tenantId: string, slug: string, isPublished: boolean) {
@@ -141,8 +155,24 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
     });
   }
 
-  const view = (slug: string) =>
-    app.inject({ method: 'GET', url: `/api/v1/deal-rooms/${slug}/public` });
+  // A route that was never registered answers with Fastify's own 404, whose body is
+  // {"message":"Route GET:/api/... not found"}. That is a 404 too, so a status-only
+  // assertion passes for the wrong reason - which is what happened to six deal cases
+  // in this file before their families were registered. Every route call in this
+  // suite goes through here first, so a family that stops being registered fails
+  // loudly instead of quietly turning a case into decoration.
+  const expectNotRouteMiss = (response: { payload: string }, label: string) => {
+    expect(
+      response.payload,
+      `${label}: the route must exist, not answer Fastify's route miss`
+    ).not.toMatch(/"message":"Route (GET|POST|PATCH|PUT|DELETE):/);
+  };
+
+  const view = async (slug: string) => {
+    const response = await app.inject({ method: 'GET', url: `/api/v1/deal-rooms/${slug}/public` });
+    expectNotRouteMiss(response, `GET /api/v1/deal-rooms/${slug}/public`);
+    return response;
+  };
 
   it('NEGATIVE CONTROL: the app role with no tenant bound reads no deal room', async () => {
     await seedRoom('tenant-a', slugA, true);
@@ -201,7 +231,14 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
       tenantId,
       email: 'agent@example.com',
       roles: ['ADMIN'],
-      permissions: ['contacts:read', 'contacts:create', 'contacts:update', 'deals:read'],
+      permissions: [
+        'contacts:read', 'contacts:create', 'contacts:update', 'contacts:delete',
+        'accounts:read', 'accounts:create', 'accounts:update', 'accounts:delete',
+        'leads:read', 'leads:create', 'leads:update', 'leads:delete',
+        'activities:read', 'activities:create', 'activities:update', 'activities:delete',
+        'notes:read', 'notes:create', 'notes:update', 'notes:delete',
+        'deals:read', 'deals:create', 'deals:update', 'deals:delete', 'deals:win_loss',
+      ],
     })}`;
 
   // CreateContactSchema validates ownerId and accountId as cuids, so the seeded
@@ -214,8 +251,8 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
     });
   }
 
-  const createContact = (tenantId: string, firstName: string, accountId: string) =>
-    app.inject({
+  const createContact = async (tenantId: string, firstName: string, accountId: string) => {
+    const response = await app.inject({
       method: 'POST',
       url: '/api/v1/contacts',
       headers: {
@@ -230,13 +267,19 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
         email: `${firstName.toLowerCase()}.${randomBytes(4).toString('hex')}@example.com`,
       },
     });
+    expectNotRouteMiss(response, 'POST /api/v1/contacts');
+    return response;
+  };
 
-  const listContacts = (tenantId: string) =>
-    app.inject({
+  const listContacts = async (tenantId: string) => {
+    const response = await app.inject({
       method: 'GET',
       url: '/api/v1/contacts',
       headers: { authorization: tokenFor(tenantId) },
     });
+    expectNotRouteMiss(response, 'GET /api/v1/contacts');
+    return response;
+  };
 
   const namesIn = (payload: string): string[] => {
     const body = JSON.parse(payload) as { data?: { data?: { firstName?: string }[] } };
@@ -636,5 +679,374 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
     // sites in this service do not check the count. The row is still there.
     expect(deleted.count).toBe(0);
     expect(await owner.contact.count({ where: { id: victim.id } })).toBe(1);
+  });
+
+  // ── the single-row update/delete-by-id routes, one case per route ──────────
+  // These are the calls that were reported as 500s under RLS. They are not: the
+  // global handler maps Prisma P2025 to 404 NOT_FOUND. What these cases pin is
+  // that answer for a row another tenant owns, and that the row is untouched
+  // afterwards. Every case also runs the same request as the owning tenant, so a
+  // route that answered 404 to everything could not pass.
+  describe('by-id routes as the wrong tenant', () => {
+    type Model = 'account' | 'contact' | 'deal' | 'lead' | 'activity' | 'note';
+    type Case = {
+      label: string;
+      model: Model;
+      method: 'PATCH' | 'DELETE';
+      path: (id: string) => string;
+      body?: Record<string, unknown>;
+      seed: () => Promise<string>;
+    };
+
+    const ownerTable = (model: Model) =>
+      (owner as unknown as Record<string, { findUnique: (a: unknown) => Promise<unknown> }>)[model];
+
+    const snapshot = (model: Model, id: string) => ownerTable(model).findUnique({ where: { id } });
+
+    const seedAccountRow = (tenantId: string) =>
+      owner.account.create({
+        data: { tenantId, ownerId: cuid(), name: `Account ${tenantId}` } as never,
+      });
+
+    const seedContactRow = async (tenantId: string) => {
+      const account = await seedAccountRow(tenantId);
+      return owner.contact.create({
+        data: {
+          tenantId,
+          ownerId: cuid(),
+          accountId: account.id,
+          firstName: 'Keep',
+          lastName: 'Me',
+        } as never,
+      });
+    };
+
+    const seedDealRow = async (tenantId: string) => {
+      const account = await seedAccountRow(tenantId);
+      const pipeline = await owner.pipeline.create({
+        data: { tenantId, name: `Pipeline ${tenantId}` } as never,
+      });
+      const stage = await owner.stage.create({
+        data: { tenantId, pipelineId: pipeline.id, name: 'Qualify', order: 0 } as never,
+      });
+      const otherStage = await owner.stage.create({
+        data: { tenantId, pipelineId: pipeline.id, name: 'Propose', order: 1 } as never,
+      });
+      const deal = await owner.deal.create({
+        data: {
+          tenantId,
+          ownerId: cuid(),
+          accountId: account.id,
+          pipelineId: pipeline.id,
+          stageId: stage.id,
+          name: `Deal ${tenantId}`,
+          competitors: [],
+        } as never,
+      });
+      return { deal, otherStage };
+    };
+
+    const seedLeadRow = (tenantId: string) =>
+      owner.lead.create({
+        data: { tenantId, ownerId: cuid(), firstName: 'Keep', lastName: 'Me' } as never,
+      });
+
+    const seedActivityRow = (tenantId: string) =>
+      owner.activity.create({
+        data: { tenantId, ownerId: cuid(), type: 'CALL', subject: 'Keep me' } as never,
+      });
+
+    // The author has to be the caller: the route refuses an edit by anyone else
+    // before it looks at tenancy, so the positive control would never run.
+    const seedNoteRow = (tenantId: string) =>
+      owner.note.create({
+        data: { tenantId, authorId: `user-${tenantId}`, content: 'Keep me' } as never,
+      });
+
+    const cases: Case[] = [
+      {
+        label: 'PATCH /api/v1/accounts/:id',
+        model: 'account',
+        method: 'PATCH',
+        path: (id) => `/api/v1/accounts/${id}`,
+        body: { name: 'Hijacked' },
+        seed: async () => (await seedAccountRow('tenant-a')).id,
+      },
+      {
+        label: 'DELETE /api/v1/accounts/:id',
+        model: 'account',
+        method: 'DELETE',
+        path: (id) => `/api/v1/accounts/${id}`,
+        seed: async () => (await seedAccountRow('tenant-a')).id,
+      },
+      {
+        label: 'PATCH /api/v1/contacts/:id',
+        model: 'contact',
+        method: 'PATCH',
+        path: (id) => `/api/v1/contacts/${id}`,
+        body: { firstName: 'Hijacked' },
+        seed: async () => (await seedContactRow('tenant-a')).id,
+      },
+      {
+        label: 'DELETE /api/v1/contacts/:id',
+        model: 'contact',
+        method: 'DELETE',
+        path: (id) => `/api/v1/contacts/${id}`,
+        seed: async () => (await seedContactRow('tenant-a')).id,
+      },
+      {
+        label: 'PATCH /api/v1/deals/:id',
+        model: 'deal',
+        method: 'PATCH',
+        path: (id) => `/api/v1/deals/${id}`,
+        body: { name: 'Hijacked' },
+        seed: async () => (await seedDealRow('tenant-a')).deal.id,
+      },
+      {
+        label: 'DELETE /api/v1/deals/:id',
+        model: 'deal',
+        method: 'DELETE',
+        path: (id) => `/api/v1/deals/${id}`,
+        seed: async () => (await seedDealRow('tenant-a')).deal.id,
+      },
+      {
+        label: 'PATCH /api/v1/leads/:id',
+        model: 'lead',
+        method: 'PATCH',
+        path: (id) => `/api/v1/leads/${id}`,
+        body: { firstName: 'Hijacked' },
+        seed: async () => (await seedLeadRow('tenant-a')).id,
+      },
+      {
+        label: 'DELETE /api/v1/leads/:id',
+        model: 'lead',
+        method: 'DELETE',
+        path: (id) => `/api/v1/leads/${id}`,
+        seed: async () => (await seedLeadRow('tenant-a')).id,
+      },
+      {
+        label: 'PATCH /api/v1/activities/:id',
+        model: 'activity',
+        method: 'PATCH',
+        path: (id) => `/api/v1/activities/${id}`,
+        body: { subject: 'Hijacked' },
+        seed: async () => (await seedActivityRow('tenant-a')).id,
+      },
+      {
+        label: 'DELETE /api/v1/activities/:id',
+        model: 'activity',
+        method: 'DELETE',
+        path: (id) => `/api/v1/activities/${id}`,
+        seed: async () => (await seedActivityRow('tenant-a')).id,
+      },
+      {
+        label: 'PATCH /api/v1/notes/:id',
+        model: 'note',
+        method: 'PATCH',
+        path: (id) => `/api/v1/notes/${id}`,
+        body: { content: 'Hijacked' },
+        seed: async () => (await seedNoteRow('tenant-a')).id,
+      },
+      {
+        label: 'DELETE /api/v1/notes/:id',
+        model: 'note',
+        method: 'DELETE',
+        path: (id) => `/api/v1/notes/${id}`,
+        seed: async () => (await seedNoteRow('tenant-a')).id,
+      },
+    ];
+
+    // The owning tenant's control for a delete. Archiving files a recycle-bin row
+    // through the internal surface, which needs INTERNAL_SERVICE_TOKEN; a harness
+    // without it gets 502 RECYCLE_FILING_FAILED. That is an environment gap, not a
+    // tenancy answer, so it is the one non-2xx allowed here - and it still proves
+    // the owner was not refused with a not-found.
+    const ownerDeleteControl = (response: { statusCode: number; payload: string }, label: string) => {
+      if (response.statusCode === 502) {
+        expect(response.payload, `${label}: the only tolerated failure is the recycle filing`).toContain(
+          'RECYCLE_FILING_FAILED'
+        );
+        return;
+      }
+      expect(response.statusCode, `${label}: ${response.payload.slice(0, 200)}`).toBeLessThan(400);
+    };
+
+    const notFound = (response: { statusCode: number; payload: string }, label: string) => {
+      expect(response.statusCode, `${label}: ${response.payload}`).toBe(404);
+      expect(response.payload, `${label} must not be an internal error`).not.toContain('INTERNAL_ERROR');
+      // Fastify's own "Route ... not found" is a 404 that says nothing about the
+      // row, so the envelope has to be the error handler's.
+      expectNotRouteMiss(response, label);
+      const body = JSON.parse(response.payload) as { error?: { code?: string } };
+      expect(body.error?.code, `${label}: ${response.payload}`).toBe('NOT_FOUND');
+    };
+
+    for (const c of cases) {
+      it(`${c.label} as another tenant answers 404 and leaves the row alone`, async () => {
+        const id = await c.seed();
+        const before = await snapshot(c.model, id);
+        expect(before, 'the fixture must exist').not.toBeNull();
+
+        notFound(
+          await app.inject({
+            method: c.method,
+            url: c.path(id),
+            headers: { authorization: tokenFor('tenant-b') },
+            ...(c.body ? { payload: c.body } : {}),
+          }),
+          c.label
+        );
+
+        expect(await snapshot(c.model, id), `${c.label} must leave the row untouched`).toEqual(before);
+
+        const own = await app.inject({
+          method: c.method,
+          url: c.path(id),
+          headers: { authorization: tokenFor('tenant-a') },
+          ...(c.body ? { payload: c.body } : {}),
+        });
+        if (c.method === 'DELETE') {
+          ownerDeleteControl(own, `${c.label}, owning tenant`);
+        } else {
+          expect(
+            own.statusCode,
+            `${c.label}: the owning tenant must succeed, got ${own.statusCode} ${own.payload.slice(0, 200)}`
+          ).toBeLessThan(400);
+        }
+      }, 60_000);
+    }
+
+
+    // ── the same routes as reads ────────────────────────────────────────────
+    // A cross-tenant write is a refusal; a cross-tenant read is a leak, so the read
+    // half is the one that has to be measured rather than argued from the write
+    // half. Same six families, same harness, same route-miss guard.
+    const readCases: { label: string; model: Model; path: (id: string) => string; seed: () => Promise<string> }[] = [
+      { label: 'GET /api/v1/accounts/:id', model: 'account', path: (id) => `/api/v1/accounts/${id}`, seed: async () => (await seedAccountRow('tenant-a')).id },
+      { label: 'GET /api/v1/contacts/:id', model: 'contact', path: (id) => `/api/v1/contacts/${id}`, seed: async () => (await seedContactRow('tenant-a')).id },
+      { label: 'GET /api/v1/deals/:id', model: 'deal', path: (id) => `/api/v1/deals/${id}`, seed: async () => (await seedDealRow('tenant-a')).deal.id },
+      { label: 'GET /api/v1/leads/:id', model: 'lead', path: (id) => `/api/v1/leads/${id}`, seed: async () => (await seedLeadRow('tenant-a')).id },
+      { label: 'GET /api/v1/activities/:id', model: 'activity', path: (id) => `/api/v1/activities/${id}`, seed: async () => (await seedActivityRow('tenant-a')).id },
+      { label: 'GET /api/v1/notes/:id', model: 'note', path: (id) => `/api/v1/notes/${id}`, seed: async () => (await seedNoteRow('tenant-a')).id },
+    ];
+
+    for (const c of readCases) {
+      it(`${c.label} as another tenant does not return the row`, async () => {
+        const id = await c.seed();
+        const wrong = await app.inject({
+          method: 'GET',
+          url: c.path(id),
+          headers: { authorization: tokenFor('tenant-b') },
+        });
+        expectNotRouteMiss(wrong, c.label);
+        // Measured, not assumed: the read path may answer 404 NOT_FOUND or a 200
+        // carrying no row. Both are acceptable; returning the row is not. What is
+        // asserted is that the row's id is not in the response and the status is
+        // not a success that carries data.
+        if (wrong.statusCode === 200) {
+          expect(wrong.payload, `${c.label}: a 200 must not carry the row`).not.toContain(id);
+        } else {
+          expect(wrong.statusCode, `${c.label}: ${wrong.payload}`).toBe(404);
+        }
+
+        const own = await app.inject({
+          method: 'GET',
+          url: c.path(id),
+          headers: { authorization: tokenFor('tenant-a') },
+        });
+        expectNotRouteMiss(own, `${c.label}, owning tenant`);
+        expect(own.statusCode, `${c.label}: the owning tenant must get the row, got ${own.statusCode} ${own.payload.slice(0, 200)}`).toBe(200);
+        expect(own.payload, `${c.label}: the owning tenant must get the row`).toContain(id);
+      }, 60_000);
+    }
+
+    it('PATCH /api/v1/deals/:id/stage as another tenant answers 404 and leaves the stage alone', async () => {
+      const { deal, otherStage } = await seedDealRow('tenant-a');
+      const before = await snapshot('deal', deal.id);
+      notFound(
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/deals/${deal.id}/stage`,
+          headers: { authorization: tokenFor('tenant-b') },
+          payload: { stageId: otherStage.id },
+        }),
+        'move deal stage'
+      );
+      expect(await snapshot('deal', deal.id), 'the stage must be untouched').toEqual(before);
+
+      // Not "must succeed": past the tenant lookup this route asks for blueprint
+      // validation, which is not configured in this harness, so the owning tenant
+      // gets 422 BUSINESS_RULE_VIOLATION. What the control has to show is that the
+      // owner got past the lookup, i.e. that the answer is not a not-found.
+      const own = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/deals/${deal.id}/stage`,
+        headers: { authorization: tokenFor('tenant-a') },
+        payload: { stageId: otherStage.id },
+      });
+      expect(own.statusCode, `move deal stage, owning tenant: ${own.payload}`).not.toBe(404);
+    }, 60_000);
+
+    it('PATCH /api/v1/deals/:id/meddic as another tenant answers 404 and leaves the data alone', async () => {
+      const { deal } = await seedDealRow('tenant-a');
+      const before = await snapshot('deal', deal.id);
+      const meddic = {
+        metrics: { score: 1, notes: 'hijacked' },
+        economicBuyer: { identified: true, notes: 'hijacked' },
+        decisionCriteria: { score: 1, notes: 'hijacked' },
+        decisionProcess: { score: 1, notes: 'hijacked' },
+        paperProcess: { score: 1, notes: 'hijacked' },
+        identifyPain: { score: 1, notes: 'hijacked' },
+        champion: { identified: true, notes: 'hijacked' },
+        competition: { identified: true, notes: 'hijacked' },
+        totalScore: 1,
+      };
+      // A complete body: the route validates before it looks anything up, so a
+      // partial one answers 422 and never reaches the tenancy question.
+      notFound(
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/deals/${deal.id}/meddic`,
+          headers: { authorization: tokenFor('tenant-b') },
+          payload: meddic,
+        }),
+        'meddic'
+      );
+      expect(await snapshot('deal', deal.id), 'the meddic data must be untouched').toEqual(before);
+
+      const own = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/deals/${deal.id}/meddic`,
+        headers: { authorization: tokenFor('tenant-a') },
+        payload: meddic,
+      });
+      expect(own.statusCode, `meddic, owning tenant: ${own.payload.slice(0, 200)}`).toBeLessThan(400);
+    }, 60_000);
+
+    for (const outcome of ['won', 'lost'] as const) {
+      it(`POST /api/v1/deals/:id/${outcome} as another tenant answers 404 and leaves the deal alone`, async () => {
+        const { deal } = await seedDealRow('tenant-a');
+        const before = await snapshot('deal', deal.id);
+        const body = outcome === 'won' ? { amount: 1 } : { reason: 'hijacked' };
+        notFound(
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/deals/${deal.id}/${outcome}`,
+            headers: { authorization: tokenFor('tenant-b') },
+            payload: body,
+          }),
+          `mark ${outcome}`
+        );
+        expect(await snapshot('deal', deal.id), `mark ${outcome} must leave the deal untouched`).toEqual(before);
+
+        const own = await app.inject({
+          method: 'POST',
+          url: `/api/v1/deals/${deal.id}/${outcome}`,
+          headers: { authorization: tokenFor('tenant-a') },
+          payload: body,
+        });
+        expect(own.statusCode, `mark ${outcome}, owning tenant: ${own.payload.slice(0, 200)}`).toBeLessThan(400);
+      }, 60_000);
+    }
   });
 });

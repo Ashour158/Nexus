@@ -1,0 +1,431 @@
+/**
+ * The core loop, walked once, end to end: lead -> deal -> quote -> discount
+ * approval -> order -> invoice -> payment.
+ *
+ * This suite exists because every other test in the repository is scoped to one
+ * service's surface. Each link below is a handoff BETWEEN services or between a
+ * write and the event that carries it, and each assertion is written so that
+ * removing that link fails with a message naming the link rather than a generic
+ * "expected 1, received 0".
+ *
+ * THE LINKS, IN ORDER
+ *   1  crm lead conversion writes account + contact + deal in one transaction
+ *   2  finance quotes against the deal the conversion created
+ *   3  the discount gate refuses a discount over the auto tier and opens an
+ *      approval request in approval-service (real internal HTTP call)
+ *   4  an approver's decision releases the gate on the next write
+ *   5  the accepted quote reaches crm-service's quote read model through the
+ *      outbox relay and the quotes topic (crm-service.quote-projections)
+ *   6  quote -> order carries the quote's money and anchors
+ *   7  order -> invoice derives its totals from the order, never the client
+ *   8  payment moves the invoice to PAID
+ *
+ * WHAT IT DOES NOT PROVE: Kafka's own delivery guarantees (the broker is
+ * in-process, see support/kafkajs-inprocess.ts), row-level security (the
+ * databases here are migrated, not RLS-hardened - that is
+ * scripts/verify-tenant-isolation.sh), and the browser. The walk drives the
+ * services' HTTP surfaces the way the web app does.
+ */
+
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import {
+  APPROVER_ID,
+  OWNER_ID,
+  TENANT_ID,
+  bootAll,
+  call,
+  closeAll,
+  resetDatabases,
+  type BootedServices,
+} from './support/harness.js';
+import { inProcessBroker } from './support/kafkajs-inprocess.js';
+
+const OWNER = OWNER_ID;
+const APPROVER = APPROVER_ID;
+
+let services: BootedServices;
+
+/** Runs one relay pass over finance-service's outbox, exactly as outbox-relay does. */
+async function drainFinanceOutbox(): Promise<number> {
+  const { OutboxRelay } = await import('../../services/outbox-relay/src/relay.js');
+  const { getKafkaClient } = await import('../../packages/kafka/dist/index.js');
+  const silent = {
+    info: () => undefined,
+    warn: () => undefined,
+    error: () => undefined,
+    debug: () => undefined,
+    fatal: () => undefined,
+    trace: () => undefined,
+    child: () => silent,
+  } as any;
+  const relay = new OutboxRelay({
+    producer: getKafkaClient().producer() as any,
+    services: [{ name: 'finance-service', prisma: services.clients.finance }],
+    log: silent,
+    pollIntervalMs: 1_000,
+    batchSize: 200,
+    maxRetries: 2,
+    dlqEnabled: false,
+    skipProducerConnect: true,
+  });
+  const before = await services.clients.finance.outboxMessage.count({
+    where: { status: 'PENDING' },
+  });
+  // pollService is the relay's own single-pass body; start() only wraps it in a
+  // timer, and a timer would make this suite sleep to find out what happened.
+  await (relay as unknown as { pollService: (svc: unknown) => Promise<void> }).pollService({
+    name: 'finance-service',
+    prisma: services.clients.finance,
+  });
+  return before;
+}
+
+let productSequence = 0;
+
+async function createProduct(): Promise<string> {
+  productSequence += 1;
+  const res = await call(services.finance, 'POST', '/api/v1/products', {
+    body: {
+      sku: `NEXUS-PLATFORM-ANNUAL-${productSequence}`,
+      name: 'Nexus Platform (annual)',
+      type: 'SERVICE',
+      currency: 'USD',
+      listPrice: 1000,
+      billingType: 'RECURRING',
+      billingPeriod: 'ANNUAL',
+    },
+  });
+  expect(res.status, `product create failed: ${JSON.stringify(res.body)}`).toBe(201);
+  return res.body.data.id;
+}
+
+beforeAll(async () => {
+  services = await bootAll();
+  await resetDatabases(services);
+  inProcessBroker.reset();
+}, 180_000);
+
+afterAll(async () => {
+  await closeAll(services);
+}, 60_000);
+
+it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> payment', async () => {
+  // ── LINK 1: crm lead conversion ────────────────────────────────────────────
+  const pipeline = await call(services.crm, 'POST', '/api/v1/pipelines', {
+    body: {
+      name: 'Core Loop',
+      currency: 'USD',
+      stages: [{ name: 'Qualification', order: 0, probability: 20 }],
+    },
+  });
+  expect(pipeline.status, `pipeline create failed: ${JSON.stringify(pipeline.body)}`).toBe(201);
+  const pipelineId = pipeline.body.data.id;
+  const stageId = pipeline.body.data.stages[0].id;
+
+  const lead = await call(services.crm, 'POST', '/api/v1/leads', {
+    body: {
+      firstName: 'Mona',
+      lastName: 'Hassan',
+      ownerId: OWNER,
+      email: 'mona.hassan@example.com',
+      company: 'Delta Industrial',
+      source: 'MANUAL',
+      rating: 'HOT',
+    },
+  });
+  expect(lead.status, `lead create failed: ${JSON.stringify(lead.body)}`).toBe(201);
+
+  const conversion = await call(services.crm, 'POST', `/api/v1/leads/${lead.body.data.id}/convert`, {
+    body: {
+      createDeal: true,
+      dealName: 'Delta Industrial - Platform',
+      dealAmount: 40000,
+      pipelineId,
+      stageId,
+    },
+  });
+  expect(
+    conversion.status,
+    `LINK lead->deal: conversion failed (${conversion.status}): ${JSON.stringify(conversion.body)}`
+  ).toBe(200);
+  const accountId: string = conversion.body.data.account.id;
+  const dealId: string = conversion.body.data.deal.id;
+  expect(
+    dealId,
+    'LINK lead->deal: the conversion returned no deal, so there is nothing for a quote to hang on'
+  ).toBeTruthy();
+
+  // The deal must be readable back through the API, not only returned by the
+  // conversion response.
+  const deal = await call(services.crm, 'GET', `/api/v1/deals/${dealId}`);
+  expect(deal.status, `LINK lead->deal: deal ${dealId} is not readable after conversion`).toBe(200);
+  expect(Number(deal.body.data.amount)).toBe(40000);
+
+  // ── LINK 2: finance quotes against that deal ───────────────────────────────
+  const productId = await createProduct();
+  const quote = await call(services.finance, 'POST', '/api/v1/quotes', {
+    body: {
+      dealId,
+      accountId,
+      ownerId: OWNER,
+      name: 'Delta Industrial - Platform quote',
+      currency: 'USD',
+      items: [{ productId, quantity: 10 }],
+    },
+  });
+  expect(
+    quote.status,
+    `LINK deal->quote: quote create failed (${quote.status}): ${JSON.stringify(quote.body)}`
+  ).toBe(201);
+  const createdQuote = quote.body.data.quote ?? quote.body.data;
+  const quoteId: string = createdQuote.id;
+  expect(createdQuote.dealId, 'LINK deal->quote: quote is not anchored to the converted deal').toBe(
+    dealId
+  );
+  expect(Number(createdQuote.total)).toBeGreaterThan(0);
+  expect(Number(createdQuote.subtotal)).toBeGreaterThan(0);
+
+  // ── LINK 3: the discount gate ──────────────────────────────────────────────
+  const policy = await call(services.approval, 'POST', '/api/v1/approval/policies', {
+    body: {
+      name: 'Discount over 15%',
+      module: 'quote',
+      conditions: {},
+      steps: [{ approverId: APPROVER, approverType: 'USER', order: 0 }],
+    },
+  });
+  expect(policy.status, `policy create failed: ${JSON.stringify(policy.body)}`).toBe(201);
+
+  const gated = await call(services.finance, 'PATCH', `/api/v1/quotes/${quoteId}`, {
+    body: { discountAmount: 2500 },
+  });
+  expect(
+    gated.status,
+    `LINK quote->approval: a 25% discount was not gated (${gated.status}): ${JSON.stringify(gated.body)}`
+  ).toBe(202);
+  const approvalRequestId: string = gated.body.meta?.approvalRequestId ?? gated.body.data?.requestId;
+  expect(
+    approvalRequestId,
+    'LINK quote->approval: the gate blocked the discount but named no approval request, so no approver can act'
+  ).toBeTruthy();
+
+  const approvalRow = await services.clients.approval.approvalRequest.findFirst({
+    where: { id: approvalRequestId, tenantId: TENANT_ID },
+  });
+  expect(
+    approvalRow,
+    `LINK quote->approval: finance blocked the discount with request ${approvalRequestId}, but approval-service has no such row`
+  ).toBeTruthy();
+  expect(approvalRow.status).toBe('PENDING');
+  expect(approvalRow.recordId).toBe(quoteId);
+
+  // The quote must not have taken the discount while it waits.
+  const baselineDiscount = Number(createdQuote.discountAmount ?? 0);
+  const stillListed = await call(services.finance, 'GET', `/api/v1/quotes/${quoteId}`);
+  expect(
+    Number(stillListed.body.data.discountAmount),
+    'LINK quote->approval: the discount was applied to the quote while approval was still pending'
+  ).toBe(baselineDiscount);
+
+  // ── LINK 4: the decision releases the gate ─────────────────────────────────
+  const decision = await call(
+    services.approval,
+    'POST',
+    `/api/v1/approval/requests/${approvalRequestId}/approve`,
+    { body: { comment: 'Within policy for a strategic account' }, sub: APPROVER }
+  );
+  expect(
+    decision.status,
+    `LINK approval->quote: the approver's decision was refused (${decision.status}): ${JSON.stringify(decision.body)}`
+  ).toBe(200);
+  expect(decision.body.data.status).toBe('APPROVED');
+
+  const released = await call(services.finance, 'PATCH', `/api/v1/quotes/${quoteId}`, {
+    body: { discountAmount: 2500 },
+  });
+  expect(
+    released.status,
+    `LINK approval->quote: after approval the same discount was still refused (${released.status}): ${JSON.stringify(released.body)}`
+  ).toBe(200);
+  expect(Number(released.body.data.discountAmount)).toBe(2500);
+
+  // ── LINK 5: the accepted quote reaches crm's read model ────────────────────
+  // Sending requires a rendered customer package (a real product rule), so the
+  // walk renders one the way the quote screen does before sending.
+  const rendered = await call(services.finance, 'POST', `/api/v1/quotes/${quoteId}/render`, {
+    body: { format: 'HTML' },
+  });
+  expect(
+    rendered.status,
+    `quote render failed (${rendered.status}): ${JSON.stringify(rendered.body)}`
+  ).toBe(201);
+
+  const sent = await call(services.finance, 'POST', `/api/v1/quotes/${quoteId}/send`, { body: {} });
+  expect(sent.status, `quote send failed (${sent.status}): ${JSON.stringify(sent.body)}`).toBe(200);
+
+  const accepted = await call(services.finance, 'POST', `/api/v1/quotes/${quoteId}/accept`, {
+    body: {},
+  });
+  expect(
+    accepted.status,
+    `quote accept failed (${accepted.status}): ${JSON.stringify(accepted.body)}`
+  ).toBe(200);
+  expect(accepted.body.data.status).toBe('ACCEPTED');
+
+  expect(
+    inProcessBroker.groupsFor('nexus.finance.quotes'),
+    'LINK quote.accepted->crm read model: no consumer group subscribes to nexus.finance.quotes'
+  ).toContain('crm-service.quote-projections');
+
+  await drainFinanceOutbox();
+  const projected = await services.clients.crm.quoteProjection.findFirst({
+    where: { tenantId: TENANT_ID, quoteId },
+  });
+  expect(
+    projected,
+    `LINK quote.accepted->crm read model: quote ${quoteId} was accepted and published, but crm-service has no QuoteProjection for it ` +
+      `(published on nexus.finance.quotes: ${inProcessBroker
+        .published('nexus.finance.quotes')
+        .map((e) => e.type)
+        .join(', ')})`
+  ).toBeTruthy();
+  expect(
+    projected.status,
+    'LINK quote.accepted->crm read model: the projection exists but does not show the accepted status'
+  ).toBe('ACCEPTED');
+  expect(projected.dealId).toBe(dealId);
+
+  // ── LINK 6: quote -> order ─────────────────────────────────────────────────
+  const order = await call(services.finance, 'POST', `/api/v1/quotes/${quoteId}/convert-order`, {
+    body: {},
+  });
+  expect(
+    order.status,
+    `LINK quote->order: conversion failed (${order.status}): ${JSON.stringify(order.body)}`
+  ).toBe(201);
+  const orderId: string = order.body.data.id;
+  expect(
+    order.body.data.quoteId,
+    'LINK quote->order: the order does not point back at the quote it was converted from'
+  ).toBe(quoteId);
+  expect(Number(order.body.data.total), 'LINK quote->order: the order lost the quote money').toBe(
+    Number(released.body.data.total)
+  );
+  expect(order.body.data.dealId, 'LINK quote->order: the order lost the deal anchor').toBe(dealId);
+
+  // ── LINK 7: order -> invoice ───────────────────────────────────────────────
+  const invoice = await call(services.finance, 'POST', `/api/v1/orders/${orderId}/invoice`, {
+    body: {},
+  });
+  expect(
+    invoice.status,
+    `LINK order->invoice: invoicing the order failed (${invoice.status}): ${JSON.stringify(invoice.body)}`
+  ).toBe(201);
+  const invoiceId: string = invoice.body.data.id;
+  expect(
+    invoice.body.data.orderId,
+    'LINK order->invoice: the invoice does not point back at the order it bills'
+  ).toBe(orderId);
+  expect(
+    Number(invoice.body.data.total),
+    'LINK order->invoice: the invoice total does not match the order total'
+  ).toBe(Number(order.body.data.total));
+  expect(invoice.body.data.status).toBe('DRAFT');
+
+  // ── LINK 8: payment ────────────────────────────────────────────────────────
+  const total = Number(invoice.body.data.total);
+  const payment = await call(services.finance, 'POST', `/api/v1/invoices/${invoiceId}/payments`, {
+    body: {
+      amount: total,
+      currency: 'USD',
+      method: 'BANK_TRANSFER',
+      reference: 'E2E-PAYMENT-1',
+    },
+  });
+  expect(
+    payment.status,
+    `LINK invoice->payment: recording the payment failed (${payment.status}): ${JSON.stringify(payment.body)}`
+  ).toBe(201);
+
+  const paidInvoice = await call(services.finance, 'GET', `/api/v1/invoices/${invoiceId}`);
+  expect(
+    paidInvoice.body.data.status,
+    `LINK invoice->payment: invoice ${paidInvoice.body.data.invoiceNumber} still reads ${paidInvoice.body.data.status} ` +
+      `after a payment of ${total.toFixed(2)} was recorded`
+  ).toBe('PAID');
+  expect(Number(paidInvoice.body.data.paidAmount)).toBe(total);
+
+  // The money event that downstream readers key off must exist too: a paid
+  // invoice that publishes nothing is a silent break for reporting and dunning.
+  // The money event goes out on nexus.finance.payments (invoices.service.ts:552,
+  // inside recordPayment), not on the invoices topic, and it is published
+  // straight through the producer rather than the outbox - so it is asserted
+  // here, not by draining the outbox.
+  const paymentEvents = inProcessBroker
+    .published('nexus.finance.payments')
+    .map((event) => event.type);
+  expect(
+    paymentEvents,
+    'LINK invoice->payment: the invoice reached PAID but no invoice.paid event was published'
+  ).toContain('invoice.paid');
+});
+
+it('refuses a discount the approver rejected, and leaves the quote unchanged', async () => {
+  // The gate has to be able to say no, not only yes. This walks the same gate
+  // with a rejection and asserts the quote never takes the money.
+  const productId = await createProduct();
+
+  const pipeline = await call(services.crm, 'POST', '/api/v1/pipelines', {
+    body: { name: 'Rejection path', currency: 'USD', stages: [{ name: 'Qualification', order: 0 }] },
+  });
+  const pipelineId = pipeline.body.data.id;
+  const stageId = pipeline.body.data.stages[0].id;
+  const lead = await call(services.crm, 'POST', '/api/v1/leads', {
+    body: { firstName: 'Omar', lastName: 'Fahmy', ownerId: OWNER, company: 'Nile Textiles' },
+  });
+  const conversion = await call(services.crm, 'POST', `/api/v1/leads/${lead.body.data.id}/convert`, {
+    body: { createDeal: true, dealName: 'Nile Textiles - Platform', pipelineId, stageId },
+  });
+  expect(conversion.status).toBe(200);
+
+  const quote = await call(services.finance, 'POST', '/api/v1/quotes', {
+    body: {
+      dealId: conversion.body.data.deal.id,
+      accountId: conversion.body.data.account.id,
+      ownerId: OWNER,
+      name: 'Nile Textiles - Platform quote',
+      currency: 'USD',
+      items: [{ productId, quantity: 4 }],
+    },
+  });
+  expect(quote.status).toBe(201);
+  const quoteId = quote.body.data.quote?.id ?? quote.body.data.id;
+
+  const gated = await call(services.finance, 'PATCH', `/api/v1/quotes/${quoteId}`, {
+    body: { discountAmount: 1200 },
+  });
+  expect(gated.status).toBe(202);
+  const requestId = gated.body.meta?.approvalRequestId ?? gated.body.data?.requestId;
+
+  const rejected = await call(
+    services.approval,
+    'POST',
+    `/api/v1/approval/requests/${requestId}/reject`,
+    { body: { comment: 'Margin too thin' }, sub: APPROVER }
+  );
+  expect(rejected.status).toBe(200);
+  expect(rejected.body.data.status).toBe('REJECTED');
+
+  const afterRejection = await call(services.finance, 'PATCH', `/api/v1/quotes/${quoteId}`, {
+    body: { discountAmount: 1200 },
+  });
+  expect(
+    afterRejection.status,
+    'LINK approval->quote (rejection): a rejected discount was applied to the quote anyway'
+  ).toBe(202);
+  const unchanged = await call(services.finance, 'GET', `/api/v1/quotes/${quoteId}`);
+  expect(
+    Number(unchanged.body.data.discountAmount),
+    'LINK approval->quote (rejection): the rejected discount was applied anyway'
+  ).toBe(Number(quote.body.data.quote?.discountAmount ?? quote.body.data.discountAmount ?? 0));
+});

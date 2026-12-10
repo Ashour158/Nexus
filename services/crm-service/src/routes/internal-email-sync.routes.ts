@@ -23,6 +23,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { computeBlindIndex } from '@nexus/security';
 import type { CrmPrisma } from '../prisma.js';
+import { verifyInternalServiceToken } from '@nexus/service-utils';
 
 const ByEmailQuery = z.object({ email: z.string().min(3).max(320) });
 
@@ -34,9 +35,7 @@ const WindowQuery = z.object({
 const ContactParams = z.object({ contactId: z.string().min(1).max(64) });
 
 function verifyServiceToken(req: FastifyRequest): boolean {
-  const token = req.headers['x-service-token'];
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  return Boolean(expected && token === expected);
+  return verifyInternalServiceToken(req.headers['x-service-token']);
 }
 
 function tenantIdFromRequest(req: FastifyRequest): string | null {

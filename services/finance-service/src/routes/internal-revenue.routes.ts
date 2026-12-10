@@ -8,7 +8,7 @@ import {
   PaginationSchema,
   QuoteListQuerySchema,
 } from '@nexus/validation';
-import { ValidationError } from '@nexus/service-utils';
+import { ValidationError, verifyInternalServiceToken } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
 import { CpqPricingEngine } from '../cpq/pricing-engine.js';
 import { checkDiscountApproval } from '../lib/discount-approval.js';
@@ -34,9 +34,7 @@ import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.
  */
 
 function serviceTokenOk(request: FastifyRequest): boolean {
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  const presented = request.headers['x-service-token'];
-  return Boolean(expected && typeof presented === 'string' && presented === expected);
+  return verifyInternalServiceToken(request.headers['x-service-token']);
 }
 
 function tenantFromHeaders(request: FastifyRequest): string {
@@ -150,6 +148,34 @@ export async function registerInternalRevenueRoutes(
       return reply.send({ success: true, data: result });
     });
 
+    /**
+     * One contract, for a caller with no user session (the public portal's data page).
+     *
+     * id AND tenantId in the same predicate, deletedAt null, and a miss is a 404 whether
+     * the id belongs to another tenant or to nothing at all. No list, no default tenant.
+     */
+    r.get('/internal/revenue/contracts/:id', async (request, reply) => {
+      const tenantId = tenantFromHeaders(request);
+      if (!tenantId) {
+        return reply.code(400).send({
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: 'x-tenant-id header is required', requestId: request.id },
+        });
+      }
+      const params = IdParams.safeParse(request.params);
+      if (!params.success) throw new ValidationError('Invalid params', params.error.flatten());
+      const contract = await prisma.contract.findFirst({
+        where: { id: params.data.id, tenantId, deletedAt: null },
+      });
+      if (!contract) {
+        return reply.code(404).send({
+          success: false,
+          error: { code: 'NOT_FOUND', message: 'Contract not found', requestId: request.id },
+        });
+      }
+      return reply.send({ success: true, data: contract });
+    });
+
     r.get('/internal/revenue/invoices/:id', async (request, reply) => {
       const tenantId = tenantFromHeaders(request);
       const params = IdParams.safeParse(request.params);
@@ -193,5 +219,5 @@ export async function registerInternalRevenueRoutes(
       });
       return reply.send({ success: true, data: rows });
     });
-  });
+  }, { prefix: '/api/v1' });
 }

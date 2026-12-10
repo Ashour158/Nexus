@@ -18,6 +18,11 @@ case "$ENV_FILE" in
 esac
 PROFILE="${NEXUS_COMPOSE_PROFILE:-prod}"
 
+# The tree half of a rollback lives in one place, so the registry path and the
+# build-on-host path cannot drift: see scripts/prod/rollback-tree.sh.
+# shellcheck source=scripts/prod/rollback-tree.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/prod/rollback-tree.sh"
+
 cd "$COMPOSE_DIR"
 
 compose() {
@@ -140,6 +145,10 @@ if [ -n "$IMAGE_TAG" ]; then
   export GIT_SHA="${COMMIT:-$IMAGE_TAG}"
   export BUILT_AT="${BUILT_AT:-unknown}"
   echo "→ restoring image tag $IMAGE_TAG"
+  # Images alone are half a rollback: the compose files and every bind-mounted
+  # config come from the checkout, so the old images would come back up under the
+  # new tree. Restore the tree first, and stop if it cannot be restored.
+  rollback_tree_restore "$COMMIT" || exit 1
   if [ "$#" -eq 0 ]; then
     compose pull || true
     compose up -d --force-recreate
@@ -153,8 +162,7 @@ elif [ -n "$COMMIT" ]; then
     exit 1
   fi
   echo "→ restoring commit $COMMIT (rebuild required)"
-  git fetch --all --quiet || true
-  git reset --hard "$COMMIT"
+  rollback_tree_restore "$COMMIT" || exit 1
   for svc in "$@"; do
     echo "  building $svc ..."
     compose build "$svc"

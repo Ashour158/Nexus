@@ -46,6 +46,14 @@ model KbArticle {
 
   @@unique([tenantId, slug])
   @@index([tenantId, status])
+  // Declared so the datamodel agrees with the chain: 20261211090100_kb_search
+  // creates both of these and neither was declared, so a replayed database
+  // differed from the datamodel by two indexes that serve tenant listing and
+  // the category tree's article counts. updatedAt DESC is part of the index,
+  // not a preference - it is what makes the listing read newest-first without
+  // a sort.
+  @@index([tenantId, status, updatedAt(sort: Desc)], map: "KbArticle_tenant_status_updated_idx")
+  @@index([tenantId, categoryId], map: "KbArticle_tenant_category_idx")
   @@unique([id, tenantId])
 }
 

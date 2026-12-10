@@ -14,6 +14,7 @@ import { createStoragePrisma } from './prisma.js';
 import { createMinioClient, ensureBucket } from './minio.js';
 import { createFilesService } from './services/files.service.js';
 import { registerFilesRoutes } from './routes/files.routes.js';
+import { registerInternalFilesRoutes } from './routes/internal-files.routes.js';
 import { registerGraphQL } from './graphql/index.js';
 import { disconnectStorageProducer } from './services/storage-events.js';
 import { startOrphanCleanupPoller } from './lib/orphan-cleanup.poller.js';
@@ -83,4 +84,5 @@ await registerGraphQL(app, prisma);
 
 await startService(app, port, async (a) => {
   await registerFilesRoutes(a, files);
+  await registerInternalFilesRoutes(a, files);
 });

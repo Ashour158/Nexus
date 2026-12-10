@@ -19,7 +19,18 @@ export async function registerPortalRoutes(
 ): Promise<void> {
   app.get('/portal/:token', async (request, reply) => {
     const { token } = z.object({ token: z.string().min(1) }).parse(request.params);
-    const data = await portal.getPortalContext(token, reqCtx(request));
+    let data;
+    try {
+      data = await portal.getPortalContext(token, reqCtx(request));
+    } catch (err) {
+      // The entity could not be read from its owning service. That is an outage, not an
+      // expired link and not an empty record: say so, and log it.
+      request.log.error({ err }, 'portal context: entity read failed');
+      return reply.code(502).send({
+        success: false,
+        error: { code: 'ENTITY_READ_FAILED', message: 'Could not load this portal page', requestId: request.id },
+      });
+    }
     if (!data) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Portal link expired or invalid', requestId: request.id } });
     return reply.send({ success: true, data });
   });
@@ -58,14 +69,44 @@ export async function registerPortalRoutes(
   app.get('/portal/:token/download', async (request, reply) => {
     const { token } = z.object({ token: z.string().min(1) }).parse(request.params);
     const rc = reqCtx(request);
-    const ctx = await portal.getPortalContext(token, rc);
+    let ctx;
+    try {
+      ctx = await portal.getPortalContext(token, rc);
+    } catch (err) {
+      request.log.error({ err }, 'portal download: entity read failed');
+      return reply.code(502).send({
+        success: false,
+        error: { code: 'ENTITY_READ_FAILED', message: 'Could not load this portal page', requestId: request.id },
+      });
+    }
     if (!ctx) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Portal link expired or invalid', requestId: request.id } });
     await portal.recordDownload(token, rc);
     const documentUrl = process.env.DOCUMENT_SERVICE_URL ?? 'http://localhost:3016';
-    const res = await fetch(`${documentUrl}/api/v1/documents/quotes/${ctx.entityId}/pdf`, {
-      headers: { Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}` },
+    // The internal route: a portal caller has no user JWT, so the document service
+    // reads the quote with its own mesh token and this tenant, and renders it with the
+    // same template the user route uses. The user route forwards a person's JWT to
+    // finance, which a portal does not have - posting the mesh token there got a 401
+    // that surfaced to the customer as a broken download.
+    const res = await fetch(`${documentUrl}/api/v1/internal/documents/quotes/${ctx.entityId}/pdf`, {
+      headers: {
+        'x-service-token': process.env.INTERNAL_SERVICE_TOKEN ?? '',
+        'x-tenant-id': ctx.tenantId,
+      },
     });
-    if (!res.ok) return reply.code(502).send({ success: false, error: { code: 'BAD_GATEWAY', message: 'Could not generate PDF', requestId: request.id } });
+    if (!res.ok) {
+      request.log.error(
+        { entityId: ctx.entityId, status: res.status },
+        'portal download: document service could not produce the quote PDF'
+      );
+      return reply.code(502).send({
+        success: false,
+        error: {
+          code: 'BAD_GATEWAY',
+          message: `Could not generate PDF (status ${res.status})`,
+          requestId: request.id,
+        },
+      });
+    }
     return reply.header('content-type', 'application/pdf').send(Buffer.from(await res.arrayBuffer()));
   });
 

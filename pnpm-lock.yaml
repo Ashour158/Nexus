@@ -339,6 +339,9 @@ importers:
       '@nexus/kafka':
         specifier: workspace:*
         version: link:../kafka
+      '@nexus/shared-types':
+        specifier: workspace:*
+        version: link:../shared-types
       '@prisma/client':
         specifier: ^5.22.0
         version: 5.22.0(prisma@5.22.0)
@@ -512,6 +515,9 @@ importers:
         specifier: ^3.23.8
         version: 3.25.76
     devDependencies:
+      '@types/node':
+        specifier: ^20.14.0
+        version: 20.19.39
       typescript:
         specifier: ^5.5.3
         version: 5.9.3
@@ -1388,6 +1394,9 @@ importers:
         specifier: ^3.23.8
         version: 3.25.76
     devDependencies:
+      '@nexus/testing':
+        specifier: workspace:*
+        version: link:../../packages/testing
       '@types/node':
         specifier: ^20.14.9
         version: 20.19.39
@@ -2995,6 +3004,9 @@ importers:
         specifier: ^3.23.8
         version: 3.25.76
     devDependencies:
+      '@nexus/testing':
+        specifier: workspace:*
+        version: link:../../packages/testing
       '@types/node':
         specifier: ^20.0.0
         version: 20.19.39

@@ -19,6 +19,14 @@
 #      — a chain that builds a database of the wrong shape is still broken
 #   4. drop the database
 #
+# WHAT IT DOES NOT PROVE
+#   This is a build-and-shape check. It proves a chain builds a database from
+#   nothing and leaves it at the shape the datamodel declares. It says nothing
+#   about what a migration does to a database that already holds rows, nothing
+#   about whether a migration preserves data, and nothing about how long a chain
+#   takes on a populated table. A green gate is not a promise that a migration is
+#   safe; it is a promise that the tree is not shipping a chain that cannot run.
+#
 # Three results are possible, and only the first is green:
 #   ok               the chain built and the database matches the datamodel
 #   chain-conflict   a migration failed to apply; the failing migration and the

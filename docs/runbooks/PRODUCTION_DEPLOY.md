@@ -154,6 +154,12 @@ deploy), it says so and prints the recovery options instead of pretending.
 
 The deploy does these in order and stops at the first failure:
 
+0. the plan. Before it changes anything, `deploy.sh` prints the repository, the
+   tag, the env file and the resolved posture per database (`rls posture` and
+   `rls per-db`). Capture that output into the deploy record and read the
+   posture table against the fixed list above: if a database is about to be
+   raised while a sweep on it is unfixed, stop here. This is the control that
+   does not depend on anyone reading the section below;
 1. migrations, as the owning role (`POSTGRES_USER`). A service migration can
    enable RLS on its own tables, and ticket-service's does: see the table below;
 2. `scripts/db/apply-rls.sh` — at posture `role-only` it creates the non-owner
@@ -198,8 +204,15 @@ not follow it is named in `/etc/nexus/rls-posture.conf`
 
 ```
 # <posture> <database name>
-enforced    nexus_ticket
-policies    nexus_crm
+#
+# Raising a database here to `policies` or `enforced` binds every background job
+# that reads it, not only its request path: a sweep that does not bind a tenant
+# then reads zero rows and does nothing, with no error and no log. Name a
+# database at `policies` or `enforced` only when every sweep on it is fixed. The
+# list is under "Precondition on any posture change", below, and as of this
+# document none of them is. These are safe today:
+role-only   nexus_crm
+role-only   nexus_ticket
 role-only   nexus_knowledge
 ```
 
@@ -247,6 +260,38 @@ including the background jobs. Thirteen sweeps in ten services call
 | integration-service | webhook delivery queue drain |
 | cadence-service | cadence step runner |
 | planning-service | daily forecast snapshot |
+
+The rule, stated once: **a database may be raised to `policies` or `enforced`
+only when every background call site that reads it either binds a tenant or is
+on the fixed list.** A call site is fixed when it has a mechanism - a role-bound
+policy on the tables it reads, the way `nexus_relay` works for the outbox, or a
+per-tenant loop where the sweep genuinely needs every tenant's rows. Nothing
+else counts, and "it worked when I tried it" is not a mechanism, because at
+posture `off` or `role-only` every one of them works.
+
+Fixed list, measured on this revision rather than planned:
+
+| Call site | Where | Fixed? |
+| --- | --- | --- |
+| crm rotten-deal sweep | `services/crm-service/src/lib/rotten-deals.poller.ts:119` | no |
+| crm stale-enrichment sweep | `services/crm-service/src/lib/stale-enrichment.poller.ts:125` | no |
+| crm AI re-scoring | `services/crm-service/src/lib/ai/scoring.poller.ts:83` | no |
+| billing renewal and dunning | `services/billing-service/src/lib/subscription.poller.ts:689` | no |
+| activities reminders | `services/activities-service/src/lib/reminders.poller.ts:191` | no |
+| ticket SLA breach scan | `services/ticket-service/src/index.ts:107` | no |
+| blueprint SLA breach scan | `services/blueprint-service/src/workers/sla-poller.ts:138` | no |
+| comm sequence-step advance | `services/comm-service/src/lib/sequence.poller.ts:80` | no |
+| comm email outbox drain | `services/comm-service/src/lib/outbox.poller.ts:83` | no |
+| integration webhook delivery | `services/integration-service/src/workers/webhook-delivery.poller.ts:60` | no |
+| cadence step runner | `services/cadence-service/src/services/queue.service.ts:287` | no |
+| planning forecast snapshot (two call sites) | `services/planning-service/src/lib/forecast-snapshot.poller.ts:43` and `services/planning-service/src/lib/forecast-snapshot.poller.ts:46` | no |
+
+All thirteen call sites still go through `runCrossTenant`, which stops the Prisma
+extension adding a tenant filter but does not touch the database policy. So at
+this revision the constraint bites on every database that carries one of these
+sweeps, and the honest state of the world is that no database can be raised
+yet. Update this table when a mechanism lands, not when a sweep is believed to
+work.
 
 `auth-service` and `ticket-service` are the only services that bind a tenant on
 their request paths, so they are the only databases that can be raised without

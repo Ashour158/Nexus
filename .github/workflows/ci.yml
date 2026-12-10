@@ -157,7 +157,27 @@ jobs:
     name: Tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    needs: install
+    # Tests is in main's required checks, so it is the one place a failure has to
+    # surface for the jobs that run on every pull request and block nothing on
+    # their own: Lockfile / install, Build Packages, Build (web) and Security
+    # Scan. If the web app does not build, the product does not run, and until now
+    # that would have merged on the strength of Tests alone.
+    #
+    # Build Packages is in the list as well as Security Scan, not instead of it.
+    # Security Scan needs Build Packages, so when Build Packages fails GitHub
+    # SKIPS the scan - and a skipped job in needs is not a failure, so Tests would
+    # have run and passed on the strength of a build that never happened. Build
+    # Packages is required in its own right, so the merge was blocked anyway, but
+    # Tests should not be the job that says everything is fine when it is not.
+    #
+    # The `if` is the load-bearing half. Without it, `needs` turns a failed
+    # upstream job into a SKIPPED Tests, and GitHub counts a job skipped by a
+    # condition as SUCCESS for required checks - so a broken web build would have
+    # merged with Tests showing green and never having run. `!cancelled()` runs
+    # Tests whenever the run was not cancelled, whatever the neighbours did, and
+    # the first step below then fails on their behalf.
+    needs: [install, build, build-web, security-scan]
+    if: ${{ !cancelled() }}
     # Most of the suite is mocked or env-guarded, but the database-backed
     # suites gate themselves on a URL and call describe.skip without one:
     # tenant isolation, the revenue reports and the cross-service harnesses.
@@ -183,6 +203,16 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     steps:
+      # Runs first, and fails the required job when a job Tests needs did not
+      # succeed. This is what makes needs: mean something to branch protection.
+      # A skipped upstream is deliberately NOT treated as a failure here, because
+      # a job that legitimately skips must not redden Tests - which is why Build
+      # Packages is in needs directly rather than relied on through Security Scan.
+      - name: Upstream jobs succeeded (install, build, build-web, security-scan)
+        if: ${{ always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+        run: |
+          echo "::error::an upstream job did not succeed: ${{ join(needs.*.result, ', ') }}. Failing here because Tests is a required check and a skipped required job does not block a merge."
+          exit 1
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
         with:

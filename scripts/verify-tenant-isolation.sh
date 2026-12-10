@@ -50,17 +50,10 @@ TICKET_DATABASE_URL="$DB_URL" $PRISMA migrate deploy --schema services/ticket-se
 psql "$DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
 
 say "loading the auth schema into ${AUTH_DB} and installing the platform policies"
-# `db push`, not `migrate deploy`: auth-service's own migration chain does not
-# apply to a fresh database (20260428210000_create_sso_config fails 42P07,
-# duplicate index). That is a pre-existing defect in those migrations, reported
-# separately; this harness only needs the resulting schema.
-AUTH_DATABASE_URL="$AUTH_DB_URL" $PRISMA db push --skip-generate --accept-data-loss --schema services/auth-service/prisma/schema.prisma >/dev/null 2>&1
+# `migrate deploy` since 20260428210000_create_sso_config was made idempotent:
+# the chain now applies from empty, which is also what the harness proves.
+AUTH_DATABASE_URL="$AUTH_DB_URL" $PRISMA migrate deploy --schema services/auth-service/prisma/schema.prisma >/dev/null
 psql "$AUTH_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
-# The service-specific policy migrations are applied explicitly because the
-# harness above used `db push`. In a deploy they ride scripts/db/apply-rls.sh,
-# not `migrate deploy`, for as long as auth's own chain is broken (see note above).
-psql "$AUTH_DB_URL" -q -v ON_ERROR_STOP=1 \
-  -f services/auth-service/prisma/migrations/20261211150000_auth_email_lookup_policy/migration.sql >/dev/null
 psql "$AUTH_DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
 GRANT USAGE ON SCHEMA public TO ${APP_ROLE};
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${APP_ROLE};

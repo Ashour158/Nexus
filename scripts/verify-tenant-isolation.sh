@@ -26,6 +26,45 @@ APP_PASSWORD=probe-password
 
 say() { printf '\n=== %s\n' "$*"; }
 
+# A schema deploy's exit code says the command succeeded, not that the database has
+# the schema it was supposed to create. A deploy that connects to the right database
+# and writes nothing, or writes half of it and dies, can exit 0, and the first symptom
+# is the suite failing later for a reason that looks unrelated to the deploy.
+#
+# So each deploy below is followed by a check of the tables that service's datamodel
+# declares, by name. A count would not do: "not zero" passes a deploy that created one
+# table and stopped, which is the shape this is here to catch. The expected lists are
+# the model names from each schema.prisma, which Prisma maps to table names unchanged.
+#
+# This is not a repair for a swallowed failure. The script runs under set -euo pipefail
+# and redirects only stdout, so a deploy that fails loudly already aborts here with
+# Prisma's own error on stderr. This catches the deploy that does not fail at all.
+TICKET_TABLES="Ticket TicketComment TicketEvent SlaPolicy Entitlement SupportQueue RoutingRule CsatSurvey TicketArticle TicketCounter OutboxMessage"
+AUTH_TABLES="Tenant User Invitation GdprErasureRequest SsoConfiguration PasswordReset Role UserRole Session MfaConfiguration ApiKey IpRestriction AuditLog OutboxMessage UserProfile Company Department Level"
+# crm declares 57 models. The core ten are checked here because they are the ones the
+# isolation suite reads and writes; the remaining 47 are covered by the suite's own
+# guard, which walks every model and requires each to carry a tenant policy.
+CRM_TABLES="Account Contact Deal Lead Activity Note Pipeline Stage Quote Invoice"
+
+require_tables() {
+  local url="$1" label="$2" want="$3" have t n=0 missing="" total=0
+  have=$(psql "$url" -tAc "SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+  for t in $want; do
+    total=$((total + 1))
+    if printf '%s\n' "$have" | grep -qx -- "$t"; then
+      n=$((n + 1))
+    else
+      missing="$missing $t"
+    fi
+  done
+  if [ -n "$missing" ]; then
+    printf 'FAIL: %s: %d of %d expected tables missing from %s:%s\n' \
+      "$label" "$((total - n))" "$total" "$url" "$missing" >&2
+    exit 1
+  fi
+  printf 'ok: %s: all %d expected tables present\n' "$label" "$total"
+}
+
 say "checking the admin connection"
 psql "$ADMIN_URL" -tAc 'SELECT version();' >/dev/null
 
@@ -47,6 +86,7 @@ AUTH_APP_URL="$(printf '%s' "$APP_URL" | sed -E 's#/[^/]+$##')/${AUTH_DB}"
 
 say "loading the ticket schema into ${DB} and installing the platform policies"
 TICKET_DATABASE_URL="$DB_URL" $PRISMA migrate deploy --schema services/ticket-service/prisma/schema.prisma >/dev/null
+require_tables "$DB_URL" "ticket schema" "$TICKET_TABLES"
 psql "$DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
 # The removal migration follows immediately, because the line above installs the
 # cross-tenant disjunct into every policy it creates and this one takes it out.
@@ -58,6 +98,7 @@ say "loading the auth schema into ${AUTH_DB} and installing the platform policie
 # `migrate deploy` since 20260428210000_create_sso_config was made idempotent:
 # the chain now applies from empty, which is also what the harness proves.
 AUTH_DATABASE_URL="$AUTH_DB_URL" $PRISMA migrate deploy --schema services/auth-service/prisma/schema.prisma >/dev/null
+require_tables "$AUTH_DB_URL" "auth schema" "$AUTH_TABLES"
 psql "$AUTH_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
 # The removal migration follows immediately, because the line above installs the
 # cross-tenant disjunct into every policy it creates and this one takes it out.
@@ -128,6 +169,7 @@ psql "$ADMIN_URL" -c "CREATE DATABASE \"${CRM_DB}\";" >/dev/null
 CRM_DB_URL="${ADMIN_URL%/*}/${CRM_DB}"
 CRM_APP_URL="$(printf '%s' "$APP_URL" | sed -E 's#/[^/]+$##')/${CRM_DB}"
 CRM_DATABASE_URL="$CRM_DB_URL" $PRISMA migrate deploy --schema services/crm-service/prisma/schema.prisma >/dev/null
+require_tables "$CRM_DB_URL" "crm schema" "$CRM_TABLES"
 psql "$CRM_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
 psql "$CRM_DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
 GRANT USAGE ON SCHEMA public TO ${APP_ROLE};

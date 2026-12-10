@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, afterEach } from 'vitest';
 import { Prisma } from '../../../../../node_modules/.prisma/finance-client/index.js';
 import { BusinessRuleError } from '@nexus/service-utils';
 import { createQuotesService } from '../quotes.service.js';
@@ -158,5 +158,92 @@ describe('expireQuotes', () => {
 
     await expect(svc.expireQuotes(TENANT)).rejects.toBeInstanceOf(BusinessRuleError);
     expect(prisma.quote.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+// ── Approval request on quote create ─────────────────────────────────────────
+// The POST used to go to the end-user route with the mesh secret as a Bearer,
+// get 401'd, and be swallowed by `.catch(console.error)`: the quote sat
+// PENDING_APPROVAL with no request for anyone to approve. Unpatched, the first
+// test fails because the request never reaches the internal surface, and the
+// second because the quote is left claiming PENDING.
+describe('quote create requests approval on the internal surface', () => {
+  let server: import('node:http').Server;
+  let seen: string[] = [];
+  let reply: 'ok' | 'forbidden';
+  let baseUrl: string;
+
+  const pricing = {
+    items: [{ productId: 'p1', quantity: 1, unitPrice: 100, discount: 0, tax: 0 }],
+    subtotal: 100,
+    discountAmount: 0,
+    taxAmount: 0,
+    total: 100,
+    approvalRequired: true,
+    appliedRules: [],
+    floorPriceWarnings: [],
+    approvalReasons: [],
+  } as never;
+
+  const input = {
+    accountId: 'acc-1',
+    dealId: 'deal-1',
+    ownerId: 'user-1',
+    currency: 'USD',
+    customFields: { approverHierarchy: ['manager'] },
+  } as never;
+
+  function makePrismaWithTiers() {
+    const prisma = makePrisma() as unknown as Record<string, unknown>;
+    prisma.quoteApprovalTier = { findMany: vi.fn(async () => []) };
+    return prisma as unknown as ReturnType<typeof makePrisma>;
+  }
+
+  beforeEach(async () => {
+    seen = [];
+    reply = 'ok';
+    const http = await import('node:http');
+    server = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        seen.push(
+          `${req.method} ${req.url} auth=${req.headers.authorization ?? 'none'} svc=${req.headers['x-service-token'] ?? 'none'}`
+        );
+        res.writeHead(reply === 'ok' ? 201 : 403, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(reply === 'ok' ? { success: true, data: { id: 'req-9' } } : { success: false }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const addr = server.address() as import('node:net').AddressInfo;
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+    process.env.APPROVAL_SERVICE_URL = baseUrl;
+    process.env.INTERNAL_SERVICE_TOKEN = 'mesh-secret';
+  });
+
+  afterEach(() => {
+    server.close();
+  });
+
+  it('posts to the internal approval route with the service token, not a Bearer', async () => {
+    const prisma = makePrismaWithTiers();
+    const svc = createQuotesService(prisma as never, makeProducer() as never);
+    await svc.createQuote(TENANT, input, pricing);
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain('POST /api/v1/internal/approval/requests');
+    expect(seen[0]).toContain('auth=none');
+    expect(seen[0]).toContain('svc=mesh-secret');
+  });
+
+  it('marks the quote REQUEST_FAILED when the approval cannot be created', async () => {
+    reply = 'forbidden';
+    const prisma = makePrismaWithTiers();
+    const svc = createQuotesService(prisma as never, makeProducer() as never);
+    const created = await svc.createQuote(TENANT, input, pricing);
+
+    expect((created as { approvalStatus?: string }).approvalStatus).toBe('REQUEST_FAILED');
+    expect(prisma.quote.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { approvalStatus: 'REQUEST_FAILED' } })
+    );
   });
 });

@@ -1,5 +1,5 @@
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
-import { BusinessRuleError, NotFoundError } from '@nexus/service-utils';
+import { BusinessRuleError, NotFoundError, callInternalService } from '@nexus/service-utils';
 import { toPaginatedResult, type PaginatedResult } from '@nexus/shared-types';
 import type {
   CreateDiscountRequestInput,
@@ -29,37 +29,58 @@ type DiscountRequestFilters = Omit<
   'page' | 'limit' | 'sortBy' | 'sortDir' | 'cursor'
 >;
 
-async function createApprovalRequest(input: {
+export async function createApprovalRequest(input: {
   tenantId: string;
   discountRequestId: string;
   quoteId: string;
   requestedById: string;
   data: Record<string, unknown>;
-}) {
-  const base = process.env.APPROVAL_SERVICE_URL ?? 'http://localhost:3014';
-  const token = process.env.INTERNAL_SERVICE_TOKEN ?? '';
-  const res = await fetch(`${base}/api/v1/approval/requests`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-tenant-id': input.tenantId,
-      Authorization: token ? `Bearer ${token}` : '',
-    },
-    body: JSON.stringify({
-      module: 'quote.discount_request',
-      recordId: input.discountRequestId,
-      requestedBy: input.requestedById,
-      data: {
-        ...input.data,
-        entityType: 'quote',
-        entityId: input.quoteId,
-        discountRequestId: input.discountRequestId,
+}): Promise<string | undefined> {
+  // The internal surface, with the service token. The end-user route this used
+  // to call requires a JWT, so every call was 401'd and `if (!res.ok) return
+  // undefined` stored a discount request with no approval behind it - a request
+  // nobody could ever approve.
+  try {
+    const body = await callInternalService<{ data?: { id?: string } }>({
+      service: 'approval-service',
+      baseUrl: process.env.APPROVAL_SERVICE_URL ?? 'http://localhost:3014',
+      path: '/api/v1/internal/approval/requests',
+      method: 'POST',
+      tenantId: input.tenantId,
+      body: {
+        module: 'quote.discount_request',
+        recordId: input.discountRequestId,
+        requestedBy: input.requestedById,
+        data: {
+          ...input.data,
+          entityType: 'quote',
+          entityId: input.quoteId,
+          discountRequestId: input.discountRequestId,
+        },
       },
-    }),
-  });
-  if (!res.ok) return undefined;
-  const json = (await res.json()) as { success?: boolean; data?: { id?: string } };
-  return json.data?.id;
+      timeoutMs: 5000,
+    });
+    const id = body?.data?.id;
+    if (!id) throw new Error('approval-service accepted the request but returned no request id');
+    return id;
+  } catch (err) {
+    // Logged at error with the ids and the cause, because the alternative is a
+    // discount request that looks submitted and has nothing to approve.
+    // eslint-disable-next-line no-console
+    console.error(
+      JSON.stringify({
+        level: 'error',
+        service: 'finance-service',
+        component: 'discount-requests.service',
+        message: 'discount request created without an approval request',
+        tenantId: input.tenantId,
+        discountRequestId: input.discountRequestId,
+        quoteId: input.quoteId,
+        cause: err instanceof Error ? err.message : String(err),
+      })
+    );
+    return undefined;
+  }
 }
 
 function toDecimal(value: number): Prisma.Decimal {

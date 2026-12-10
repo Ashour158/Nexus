@@ -2,7 +2,7 @@
 # =============================================================================
 # Apply tenant isolation + audit immutability to Nexus service databases.
 #
-#   scripts/db/apply-rls.sh --database postgres://user:pw@host:5432/nexus_crm
+#   scripts/db/apply-rls.sh --posture policies --database postgres://user:pw@host:5432/nexus_crm
 #   scripts/db/apply-rls.sh --posture policies --database URL --database URL
 #   scripts/db/apply-rls.sh --database URL=policies --database URL=enforced
 #   scripts/db/apply-rls.sh --posture-file /etc/nexus/rls-posture.conf --database URL ...
@@ -23,11 +23,18 @@
 # enforced and role-only, so an older runbook does not silently mean something
 # else.
 #
+# The relay role. outbox-relay reads and updates OutboxMessage rows belonging to
+# every tenant, as one process with no tenant in scope, so RLS on that table
+# would make it read zero rows and deliver nothing, with no error. It gets its
+# own role, nexus_relay: NOBYPASSRLS, granted SELECT and UPDATE on the outbox
+# tables and nothing else, and one permissive policy per outbox table bound to
+# that role. There is no second mechanism and no flag to choose one: a code path
+# nobody uses is a code path nobody has tested.
+#
 # Its password is set from NEXUS_RELAY_DB_PASSWORD on every run, the way
 # nexus_app's comes from NEXUS_APP_DB_PASSWORD. A role created by a migration has
 # no password until something sets one, and a role with no password is a relay
 # that cannot log in.
-#
 #
 # What it does, per database:
 #   1. runs the migrations that posture needs, in order
@@ -70,7 +77,9 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 info() { printf '  %s\n' "$*"; }
 
 usage() {
-  sed -n '2,46p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  # Every comment line after the shebang, however long the header gets: a fixed
+  # line range silently truncated the FORCE warning and the exit codes.
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"
   exit "${1:-0}"
 }
 

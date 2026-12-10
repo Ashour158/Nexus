@@ -233,8 +233,36 @@ check_env_file() {
     ok "only pgbouncer connects upstream as '$owner_user'; services use the app role"
   fi
 
+  # The application role is the only role the services use, so a deploy that
+  # cannot create it cannot serve. These are the static halves of that check; the
+  # live half - the role exists, can log in, owns nothing - is asserted by
+  # scripts/prod/verify-rls-posture.sh after migrations, where it can be true.
+  local app_user app_pw posture
+  app_user="$(dotenv_value POSTGRES_APP_USER "$NEXUS_ENV_FILE")"; app_user="${app_user:-nexus_app}"
+  app_pw="$(dotenv_value POSTGRES_APP_PASSWORD "$NEXUS_ENV_FILE")"
+  if [ "$app_user" = "$owner_user" ]; then
+    mark_fail "POSTGRES_APP_USER is the owning role '$owner_user'; the services would run as a SUPERUSER and no tenant policy could ever bind them"
+  else
+    ok "services authenticate as the non-owner role '$app_user'"
+  fi
+  if is_placeholder "$app_pw"; then
+    mark_fail "POSTGRES_APP_PASSWORD is not set; every service authenticates as $app_user and would have no usable password"
+  fi
+  posture="${NEXUS_RLS_POSTURE:-off}"
+  case "$posture" in
+    off)
+      mark_warn "tenant isolation posture is 'off' (NEXUS_RLS_POSTURE): the deploy installs no policies and does not create $app_user, so it will stop at the posture gate. Set role-only to create the role without the policies"
+      ;;
+    role-only|policies|enforced)
+      ok "tenant isolation posture: $posture (NEXUS_RLS_POSTURE)"
+      ;;
+    *)
+      mark_fail "NEXUS_RLS_POSTURE=$posture is not one of: off, role-only, policies, enforced"
+      ;;
+  esac
+
   if [ ! -f "$root/scripts/db/apply-rls.sh" ]; then
-    mark_warn "scripts/db/apply-rls.sh is not in the working tree; the deploy will warn and continue (tenant policies not applied). Set NEXUS_REQUIRE_RLS=1 at go-live so a missing RLS script fails the deploy"
+    mark_warn "scripts/db/apply-rls.sh is not in the working tree: the deploy cannot create $app_user, so it stops at the posture gate unless NEXUS_ALLOW_MISSING_RLS=1 on a throwaway host"
   fi
 
   local jwt

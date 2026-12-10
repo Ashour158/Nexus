@@ -154,44 +154,106 @@ deploy), it says so and prints the recovery options instead of pretending.
 
 The deploy does these in order and stops at the first failure:
 
-1. migrations, as the owning role (`POSTGRES_USER`);
-2. `scripts/db/apply-rls.sh` — installs the tenant policies, creates the
-   non-owner `nexus_app` role, sets its password from `POSTGRES_APP_PASSWORD`
-   and verifies the catalog, failing the deploy if the result is not what it
-   claims. It needs `psql` on the host (`provision.sh` installs
+1. migrations, as the owning role (`POSTGRES_USER`). A service migration can
+   enable RLS on its own tables, and ticket-service's does: see the table below;
+2. `scripts/db/apply-rls.sh` — at posture `role-only` it creates the non-owner
+   `nexus_app` role, sets its password from `POSTGRES_APP_PASSWORD` and grants
+   it; at `policies` and `enforced` it also installs the tenant policies and
+   verifies the catalog. It needs `psql` on the host (`provision.sh` installs
    `postgresql-client`) and one `--database` owner URL per database, which the
    deploy derives from the rendered compose config. A missing script stops the
    deploy unless `NEXUS_ALLOW_MISSING_RLS=1` (throwaway hosts only);
-3. `docker compose up`.
+3. `scripts/prod/verify-rls-posture.sh` — reconciles the installed catalog
+   against `NEXUS_RLS_POSTURE` and stops the deploy on any difference;
+4. `docker compose up`.
 
-Policies are installed but not FORCE'd by default. `NEXUS_RLS_ENFORCE=1` passes
-`--enforce`, which is correct only once every tenant route sets
-`app.current_tenant_id` inside its own transaction. Until then the app role is a
-non-owner with no policies enforced, so isolation is application-level only.
+The application connects as `POSTGRES_APP_USER` (`nexus_app`), a role that is not
+a superuser, has no `BYPASSRLS` and owns no tables. That is what makes the
+policies apply to it, and it is also why a deploy that never creates the role
+cannot serve at all: every service's `DATABASE_URL` is built from that variable,
+so there is no configuration in which the application quietly runs as the owner.
 
-The application connects as `POSTGRES_APP_USER` (`nexus_app`). That role is not
-a superuser and owns no tables, which is what makes the policies apply.
+### What the deploy installs: the tenant-isolation posture
 
-### What the first deploy does and does not install: tenant isolation
+The posture is an explicit input, `NEXUS_RLS_POSTURE`, and `deploy.sh` refuses a
+value it does not understand. It is not inferred from which script happened to
+run, and it is not a side effect of a flag someone remembers.
 
-The first deploy ships **without** row-level security, deliberately. The policy
-SQL in `scripts/db/apply-rls.sh` is correct, but nothing in the application sets
-`app.current_tenant_id` yet, and `ENABLE ROW LEVEL SECURITY` alone already binds
-a non-owner role. With the policies installed and no tenant set, connected as
+| `NEXUS_RLS_POSTURE` | What it installs | What it means for the product |
+| --- | --- | --- |
+| `off` (default) | nothing | The application role is **not created**, and every service connects as `nexus_app`, so the posture gate stops the deploy. A deploy at this posture cannot succeed. |
+| `role-only` | `nexus_app`, its password and grants | The product works. No policies are installed, so the database does not restrict by tenant anywhere except the four ticket tables whose own service migration enables RLS. |
+| `policies` | the above, plus the tenant policies | Isolation is real for every table with a `tenantId` column. Every route that reads one must set `app.current_tenant_id` inside its transaction, or it reads zero rows and its writes are rejected. |
+| `enforced` | the above, plus `FORCE ROW LEVEL SECURITY` | Adds nothing for `nexus_app`, which `ENABLE` already binds. It extends the policies to the table owner, and matters only if a service ever connects as the owner. |
+
+`NEXUS_APPLY_RLS=1` and `NEXUS_RLS_ENFORCE=1` are still honoured as aliases for
+`policies` and `enforced`, so an older runbook does not silently come to mean
+something else.
+
+`ENABLE ROW LEVEL SECURITY` alone already binds a non-owner role. `FORCE` only
+extends the policies to the table owner. Because every service connects as
+`nexus_app`, the switch that empties the product is installing the policies at
+all, not forcing them: with policies installed and no tenant set, connected as
 `nexus_app` exactly as the service `DATABASE_URL`s do, `SELECT count(*)` returns
-0 and `INSERT` raises `new row violates row-level security policy`: every read
-empty, every write rejected. So `deploy.sh` does not run `apply-rls.sh` unless
-`NEXUS_APPLY_RLS=1` is set, and it prints on stdout that it did not.
+0 and `INSERT` raises `new row violates row-level security policy`.
 
-Both branches are real, and neither is a middle ground:
+After the security step and before anything starts, `scripts/prod/verify-rls-posture.sh`
+reconciles the installed catalog against the declared posture: that `nexus_app`
+exists, can log in, is not `SUPERUSER` or `BYPASSRLS` and owns no table; and that
+the tables carrying a `tenant_isolation` policy are exactly the ones the posture
+explains, printed by name. A difference stops the deploy. Without that gate "RLS
+is off" is an absence; with it, it is a statement about named tables.
 
-* **RLS installed now** — the product is unusable.
-* **RLS skipped, as shipped** — every service connects as the owner role, which
-  is a SUPERUSER, so there is no database-level isolation at all and isolation
-  rests on application code alone.
+### Which services bind a tenant
 
-The first deploy takes the second branch. The smoke test below states that in
-words instead of leaving it implied.
+Three columns per service: the role its `DATABASE_URL` uses, whether its own
+schema has RLS enabled by one of its migrations, and whether its source binds a
+tenant (`createTenantScopedClient` / `enterTenantScope` / `runInTenantScope` /
+`withCrossTenantSession`). `ticket-service` is the only row with all three, and
+the rows without a bound tenant are the work list: at posture `policies` every
+one of them reads zero rows.
+
+`auth-service` binds a tenant as of #42, and its email-lookup policy
+(`20261211150000_auth_email_lookup_policy`) is dormant until policies are
+installed, because nothing enables RLS on `User`.
+
+| Service | `DATABASE_URL` role | RLS-enabled tables in its schema | Binds a tenant |
+| --- | --- | --- | --- |
+| `activities-service` | nexus_app | none | no |
+| `analytics-service` | no database URL | none | n/a |
+| `approval-service` | nexus_app | none | no |
+| `audit-consumer` | nexus_app | none | no |
+| `auth-service` | nexus_app | none | yes |
+| `billing-service` | nexus_app | none | no |
+| `blueprint-service` | nexus_app | none | no |
+| `cadence-service` | nexus_app | none | no |
+| `campaign-service` | nexus_app | none | no |
+| `chatbot-service` | nexus_app | none | no |
+| `comm-service` | nexus_app | none | no |
+| `crm-service` | nexus_app | none | no |
+| `data-service` | nexus_app | none | no |
+| `document-service` | nexus_app | none | no |
+| `email-sync-service` | nexus_app | none | no |
+| `finance-service` | nexus_app | none | no |
+| `graphql-gateway` | no database URL | none | n/a |
+| `incentive-service` | nexus_app | none | no |
+| `integration-service` | nexus_app | none | no |
+| `knowledge-service` | nexus_app | none | no |
+| `metadata-service` | nexus_app | none | no |
+| `notes-service` | nexus_app | none | no |
+| `notification-service` | nexus_app | none | no |
+| `outbox-relay` | nexus_app | none | no |
+| `planning-service` | nexus_app | none | no |
+| `portal-service` | nexus_app | none | no |
+| `realtime-service` | no database URL | none | n/a |
+| `reporting-service` | nexus_app | none | no |
+| `router-coprocessor` | no database URL | none | n/a |
+| `search-service` | nexus_app | none | no |
+| `storage-service` | nexus_app | none | no |
+| `territory-service` | nexus_app | none | no |
+| `ticket-service` | nexus_app | `SupportQueue`, `RoutingRule`, `CsatSurvey`, `TicketArticle` | yes |
+| `web` | no database URL | none | n/a |
+| `workflow-service` | nexus_app | none | no |
 
 ### The two claims the smoke test proves
 
@@ -202,13 +264,17 @@ them in these words:
 1. **The product works in the configuration this deploy ships.** Proven by an
    ordinary user journey against the deployed edge: register a workspace, create
    an account and a contact, read the contact back by id and in a search. That is
-   the shipped shape: owner role, no row-level security.
+   the shipped shape: a non-owner application role, and no policies installed by
+   the deploy.
 2. **That same configuration has no database-level tenant isolation.** Proven
-   from the catalog: no table has row-level security enabled, and the services
-   connect as the owner role, a SUPERUSER. The cross-tenant read (a second
-   workspace asking for the first workspace's contact by id, and searching for
-   it) returns nothing, which shows what actually holds the line:
-   application-level tenant scoping, not the database.
+   from the catalog: no database carries a `tenant_isolation` policy beyond the
+   four ticket-service tables whose own migration enables it, and the role the
+   services connect as is a non-owner without `SUPERUSER` or `BYPASSRLS`, so no
+   policy binds it. The cross-tenant read (a second workspace asking for the
+   first workspace's contact by id, and searching for it) returns nothing, which
+   shows what actually holds the line: application-level tenant scoping, not the
+   database. At postures `policies` and `enforced` this claim is not applicable,
+   and the test says so instead of claiming it.
 
 If the catalog ever shows row-level security installed, the script reports claim
 2 as refuted rather than reinterpreting it, because that is a different

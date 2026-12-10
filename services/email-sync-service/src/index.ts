@@ -145,7 +145,7 @@ if (calPollMs > 0) {
       const from = new Date(Date.now() - 7 * 86_400_000);
       const to = new Date(Date.now() + 30 * 86_400_000);
       for (const c of conns) {
-        await pullCalendar(prisma as any, deps.calendarProviderFor(c as any), c as any, { from, to }, deps.resolveRecord, deps.resolveActivity).catch((err: any) =>
+        await pullCalendar(prisma as any, deps.calendarProviderFor(c as any), c as any, { from, to }, deps.resolveRecord, deps.resolveActivity, app.log).catch((err: any) =>
           app.log.warn({ err: err?.message, userId: c.userId }, 'poller: calendar sync failed')
         );
       }

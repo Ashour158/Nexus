@@ -31,7 +31,7 @@ import { createTelephonyChannel } from './channels/telephony.channel.js';
 import { registerTelephonyRoutes } from './routes/telephony.routes.js';
 import { registerCallIntelligenceRoutes } from './routes/call-intelligence.routes.js';
 import { createTranscriptionProvider } from './telephony/transcription.js';
-import { NexusProducer } from '@nexus/kafka';
+import { NexusProducer, TOPICS } from '@nexus/kafka';
 import { registerGraphQL } from './graphql/index.js';
 import { startTriggerConsumer } from './consumers/trigger.consumer.js';
 import { startGdprConsumer } from './consumers/gdpr.consumer.js';
@@ -206,5 +206,14 @@ await startService(app, port, async (a) => {
   // without a vendor account.
   await registerCallIntelligenceRoutes(app, prisma, {
     transcription: createTranscriptionProvider(process.env),
+    publish: async (event) => {
+      if (!telephonyProducer) return;
+      // A literal type, so the event-contract check can see what is published.
+      await telephonyProducer.publish(TOPICS.CALLS, {
+        type: 'call.scored',
+        tenantId: event.tenantId,
+        payload: event.payload,
+      });
+    },
   });
 });

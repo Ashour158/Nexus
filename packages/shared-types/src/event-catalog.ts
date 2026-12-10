@@ -82,6 +82,7 @@ export const EVENT_CONTRACTS = {
   'cadence.step.failed': { type: 'cadence.step.failed', topics: ['nexus.automation.workflows'], version: 1, payload: 'envelope' },
   'cadence.step.processed': { type: 'cadence.step.processed', topics: ['nexus.automation.workflows'], version: 1, payload: 'envelope' },
   'call.logged': { type: 'call.logged', topics: ['nexus.comms.calls'], version: 1, payload: 'envelope' },
+  'call.scored': { type: 'call.scored', topics: ['nexus.comms.calls'], version: 1, payload: 'envelope' },
   'campaign.member_added': { type: 'campaign.member_added', topics: ['nexus.analytics.events'], version: 1, payload: 'envelope' },
   'commission.approved': { type: 'commission.approved', topics: ['nexus.finance.commissions'], version: 1, payload: 'typed' },
   'commission.calculated': { type: 'commission.calculated', topics: ['nexus.finance.commissions'], version: 1, payload: 'typed' },

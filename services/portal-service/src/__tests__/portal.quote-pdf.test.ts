@@ -38,7 +38,7 @@ const fetchStub = vi.fn(async (url: string | URL | Request, init?: RequestInit) 
   calls.push({ url: target, headers });
 
   // The context read the download route does first.
-  if (target.endsWith('/internal/revenue/quotes/quote_1')) {
+  if (target.endsWith('/api/v1/internal/revenue/quotes/quote_1')) {
     if (headers['x-service-token'] !== MESH_TOKEN) {
       return new Response(JSON.stringify({ success: false }), { status: 401 });
     }
@@ -125,7 +125,7 @@ describe('GET /portal/:token/download for a live quote link', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string | URL | Request) =>
-        String(url).endsWith('/internal/revenue/quotes/quote_1')
+        String(url).endsWith('/api/v1/internal/revenue/quotes/quote_1')
           ? new Response(JSON.stringify({ success: true, data: { id: 'quote_1' } }), {
               status: 200,
               headers: { 'content-type': 'application/json' },

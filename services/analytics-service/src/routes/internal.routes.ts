@@ -3,6 +3,10 @@ import { NexusError, ValidationError } from '@nexus/service-utils';
 import type { ClickHouseClient } from '@clickhouse/client';
 import { createQueryAnalyticsService, QueryExecutionError } from '../services/query.analytics.js';
 import { SpecError } from '../services/query.compiler.js';
+import { createPipelineAnalyticsService } from '../services/pipeline.analytics.js';
+import { createRevenueAnalyticsService } from '../services/revenue.analytics.js';
+import { createActivityAnalyticsService } from '../services/activity.analytics.js';
+import { createForecastAnalyticsService } from '../services/forecast.analytics.js';
 
 /**
  * Internal (docker-network-only) analytics execution for callers that have no
@@ -24,6 +28,11 @@ import { SpecError } from '../services/query.compiler.js';
  * Permitting it when `INTERNAL_SERVICE_TOKEN` is unset would turn a missing env
  * var into an unauthenticated cross-tenant read. Fail closed instead.
  */
+function tenantIdFromRequest(req: FastifyRequest): string | null {
+  const raw = req.headers['x-tenant-id'];
+  return typeof raw === 'string' && raw.length > 0 ? raw : null;
+}
+
 function verifyServiceToken(req: FastifyRequest): boolean {
   const expected = process.env.INTERNAL_SERVICE_TOKEN;
   if (!expected) return false;
@@ -32,6 +41,10 @@ function verifyServiceToken(req: FastifyRequest): boolean {
 
 export async function registerInternalAnalyticsRoutes(app: FastifyInstance, clickhouse: ClickHouseClient) {
   const svc = createQueryAnalyticsService(clickhouse);
+  const pipeline = createPipelineAnalyticsService(clickhouse);
+  const revenue = createRevenueAnalyticsService(clickhouse);
+  const activity = createActivityAnalyticsService(clickhouse);
+  const forecast = createForecastAnalyticsService(clickhouse);
 
   await app.register(
     async (r) => {
@@ -57,6 +70,84 @@ export async function registerInternalAnalyticsRoutes(app: FastifyInstance, clic
           }
           throw err;
         }
+      });
+      /**
+       * Pipeline and revenue summaries for callers with no end-user JWT —
+       * reporting-service's dashboards and scheduled reports.
+       *
+       * Both used to be requested from the public `/analytics/*` routes with
+       * `Authorization: Bearer ${INTERNAL_SERVICE_TOKEN}`, which is a shared
+       * secret and not a JWT, so the JWT preHandler 401'd every call and
+       * report-engine read the 401 as an empty result set.
+       *
+       * Tenant comes from `x-tenant-id` (never from a body) and the token check
+       * is the strict one above: this is a cross-tenant read surface.
+       */
+      r.get('/internal/analytics/pipeline/summary', async (request, reply) => {
+        if (!verifyServiceToken(request)) {
+          throw new NexusError('UNAUTHORIZED', 'invalid service token', 401);
+        }
+        const tenantId = tenantIdFromRequest(request);
+        if (!tenantId) throw new ValidationError('x-tenant-id header is required');
+        const pipelineId = (request.query as { pipelineId?: string }).pipelineId;
+        return reply.send({ success: true, data: await pipeline.getPipelineSummary(tenantId, pipelineId) });
+      });
+
+      r.get('/internal/analytics/revenue/summary', async (request, reply) => {
+        if (!verifyServiceToken(request)) {
+          throw new NexusError('UNAUTHORIZED', 'invalid service token', 401);
+        }
+        const tenantId = tenantIdFromRequest(request);
+        if (!tenantId) throw new ValidationError('x-tenant-id header is required');
+        const q = request.query as { year?: string; quarter?: string };
+        const year = Number(q.year);
+        if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+          throw new ValidationError('year is required and must be a four-digit year');
+        }
+        const quarterRaw = q.quarter === undefined ? undefined : Number(q.quarter);
+        if (quarterRaw !== undefined && (!Number.isInteger(quarterRaw) || quarterRaw < 1 || quarterRaw > 4)) {
+          throw new ValidationError('quarter must be 1-4 when provided');
+        }
+        return reply.send({
+          success: true,
+          data: await revenue.getRevenueSummary(tenantId, { year, quarter: quarterRaw }),
+        });
+      });
+
+      r.get('/internal/analytics/revenue/by-rep', async (request, reply) => {
+        if (!verifyServiceToken(request)) {
+          throw new NexusError('UNAUTHORIZED', 'invalid service token', 401);
+        }
+        const tenantId = tenantIdFromRequest(request);
+        if (!tenantId) throw new ValidationError('x-tenant-id header is required');
+        const q = request.query as { year?: string; quarter?: string };
+        const year = Number(q.year);
+        if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+          throw new ValidationError('year is required and must be a four-digit year');
+        }
+        const quarterRaw = q.quarter === undefined ? undefined : Number(q.quarter);
+        return reply.send({
+          success: true,
+          data: await revenue.getRevenueByRep(tenantId, { year, quarter: quarterRaw }),
+        });
+      });
+
+      r.get('/internal/analytics/activities/summary', async (request, reply) => {
+        if (!verifyServiceToken(request)) {
+          throw new NexusError('UNAUTHORIZED', 'invalid service token', 401);
+        }
+        const tenantId = tenantIdFromRequest(request);
+        if (!tenantId) throw new ValidationError('x-tenant-id header is required');
+        return reply.send({ success: true, data: await activity.getActivitySummary(tenantId) });
+      });
+
+      r.get('/internal/analytics/forecast/weighted-pipeline', async (request, reply) => {
+        if (!verifyServiceToken(request)) {
+          throw new NexusError('UNAUTHORIZED', 'invalid service token', 401);
+        }
+        const tenantId = tenantIdFromRequest(request);
+        if (!tenantId) throw new ValidationError('x-tenant-id header is required');
+        return reply.send({ success: true, data: await forecast.getWeightedPipeline(tenantId) });
       });
     },
     { prefix: '/api/v1' }

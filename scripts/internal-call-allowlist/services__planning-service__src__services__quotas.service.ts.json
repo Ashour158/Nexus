@@ -1,0 +1,6 @@
+{
+  "file": "services/planning-service/src/services/quotas.service.ts",
+  "call": "Reads revenue by rep from analytics-service's user-JWT route to compute quota attainment.",
+  "notMigrated": "analytics-service mounts /internal/analytics/* routes, but this call has not been moved to them; the revenue-by-rep shape has to be checked against what the internal surface returns.",
+  "removedBy": "analytics slice: verify the internal revenue-by-rep response, then move it."
+}

@@ -13,9 +13,15 @@
  *   3. Tenant A cannot read tenant B's row by id.
  *   4. Tenant A cannot write a row stamped tenant B: Postgres rejects it.
  *   5. The scoped client refuses to run at all with no tenant in scope.
+ *   6. The fixture builds the policy shape that ships: the tenant half alone, no
+ *      cross-tenant flag in the predicate. This is what stops the suite drifting
+ *      back to a mechanism the repository has deleted.
  *
  * The policy is created here with the same expression the platform migration
- * uses, so this suite does not depend on any service's schema.
+ * uses, so this suite does not depend on any service's schema. It used to be
+ * created with `nexus_cross_tenant() OR` in front, because the platform migration
+ * created it that way; both are gone now (20261211180000), and the first test
+ * below fails if this fixture goes back.
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -59,16 +65,15 @@ describeWithDb('tenant isolation with the scoped client', DB_URL, () => {
       CREATE OR REPLACE FUNCTION nexus_current_tenant() RETURNS text
       LANGUAGE sql STABLE AS $$ SELECT NULLIF(current_setting('app.current_tenant_id', true), '') $$
     `);
-    await owner.$executeRawUnsafe(`
-      CREATE OR REPLACE FUNCTION nexus_cross_tenant() RETURNS boolean
-      LANGUAGE sql STABLE AS $$ SELECT coalesce(current_setting('app.cross_tenant', true), 'off') IN ('on','true','1') $$
-    `);
     await owner.$executeRawUnsafe('ALTER TABLE "TenantProbe" ENABLE ROW LEVEL SECURITY');
     await owner.$executeRawUnsafe('DROP POLICY IF EXISTS tenant_isolation ON "TenantProbe"');
+    // The shipped expression: the tenant half alone. A policy that also read a
+    // session flag would let the code that sets the flag see every tenant, which
+    // is the escape hatch this repository removed.
     await owner.$executeRawUnsafe(
       'CREATE POLICY tenant_isolation ON "TenantProbe" ' +
-        'USING (nexus_cross_tenant() OR "tenantId" = nexus_current_tenant()) ' +
-        'WITH CHECK (nexus_cross_tenant() OR "tenantId" = nexus_current_tenant())'
+        'USING ("tenantId" = nexus_current_tenant()) ' +
+        'WITH CHECK ("tenantId" = nexus_current_tenant())'
     );
 
     // The non-owner role the services are configured to use in production.
@@ -102,6 +107,20 @@ describeWithDb('tenant isolation with the scoped client', DB_URL, () => {
       `INSERT INTO "TenantProbe" (id, "tenantId", label) VALUES
          ('a-1', 'tenant-a', 'A row'), ('b-1', 'tenant-b', 'B row')`
     );
+  });
+
+  it('builds the shipped policy shape: the tenant half, with no cross-tenant flag', async () => {
+    // Read from the catalog rather than from the string above, so this fails if
+    // the fixture is ever edited back to the disjunct or replaced by something
+    // that widens the predicate.
+    const rows = await owner.$queryRawUnsafe<Array<{ def: string }>>(
+      `SELECT coalesce(qual, '') || ' ' || coalesce(with_check, '') AS def
+         FROM pg_policies
+        WHERE schemaname = 'public' AND tablename = 'TenantProbe' AND policyname = 'tenant_isolation'`
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].def).not.toMatch(/cross_tenant/);
+    expect(rows[0].def).toMatch(/tenantId/);
   });
 
   it('NEGATIVE CONTROL: the app role with no tenant bound sees nothing and writes nothing', async () => {

@@ -44,6 +44,23 @@ export interface ExecutionContext {
    */
   producer?: NotificationProducer;
   /**
+   * In-process SLA evaluator, the same service the /sla/check route uses.
+   *
+   * SLA_CHECK used to call this service over HTTP with the mesh token as a
+   * Bearer, which the route rejects (it needs a user JWT). Every call was 401'd
+   * and the node failed open - it took the "within SLA" edge and logged a
+   * warning - so breaches never fired and nothing looked wrong. The executor
+   * hands the node the evaluator instead of a URL.
+   */
+  sla?: {
+    checkSla(
+      tenantId: string,
+      entityType: string,
+      entityId: string,
+      slaId?: string
+    ): Promise<{ withinSla: boolean; breaches: unknown[] }>;
+  };
+  /**
    * Dry-run flag (AU-3). When true, side-effect nodes resolve their target
    * URL/body/event but MUST NOT perform the effect (no fetch, no publish) — they
    * return `{ simulated: true, ... }` describing what they *would* do. Used by the

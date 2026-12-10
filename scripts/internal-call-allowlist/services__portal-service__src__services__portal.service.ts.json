@@ -1,0 +1,6 @@
+{
+  "file": "services/portal-service/src/services/portal.service.ts",
+  "call": "Reads account and quote data for an external portal page from crm-service and finance-service on their user-JWT routes.",
+  "notMigrated": "Portal pages are rendered for people outside the tenant, so there is no user JWT to forward and no internal route that returns a portal-safe projection.",
+  "removedBy": "portal slice, and it is the one that needs a decision rather than a route: what a portal visitor is allowed to see is a product question."
+}

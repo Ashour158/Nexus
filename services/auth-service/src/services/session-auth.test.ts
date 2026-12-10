@@ -46,23 +46,35 @@ function createMockPrisma() {
       deleteMany: vi.fn(async () => ({ count: 1 })),
     },
   };
+  // The lookup bindings open a transaction and issue one set_config in it. The
+  // mock runs the callback against itself, so the model calls the code makes are
+  // still observable - which is the point of these tests - and it records the
+  // settings so a test can assert what was bound.
+  prisma.$transaction = vi.fn(async (fn: any) => fn(prisma));
+  prisma.$executeRawUnsafe = vi.fn(async () => ({}));
+  prisma.$queryRaw = vi.fn(async () => []);
   return prisma;
 }
 
-function sessionRow(overrides: Record<string, unknown> = {}) {
+/** The session row as the rotation reads it now: by hash, columns only. */
+function sessionOnly(overrides: Record<string, unknown> = {}) {
   return {
     id: 'ses_1',
     userId: USER.id,
-    refreshTokenHash: hashRefreshToken('raw-refresh-token-value'),
     familyId: 'fam_1',
     replacedBy: null,
     expiresAt: new Date(Date.now() + 60_000),
     mfaVerified: false,
-    user: {
-      ...USER,
-      tenant: TENANT,
-      userRoles: [{ role: { name: 'SALES_REP', permissions: ['deals:read'] } }],
-    },
+    ...overrides,
+  };
+}
+
+/** The account behind it, read by the id the session named. */
+function accountRow(overrides: Record<string, unknown> = {}) {
+  return {
+    ...USER,
+    tenant: TENANT,
+    userRoles: [{ role: { name: 'SALES_REP', permissions: ['deals:read'] } }],
     ...overrides,
   };
 }
@@ -107,7 +119,8 @@ describe('refreshTokens', () => {
   });
 
   it('rotates the token and links the successor to the same family', async () => {
-    prisma.session.findFirst.mockResolvedValueOnce(sessionRow());
+    prisma.session.findFirst.mockResolvedValueOnce(sessionOnly());
+    prisma.user.findFirst.mockResolvedValueOnce(accountRow());
 
     const result = await refreshTokens(keyStore, prisma, 'raw-refresh-token-value');
 
@@ -126,10 +139,16 @@ describe('refreshTokens', () => {
 
     const consumed = prisma.session.update.mock.calls[0][0].data;
     expect(consumed.replacedBy).toBe('ses_new');
+
+    // The rotation is three reads because it has no JWT: the session by the hash
+    // the caller presented, the account by the id that row names, everything else
+    // under the tenant. A single joined query returned nothing under the policies.
+    expect(prisma.user.findFirst.mock.calls[0][0].where).toEqual({ id: 'ses_1'.replace('ses_1', USER.id) });
   });
 
   it('revokes the whole family when an already-rotated token is replayed', async () => {
-    prisma.session.findFirst.mockResolvedValueOnce(sessionRow({ replacedBy: 'ses_newer' }));
+    prisma.session.findFirst.mockResolvedValueOnce(sessionOnly({ replacedBy: 'ses_newer' }));
+    prisma.user.findFirst.mockResolvedValueOnce(accountRow());
 
     await expect(refreshTokens(keyStore, prisma, 'raw-refresh-token-value')).rejects.toThrow(
       /invalid refresh token/i
@@ -141,9 +160,8 @@ describe('refreshTokens', () => {
   });
 
   it('refuses to refresh for a deactivated user and kills their sessions', async () => {
-    prisma.session.findFirst.mockResolvedValueOnce(
-      sessionRow({ user: { ...USER, isActive: false, tenant: TENANT, userRoles: [] } })
-    );
+    prisma.session.findFirst.mockResolvedValueOnce(sessionOnly());
+    prisma.user.findFirst.mockResolvedValueOnce(accountRow({ isActive: false }));
 
     await expect(refreshTokens(keyStore, prisma, 'raw-refresh-token-value')).rejects.toThrow(
       /invalid refresh token/i
@@ -153,15 +171,11 @@ describe('refreshTokens', () => {
   });
 
   it('refuses to refresh into a suspended workspace', async () => {
-    prisma.session.findFirst.mockResolvedValueOnce(
-      sessionRow({
-        user: {
-          ...USER,
-          tenant: { ...TENANT, isActive: false },
-          userRoles: [{ role: { name: 'SALES_REP', permissions: [] } }],
-        },
-      })
-    );
+    prisma.session.findFirst.mockResolvedValueOnce(sessionOnly());
+    // The tenant is a second read, inside the tenant scope: the account read
+    // cannot include the relation while only the person is bound.
+    prisma.user.findFirst.mockResolvedValueOnce(accountRow());
+    prisma.tenant.findUnique.mockResolvedValueOnce({ ...TENANT, isActive: false });
 
     await expect(refreshTokens(keyStore, prisma, 'raw-refresh-token-value')).rejects.toThrow(
       /invalid refresh token/i
@@ -170,9 +184,8 @@ describe('refreshTokens', () => {
   });
 
   it('drops an expired session instead of rotating it', async () => {
-    prisma.session.findFirst.mockResolvedValueOnce(
-      sessionRow({ expiresAt: new Date(Date.now() - 1000) })
-    );
+    prisma.session.findFirst.mockResolvedValueOnce(sessionOnly({ expiresAt: new Date(Date.now() - 1000) }));
+    prisma.user.findFirst.mockResolvedValueOnce(accountRow());
 
     await expect(refreshTokens(keyStore, prisma, 'raw-refresh-token-value')).rejects.toThrow(
       /invalid refresh token/i

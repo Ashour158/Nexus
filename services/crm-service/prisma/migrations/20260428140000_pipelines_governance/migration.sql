@@ -47,18 +47,29 @@ DO $$ BEGIN
     FOREIGN KEY ("pipelineId") REFERENCES "Pipeline"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
+-- FieldPermission: this block used to describe a shape the datamodel does not
+-- have (objectType / fieldName / allowedRoles). The datamodel, and therefore
+-- 00000000000000_init, carries module / field / roleName / canRead / canEdit /
+-- deletedAt, so the two index statements below referenced a column that does
+-- not exist and the whole migration died on 'column "objectType" does not
+-- exist' - before any of the ALTERs above it could be checked. Restated in the
+-- datamodel's shape. Safe on an existing database: every statement is guarded
+-- and every object here was already created by 00000000000000_init.
 CREATE TABLE IF NOT EXISTS "FieldPermission" (
     "id" TEXT NOT NULL,
     "tenantId" TEXT NOT NULL,
-    "objectType" TEXT NOT NULL,
-    "fieldName" TEXT NOT NULL,
-    "allowedRoles" JSONB NOT NULL,
+    "module" TEXT NOT NULL,
+    "field" TEXT NOT NULL,
+    "roleName" TEXT NOT NULL,
+    "canRead" BOOLEAN NOT NULL DEFAULT true,
+    "canEdit" BOOLEAN NOT NULL DEFAULT true,
+    "deletedAt" TIMESTAMP(3),
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT "FieldPermission_pkey" PRIMARY KEY ("id")
 );
-CREATE UNIQUE INDEX IF NOT EXISTS "FieldPermission_tenantId_objectType_fieldName_key"
-  ON "FieldPermission"("tenantId", "objectType", "fieldName");
-CREATE INDEX IF NOT EXISTS "FieldPermission_tenantId_objectType_idx" ON "FieldPermission"("tenantId", "objectType");
+CREATE UNIQUE INDEX IF NOT EXISTS "FieldPermission_tenantId_module_field_roleName_key"
+  ON "FieldPermission"("tenantId", "module", "field", "roleName");
+CREATE INDEX IF NOT EXISTS "FieldPermission_tenantId_module_idx" ON "FieldPermission"("tenantId", "module");
 
 CREATE TABLE IF NOT EXISTS "ValidationRule" (
     "id" TEXT NOT NULL,

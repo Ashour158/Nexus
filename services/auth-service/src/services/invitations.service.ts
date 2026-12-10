@@ -4,10 +4,12 @@ import {
   BusinessRuleError,
   ConflictError,
   NotFoundError,
-  runCrossTenant,
   ValidationError,
 } from '@nexus/service-utils';
 import { hashPassword, validatePasswordStrength } from '@nexus/security';
+import { runInTenantScope } from '@nexus/service-utils';
+import { withInviteToken } from '../lib/email-scope.js';
+import { rawLookupClientForRoutes } from '../lib/raw-lookup-client.js';
 import { TOPICS } from '@nexus/kafka';
 import type { AuthPrisma } from '../prisma.js';
 import type { JwksKeyStore } from '../lib/jwt.js';
@@ -394,19 +396,39 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
         throw new ValidationError('This invitation link is not valid');
       }
       const at = now();
-      const row = (await runCrossTenant('invitation preview resolves the tenant from the token', () =>
-        deps.prisma.invitation.findUnique({
-          where: { tokenHash: hashToken(token) },
-          include: { tenant: { select: { name: true, slug: true } } },
+      // The token is the credential: the policy admits exactly the invitation
+      // whose hash it names, and the tenant comes from that row.
+      // Two bound steps, the same shape as the reset path: the invitation is
+      // admitted by the token hash the caller presented, and the workspace behind it
+      // by the tenant that row names. The tenant include used to ride inside the
+      // token-bound transaction, where the Tenant policies admit nothing, so
+      // row.tenant came back null and the preview threw.
+      const invitation = (await withInviteToken(
+        rawLookupClientForRoutes(deps.prisma),
+        hashToken(token),
+        (tx) => tx.invitation.findUnique({ where: { tokenHash: hashToken(token) } })
+      )) as unknown as InvitationRow | null;
+
+      if (!invitation) throw new NotFoundError('Invitation', 'token');
+
+      const tenant = await runInTenantScope({ tenantId: invitation.tenantId }, () =>
+        deps.prisma.tenant.findUnique({
+          where: { id: invitation.tenantId },
+          select: { name: true, slug: true },
         })
-      )) as unknown as (InvitationRow & { tenant: { name: string; slug: string } }) | null;
+      );
+      if (!tenant) throw new NotFoundError('Tenant', invitation.tenantId);
+
+      const row = { ...invitation, tenant };
 
       if (!row) throw new NotFoundError('Invitation', 'token');
       const status = invitationStatus(row, at);
       if (status === 'REVOKED') {
         throw new BusinessRuleError('This invitation was withdrawn. Ask the person who invited you for a new one.');
       }
-      const alreadyMember = Boolean(await findMember(row.tenantId, row.email));
+      const alreadyMember = Boolean(
+        await runInTenantScope({ tenantId: row.tenantId }, () => findMember(row.tenantId, row.email))
+      );
 
       return {
         organisationName: row.tenant.name,
@@ -443,14 +465,29 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
       const at = now();
       const tokenHash = hashToken(input.token);
 
-      const created = await runCrossTenant('invitation acceptance resolves the tenant from the token', () =>
-        deps.prisma.$transaction(async (tx) => {
+      // One transaction: the token is bound first (so the invitation is visible),
+      // then the tenant the invitation names is bound for everything after it.
+      // Both settings are transaction-local, so neither survives the commit.
+      const raw = rawLookupClientForRoutes(deps.prisma);
+      const created = await raw.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(
+          `SELECT set_config($1, $2, true)`,
+          'app.invite_token',
+          tokenHash
+        );
+        {
           const row = (await tx.invitation.findUnique({
             where: { tokenHash },
             include: { tenant: { select: { id: true, slug: true, name: true } } },
           })) as unknown as (InvitationRow & { tenant: { id: string; slug: string; name: string } }) | null;
 
           if (!row) throw new NotFoundError('Invitation', 'token');
+
+          await tx.$executeRawUnsafe(
+            `SELECT set_config($1, $2, true)`,
+            'app.current_tenant_id',
+            row.tenantId
+          );
 
           const status = invitationStatus(row, at);
           if (status === 'REVOKED') {
@@ -527,8 +564,8 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
           });
 
           return { user, tenantSlug: row.tenant.slug };
-        })
-      );
+        }
+      });
 
       // Sign the new member in with the password they just chose. Reusing the
       // login path means MFA policy, last-login bookkeeping and token issuance

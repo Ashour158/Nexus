@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
-import { requirePortalSession } from '../lib/portal-session-guard.js';
+import { inPortalScope, requirePortalSession } from '../lib/portal-session-guard.js';
 import type { createPortalAccountService } from '../services/portal-account.service.js';
 
 /**
@@ -12,6 +12,12 @@ import type { createPortalAccountService } from '../services/portal-account.serv
  *    SESSION bearer token (verified here, distinct from the end-user JWT).
  *  - Admin (`/api/v1/portal/users`, end-user JWT + SETTINGS perm): provision /
  *    invite / list / disable portal users.
+ *
+ * TENANT BINDING. Login and invite-accept read one row through a read-only pin
+ * (the email, the invite token) because no tenant exists yet; the service binds
+ * the tenant that row carries for everything after it. Every session-guarded
+ * route below binds the session's tenant with `inPortalScope` before it touches
+ * the database, so the policies have something to match.
  */
 export async function registerPortalAccountRoutes(
   app: FastifyInstance,
@@ -21,10 +27,25 @@ export async function registerPortalAccountRoutes(
   app.post('/portal/auth/login', async (request, reply) => {
     const body = z.object({ email: z.string().email(), password: z.string().min(1) }).parse(request.body);
     const result = await account.login(body.email, body.password);
-    if (!result) {
+    if (!result.ok) {
+      // Ambiguous address: an email is unique per tenant, not globally, and the
+      // login lookup refuses to pick one portal for the person. Distinct from a
+      // wrong password on purpose -- a 401 here would have the user resetting a
+      // password that was never the problem.
+      if (result.code === 'AMBIGUOUS_ACCOUNT') {
+        return reply.code(409).send({
+          success: false,
+          error: {
+            code: 'AMBIGUOUS_ACCOUNT',
+            message:
+              'More than one portal account uses this email address. Open the portal link your account manager sent you to sign in to the right one.',
+            requestId: request.id,
+          },
+        });
+      }
       return reply.code(401).send({ success: false, error: { code: 'INVALID_CREDENTIALS', message: 'Invalid email or password', requestId: request.id } });
     }
-    return reply.send({ success: true, data: result });
+    return reply.send({ success: true, data: result.data });
   });
 
   // Invite acceptance is performed by the (as-yet unauthenticated) external
@@ -44,7 +65,7 @@ export async function registerPortalAccountRoutes(
   app.get('/portal/me', async (request, reply) => {
     const session = requirePortalSession(request, reply);
     if (!session) return;
-    const me = await account.me(session);
+    const me = await inPortalScope(session, () => account.me(session));
     if (!me) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Portal user not found', requestId: request.id } });
     return reply.send({ success: true, data: me });
   });
@@ -53,32 +74,32 @@ export async function registerPortalAccountRoutes(
   app.get('/portal/quotes', async (request, reply) => {
     const session = requirePortalSession(request, reply);
     if (!session) return;
-    return reply.send({ success: true, data: await account.listQuotes(session) });
+    return reply.send({ success: true, data: await inPortalScope(session, () => account.listQuotes(session)) });
   });
 
   app.get('/portal/orders', async (request, reply) => {
     const session = requirePortalSession(request, reply);
     if (!session) return;
-    return reply.send({ success: true, data: await account.listOrders(session) });
+    return reply.send({ success: true, data: await inPortalScope(session, () => account.listOrders(session)) });
   });
 
   app.get('/portal/invoices', async (request, reply) => {
     const session = requirePortalSession(request, reply);
     if (!session) return;
-    return reply.send({ success: true, data: await account.listInvoices(session) });
+    return reply.send({ success: true, data: await inPortalScope(session, () => account.listInvoices(session)) });
   });
 
   app.get('/portal/tickets', async (request, reply) => {
     const session = requirePortalSession(request, reply);
     if (!session) return;
-    return reply.send({ success: true, data: await account.listTickets(session) });
+    return reply.send({ success: true, data: await inPortalScope(session, () => account.listTickets(session)) });
   });
 
   app.post('/portal/quotes/:id/accept', async (request, reply) => {
     const session = requirePortalSession(request, reply);
     if (!session) return;
     const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
-    const result = await account.acceptQuote(session, id);
+    const result = await inPortalScope(session, () => account.acceptQuote(session, id));
     if (!result.ok) {
       const status = result.code === 'FORBIDDEN' ? 403 : 502;
       return reply.code(status).send({ success: false, error: { code: result.code, message: result.message, requestId: request.id } });

@@ -34,33 +34,40 @@ image makes `POSTGRES_USER` a **superuser**, and superusers bypass every policy.
 
 ### Why it is not forcing yet
 
-`FORCE ROW LEVEL SECURITY` is opt-in (`scripts/db/apply-rls.sh --enforce`)
-because it needs two things that are not in place across all 35 services:
-
-1. **The app must connect as `nexus_app`**, not as the owner/superuser. One
-   connection-string change per service, coordinated with the deploy.
-2. **Every transaction that touches tenant data must set
+`FORCE ROW LEVEL SECURITY` is opt-in (`scripts/db/apply-rls.sh --enforce`), and
+so is installing the policies at all (`NEXUS_RLS_POSTURE` in
+`scripts/prod/deploy.sh`), because one thing is still not in place across most of
+the 35 services: **every transaction that touches tenant data must set
    `app.current_tenant_id`.** With PgBouncer in transaction pooling mode a bare
    `SET` can land on a different backend than the query, so the setting has to be
-   `SET LOCAL` inside the same transaction. `withTenantSession()` in
-   `@nexus/security` does that:
+   `SET LOCAL` inside the same transaction. `createTenantScopedClient` in
+   `@nexus/service-utils` does that: every query it runs opens a transaction and
+   binds the setting first, from the request scope (`runInTenantScope`) or from
+   whatever a public path resolved before it touched a tenant row.
 
    ```ts
-   import { withTenantSession } from '@nexus/security';
+   import { createTenantScopedClient, runInTenantScope } from '@nexus/service-utils';
 
-   await withTenantSession(prisma, { tenantId }, async (tx) => {
-     return tx.deal.findMany();      // only this tenant's rows, by policy
-   });
+   const scoped = createTenantScopedClient(prisma);
+
+   await runInTenantScope({ tenantId, userId }, () =>
+     scoped.deal.findMany()          // only this tenant's rows, by policy
+   );
    ```
 
    Do **not** wrap individual Prisma calls in their own transaction to get this:
    a nested `$transaction` inside a service's existing transaction does not see
    that transaction's uncommitted writes, and it deadlocks under a small pool.
 
-Turning on `--enforce` before both are done has one of two outcomes: nothing
-changes (still connecting as the owner), or every list in the product comes back
-empty (policies active, setting absent). That is why it is a separate,
-deliberate step rather than part of the default apply.
+The application already connects as `nexus_app`: every service `DATABASE_URL` in
+`docker-compose.yml` is built from `POSTGRES_APP_USER`, and
+`scripts/prod/secrets-init.sh` writes `nexus_app`. Nothing needs a
+connection-string change, which also means there is no configuration in which the
+services quietly run as the owner. What `ENABLE ROW LEVEL SECURITY` does on its
+own is bind that non-owner role: install the policies before the tenant session
+is wired and every list in the product comes back empty. `FORCE` only extends the
+policies to the table owner, and changes nothing for `nexus_app`. That is why
+both are separate, deliberate steps rather than part of a default apply.
 
 ### Rollout order (all four, in this order)
 
@@ -68,9 +75,10 @@ deliberate step rather than part of the default apply.
 # 1. policies + role, no forcing
 scripts/db/apply-rls.sh --database "$CRM_DATABASE_URL"
 
-# 2. put the generated nexus_app password in the secret store, point the
-#    service's DATABASE_URL at nexus_app, and set the tenant session in every
-#    transaction that touches tenant data (withTenantSession)
+# 2. put the generated nexus_app password in the secret store (the service
+#    DATABASE_URLs already name nexus_app; the password is the missing half),
+#    and set the tenant session in every transaction that touches tenant data
+#    (createTenantScopedClient / runInTenantScope)
 
 # 3. prove the policies behave, against a real server
 scripts/db/verify-rls.sh --admin-url "$PG_ADMIN_URL"
@@ -82,17 +90,38 @@ scripts/db/apply-rls.sh --enforce --database "$CRM_DATABASE_URL"
 `apply-rls.sh` verifies its own work from the catalog and exits non-zero if the
 result is not what it claims (policy count, forced count, role privileges).
 
+Both steps decide the posture per database: `--database URL=policies` for a
+one-off run, or a posture file (`<posture> <database name>` per line) that the
+deploy reads. `scripts/db/posture.sh` is the single place that resolves it, and
+`scripts/prod/verify-rls-posture.sh` reconciles each database against its own
+posture, not against one flag for the fleet. Moving one database at a time is
+the point: a database can reach `enforced` while its neighbour is still at
+`role-only`, and the gate will hold each to what it was told.
+
 ### Cross-tenant work
 
-Background sweeps, relayers and retention jobs legitimately span tenants. They
-must declare it:
+Background sweeps, relayers and retention jobs legitimately span tenants. The
+mechanism is a database object, never a setting: a policy keyed on a session
+marker is a policy the application can switch off itself.
 
-```ts
-await withCrossTenantSession(prisma, 'rotten-deal sweep runs across all tenants', fn);
-```
+- A read that must span tenants gets a `SECURITY DEFINER` function with a fixed
+  `search_path`, `REVOKE`d from `PUBLIC` and granted to the roles that need it.
+- A background worker that must span tenants gets a permissive policy bound to a
+  dedicated role it alone connects as: `outbox-relay` reads across tenants as
+  `nexus_relay`, which is `NOBYPASSRLS` and owns nothing, and one permissive
+  policy per outbox table, granted to that role alone, lets it see every row of
+  those tables and nothing else. See the runbook section "The one cross-tenant
+  role".
 
-Inside that transaction the policy allows every row. `grep -r withCrossTenantSession`
-is the complete list of places that can see more than one tenant.
+`withCrossTenantSession` and `withTenantSession` are gone from `@nexus/security`,
+and so are `app.cross_tenant` and the `nexus_cross_tenant()` policies that read
+it: `20261211180000_remove_cross_tenant_escape_hatch` recreates every
+`tenant_isolation` policy without the disjunct and drops the function, and
+`apply-rls.sh` applies it in every posture. Nothing in production called the
+helper: the sweeps use `runCrossTenant`, an in-process flag that stops the Prisma
+extension adding `where: { tenantId }` and never touches the database. Those
+sweeps are named in `cross-tenant-escape-hatch-inventory.md`, and each needs one
+of the two mechanisms above before its database is enforced.
 
 ## 3. Audit immutability
 

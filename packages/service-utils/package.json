@@ -26,6 +26,10 @@
       "import": "./dist/prisma-tenant.js",
       "types": "./dist/prisma-tenant.d.ts"
     },
+    "./testing": {
+      "import": "./dist/testing/pinned-lookup-contract.js",
+      "types": "./dist/testing/pinned-lookup-contract.d.ts"
+    },
     "./request-context": {
       "import": "./dist/request-context.js",
       "types": "./dist/request-context.d.ts"

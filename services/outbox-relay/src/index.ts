@@ -8,6 +8,7 @@ import {
   registerHealthRoutes,
   EffectProbeRegistry,
   startService,
+  connectWithDeadline,
 } from '@nexus/service-utils';
 import { getKafkaClient } from '@nexus/kafka';
 import { PrismaClient } from '../../../node_modules/.prisma/outbox-relay-client/index.js';
@@ -43,6 +44,29 @@ const producer: Producer = kafka.producer({
   idempotent: true,
   transactionTimeout: 30_000,
   retry: { retries: 8, initialRetryTime: 100 },
+});
+
+/**
+ * Connect under a deadline rather than before listening.
+ *
+ * Before this, a broker that was not up made `producer.connect()` throw before
+ * `startService`, so the process never served: `restart: always` brought it back
+ * to throw again, /health never answered, the compose healthcheck never passed,
+ * `docker compose up -d --wait` failed and deploy.sh rolled back. On a first
+ * deploy there is nothing to roll back to, so the deploy did not complete.
+ *
+ * With the deadline the service listens immediately and keeps retrying in the
+ * background. The broker's real state goes on the health check below, so this
+ * does not turn "no broker" into "healthy" — it turns "no broker" into a service
+ * that is up, says so, and connects the moment the broker appears.
+ */
+const broker = await connectWithDeadline({
+  connect: () => producer.connect(),
+  deadlineMs: Number(process.env.KAFKA_CONNECT_DEADLINE_MS ?? 5_000),
+  retryInitialDelayMs: Number(process.env.KAFKA_CONNECT_RETRY_INITIAL_MS ?? 500),
+  retryMaxDelayMs: Number(process.env.KAFKA_CONNECT_RETRY_MAX_MS ?? 30_000),
+  label: 'kafka producer',
+  log: app.log,
 });
 
 const services = serviceConfigs.map((cfg) => ({
@@ -82,6 +106,8 @@ const relay = new OutboxRelay({
   maxRetries: config.MAX_RETRIES,
   dlqEnabled: config.DLQ_ENABLED === 'true',
   effectProbes,
+  skipProducerConnect: true,
+  isBrokerReady: () => broker.state === 'connected',
 });
 
 effectProbes.registerEngine('dlq', async () => {
@@ -99,7 +125,23 @@ const dlqReplay = new DLQReplay({
 });
 
 registerHealthRoutes(app, 'outbox-relay', [
-  async () => checkKafka(kafka),
+  // The broker's real state, not a bare checkKafka on a connection this process
+  // may never have made. While the deadline is still retrying, /health says so
+  // instead of probing a socket that is not there and reporting a timeout as the
+  // only evidence.
+  async () => {
+    if (broker.state !== 'connected') {
+      return {
+        name: 'kafka',
+        ok: false,
+        message:
+          broker.state === 'stopped'
+            ? 'kafka producer stopped'
+            : `kafka unreachable after ${broker.attempts} attempt(s); retrying in the background`,
+      };
+    }
+    return checkKafka(kafka);
+  },
   ...relay.getServiceConnections().map((svc) => async () => {
     const result = await checkDatabase(svc.prisma);
     return { ...result, name: `db-${svc.name}` };
@@ -111,7 +153,6 @@ app.addHook('onClose', async () => {
   await dlqReplay.stop();
 });
 
-await producer.connect();
 await relay.start();
 await dlqReplay.start();
 

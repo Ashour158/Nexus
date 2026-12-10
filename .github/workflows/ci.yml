@@ -8,9 +8,14 @@ on:
   pull_request:
     branches: [main, develop]
 
+# On main every commit must get a complete run of its own. Grouping main by ref
+# alone with cancel-in-progress: true means each merge kills the previous
+# commit's verification mid-flight, so a commit that was never built can look
+# fine because nothing finished disagreeing with it. Pull requests still cancel,
+# because a new push to a branch genuinely supersedes the old one.
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   # Node 22: @sparticuz/chromium needs >=22.17 and posthog-node >=22.22;
@@ -21,10 +26,32 @@ env:
   PNPM_VERSION: '9.1.0'
 
 jobs:
+  # The lockfile gate. `pnpm install --frozen-lockfile` is the first step of
+  # every job, so a stale lockfile used to surface in whichever job happened to
+  # report first — once, as an accessibility failure, which sent people looking
+  # at axe. Here it fails by name before anything else starts, and every job
+  # that installs waits on it.
+  install:
+    name: Lockfile / install
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
   quality:
     name: Lint & Typecheck
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    needs: install
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -44,6 +71,10 @@ jobs:
         run: pnpm lint
       - name: Typecheck
         run: pnpm typecheck
+      # The event contract is a shape agreement between services that no
+      # typechecker sees across process boundaries.
+      - name: Event contract suite
+        run: pnpm events:test
       - name: Event contract guard
         run: pnpm events:check
 
@@ -51,6 +82,7 @@ jobs:
     name: Accessibility (jsx-a11y)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    needs: install
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -77,6 +109,9 @@ jobs:
     # ubuntu-latest when Playwright is upgraded.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # Waits on the lockfile gate and on the web build, which is where a broken
+    # web build now fails by name instead of here.
+    needs: [install, build-web]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -90,21 +125,14 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Install Playwright browser (chromium)
         run: pnpm --filter @nexus/web exec playwright install --with-deps chromium
-      # apps/web imports @nexus/validation (zod schemas) as a value, so the
-      # workspace package dists must exist before `next build` resolves them
-      # (same reason the web Dockerfile builds ./packages/** first).
-      - name: Build workspace packages
-        run: pnpm --filter "./packages/**" run build
-      # Build the web app once; the a11y run serves this production build via
-      # Playwright's webServer (PLAYWRIGHT_WEB_SERVER_CMD=pnpm start below).
-      - name: Build web app
-        run: pnpm --filter @nexus/web build
-        env:
-          NODE_ENV: production
-          NEXT_TELEMETRY_DISABLED: 1
-          # 173 routes need more than 2.5 GB of heap; below this the build dies
-          # with a V8 mark-compact failure, an OOM kill, or SIGABRT.
-          NODE_OPTIONS: --max-old-space-size=4096
+      # The build itself is "Build (web)" now. This job downloads the result and
+      # serves it with `pnpm start` below, so a build failure never arrives
+      # dressed as an accessibility failure.
+      - name: Download the web build
+        uses: actions/download-artifact@v4
+        with:
+          name: web-next
+          path: apps/web/.next
       # Runtime WCAG 2 A/AA gate: injects axe-core into the running app and
       # asserts zero violations on the login + core authenticated routes.
       # Only the a11y spec runs, only on chromium (the browser installed above).
@@ -122,17 +150,69 @@ jobs:
         with:
           name: playwright-a11y-report
           path: apps/web/playwright-report
+          if-no-files-found: error
           retention-days: 7
 
   test:
     name: Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    # The full suite (133 files) runs with ZERO external infrastructure —
-    # every dependency is mocked or env-guarded. Do not add service
-    # containers back here; a test that needs live infra belongs behind
-    # TEST_INFRA=1, not in this gate.
+    timeout-minutes: 20
+    # Tests is in main's required checks, so it is the one place a failure has to
+    # surface for the jobs that run on every pull request and block nothing on
+    # their own: Lockfile / install, Build Packages, Build (web) and Security
+    # Scan. If the web app does not build, the product does not run, and until now
+    # that would have merged on the strength of Tests alone.
+    #
+    # Build Packages is in the list as well as Security Scan, not instead of it.
+    # Security Scan needs Build Packages, so when Build Packages fails GitHub
+    # SKIPS the scan - and a skipped job in needs is not a failure, so Tests would
+    # have run and passed on the strength of a build that never happened. Build
+    # Packages is required in its own right, so the merge was blocked anyway, but
+    # Tests should not be the job that says everything is fine when it is not.
+    #
+    # The `if` is the load-bearing half. Without it, `needs` turns a failed
+    # upstream job into a SKIPPED Tests, and GitHub counts a job skipped by a
+    # condition as SUCCESS for required checks - so a broken web build would have
+    # merged with Tests showing green and never having run. `!cancelled()` runs
+    # Tests whenever the run was not cancelled, whatever the neighbours did, and
+    # the first step below then fails on their behalf.
+    needs: [install, build, build-web, security-scan]
+    if: ${{ !cancelled() }}
+    # Most of the suite is mocked or env-guarded, but the database-backed
+    # suites gate themselves on a URL and call describe.skip without one:
+    # tenant isolation, the revenue reports and the cross-service harnesses.
+    # They used to skip on every run, and a suite that skips in CI is not a
+    # suite. They get a real Postgres here instead. Anything that needs live
+    # Kafka or Redis still belongs behind TEST_INFRA=1.
+    services:
+      postgres:
+        # 16 matches the local dev compose file. Pin the major version: a silent
+        # major bump changes planner behaviour under the reports' SQL.
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: nexus
+        ports:
+          - 5432:5432
+        # Without a health check the first psql races the server's startup and
+        # the job fails with "connection refused" on a healthy container.
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
+      # Runs first, and fails the required job when a job Tests needs did not
+      # succeed. This is what makes needs: mean something to branch protection.
+      # A skipped upstream is deliberately NOT treated as a failure here, because
+      # a job that legitimately skips must not redden Tests - which is why Build
+      # Packages is in needs directly rather than relied on through Security Scan.
+      - name: Upstream jobs succeeded (install, build, build-web, security-scan)
+        if: ${{ always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+        run: |
+          echo "::error::an upstream job did not succeed: ${{ join(needs.*.result, ', ') }}. Failing here because Tests is a required check and a skipped required job does not block a merge."
+          exit 1
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
         with:
@@ -150,29 +230,318 @@ jobs:
         run: pnpm db:generate
       - name: Build workspace packages
         run: pnpm --filter "./packages/**" run build
+      # docker-compose.prod.yml decides whether a deploy completes on the 17th,
+      # and nothing in CI parsed it until this step existed.
+      #
+      # It is validated as the project the deploy actually runs, not as a file on
+      # its own. docker-compose.prod.yml is an override: it sets restart,
+      # healthchecks and limits on top of docker-compose.yml, and five services
+      # (postgres, redis, keycloak, pgbouncer, otel-collector) get their image or
+      # build context from the base file. Compose rejects an override on its own
+      # with "service X has neither an image nor a build context", which is true
+      # and irrelevant: nothing deploys that file alone.
+      #
+      # The file list is not written down here. It is read from
+      # scripts/prod/target.sh, the same array deploy.sh passes to every compose
+      # call, so this check cannot validate a different project than the one that
+      # ships and it stays correct if the target or the file list changes.
+      #
+      # The values below are placeholders, not secrets, and nothing is started
+      # with them. They are set rather than left unset because compose renders an
+      # unset variable as a blank string: a missing one would let a genuine
+      # interpolation mistake pass as a green. The list is derived from the
+      # merged project (base + prod), which is one variable longer than the prod
+      # file alone: ENCRYPTION_MASTER_KEY comes from the base file.
+      - name: Validate the production compose project
+        env:
+          POSTGRES_PASSWORD: ci-not-a-secret
+          REDIS_PASSWORD: ci-not-a-secret
+          JWT_SECRET: ci-not-a-secret-not-used-because-nothing-starts
+          MINIO_ROOT_PASSWORD: ci-not-a-secret
+          KEYCLOAK_ADMIN_PASSWORD: ci-not-a-secret
+          APOLLO_KEY: ci-not-a-secret
+          ENCRYPTION_MASTER_KEY: ci-not-a-secret
+        run: |
+          set -euo pipefail
+          # The three secret files docker-compose.prod.yml points at. They are
+          # gitignored, so creating them leaves the checkout clean. Compose
+          # resolves these paths while rendering.
+          mkdir -p secrets
+          for f in jwt_secret postgres_password redis_password; do
+            : > "secrets/$f.txt"
+          done
+          # Same files, same profile, as scripts/prod/lib.sh's nexus_compose.
+          # shellcheck source=scripts/prod/target.sh
+          . scripts/prod/target.sh
+          NEXUS_COMPOSE_PROFILE="${NEXUS_COMPOSE_PROFILE:-prod}"
+          docker compose "${NEXUS_TARGET_COMPOSE_FILES[@]}" --profile "$NEXUS_COMPOSE_PROFILE" config -q
+
+      - name: Render the cold-start gate configuration
+        run: bash scripts/ci/cold-start-gate.sh --tag "$GITHUB_SHA" --check-config
+
       # A literal fallback secret in a workflow file is a secret everyone can
       # read. Generate one per run instead, and still prefer a real repository
       # secret when one is configured.
       - name: Generate ephemeral test secret
         id: jwt
         run: echo "secret=$(openssl rand -hex 32)" >> "$GITHUB_OUTPUT"
+      - name: Create test databases and the isolation probe role
+        env:
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: postgres
+        run: |
+          set -euo pipefail
+          for db in nexus_crm nexus_knowledge nexus_ticket nexus_isolation nexus_auth nexus_reporting; do
+            psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db" || true
+          done
+          # tests/tenant-isolation connects twice: once as the owner and once as
+          # a non-owner role, and asserts the second sees only its own tenant.
+          # The role needs CREATEDB-free rights but full DML on the probe table.
+          psql -v ON_ERROR_STOP=1 -d nexus_isolation <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_isolation_probe') THEN
+              CREATE ROLE nexus_isolation_probe LOGIN PASSWORD 'probe-password';
+            END IF;
+          END
+          $$;
+          GRANT ALL ON SCHEMA public TO nexus_isolation_probe;
+          SQL
+      - name: Apply service schemas to the test databases
+        env:
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: postgres
+        run: |
+          set -euo pipefail
+          # Each schema names its own env var (env("CRM_DATABASE_URL") and so on),
+          # so DATABASE_URL alone leaves prisma with "Environment variable not
+          # found" and the step fails before a single table is created.
+          CRM_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_crm" \
+            pnpm --filter @nexus/crm-service exec prisma db push --skip-generate
+          KNOWLEDGE_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_knowledge" \
+            pnpm --filter @nexus/knowledge-service exec prisma db push --skip-generate
+          TICKET_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_ticket" \
+            pnpm --filter @nexus/ticket-service exec prisma db push --skip-generate
+      - name: Apply the auth schema and its policies
+        env:
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: postgres
+        run: |
+          set -euo pipefail
+          # auth is applied with migrate deploy rather than db push, because its
+          # row level security policies live in the migration chain. db push
+          # would create the tables and silently leave the boundary untested.
+          AUTH_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_auth" \
+            pnpm --filter @nexus/auth-service exec prisma migrate deploy
+      - name: Apply tenant isolation to the auth database
+        env:
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: postgres
+        run: |
+          set -euo pipefail
+          # migrate deploy installs the policy; it does not enable row level
+          # security, and a policy on a table with RLS off enforces nothing.
+          # This is the same script deploy.sh runs, so the suite measures the
+          # posture a real deploy would have rather than one CI invented.
+          # The posture is named, not inherited. apply-rls.sh refuses a database
+          # whose posture nobody declared, because the point of per-database
+          # posture is that no database silently inherits the fleet default.
+          # `policies` is the state the services see: they connect as nexus_app,
+          # a non-owner, and so does the isolation probe below. `enforced` would
+          # add FORCE, which binds only the table owner, and no service is the
+          # owner.
+          scripts/db/apply-rls.sh --skip-role --posture policies \
+            --database "postgresql://postgres:postgres@127.0.0.1:5432/nexus_auth"
+          # Assert the catalog directly, before any test runs. A policy on a
+          # table with RLS off is decoration, and that is exactly what the auth
+          # email lookup migration shipped: the suite found it as five assertion
+          # failures. Here it fails by table name, in one line, before the suite.
+          offenders="$(psql -v ON_ERROR_STOP=1 -d nexus_auth -tAc "
+            SELECT coalesce(string_agg(c.relname, ', '), '') FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind = 'r' AND n.nspname = 'public' AND c.relrowsecurity = false
+              AND EXISTS (SELECT 1 FROM pg_policies p
+                          WHERE p.schemaname = 'public' AND p.tablename = c.relname)
+          ")"
+          if [ -n "$offenders" ]; then
+            echo "row level security is OFF on tables that carry a policy: $offenders" >&2
+            exit 1
+          fi
+          user_rls="$(psql -v ON_ERROR_STOP=1 -d nexus_auth -tAc "
+            SELECT relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relname = 'User'
+          ")"
+          if [ "$user_rls" != "t" ]; then
+            echo 'row level security is NOT enabled on "User" (relrowsecurity='"$user_rls"')' >&2
+            exit 1
+          fi
+          # The isolation suite connects a second time as this non-owner role,
+          # because RLS is invisible to the table owner. Without these grants the
+          # suite fails on permission denied rather than on the policy.
+          psql -v ON_ERROR_STOP=1 -d nexus_auth <<'SQL'
+          GRANT USAGE ON SCHEMA public TO nexus_isolation_probe;
+          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO nexus_isolation_probe;
+          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO nexus_isolation_probe;
+          SQL
       - name: Run tests
-        run: pnpm test
+        run: |
+          set -euo pipefail
+          # A suite that skips itself reports the same green as a suite that
+          # passed, and five suites here gate on a database URL and call
+          # describe.skip without one: tenant isolation, auth isolation, the
+          # revenue reports, the cross-service harnesses and knowledge search.
+          # A policy guard that filters to the configured connection strings
+          # makes it worse: it reports "2 passed" while checking 3 of the 5
+          # databases, so the run looks narrower than it is rather than broken.
+          # Assert the five databases this job provides, by name, before
+          # anything runs.
+          declare -A TEST_DB=(
+            [nexus_auth]="${AUTH_TEST_ISOLATION_DATABASE_URL:-}"
+            [nexus_crm]="${NEXUS_TEST_CRM_DATABASE_URL:-}"
+            [nexus_knowledge]="${NEXUS_TEST_KNOWLEDGE_DATABASE_URL:-}"
+            [nexus_ticket]="${NEXUS_TEST_TICKET_DATABASE_URL:-}"
+            [nexus_isolation]="${NEXUS_TEST_ISOLATION_DATABASE_URL:-}"
+          )
+          missing=""
+          for db in nexus_auth nexus_crm nexus_knowledge nexus_ticket nexus_isolation; do
+            url="${TEST_DB[$db]:-}"
+            if [ -z "$url" ]; then
+              missing="$missing $db(no URL for it)"
+              continue
+            fi
+            case "${url%%\?*}" in
+              */"$db") ;;
+              *) missing="$missing $db(the URL names ${url##*/})" ;;
+            esac
+            on_server="$(PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -tAc \
+              "select 1 from pg_database where datname = '$db'")"
+            if [ "$on_server" != "1" ]; then
+              missing="$missing $db(not on the server)"
+            fi
+          done
+          for var in NEXUS_TEST_ISOLATION_APP_DATABASE_URL \
+                     AUTH_TEST_ISOLATION_APP_DATABASE_URL \
+                     NEXUS_TEST_ISOLATION_APP_PASSWORD \
+                     CRM_REPORTING_TEST_URL; do
+            if [ -z "${!var:-}" ]; then
+              missing="$missing $var(empty)"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::the Tests job cannot see databases its suites need:$missing. Those suites skip themselves when a URL is missing, so this job would pass having tested less than it claims." >&2
+            exit 1
+          fi
+          echo "five databases configured and present: nexus_auth nexus_crm nexus_knowledge nexus_ticket nexus_isolation"
+          pnpm test
         env:
           NODE_ENV: test
           JWT_SECRET: ${{ secrets.CI_JWT_SECRET || steps.jwt.outputs.secret }}
-      - name: Upload coverage
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage-report
-          path: '**/coverage/**'
-          retention-days: 7
+          NEXUS_TEST_CRM_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_crm
+          NEXUS_TEST_KNOWLEDGE_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_knowledge
+          NEXUS_TEST_TICKET_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_ticket
+          NEXUS_TEST_ISOLATION_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_isolation
+          NEXUS_TEST_ISOLATION_APP_DATABASE_URL: postgresql://nexus_isolation_probe:probe-password@127.0.0.1:5432/nexus_isolation
+          NEXUS_TEST_ISOLATION_APP_PASSWORD: probe-password
+          # auth's isolation suite reads these two names, not the NEXUS_TEST_*
+          # ones above, so without them it skips itself and reports "no database
+          # configured" while a database is right there.
+          AUTH_TEST_ISOLATION_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_auth
+          AUTH_TEST_ISOLATION_APP_DATABASE_URL: postgresql://nexus_isolation_probe:probe-password@127.0.0.1:5432/nexus_auth
+          # The sales-reports integration suite provisions its own tables and
+          # skips itself unless it is given a database it may write to, so this
+          # is the whole fix: a database and the variable it reads.
+          CRM_REPORTING_TEST_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_reporting
+      # The verification script is a gate only if something runs it. Its output
+      # had only ever come from a machine where the packages were already built;
+      # the build step above is what makes this a real step.
+      #
+      # It creates and drops nexus_verify_* databases and roles on the admin URL
+      # below, so that URL must always be this job's disposable service
+      # container, never a real database.
+      - name: Verify tenant isolation (non-owner probe role)
+        run: scripts/verify-tenant-isolation.sh
+        env:
+          NEXUS_VERIFY_ADMIN_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+      # #105 and #107 add these. Plain bash, no install, a few seconds each: they
+      # test the scripts that decide which database an owner's data comes from and
+      # what an evidence record contains, which are exactly the kind of thing that
+      # goes wrong quietly.
+      #
+      # Each step fails with the name of the PR that adds its file rather than
+      # skipping. A step that passes because its file is missing is worse than no
+      # step at all, so until #105 and #107 land this job is red on purpose, and
+      # this change should land after them rather than before.
+      - name: Prod script tests (owner database URLs)
+        run: |
+          f=scripts/prod/__tests__/owner-db-urls.test.sh
+          if [ ! -f "$f" ]; then
+            echo "::error file=$f::missing - added by PR #105. This step fails rather than skips on purpose."
+            exit 1
+          fi
+          bash "$f"
+      - name: Prod script tests (evidence record)
+        run: |
+          f=scripts/prod/__tests__/evidence-record.test.sh
+          if [ ! -f "$f" ]; then
+            echo "::error file=$f::missing - added by PR #107. This step fails rather than skips on purpose."
+            exit 1
+          fi
+          bash "$f"
+      # The internal-call gate lives here rather than in its own workflow. A
+      # separate job cannot be added to main's required checks without repo-owner
+      # admin the connected account does not have, so as a job of its own it was
+      # advisory; Tests is required, so inside it the gate blocks. Same reasoning
+      # as the migration replay gate below, and the same end state: one place a
+      # red mesh-credential check can be seen.
+      #
+      # Plain Node, no dependencies, no install: about a second, and it cannot be
+      # blocked by a lockfile problem. It fails the build when a service sends
+      # INTERNAL_SERVICE_TOKEN as an Authorization: Bearer credential, which is
+      # always a bug - user-JWT routes answer 401, and callers that read a 401 as
+      # "no data" fail silently, which is how cadence emails stopped being sent.
+      - name: Internal-call gate (mesh token never as a Bearer credential)
+        run: node scripts/check-internal-calls.mjs --check
+      # The migration replay gate used to be its own job. It was never added to
+      # main's required checks, so it was advisory: a red gate blocked nothing.
+      # It runs here instead, inside a job that is already required, because a
+      # gate nobody has to pass is a log line.
+      #
+      # Every service's migration chain must build its own database from nothing
+      # and leave it at the shape its datamodel describes. The gate that came
+      # before this one checked crm-service only, so twenty-three chains that could
+      # not build a database at all were invisible for as long as it existed. One
+      # service deep is a demonstration, not a gate.
+      #
+      # The services that cannot do this today are named in
+      # scripts/db/migration-replay-allowlist.txt with the failing migration and
+      # the reason. That list is a burndown and can only shrink: a red service
+      # missing from it fails this job, and so does a listed service that has been
+      # fixed. Read the job log for the per-service table.
+      #
+      # It creates and drops a scratch database per service beside the admin URL
+      # below, so that URL must always be this job's disposable service container,
+      # never a real database.
+      - name: Replay every migration chain onto an empty database
+        env:
+          NEXUS_GATE_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+        run: scripts/db/migration-replay-gate.sh
+      # The coverage upload that stood here is gone. Nothing produces it - `pnpm
+      # test` passes no --coverage, and only two of the workspace configs define
+      # coverage settings at all - and nothing downloads it. It was a step whose
+      # entire purpose was to hand on an artifact that did not exist, reporting
+      # success with a warning. Collecting coverage is a separate change (it
+      # slows the suite); when it lands, its upload comes back with
+      # if-no-files-found: error like the others.
 
   build:
     name: Build Packages
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    needs: install
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -191,6 +560,9 @@ jobs:
         env:
           NODE_ENV: production
           NEXT_TELEMETRY_DISABLED: 1
+      # apps/web/.next/standalone is a hidden path too, so it was being dropped
+      # from this artifact without a warning: the step found the other two globs
+      # and reported success.
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -199,13 +571,70 @@ jobs:
             apps/web/.next/standalone
             services/*/dist
             packages/*/dist
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+  # The web build, on its own, for one reason: when it breaks, the failure must
+  # read as a build failure. It used to live inside the axe job, so a lockfile
+  # or build problem arrived as "Accessibility (axe runtime)" and cost a detour.
+  build-web:
+    name: Build (web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: install
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Generate Prisma clients
+        run: pnpm db:generate
+      # apps/web imports @nexus/validation (zod schemas) as a value, so the
+      # workspace package dists must exist before `next build` resolves them
+      # (same reason the web Dockerfile builds ./packages/** first).
+      - name: Build workspace packages
+        run: pnpm --filter "./packages/**" run build
+      - name: Build web app
+        run: pnpm --filter @nexus/web build
+        env:
+          NODE_ENV: production
+          NEXT_TELEMETRY_DISABLED: 1
+          # 173 routes need more than 2.5 GB of heap; below this the build dies
+          # with a V8 mark-compact failure, an OOM kill, or SIGABRT.
+          NODE_OPTIONS: --max-old-space-size=4096
+      # .next starts with a dot, and upload-artifact ignores hidden files unless
+      # include-hidden-files is set: with the default the artifact was empty and
+      # this step still passed, so the a11y job failed one job later on a
+      # download that could not have worked. Both keys are load-bearing - the
+      # first so there is something to upload, the second so an empty handoff
+      # fails here, in the job that owns the build, instead of downstream.
+      - name: Upload the web build
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-next
+          # The a11y job runs `next start`, which needs the server build, not the
+          # standalone copy (uploaded separately as dist) and not the incremental
+          # cache. Excluding both keeps the handoff to what the next job uses.
+          path: |
+            apps/web/.next
+            !apps/web/.next/cache
+            !apps/web/.next/standalone
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 3
 
   docker:
     name: Build & Push Docker Images
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: [quality, test, build]
+    needs: [install, quality, test, build]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     permissions:
       contents: read
@@ -217,9 +646,9 @@ jobs:
         # image builds fail, no client code calls them, and they are
         # profile-gated as `legacy` in docker-compose.prod.yml. Building them
         # only fails the pipeline for services the product does not use.
+        # apps/web is absent for a different reason: it has its own job below,
+        # with its own budget, because its build does not fit in this one.
         include:
-          - context: apps/web
-            image: web
           - context: services/auth-service
             image: auth-service
           - context: services/crm-service
@@ -324,6 +753,142 @@ jobs:
       #   with:
       #     image: ghcr.io/${{ github.repository_owner }}/nexus-${{ matrix.image }}:${{ github.sha }}
 
+  # apps/web does not belong in the matrix above, and this is why the pipeline
+  # had never been green: a Next.js build run twice, amd64 and arm64 under qemu,
+  # on one runner, is not the same class of job as thirty small service images.
+  # Every main run that reached the matrix (n443 through n612) had that entry
+  # killed at the 30 minute cap, and GitHub reports a timed-out job as
+  # cancelled, which is why it read as a cancellation and not as a timeout. The
+  # other 32 images finish in about three minutes between them, so the budget is
+  # split instead of raised for everyone.
+  #
+  # The old multi-platform cache scope ("web") is still read, so the first run
+  # after this merge is not a cold build on top of everything else.
+  #
+  # It also answers what the timeout hid: how much of the build is the build and
+  # how much is qemu. Each platform is built and timed on its own, both numbers
+  # go to the job summary, and the two single-platform images are then published
+  # as one multi-arch tag, which is the artifact the cold-start gate pulls and
+  # the smoke test below checks.
+  web-image:
+    name: Build & Push Web Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    needs: [install, quality, test, build]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # The default is the behaviour this patch inherited: both legs. Set the
+      # repository variable WEB_IMAGE_PLATFORMS to "linux/amd64" or
+      # "linux/arm64" to build one leg, which answers the host-architecture
+      # question without another patch. Same pattern as COLD_START_RUNNER in
+      # cold-start-gate.yml.
+      WEB_PLATFORMS: ${{ vars.WEB_IMAGE_PLATFORMS || 'linux/amd64 linux/arm64' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve image namespace
+        id: ns
+        # Docker/OCI repository names must be lowercase. Same resolution as the
+        # matrix job above, or this pushes names the gate will not pull.
+        run: echo "owner=$(printf '%s' '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+      # arm64 is built by emulation; without binfmt registration every RUN step
+      # in the arm64 leg dies with "exec format error".
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build each platform, timed
+        run: |
+          set -uo pipefail
+          [ -n "${WEB_PLATFORMS:-}" ] || {
+            echo "WEB_PLATFORMS is empty, so this job would build nothing and report success" >&2
+            echo "unset the WEB_IMAGE_PLATFORMS repository variable to get the default" >&2
+            exit 1
+          }
+          repo="ghcr.io/${{ steps.ns.outputs.owner }}/nexus-web"
+          : > /tmp/web-legs.tsv
+          rc=0
+          for platform in $WEB_PLATFORMS; do
+            case "$platform" in
+              linux/amd64) suffix=amd64 ;;
+              linux/arm64) suffix=arm64 ;;
+              *) echo "unknown platform in WEB_IMAGE_PLATFORMS: $platform" >&2; exit 2 ;;
+            esac
+            started="$(date +%s)"
+            echo "::group::build $platform"
+            if docker buildx build \
+                 --platform "$platform" \
+                 --file ./apps/web/Dockerfile \
+                 --tag "$repo:${{ github.sha }}-$suffix" \
+                 --push \
+                 --cache-from "type=gha,scope=web" \
+                 --cache-from "type=gha,scope=web-$suffix" \
+                 --cache-to "type=gha,mode=max,scope=web-$suffix" \
+                 .; then
+              outcome=ok
+            else
+              outcome=failed
+              rc=1
+            fi
+            echo "::endgroup::"
+            took=$(( $(date +%s) - started ))
+            printf '%s\t%s\t%s\n' "$platform" "$outcome" "$took" >> /tmp/web-legs.tsv
+            echo "$platform: $outcome in $(( took / 60 ))m $(( took % 60 ))s"
+          done
+          {
+            echo "### Web image, per platform"
+            echo ""
+            echo "| platform | outcome | seconds |"
+            echo "| --- | --- | --- |"
+            while IFS="$(printf '\t')" read -r p o t; do
+              echo "| $p | $o | $t |"
+            done < /tmp/web-legs.tsv
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: Publish the multi-arch tag
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/${{ steps.ns.outputs.owner }}/nexus-web"
+          legs=""
+          built=""
+          while IFS="$(printf '\t')" read -r p o t; do
+            [ "$o" = ok ] || {
+              echo "$p did not build, so there is no tag to publish that matches what this job built" >&2
+              exit 1
+            }
+            case "$p" in
+              linux/amd64) legs="$legs $repo:${{ github.sha }}-amd64" ;;
+              linux/arm64) legs="$legs $repo:${{ github.sha }}-arm64" ;;
+              *) echo "unexpected platform in the build record: $p" >&2; exit 1 ;;
+            esac
+            built="$built $p"
+          done < /tmp/web-legs.tsv
+          [ -n "$legs" ] || { echo "no platform built, so there is nothing to publish" >&2; exit 1; }
+          # shellcheck disable=SC2086
+          docker buildx imagetools create \
+            --tag "$repo:${{ github.sha }}" \
+            --tag "$repo:latest" \
+            $legs
+          # The gate pulls :<sha> and starts it on one architecture, and the smoke
+          # test below only asks whether that tag exists. Neither asks what is
+          # inside it, so this does: the published tag must list every platform
+          # that was built.
+          docker buildx imagetools inspect "$repo:${{ github.sha }}" | tee /tmp/web-manifest.txt
+          for platform in $built; do
+            grep -q "Platform: *$platform" /tmp/web-manifest.txt || {
+              echo "published manifest does not list $platform" >&2
+              exit 1
+            }
+          done
+
   load-test:
     name: Load Testing
     runs-on: ubuntu-latest
@@ -345,7 +910,7 @@ jobs:
     name: Security Scan
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: build
+    needs: [install, build]
     permissions:
       contents: read
       security-events: write
@@ -375,7 +940,9 @@ jobs:
     name: Smoke Test Staging Images
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: docker
+    # It asks the registry whether nexus-web:<sha> exists, so it has to wait for
+    # the job that publishes it, not only for the matrix.
+    needs: [docker, web-image]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     permissions:
       contents: read
@@ -391,6 +958,7 @@ jobs:
             "https://ghcr.io/token?service=ghcr.io&scope=repository:${{ steps.ns.outputs.owner }}/nexus-web:pull" | jq -r .token)
           HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
             -H "Authorization: Bearer $TOKEN" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
             "https://ghcr.io/v2/${{ steps.ns.outputs.owner }}/nexus-web/manifests/${{ github.sha }}")
           if [ "$HTTP_CODE" != "200" ]; then
             echo "❌ Image manifest check failed with HTTP $HTTP_CODE"

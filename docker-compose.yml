@@ -55,6 +55,12 @@ services:
       # entries (owner from DATABASE_URL, app from these) at container start.
       PGBOUNCER_APP_USER: ${POSTGRES_APP_USER:-nexus_app}
       PGBOUNCER_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-nexus_app}
+      # outbox-relay has its own role for the same reason: it reads every
+      # tenant's outbox through a policy bound to that role.
+      # The SLA breach sweep has its own role for the same reason as the relay: it
+      # reads every tenant's tickets through a policy bound to that role.
+      PGBOUNCER_SLA_SWEEP_USER: ${POSTGRES_SLA_SWEEP_USER:-nexus_sla_sweep}
+      PGBOUNCER_SLA_SWEEP_PASSWORD: ${POSTGRES_SLA_SWEEP_PASSWORD:-}
 
   redis:
     image: redis:7-alpine
@@ -256,7 +262,6 @@ services:
       # so EVERY deal stage move was blocked fail-closed. Share the internal
       # mesh token; blueprint-service compares against the same value.
       BLUEPRINT_SERVICE_URL: http://blueprint-service:3013
-      BLUEPRINT_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -285,6 +290,12 @@ services:
       ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY}
       # Money-object timeline endpoints proxy activities/notes to crm-service.
       CRM_SERVICE_URL: http://crm-service:3001
+      # Approval gates (quote send, discount) call approval-service's internal
+      # surface. Without this the caller falls back to localhost:3014 inside the
+      # finance container, where nothing listens - the gate then blocks every
+      # quote with "approval-service could not be reached" instead of asking
+      # anyone for approval.
+      APPROVAL_SERVICE_URL: http://approval-service:3014
     depends_on:
       postgres:
         condition: service_healthy
@@ -519,7 +530,6 @@ services:
       WORKFLOW_SERVICE_URL: http://workflow-service:3007
       NOTIFICATION_SERVICE_URL: http://notification-service:3003
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
-      BLUEPRINT_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -568,9 +578,6 @@ services:
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       NEXUS_TENANT_ENFORCEMENT: ${NEXUS_TENANT_ENFORCEMENT:-on}
       ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
-      # Must equal crm-service's BLUEPRINT_SERVICE_TOKEN so the internal
-      # validate-transition call authenticates (timingSafeEqual).
-      BLUEPRINT_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -1096,6 +1103,13 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       REDIS_URL: redis://:${REDIS_PASSWORD:-nexus}@redis:6379
       ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY}
+      # The sync links every message and meeting to a CRM contact, deal and
+      # account through crm-service. Without these the client falls back to
+      # http://localhost:3001 inside this container, where nothing listens: the
+      # sync then stores every message unlinked and reports success, and the
+      # contact's activity timeline stays empty with nothing in the logs.
+      CRM_SERVICE_URL: http://crm-service:3001
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -1182,29 +1196,34 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       REDIS_URL: redis://:${REDIS_PASSWORD:-nexus}@redis:6379
       KAFKA_CLIENT_ID: outbox-relay
-      AUTH_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_auth
-      CRM_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_crm
-      APPROVAL_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_approval
+      # These are the relay's own credential, not the application's. The relay
+      # reads and updates OutboxMessage rows for every tenant in one pass, which
+      # RLS forbids for nexus_app; it is allowed by one policy per outbox table
+      # bound to nexus_relay, and by nothing else. A service URL that names this
+      # role is a service with no isolation at all, and preflight fails on it.
+      AUTH_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_auth
+      CRM_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_crm
+      APPROVAL_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_approval
       # analytics-service is ClickHouse-backed with no Postgres/OutboxMessage table —
       # do NOT poll it (was causing continuous "table does not exist" relay errors).
-      INTEGRATION_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_integration
-      REPORTING_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_reporting
-      TERRITORY_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_territory
-      FINANCE_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_finance
-      NOTIFICATION_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_notification
-      WORKFLOW_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_workflow
-      COMM_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_comm
-      DOCUMENT_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_document
-      CADENCE_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_cadence
-      PLANNING_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_planning
-      PORTAL_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_portal
-      KNOWLEDGE_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_knowledge
-      INCENTIVE_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_incentive
-      EMAIL_SYNC_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_email_sync
-      CONTACTS_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_contacts
+      INTEGRATION_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_integration
+      REPORTING_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_reporting
+      TERRITORY_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_territory
+      FINANCE_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_finance
+      NOTIFICATION_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_notification
+      WORKFLOW_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_workflow
+      COMM_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_comm
+      DOCUMENT_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_document
+      CADENCE_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_cadence
+      PLANNING_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_planning
+      PORTAL_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_portal
+      KNOWLEDGE_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_knowledge
+      INCENTIVE_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_incentive
+      EMAIL_SYNC_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_email_sync
+      CONTACTS_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_contacts
       # deals-service & leads-service decommissioned (merged into crm-service) — not polled.
-      ACCOUNTS_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_accounts
-      OUTBOX_RELAY_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_auth
+      ACCOUNTS_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_accounts
+      OUTBOX_RELAY_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_auth
       # DLQ replay is opt-in: flip DLQ_REPLAY_ENABLED=true in .env only for a
       # supervised drain (POST /admin/dlq/replay on loopback :3027), then revert.
       DLQ_REPLAY_ENABLED: ${DLQ_REPLAY_ENABLED:-false}
@@ -1279,6 +1298,12 @@ services:
       ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
       PORT: '3029'
       TICKET_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_ticket
+      # The SLA breach sweep runs on its own role, which crosses tenants by policy
+      # (services/ticket-service/prisma/migrations/20261210130000_sla_sweep_role).
+      # NOTE: it is in THIS service's environment because the sweep still runs inside
+      # this process. That is outstanding item one, not a design goal: until the sweep
+      # is its own process with its own secret, the application can read this value.
+      TICKET_SLA_SWEEP_DATABASE_URL: postgresql://${POSTGRES_SLA_SWEEP_USER:-nexus_sla_sweep}:${POSTGRES_SLA_SWEEP_PASSWORD:-}@pgbouncer:6432/nexus_ticket
       KAFKA_BROKERS: kafka:29092
       JWT_SECRET: ${JWT_SECRET}
       REDIS_URL: redis://:${REDIS_PASSWORD:-nexus}@redis:6379

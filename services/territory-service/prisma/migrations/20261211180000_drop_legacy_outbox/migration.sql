@@ -1,0 +1,16 @@
+-- Drop the legacy outbox table.
+--
+-- 20260428200000_add_outbox created outbox_messages for the outbox package, which then moved to
+-- the Prisma model "OutboxMessage". Nothing in this service reads or writes
+-- outbox_messages: the publisher writes "OutboxMessage" and the relay drains
+-- "OutboxMessage". Checked by grep over the whole tree for the literal name
+-- outside prisma/migrations and generated clients - three hits, all of them
+-- comments in tests or scripts, no query.
+--
+-- The datamodel has not declared the snake_case table since
+-- 20261211180000_drop_legacy_outbox removed it from crm-service, but that drop
+-- landed in one service and five chains create the table. This is the same drop,
+-- for the same reason, in a service that still creates it: without it the replay
+-- gate diffs this database against the datamodel and finds a table the datamodel
+-- does not have, forever.
+DROP TABLE IF EXISTS "outbox_messages";

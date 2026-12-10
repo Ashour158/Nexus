@@ -62,6 +62,9 @@ function createMockPrisma() {
     },
     auditLog: { create: vi.fn(async () => ({})) },
     outboxMessage: { create: vi.fn(async () => ({})) },
+    // The acceptance path binds transaction-local settings before it reads, so
+    // the transaction client must accept and record that call.
+    $executeRawUnsafe: vi.fn(async () => 1),
     $transaction: vi.fn(async (fn: any) => fn(prisma)),
   };
   return prisma;

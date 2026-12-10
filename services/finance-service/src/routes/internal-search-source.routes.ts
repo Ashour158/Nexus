@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { FinancePrisma } from '../prisma.js';
+import { verifyInternalServiceToken } from '@nexus/service-utils';
 
 /**
  * Search reindex source for quotes — see the equivalent module in crm-service
@@ -18,11 +19,7 @@ const DEFAULT_LIMIT = 500;
 const MAX_LIMIT = 1000;
 
 function verifyServiceToken(req: FastifyRequest): boolean {
-  const token = req.headers['x-service-token'];
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  // Fail closed: tenantId arrives in the query string, so an unset token must
-  // reject rather than expose a cross-tenant read.
-  return Boolean(expected && token === expected);
+  return verifyInternalServiceToken(req.headers['x-service-token']);
 }
 
 interface SourceQuery {

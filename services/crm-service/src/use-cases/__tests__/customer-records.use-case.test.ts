@@ -69,6 +69,8 @@ describe('customer records use-case', () => {
       undefined
     );
     expect(deps.recycle).toHaveBeenCalledWith({
+      // The bin row is filed under the actor's tenant, in the header, not a body.
+      tenantId: 'tenant_test',
       module: 'accounts',
       recordId: 'account_1',
       recordSnapshot: { id: 'account_1', name: 'Nova Retail' },
@@ -76,22 +78,65 @@ describe('customer records use-case', () => {
     });
   });
 
-  it('archives one contact through service and treats recycle as best effort', async () => {
+  // The record must NOT be archived when the bin write fails. This test used to
+  // assert the opposite ("treats recycle as best effort"), which is how a
+  // silently broken recovery path stayed green for as long as it did.
+  it('refuses to archive a contact when the bin row cannot be filed', async () => {
     const deps = makeDeps();
     deps.repositories.contact.findFirst.mockResolvedValue({ id: 'contact_1', firstName: 'Salma' });
-    deps.recycle.mockRejectedValue(new Error('recycle unavailable'));
+    deps.recycle.mockRejectedValue(new Error('data-service rejected POST /api/v1/internal/recycle: 502'));
     const useCase = createCustomerRecordsUseCase(deps);
     const ctx = createTestEngineContext();
 
-    const result = await useCase.archive(ctx, { entityType: 'contact', id: 'contact_1' });
+    await expect(useCase.archive(ctx, { entityType: 'contact', id: 'contact_1' })).rejects.toMatchObject({
+      code: 'RECYCLE_FILING_FAILED',
+    });
+    expect(deps.services.contact.archive).not.toHaveBeenCalled();
+  });
 
-    expect(result).toEqual({ id: 'contact_1', deleted: true });
-    expect(deps.services.contact.archive).toHaveBeenCalledWith(
-      'tenant_test',
-      'contact_1',
-      'usr_test',
-      undefined
+  it('files the bin row before the archive, so a failure cannot leave a record archived without one', async () => {
+    const deps = makeDeps();
+    deps.repositories.contact.findFirst.mockResolvedValue({ id: 'contact_1', firstName: 'Salma' });
+    const useCase = createCustomerRecordsUseCase(deps);
+    const ctx = createTestEngineContext();
+
+    await useCase.archive(ctx, { entityType: 'contact', id: 'contact_1' });
+
+    expect(deps.recycle.mock.invocationCallOrder[0]).toBeLessThan(
+      deps.services.contact.archive.mock.invocationCallOrder[0]
     );
+  });
+
+  it('gives the user a message with no host, port, errno or stack, and logs the transport detail', async () => {
+    const deps = makeDeps();
+    deps.repositories.contact.findFirst.mockResolvedValue({ id: 'contact_1', firstName: 'Salma' });
+    deps.recycle.mockRejectedValue(
+      new Error('connect ECONNREFUSED 127.0.0.1:3015 at Socket.<anonymous> (/srv/app/internal-client.ts:152:11)')
+    );
+    const useCase = createCustomerRecordsUseCase(deps);
+    const ctx = createTestEngineContext();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    let message = '';
+    try {
+      await useCase.archive(ctx, { entityType: 'contact', id: 'contact_1' });
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    // Read the calls before restoring: mockRestore clears the recorded calls.
+    const line = logged.mock.calls.map((c) => String(c[0])).join('\n');
+    logged.mockRestore();
+
+    expect(message).toBe(
+      'The record was not archived because it could not be filed in the recycle bin. Nothing was changed.'
+    );
+    // Nothing an end user could not act on, and nothing that maps the inside of
+    // the deployment: no host, no port, no errno, no file path, no stack.
+    expect(message).not.toMatch(/127\.0\.0\.1|:3015|ECONNREFUSED|internal-client|\.ts:/);
+    // The detail still exists, joined to the same record so it can be found.
+    expect(line).toContain('ECONNREFUSED 127.0.0.1:3015');
+    expect(line).toContain('contact_1');
+    expect(line).toContain('RECYCLE_FILING_FAILED');
   });
 
   it('checks person duplicates through repositories', async () => {

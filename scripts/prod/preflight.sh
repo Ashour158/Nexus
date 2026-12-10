@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Nexus production preflight — read-only readiness check.
+# Nexus production preflight — readiness check that leaves the host as it found it.
 #
 # Every check here is safe to run against a live host: it reads git, the
-# registry, the running containers and the database, and changes nothing.
+# registry, the running containers and the database, and changes nothing that
+# outlives the run. One check is not strictly read-only: check_edge_config runs
+# `caddy validate` in a throwaway container (`run --rm --no-deps`) because a
+# Caddyfile that does not parse cannot be checked any other way. The container is
+# removed before the check returns, and nothing it touches is persistent.
 #
 #   scripts/prod/preflight.sh                 # full check for a deploy
 #   scripts/prod/preflight.sh --tag <sha>     # check a specific image tag
@@ -119,7 +123,8 @@ check_repo() {
   done
 
   # A tracked .env is the failure mode SECRETS.md exists to prevent: the deploy
-  # does `git fetch && git reset --hard`, which would clobber or resurrect it.
+  # reuses this checkout and never moves it, but a rollback does `git reset
+  # --hard` to the recorded commit, which would clobber or resurrect it.
   if git ls-files --error-unmatch .env >/dev/null 2>&1; then
     mark_fail ".env is tracked by git; secrets must never be committed (git rm --cached .env)"
   fi
@@ -145,7 +150,7 @@ check_env_file() {
   local root
   root="$(nexus_repo_root)"
   case "$(readlink -f "$NEXUS_ENV_FILE" 2>/dev/null || printf '%s' "$NEXUS_ENV_FILE")" in
-    "$root"/*) mark_fail "runtime dotenv lives inside the repository; a git reset would clobber it. Move it to /etc/nexus/prod.env"; return ;;
+    "$root"/*) mark_fail "runtime dotenv lives inside the repository; the rollback's git reset would clobber it. Move it to /etc/nexus/prod.env"; return ;;
   esac
   if [ ! -f "$NEXUS_ENV_FILE" ]; then
     mark_fail "runtime dotenv missing: $NEXUS_ENV_FILE
@@ -233,8 +238,67 @@ check_env_file() {
     ok "only pgbouncer connects upstream as '$owner_user'; services use the app role"
   fi
 
+  # The application role is the only role the services use, so a deploy that
+  # cannot create it cannot serve. These are the static halves of that check; the
+  # live half - the role exists, can log in, owns nothing - is asserted by
+  # scripts/prod/verify-rls-posture.sh after migrations, where it can be true.
+  local app_user app_pw posture
+  app_user="$(dotenv_value POSTGRES_APP_USER "$NEXUS_ENV_FILE")"; app_user="${app_user:-nexus_app}"
+  app_pw="$(dotenv_value POSTGRES_APP_PASSWORD "$NEXUS_ENV_FILE")"
+  if [ "$app_user" = "$owner_user" ]; then
+    mark_fail "POSTGRES_APP_USER is the owning role '$owner_user'; the services would run as a SUPERUSER and no tenant policy could ever bind them"
+  else
+    ok "services authenticate as the non-owner role '$app_user'"
+  fi
+  if is_placeholder "$app_pw"; then
+    mark_fail "POSTGRES_APP_PASSWORD is not set; every service authenticates as $app_user and would have no usable password"
+  fi
+  posture="${NEXUS_RLS_POSTURE:-off}"
+  case "$posture" in
+    off)
+      mark_warn "tenant isolation posture is 'off' (NEXUS_RLS_POSTURE): the deploy installs no policies and does not create $app_user, so it will stop at the posture gate. Set role-only to create the role without the policies"
+      ;;
+    role-only|policies|enforced)
+      ok "tenant isolation posture: $posture (NEXUS_RLS_POSTURE)"
+      ;;
+    *)
+      mark_fail "NEXUS_RLS_POSTURE=$posture is not one of: off, role-only, policies, enforced"
+      ;;
+  esac
+
+  # outbox-relay reads every tenant's outbox in one pass, so it runs as its own
+  # role and is allowed across tenants by a policy bound to that role. Two
+  # checks, and the second is the one that matters: a role with cross-tenant
+  # access that a second process can use is not a boundary at all. So the relay
+  # URL must appear exactly once, in outbox-relay, and no service URL may name
+  # the relay role.
+  local relay_user relay_pw app_user relay_map relay_urls relay_other
+  relay_user="$(dotenv_value POSTGRES_RELAY_USER "$NEXUS_ENV_FILE")"; relay_user="${relay_user:-nexus_relay}"
+  app_user="$(dotenv_value POSTGRES_APP_USER "$NEXUS_ENV_FILE")"; app_user="${app_user:-nexus_app}"
+  relay_pw="$(dotenv_value POSTGRES_RELAY_PASSWORD "$NEXUS_ENV_FILE")"
+  if is_placeholder "$relay_pw"; then
+    mark_fail "POSTGRES_RELAY_PASSWORD is missing or a placeholder: the relay cannot authenticate, and every outbox event stops"
+  fi
+  if [ "$relay_user" = "$owner_user" ] || [ "$relay_user" = "$app_user" ]; then
+    mark_fail "POSTGRES_RELAY_USER is '$relay_user', which is the owner or the application role; the relay needs its own identity or the check below cannot tell a relay URL from a service URL"
+  fi
+  relay_map="$(nexus_compose config 2>/dev/null | awk -v u="postgresql://${relay_user}:" '
+    /^  [A-Za-z0-9_.-]+:/ { svc = $1; sub(/:$/, "", svc) }
+    /DATABASE_URL:/ && index($0, u) { printf "%s %s\n", svc, $1 }
+  ')"
+  relay_urls="$(printf '%s\n' "$relay_map" | grep -c '^outbox-relay ' || true)"
+  relay_other="$(printf '%s\n' "$relay_map" | grep -v '^outbox-relay ' | grep -v '^$' | tr '\n' ' ' || true)"
+  if [ "${relay_urls:-0}" -eq 0 ]; then
+    mark_fail "no connection string names the relay role '$relay_user'; outbox-relay has no working URL, so nothing is delivered"
+  elif [ -n "$relay_other" ]; then
+    mark_fail "the relay role '$relay_user' is named by connection strings outside outbox-relay: $relay_other
+       that role reads across tenants by policy, so a second process using it has no isolation at all"
+  else
+    ok "relay role '$relay_user' is used by outbox-relay only ($relay_urls URL(s)); no service URL names it"
+  fi
+
   if [ ! -f "$root/scripts/db/apply-rls.sh" ]; then
-    mark_warn "scripts/db/apply-rls.sh is not in the working tree; the deploy will warn and continue (tenant policies not applied). Set NEXUS_REQUIRE_RLS=1 at go-live so a missing RLS script fails the deploy"
+    mark_warn "scripts/db/apply-rls.sh is not in the working tree: the deploy cannot create $app_user, so it stops at the posture gate unless NEXUS_ALLOW_MISSING_RLS=1 on a throwaway host"
   fi
 
   local jwt
@@ -474,6 +538,33 @@ check_ports() {
   ok "80/443 bound by: $(printf '%s' "$holders" | tr '\n' ' ')"
 }
 
+# ─── 10. Edge configuration ─────────────────────────────────────────────────
+# The Caddyfile is bind-mounted from this checkout, not baked into a release
+# image, so it is the one part of the edge a rollback cannot restore: the previous
+# image tag comes back with the same file mounted into it. A malformed matcher
+# therefore takes the site down and keeps it down across the automatic rollback.
+# Validate it here, before anything on the host has changed.
+check_edge_config() {
+  step "edge configuration"
+  local edge="infrastructure/caddy/Caddyfile"
+  if [ ! -f "$edge" ]; then
+    mark_fail "$edge is missing; the edge would have nothing to load"
+    return
+  fi
+  if ! nexus_compose config --services 2>/dev/null | grep -qx 'caddy'; then
+    mark_skip "edge configuration (this target runs no caddy service)"
+    return
+  fi
+  local out
+  if out="$(nexus_compose run --rm --no-deps --entrypoint caddy caddy \
+      validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1)"; then
+    ok "the Caddyfile validates"
+  else
+    mark_fail "the Caddyfile does not validate. It is mounted from this checkout, so rolling back the image would bring the same broken file back with it: fix the file before starting the stack.
+       caddy said: $(printf '%s' "$out" | tail -3 | tr '\n' ' ')"
+  fi
+}
+
 # ─── main ───────────────────────────────────────────────────────────────────
 nexus_cd_repo
 nexus_load_runtime_settings
@@ -489,6 +580,7 @@ check_alert_routing
 check_tenant_isolation_posture
 check_blueprint_dependency
 check_ports
+check_edge_config
 
 step "summary"
 printf '  target:   %s (%s)\n' "$NEXUS_TARGET_KIND" "$NEXUS_TARGET_DESCRIPTION"

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAILBOX_USER, TENANT, makeTestApp } from '../test/helpers.js';
 import { resolveActivityIdByExternalEvent } from '../lib/crm-client.js';
 
@@ -93,8 +93,17 @@ describe('calendar events link to their CRM activity', () => {
 });
 
 describe('CRM activity resolver', () => {
+  beforeEach(() => {
+    // The resolver calls crm's internal surface through the shared helper, which
+    // refuses to send an unauthenticated request.
+    process.env.INTERNAL_SERVICE_TOKEN = 'mesh-secret';
+    process.env.CRM_SERVICE_URL = 'http://crm.test';
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
+    delete process.env.INTERNAL_SERVICE_TOKEN;
+    delete process.env.CRM_SERVICE_URL;
   });
 
   it('matches the activity that stores the provider event id', async () => {
@@ -105,14 +114,10 @@ describe('CRM activity resolver', () => {
         ok: true,
         json: async () => ({
           success: true,
-          data: {
-            start: '2026-12-14T10:00:00.000Z',
-            end: '2026-12-16T10:00:00.000Z',
-            events: [
-              { id: 'activity-1', title: 'Unrelated', externalCalendarEventId: 'some-other-event' },
-              { id: 'activity-2', title: 'Renewal review', externalCalendarEventId: 'provider-evt-42' },
-            ],
-          },
+          data: [
+            { id: 'activity-1', externalCalendarEventId: 'some-other-event' },
+            { id: 'activity-2', externalCalendarEventId: 'provider-evt-42' },
+          ],
         }),
       } as any;
     });
@@ -120,20 +125,29 @@ describe('CRM activity resolver', () => {
     const activityId = await resolveActivityIdByExternalEvent('tenant-acme', { externalId: 'provider-evt-42', startsAt: meetingStart });
     expect(activityId).toBe('activity-2');
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toContain('/meetings/calendar?start=2026-12-14T10');
+    // The internal surface, not the end-user route: a service caller has no JWT.
+    expect(calls[0]).toContain('/api/v1/internal/meetings/calendar');
+    expect(calls[0]).toContain('start=2026-12-14T10');
     expect(calls[0]).toContain('end=2026-12-16T10');
   });
 
-  it('returns null when no activity carries the event id, and on a CRM error', async () => {
+  it('returns null when no activity carries the event id', async () => {
     vi.stubGlobal('fetch', async () => ({
       ok: true,
-      json: async () => ({ success: true, data: { events: [{ id: 'activity-1', externalCalendarEventId: 'nope' }] } }),
+      json: async () => ({ success: true, data: [{ id: 'activity-1', externalCalendarEventId: 'nope' }] }),
     }) as any);
     expect(await resolveActivityIdByExternalEvent('tenant-acme', { externalId: 'provider-evt-42', startsAt: meetingStart })).toBeNull();
+  });
 
+  it('throws when the CRM cannot be reached, instead of reporting no match', async () => {
+    // "No activity carries this event" and "the CRM never answered" are
+    // different facts. Reading the second as the first is how a sync pointed at
+    // a dead CRM reports clean runs forever.
     vi.stubGlobal('fetch', async () => {
       throw new Error('CRM down');
     });
-    expect(await resolveActivityIdByExternalEvent('tenant-acme', { externalId: 'provider-evt-42', startsAt: meetingStart })).toBeNull();
+    await expect(
+      resolveActivityIdByExternalEvent('tenant-acme', { externalId: 'provider-evt-42', startsAt: meetingStart })
+    ).rejects.toThrow(/crm-service unreachable at http:\/\/crm\.test: CRM down/);
   });
 });

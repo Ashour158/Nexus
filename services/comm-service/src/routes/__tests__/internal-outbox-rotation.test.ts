@@ -1,0 +1,146 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { registerInternalOutboxRoutes } from '../internal-outbox.routes.js';
+
+/**
+ * The two broadcast routes accept the previous token during a rotation window.
+ *
+ * They compared `x-service-token` to INTERNAL_SERVICE_TOKEN themselves, exact match,
+ * current token only. Every other internal route in the mesh goes through the shared
+ * verifier, which accepts INTERNAL_SERVICE_TOKEN_PREVIOUS as well, so during a rotation
+ * these two 401'd while the rest of the mesh was fine - and a cadence broadcast step
+ * failing mid-window leaves a clean log everywhere else.
+ */
+
+const CURRENT = 'token-new';
+const PREVIOUS = 'token-old';
+
+function outbox() {
+  const emails: string[] = [];
+  const sms: string[] = [];
+  return {
+    emails,
+    sms,
+    service: {
+      queueEmail: async (_tenantId: string, input: { to: string }) => {
+        emails.push(input.to);
+        return {};
+      },
+      queueSms: async (_tenantId: string, input: { to: string }) => {
+        sms.push(input.to);
+        return {};
+      },
+    },
+  };
+}
+
+async function app(service: unknown): Promise<FastifyInstance> {
+  const instance = Fastify();
+  await registerInternalOutboxRoutes(instance, service as never);
+  await instance.ready();
+  return instance;
+}
+
+const originalCurrent = process.env.INTERNAL_SERVICE_TOKEN;
+const originalPrevious = process.env.INTERNAL_SERVICE_TOKEN_PREVIOUS;
+
+beforeEach(() => {
+  process.env.INTERNAL_SERVICE_TOKEN = CURRENT;
+  process.env.INTERNAL_SERVICE_TOKEN_PREVIOUS = PREVIOUS;
+});
+
+afterEach(() => {
+  if (originalCurrent === undefined) delete process.env.INTERNAL_SERVICE_TOKEN;
+  else process.env.INTERNAL_SERVICE_TOKEN = originalCurrent;
+  if (originalPrevious === undefined) delete process.env.INTERNAL_SERVICE_TOKEN_PREVIOUS;
+  else process.env.INTERNAL_SERVICE_TOKEN_PREVIOUS = originalPrevious;
+});
+
+const emailBody = {
+  tenantId: 'tenant-1',
+  recipients: ['dana@client.test'],
+  subject: 'Hello',
+  htmlBody: '<p>Hello</p>',
+};
+const smsBody = { tenantId: 'tenant-1', recipients: ['+201000000000'], body: 'Hello' };
+
+describe('internal outbox broadcast routes during a rotation window', () => {
+  it('accepts the current token on both routes', async () => {
+    const o = outbox();
+    const instance = await app(o.service);
+
+    const email = await instance.inject({
+      method: 'POST',
+      url: '/api/v1/internal/outbox/email-broadcast',
+      headers: { 'x-service-token': CURRENT },
+      payload: emailBody,
+    });
+    const sms = await instance.inject({
+      method: 'POST',
+      url: '/api/v1/internal/outbox/sms-broadcast',
+      headers: { 'x-service-token': CURRENT },
+      payload: smsBody,
+    });
+    await instance.close();
+
+    expect(email.statusCode).toBe(200);
+    expect(sms.statusCode).toBe(200);
+    expect(o.emails).toEqual(['dana@client.test']);
+    expect(o.sms).toEqual(['+201000000000']);
+  });
+
+  it('accepts the previous token on the email broadcast', async () => {
+    const o = outbox();
+    const instance = await app(o.service);
+
+    const res = await instance.inject({
+      method: 'POST',
+      url: '/api/v1/internal/outbox/email-broadcast',
+      headers: { 'x-service-token': PREVIOUS },
+      payload: emailBody,
+    });
+    await instance.close();
+
+    expect(res.statusCode).toBe(200);
+    expect(o.emails).toEqual(['dana@client.test']);
+  });
+
+  it('accepts the previous token on the sms broadcast', async () => {
+    const o = outbox();
+    const instance = await app(o.service);
+
+    const res = await instance.inject({
+      method: 'POST',
+      url: '/api/v1/internal/outbox/sms-broadcast',
+      headers: { 'x-service-token': PREVIOUS },
+      payload: smsBody,
+    });
+    await instance.close();
+
+    expect(res.statusCode).toBe(200);
+    expect(o.sms).toEqual(['+201000000000']);
+  });
+
+  it('still refuses an absent or wrong token', async () => {
+    const o = outbox();
+    const instance = await app(o.service);
+
+    const none = await instance.inject({
+      method: 'POST',
+      url: '/api/v1/internal/outbox/email-broadcast',
+      payload: emailBody,
+    });
+    const wrong = await instance.inject({
+      method: 'POST',
+      url: '/api/v1/internal/outbox/sms-broadcast',
+      headers: { 'x-service-token': 'not-a-token' },
+      payload: smsBody,
+    });
+    await instance.close();
+
+    expect(none.statusCode).toBe(401);
+    expect(wrong.statusCode).toBe(401);
+    expect(o.emails).toEqual([]);
+    expect(o.sms).toEqual([]);
+  });
+});

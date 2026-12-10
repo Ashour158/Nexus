@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { verifyInternalServiceToken } from '@nexus/service-utils';
 
 const MAX_LIMIT = 500;
 const DEFAULT_LIMIT = 100;
@@ -126,9 +127,9 @@ function sanitizeAuditLog(row: AuditLogRow) {
 }
 
 function verifyServiceToken(request: FastifyRequest, reply: FastifyReply): boolean {
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  const actual = request.headers['x-service-token'];
-  if (!expected || actual !== expected) {
+  // Delegates to the one shared comparison. The 401 shape stays local: it is this route
+  // file's response contract, not the token check's.
+  if (!verifyInternalServiceToken(request.headers['x-service-token'])) {
     reply.code(401).send({
       success: false,
       error: {

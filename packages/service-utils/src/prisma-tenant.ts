@@ -77,6 +77,15 @@ const crossTenantAls = new AsyncLocalStorage<{ reason: string }>();
  * requires a written reason and is greppable. Auditing cross-tenant access is
  * `grep -r runCrossTenant`, and every hit carries its justification.
  *
+ * WHAT THIS WRAPPER IS NOT, since the database-side escape hatch was removed: it
+ * sets no setting any policy reads, so it does not widen what a connection can
+ * see. On a database with the tenant policies enforced, a sweep inside it still
+ * matches only the rows the tenant setting admits - which, with no tenant bound,
+ * is none. That is why each of the twelve sweeps that calls this needs a
+ * database-level mechanism of its own (a role-bound policy or a SECURITY DEFINER
+ * function) before its database is enforced, and why none of them can be forced
+ * today. This wrapper is the audit trail, not the mechanism.
+ *
  * Use it ONLY for work that must span tenants. If you are reaching for it to
  * silence a TenantContextError on a request path, that is the bug — seed the
  * tenant context instead.

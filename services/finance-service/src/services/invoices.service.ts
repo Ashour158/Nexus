@@ -13,6 +13,7 @@ import type {
   UpdateInvoiceInput,
 } from '@nexus/validation';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
+import { OutboxWriter } from '@nexus/outbox';
 import { Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
 import type {
   Invoice,
@@ -116,6 +117,12 @@ export function createInvoicesService(
   prisma: FinancePrisma,
   producer: NexusProducer
 ) {
+  // The money event goes through the outbox, in the same transaction as the
+  // status change that makes it true. @nexus/outbox-relay drains this service's
+  // OutboxMessage table (services/outbox-relay/src/config.ts lists finance), so
+  // writing the row here is what publishes it - at-least-once, and only if the
+  // write commits.
+  const outbox = new OutboxWriter(prisma as never);
   async function loadOrThrow(tenantId: string, id: string): Promise<Invoice> {
     const row = await prisma.invoice.findFirst({ where: { id, tenantId } });
     if (!row) throw new NotFoundError('Invoice', id);
@@ -383,23 +390,32 @@ export function createInvoicesService(
       // PAID is human-only: reaching it means money arrived, so the lifecycle
       // table must agree before the row is written.
       assertTransition('invoice', existing.status, 'PAID', { allowHumanOnly: true });
-      const updated = await prisma.invoice.update({
-        where: { id },
-        data: { status: 'PAID', paidAt: new Date(), paidAmount: existing.total },
-      });
-      await producer
-        .publish(TOPICS.PAYMENTS, {
-          type: 'invoice.paid',
+      // The status change and the event that announces it commit together.
+      // Before this, the update committed on its own and the publish followed
+      // with `.catch(() => undefined)`: a failure there left the invoice PAID
+      // with no invoice.paid anywhere, and the catch made it silent. Marking
+      // paid is the operation a finance person repeats and retries, so it is
+      // the one where "PAID but nobody heard" is hardest to notice by hand.
+      return prisma.$transaction(async (tx) => {
+        const updated = await tx.invoice.update({
+          where: { id },
+          data: { status: 'PAID', paidAt: new Date(), paidAmount: existing.total },
+        });
+        await outbox.schedule(tx as never, {
+          topic: TOPICS.PAYMENTS,
           tenantId,
+          aggregateId: updated.id,
+          correlationId: `invoice.paid:${updated.id}`,
+          headers: { eventType: 'invoice.paid', source: 'finance-service', tenantId },
           payload: {
             invoiceId: updated.id,
             accountId: updated.accountId,
             amount: Number(updated.total.toFixed(2)),
             markedPaid: true,
           },
-        })
-        .catch(() => undefined);
-      return updated;
+        });
+        return updated;
+      });
     },
 
     async voidInvoice(tenantId: string, id: string): Promise<Invoice> {
@@ -436,7 +452,7 @@ export function createInvoicesService(
         );
       }
 
-      const { payment, updated, isNew } = await prisma.$transaction(async (tx) => {
+      const { payment } = await prisma.$transaction(async (tx) => {
         // Idempotency: a retried request carrying the same external payment
         // reference must not record a SECOND payment (transport retries, a
         // double-clicked "mark paid"). If a prior COMPLETED payment already
@@ -542,27 +558,32 @@ export function createInvoicesService(
                 : invoice.paidAt,
           },
         });
+        // Only on a genuinely new payment, and only after the update: a retried
+        // reference returns earlier with isNew false and must add nothing. The
+        // guard's position is the idempotency guarantee, not a style choice.
+        if (u.status === 'PAID') {
+          await outbox.schedule(tx as never, {
+            topic: TOPICS.PAYMENTS,
+            tenantId,
+            aggregateId: u.id,
+            correlationId: `invoice.paid:${u.id}`,
+            headers: { eventType: 'invoice.paid', source: 'finance-service', tenantId },
+            payload: {
+              invoiceId: u.id,
+              accountId: u.accountId,
+              amount: Number(u.total.toFixed(2)),
+            },
+          });
+        }
+
         return { payment: p, updated: u, isNew: true };
       });
 
-      // Only publish on a genuinely new payment. Without this guard, retrying a
-      // reference that fully pays an invoice would re-emit invoice.paid and move
-      // money twice downstream — the very double-publish this file guards
-      // against elsewhere.
-      if (isNew && updated.status === 'PAID') {
-        await producer
-          .publish(TOPICS.PAYMENTS, {
-            type: 'invoice.paid',
-            tenantId,
-            payload: {
-              invoiceId: updated.id,
-              accountId: updated.accountId,
-              amount: Number(updated.total.toFixed(2)),
-            },
-          })
-          .catch(() => undefined);
-      }
-
+      // invoice.paid is written inside the transaction above, not here. It used
+      // to be published after the commit with `.catch(() => undefined)`: a
+      // publish failure was silent, the invoice stayed PAID, and finance and
+      // reporting never heard that money moved. The guard that stopped a retry
+      // double-publishing moved inside with it, after the status update.
       return payment;
     },
 

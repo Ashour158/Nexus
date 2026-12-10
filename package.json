@@ -6,6 +6,7 @@
     "dev": "turbo dev",
     "build": "turbo build",
     "test": "vitest run --workspace vitest.workspace.ts",
+    "test:live": "vitest run --config vitest.live.config.ts",
     "lint": "turbo lint",
     "typecheck": "turbo typecheck",
     "events:check": "node scripts/check-event-contracts.mjs --check",
@@ -18,7 +19,9 @@
   },
   "devDependencies": {
     "@faker-js/faker": "^10.4.0",
+    "@types/pg": "^8.11.10",
     "eslint": "^9.5.0",
+    "pg": "^8.23.1",
     "tsx": "^4.21.0",
     "turbo": "^2.0.9",
     "typescript": "^5.5.3",

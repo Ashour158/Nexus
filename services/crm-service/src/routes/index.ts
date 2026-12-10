@@ -26,8 +26,10 @@ import { registerEnrichmentRoutes } from './enrichment.routes.js';
 import { registerCustomFieldsRoutes } from './custom-fields.routes.js';
 import { registerInternalReportingRoutes } from './internal-reporting.routes.js';
 import { registerCrmInternalRoutes } from './internal.routes.js';
+import { registerInternalWorkspaceProvisionRoutes } from './internal-workspace-provision.routes.js';
 import { registerInternalAutomationRoutes } from './internal-automation.routes.js';
 import { registerInternalSearchSourceRoutes } from './internal-search-source.routes.js';
+import { registerInternalEmailSyncRoutes } from './internal-email-sync.routes.js';
 import { registerWinLossRoutes } from './win-loss.routes.js';
 import { registerFieldHistoryRoutes } from './field-history.routes.js';
 import { registerValidationRulesRoutes } from './validation-rules.routes.js';
@@ -54,13 +56,16 @@ import { registerCoreLoopRoutes } from './core-loop.routes.js';
 export async function registerAllRoutes(
   app: FastifyInstance,
   prisma: CrmPrisma,
-  producer: NexusProducer
+  producer: NexusProducer,
+  /** Raw (unscoped) client. Only the public deal-room link uses it, to bind
+   *  app.deal_room_slug before any tenant is known. */
+  rawPrisma: CrmPrisma = prisma
 ): Promise<void> {
   const dedupService = createDedupService(prisma, producer);
   await registerAccountHierarchyRoutes(app, prisma);
   await registerAccountContactRelationsRoutes(app, prisma);
   await registerStakeholderRoutes(app, prisma);
-  await registerDealRoomRoutes(app, prisma);
+  await registerDealRoomRoutes(app, prisma, rawPrisma);
   await registerDealsRoutes(app, prisma, producer);
   await registerDealLineItemsRoutes(app, prisma, producer);
   await registerAccountsRoutes(app, prisma, producer);
@@ -81,6 +86,9 @@ export async function registerAllRoutes(
   await registerEnrichmentRoutes(app, prisma, producer);
   await registerInternalReportingRoutes(app, prisma);
   await registerCrmInternalRoutes(app, prisma, producer);
+  registerInternalWorkspaceProvisionRoutes(app, prisma);
+
+  await registerInternalEmailSyncRoutes(app, prisma);
   await registerInternalAutomationRoutes(app, prisma, producer);
   await registerInternalSearchSourceRoutes(app, prisma);
   await registerWinLossRoutes(app, prisma);

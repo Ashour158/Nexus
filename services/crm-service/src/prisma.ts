@@ -3,7 +3,7 @@ import { createPrismaClientWithReplicas } from '@nexus/service-utils/prisma-clie
 import { createTenantPrismaExtension } from '@nexus/service-utils/prisma-tenant';
 import { withFieldEncryption } from '@nexus/security';
 import { alsStore } from './request-context.js';
-import { OutboxPublisher } from '@nexus/outbox';
+import { OutboxPublisher, isOutboxWriteRefusal, withOutboxContext } from '@nexus/outbox';
 import { TOPICS } from '@nexus/kafka';
 import { invalidateListCache, cachedEntityForModel } from './lib/read-cache.js';
 
@@ -42,7 +42,7 @@ function applySoftDeleteFilter(model: string, args: unknown): unknown {
 
 /* ─── Event publishing mapping ────────────────────────────────────────────── */
 
-const MODEL_TOPIC_MAP: Record<string, string> = {
+export const MODEL_TOPIC_MAP: Record<string, string> = {
   Contact: TOPICS.CONTACTS,
   Deal: TOPICS.DEALS,
   Account: TOPICS.ACCOUNTS,
@@ -53,7 +53,7 @@ const MODEL_TOPIC_MAP: Record<string, string> = {
   CustomFieldDefinition: 'nexus.crm.custom-fields',
 };
 
-function getEventType(model: string, operation: string): string | null {
+export function getEventType(model: string, operation: string): string | null {
   const base = model.toLowerCase().replace(/definition$/, '');
   switch (operation) {
     case 'create':
@@ -69,7 +69,7 @@ function getEventType(model: string, operation: string): string | null {
   }
 }
 
-async function publishMutationEvent(
+export async function publishMutationEvent(
   prisma: any,
   outbox: OutboxPublisher,
   model: string,
@@ -102,6 +102,12 @@ async function publishMutationEvent(
       { eventType, tenantId, aggregateId: record.id as string | undefined }
     );
   } catch (err) {
+    // A refusal is the database rejecting the row we wrote, and it will
+    // reject every write of that shape until it is fixed. Swallowing it here
+    // is how the events stopped without anyone noticing.
+    if (isOutboxWriteRefusal(err)) {
+      throw withOutboxContext(err, { service: 'crm-service', model, eventType });
+    }
     const requestId = alsStore.get('requestId') as string | undefined;
     console.error(`Failed to outbox ${eventType} event:`, err, { requestId, payload });
   }

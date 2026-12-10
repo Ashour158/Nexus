@@ -12,8 +12,10 @@ vi.hoisted(() => {
 import { registerAuthRoutes } from './auth.js';
 import { JwksKeyStore } from '../lib/jwt.js';
 
+const pinStatement = vi.fn(async () => undefined);
+
 function createMockPrisma() {
-  return {
+  const mock: Record<string, any> = {
     tenant: {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
@@ -36,9 +38,28 @@ function createMockPrisma() {
     userRole: {
       create: vi.fn(),
     },
-    $transaction: vi.fn(async (fn: unknown) => (typeof fn === 'function' ? fn() : fn)),
+    passwordReset: {
+      create: vi.fn(),
+    },
+    outboxMessage: {
+      create: vi.fn(),
+    },
     $disconnect: vi.fn(),
   };
+
+  // Prisma passes a transaction client to the callback, and the email-scope
+  // helper binds `app.auth_email` with a raw statement on that client. Calling
+  // fn() with no client made every pinned lookup throw, which is what turned
+  // forgot-password into a 500. The transaction client carries the same
+  // delegates as the client itself, so a lookup made inside the transaction is
+  // the one the test primes.
+  mock.$transaction = vi.fn(async (fn: unknown) =>
+    typeof fn === 'function'
+      ? (fn as (tx: unknown) => Promise<unknown>)({ ...mock, $executeRawUnsafe: pinStatement })
+      : fn
+  );
+
+  return mock;
 }
 
 function createTestApp(prisma: ReturnType<typeof createMockPrisma>, keyStore: JwksKeyStore) {
@@ -54,6 +75,10 @@ describe('auth routes', () => {
   beforeEach(() => {
     prisma = createMockPrisma();
     keyStore = new JwksKeyStore();
+    // pinStatement is shared across cases, so its recorded calls have to be
+    // cleared or an assertion about "the first raw statement" reads the
+    // previous test's.
+    pinStatement.mockClear();
   });
 
   it('POST /api/v1/auth/login missing body returns 400', async () => {
@@ -75,5 +100,27 @@ describe('auth routes', () => {
     const body = JSON.parse(res.payload);
     expect(body.success).toBe(true);
     expect(body.data.message).toContain('password reset');
+  });
+
+  it('binds the email before the reset lookup that depends on it', async () => {
+    const app = createTestApp(prisma, keyStore);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/forgot-password',
+      payload: { email: 'test@example.com' },
+    });
+    expect(res.statusCode).toBe(200);
+
+    // User is tenant-scoped and a reset request arrives with no tenant, so the
+    // bound email is what lets the policy admit the row. It has to be bound
+    // before the read that depends on it, not after.
+    expect(pinStatement).toHaveBeenCalledWith(
+      'SELECT set_config($1, $2, true)',
+      'app.auth_email',
+      'test@example.com'
+    );
+    expect(pinStatement.mock.invocationCallOrder[0]).toBeLessThan(
+      prisma.user.findFirst.mock.invocationCallOrder[0]
+    );
   });
 });

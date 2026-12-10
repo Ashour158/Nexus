@@ -16,6 +16,9 @@
 #   4. migrate        prisma migrate deploy per service, inside the service image
 #                     (no host Node); a failure stops here with the old version
 #                     still serving
+#   4a. posture       install the tenant-isolation posture NEXUS_RLS_POSTURE names
+#                     (off, role-only, policies, enforced), then reconcile the
+#                     installed catalog against it and stop on any difference
 #   5. images         pull the release images (or build them on the host)
 #   6. start          docker compose up -d --wait
 #   7. health gate    every service healthy + the public edge answers 200
@@ -43,6 +46,8 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/prod/lib.sh
 . "$HERE/lib.sh"
+# shellcheck source=scripts/prod/fail-step.sh
+. "$HERE/fail-step.sh"
 
 DRY_RUN=0
 ASSUME_YES=0
@@ -95,6 +100,26 @@ if [ -z "${NEXUS_ALERTMANAGER_CONFIG:-}" ] && [ -f /etc/nexus/alertmanager.yml ]
   export NEXUS_ALERTMANAGER_CONFIG=/etc/nexus/alertmanager.yml
 fi
 
+# ─── per-database posture ───────────────────────────────────────────────────
+# One posture for the whole fleet was the only thing this deploy could express,
+# so a database that was safe to enforce could not be enforced without
+# enforcing every other one with it. The posture file adds the missing
+# dimension: "<posture> <database name>" per line, and any database it does not
+# name keeps NEXUS_RLS_POSTURE. scripts/db/posture.sh decides, once, so the
+# apply step and the gate cannot disagree about what a database was told.
+NEXUS_RLS_POSTURE_FILE="${NEXUS_RLS_POSTURE_FILE:-/etc/nexus/rls-posture.conf}"
+RLS_FILE_ARGS=()
+if [ -f "$NEXUS_RLS_POSTURE_FILE" ]; then
+  # shellcheck source=scripts/db/posture.sh
+  . "$REPO_ROOT/scripts/db/posture.sh"
+  if ! posture_load_file "$NEXUS_RLS_POSTURE_FILE"; then
+    printf 'ERROR: %s is not readable as a posture file. Nothing was changed.\n' \
+      "$NEXUS_RLS_POSTURE_FILE" >&2
+    exit 1
+  fi
+  RLS_FILE_ARGS=(--posture-file "$NEXUS_RLS_POSTURE_FILE")
+fi
+
 # ─── plan ───────────────────────────────────────────────────────────────────
 print_plan() {
   step "deploy plan"
@@ -109,6 +134,8 @@ print_plan() {
   evidence       $EVIDENCE_DIR/$DEPLOY_ID.json
   snapshot       $( [ "$SKIP_BACKUP" -eq 1 ] && echo 'SKIPPED (--skip-backup)' || echo "$SNAPSHOT_DIR/pg-pre-deploy-*" )
   migrations     $( [ "$SKIP_MIGRATIONS" -eq 1 ] && echo 'SKIPPED (--skip-migrations)' || echo 'prisma migrate deploy, per service' )
+  rls posture    ${NEXUS_RLS_POSTURE:-off} (NEXUS_RLS_POSTURE; the catalog is reconciled against it before anything starts)
+  rls per-db     $( if [ "${#RLS_FILE_ARGS[@]}" -gt 0 ]; then echo "$NEXUS_RLS_POSTURE_FILE (its entries override the posture above)"; else echo 'no posture file; one posture for every database'; fi )
   auto rollback  $( [ "$AUTO_ROLLBACK" -eq 1 ] && echo 'yes, to the last known-good release' || echo 'NO (--no-rollback)' )
 PLAN
 }
@@ -160,9 +187,22 @@ on_failure() {
 
 write_evidence() {
   local status="$1" stage="$2"
-  mkdir -p "$EVIDENCE_DIR" 2>/dev/null || { warn "cannot write evidence to $EVIDENCE_DIR"; return 0; }
+  # Returns non-zero when the record could not be written. The failure path calls
+  # this and then exits 1 regardless, so a broken evidence write can never mask a
+  # failed deploy; the success path checks the return, because a deploy that says
+  # "complete" with no record on disk is how a later reader comes to believe a
+  # record exists.
+  mkdir -p "$EVIDENCE_DIR" 2>/dev/null || {
+    fail "cannot create evidence directory $EVIDENCE_DIR - this deploy will not be recorded"
+    return 1
+  }
   local images_json='[]'
-  images_json="$(nexus_compose config --images 2>/dev/null | sort -u | jq -R . | jq -s . 2>/dev/null || echo '[]')"
+  # The `|| echo '[]'` that used to sit here appended to output the pipeline had
+  # already produced, so a failing compose left this as "[]\n[]" - not JSON. The
+  # record was then never written, and nothing said so. Validate the value instead.
+  images_json="$(nexus_compose config --images 2>/dev/null | sort -u | jq -R . 2>/dev/null | jq -s . 2>/dev/null)"
+  printf '%s' "$images_json" | jq -e 'type == "array"' >/dev/null 2>&1 || images_json='[]'
+
   jq -n \
     --arg id "$DEPLOY_ID" \
     --arg status "$status" \
@@ -180,7 +220,9 @@ write_evidence() {
     --argjson images "$images_json" \
     '{deploy_id:$id,status:$status,failed_stage:(if $stage=="" then null else $stage end),image_tag:$tag,git_sha:$sha,git_branch:$branch,images_mode:$images_mode,env_file:$env_file,host:$host,operator:$operator,started_at_utc:$started,ended_at_utc:$ended,pre_deploy_snapshot:(if $snapshot=="" then null else $snapshot end),images:$images}' \
     > "$EVIDENCE_DIR/$DEPLOY_ID.json" 2>/dev/null \
-    || warn "could not write $EVIDENCE_DIR/$DEPLOY_ID.json"
+    || { fail "could not write $EVIDENCE_DIR/$DEPLOY_ID.json - this deploy will not be recorded"; return 1; }
+  ok "evidence written to $EVIDENCE_DIR/$DEPLOY_ID.json"
+  return 0
 }
 
 # ─── dry run ────────────────────────────────────────────────────────────────
@@ -241,78 +283,144 @@ else
 fi
 
 # ── 4a. tenant isolation posture ────────────────────────────────────────────
-# The first deploy ships WITHOUT tenant row-level security, deliberately and on
-# the record. The policies in scripts/db/apply-rls.sh are correct, but nothing in
-# the application sets app.current_tenant_id yet, and ENABLE ROW LEVEL SECURITY
-# alone already binds a non-owner role: with the policies installed and no tenant
-# set, connected as nexus_app, SELECT returns 0 rows and INSERT raises "new row
-# violates row-level security policy". Installing them today makes the product
-# unusable. So this deploy runs as the owner role, which is a SUPERUSER, and
-# tenant isolation rests on application code alone. The tenant smoke test at 7b
-# states both facts separately instead of letting one imply the other.
+# The posture is an explicit input, not something inferred from which script
+# happened to run. scripts/prod/verify-rls-posture.sh then reconciles the
+# installed catalog against it and fails the deploy on any difference.
 #
-# NEXUS_APPLY_RLS=1 installs the policies anyway, for the day the tenant context
-# lands. Until then it is a switch that breaks the product.
+#   off        install nothing. This does NOT create the application role, and
+#              every service connects as nexus_app, so the posture gate below
+#              stops the deploy. That is the honest outcome: a deploy that
+#              installs no role cannot serve.
+#   role-only  create nexus_app and grant it; apply no policies. The product
+#              works, and database-level isolation exists only where a service
+#              migration enables it (ticket-service). See the per-service table
+#              in docs/runbooks/PRODUCTION_DEPLOY.md.
+#   policies   install the tenant policies as well. ENABLE ROW LEVEL SECURITY
+#              alone binds a non-owner role, and the services connect as
+#              nexus_app, so this is correct only once every route that reads a
+#              tenant table binds app.current_tenant_id in its transaction.
+#   enforced   policies, plus FORCE ROW LEVEL SECURITY, which extends them to the
+#              table owner too. It changes nothing for nexus_app, which ENABLE
+#              already binds; it matters if a service ever connects as the owner.
+#
+# NEXUS_APPLY_RLS=1 and NEXUS_RLS_ENFORCE=1 are still honoured as aliases so an
+# existing runbook does not silently come to mean something else.
 step "tenant isolation posture"
-if [ "${NEXUS_APPLY_RLS:-0}" != "1" ]; then
-  warn "row-level security: NOT INSTALLED on this deploy (NEXUS_APPLY_RLS is not 1)."
-  warn "  the application does not set app.current_tenant_id yet, so the policies would deny"
-  warn "  every read and reject every write. Services therefore connect as the owner role,"
-  warn "  which is a SUPERUSER: there is NO database-level tenant isolation on this release,"
-  warn "  and isolation rests on application code alone. The tenant smoke test records that."
-else
-# Order is not negotiable: migrations (as the owner) create or change tables,
-# then the security slice installs the tenant policies and the non-owner
-# nexus_app role and verifies the catalog, and only then does the app start.
-# The services connect as nexus_app, which owns no tables and has no BYPASSRLS,
-# so the policies actually apply to them. Starting the app before this step
-# serves traffic with tenant isolation switched off.
-step "row-level security and the application role"
+POSTURE="${NEXUS_RLS_POSTURE:-}"
+if [ -z "$POSTURE" ]; then
+  POSTURE="off"
+  if [ "${NEXUS_APPLY_RLS:-0}" = "1" ]; then
+    POSTURE="policies"
+    [ "${NEXUS_RLS_ENFORCE:-0}" = "1" ] && POSTURE="enforced"
+    warn "NEXUS_APPLY_RLS/NEXUS_RLS_ENFORCE are deprecated; set NEXUS_RLS_POSTURE=${POSTURE}"
+  fi
+fi
+case "$POSTURE" in
+  off|role-only|policies|enforced) ;;
+  *)
+    fail "NEXUS_RLS_POSTURE=$POSTURE is not one of: off, role-only, policies, enforced"
+    fail "Nothing was changed. Set a posture this deploy understands and re-run."
+    on_failure "tenant isolation posture"
+    ;;
+esac
+printf '  posture: %s\n' "$POSTURE" >&2
+
+APP_PW="$(dotenv_value POSTGRES_APP_PASSWORD "$NEXUS_ENV_FILE")"
+if is_placeholder "$APP_PW"; then
+  fail "POSTGRES_APP_PASSWORD is not set in $NEXUS_ENV_FILE, so nexus_app would have no usable password."
+  fail "Every service authenticates as POSTGRES_APP_USER, so no posture can succeed without it."
+  on_failure "application role password"
+fi
+
+# The relay's own credential. It is checked here, before the security step, for
+# the same reason as the app role's: the step sets the role's password, and a
+# role whose password nobody sets is a relay that cannot log in.
+RELAY_PW="$(dotenv_value POSTGRES_RELAY_PASSWORD "$NEXUS_ENV_FILE")"
+if is_placeholder "$RELAY_PW"; then
+  fail "POSTGRES_RELAY_PASSWORD is not set in $NEXUS_ENV_FILE, so outbox-relay cannot authenticate."
+  fail "It reads every tenant's outbox as its own role; without the credential nothing is delivered."
+  on_failure "relay role password"
+fi
+
+RLS_ARGS=()
+RLS_COUNT=0
+while IFS= read -r url; do
+  [ -n "$url" ] || continue
+  RLS_ARGS+=(--database "$url")
+  RLS_COUNT=$((RLS_COUNT + 1))
+done <<EOF
+$(nexus_owner_db_urls)
+EOF
+if [ "$RLS_COUNT" -eq 0 ]; then
+  fail "could not derive any database URL from the compose config"
+  on_failure "tenant isolation posture"
+fi
+
 RLS_SCRIPT="$REPO_ROOT/scripts/db/apply-rls.sh"
-if [ ! -f "$RLS_SCRIPT" ]; then
+if [ "$POSTURE" = "off" ] && [ "${#RLS_FILE_ARGS[@]}" -eq 0 ]; then
+  warn "row-level security: this deploy installs no policies (NEXUS_RLS_POSTURE=off)."
+  warn "  it also does not create nexus_app, and every service connects as nexus_app,"
+  warn "  so the posture gate below will stop this deploy. NEXUS_RLS_POSTURE=role-only"
+  warn "  creates the role without the policies."
+elif [ ! -f "$RLS_SCRIPT" ]; then
   if [ "${NEXUS_ALLOW_MISSING_RLS:-0}" = "1" ]; then
     warn "scripts/db/apply-rls.sh is missing and NEXUS_ALLOW_MISSING_RLS=1."
-    warn "Tenant isolation is NOT installed on this deploy; use this only on a throwaway host."
+    warn "The application role is NOT created; use this only on a throwaway host."
   else
-    fail "scripts/db/apply-rls.sh is missing from the working tree, so tenant isolation would not be installed."
-    fail "The deploy stops here rather than serving traffic with every tenant policy decorative."
+    fail "scripts/db/apply-rls.sh is missing from the working tree, so neither the application role nor the policies can be installed."
+    fail "The deploy stops here rather than starting a stack that cannot authenticate."
     fail "Land the security slice, or set NEXUS_ALLOW_MISSING_RLS=1 on a throwaway host only."
     on_failure "row-level security"
   fi
 else
   command -v psql >/dev/null 2>&1 || {
-    fail "psql is not on this host and scripts/db/apply-rls.sh needs it to apply policies."
+    fail "psql is not on this host and scripts/db/apply-rls.sh needs it."
     fail "Install it with scripts/prod/provision.sh --apply (postgresql-client) and re-run."
     on_failure "row-level security"
   }
-  APP_PW="$(dotenv_value POSTGRES_APP_PASSWORD "$NEXUS_ENV_FILE")"
-  if is_placeholder "$APP_PW"; then
-    fail "POSTGRES_APP_PASSWORD is not set in $NEXUS_ENV_FILE, so nexus_app would have no usable password."
-    on_failure "row-level security"
-  fi
-  RLS_ARGS=""
-  RLS_COUNT=0
-  while IFS= read -r url; do
-    [ -n "$url" ] || continue
-    RLS_ARGS="$RLS_ARGS --database $url"
-    RLS_COUNT=$((RLS_COUNT + 1))
-  done <<EOF
-$(nexus_owner_db_urls)
-EOF
-  [ "$RLS_COUNT" -gt 0 ] || { fail "could not derive any database URL from the compose config"; on_failure "row-level security"; }
-  ENFORCE_ARGS=""
-  if [ "${NEXUS_RLS_ENFORCE:-0}" = "1" ]; then
-    ENFORCE_ARGS="--enforce"
-  else
-    warn "policies are installed but not FORCE'd; set NEXUS_RLS_ENFORCE=1 once every tenant route sets app.current_tenant_id"
+  POSTURE_ARGS=(--posture "$POSTURE")
+  case "$POSTURE" in
+    role-only)
+      printf '  creating nexus_app and its grants; installing no policies\n' >&2
+      ;;
+    policies)
+      printf '  installing the tenant policies, without FORCE\n' >&2
+      ;;
+    enforced)
+      printf '  installing the tenant policies with FORCE ROW LEVEL SECURITY\n' >&2
+      ;;
+    off)
+      printf '  default posture off; the posture file decides which databases are installed\n' >&2
+      ;;
+  esac
+  if [ "${#RLS_FILE_ARGS[@]}" -gt 0 ]; then
+    printf '  per-database posture (%s):\n' "$NEXUS_RLS_POSTURE_FILE" >&2
+    for ((_i = 0; _i < ${#RLS_ARGS[@]}; _i += 2)); do
+      _url="${RLS_ARGS[$((_i + 1))]}"
+      if _p="$(posture_for "$_url" "" "$POSTURE")"; then :; else _p="(none declared)"; fi
+      printf '    %-24s %s\n' "$(db_name_from_url "$_url")" "$_p" >&2
+    done
   fi
   # The role password comes from the same secret the services use, so the role
   # and the DATABASE_URLs can never disagree.
-  if ! NEXUS_APP_DB_PASSWORD="$APP_PW" bash "$RLS_SCRIPT" $ENFORCE_ARGS $RLS_ARGS; then
-    on_failure "row-level security policies"
+  if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" bash "$RLS_SCRIPT" "${POSTURE_ARGS[@]}" "${RLS_FILE_ARGS[@]}" "${RLS_ARGS[@]}"; then
+    on_failure "row-level security ($POSTURE)"
   fi
-  ok "tenant policies and nexus_app applied to $RLS_COUNT database(s)"
+  ok "security step applied to $RLS_COUNT database(s); default posture '$POSTURE'"
 fi
+
+# ── 4a-bis. posture gate ────────────────────────────────────────────────────
+# Reconcile what is installed against what the posture says, and name the
+# tables. A deploy that gets past this has proved the application role exists,
+# can log in over the URL the services use, owns nothing, and that the set of
+# policied tables is the one the declared posture explains. Without this, "RLS
+# is off" is an absence; with it, it is a statement.
+step "tenant isolation posture gate"
+if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" bash "$HERE/verify-rls-posture.sh" \
+      --posture "$POSTURE" "${RLS_FILE_ARGS[@]}" "${RLS_ARGS[@]}"; then
+  fail "the installed tenant-isolation state does not match the declared posture."
+  fail "Nothing was started. Fix the catalog, or change the declared posture, then re-run."
+  on_failure "tenant isolation posture gate"
 fi
 
 # ── 4b. alert routing ───────────────────────────────────────────────────────
@@ -343,29 +451,28 @@ fi
 
 # ── 6. start ────────────────────────────────────────────────────────────────
 step "starting the stack"
-if ! nexus_compose up -d --wait --wait-timeout "$TIMEOUT" --remove-orphans 2>&1 | tail -n 40; then
-  fail "docker compose up did not reach a healthy state"
-  rollback_to_known_good "failed start" || true
-  on_failure "start"
-fi
+start_the_stack() {
+  nexus_compose up -d --wait --wait-timeout "$TIMEOUT" --remove-orphans 2>&1 | tail -n 40 \
+    || { printf 'docker compose up did not reach a healthy state\n' >&2; return 1; }
+}
+fail_step "start" start_the_stack
 
 # ── 7. health gate ──────────────────────────────────────────────────────────
 step "health gate"
-if ! bash "$HERE/health-gate.sh" --timeout "$TIMEOUT" --env-file "$NEXUS_ENV_FILE"; then
-  rollback_to_known_good "failed health gate" || true
-  on_failure "health gate"
-fi
+fail_step "health gate" bash "$HERE/health-gate.sh" --timeout "$TIMEOUT" --env-file "$NEXUS_ENV_FILE"
 
 # ── 7b. tenant smoke test ───────────────────────────────────────────────────
 # Two claims, tested separately: that the product works in the configuration this
-# deploy ships (owner role, no row-level security), and that this same
-# configuration has no database-level isolation. A smoke test that proves only
-# the first passes just as happily on a system with no isolation at all.
+# deploy ships, and that this same configuration has no database-level isolation
+# beyond the tables whose own service migrations enable it. A smoke test that
+# proves only the first passes just as happily on a system with no isolation at
+# all. The posture is passed through, because the second claim is only a claim
+# about the postures that install no policies.
 step "tenant smoke test (two separate claims)"
-if ! bash "$HERE/tenant-smoke.sh" --env-file "$NEXUS_ENV_FILE"; then
-  rollback_to_known_good "failed tenant smoke test" || true
-  on_failure "tenant smoke test"
-fi
+tenant_smoke() {
+  NEXUS_RLS_POSTURE="$POSTURE" bash "$HERE/tenant-smoke.sh" --env-file "$NEXUS_ENV_FILE"
+}
+fail_step "tenant smoke test" tenant_smoke
 
 # ── 8. record ───────────────────────────────────────────────────────────────
 step "recording the release as known-good"
@@ -377,7 +484,11 @@ if ! IMAGE_TAG="$TAG" GIT_SHA="$GIT_SHA" BUILT_AT="$DEPLOY_STARTED" \
   warn "the deploy is healthy but recording the known-good release failed; rollback will not have this target"
 fi
 
-write_evidence "success" ""
+if ! write_evidence "success" ""; then
+  fail "the stack is up and passed its health gate, but this deploy could not be recorded."
+  fail "Treat the release as unrecorded: the next deploy has no known-good entry to roll back to."
+  exit 1
+fi
 
 step "deploy complete"
 DOMAIN_VALUE="$(dotenv_value DOMAIN "$NEXUS_ENV_FILE")"

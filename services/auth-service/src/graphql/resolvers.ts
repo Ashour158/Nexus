@@ -1,4 +1,9 @@
 import type { GraphQLContext } from './context.js';
+import { withAuthEmail, withBoundSettings, withPersonContext } from '../lib/email-scope.js';
+import { rawLookupClientForRoutes } from '../lib/raw-lookup-client.js';
+import { RLS_SETTINGS } from '@nexus/service-utils';
+import { randomUUID } from 'node:crypto';
+import type { AuthPrisma } from '../prisma.js';
 import { hashPassword, verifyPassword } from '@nexus/security';
 
 export const resolvers = {
@@ -24,7 +29,19 @@ export const resolvers = {
       return user ? mapUser(user) : null;
     },
     async tenants(_parent: unknown, _args: unknown, ctx: GraphQLContext) {
-      const tenants = await ctx.prisma.tenant.findMany();
+      // This was `findMany()` with no filter, and Tenant is outside the
+      // catalog-derived policy loop (it has no tenantId column - it IS the
+      // tenant), so nothing stopped it: any authenticated caller got every
+      // tenant's row. Not an RLS gap, a query that was never scoped.
+      //
+      // Scoped to the caller's own tenant, which is the only membership this
+      // datamodel expresses today (User carries one tenantId). The workspace
+      // picker needs the cross-tenant list before a tenant is chosen, and it
+      // gets that from its own policy keyed on the bound user, not from this
+      // resolver - so this stays the narrow answer rather than becoming the
+      // enumeration the picker's function is written to avoid.
+      if (!ctx.tenantId) return [];
+      const tenants = await ctx.prisma.tenant.findMany({ where: { id: ctx.tenantId } });
       for (const tenant of tenants) {
         ctx.loaders.tenantLoader.prime(tenant.id, tenant);
       }
@@ -37,13 +54,44 @@ export const resolvers = {
   },
   Mutation: {
     async login(_parent: unknown, { email, password }: { email: string; password: string }, ctx: GraphQLContext) {
-      const user = await ctx.prisma.user.findFirst({ where: { email }, include: { tenant: true, userRoles: { include: { role: true } } } });
-      if (!user || !user.passwordHash) throw new Error('INVALID_CREDENTIALS');
-      const valid = await verifyPassword(password, user.passwordHash);
+      // No JWT on this mutation, so no request scope is entered and nothing is
+      // bound: under the User policies this read returned null for every user
+      // and GraphQL login answered INVALID_CREDENTIALS for a correct password.
+      // Same defect as the REST MFA verify, at the other entrance. The email arm
+      // on User is what admits it, exactly as it does for POST /auth/login.
+      // Two phases, because two different settings admit the reads. The address the
+      // caller typed finds the row; the person that row names admits the tenant, the
+      // roles and the MFA configuration.
+      //
+      // Phase two is what was missing: the MFA read below it sat on the
+      // request-scoped client with no scope entered, so it threw instead of
+      // answering and every GraphQL login returned an internal error - after patch 1
+      // had already fixed the read above it.
+      const raw = rawLookupClientForRoutes(ctx.prisma);
+      const found = await withAuthEmail(raw, email, (tx) =>
+        (tx as unknown as AuthPrisma).user.findFirst({
+          where: { email },
+          select: { id: true, tenantId: true, passwordHash: true },
+        })
+      );
+      if (!found || !found.passwordHash) throw new Error('INVALID_CREDENTIALS');
+      const valid = await verifyPassword(password, found.passwordHash);
       if (!valid) throw new Error('INVALID_CREDENTIALS');
 
-      // Check MFA
-      const mfaConfig = await ctx.prisma.mfaConfiguration.findUnique({ where: { userId: user.id } });
+      const { user, mfaConfig } = await withPersonContext(
+        raw,
+        { userId: found.id, tenantId: found.tenantId },
+        async (tx) => {
+          const client = tx as unknown as AuthPrisma;
+          const row = await client.user.findFirst({
+            where: { id: found.id },
+            include: { tenant: true, userRoles: { include: { role: true } } },
+          });
+          const config = await client.mfaConfiguration.findUnique({ where: { userId: found.id } });
+          return { user: row, mfaConfig: config };
+        }
+      );
+      if (!user) throw new Error('INVALID_CREDENTIALS');
       if (mfaConfig?.enabledAt) {
         const mfaToken = await ctx.keyStore.sign(
           { sub: user.id, type: 'mfa_challenge', tenantId: user.tenantId },
@@ -95,13 +143,23 @@ export const resolvers = {
     },
     async createTenant(_parent: unknown, { input }: { input: Record<string, unknown> }, ctx: GraphQLContext) {
       const data = input as { name: string; domain?: string; settings?: string };
-      const tenant = await ctx.prisma.tenant.create({
-        data: {
-          name: data.name,
-          slug: data.domain ?? data.name.toLowerCase().replace(/\s+/g, '-'),
-          settings: data.settings ? JSON.parse(data.settings) : {},
-        },
-      });
+      // Tenant creation binds the id it is about to write. The policy compares the
+      // row's id to the bound tenant, and a create with nothing bound is refused
+      // once this table is enforced.
+      const newTenantId = randomUUID();
+      const tenant = await withBoundSettings(
+        rawLookupClientForRoutes(ctx.prisma),
+        { [RLS_SETTINGS.tenant]: newTenantId },
+        (tx) =>
+          (tx as unknown as AuthPrisma).tenant.create({
+            data: {
+              id: newTenantId,
+              name: data.name,
+              slug: data.domain ?? data.name.toLowerCase().replace(/\s+/g, '-'),
+              settings: data.settings ? JSON.parse(data.settings) : {},
+            },
+          })
+      );
       ctx.loaders.tenantLoader.prime(tenant.id, tenant);
       return mapTenant(tenant);
     },

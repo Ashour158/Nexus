@@ -1,0 +1,6 @@
+{
+  "file": "services/portal-service/src/routes/portal.routes.ts",
+  "call": "Renders a quote PDF by calling document-service's user-JWT document route with the mesh token as a Bearer.",
+  "notMigrated": "document-service exposes /internal/documents/html-to-pdf, which takes HTML rather than a quote id, so the quote-render path has no internal equivalent.",
+  "removedBy": "portal slice: either an internal quote-render route on document-service or a call that passes HTML to the existing internal route."
+}

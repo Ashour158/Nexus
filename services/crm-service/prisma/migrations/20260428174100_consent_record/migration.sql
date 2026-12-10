@@ -1,5 +1,5 @@
 -- CreateTable
-CREATE TABLE "ConsentRecord" (
+CREATE TABLE IF NOT EXISTS "ConsentRecord" (
     "id" TEXT NOT NULL,
     "tenantId" TEXT NOT NULL,
     "contactId" TEXT NOT NULL,
@@ -18,10 +18,12 @@ CREATE TABLE "ConsentRecord" (
     CONSTRAINT "ConsentRecord_pkey" PRIMARY KEY ("id")
 );
 
-CREATE UNIQUE INDEX "ConsentRecord_tenantId_contactId_channel_key" ON "ConsentRecord"("tenantId", "contactId", "channel");
+CREATE UNIQUE INDEX IF NOT EXISTS "ConsentRecord_tenantId_contactId_channel_key" ON "ConsentRecord"("tenantId", "contactId", "channel");
 
-CREATE INDEX "ConsentRecord_tenantId_contactId_idx" ON "ConsentRecord"("tenantId", "contactId");
+CREATE INDEX IF NOT EXISTS "ConsentRecord_tenantId_contactId_idx" ON "ConsentRecord"("tenantId", "contactId");
 
-CREATE INDEX "ConsentRecord_tenantId_status_idx" ON "ConsentRecord"("tenantId", "status");
+CREATE INDEX IF NOT EXISTS "ConsentRecord_tenantId_status_idx" ON "ConsentRecord"("tenantId", "status");
 
-ALTER TABLE "ConsentRecord" ADD CONSTRAINT "ConsentRecord_contactId_fkey" FOREIGN KEY ("contactId") REFERENCES "Contact"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "ConsentRecord" ADD CONSTRAINT "ConsentRecord_contactId_fkey" FOREIGN KEY ("contactId") REFERENCES "Contact"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;

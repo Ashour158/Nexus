@@ -7,8 +7,10 @@
  * that setting, so a service connected as the non-owner application role
  * (`nexus_app`, which is what docker-compose.prod.yml and scripts/prod/deploy.sh
  * configure) sees zero rows and fails every write: the policies are correct and
- * match nothing. `withTenantSession()` in @nexus/security can bind a transaction
- * to a tenant, but it had no callers outside its own test.
+ * match nothing. (@nexus/security used to carry a second implementation of this,
+ * `withTenantSession`, whose only caller was its own unit test; it was deleted
+ * rather than left beside this one, because two implementations of a binding and
+ * one green test is how a service ends up binding the one nothing reads.)
  *
  * HOW IT IS FIXED HERE
  *   runInTenantScope(ctx, fn)          put the request's tenant in AsyncLocalStorage
@@ -24,12 +26,22 @@
  * FAIL CLOSED
  * With no tenant in scope the scoped client throws instead of querying. A query
  * that silently returns nothing is a bug report; a query that silently returns
- * every tenant's rows is a breach. Background work that must span tenants calls
- * `withCrossTenantSession(prisma, reason, fn)` from @nexus/security, which sets
- * the documented escape hatch and leaves an audit trail in the call site.
+ * every tenant's rows is a breach. Background work that must span tenants needs a
+ * mechanism the database itself honours: a permissive policy bound to a dedicated
+ * role (the outbox relay's `nexus_relay`), or a SECURITY DEFINER function for the
+ * one read that has to span tenants. There is no flag: `app.cross_tenant` and the
+ * `nexus_cross_tenant()` policies that read it were removed, because a setting
+ * any application connection can set protects nothing.
+ *
+ * The function is still CREATED by infrastructure/postgres/migrations/20261210120000
+ * and by ticket-service's 20261211090000, and DROPPED again by 20261211180000 and
+ * ticket-service's 20261211181000 in the same deploy. A migration that defines
+ * nexus_cross_tenant() is history, not state: do not restore it on the strength of
+ * finding it there.
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { runInAmbientTransaction } from '@nexus/shared-types';
 
 export interface TenantScope {
   tenantId: string;
@@ -64,15 +76,57 @@ export function enterTenantScope(ctx: TenantScope): void {
   storage.enterWith({ ...ctx });
 }
 
+/**
+ * The row level security setting names, defined once, here.
+ *
+ * Every policy in every policied database reads one of these and every binding in
+ * the services writes one. A call site that spells a setting name out by hand is a
+ * bug: it stops being greppable next to the policies that read it, and the two
+ * spellings drift until a path binds one thing and is policied by another. Import
+ * from here; do not retype a name.
+ *
+ * WHICH ONE TO REACH FOR
+ *   tenant        the request's tenant. The request scope sets it for authenticated
+ *                 requests. A public path binds it by hand only once it has
+ *                 resolved the tenant from something the caller presented (a reset
+ *                 row, an invitation row, a slug) or from the id it is about to
+ *                 write.
+ *   user          the request's verified user id. The request scope sets it from
+ *                 the JWT. Never bound by hand: there is no path where a caller
+ *                 should be able to name a user this way.
+ *   authUserId    a person named by a credential on a path with no session (an MFA
+ *                 challenge token, a password-reset row). Bound explicitly with
+ *                 withAuthUserId.
+ *   authEmail     an address the caller typed, before any row is known.
+ *   inviteToken / resetToken / sessionToken
+ *                 the hash of a bearer credential the caller presented.
+ *   workspaceSlug a workspace slug, for the one read that tells login which tenant
+ *                 an email belongs to.
+ */
+export const RLS_SETTINGS = {
+  tenant: 'app.current_tenant_id',
+  user: 'app.current_user_id',
+  authUserId: 'app.auth_user_id',
+  authEmail: 'app.auth_email',
+  inviteToken: 'app.invite_token',
+  resetToken: 'app.reset_token',
+  sessionToken: 'app.session_token',
+  workspaceSlug: 'app.workspace_slug',
+} as const;
+
 /** SQL that binds the transaction to a tenant. Values are escaped, not interpolated raw. */
 export function buildTenantSessionSql(ctx: TenantScope): string[] {
   const escape = (value: string, name: string): string => {
     if (/[\0\n\r;\\\x1a]/.test(value)) throw new Error(`Invalid characters in RLS setting ${name}`);
     return value.replace(/'/g, "''");
   };
-  const statements = [`SELECT set_config('app.current_tenant_id', '${escape(ctx.tenantId, 'app.current_tenant_id')}', true)`];
+  const statements = [
+    `SELECT set_config('${RLS_SETTINGS.tenant}', '${escape(ctx.tenantId, RLS_SETTINGS.tenant)}', true)`,
+  ];
   if (ctx.userId) {
-    statements.push(`SELECT set_config('app.current_user_id', '${escape(ctx.userId, 'app.current_user_id')}', true)`);
+    statements.push(
+      `SELECT set_config('${RLS_SETTINGS.user}', '${escape(ctx.userId, RLS_SETTINGS.user)}', true)`
+    );
   }
   return statements;
 }
@@ -94,7 +148,31 @@ export interface TenantScopedClientOptions {
    *   'unscoped' run it on the raw client, for a deliberate transition period
    */
   onMissingTenant?: 'throw' | 'unscoped';
+  /**
+   * How long a scoped operation may wait for a pooled connection before it
+   * fails with P2028 ("Unable to start a transaction in the given time").
+   *
+   * Prisma's default is 2000 ms, and that default is a cliff: the raw client
+   * queues on the pool for pool_timeout (10 s in these services), while a
+   * scoped operation gives up after 2 s. Measured on a pool of 5 with a 202 ms
+   * statement and 40 concurrent list requests: the raw client served 40/40, the
+   * scoped client served 20/40 and returned 500 for the rest. Match this to the
+   * connection pool's own timeout so the binding queues like the client it
+   * replaces instead of failing earlier than it.
+   */
+  maxWaitMs?: number;
+  /**
+   * How long the transaction itself may run, in ms. Prisma's default is 5000.
+   * A statement that legitimately takes longer than this inside a scoped
+   * transaction fails, so keep it above the slowest expected statement.
+   */
+  timeoutMs?: number;
 }
+
+/** Default connection-acquire wait: the pool timeout these services configure. */
+export const DEFAULT_TENANT_SCOPE_MAX_WAIT_MS = 10_000;
+/** Default transaction budget: comfortably above a slow aggregate on a large table. */
+export const DEFAULT_TENANT_SCOPE_TIMEOUT_MS = 15_000;
 
 function isModelDelegate(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false;
@@ -121,8 +199,15 @@ export function createTenantScopedClient<T extends object>(
   options: TenantScopedClientOptions = {}
 ): T {
   const onMissingTenant = options.onMissingTenant ?? 'throw';
+  // Explicit, because Prisma's interactive-transaction default (maxWait 2000)
+  // is shorter than the pool timeout the raw client honours, which turns pool
+  // contention into 500s that the un-scoped client would have queued through.
+  const txOptions = {
+    maxWait: options.maxWaitMs ?? DEFAULT_TENANT_SCOPE_MAX_WAIT_MS,
+    timeout: options.timeoutMs ?? DEFAULT_TENANT_SCOPE_TIMEOUT_MS,
+  };
   const raw = prisma as unknown as {
-    $transaction: (arg: unknown, ...rest: never[]) => Promise<unknown>;
+    $transaction: (arg: unknown, ...rest: unknown[]) => Promise<unknown>;
     $executeRawUnsafe: (sql: string) => Promise<unknown>;
   };
 
@@ -133,16 +218,30 @@ export function createTenantScopedClient<T extends object>(
       if (onMissingTenant === 'unscoped') return run(prisma, { tenantId: '' });
       throw new Error(
         `${label} ran with no tenant in scope. RLS is enforced for this connection, so the query ` +
-          `would match nothing. Bind a tenant with runInTenantScope() (request paths) or ` +
-          `withCrossTenantSession() from @nexus/security (deliberate cross-tenant work).`
+          `would match nothing. Bind a tenant with runInTenantScope() (request paths). For ` +
+          `work that must span tenants, use a role-bound policy or a SECURITY DEFINER function: ` +
+          `there is no cross-tenant flag to set.`
       );
     }
     return raw.$transaction(async (tx: any) => {
       for (const statement of buildTenantSessionSql(ctx)) {
         await tx.$executeRawUnsafe(statement);
       }
-      return run(tx, ctx);
-    });
+      // Publish the transaction to the ambient store so a writer that runs
+      // inside this operation - the outbox row a mutation announces - writes
+      // on THIS connection and commits with THIS commit, instead of taking a
+      // second connection from the pool and committing on its own.
+      // `await` inside the scope, not `return run(...)`: Prisma's delegate call
+      // returns a thenable whose query is executed when it is awaited, and the
+      // query hooks run at that point. Returning it directly lets the execution
+      // happen after this callback's async context has ended, and the hook then
+      // sees an empty store. Awaiting inside keeps the transaction visible to
+      // every hook the operation runs.
+      return runInAmbientTransaction(tx, async () => {
+        const result = await run(tx, ctx);
+        return result;
+      });
+    }, txOptions);
   };
 
   const wrapDelegate = (modelName: string, delegate: Record<string, unknown>) =>
@@ -169,15 +268,17 @@ export function createTenantScopedClient<T extends object>(
       throw new Error(
         '$transaction ran with no tenant in scope. RLS is enforced for this connection, so ' +
           'every statement in the transaction would fail. Bind a tenant with runInTenantScope() ' +
-          '(request paths) or withCrossTenantSession() from @nexus/security (deliberate cross-tenant work).'
+          '(request paths). For work that must span tenants, use a role-bound policy or a ' +
+          'SECURITY DEFINER function: there is no cross-tenant flag to set.'
       );
     }
     const statements = buildTenantSessionSql(ctx);
     if (typeof arg === 'function') {
+      const callerOptions = (rest[0] ?? {}) as Record<string, unknown>;
       return raw.$transaction(async (tx: any) => {
         for (const statement of statements) await tx.$executeRawUnsafe(statement);
-        return (arg as (tx: any) => Promise<unknown>)(tx);
-      }, ...(rest as never[]));
+        return runInAmbientTransaction(tx, () => (arg as (tx: any) => Promise<unknown>)(tx));
+      }, { ...txOptions, ...callerOptions } as never);
     }
     if (Array.isArray(arg)) {
       const sessionOps = statements.map((statement) => raw.$executeRawUnsafe(statement));
@@ -245,12 +346,18 @@ export async function withPinnedSetting<T>(
   fn: (tx: any) => Promise<T>
 ): Promise<T> {
   const raw = rawClientOf(client) as unknown as {
-    $transaction: (arg: (tx: any) => Promise<T>) => Promise<T>;
+    $transaction: (arg: (tx: any) => Promise<T>, opts?: unknown) => Promise<T>;
   };
-  return raw.$transaction(async (tx: any) => {
-    await tx.$executeRawUnsafe('SELECT set_config($1, $2, true)', setting, value);
-    return fn(tx);
-  });
+  return raw.$transaction(
+    async (tx: any) => {
+      await tx.$executeRawUnsafe('SELECT set_config($1, $2, true)', setting, value);
+      return fn(tx);
+    },
+    {
+      maxWait: DEFAULT_TENANT_SCOPE_MAX_WAIT_MS,
+      timeout: DEFAULT_TENANT_SCOPE_TIMEOUT_MS,
+    }
+  );
 }
 
 /**

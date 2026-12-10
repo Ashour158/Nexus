@@ -1,12 +1,20 @@
 import { verifyBearerToken } from '@nexus/service-utils';
+import type { CrmPrisma } from '../prisma.js';
 
 export interface GraphQLContext {
-  prisma: any;
+  /**
+   * The server's own crm client, never a re-derived one. It is the extended
+   * client, and that is load-bearing: the extension is what writes the outbox row
+   * for a `deal.create`, so a raw client here would leave the web app's deal
+   * creations publishing nothing and its timeline empty. Typed rather than `any`
+   * so a raw client fails to compile at the call site.
+   */
+  prisma: CrmPrisma;
   tenantId: string | null;
   userId: string | null;
 }
 
-export function buildContext(prisma: any) {
+export function buildContext(prisma: CrmPrisma) {
   return async function createContext({ request }: { request: Request }): Promise<GraphQLContext> {
     // Trust ONLY the verified JWT: signature + exp/nbf are checked via the same
     // precedence as the REST bootstrap (RS256 via AUTH_JWKS_URL, else HS256 via

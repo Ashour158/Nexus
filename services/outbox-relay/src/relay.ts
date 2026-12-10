@@ -32,6 +32,19 @@ export interface RelayOptions {
   maxRetries: number;
   dlqEnabled: boolean;
   effectProbes?: EffectProbeRegistry;
+  /**
+   * Set when the caller owns the connect (see connectWithDeadline in
+   * service-utils). Without it, start() calls producer.connect() itself and a
+   * broker that is not up throws before the service ever listens.
+   */
+  skipProducerConnect?: boolean;
+  /**
+   * Whether the broker is currently connected. When this returns false, a failed
+   * publish is left PENDING rather than marked FAILED: an absent broker is a
+   * condition that retries, not a message that is permanently bad. Marking it
+   * FAILED is what turns a broker outage into a DLQ full of good events.
+   */
+  isBrokerReady?: () => boolean;
 }
 
 /**
@@ -53,6 +66,8 @@ export class OutboxRelay {
   private maxRetries: number;
   private dlqEnabled: boolean;
   private effectProbes?: EffectProbeRegistry;
+  private skipProducerConnect: boolean;
+  private isBrokerReady?: () => boolean;
   private intervals: NodeJS.Timeout[] = [];
   private running = false;
   /**
@@ -73,12 +88,17 @@ export class OutboxRelay {
     this.maxRetries = opts.maxRetries;
     this.dlqEnabled = opts.dlqEnabled;
     this.effectProbes = opts.effectProbes;
+    this.skipProducerConnect = opts.skipProducerConnect ?? false;
+    this.isBrokerReady = opts.isBrokerReady;
     for (const service of this.services) this.effectProbes?.registerEngine(service.name);
   }
 
   async start(): Promise<void> {
     this.running = true;
-    await this.producer.connect();
+    // A connect that throws here is the crash loop: restart: always brings the
+    // process back, it throws again, and the service never serves. The caller
+    // that passes skipProducerConnect owns the connect and its deadline.
+    if (!this.skipProducerConnect) await this.producer.connect();
 
     for (const svc of this.services) {
       this.pollService(svc).catch((err) => {
@@ -198,6 +218,21 @@ export class OutboxRelay {
             data: { status: 'SENT', sentAt: new Date() },
           })
         );
+      } else if (this.isBrokerReady && !this.isBrokerReady()) {
+        // The broker is not up. This is not a bad message, it is an absent
+        // broker: leave the row PENDING so the next poll retries it, and stop
+        // this batch here rather than burning the rest of it against a socket
+        // that is not there. Marking these FAILED would empty the outbox into
+        // the DLQ on a cold start, which is the one moment it must not happen.
+        this.log.warn(
+          {
+            service: svc.name,
+            messageId: message.id,
+            remaining: messages.length - messages.indexOf(message),
+          },
+          'Broker is not reachable; leaving outbox messages PENDING and retrying next poll'
+        );
+        break;
       } else {
         // publishWithRetry already retried the Kafka send this.maxRetries times.
         // The OutboxMessage schema has no retry counter, so a persistent failure

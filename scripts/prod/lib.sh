@@ -13,6 +13,9 @@ log()  { printf '[%s] %s\n'        "$(_nexus_ts)" "$*" >&2; }
 step() { printf '\n[%s] == %s\n'   "$(_nexus_ts)" "$*" >&2; }
 ok()   { printf '[%s]   ok   %s\n' "$(_nexus_ts)" "$*" >&2; }
 warn() { printf '[%s]  warn  %s\n' "$(_nexus_ts)" "$*" >&2; }
+# Prints FAIL and returns 0 by design: this is a message, not a failure. A caller
+# that means it must follow with return 1, on_failure or die, and nothing in the
+# output tells you whether it did.
 fail() { printf '[%s]  FAIL  %s\n' "$(_nexus_ts)" "$*" >&2; }
 die()  { printf '[%s] ERROR  %s\n' "$(_nexus_ts)" "$*" >&2; exit "${2:-1}"; }
 
@@ -99,8 +102,13 @@ assert_safe_tag() {
 # survive unchanged.
 nexus_owner_url() {
   local url="$1" user pass rest
+  [ -n "$url" ] || die "nexus_owner_url was called with an empty URL, so there is no owner URL to build"
   user="$(dotenv_value POSTGRES_USER "$NEXUS_ENV_FILE")"; user="${user:-nexus}"
   pass="$(dotenv_value POSTGRES_PASSWORD "$NEXUS_ENV_FILE")"
+  # A URL with no password is still a URL, so this used to reach the container and
+  # come back as a Prisma connection error blamed on the migration. Refuse here,
+  # where the missing setting can be named.
+  [ -n "$pass" ] || die "POSTGRES_PASSWORD is not set in $NEXUS_ENV_FILE, so the owner URL would carry no password and the migration would fail inside the container as a connection error"
   rest="${url#*://}"
   rest="${rest#*@}"
   printf '%s://%s:%s@%s' "${url%%://*}" "$user" "$pass" "$rest"
@@ -111,20 +119,73 @@ nexus_owner_url() {
 # pgbouncer) do not resolve from the host, and pgbouncer must not be used for
 # DDL or dumps anyway, so this uses the loopback publish from
 # docker-compose.prod.yml. On a managed target, set NEXUS_TARGET_DB_HOST/PORT.
+#
+# Returns non-zero and prints nothing when the configuration cannot be read, or
+# when the parse does not account for every database the configuration contains.
+# A caller has to be able to tell "there are no databases" from "I could not
+# ask", and from "I found some of them": the deploy's tenant-isolation step
+# installs policies on exactly the URLs printed here, so a short list is a
+# partial install that still reports success.
 nexus_owner_db_urls() {
-  local db user pass host port seen=""
+  local db user pass host port config_json names text_names
   user="$(dotenv_value POSTGRES_USER "$NEXUS_ENV_FILE")"; user="${user:-nexus}"
   pass="$(dotenv_value POSTGRES_PASSWORD "$NEXUS_ENV_FILE")"
+  # Same defect as nexus_owner_url, one function over: a URL with no password
+  # still looks like a URL. Refuse before asking compose, so the message names
+  # the missing setting instead of a later connection error.
+  [ -n "$pass" ] || die "POSTGRES_PASSWORD is not set in $NEXUS_ENV_FILE, so the owner URLs would carry no password and every caller would fail later with a connection error"
   host="${NEXUS_TARGET_DB_HOST:-127.0.0.1}"
   port="${NEXUS_TARGET_DB_PORT:-$(dotenv_value NEXUS_PG_HOST_PORT "$NEXUS_ENV_FILE")}"
   port="${port:-5432}"
-  for db in $(nexus_compose config 2>/dev/null \
-      | grep -oE 'postgresql://[^"[:space:]]+' \
-      | sed -E 's#.*@[^/]*/([A-Za-z0-9_]+).*#\1#' | grep -E '^nexus' | sort -u); do
-    case " $seen " in *" $db "*) continue ;; esac
-    seen="$seen $db"
+
+  config_json="$(nexus_compose config --format json 2>/dev/null)" || {
+    fail "cannot read the compose configuration, so the set of databases is unknown"
+    return 1
+  }
+  if [ -z "$config_json" ]; then
+    fail "the compose configuration came back empty, so the set of databases is unknown"
+    return 1
+  fi
+
+  # Parsed rather than grepped, and with no assumption about the name: the
+  # earlier version kept only names matching ^nexus and truncated at any
+  # character outside [A-Za-z0-9_], so a database named anything else, or one
+  # with a dash or a dot in it, disappeared without a word while the count
+  # stayed above zero and every check downstream passed.
+  names="$(printf '%s' "$config_json" \
+    | jq -r '.. | strings | select(test("postgresql://.*/[^?\"[:space:]]+")) | capture("postgresql://.*/(?<db>[^?\"[:space:]]+)").db' 2>/dev/null \
+    | sort -u)"
+  if [ -z "$names" ]; then
+    fail "the compose configuration contains no postgres URL, so the set of databases is unknown"
+    return 1
+  fi
+
+  # Two independent readings of the same document have to agree before anything
+  # is installed. The first is the parsed one above; the second is a plain text
+  # scan, which is what the old code did. A name in the text scan that the parse
+  # did not produce means the parse lost a database.
+  text_names="$(printf '%s' "$config_json" \
+    | grep -oE 'postgresql://[^"[:space:]]+' \
+    | sed -E 's#.*@[^/]*/([^?"[:space:]]+).*#\1#' | sort -u)"
+  while IFS= read -r db; do
+    [ -n "$db" ] || continue
+    printf '%s\n' "$names" | grep -Fxq -- "$db" || {
+      fail "the compose configuration mentions database '$db' but the parse did not return it"
+      fail "refusing to install on a partial list: this deploy would report success on an estate it did not cover"
+      return 1
+    }
+  done <<< "$text_names"
+
+  while IFS= read -r db; do
+    [ -n "$db" ] || continue
+    # And the other direction: a name this script produced that appears nowhere
+    # in the configuration is a name it invented, which is worse than a missing one.
+    printf '%s' "$config_json" | grep -Fq -- "$db" || {
+      fail "parsed database '$db' does not appear in the compose configuration"
+      return 1
+    }
     printf 'postgresql://%s:%s@%s:%s/%s\n' "$user" "$pass" "$host" "$port" "$db"
-  done
+  done <<< "$names"
 }
 
 # ─── Runtime settings ───────────────────────────────────────────────────────

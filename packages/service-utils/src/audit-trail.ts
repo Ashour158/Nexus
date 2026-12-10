@@ -29,12 +29,48 @@
  *
  * FAILURE MODE: publishing is asynchronous and bounded. An audit publish
  * failure NEVER fails the customer's request (losing a write because the audit
- * pipeline is down is worse than a gap in the trail), but it is logged loudly
- * and counted, and `dropped`/`failed` are exposed for a health check so the gap
- * is visible rather than silent.
+ * pipeline is down is worse than a gap in the trail), but it is logged and
+ * counted: `nexus_audit_events_total{outcome}` on /metrics carries published /
+ * failed / timed_out / dropped, and the `NexusAuditEventsLost` alert fires on
+ * any of the last three. That metric is the only trace of the gap, because the
+ * customer's request succeeded and the service still looks healthy.
+ *
+ * PAST `maxQueue` THE TRAIL IS LOSSY BY DESIGN. Once the queue holds maxQueue
+ * events, every further mutating request's audit event is DROPPED: counted as
+ * `outcome="dropped"`, logged at error, never retried and never backfilled into
+ * the trail later. That is the deliberate trade, not an oversight - memory stays
+ * bounded and the customer's write still succeeds, so a sustained broker outage
+ * leaves a hole in the audit record instead of taking the service down. Past that
+ * bound the only thing that limits the size of the hole is the outage itself.
+ *
+ * SHUTDOWN: `close()` flushes what is queued under the same per-publish
+ * deadline. Without it a deploy, a crash-loop restart or `docker stop` discards
+ * the queue silently - the same defect as a wedged drain, with a different
+ * trigger, on a path that fires on every deploy. Events that arrive after the
+ * flush starts cannot be published before the process exits; they are counted
+ * as dropped and logged at error rather than vanishing.
+ *
+ * TESTED AT THE HTTP LAYER: `createService` takes an optional `auditPublisher`,
+ * so a test drives the real `onResponse` hook with a stub that hangs and
+ * asserts what this file cannot assert on its own - that a later event still
+ * publishes, and that `close()` waits for the one in flight
+ * (__tests__/audit-trail-http.test.ts). Every service leaves it undefined and
+ * gets the shared Kafka producer below, so the field exists for tests only.
  */
 
 import { Kafka, logLevel, type Producer } from 'kafkajs';
+import { Counter } from 'prom-client';
+
+/**
+ * Prometheus counters for the trail, so a gap is visible to an operator instead
+ * of only to whoever reads the log. Registered in the default registry, which
+ * `/metrics` serves (see health.ts).
+ */
+export const auditEventsTotal = new Counter({
+  name: 'nexus_audit_events_total',
+  help: 'Audit trail events by outcome',
+  labelNames: ['outcome'],
+});
 
 /** Matches `AUDIT_TOPIC` in @nexus/audit and `TOPICS.AUDIT` in @nexus/kafka. */
 export const AUDIT_TOPIC = 'nexus.compliance.audit';
@@ -72,6 +108,14 @@ export interface AuditTrailOptions {
   topic?: string;
   /** Bounded queue: memory must not grow without limit if Kafka is unreachable. */
   maxQueue?: number;
+  /**
+   * Deadline for a single publish. Without one, a publish that never settles
+   * wedges the drain for the life of the process: drainPromise never clears, so
+   * no further event is ever published, the queue fills, and every later event
+   * is dropped. A deadline turns that into one failed event and a drain that
+   * keeps moving.
+   */
+  publishTimeoutMs?: number;
   logger?: AuditTrailLogger;
   enabled?: boolean;
   /** Start draining as soon as an event is queued (default true). */
@@ -81,8 +125,19 @@ export interface AuditTrailOptions {
 export interface AuditTrailStats {
   published: number;
   failed: number;
+  timedOut: number;
   dropped: number;
   queued: number;
+}
+
+/** Default publish deadline, overridable with AUDIT_PUBLISH_TIMEOUT_MS. */
+export const DEFAULT_PUBLISH_TIMEOUT_MS = 5000;
+
+export function resolvePublishTimeoutMs(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.AUDIT_PUBLISH_TIMEOUT_MS;
+  const parsed = raw === undefined ? NaN : Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_PUBLISH_TIMEOUT_MS;
+  return Math.floor(parsed);
 }
 
 let sharedProducer: Producer | null = null;
@@ -147,13 +202,17 @@ export class AuditTrail {
   private readonly publisher: AuditPublisher;
   private readonly topic: string;
   private readonly maxQueue: number;
+  private readonly publishTimeoutMs: number;
   private readonly logger: AuditTrailLogger;
   private readonly autoDrain: boolean;
   private readonly queue: AuditTrailEvent[] = [];
   private drainPromise: Promise<void> | null = null;
+  private closing = false;
+  private closingPromise: Promise<void> | null = null;
   private lastErrorLogAt = 0;
   private published = 0;
   private failed = 0;
+  private timedOut = 0;
   private dropped = 0;
 
   constructor(options: AuditTrailOptions = {}) {
@@ -161,6 +220,7 @@ export class AuditTrail {
     this.publisher = options.publisher ?? defaultPublisher;
     this.topic = options.topic ?? AUDIT_TOPIC;
     this.maxQueue = options.maxQueue ?? 5000;
+    this.publishTimeoutMs = options.publishTimeoutMs ?? resolvePublishTimeoutMs();
     this.logger = options.logger ?? {};
     this.autoDrain = options.autoDrain ?? true;
   }
@@ -168,9 +228,26 @@ export class AuditTrail {
   /** Enqueue an event. Never throws, never blocks the caller. */
   record(event: AuditTrailEvent): void {
     if (!this.enabled) return;
+    if (this.closing) {
+      // A shutdown flush is in progress or done: this event cannot reach the
+      // broker before the process exits, so it is a counted, logged loss rather
+      // than a silent one.
+      this.dropped += 1;
+      auditEventsTotal.inc({ outcome: 'dropped' });
+      this.logError('audit trail closed; dropping event', {
+        action: event.action,
+        dropped: this.dropped,
+      });
+      return;
+    }
     if (this.queue.length >= this.maxQueue) {
       this.dropped += 1;
-      this.logError('audit trail queue full; dropping event', { action: event.action, dropped: this.dropped });
+      auditEventsTotal.inc({ outcome: 'dropped' });
+      this.logError('audit trail queue full; dropping event', {
+        action: event.action,
+        dropped: this.dropped,
+        queued: this.queue.length,
+      });
       return;
     }
     this.queue.push(event);
@@ -193,21 +270,77 @@ export class AuditTrail {
     return this.drainPromise;
   }
 
+  /**
+   * Flush the queue and stop accepting new events.
+   *
+   * Registered on the service's `onClose` hook (see
+   * `registerAuditTrailShutdown`). Fastify awaits `onClose` hooks inside
+   * `close()`, and `startService` only reaches `process.exit(0)` after that
+   * resolves, so the flush is bounded by the per-publish deadline and not by
+   * the process exiting underneath it. The test suite pins that ordering: a
+   * fire-and-forget hook would leave the events queued and the counters at zero
+   * while the trail lost them.
+   *
+   * Events that arrive once the flush has started are counted as dropped and
+   * logged, because nothing can publish them before the process exits.
+   */
+  async close(): Promise<void> {
+    if (this.closingPromise) return this.closingPromise;
+    this.closing = true;
+    this.closingPromise = this.flushOnClose();
+    return this.closingPromise;
+  }
+
+  /** One shutdown flush: drain under the per-publish deadline, then account for the rest. */
+  private async flushOnClose(): Promise<void> {
+    const publishedBefore = this.published;
+    const failedBefore = this.failed;
+    await this.drain();
+
+    // A `record()` that landed between the drain's last queue check and the
+    // drain promise clearing is still in the queue and can no longer be
+    // published, so it is a drop like any other.
+    const leftover = this.queue.length;
+    if (leftover > 0) {
+      this.queue.length = 0;
+      this.dropped += leftover;
+      auditEventsTotal.inc({ outcome: 'dropped' }, leftover);
+    }
+
+    const flushed = this.published - publishedBefore;
+    const lost = this.failed - failedBefore + leftover;
+    if (lost > 0) {
+      // Deliberately not rate-limited: this is the last thing the process says
+      // about the trail, and a shutdown that lost audit events has to say so
+      // every time rather than fall inside the 30s log window.
+      this.logger.error?.(
+        { published: flushed, lost, dropped: this.dropped, timedOut: this.timedOut },
+        'audit trail shutdown flush: queued events could not be published'
+      );
+    }
+  }
+
   private async runDrain(): Promise<void> {
     try {
       while (this.queue.length > 0) {
         const batch = this.queue.splice(0, 100);
         for (const event of batch) {
-          try {
-            await this.publisher.publish(this.topic, event as unknown as Record<string, unknown>);
+          const outcome = await this.publishWithDeadline(event);
+          if (outcome === 'published') {
             this.published += 1;
-          } catch (err) {
+            auditEventsTotal.inc({ outcome: 'published' });
+          } else if (outcome === 'timed_out') {
+            this.timedOut += 1;
             this.failed += 1;
-            this.logError('audit publish failed', {
+            auditEventsTotal.inc({ outcome: 'timed_out' });
+            this.logError('audit publish timed out; event lost', {
               action: event.action,
-              failed: this.failed,
-              error: err instanceof Error ? err.message : String(err),
+              timedOut: this.timedOut,
+              timeoutMs: this.publishTimeoutMs,
             });
+          } else {
+            this.failed += 1;
+            auditEventsTotal.inc({ outcome: 'failed' });
           }
         }
       }
@@ -216,8 +349,46 @@ export class AuditTrail {
     }
   }
 
+  /**
+   * Publish one event with a deadline, so a publish that never settles cannot
+   * wedge the drain. Returns what happened instead of throwing: an audit gap
+   * must never fail a customer's request, but it must be counted.
+   */
+  private async publishWithDeadline(
+    event: AuditTrailEvent
+  ): Promise<'published' | 'failed' | 'timed_out'> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<'timed_out'>((resolve) => {
+      timer = setTimeout(() => resolve('timed_out'), this.publishTimeoutMs);
+      // Never hold the process open for an audit deadline.
+      timer.unref?.();
+    });
+    try {
+      const attempt = this.publisher
+        .publish(this.topic, event as unknown as Record<string, unknown>)
+        .then<'published'>(() => 'published')
+        .catch((err: unknown) => {
+          this.logError('audit publish failed', {
+            action: event.action,
+            failed: this.failed + 1,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return 'failed' as const;
+        });
+      return await Promise.race([attempt, deadline]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   stats(): AuditTrailStats {
-    return { published: this.published, failed: this.failed, dropped: this.dropped, queued: this.queue.length };
+    return {
+      published: this.published,
+      failed: this.failed,
+      timedOut: this.timedOut,
+      dropped: this.dropped,
+      queued: this.queue.length,
+    };
   }
 
   /** Rate-limit error logging so a Kafka outage cannot flood the log. */
@@ -231,6 +402,31 @@ export class AuditTrail {
 
 export function createAuditTrail(options: AuditTrailOptions = {}): AuditTrail {
   return new AuditTrail(options);
+}
+
+/**
+ * The slice of a Fastify instance this needs, so this module stays free of
+ * fastify types (it is imported by services that never touch Fastify directly).
+ */
+export interface CloseHookHost {
+  addHook(name: 'onClose', handler: () => Promise<void>): unknown;
+}
+
+/**
+ * Register the shutdown flush on a Fastify instance.
+ *
+ * A queue that is discarded at shutdown is the same defect as a wedged drain -
+ * the trail loses events with no count and no log - and this one fires on every
+ * deploy and every container restart. `createService` calls this once, next to
+ * the trail it creates.
+ */
+export function registerAuditTrailShutdown(
+  app: CloseHookHost,
+  trail: Pick<AuditTrail, 'close'>
+): void {
+  app.addHook('onClose', async () => {
+    await trail.close();
+  });
 }
 
 /** Audit publishing is on unless explicitly disabled. */

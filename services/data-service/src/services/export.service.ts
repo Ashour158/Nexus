@@ -29,6 +29,8 @@ function authHeaders(authToken: string | undefined): Record<string, string> {
 interface ModuleRoute {
   baseUrl: () => string;
   path: string;
+  /** Service that owns the rows, named in errors so an operator knows who to ask. */
+  service: string;
 }
 
 const crmUrl = () => process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
@@ -39,36 +41,70 @@ const knowledgeUrl = () => process.env.KNOWLEDGE_SERVICE_URL ?? 'http://localhos
 
 const MODULE_ROUTES: Record<string, ModuleRoute> = {
   // CRM service (3001)
-  leads: { baseUrl: crmUrl, path: 'leads' },
-  contacts: { baseUrl: crmUrl, path: 'contacts' },
-  accounts: { baseUrl: crmUrl, path: 'accounts' },
-  deals: { baseUrl: crmUrl, path: 'deals' },
-  activities: { baseUrl: crmUrl, path: 'activities' },
-  tasks: { baseUrl: crmUrl, path: 'tasks' },
-  notes: { baseUrl: crmUrl, path: 'notes' },
+  leads: { baseUrl: crmUrl, path: 'leads', service: 'crm-service' },
+  contacts: { baseUrl: crmUrl, path: 'contacts', service: 'crm-service' },
+  accounts: { baseUrl: crmUrl, path: 'accounts', service: 'crm-service' },
+  deals: { baseUrl: crmUrl, path: 'deals', service: 'crm-service' },
+  activities: { baseUrl: crmUrl, path: 'activities', service: 'crm-service' },
+  tasks: { baseUrl: crmUrl, path: 'tasks', service: 'crm-service' },
+  notes: { baseUrl: crmUrl, path: 'notes', service: 'crm-service' },
   // Finance service (3002)
-  quotes: { baseUrl: financeUrl, path: 'quotes' },
-  rfqs: { baseUrl: financeUrl, path: 'rfqs' },
-  invoices: { baseUrl: financeUrl, path: 'invoices' },
-  orders: { baseUrl: financeUrl, path: 'orders' },
-  products: { baseUrl: financeUrl, path: 'products' },
-  contracts: { baseUrl: financeUrl, path: 'contracts' },
+  quotes: { baseUrl: financeUrl, path: 'quotes', service: 'finance-service' },
+  rfqs: { baseUrl: financeUrl, path: 'rfqs', service: 'finance-service' },
+  invoices: { baseUrl: financeUrl, path: 'invoices', service: 'finance-service' },
+  orders: { baseUrl: financeUrl, path: 'orders', service: 'finance-service' },
+  products: { baseUrl: financeUrl, path: 'products', service: 'finance-service' },
+  contracts: { baseUrl: financeUrl, path: 'contracts', service: 'finance-service' },
   // Ticket service (3029)
-  tickets: { baseUrl: ticketUrl, path: 'tickets' },
+  tickets: { baseUrl: ticketUrl, path: 'tickets', service: 'ticket-service' },
   // Campaign service (3025)
-  campaigns: { baseUrl: campaignUrl, path: 'campaigns' },
+  campaigns: { baseUrl: campaignUrl, path: 'campaigns', service: 'campaign-service' },
   // Knowledge service (3023) — list lives under /knowledge/articles
-  knowledge: { baseUrl: knowledgeUrl, path: 'knowledge/articles' },
+  knowledge: { baseUrl: knowledgeUrl, path: 'knowledge/articles', service: 'knowledge-service' },
 };
 
 function resolveRoute(module: string): ModuleRoute {
   // Default: assume the module key maps 1:1 to a CRM list endpoint. Keeps the
   // service additive/forgiving for CRM modules not yet enumerated above.
-  return MODULE_ROUTES[module] ?? { baseUrl: crmUrl, path: module };
+  return MODULE_ROUTES[module] ?? { baseUrl: crmUrl, path: module, service: 'crm-service' };
+}
+
+/**
+ * Modules a scheduled run can export with no user token.
+ *
+ * A scheduled run has no user behind it, so it can only read through an internal route
+ * that takes its tenant from a header. None of the module list routes are that: they
+ * authorise a person by JWT and read the tenant from that JWT, so the mesh token is a
+ * 401. The internal search-source routes crm, finance and knowledge expose are cursor
+ * feeds of index documents with a projected field set, so an export built on them would
+ * silently drop columns — not an export source.
+ *
+ * Empty on purpose. Each module gets an entry here as its internal read route lands;
+ * until then a scheduled export of that module is refused before it reads anything,
+ * and the run says which module, which service and why. One route per service, calling
+ * the same function the user route calls, is the deferred post-launch work.
+ */
+export const SCHEDULED_EXPORT_SOURCES: Record<string, { route: string }> = {};
+
+export interface ScheduledExportSupport {
+  supported: boolean;
+  service: string;
+  reason?: string;
+}
+
+/** Whether a scheduled (no-user) export of this module can read anything at all. */
+export function scheduledExportSupport(module: string): ScheduledExportSupport {
+  const route = resolveRoute(module);
+  if (SCHEDULED_EXPORT_SOURCES[module]) return { supported: true, service: route.service };
+  return {
+    supported: false,
+    service: route.service,
+    reason: `${route.service} exposes no internal read route for module "${module}"; its list routes require a user JWT and a scheduled run has no user`,
+  };
 }
 
 /** Pull the first array we can find, tolerating every known envelope shape. */
-function extractRows(body: AnyBody): Record<string, unknown>[] {
+function extractRows(body: AnyBody): Record<string, unknown>[] | null {
   const d = body?.data as AnyBody | unknown[] | undefined;
   const candidates: unknown[] = [
     body?.data,
@@ -81,7 +117,10 @@ function extractRows(body: AnyBody): Record<string, unknown>[] {
   for (const c of candidates) {
     if (Array.isArray(c)) return c as Record<string, unknown>[];
   }
-  return [];
+  // Nothing in the body looks like a row list. That is not an empty result: it is a
+  // source whose envelope we do not understand, and returning [] here would write an
+  // empty export that looks like a successful one.
+  return null;
 }
 
 interface PageMeta {
@@ -162,6 +201,11 @@ async function fetchAllRows(
     }
     const body = (await res.json()) as AnyBody;
     const pageRows = extractRows(body);
+    if (pageRows === null) {
+      throw new Error(
+        `Export source for module ${module} returned no recognisable row list (status ${res.status}); refusing to write an empty export`
+      );
+    }
     rows.push(...pageRows);
 
     // Decide whether another page exists, tolerating varied pagination:

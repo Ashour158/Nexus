@@ -5,7 +5,6 @@ import {
   PERMISSIONS,
   requirePermission,
   ValidationError,
-  createHttpClient,
 } from '@nexus/service-utils';
 import type { NexusProducer } from '@nexus/kafka';
 import {
@@ -33,6 +32,7 @@ import { canAccessRecord, filterReadableRecords, isSharingConfigured } from '../
 import { resolveAssignee } from '../lib/assignment.js';
 import { withIdempotency } from '../lib/idempotency.js';
 import type { EngineContext } from '@nexus/domain-core';
+import { fileRecycleItem } from '../lib/internal-services.js';
 
 // ─── Local param schemas ────────────────────────────────────────────────────
 
@@ -77,9 +77,6 @@ const ConvertToRenewalSchema = z.object({
  * {@link CrmPrisma}, but every handler still asserts `tenantId` on the
  * inputs it passes to the service layer to keep the contract explicit.
  */
-const dataServiceProxyClient = createHttpClient({
-  baseURL: process.env.DATA_SERVICE_URL ?? 'http://localhost:3015',
-});
 
 export async function registerDealsRoutes(
   app: FastifyInstance,
@@ -114,7 +111,10 @@ export async function registerDealsRoutes(
       deal: prisma.deal as never,
     },
     recycle: async (input) => {
-      await dataServiceProxyClient.post('/api/v1/recycle', input, { Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}` });
+      // Internal route with the mesh credential; see fileRecycleItem. The user
+      // route this replaced requires a JWT, so the shared secret was 401'd on
+      // every archive and the caller's catch made the failure look like success.
+      await fileRecycleItem(input);
     },
   });
 
@@ -246,6 +246,10 @@ export async function registerDealsRoutes(
             fileName: body.fileName,
             mimeType: body.mimeType,
             contentBase64: body.contentBase64,
+            tenantId: jwt.tenantId,
+            entityType: 'DEAL',
+            entityId: id,
+            uploadedBy: jwt.sub,
           }));
           const data = await attachments.createAttachment(
             jwt.tenantId,
@@ -274,6 +278,10 @@ export async function registerDealsRoutes(
             fileName: body.fileName,
             mimeType: body.mimeType,
             contentBase64: body.contentBase64,
+            tenantId: jwt.tenantId,
+            entityType: 'DEAL',
+            entityId: id,
+            uploadedBy: jwt.sub,
           }));
           const data = await attachments.createAttachment(
             jwt.tenantId,

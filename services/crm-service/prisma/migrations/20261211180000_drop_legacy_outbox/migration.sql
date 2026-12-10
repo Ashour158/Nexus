@@ -1,0 +1,12 @@
+-- Drop the legacy outbox table.
+--
+-- 20260428200000_add_outbox created outbox_messages for the outbox package, which
+-- then moved to the Prisma model "OutboxMessage". Nothing in this service writes
+-- or reads outbox_messages: the publisher writes "OutboxMessage", the relay drains
+-- "OutboxMessage", and the only thing that still mentioned this table was the
+-- migration replay gate, which had to pin "DROP TABLE \"outbox_messages\"" as its
+-- one expected difference because the datamodel never declared it.
+--
+-- Dropping it here removes the cause of that pin instead of living with it. A gate
+-- with an exception list drifts; this one now has none.
+DROP TABLE IF EXISTS "outbox_messages";

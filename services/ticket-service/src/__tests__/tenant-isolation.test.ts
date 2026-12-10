@@ -21,6 +21,7 @@ import {
   globalErrorHandler,
 } from '@nexus/service-utils';
 import { PrismaClient } from '../../../../node_modules/.prisma/ticket-client/index.js';
+import { resetDatabase } from '@nexus/testing';
 import { createTicketsService } from '../services/tickets.service.js';
 import { registerTicketRoutes } from '../routes/tickets.routes.js';
 import { createCsatService } from '../services/csat.service.js';
@@ -81,17 +82,14 @@ describeWithDb('ticket API under RLS', OWNER_URL && APP_URL, () => {
     await owner?.$disconnect();
   });
 
+  // Truncated as the owner, which the policies do not apply to. The table list
+  // comes from the catalog, so this suite runs on any revision of the ticket
+  // schema instead of only the one that happened to exist when it was written.
+  // TenantProbe is left alone: the cross-service probe suite creates it in this
+  // same database. The order, the lock_timeout and the retry are the shared
+  // helper's, the same ones the crm suite resets with.
   beforeEach(async () => {
-    // Truncated as the owner, which the policies do not apply to. The table list
-    // comes from the catalog, so this suite runs on any revision of the ticket
-    // schema instead of only the one that happened to exist when it was written.
-    const [{ names }] = await owner.$queryRawUnsafe<{ names: string | null }[]>(
-      `SELECT string_agg(format('%I', tablename), ', ') AS names
-         FROM pg_tables
-        WHERE schemaname = 'public'
-          AND tablename NOT IN ('_prisma_migrations', 'TenantProbe')`
-    );
-    if (names) await owner.$executeRawUnsafe(`TRUNCATE TABLE ${names} RESTART IDENTITY CASCADE`);
+    await resetDatabase(owner, { exclude: ['TenantProbe'] });
   });
 
   // Typed locally: @fastify/jwt decorates the instance at runtime, and this

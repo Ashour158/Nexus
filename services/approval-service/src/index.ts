@@ -6,6 +6,7 @@ import { NexusProducer } from '@nexus/kafka';
 import { getPrisma } from './prisma.js';
 import { registerPoliciesRoutes } from './routes/policies.routes.js';
 import { registerRequestsRoutes } from './routes/requests.routes.js';
+import { registerInternalApprovalRoutes } from './routes/internal.routes.js';
 import { registerGraphQL } from './graphql/index.js';
 import { startGdprConsumer } from './consumers/gdpr.consumer.js';
 import { startEscalationWorker } from './services/escalation.worker.js';
@@ -65,4 +66,5 @@ await registerGraphQL(app, prisma);
 await startService(app, port, async () => {
   await registerPoliciesRoutes(app, prisma);
   await registerRequestsRoutes(app, prisma, producer);
+  await registerInternalApprovalRoutes(app, prisma, producer);
 });

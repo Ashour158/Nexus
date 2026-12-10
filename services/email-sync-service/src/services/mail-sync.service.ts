@@ -10,7 +10,7 @@ export interface RecordResolver {
 export interface MailSyncDeps {
   prisma: Db;
   provider: MailProvider;
-  log?: { warn: (...a: unknown[]) => void; info?: (...a: unknown[]) => void };
+  log?: { warn: (...a: unknown[]) => void; info?: (...a: unknown[]) => void; error?: (...a: unknown[]) => void };
   /** Contact/deal resolution. Defaults to no linking, which keeps sync offline-safe. */
   resolveRecord?: RecordResolver;
   /** Kafka producer for email events on nexus.comms.emails. */
@@ -23,6 +23,13 @@ export interface MailSyncResult {
   correlated: number;
   threads: number;
   failures: number;
+  /**
+   * Messages that could not be linked to a contact because the CRM lookup
+   * itself failed. Counted apart from `correlated` so a sync pointed at a dead
+   * CRM cannot report a clean run: those messages are stored, and nothing on
+   * the activity timeline will ever show them.
+   */
+  resolveFailures: number;
 }
 
 /**
@@ -36,7 +43,7 @@ export async function syncMailbox(
 ): Promise<MailSyncResult> {
   const { prisma, provider, log, resolveRecord, producer } = deps;
   const ids = await provider.listMessageIds({ since: conn.lastSyncAt ?? null, max: 50 });
-  const result: MailSyncResult = { fetched: ids.length, stored: 0, correlated: 0, threads: 0, failures: 0 };
+  const result: MailSyncResult = { fetched: ids.length, stored: 0, correlated: 0, threads: 0, failures: 0, resolveFailures: 0 };
   const touchedThreads = new Set<string>();
 
   // Fetch the new messages first, then store them oldest-first. A batch often
@@ -72,7 +79,24 @@ export async function syncMailbox(
       const counterparty = extractEmailAddress(msg.isInbound ? msg.from : msg.to);
       let links: { contactId: string | null; dealId: string | null; accountId: string | null } | null = null;
       if (resolveRecord && counterparty) {
-        links = await resolveRecord(conn.tenantId, counterparty).catch(() => null);
+        // A failed lookup is not "no contact matched". It is logged with the URL
+        // the sync was pointed at and counted, because the message is stored
+        // either way and an unlinked message is invisible on the timeline.
+        try {
+          links = await resolveRecord(conn.tenantId, counterparty);
+        } catch (err) {
+          result.resolveFailures += 1;
+          log?.error?.(
+            {
+              tenantId: conn.tenantId,
+              counterparty,
+              messageId: msg.externalId,
+              resolveFailures: result.resolveFailures,
+              error: err instanceof Error ? err.message : String(err),
+            },
+            'email-sync could not resolve the contact for a message; it is stored unlinked'
+          );
+        }
       }
 
       const created = await prisma.emailMessage.create({

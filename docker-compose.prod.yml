@@ -58,6 +58,61 @@ services:
         limits: { cpus: '0.5', memory: 256M }
         reservations: { cpus: '0.25', memory: 128M }
 
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.0
+    restart: always
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper/data
+    healthcheck:
+      test: ['CMD-SHELL', 'echo ruok | nc localhost 2181 || exit 1']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits: { cpus: '0.5', memory: 512M }
+        reservations: { cpus: '0.25', memory: 256M }
+
+  # The broker every service publishes to. Production had no kafka service at all
+  # while outbox-relay was pointed at kafka:29092, so the name never resolved and
+  # the relay crash-looped on producer.connect() before it could serve /health.
+  # Same image and listener shape as docker-compose.yml: internal clients use
+  # kafka:29092, the host port is loopback-only for operator tools.
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    restart: always
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:${NEXUS_KAFKA_HOST_PORT:-9092}:9092'
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: 'PLAINTEXT:PLAINTEXT,PLAINTEXT_INTERNAL:PLAINTEXT'
+      KAFKA_LISTENERS: 'PLAINTEXT://0.0.0.0:9092,PLAINTEXT_INTERNAL://0.0.0.0:29092'
+      KAFKA_ADVERTISED_LISTENERS: 'PLAINTEXT://localhost:9092,PLAINTEXT_INTERNAL://kafka:29092'
+      KAFKA_INTER_BROKER_LISTENER_NAME: 'PLAINTEXT_INTERNAL'
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ['CMD-SHELL', 'kafka-topics --bootstrap-server localhost:9092 --list || exit 1']
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+    deploy:
+      resources:
+        limits: { cpus: '1.0', memory: 1G }
+        reservations: { cpus: '0.5', memory: 512M }
   minio:
     image: minio/minio:RELEASE.2025-09-07T16-13-09Z
     restart: always
@@ -98,9 +153,14 @@ services:
         reservations: { cpus: '0.25', memory: 128M }
 
   pgbouncer:
+    depends_on:
+      postgres:
+        condition: service_healthy
     restart: always
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nexus}
     healthcheck:
-      test: ['CMD-SHELL', 'psql postgresql://nexus:$${POSTGRES_PASSWORD}@localhost:6432/nexus -c "SELECT 1" || exit 1']
+      test: ['CMD-SHELL', 'PGPASSWORD="$${POSTGRES_PASSWORD:?PgBouncer SQL healthcheck requires POSTGRES_PASSWORD}" psql -w -h 127.0.0.1 -p 6432 -U nexus -d nexus -v ON_ERROR_STOP=1 -c "SELECT 1"']
       interval: 10s
       timeout: 5s
       retries: 5
@@ -120,6 +180,11 @@ services:
   # image build is broken. Kept in the file, excluded from the default stack by
   # profile so a deploy never tries to pull an image that cannot exist.
   graphql-gateway:
+    depends_on:
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-graphql-gateway:${IMAGE_TAG:-release-tag-required}
     profiles: ['legacy']
     restart: always
@@ -135,6 +200,13 @@ services:
 
   # ─── App Services ────────────────────────────────────────────────────────
   auth-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-auth-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -150,6 +222,13 @@ services:
         reservations: { cpus: '0.25', memory: 256M }
 
   crm-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-crm-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -165,6 +244,13 @@ services:
         reservations: { cpus: '0.5', memory: 512M }
 
   finance-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-finance-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -173,6 +259,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   billing-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-billing-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -181,6 +274,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   activities-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-activities-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -189,6 +289,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   notes-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-notes-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -197,6 +304,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   notification-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-notification-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -205,6 +319,11 @@ services:
         limits: { cpus: '0.25', memory: 256M }
 
   realtime-service:
+    depends_on:
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-realtime-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -213,6 +332,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   search-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-search-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -221,6 +347,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   workflow-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-workflow-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -229,6 +362,11 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   analytics-service:
+    depends_on:
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-analytics-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -237,6 +375,13 @@ services:
         limits: { cpus: '1.0', memory: 1G }
 
   comm-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-comm-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -245,6 +390,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   storage-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-storage-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -255,6 +407,13 @@ services:
         reservations: { cpus: '0.25', memory: 256M }
 
   integration-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-integration-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -263,6 +422,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   blueprint-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-blueprint-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -281,6 +447,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   approval-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-approval-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -289,6 +462,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   data-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-data-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -297,6 +477,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   document-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-document-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -305,6 +492,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   chatbot-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-chatbot-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -313,6 +507,13 @@ services:
         limits: { cpus: '1.0', memory: 1G }
 
   cadence-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-cadence-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -321,6 +522,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   campaign-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-campaign-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -329,6 +537,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   territory-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-territory-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -337,6 +552,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   planning-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-planning-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -345,6 +567,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   reporting-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-reporting-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -353,6 +582,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   portal-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-portal-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -361,6 +597,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   knowledge-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-knowledge-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -369,6 +612,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   incentive-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-incentive-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -377,6 +627,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   email-sync-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-email-sync-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -385,6 +642,13 @@ services:
         limits: { cpus: '0.25', memory: 256M }
 
   metadata-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-metadata-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -393,6 +657,13 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   ticket-service:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-ticket-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -406,6 +677,11 @@ services:
   # Legacy: see graphql-gateway above. Profile-gated so the deploy does not
   # depend on an image that is not built.
   router-coprocessor:
+    depends_on:
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-router-coprocessor:${IMAGE_TAG:-release-tag-required}
     profiles: ['legacy']
     restart: always
@@ -415,6 +691,11 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   web:
+    depends_on:
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-web:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
@@ -431,6 +712,13 @@ services:
 
   # ─── Observability ────────────────────────────────────────────────────────
   outbox-relay:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-outbox-relay:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment:
@@ -460,9 +748,22 @@ services:
         reservations: { cpus: '0.25', memory: 256M }
 
   audit-consumer:
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-audit-consumer:${IMAGE_TAG:-release-tag-required}
     restart: always
-    environment: *release-metadata
+    environment:
+      <<: *release-metadata
+      # Explicit, not the shared default: the audit consumer subscribes to the
+      # audit topics, and with no KAFKA_BROKERS set it fell back to
+      # localhost:9092 - a broker that only ever exists inside a dev container.
+      KAFKA_BROKERS: kafka:29092
+      KAFKA_CLIENT_ID: audit-consumer
     deploy:
       resources:
         limits: { cpus: '0.5', memory: 512M }
@@ -525,5 +826,7 @@ secrets:
 volumes:
   postgres_data:
   redis_data:
+  zookeeper_data:
+  kafka_data:
   alertmanager_data:
   opensearch_data:

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
-import { requirePortalSession } from '../lib/portal-session-guard.js';
+import { inPortalScope, requirePortalSession } from '../lib/portal-session-guard.js';
 import type { createPortalSelfServiceService } from '../services/portal-selfservice.service.js';
 
 /**
@@ -12,6 +12,10 @@ import type { createPortalSelfServiceService } from '../services/portal-selfserv
  *    registration.
  *  - Admin (`/api/v1/portal/shares`, end-user JWT + SETTINGS perm): grant / list
  *    / revoke record-level shares.
+ *
+ * Every portal-facing handler binds the session's tenant (`inPortalScope`) before
+ * it touches the database: the session carries the tenant, and without binding it
+ * the row-level policies match nothing and the customer sees an empty portal.
  */
 export async function registerPortalSelfServiceRoutes(
   app: FastifyInstance,
@@ -21,7 +25,7 @@ export async function registerPortalSelfServiceRoutes(
   app.get('/portal/me/records', async (request, reply) => {
     const session = requirePortalSession(request, reply);
     if (!session) return;
-    return reply.send({ success: true, data: await selfService.myRecords(session) });
+    return reply.send({ success: true, data: await inPortalScope(session, () => selfService.myRecords(session)) });
   });
 
   // ── Portal-facing: self-service cases ────────────────────────────────────
@@ -37,20 +41,20 @@ export async function registerPortalSelfServiceRoutes(
         requesterEmail: z.string().email().nullable().optional(),
       })
       .parse(request.body);
-    return reply.code(201).send({ success: true, data: await selfService.submitCase(session, body) });
+    return reply.code(201).send({ success: true, data: await inPortalScope(session, () => selfService.submitCase(session, body)) });
   });
 
   app.get('/portal/cases', async (request, reply) => {
     const session = requirePortalSession(request, reply);
     if (!session) return;
-    return reply.send({ success: true, data: await selfService.listMyCases(session) });
+    return reply.send({ success: true, data: await inPortalScope(session, () => selfService.listMyCases(session)) });
   });
 
   app.get('/portal/cases/:id', async (request, reply) => {
     const session = requirePortalSession(request, reply);
     if (!session) return;
     const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
-    const found = await selfService.getMyCase(session, id);
+    const found = await inPortalScope(session, () => selfService.getMyCase(session, id));
     if (!found) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Case not found', requestId: request.id } });
     return reply.send({ success: true, data: found });
   });
@@ -60,7 +64,9 @@ export async function registerPortalSelfServiceRoutes(
     if (!session) return;
     const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
     const body = z.object({ body: z.string().min(1), authorName: z.string().nullable().optional() }).parse(request.body);
-    const comment = await selfService.addCaseComment(session, id, body.body, body.authorName ?? null);
+    const comment = await inPortalScope(session, () =>
+      selfService.addCaseComment(session, id, body.body, body.authorName ?? null)
+    );
     if (!comment) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Case not found', requestId: request.id } });
     return reply.code(201).send({ success: true, data: comment });
   });
@@ -78,7 +84,7 @@ export async function registerPortalSelfServiceRoutes(
         notes: z.string().nullable().optional(),
       })
       .parse(request.body);
-    const result = await selfService.registerDeal(session, body);
+    const result = await inPortalScope(session, () => selfService.registerDeal(session, body));
     if (!result.ok) {
       return reply.code(403).send({ success: false, error: { code: result.code, message: result.message, requestId: request.id } });
     }
@@ -88,7 +94,7 @@ export async function registerPortalSelfServiceRoutes(
   app.get('/portal/deals', async (request, reply) => {
     const session = requirePortalSession(request, reply);
     if (!session) return;
-    return reply.send({ success: true, data: await selfService.listMyDeals(session) });
+    return reply.send({ success: true, data: await inPortalScope(session, () => selfService.listMyDeals(session)) });
   });
 
   // ── Admin: record-level shares (end-user JWT + SETTINGS perm) ─────────────

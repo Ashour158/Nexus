@@ -7,10 +7,11 @@ import {
   globalErrorHandler,
   registerHealthRoutes,
   startService,
+  tenantScopeMiddleware,
 } from '@nexus/service-utils';
 import { PrismaClient } from '../../../node_modules/.prisma/comm-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
-import { createCommPrisma, tenantAls } from './prisma.js';
+import { createCommPrisma, getScopedPrisma, tenantAls } from './prisma.js';
 import { createSmtpChannel } from './channels/smtp.channel.js';
 import { createSmsChannel } from './channels/sms.channel.js';
 import { createTemplatesService } from './services/templates.service.js';
@@ -30,7 +31,7 @@ import { createTelephonyChannel } from './channels/telephony.channel.js';
 import { registerTelephonyRoutes } from './routes/telephony.routes.js';
 import { registerCallIntelligenceRoutes } from './routes/call-intelligence.routes.js';
 import { createTranscriptionProvider } from './telephony/transcription.js';
-import { NexusProducer } from '@nexus/kafka';
+import { NexusProducer, TOPICS } from '@nexus/kafka';
 import { registerGraphQL } from './graphql/index.js';
 import { startTriggerConsumer } from './consumers/trigger.consumer.js';
 import { startGdprConsumer } from './consumers/gdpr.consumer.js';
@@ -47,6 +48,10 @@ const prismaHealth = new PrismaClient({
   },
 });
 const prisma = createCommPrisma();
+// The tenant-scoped client the two public webhooks use. With row-level policies on,
+// the plain client is not an escape from them: it is the same app role, so a query
+// without a tenant binding matches nothing. See prisma/migrations.
+const scopedPrisma = getScopedPrisma();
 
 const port = Number(process.env.PORT ?? 3009);
 const jwtSecret = process.env.JWT_SECRET;
@@ -77,6 +82,23 @@ await app.register(rateLimit, {
 app.addHook('preHandler', async (request) => {
   const tenantId = (request as any).requestContext?.get('tenantId');
   if (tenantId) tenantAls.enterWith({ tenantId });
+});
+
+// Bind every authenticated request to its tenant for the DB session too (the hook
+// above only feeds the app-level extension). Without this every JWT route in this
+// service reads zero rows once policies are forced.
+app.addHook('preHandler', tenantScopeMiddleware());
+
+// Raw body for the Meta delivery-status webhook: x-hub-signature-256 is an HMAC over
+// the exact bytes Meta sent, so it has to be verified against the raw payload rather
+// than a re-serialisation of the parsed body.
+app.addHook('preParsing', async (request, _reply, payload) => {
+  if (!request.url.startsWith('/api/v1/whatsapp/webhook/status')) return;
+  const chunks: Buffer[] = [];
+  payload.on('data', (chunk: Buffer) => chunks.push(chunk));
+  payload.on('end', () => {
+    (request as any).rawBody = Buffer.concat(chunks);
+  });
 });
 
 registerHealthRoutes(app, 'comm-service', [() => checkDatabase(prismaHealth)]);
@@ -174,9 +196,9 @@ await startService(app, port, async (a) => {
   await registerSequencesRoutes(a, sequences);
   await registerOutboxRoutes(a, outbox);
   await registerMailAccountsRoutes(a, mailAccounts);
-  await registerWebhookRoutes(a, outbox);
+  await registerWebhookRoutes(a, outbox, scopedPrisma, prisma);
   await registerInternalOutboxRoutes(a, outbox);
-  await registerWhatsAppOutboundRoutes(a, prisma, whatsapp, telephonyProducer);
+  await registerWhatsAppOutboundRoutes(a, scopedPrisma, prisma, whatsapp, telephonyProducer);
   await registerTelephonyRoutes(a, prisma, telephony, telephonyProducer);
 
   // Recording metadata, transcription and scoring for a logged call. The
@@ -184,5 +206,14 @@ await startService(app, port, async (a) => {
   // without a vendor account.
   await registerCallIntelligenceRoutes(app, prisma, {
     transcription: createTranscriptionProvider(process.env),
+    publish: async (event) => {
+      if (!telephonyProducer) return;
+      // A literal type, so the event-contract check can see what is published.
+      await telephonyProducer.publish(TOPICS.CALLS, {
+        type: 'call.scored',
+        tenantId: event.tenantId,
+        payload: event.payload,
+      });
+    },
   });
 });

@@ -9,6 +9,7 @@ import {
   startService,
 } from '@nexus/service-utils';
 import { PrismaClient } from '../../../node_modules/.prisma/audit-consumer-client/index.js';
+import { startConsumerUnderDeadline } from './broker-startup.js';
 import { AuditConsumer } from './consumer.js';
 import { registerInternalOperationAuditRoutes } from './internal-operation-audit.routes.js';
 
@@ -38,22 +39,25 @@ const prismaHealth = new PrismaClient({
 
 const auditConsumer = new AuditConsumer('audit-consumer-group');
 
+// The broker connect and the subscription both live in broker-startup.ts, where
+// they are testable without a broker: the caller is released within a deadline
+// even with nothing listening, and the subscription is registered when the
+// broker does appear rather than being lost to a failed connect at boot.
+const startup = await startConsumerUnderDeadline({
+  connect: () => auditConsumer.connectBroker(),
+  subscribeAndRun: () => auditConsumer.start({ connect: false }),
+  log: app.log,
+});
+
 registerHealthRoutes(app, 'audit-consumer', [
   () => checkDatabase(prismaHealth),
-  async () => {
-    const running = auditConsumer.isRunning();
-    return {
-      name: 'kafka-consumer',
-      ok: running,
-    };
-  },
+  async () => startup.health(),
 ]);
 
 app.addHook('onClose', async () => {
+  startup.broker.stop();
   await auditConsumer.stop();
 });
-
-await auditConsumer.start();
 
 await startService(app, port, async () => {
   registerInternalOperationAuditRoutes(app, prismaHealth);

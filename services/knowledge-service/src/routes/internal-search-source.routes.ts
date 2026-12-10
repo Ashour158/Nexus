@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { KnowledgePrisma } from '../prisma.js';
+import { verifyInternalServiceToken } from '@nexus/service-utils';
 
 /**
  * Search reindex source for KB articles — the counterpart to the modules in
@@ -23,11 +24,7 @@ const DEFAULT_LIMIT = 500;
 const MAX_LIMIT = 1000;
 
 function verifyServiceToken(req: FastifyRequest): boolean {
-  const token = req.headers['x-service-token'];
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  // Fail closed — tenantId comes from the query string, so this is a
-  // cross-tenant read surface and an unset token must reject.
-  return Boolean(expected && token === expected);
+  return verifyInternalServiceToken(req.headers['x-service-token']);
 }
 
 interface SourceQuery {

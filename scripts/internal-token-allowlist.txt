@@ -1,0 +1,59 @@
+# Files that still read process.env.INTERNAL_SERVICE_TOKEN directly.
+#
+# A ratchet. The guard fails when a file here no longer reads the variable (delete the
+# line) and when a file reads it and is not here (convert it, or add it with a reason).
+# The list can only shrink.
+#
+# The first run of the guard found 54 of these, not the 18 route helpers that prompted
+# the work: the outbound senders and the workflow nodes read the variable too. That is
+# why the consolidation is staged.
+#
+# Format: <path> | <why it is still here>
+
+apps/web/src/app/api/admin/audit/internal-operations/route.ts | reads the variable directly
+packages/service-utils/src/entitlement.ts | reads the variable directly
+packages/service-utils/src/internal-client.ts | reads the variable directly
+services/analytics-service/src/routes/admin.routes.ts | route gate; converts to verifyInternalServiceToken()
+services/analytics-service/src/services/rates.service.ts | sends the header to another service
+services/approval-service/src/services/approver-resolver.ts | sends the header to another service
+services/auth-service/src/routes/auth.ts | route gate; converts to verifyInternalServiceToken()
+services/auth-service/src/routes/internal.routes.ts | route gate; converts to verifyInternalServiceToken()
+services/blueprint-service/src/services/stage-actions.service.ts | sends the header to another service
+services/blueprint-service/src/services/transition-actions.service.ts | sends the header to another service
+services/chatbot-service/src/services/chat.service.ts | sends the header to another service
+services/chatbot-service/src/services/conversation.service.ts | sends the header to another service
+services/comm-service/src/lib/http.ts | sends the header to another service
+services/comm-service/src/routes/internal-outbox.routes.ts | route gate; converts to verifyInternalServiceToken()
+services/comm-service/src/routes/whatsapp-outbound.routes.ts | route gate; converts to verifyInternalServiceToken()
+services/crm-service/src/lib/cadence-client.ts | sends the header to another service
+services/crm-service/src/lib/currency.ts | sends the header to another service
+services/crm-service/src/lib/forecast-rollup.service.ts | sends the header to another service
+services/crm-service/src/lib/storage.ts | sends the header to another service
+services/crm-service/src/lib/team-resolver.ts | sends the header to another service
+services/crm-service/src/lib/territory-client.ts | sends the header to another service
+services/crm-service/src/routes/internal.routes.ts | route gate; converts to verifyInternalServiceToken()
+services/data-service/src/services/export.service.ts | sends the header to another service
+services/data-service/src/services/recycle.service.ts | sends the header to another service
+services/deals-service/src/routes/health.routes.ts | route gate; converts to verifyInternalServiceToken()
+services/integration-service/src/services/finance-gateway.ts | sends the header to another service
+services/integration-service/src/services/geocoding.service.ts | sends the header to another service
+services/planning-service/src/lib/currency.ts | sends the header to another service
+services/planning-service/src/lib/org-subtree.ts | sends the header to another service
+services/planning-service/src/routes/forecast-override.routes.ts | route gate; converts to verifyInternalServiceToken()
+services/planning-service/src/services/forecast-hierarchy.service.ts | sends the header to another service
+services/planning-service/src/services/quotas.service.ts | sends the header to another service
+services/portal-service/src/routes/portal.routes.ts | route gate; converts to verifyInternalServiceToken()
+services/portal-service/src/services/portal-account.service.ts | sends the header to another service
+services/portal-service/src/services/portal-selfservice.service.ts | sends the header to another service
+services/portal-service/src/services/portal.service.ts | sends the header to another service
+services/reporting-service/src/lib/bi-export.ts | sends the header to another service
+services/reporting-service/src/lib/canonical-deals.ts | sends the header to another service
+services/reporting-service/src/lib/schedule-runner.ts | sends the header to another service
+services/reporting-service/src/lib/snapshot.job.ts | sends the header to another service
+services/reporting-service/src/routes/funnel.routes.ts | route gate; converts to verifyInternalServiceToken()
+services/search-service/src/routes/reindex.routes.ts | route gate; converts to verifyInternalServiceToken()
+services/territory-service/src/index.ts | reads the variable directly
+services/ticket-service/src/services/article-links.service.ts | sends the header to another service
+services/workflow-service/src/engine/nodes/assign.node.ts | workflow node sends the header itself
+services/workflow-service/src/engine/nodes/create-activity.node.ts | workflow node sends the header itself
+services/workflow-service/src/engine/nodes/set-field.node.ts | workflow node sends the header itself

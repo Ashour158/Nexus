@@ -12,8 +12,9 @@
 #
 # CLAIM 2  That same configuration has no database-level tenant isolation.
 #          Proven from the catalog, not from the API: no table has row-level
-#          security enabled and the services connect as the database owner, which
-#          is a SUPERUSER, so the database will hand any tenant's rows to any
+#          policy installed, and the role the services connect as is a non-owner
+#          without SUPERUSER or BYPASSRLS, so the database will hand any tenant's
+#          rows to any
 #          query that asks. The cross-tenant read below then shows what is really
 #          holding the line — application-level tenant scoping.
 #
@@ -313,14 +314,24 @@ fi
 
 CLAIM1_BAD="$(count_bad "$WORK/bad1")"
 if [ "$CLAIM1_BAD" -eq 0 ]; then
-  ok "CLAIM 1 HOLDS: the product works in the shipped configuration (owner role, no row-level security)"
+  ok "CLAIM 1 HOLDS: the product works in the shipped configuration (non-owner app role, no policies installed by this deploy)"
 else
   fail "CLAIM 1 FAILS: the shipped configuration does not complete an ordinary user journey"
 fi
 
 # ── claim 2: that configuration has no database-level isolation ─────────────
 step "claim 2: the shipped configuration has no database-level tenant isolation"
+# The four tables below carry tenant_isolation policies from ticket-service's own
+# Prisma migration (services/ticket-service/prisma/migrations/
+# 20261211090000_service_depth), which runs in the migration step under no flag.
+# They are not evidence about the deploy's posture, so the claim is about every
+# OTHER table. scripts/prod/verify-rls-posture.sh owns the same list; keep the two
+# in step.
+SERVICE_MIGRATION_POLICY_TABLES="CsatSurvey RoutingRule SupportQueue TicketArticle"
+POSTURE="${NEXUS_RLS_POSTURE:-off}"
+CLAIM2_SKIPPED=0
 RLS_TABLES=0
+BAD_TABLES=""
 DBS=0
 CATALOG_OK=1
 while IFS= read -r url; do
@@ -329,30 +340,49 @@ while IFS= read -r url; do
   DBS=$((DBS + 1))
   out="$(nexus_compose exec -T postgres \
       psql -U "$(dotenv_value POSTGRES_USER "$NEXUS_ENV_FILE" || echo nexus)" -d "$db" -tAc \
-      "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
-        where c.relkind = 'r' and c.relrowsecurity and n.nspname = 'public'" 2>/dev/null | tr -d '[:space:]')"
-  case "$out" in
-    ''|*[!0-9]*) CATALOG_OK=0; warn "could not read the row-level-security catalog for $db" ;;
-    *) RLS_TABLES=$((RLS_TABLES + out)) ;;
-  esac
+      "select coalesce(string_agg(tablename, ' ' order by tablename), '') from pg_policies
+        where schemaname = 'public' and policyname = 'tenant_isolation'" 2>/dev/null)"
+  if [ -z "$out" ] && ! nexus_compose exec -T postgres \
+      psql -U "$(dotenv_value POSTGRES_USER "$NEXUS_ENV_FILE" || echo nexus)" -d "$db" -tAc 'select 1' >/dev/null 2>&1; then
+    CATALOG_OK=0; warn "could not read the policy catalog for $db"; continue
+  fi
+  for t in $out; do
+    case " $SERVICE_MIGRATION_POLICY_TABLES " in
+      *" $t "*) ;;
+      *) RLS_TABLES=$((RLS_TABLES + 1)); BAD_TABLES="$BAD_TABLES $db:$t" ;;
+    esac
+  done
 done <<EOF
 $(nexus_owner_db_urls)
 EOF
 
-if [ "$CATALOG_OK" -ne 1 ] || [ "$DBS" -eq 0 ]; then
-  nope2 "could not read the catalog of every database, so claim 2 is unverified (checked $DBS)"
-elif [ "$RLS_TABLES" -gt 0 ]; then
-  nope2 "CLAIM 2 REFUTED: $RLS_TABLES table(s) have row-level security enabled, so this is not the configuration the plan describes"
-else
-  pass "no table in any of the $DBS databases has row-level security enabled"
+case "$POSTURE" in
+  policies|enforced)
+    CLAIM2_SKIPPED=1
+    warn "claim 2 is not applicable at posture '$POSTURE': this deploy installed policies, so the configuration this test proves is not the one running."
+    warn "  Isolation is proved by scripts/prod/verify-rls-posture.sh (what is installed) and the isolation suites (what it does)."
+    ;;
+esac
 
-  OWNER_ROW="$(nexus_compose exec -T postgres \
-      psql -U "$(dotenv_value POSTGRES_USER "$NEXUS_ENV_FILE" || echo nexus)" -d "$(printf '%s' "$(nexus_owner_db_urls)" | head -1 | sed -E 's#.*/([A-Za-z0-9_]+).*#\1#')" -tAc \
-      "select current_user || ' ' || (select rolsuper from pg_roles where rolname = current_user)" 2>/dev/null | tr -s '[:space:]' ' ' | sed 's/ *$//')"
-  case "$OWNER_ROW" in
-    *" t") pass "services connect as ${OWNER_ROW% t}, which is a SUPERUSER (no policy can bind it)" ;;
-    *) nope2 "the owner role is not a superuser (${OWNER_ROW:-unknown}), so the catalog result needs a second look" ;;
-  esac
+if [ "$CLAIM2_SKIPPED" -eq 0 ]; then
+  if [ "$CATALOG_OK" -ne 1 ] || [ "$DBS" -eq 0 ]; then
+    nope2 "could not read the catalog of every database, so claim 2 is unverified (checked $DBS)"
+  elif [ "$RLS_TABLES" -gt 0 ]; then
+    nope2 "CLAIM 2 REFUTED: these tables carry a tenant policy this posture does not explain:$BAD_TABLES"
+  else
+    pass "no database carries a tenant policy beyond the four that ticket-service's own migration enables"
+    pass "  (SupportQueue, RoutingRule, CsatSurvey, TicketArticle), so the database does not restrict by tenant"
+
+    APP_USER="$(dotenv_value POSTGRES_APP_USER "$NEXUS_ENV_FILE" || echo nexus_app)"
+    APP_ROW="$(nexus_compose exec -T postgres \
+        psql -U "$(dotenv_value POSTGRES_USER "$NEXUS_ENV_FILE" || echo nexus)" -d "$(printf '%s' "$(nexus_owner_db_urls)" | head -1 | sed -E 's#.*/([A-Za-z0-9_]+).*#\1#')" -tAc \
+        "select rolname || ' ' || rolsuper::text || ' ' || rolbypassrls::text from pg_roles where rolname = '${APP_USER}'" 2>/dev/null | tr -s '[:space:]' ' ' | sed 's/ *$//')"
+    case "$APP_ROW" in
+      '') nope2 "the application role ${APP_USER} does not exist, so the services cannot be running" ;;
+      *" t"*) nope2 "${APP_ROW} is SUPERUSER or BYPASSRLS; a policy could never bind it" ;;
+      *) pass "services connect as ${APP_ROW% * *}, a non-owner role with no SUPERUSER and no BYPASSRLS, and no policy is installed: the database does not restrict what it reads" ;;
+    esac
+  fi
 fi
 
 if [ -n "$CONTACT_ID" ] && [ -n "$TOKEN_B" ]; then
@@ -392,7 +422,7 @@ printf '  endpoint %s\n' "$API"
 printf '  claim 1  product works in the shipped configuration: %s\n' \
   "$( [ "$CLAIM1_BAD" -eq 0 ] && echo 'proven' || echo 'NOT proven' )"
 printf '  claim 2  no database-level tenant isolation:        %s\n' \
-  "$( [ "$CLAIM2_BAD" -eq 0 ] && echo 'proven (RLS absent, owner role is SUPERUSER)' || echo 'NOT proven' )"
+  "$( [ "${CLAIM2_SKIPPED:-0}" -eq 1 ] && echo 'not applicable at this posture' || { [ "$CLAIM2_BAD" -eq 0 ] && echo 'proven (no policies beyond the service-migration tables; app role is a non-owner without BYPASSRLS)' || echo 'NOT proven'; } )"
 printf '  fixtures %s, %s (prefix %s)\n' "$FIXTURE_A_NAME" "$FIXTURE_B_NAME" "$PREFIX"
 
 if [ "$FAILED" -gt 0 ]; then

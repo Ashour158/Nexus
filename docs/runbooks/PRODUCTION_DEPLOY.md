@@ -150,48 +150,452 @@ If step 7, 8 or 8b fails, the deploy rolls back to the last known-good release
 by itself, then exits non-zero. If there is no known-good release yet (first ever
 deploy), it says so and prints the recovery options instead of pretending.
 
+### What the deployment contains, and what it does not
+
+The stack is the merged compose project, not the `services/` directory. The list
+is whatever this prints, and it is the one to trust:
+
+```
+docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile prod config --services | sort
+```
+
+Fifty services on `cdb06862`. Three directories under `services/` are full of code
+and are not among them, deliberately, each with a `DEPRECATED.md` beside it:
+
+| directory | decommissioned in | why, and where the function went |
+| --- | --- | --- |
+| `services/deals-service` | 15203185, 2026-07-04 | Orphaned duplicate of crm-service. Deal CRUD was already served there, and the quote-projection read-model moved there; removed from compose and from the Kong routes. |
+| `services/leads-service` | 8e1f14b6 | Orphaned duplicate of crm-service. The web BFF proxies `/api/leads` to `crm-service:3001` and never to this service. |
+| `services/quotes-service` | 8e1f14b6 | Merged into finance-service: the DealRoom models and the deal-room routes moved there. It is the second half of the dual-Quote problem the merge removed. |
+
+Being in `services/` is not the same as being deployed. CI builds no image for
+any of the three (the image matrix has no entry for them), so a fix that merges
+into one of those directories changes nothing in production: the tenant binding
+added to `quotes-service`'s expiry poller in #171 is real code in a process that
+has no container.
+
+**The Argo CD path is not a deployment route.**
+`infrastructure/k8s/argocd-application-set.yaml` points at
+`github.com/nexus-crm/nexus-crm.git`, which is not this repository, renders a
+single generic chart (`infrastructure/helm/nexus-crm`) with `service.name` as a
+parameter, and still lists `deals-service` among its elements. Anyone who synced
+it would deploy the wrong repository and then fail to pull a
+`nexus-deals-service` image that CI has never built. The deploy is the compose
+path above; do not reach for the other one.
+
 ### Database order
 
 The deploy does these in order and stops at the first failure:
 
-1. migrations, as the owning role (`POSTGRES_USER`);
-2. `scripts/db/apply-rls.sh` — installs the tenant policies, creates the
-   non-owner `nexus_app` role, sets its password from `POSTGRES_APP_PASSWORD`
-   and verifies the catalog, failing the deploy if the result is not what it
-   claims. It needs `psql` on the host (`provision.sh` installs
+0. the plan. Before it changes anything, `deploy.sh` prints the repository, the
+   tag, the env file and the resolved posture per database (`rls posture` and
+   `rls per-db`). Capture that output into the deploy record and read the
+   posture table against the fixed list above: if a database is about to be
+   raised while a sweep on it is unfixed, stop here. This is the control that
+   does not depend on anyone reading the section below;
+1. migrations, as the owning role (`POSTGRES_USER`). A service migration can
+   enable RLS on its own tables, and ticket-service's does: see the table below;
+2. `scripts/db/apply-rls.sh` — at posture `role-only` it creates the non-owner
+   `nexus_app` role, sets its password from `POSTGRES_APP_PASSWORD` and grants
+   it; at `policies` and `enforced` it also installs the tenant policies and
+   verifies the catalog. It needs `psql` on the host (`provision.sh` installs
    `postgresql-client`) and one `--database` owner URL per database, which the
    deploy derives from the rendered compose config. A missing script stops the
    deploy unless `NEXUS_ALLOW_MISSING_RLS=1` (throwaway hosts only);
-3. `docker compose up`.
+3. `scripts/prod/verify-rls-posture.sh` — reconciles the installed catalog
+   against `NEXUS_RLS_POSTURE` and stops the deploy on any difference;
+4. `docker compose up`.
 
-Policies are installed but not FORCE'd by default. `NEXUS_RLS_ENFORCE=1` passes
-`--enforce`, which is correct only once every tenant route sets
-`app.current_tenant_id` inside its own transaction. Until then the app role is a
-non-owner with no policies enforced, so isolation is application-level only.
+The application connects as `POSTGRES_APP_USER` (`nexus_app`), a role that is not
+a superuser, has no `BYPASSRLS` and owns no tables. That is what makes the
+policies apply to it, and it is also why a deploy that never creates the role
+cannot serve at all: every service's `DATABASE_URL` is built from that variable,
+so there is no configuration in which the application quietly runs as the owner.
 
-The application connects as `POSTGRES_APP_USER` (`nexus_app`). That role is not
-a superuser and owns no tables, which is what makes the policies apply.
+### What the deploy installs: the tenant-isolation posture
 
-### What the first deploy does and does not install: tenant isolation
+The posture is an explicit input, `NEXUS_RLS_POSTURE`, and `deploy.sh` refuses a
+value it does not understand. It is not inferred from which script happened to
+run, and it is not a side effect of a flag someone remembers.
 
-The first deploy ships **without** row-level security, deliberately. The policy
-SQL in `scripts/db/apply-rls.sh` is correct, but nothing in the application sets
-`app.current_tenant_id` yet, and `ENABLE ROW LEVEL SECURITY` alone already binds
-a non-owner role. With the policies installed and no tenant set, connected as
+| `NEXUS_RLS_POSTURE` | What it installs | What it means for the product |
+| --- | --- | --- |
+| `off` (default) | nothing | The application role is **not created**, and every service connects as `nexus_app`, so on a host that has never had the role the posture gate stops the deploy. A deploy at this posture cannot succeed on a fresh host. |
+| `role-only` | `nexus_app`, its password and grants | The product works. No policies are installed, so the database does not restrict by tenant anywhere except the four ticket tables whose own service migration enables RLS. |
+| `policies` | the above, plus the tenant policies | Isolation is real for every table with a `tenantId` column. Every route that reads one must set `app.current_tenant_id` inside its transaction, or it reads zero rows and its writes are rejected. |
+| `enforced` | the above, plus `FORCE ROW LEVEL SECURITY` | Adds nothing for `nexus_app`, which `ENABLE` already binds. It extends the policies to the table owner, and matters only if a service ever connects as the owner. |
+
+`NEXUS_APPLY_RLS=1` and `NEXUS_RLS_ENFORCE=1` are still honoured as aliases for
+`policies` and `enforced`, so an older runbook does not silently come to mean
+something else.
+
+#### Per-database posture
+
+`NEXUS_RLS_POSTURE` is the default for the whole fleet. A database that should
+not follow it is named in `/etc/nexus/rls-posture.conf`
+(`NEXUS_RLS_POSTURE_FILE`), one line per database, posture first:
+
+```
+# <posture> <database name>
+#
+# Raising a database here to `policies` or `enforced` binds every background job
+# that reads it, not only its request path: a sweep that does not bind a tenant
+# then reads zero rows and does nothing, with no error and no log. Name a
+# database at `policies` or `enforced` only when every sweep on it is fixed. The
+# list is under "Precondition on any posture change", below, and as of this
+# document none of them is. These are safe today:
+role-only   nexus_crm
+role-only   nexus_ticket
+role-only   nexus_knowledge
+```
+
+The file is keyed on the database name, not the URL, so it carries no password
+and reads the same on any host. A database the file does not name keeps
+`NEXUS_RLS_POSTURE`. `--database URL=POSTURE` does the same thing for a one-off
+run of `scripts/db/apply-rls.sh` or `verify-rls-posture.sh`.
+
+`scripts/db/posture.sh` is the only place that decides which posture a database
+gets; the apply step, the gate and the deploy plan all resolve through it, so
+they cannot disagree about what a database was told. The deploy prints the
+resolved table before it applies anything, and a posture file that does not
+parse stops the deploy: a database that silently fell back to the default is
+worse than a deploy that refused.
+
+`off` for one database does not mean "skip the policies", it means this deploy
+installs nothing there, and the gate treats it that way: at `off` it asserts
+only that no policy exists beyond the service-migration tables and that
+`nexus_app` is not privileged. `role-only` is the posture for "the role and its
+grants, and no policies".
+
+`ENABLE ROW LEVEL SECURITY` alone already binds a non-owner role. `FORCE` only
+extends the policies to the table owner. Because every service connects as
+`nexus_app`, the switch that empties the product is installing the policies at
+all, not forcing them: with policies installed and no tenant set, connected as
 `nexus_app` exactly as the service `DATABASE_URL`s do, `SELECT count(*)` returns
-0 and `INSERT` raises `new row violates row-level security policy`: every read
-empty, every write rejected. So `deploy.sh` does not run `apply-rls.sh` unless
-`NEXUS_APPLY_RLS=1` is set, and it prints on stdout that it did not.
+0 and `INSERT` raises `new row violates row-level security policy`.
 
-Both branches are real, and neither is a middle ground:
+#### What the policies cover: the database list
 
-* **RLS installed now** — the product is unusable.
-* **RLS skipped, as shipped** — every service connects as the owner role, which
-  is a SUPERUSER, so there is no database-level isolation at all and isolation
-  rests on application code alone.
+There is no list of databases in this repository, and nothing sets
+`NEXUS_RLS_DATABASES`. The set is computed at deploy time: `nexus_owner_db_urls`
+in `scripts/prod/lib.sh` parses the merged compose configuration and takes every
+distinct database name that appears in a `postgresql://` URL in it, and both
+`deploy.sh` and `scripts/ci/cold-start-gate.sh` pass that set to
+`scripts/db/apply-rls.sh` as `--database`. The compose files are the definition.
+A database named in a service's environment is in the list the next time the
+deploy runs, with nothing else to change and nobody to tell.
 
-The first deploy takes the second branch. The smoke test below states that in
-words instead of leaving it implied.
+This is what that computes to on `cdb06862`. It is reproduced with:
+
+```
+docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile prod config --format json \
+  | jq -r '.. | strings | select(test("postgresql://.*/[^?\"[:space:]]+"))
+           | capture("postgresql://.*/(?<db>[^?\"[:space:]]+)").db' | sort -u
+```
+
+Thirty-three databases. The third column is whether the service that owns the
+database calls a tenant-scoping helper (`createTenantScopedClient`,
+`enterTenantScope`, `runInTenantScope`, `withCrossTenantSession`) anywhere in its
+non-test source, which is the check the next section asks for. It is a grep of
+that service's own directory, not a claim about how it queries.
+
+| database | owning service | binds a tenant |
+| --- | --- | --- |
+| `nexus` | `keycloak`, `pgbouncer` (not application services) | - |
+| `nexus_accounts` | `outbox-relay` only | - |
+| `nexus_activities` | `activities-service` | **no** |
+| `nexus_analytics` | `outbox-relay` only | - |
+| `nexus_approval` | `approval-service` | **no** |
+| `nexus_audit` | `audit-consumer` | **no** |
+| `nexus_auth` | `auth-service` | yes |
+| `nexus_billing` | `billing-service` | **no** |
+| `nexus_blueprint` | `blueprint-service` | **no** |
+| `nexus_cadence` | `cadence-service` | **no** |
+| `nexus_campaign` | `campaign-service` | **no** |
+| `nexus_chatbot` | `chatbot-service` | yes |
+| `nexus_comm` | `comm-service` | yes |
+| `nexus_contacts` | `outbox-relay` only | - |
+| `nexus_crm` | `crm-service` | yes |
+| `nexus_data` | `data-service` | **no** |
+| `nexus_document` | `document-service` | **no** |
+| `nexus_email_sync` | `email-sync-service` | **no** |
+| `nexus_finance` | `finance-service` | **no** |
+| `nexus_incentive` | `incentive-service` | **no** |
+| `nexus_integration` | `integration-service` | **no** |
+| `nexus_knowledge` | `knowledge-service` | **no** |
+| `nexus_metadata` | `metadata-service` | **no** |
+| `nexus_notes` | `notes-service` | **no** |
+| `nexus_notification` | `notification-service` | **no** |
+| `nexus_planning` | `planning-service` | **no** |
+| `nexus_portal` | `portal-service` | yes |
+| `nexus_reporting` | `reporting-service` | **no** |
+| `nexus_search` | `search-service` | **no** |
+| `nexus_storage` | `storage-service` | **no** |
+| `nexus_territory` | `territory-service` | **no** |
+| `nexus_ticket` | `ticket-service` | yes |
+| `nexus_workflow` | `workflow-service` | **no** |
+
+Two properties of that list matter more than the rows.
+
+**The migration is catalog-derived.** `20261210120000_tenant_isolation_rls.sql`
+builds its table list from `pg_class` and `pg_attribute`, not from a list anybody
+wrote, so every table in a listed database that has a `tenantId` column gets a
+policy. There is no per-table opt-in to review, and no way to be in the list for
+one table and out for another: being in the list is the whole act.
+
+**Being in the list is the compose path only.** The helm and Argo CD path
+(`.github/workflows/deploy-argocd.yml`, `infrastructure/helm/`) never runs
+`apply-rls.sh`, so a host deployed that way has no policies and no list at all.
+Three services in the tree, `deals-service`, `quotes-service` and
+`leads-service`, are in neither compose file, so their databases are not in the
+table above even though their charts exist; nothing in the compose path covers
+them if they are ever deployed some other way.
+
+CI exercises the migration against five databases and no more: `apply-rls.sh` is
+run against the test database `nexus_auth`, and
+`scripts/verify-tenant-isolation.sh` applies the raw migration to four scratch
+databases it creates (the base one, which carries the ticket schema, plus auth,
+crm and quotes). The other twenty-eight are never under policies until a real
+deploy puts them there.
+
+#### Precondition on any posture change: every listed service binds a tenant
+
+Raising any database in that table to `policies` or `enforced` is refused unless
+the service that owns it binds a tenant on its request path. Run this first; the
+services it prints are the ones that bind, so a service that owns a database and
+is not in the output is the blocker:
+
+```
+git grep -lE 'createTenantScopedClient|enterTenantScope|runInTenantScope|withCrossTenantSession' \
+  -- 'services/*/src/*' 'services/*/src/**/*' | grep -v '__tests__' | grep -v '\.test\.ts'
+```
+
+On `cdb06862` that prints seven services: auth, chatbot, comm, crm, portal,
+quotes and ticket. Twenty-three of the twenty-nine services that own a database
+in the list are not among them, and at `policies` each of those returns empty
+results on its request path and has its writes rejected, with no error and no
+log line that says why.
+
+That is the reason this is a precondition and not a cleanup ticket. The launch
+posture is `role-only`, where no policies are installed at all and all
+thirty-two units work, so nothing on the 17th depends on this. What it changes is
+that raising the posture later is a per-service wiring project of twenty-three
+services, not a configuration change, and the list of which twenty-three is the
+table above rather than anybody's memory.
+
+#### Precondition on any posture change: the background sweeps
+
+Raising a database to `policies` binds every query that has no tenant bound,
+including the background jobs. Thirty-two non-test files under `services/`
+start a timer on this revision. Read one at a time, they split four ways:
+
+| What the timer does | Files | Timers | Reads zero rows at `policies` |
+| --- | --- | --- | --- |
+| calls `runCrossTenant` | 12 | 12 | yes |
+| calls nothing, and reads the database | 17 | 18 | yes |
+| reads as `nexus_relay`, by design | 1 | 1 | no |
+| does not read the database | 2 | 2 | no |
+
+To reproduce the split: `git grep -l setInterval -- '*.ts' '*.js'`, drop the
+test files, then read each one for `runInTenantScope`, `enterTenantScope`,
+`runCrossTenant`, `createTenantScopedClient` or `tenantAls`. Counting by name
+is not enough: `deals-service` carries `tenantAls` on its request path and
+still scans deals with nothing bound, so it belongs in the second table.
+
+Nothing here blocks December 17. At `role-only` no policies are installed and
+all thirty-two work. This is the precondition for a later raise, and the raise
+is eighteen timers across seventeen files that nobody would guess from a
+sentence of prose.
+
+The rule, stated once: **a database may be raised to `policies` or `enforced`
+only when every timer below either binds a tenant or is on the fixed list.** A
+timer is fixed when it has a mechanism - a role-bound policy on the tables it
+reads, the way `nexus_relay` works for the outbox, or a per-tenant loop where
+the sweep genuinely needs every tenant's rows. Nothing else counts, and "it
+worked when I tried it" is not a mechanism, because at posture `off` or
+`role-only` every one of them works.
+
+##### The twelve that call `runCrossTenant`
+
+Thirteen call sites in twelve files. `runCrossTenant` stops the Prisma
+extension adding `where: { tenantId }` but does not touch the database policy,
+so under `policies` each of these reads zero rows and does nothing, with no
+error. The line is the `setInterval` that starts the unit.
+
+| Call site | Where | Fixed? |
+| --- | --- | --- |
+| crm rotten-deal sweep | `services/crm-service/src/lib/rotten-deals.poller.ts:118` | no |
+| crm stale-enrichment sweep | `services/crm-service/src/lib/stale-enrichment.poller.ts:124` | no |
+| crm AI re-scoring | `services/crm-service/src/lib/ai/scoring.poller.ts:82` | no |
+| billing renewal and dunning | `services/billing-service/src/lib/subscription.poller.ts:688` | no |
+| activities reminders | `services/activities-service/src/lib/reminders.poller.ts:188` | no |
+| ticket SLA breach scan | `services/ticket-service/src/index.ts:103` | no |
+| blueprint SLA breach scan | `services/blueprint-service/src/workers/sla-poller.ts:137` | no |
+| comm sequence-step advance | `services/comm-service/src/lib/sequence.poller.ts:79` | no |
+| comm email outbox drain | `services/comm-service/src/lib/outbox.poller.ts:82` | no |
+| integration webhook delivery | `services/integration-service/src/workers/webhook-delivery.poller.ts:59` | no |
+| cadence step runner | `services/cadence-service/src/services/queue.service.ts:286` | no |
+| planning forecast snapshot | `services/planning-service/src/lib/forecast-snapshot.poller.ts:45` | no |
+
+The planning sweep is the thirteenth call site: it runs one pass at startup
+before the interval, at `services/planning-service/src/lib/forecast-snapshot.poller.ts:43`.
+
+##### The seventeen files that call nothing
+
+Eighteen timers in seventeen files. None binds a tenant and none calls
+`runCrossTenant`, so under `policies` every query they make is filtered by
+`"tenantId" = nexus_current_tenant()` with nothing set, and each one reads
+nothing and does nothing, with no error. Most swallow the empty result and log
+nothing at all.
+
+| Unit | Where | Fixed? |
+| --- | --- | --- |
+| approval escalation sweep | `services/approval-service/src/services/escalation.worker.ts:41` | no |
+| data scheduled-job runner | `services/data-service/src/jobs/data-job.poller.ts:37` | no |
+| data recycle-bin retention purge | `services/data-service/src/jobs/retention.job.ts:23` | no |
+| deals rotten-deal scan | `services/deals-service/src/index.ts:72` | no |
+| email-sync mailbox sync | `services/email-sync-service/src/index.ts:120` | no |
+| email-sync calendar sync | `services/email-sync-service/src/index.ts:140` | no |
+| incentive leaderboard refresh | `services/incentive-service/src/services/contests.service.ts:76` | no |
+| quotes expiry sweep | `services/quotes-service/src/lib/quote-expiry.poller.ts:117` | no |
+| reporting saved-report schedules | `services/reporting-service/src/lib/schedule-runner.ts:326` | no |
+| reporting pipeline snapshot | `services/reporting-service/src/lib/snapshot.job.ts:121` | no |
+| storage orphan-file cleanup | `services/storage-service/src/lib/orphan-cleanup.poller.ts:117` | no |
+| workflow resume-at poller | `services/workflow-service/src/index.ts:157` | no |
+| workflow escalation sweep | `services/workflow-service/src/services/escalation.ts:458` | no |
+| workflow journey engine | `services/workflow-service/src/services/journey-engine.ts:268` | no |
+| workflow rule scheduler | `services/workflow-service/src/services/rule-scheduler.ts:173` | no |
+| workflow schedule trigger | `services/workflow-service/src/services/schedule-trigger.ts:165` | no |
+| workflow scheduled actions | `services/workflow-service/src/services/scheduled-actions.service.ts:458` | no |
+| workflow SLA scanner | `services/workflow-service/src/services/sla-scanner.ts:31` | no |
+
+##### The three timers that are in neither table
+
+- `services/outbox-relay/src/relay.ts:108` drains every service's
+  `OutboxMessage` as `nexus_relay`, which holds `SELECT` and `UPDATE` and a
+  permissive policy of its own (see below). It is the one cross-tenant reader
+  the design allows. Do not move it onto `nexus_app` and do not give it a
+  tenant.
+- `services/outbox-relay/src/dlq-replay.ts:75` replays Kafka dead letters. It
+  imports `kafkajs` and nothing else and opens no database connection, so there
+  is no policy for it to hit.
+- `services/realtime-service/src/socket/rate-limit.middleware.ts:32` sweeps an
+  in-memory `Map` of socket counters. There is nothing to bind; do not add a
+  tenant binding to a rate limiter.
+
+`auth-service` and `ticket-service` are the only services that bind a tenant on
+their request paths, so they are the only databases that can be raised without
+touching these tables - and ticket's own SLA scan is in the first one, so
+ticket is enforced-minus-one, not enforced. Enforcing any other database
+silently turns off renewals, reminders, SLA scans, webhook delivery, quote
+expiry, report schedules and the rest.
+
+Update these tables when a mechanism lands, not when a timer is believed to
+work.
+
+#### The one cross-tenant role: `nexus_relay`
+
+`outbox-relay` drains the `OutboxMessage` table of every service database as one
+process with no tenant in scope. As `nexus_app` it reads zero rows and delivers
+nothing, silently, so it has a role of its own:
+
+- `nexus_relay` is `NOBYPASSRLS` and owns nothing. It holds `SELECT` and `UPDATE`
+  on the outbox tables and no other table privilege anywhere.
+- Each outbox table carries one extra permissive policy, `nexus_relay_outbox`,
+  bound to `nexus_relay` only, `USING (true) WITH CHECK (true)`. Permissive
+  policies are OR'd, so this widens the relay and nothing else.
+- The policy variant is used everywhere rather than `BYPASSRLS`, for three
+  reasons: it gives away the outbox tables rather than every table in every
+  database the relay can reach; a policy bound to a role cannot be assumed by a
+  connection that is not that role; and it needs no superuser, so a managed
+  cluster can install it.
+- `scripts/prod/preflight.sh` fails when any connection string other than
+  `outbox-relay`'s names `nexus_relay`, and fails when none does. The gate then
+  proves the capability itself: it logs in as `nexus_relay` and counts the outbox
+  rows the owner counts, because a grant that exists is not a query that works.
+
+After the security step and before anything starts, `scripts/prod/verify-rls-posture.sh`
+reconciles the installed catalog against the declared posture: that `nexus_app`
+exists, can log in, is not `SUPERUSER` or `BYPASSRLS` and owns no table; and that
+the tables carrying a `tenant_isolation` policy are exactly the ones the posture
+explains, printed by name. A difference stops the deploy. Without that gate "RLS
+is off" is an absence; with it, it is a statement about named tables.
+
+### Which services bind a tenant
+
+Three columns per service: the role its `DATABASE_URL` uses, whether its own
+schema has RLS enabled by one of its migrations, and whether its source binds a
+tenant (`createTenantScopedClient` / `enterTenantScope` / `runInTenantScope` /
+`withCrossTenantSession`). `ticket-service` is the only row with all three, and
+the rows without a bound tenant are the work list: at posture `policies` every
+one of them reads zero rows.
+
+Measured on `cdb06862` with the command in the precondition section above. The
+column said `no` for chatbot, comm, crm and portal until this revision, because
+the table was written before those four conversions landed; it is a measurement
+of a tree that moves, so re-run the command rather than trusting the column.
+
+#### The shape every conversion takes
+
+Three rules, in the order that matters. If you read only one, read the first.
+
+1. **Never bind a policy to a role the service's API also uses.** A policy is the
+   only mechanism here that widens what a connection can see, so it belongs to a
+   credential that does nothing else. A service whose `DATABASE_URL` also
+   carries its API traffic gets a per-tenant loop, not a policy.
+2. **Per-tenant loop with a tenant-bound session, plus one narrow cross-tenant
+   enumeration.** Preferred, because its failure is loud: a loop that forgets to
+   bind the tenant throws `TenantContextError`, where a second client reading
+   with the wrong credential returns zero rows and reports success. The
+   enumeration ("which tenants have work") is the only cross-tenant read a loop
+   needs: one query, one table.
+3. **A role-bound policy only for a single global queue that genuinely cannot
+   decompose.** `outbox-relay` is the only one, and it qualifies for a specific
+   reason: it is one process draining one table across every tenant, with no
+   request and no tenant in scope, so there is no per-tenant unit of work to loop
+   over. Everything else decomposes, so everything else is rule 2.
+
+`auth-service` binds a tenant as of #42, and its email-lookup policy
+(`20261211150000_auth_email_lookup_policy`) is dormant until policies are
+installed, because nothing enables RLS on `User`.
+
+| Service | `DATABASE_URL` role | RLS-enabled tables in its schema | Binds a tenant |
+| --- | --- | --- | --- |
+| `activities-service` | nexus_app | none | no |
+| `analytics-service` | no database URL | none | n/a |
+| `approval-service` | nexus_app | none | no |
+| `audit-consumer` | nexus_app | none | no |
+| `auth-service` | nexus_app | none | yes |
+| `billing-service` | nexus_app | none | no |
+| `blueprint-service` | nexus_app | none | no |
+| `cadence-service` | nexus_app | none | no |
+| `campaign-service` | nexus_app | none | no |
+| `chatbot-service` | nexus_app | none | yes |
+| `comm-service` | nexus_app | none | yes |
+| `crm-service` | nexus_app | none | yes |
+| `data-service` | nexus_app | none | no |
+| `document-service` | nexus_app | none | no |
+| `email-sync-service` | nexus_app | none | no |
+| `finance-service` | nexus_app | none | no |
+| `graphql-gateway` | no database URL | none | n/a |
+| `incentive-service` | nexus_app | none | no |
+| `integration-service` | nexus_app | none | no |
+| `knowledge-service` | nexus_app | none | no |
+| `metadata-service` | nexus_app | none | no |
+| `notes-service` | nexus_app | none | no |
+| `notification-service` | nexus_app | none | no |
+| `outbox-relay` | nexus_relay | none | n/a |
+| `planning-service` | nexus_app | none | no |
+| `portal-service` | nexus_app | none | yes |
+| `realtime-service` | no database URL | none | n/a |
+| `reporting-service` | nexus_app | none | no |
+| `router-coprocessor` | no database URL | none | n/a |
+| `search-service` | nexus_app | none | no |
+| `storage-service` | nexus_app | none | no |
+| `territory-service` | nexus_app | none | no |
+| `ticket-service` | nexus_app | `SupportQueue`, `RoutingRule`, `CsatSurvey`, `TicketArticle` | yes |
+| `web` | no database URL | none | n/a |
+| `workflow-service` | nexus_app | none | no |
 
 ### The two claims the smoke test proves
 
@@ -202,13 +606,17 @@ them in these words:
 1. **The product works in the configuration this deploy ships.** Proven by an
    ordinary user journey against the deployed edge: register a workspace, create
    an account and a contact, read the contact back by id and in a search. That is
-   the shipped shape: owner role, no row-level security.
+   the shipped shape: a non-owner application role, and no policies installed by
+   the deploy.
 2. **That same configuration has no database-level tenant isolation.** Proven
-   from the catalog: no table has row-level security enabled, and the services
-   connect as the owner role, a SUPERUSER. The cross-tenant read (a second
-   workspace asking for the first workspace's contact by id, and searching for
-   it) returns nothing, which shows what actually holds the line:
-   application-level tenant scoping, not the database.
+   from the catalog: no database carries a `tenant_isolation` policy beyond the
+   four ticket-service tables whose own migration enables it, and the role the
+   services connect as is a non-owner without `SUPERUSER` or `BYPASSRLS`, so no
+   policy binds it. The cross-tenant read (a second workspace asking for the
+   first workspace's contact by id, and searching for it) returns nothing, which
+   shows what actually holds the line: application-level tenant scoping, not the
+   database. At postures `policies` and `enforced` this claim is not applicable,
+   and the test says so instead of claiming it.
 
 If the catalog ever shows row-level security installed, the script reports claim
 2 as refuted rather than reinterpreting it, because that is a different
@@ -359,3 +767,23 @@ These are real and should be stated, not hidden:
   and the watchdog fires into a local sink. The deploy warns, it does not block.
 - **The GitHub Actions deploy path needs repo secrets.** The operator path above
   does not. With no `SSH_*` secrets the workflow is a green no-op.
+- **Quotes do not expire on their own.** The only quote-expiry sweep in the tree
+  is `services/quotes-service/src/lib/quote-expiry.poller.ts`, inside the
+  decommissioned service above, so it has never run in production. finance-service
+  owns quotes now and has no timer; its `auto-quote.consumer.ts` says the
+  `quote_expiring` trigger waits on a scheduled scan that has not been written.
+  Nothing moves a quote to `EXPIRED` when its validity date passes.
+
+## After the first deploy: the relay's connections, and its auth file
+
+Two things to look at on the first real deploy rather than tune in advance.
+
+**The relay's pools.** `outbox-relay` now connects as `nexus_relay`, its own identity, with its own pool per database: eighteen pools against roughly 97 max connections. Read `pg_stat_activity` by `usename` before changing any number:
+
+```
+SELECT usename, count(*) FROM pg_stat_activity GROUP BY usename ORDER BY 2 DESC;
+```
+
+If `nexus_relay` is holding more connections than the headroom allows, the number to change is its pool size, not `max_connections`.
+
+**Its pgbouncer entry.** pgbouncer authenticates from its own auth file, not from Postgres, so a role missing from that file fails with "no such user" no matter what the database says. The credential is written into that file at start. If it is wrong, the relay fails at connect, which is the direction you want, but it fails with a message about pgbouncer rather than about the role.

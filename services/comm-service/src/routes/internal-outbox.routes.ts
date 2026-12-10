@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { verifyInternalServiceToken } from '@nexus/service-utils';
 import type { createOutboxService } from '../services/outbox.service.js';
 
 const BroadcastBody = z.object({
@@ -22,9 +23,10 @@ export async function registerInternalOutboxRoutes(
   await app.register(
     async (r) => {
       r.post('/internal/outbox/email-broadcast', async (request, reply) => {
-        const svcToken = request.headers['x-service-token'];
-        const expectedToken = process.env.INTERNAL_SERVICE_TOKEN;
-        if (!expectedToken || !svcToken || svcToken !== expectedToken) {
+        // The shared verifier, not a local comparison: it accepts the current token and
+        // INTERNAL_SERVICE_TOKEN_PREVIOUS, so this route keeps working through a rotation
+        // window instead of 401ing while the rest of the mesh accepts both.
+        if (!verifyInternalServiceToken(request.headers['x-service-token'])) {
           return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: request.id } });
         }
         const body = BroadcastBody.parse(request.body);
@@ -43,9 +45,9 @@ export async function registerInternalOutboxRoutes(
       // Twilio SMS channel (env-gated — no creds ⇒ the send fails loudly and the
       // row is marked FAILED, never a silent skip).
       r.post('/internal/outbox/sms-broadcast', async (request, reply) => {
-        const svcToken = request.headers['x-service-token'];
-        const expectedToken = process.env.INTERNAL_SERVICE_TOKEN;
-        if (!expectedToken || !svcToken || svcToken !== expectedToken) {
+        // Same verifier as the email broadcast above: previous token accepted, so a
+        // cadence SMS step does not fail in the middle of a rotation.
+        if (!verifyInternalServiceToken(request.headers['x-service-token'])) {
           return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: request.id } });
         }
         const b = SmsBroadcastBody.parse(request.body);

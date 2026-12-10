@@ -25,8 +25,16 @@ import {
   isRouteAuthorizationEnabled,
   resolveRouteRequirement,
 } from './route-authorization.js';
-import { auditResourceForPath, createAuditTrail, isAuditTrailEnabled, isMutatingMethod } from './audit-trail.js';
+import {
+  auditResourceForPath,
+  createAuditTrail,
+  isAuditTrailEnabled,
+  isMutatingMethod,
+  registerAuditTrailShutdown,
+  type AuditPublisher,
+} from './audit-trail.js';
 import { registerBodyGuards } from './input-guard.js';
+import { isInternalServiceRoute, pathOnly } from './internal-service-route.js';
 
 /** Pull the raw JWT out of the request's Authorization: Bearer header. */
 function rawBearerToken(request: { headers?: Record<string, unknown> }): string {
@@ -59,37 +67,16 @@ export interface ServiceConfig {
   jwtPublicKey?: KeyObject | string;
   /** Additional URL prefixes that should skip JWT verification. */
   publicPrefixes?: string[];
+  /**
+   * Audit publisher override, for tests only. Left undefined everywhere in
+   * production: the trail then uses the shared Kafka producer, exactly as
+   * before. It exists so a test can put a stub that hangs behind the real
+   * `onResponse` hook and assert what the hook does with it, which needs no
+   * broker and no Kafka client.
+   */
+  auditPublisher?: AuditPublisher;
 }
 
-function pathOnly(url: string): string {
-  const i = url.indexOf('?');
-  return i === -1 ? url : url.slice(0, i);
-}
-
-/**
- * Internal service-to-service routes self-authenticate via `x-service-token`
- * (INTERNAL_SERVICE_TOKEN) inside the route handler, so they must bypass the
- * global end-user JWT preHandler. This bypass is DELIBERATELY narrow:
- *
- *  - Only paths under `/api/v1/internal/` or `/internal/` qualify, AND
- *  - the request MUST carry an `x-service-token` header that matches the
- *    configured `INTERNAL_SERVICE_TOKEN`.
- *
- * A request to an internal route WITHOUT a matching service token is NOT
- * bypassed here — it falls through to normal JWT verification (and is rejected
- * with 401 if it also lacks a valid user JWT). We never open internal routes to
- * the unauthenticated public: if `INTERNAL_SERVICE_TOKEN` is unset, this always
- * returns false. Token comparison mirrors finance-service `verifyServiceToken`.
- */
-function isInternalServiceRoute(url: string, headers: Record<string, unknown> | undefined): boolean {
-  const path = pathOnly(url);
-  if (!(path.startsWith('/api/v1/internal/') || path.startsWith('/internal/'))) {
-    return false;
-  }
-  const token = headers?.['x-service-token'];
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  return Boolean(expected && typeof token === 'string' && token === expected);
-}
 
 /** Routes that skip JWT verification (Section 35 + public auth flows). */
 function isPublicRoute(url: string, method: string): boolean {
@@ -271,12 +258,24 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
   // separately by the per-email login-throttle (see allowList below).
   const rateLimitMax = parseInt(process.env.RATE_LIMIT_MAX ?? '600', 10);
   const rateLimitWindow = process.env.RATE_LIMIT_WINDOW ?? '1 minute';
+  // The store's client disables the offline queue on purpose, and that is a
+  // different fix from the bounded defaults in createRedisClient(). `skipOnError`
+  // below only helps if the store FAILS: a queued command does not fail, it waits
+  // for the connection attempt to give up (10 s by ioredis's default connectTimeout,
+  // measured), so every request on every service sat behind an unavailable Redis
+  // and the safety valve could never fire. With the
+  // offline queue off, a command issued while the connection is not ready rejects
+  // immediately, the plugin surfaces the error, `skipOnError` swallows it and the
+  // request proceeds unthrottled. Bounded retries are not enough here: three
+  // retries is still seconds added to every request during an outage.
+  const rateLimitRedis = process.env.REDIS_URL
+    ? createRedisClient({ enableOfflineQueue: false })
+    : undefined;
   try {
-    const redis = process.env.REDIS_URL ? createRedisClient() : undefined;
     await app.register(fastifyRateLimit as any, {
       max: rateLimitMax,
       timeWindow: rateLimitWindow,
-      redis: redis,
+      redis: rateLimitRedis,
       skipOnError: true,
       // Never rate-limit infra probes: liveness/readiness health checks and
       // Prometheus /metrics scrapes all originate from a single IP with no JWT,
@@ -337,6 +336,14 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
     });
   } catch (err) {
     app.log.warn({ err }, 'Failed to register rate-limit plugin; continuing without rate limiting');
+  }
+
+  if (rateLimitRedis) {
+    // Disconnect with the app. A reconnecting client holds the event loop open,
+    // which blocks a graceful shutdown and any test process that built a service.
+    app.addHook('onClose', async () => {
+      rateLimitRedis.disconnect();
+    });
   }
 
   await app.register(fastifyRequestContext, {
@@ -522,7 +529,16 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
   // where audit-consumer stores it append-only. Bodies are deliberately not
   // recorded. Publishing never fails the customer's request; gaps are logged and
   // counted (see audit-trail.ts).
-  const auditTrail = createAuditTrail({ logger: app.log, enabled: isAuditTrailEnabled() });
+  const auditTrail = createAuditTrail({
+    logger: app.log,
+    enabled: isAuditTrailEnabled(),
+    publisher: config.auditPublisher,
+  });
+  // A deploy or a container restart would otherwise discard whatever is still
+  // queued: the process exits and the trail has a hole nothing counted and
+  // nothing logged. Fastify awaits this hook inside close(), so the flush
+  // finishes before startService reaches process.exit (see audit-trail.ts).
+  registerAuditTrailShutdown(app, auditTrail);
 
   app.addHook('onResponse', async (request, reply) => {
     if (!auditTrail.enabled) return;

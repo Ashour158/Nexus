@@ -1,6 +1,12 @@
 import type { FinancePrisma } from '../prisma.js';
+import { callInternalService } from '@nexus/service-utils';
 
 /** Approver tiers for the tiered discount matrix (feature 4). */
+/** Where approval-service lives. One reader, so a base URL typo cannot differ per call. */
+function approvalServiceBase(): string {
+  return (process.env.APPROVAL_SERVICE_URL ?? 'http://localhost:3014').replace(/\/$/, '');
+}
+
 export type DiscountApproverTier = 'AUTO' | 'MANAGER' | 'DIRECTOR' | 'VP' | 'CFO';
 
 export type DiscountApprovalResult = {
@@ -10,6 +16,14 @@ export type DiscountApprovalResult = {
   actualDiscountPercent: number;
   /** Tier/level required to approve this discount band. */
   approverTier: DiscountApproverTier;
+  /**
+   * Set when approval-service could not be reached or refused the call. The
+   * discount is still blocked (`required: true`), but the caller can say why
+   * instead of handing the rep a request id that names nothing.
+   */
+  blockedReason?: string;
+  /** True when the tenant has no approval policy to route this discount to. */
+  noPolicyConfigured?: boolean;
 };
 
 /**
@@ -103,27 +117,18 @@ async function fetchApprovalRows(
   tenantId: string,
   quoteId: string
 ): Promise<Array<{ id: string; status: string }>> {
-  const base = process.env.APPROVAL_SERVICE_URL ?? 'http://localhost:3014';
-  const token = process.env.INTERNAL_SERVICE_TOKEN ?? '';
-  const qs = new URLSearchParams({
-    module: 'quote',
-    recordId: quoteId,
-    limit: '100',
-    page: '1',
+  // Internal route + mesh credential. The end-user route this used to call
+  // requires a JWT, so the mesh secret was 401'd and the 401 was turned into an
+  // empty list - which read as "no approvals" and then as "no approval exists".
+  const body = await callInternalService<{ data?: { data?: Array<{ id: string; status: string }> } }>({
+    service: 'approval-service',
+    baseUrl: approvalServiceBase(),
+    path: '/api/v1/internal/approval/requests',
+    tenantId,
+    query: { module: 'quote', recordId: quoteId, limit: 100, page: 1 },
+    timeoutMs: 5000,
   });
-  const res = await fetch(`${base}/api/v1/approval/requests?${qs.toString()}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      'x-tenant-id': tenantId,
-      Authorization: token ? `Bearer ${token}` : '',
-    },
-  });
-  if (!res.ok) return [];
-  const envelope = (await res.json()) as {
-    success?: boolean;
-    data?: { data?: Array<{ id: string; status: string }> };
-  };
-  return envelope.data?.data ?? [];
+  return body?.data?.data ?? [];
 }
 
 async function postApprovalRequest(
@@ -136,36 +141,48 @@ async function postApprovalRequest(
   subtotal: number,
   thresholdPercent: number,
   approverTier: DiscountApproverTier
-): Promise<string | undefined> {
-  const base = process.env.APPROVAL_SERVICE_URL ?? 'http://localhost:3014';
-  const token = process.env.INTERNAL_SERVICE_TOKEN ?? '';
-  const res = await fetch(`${base}/api/v1/approval/requests`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-tenant-id': tenantId,
-      Authorization: token ? `Bearer ${token}` : '',
-    },
-    body: JSON.stringify({
-      module: 'quote',
-      recordId: quoteId,
-      requestedBy: requesterId,
-      data: {
-        quoteId,
-        quoteReference,
-        discountPercent: actualDiscountPercent,
-        discountAmount,
-        subtotal,
-        thresholdPercent,
-        approverTier,
-        reason: 'DISCOUNT_THRESHOLD',
+): Promise<{ requestId?: string; noPolicy: boolean }> {
+  try {
+    const body = await callInternalService<{ data?: { id?: string } }>({
+      service: 'approval-service',
+      baseUrl: approvalServiceBase(),
+      path: '/api/v1/internal/approval/requests',
+      method: 'POST',
+      tenantId,
+      body: {
+        module: 'quote',
+        recordId: quoteId,
+        requestedBy: requesterId,
+        data: {
+          quoteId,
+          quoteReference,
+          discountPercent: actualDiscountPercent,
+          discountAmount,
+          subtotal,
+          thresholdPercent,
+          approverTier,
+          reason: 'DISCOUNT_THRESHOLD',
+        },
       },
-    }),
-  });
-
-  if (!res.ok) return undefined;
-  const json = (await res.json()) as { success?: boolean; data?: { id?: string } };
-  return json.data?.id;
+      timeoutMs: 5000,
+    });
+    const id = body?.data?.id;
+    if (!id) {
+      // A 2xx with no id is not an approval. Treat it as a failure so the caller
+      // blocks with a reason instead of holding an id that names nothing.
+      throw new Error('approval-service accepted the request but returned no request id');
+    }
+    return { requestId: id, noPolicy: false };
+  } catch (err) {
+    // 404 is the one answer that means "this tenant has no approval policy to
+    // route to", which is a configuration fact rather than a failure. Every
+    // other answer - 401, 403, 500, a timeout, a refused connection - is a
+    // failure, and a failure may never be read as "no approval needed".
+    if (statusOf(err) === 404) {
+      return { noPolicy: true };
+    }
+    throw err;
+  }
 }
 
 export async function checkDiscountApproval(
@@ -196,7 +213,21 @@ export async function checkDiscountApproval(
     };
   }
 
-  const rows = await fetchApprovalRows(tenantId, quoteId);
+  let rows: Array<{ id: string; status: string }>;
+  try {
+    rows = await fetchApprovalRows(tenantId, quoteId);
+  } catch (err) {
+    // A refusal is not "no approvals". The discount stays blocked, and the
+    // reason says the check could not be completed rather than handing back a
+    // request id that names nothing.
+    return {
+      required: true,
+      thresholdPercent,
+      actualDiscountPercent,
+      approverTier: tier,
+      blockedReason: `approval-service could not be reached: ${describe(err)}`,
+    };
+  }
   const pending = rows.find((r) => r.status === 'PENDING');
   if (pending) {
     return {
@@ -218,23 +249,77 @@ export async function checkDiscountApproval(
     };
   }
 
-  const requestId = await postApprovalRequest(
-    tenantId,
-    quoteId,
-    requesterId,
-    quoteReference,
-    actualDiscountPercent,
-    discountAmount,
-    subtotal,
-    thresholdPercent,
-    tier
-  );
+  let created: { requestId?: string; noPolicy: boolean };
+  try {
+    created = await postApprovalRequest(
+      tenantId,
+      quoteId,
+      requesterId,
+      quoteReference,
+      actualDiscountPercent,
+      discountAmount,
+      subtotal,
+      thresholdPercent,
+      tier
+    );
+  } catch (err) {
+    return {
+      required: true,
+      thresholdPercent,
+      actualDiscountPercent,
+      approverTier: tier,
+      blockedReason: `the approval request could not be created: ${describe(err)}`,
+    };
+  }
+
+  if (created.noPolicy) {
+    // The tenant configured no approval policy to route this discount to. There
+    // is no rule to enforce, so the discount proceeds - and says so out loud, so
+    // "nobody set approvals up" is a recorded fact rather than an invisible
+    // default.
+    // eslint-disable-next-line no-console
+    console.warn(
+      JSON.stringify({
+        level: 'warn',
+        service: 'finance-service',
+        component: 'discount-approval',
+        message: 'no approval policy configured; discount proceeds without approval',
+        tenantId,
+        quoteId,
+        discountPercent: Number(actualDiscountPercent.toFixed(2)),
+        approverTier: tier,
+      })
+    );
+    return {
+      required: false,
+      thresholdPercent,
+      actualDiscountPercent,
+      approverTier: tier,
+      noPolicyConfigured: true,
+    };
+  }
 
   return {
     required: true,
-    requestId,
+    requestId: created.requestId,
     thresholdPercent,
     actualDiscountPercent,
     approverTier: tier,
   };
+}
+
+/** HTTP status carried by an InternalServiceError, without relying on class identity across module copies. */
+function statusOf(err: unknown): number | undefined {
+  const status = (err as { status?: unknown } | null)?.status;
+  return typeof status === 'number' ? status : undefined;
+}
+
+function describe(err: unknown): string {
+  const status = statusOf(err);
+  const code = (err as { code?: unknown } | null)?.code;
+  const message = err instanceof Error ? err.message : String(err);
+  const prefix = [typeof code === 'string' ? code : undefined, status ? String(status) : undefined]
+    .filter(Boolean)
+    .join(' ');
+  return prefix ? `${prefix}: ${message}` : message;
 }

@@ -1,8 +1,14 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
-import { createService, startService, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
+import {
+  createService,
+  startService,
+  registerHealthRoutes,
+  checkDatabase,
+  tenantScopeMiddleware,
+} from '@nexus/service-utils';
 import { NexusProducer } from '@nexus/kafka';
-import { getPrisma } from './prisma.js';
+import { getPrisma, getScopedPrisma } from './prisma.js';
 import { registerWhatsAppRoutes } from './routes/whatsapp.routes.js';
 import { registerTelegramRoutes } from './routes/telegram.routes.js';
 import { registerChatRoutes } from './routes/chat.routes.js';
@@ -28,6 +34,12 @@ const app = await createService({
   publicPrefixes: ['/api/v1/chat'],
 });
 
+// Bind every authenticated request to its tenant. Registered after createService
+// so it runs after the JWT preHandler has populated request.user. The public
+// routes (webhooks, widget) bind their own tenant from config, the embed key or
+// the session token; see the migrations under prisma/migrations.
+app.addHook('preHandler', tenantScopeMiddleware());
+
 // Capture raw body for webhook signature verification
 app.addHook('preParsing', async (request, _reply, payload) => {
   if (!request.url.startsWith('/api/v1/webhooks/')) return;
@@ -39,6 +51,10 @@ app.addHook('preParsing', async (request, _reply, payload) => {
 });
 
 const prisma = getPrisma();
+// With row-level policies on, the plain client is not an escape from them: it is
+// the same app role, so a query without a tenant binding matches nothing. The
+// public routes below use this one, which binds the tenant per transaction.
+const scopedPrisma = getScopedPrisma();
 
 // Kafka producer for human-handoff events (TOPICS.NOTIFICATIONS). Additive and
 // fail-open: if the broker is unavailable the bot keeps serving; handoff events
@@ -53,9 +69,12 @@ try {
 
 registerHealthRoutes(app, 'chatbot-service', [() => checkDatabase(prisma)]);
 
-await registerWhatsAppRoutes(app, prisma, producer);
-await registerTelegramRoutes(app, prisma, producer);
-await registerChatRoutes(app, prisma, producer);
+// The two bot webhooks and the public widget are the unauthenticated surfaces, so
+// they get the tenant-scoped client. The authenticated conversation routes keep the
+// plain client (they are JWT-gated and filter by tenant explicitly).
+await registerWhatsAppRoutes(app, scopedPrisma, producer);
+await registerTelegramRoutes(app, scopedPrisma, producer);
+await registerChatRoutes(app, scopedPrisma, prisma, producer);
 await registerConversationsRoutes(app, prisma);
 
 await registerGraphQL(app, prisma);

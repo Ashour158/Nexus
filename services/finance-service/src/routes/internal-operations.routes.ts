@@ -9,6 +9,7 @@ import type { FinancePrisma } from '../prisma.js';
 import { createDiscountRequestsService } from '../services/discount-requests.service.js';
 import { createQuotesService } from '../services/quotes.service.js';
 import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
+import { verifyInternalServiceToken } from '@nexus/service-utils';
 
 const ReconcileTransitionsSchema = z.object({
   tenantId: z.string().min(1).optional(),
@@ -29,9 +30,7 @@ const FinanceEventsQuerySchema = z.object({
 });
 
 function verifyServiceToken(req: FastifyRequest): boolean {
-  const token = req.headers['x-service-token'];
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  return Boolean(expected && token === expected);
+  return verifyInternalServiceToken(req.headers['x-service-token']);
 }
 
 function headerValue(req: FastifyRequest, name: string): string | undefined {

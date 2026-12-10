@@ -1,13 +1,20 @@
+import { callInternalService } from '@nexus/service-utils';
 import type { ExecutionContext, NodeResult, WorkflowNode } from '../types.js';
 
 /**
  * APPROVAL_REQUEST node — creates an approval request via the approval-service.
  * The workflow execution is paused until the approval is approved or rejected.
  *
- * Contract (verified against approval-service requests.routes.ts CreateSchema and
- * the working caller in finance-service/src/lib/discount-approval.ts):
- *   POST ${APPROVAL_SERVICE_URL}/api/v1/approval/requests
+ * Contract (approval-service's internal surface, the same one finance-service
+ * uses through `callInternalService`):
+ *   POST ${APPROVAL_SERVICE_URL}/api/v1/internal/approval/requests
+ *   headers: x-service-token: INTERNAL_SERVICE_TOKEN, x-tenant-id
  *   body: { module, recordId, requestedBy?, policyId?, data }
+ *
+ * This node used to POST the end-user route above it with the mesh secret as a
+ * Bearer. That route requires a user JWT, so every call was 401'd, the node threw,
+ * and every workflow with an approval step failed at that step - a step nobody
+ * could ever satisfy because no request was created for an approver to act on.
  *
  * Config:
  *   - policyId: string — optional explicit approval policy (else matched by module/data)
@@ -65,52 +72,108 @@ export async function handleApprovalRequestNode(
   if (cfg.requesterId) payload.requestedBy = cfg.requesterId;
   if (cfg.policyId) payload.policyId = cfg.policyId;
 
-  try {
-    const token = process.env.INTERNAL_SERVICE_TOKEN ?? '';
-    const res = await fetch(`${base}/api/v1/approval/requests`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-tenant-id': context.tenantId,
-        Authorization: token ? `Bearer ${token}` : '',
-      },
-      body: JSON.stringify(payload),
-    });
+  const entity = `${cfg.entityType ?? 'workflow'} ${cfg.entityId ?? context.workflowId}`;
 
-    if (!res.ok) {
-      const text = await res.text().catch(() => 'unknown error');
-      throw new Error(`Approval service returned ${res.status}: ${text}`);
-    }
-
-    const json = (await res.json().catch(() => ({}))) as {
-      success?: boolean;
-      data?: { id?: string };
-    };
-    const approvalRequestId = json.data?.id;
-
-    // Pause execution — will be resumed by Kafka event from approval-service.
-    const pauseUntil = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days max
-
+  // Dry run (AU-3): the automation-rule /test endpoint sets this so a rule can be
+  // validated without performing its effects. This node's effect is a real
+  // approval request in a queue an approver reads, so a simulated run must not
+  // create one - it describes the request it would have created instead.
+  if (context.simulate) {
     return {
-      nextNodeId: null,
-      pauseUntil,
       output: {
-        // Persisted on the step so findPausedExecutionForApproval can also
-        // correlate by approvalRequestId as a fallback to workflowExecutionId.
-        approvalRequestId,
-        status: 'PENDING',
-        message: 'Approval request created; workflow paused pending response',
+        simulated: true,
+        wouldCreate: { path: '/api/v1/internal/approval/requests', body: payload },
       },
     };
+  }
+
+  let approvalRequestId: string | undefined;
+  try {
+    const json = await callInternalService<{ success?: boolean; data?: { id?: string } }>({
+      service: 'approval-service',
+      baseUrl: base,
+      path: '/api/v1/internal/approval/requests',
+      method: 'POST',
+      tenantId: context.tenantId,
+      body: payload,
+      timeoutMs: 5000,
+    });
+    approvalRequestId = json?.data?.id;
   } catch (err) {
     // A failed approval request must FAIL the execution, not quietly complete it.
     // Returning a `FAILED` output here used to let the executor mark the step and
     // the whole run COMPLETED, so a workflow whose approval never existed looked
     // successful in the UI and in the run history. Throwing records the failure on
     // the step, marks the execution FAILED, and writes it to the readable log.
-    const message = err instanceof Error ? err.message : String(err);
+    //
+    // That log is read by the people whose run failed, so the thrown message
+    // carries the cause and the status only. The transport detail - host, port,
+    // errno, the response body - goes to the service log, where an operator can
+    // find it without the run log telling every user the mesh's topology.
+    const status = statusOf(err);
+    const code = codeOf(err);
+    const detail = err instanceof Error ? err.message : String(err);
+    // eslint-disable-next-line no-console
+    console.error(
+      JSON.stringify({
+        level: 'error',
+        service: 'workflow-service',
+        component: 'approval-request-node',
+        message: 'approval request could not be created',
+        tenantId: context.tenantId,
+        executionId: context.executionId,
+        workflowId: context.workflowId,
+        entityType: cfg.entityType ?? 'workflow',
+        entityId: cfg.entityId ?? context.workflowId,
+        code,
+        status,
+        detail,
+      })
+    );
+
+    if (status === 404) {
+      // approval-service answers 404 when no policy matches this request. There
+      // is no approver to route to, so the step cannot be satisfied - say that,
+      // instead of failing with a bare status the operator has to decode.
+      throw new Error(
+        `Approval request could not be created (${entity}): no approval policy matches this request (${code}, HTTP ${status})`
+      );
+    }
+    throw new Error(`Approval request could not be created (${entity}): ${code}${status ? `, HTTP ${status}` : ''}`);
+  }
+
+  if (!approvalRequestId) {
+    // A 2xx without an id is not an approval. Pausing on it would park the
+    // workflow against a request id that names nothing.
     throw new Error(
-      `Approval request could not be created (${cfg.entityType ?? 'workflow'} ${cfg.entityId ?? context.workflowId}): ${message}`
+      `Approval request could not be created (${entity}): approval-service accepted the request but returned no request id`
     );
   }
+
+  // Pause execution — will be resumed by Kafka event from approval-service.
+  const pauseUntil = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days max
+
+  return {
+    nextNodeId: null,
+    pauseUntil,
+    output: {
+      // Persisted on the step so findPausedExecutionForApproval can also
+      // correlate by approvalRequestId as a fallback to workflowExecutionId.
+      approvalRequestId,
+      status: 'PENDING',
+      message: 'Approval request created; workflow paused pending response',
+    },
+  };
+}
+
+/** Error code carried by an InternalServiceError, without relying on class identity across module copies. */
+function codeOf(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && code ? code : 'APPROVAL_REQUEST_FAILED';
+}
+
+/** HTTP status carried by an InternalServiceError, without relying on class identity across module copies. */
+function statusOf(err: unknown): number | undefined {
+  const status = (err as { status?: unknown } | null)?.status;
+  return typeof status === 'number' ? status : undefined;
 }

@@ -5,6 +5,7 @@ import axe, { type AxeResults } from 'axe-core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import { server } from '../../test/msw/server';
+import { setupMsw } from '../../test/msw/setup-msw';
 
 import DashboardPage from '../../app/(dashboard)/page';
 import ReportsPage from '../../app/(dashboard)/reports/page';
@@ -75,6 +76,8 @@ const ROUTES: Array<[name: string, ui: React.ReactElement]> = [
   ['Knowledge', <KnowledgePage key="knowledge" />],
   ["What's new", <WhatsNewPage key="whats-new" />],
 ];
+
+setupMsw();
 
 describe('Accessibility — axe-core across top routes', () => {
   beforeEach(() => {

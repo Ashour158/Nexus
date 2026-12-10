@@ -136,9 +136,14 @@ INSERT INTO "SchemaMigration" (id, name) VALUES ('m1', 'baseline');
 SQL
 
 printf 'applying migrations\n'
+# The removal migration is listed last and is not optional: the first one installs
+# the cross-tenant disjunct into every policy, and this one takes it out. A run
+# that applied only the first would still assert the escape hatch works, and would
+# report PASS for a mechanism this repository has removed.
 for migration in \
   "$MIGRATIONS_DIR/20261210120000_tenant_isolation_rls.sql" \
-  "$MIGRATIONS_DIR/20261210120100_audit_log_immutability.sql"; do
+  "$MIGRATIONS_DIR/20261210120100_audit_log_immutability.sql" \
+  "$MIGRATIONS_DIR/20261211180000_remove_cross_tenant_escape_hatch.sql"; do
   [ -f "$migration" ] || die "missing migration: $migration"
   PGOPTIONS="-c nexus.force_rls=on" psql -d "$DB_URL" -v ON_ERROR_STOP=1 -q -f "$migration" >/dev/null
   printf '  %s\n' "$(basename "$migration")"
@@ -175,7 +180,13 @@ out="$(as_app tenant-a "WITH u AS (UPDATE \"Contact\" SET name = 'owned' WHERE n
 [ "$out" = "0" ] && pass "cross-tenant UPDATE affects zero rows" || fail "cross-tenant UPDATE affected $out rows"
 
 out="$(as_app_may_fail tenant-a 'SELECT count(*) FROM "Contact"' "SET LOCAL app.cross_tenant = 'on'")"
-[ "$out" = "3" ] && pass "cross_tenant=on reads every tenant (3 rows)" || fail "cross_tenant=on returned $out, expected 3"
+[ "$out" = "2" ] && pass "cross_tenant=on no longer widens: still this tenant's 2 rows" || fail "cross_tenant=on returned $out, expected 2 (3 would mean the removed flag still works)"
+
+out="$(admin -tA -c "SELECT count(*) FROM pg_proc WHERE proname = 'nexus_cross_tenant'")"
+[ "$out" = "0" ] && pass "nexus_cross_tenant() is gone from the database" || fail "nexus_cross_tenant() is still defined"
+
+out="$(admin -tA -c "SELECT count(*) FROM pg_policies WHERE coalesce(qual, '') || coalesce(with_check, '') LIKE '%nexus_cross_tenant%'")"
+[ "$out" = "0" ] && pass "no policy reads the cross-tenant flag" || fail "$out policy/policies still read nexus_cross_tenant()"
 
 out="$(as_app_may_fail '' 'SELECT count(*) FROM "SchemaMigration"')"
 [ "$out" = "1" ] && pass "non-tenant table left usable" || fail "non-tenant table returned $out, expected 1"

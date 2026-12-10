@@ -37,7 +37,9 @@
 # that cannot log in.
 #
 # What it does, per database:
-#   1. runs the migrations that posture needs, in order
+#   1. runs the migrations that posture needs, in order, and then every
+#      tightening migration in the directory, so the run that installs the
+#      cross-tenant flag also removes it (20261211180000_remove_cross_tenant...)
 #   2. creates/asserts the non-owner `nexus_app` role and its password
 #   3. verifies the result from the catalog and FAILS if it is not what it claims
 #
@@ -129,6 +131,61 @@ command -v psql >/dev/null 2>&1 || die "psql not found"
 # with the other role work rather than with a posture.
 RELAY_MIGRATIONS=("$MIGRATIONS_DIR"/20261210120300_relay_role.sql "$MIGRATIONS_DIR"/20261210120310_relay_policy.sql)
 
+# WHICH MIGRATIONS RUN, AND WHY IT IS NOT ONE HAND-WRITTEN LIST.
+#
+# Two phases:
+#   INSTALL  ordered and explicit, because these build on each other and the
+#            posture decides which of them a database gets.
+#   TIGHTEN  discovered: every *_remove_*.sql and *_supersede_*.sql in this
+#            directory, sorted by name, appended after INSTALL in every posture.
+#            They only take something away, so their order among themselves does
+#            not matter, and a new one must not need an edit here to be applied.
+#
+# The order between the phases is load bearing: 20261210120000 creates the tenant
+# policies WITH the cross-tenant disjunct, and 20261211180000 takes it out.
+# Reversing them puts the flag back, which is why TIGHTEN always follows INSTALL.
+#
+# THE GUARD BELOW IS THE POINT. This list used to be hand-written, and the
+# migration that removes the cross-tenant flag was missing from it: every deploy
+# would have installed the policies and skipped the removal, silently. So any .sql
+# in this directory that is in neither phase now aborts the run by name. The next
+# migration somebody adds either lands in INSTALL deliberately or is named as a
+# tightening and picked up here - it cannot be skipped by being forgotten.
+#
+# The guard is at this level on purpose: migrations_for runs inside a process
+# substitution, where an exit would end the subshell and let the run continue.
+INSTALL_COMMON=("$MIGRATIONS_DIR"/20261210120000_tenant_isolation_rls.sql \
+                "$MIGRATIONS_DIR"/20261210120100_audit_log_immutability.sql)
+INSTALL_ROLE=("$MIGRATIONS_DIR"/20261210120200_app_role.sql)
+
+TIGHTEN=()
+for _tightening in "$MIGRATIONS_DIR"/*_remove_*.sql "$MIGRATIONS_DIR"/*_supersede_*.sql; do
+  [ -f "$_tightening" ] && TIGHTEN+=("$_tightening")
+done
+if [ "${#TIGHTEN[@]}" -gt 1 ]; then
+  # sort: the glob order is not guaranteed across shells, and this keeps two
+  # tightening migrations in a deterministic order.
+  mapfile -t TIGHTEN < <(printf '%s\n' "${TIGHTEN[@]}" | sort)
+fi
+
+KNOWN=("${INSTALL_COMMON[@]}" "${INSTALL_ROLE[@]}" "${RELAY_MIGRATIONS[@]}")
+[ "${#TIGHTEN[@]}" -gt 0 ] && KNOWN+=("${TIGHTEN[@]}")
+for candidate in "$MIGRATIONS_DIR"/*.sql; do
+  [ -f "$candidate" ] || continue
+  case "$(basename "$candidate")" in
+    20250517190000_enable_rls.sql)
+      # Legacy: hand-listed tables from before the catalog loop, naming tables
+      # that exist only in crm's schema, so it fails on every other database.
+      # Exempt by name and on purpose, not by omission.
+      continue ;;
+  esac
+  accounted=0
+  for known in "${KNOWN[@]}"; do
+    [ "$known" = "$candidate" ] && accounted=1 && break
+  done
+  [ "$accounted" -eq 1 ] || die "migration not accounted for: $(basename "$candidate") - add it to INSTALL_COMMON or INSTALL_ROLE, or name it *_remove_* / *_supersede_* so it runs as a tightening"
+done
+
 # Resolve every posture before touching a database: a database with no posture
 # must stop the run, not get skipped halfway through.
 RESOLVED=()
@@ -149,17 +206,20 @@ migrations_for() {
         # The role and its grants, and nothing else. No policies, and no audit
         # trigger: the point of this mode is a working application role with no
         # database-level isolation installed by this run.
-        list=("$MIGRATIONS_DIR"/20261210120200_app_role.sql "${RELAY_MIGRATIONS[@]}")
+        list=("${INSTALL_ROLE[@]}" "${RELAY_MIGRATIONS[@]}")
         ;;
       *)
-        list=("$MIGRATIONS_DIR"/20261210120000_tenant_isolation_rls.sql \
-              "$MIGRATIONS_DIR"/20261210120100_audit_log_immutability.sql \
-              "$MIGRATIONS_DIR"/20261210120200_app_role.sql "${RELAY_MIGRATIONS[@]}")
+        list=("${INSTALL_COMMON[@]}" "${INSTALL_ROLE[@]}" "${RELAY_MIGRATIONS[@]}")
         ;;
     esac
   else
-    list=("$MIGRATIONS_DIR"/20261210120000_tenant_isolation_rls.sql \
-          "$MIGRATIONS_DIR"/20261210120100_audit_log_immutability.sql)
+    list=("${INSTALL_COMMON[@]}")
+  fi
+  # TIGHTEN runs last in every posture that runs anything, --skip-role included:
+  # a tightening skipped in the mode you actually use is a tightening that did not
+  # happen, and this run has just installed the flag it removes.
+  if [ "${#TIGHTEN[@]}" -gt 0 ]; then
+    list+=("${TIGHTEN[@]}")
   fi
   printf '%s\n' "${list[@]}"
 }
@@ -229,13 +289,23 @@ verify_database() {
       (SELECT count(*) FROM tenant_tables WHERE relforcerowsecurity),
       (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND policyname = 'tenant_isolation'),
       (SELECT count(*) FROM pg_trigger WHERE tgname = 'nexus_audit_append_only' AND NOT tgisinternal),
-      coalesce((SELECT (rolsuper OR rolbypassrls)::text FROM pg_roles WHERE rolname = 'nexus_app'), 'missing')
+      coalesce((SELECT (rolsuper OR rolbypassrls)::text FROM pg_roles WHERE rolname = 'nexus_app'), 'missing'),
+      (SELECT count(*) FROM pg_policies
+        WHERE coalesce(qual, '') || coalesce(with_check, '') LIKE '%nexus_cross_tenant%'),
+      (SELECT count(*) FROM pg_proc WHERE proname = 'nexus_cross_tenant')
   ")" || die "verification query failed on $url"
 
-  local tenant_tables enabled forced policies triggers app_unsafe
-  IFS='|' read -r tenant_tables enabled forced policies triggers app_unsafe <<<"$report"
+  local tenant_tables enabled forced policies triggers app_unsafe hatches functions
+  IFS='|' read -r tenant_tables enabled forced policies triggers app_unsafe hatches functions <<<"$report"
   info "posture ${posture}: tenant-scoped tables: ${tenant_tables}, policies: ${policies}, RLS enabled: ${enabled}, forced: ${forced}"
   info "audit append-only triggers: ${triggers}, nexus_app privileged: ${app_unsafe}"
+  info "policies reading the cross-tenant flag: ${hatches}, nexus_cross_tenant() definitions: ${functions}"
+
+  # Asserted in every posture this run installs anything for, including
+  # role-only and --skip-role: this run ends with no policy reading the
+  # cross-tenant flag and no function for it to read.
+  [ "${hatches}" -eq 0 ] || die "${hatches} policy/policies still read nexus_cross_tenant(); the escape hatch was not removed"
+  [ "${functions}" -eq 0 ] || die "nexus_cross_tenant() still exists in this database; the escape hatch was not removed"
 
   if [ "$SKIP_ROLE" -eq 0 ] && [ "$app_unsafe" != "false" ]; then
     die "nexus_app is missing, SUPERUSER, or BYPASSRLS (${app_unsafe}) — the services authenticate as it and RLS would not apply"

@@ -40,15 +40,19 @@ so is installing the policies at all (`NEXUS_RLS_POSTURE` in
 the 35 services: **every transaction that touches tenant data must set
    `app.current_tenant_id`.** With PgBouncer in transaction pooling mode a bare
    `SET` can land on a different backend than the query, so the setting has to be
-   `SET LOCAL` inside the same transaction. `withTenantSession()` in
-   `@nexus/security` does that:
+   `SET LOCAL` inside the same transaction. `createTenantScopedClient` in
+   `@nexus/service-utils` does that: every query it runs opens a transaction and
+   binds the setting first, from the request scope (`runInTenantScope`) or from
+   whatever a public path resolved before it touched a tenant row.
 
    ```ts
-   import { withTenantSession } from '@nexus/security';
+   import { createTenantScopedClient, runInTenantScope } from '@nexus/service-utils';
 
-   await withTenantSession(prisma, { tenantId }, async (tx) => {
-     return tx.deal.findMany();      // only this tenant's rows, by policy
-   });
+   const scoped = createTenantScopedClient(prisma);
+
+   await runInTenantScope({ tenantId, userId }, () =>
+     scoped.deal.findMany()          // only this tenant's rows, by policy
+   );
    ```
 
    Do **not** wrap individual Prisma calls in their own transaction to get this:
@@ -74,7 +78,7 @@ scripts/db/apply-rls.sh --database "$CRM_DATABASE_URL"
 # 2. put the generated nexus_app password in the secret store (the service
 #    DATABASE_URLs already name nexus_app; the password is the missing half),
 #    and set the tenant session in every transaction that touches tenant data
-#    (withTenantSession)
+#    (createTenantScopedClient / runInTenantScope)
 
 # 3. prove the policies behave, against a real server
 scripts/db/verify-rls.sh --admin-url "$PG_ADMIN_URL"
@@ -96,30 +100,28 @@ the point: a database can reach `enforced` while its neighbour is still at
 
 ### Cross-tenant work
 
-Background sweeps, relayers and retention jobs legitimately span tenants. They
-must declare it:
+Background sweeps, relayers and retention jobs legitimately span tenants. The
+mechanism is a database object, never a setting: a policy keyed on a session
+marker is a policy the application can switch off itself.
 
-```ts
-await withCrossTenantSession(prisma, 'rotten-deal sweep runs across all tenants', fn);
-```
+- A read that must span tenants gets a `SECURITY DEFINER` function with a fixed
+  `search_path`, `REVOKE`d from `PUBLIC` and granted to the roles that need it.
+- A background worker that must span tenants gets a permissive policy bound to a
+  dedicated role it alone connects as: `outbox-relay` reads across tenants as
+  `nexus_relay`, which is `NOBYPASSRLS` and owns nothing, and one permissive
+  policy per outbox table, granted to that role alone, lets it see every row of
+  those tables and nothing else. See the runbook section "The one cross-tenant
+  role".
 
-**This helper is not the pattern to copy.** It sets `app.cross_tenant`, a session
-setting any connection using `nexus_app` can also set, so it protects nothing
-against a service that wants to read another tenant. Nothing in production calls
-it: the sweeps use `runCrossTenant`, an in-process flag that stops the Prisma
-extension adding `where: { tenantId }` and never touches the database. The
-policy that honours the setting is scheduled for removal; the probe at
-`scripts/db/verify-rls.sh` that exercises it goes in the same change.
-
-The pattern that does hold is a policy bound to a role, which is how
-`outbox-relay` reads across tenants: `nexus_relay` is `NOBYPASSRLS` and owns
-nothing, and one permissive policy per outbox table, granted to that role alone,
-lets it see every row of those tables and nothing else. See the runbook section
-"The one cross-tenant role".
-```
-
-Inside that transaction the policy allows every row. `grep -r withCrossTenantSession`
-is the complete list of places that can see more than one tenant.
+`withCrossTenantSession` and `withTenantSession` are gone from `@nexus/security`,
+and so are `app.cross_tenant` and the `nexus_cross_tenant()` policies that read
+it: `20261211180000_remove_cross_tenant_escape_hatch` recreates every
+`tenant_isolation` policy without the disjunct and drops the function, and
+`apply-rls.sh` applies it in every posture. Nothing in production called the
+helper: the sweeps use `runCrossTenant`, an in-process flag that stops the Prisma
+extension adding `where: { tenantId }` and never touches the database. Those
+sweeps are named in `cross-tenant-escape-hatch-inventory.md`, and each needs one
+of the two mechanisms above before its database is enforced.
 
 ## 3. Audit immutability
 

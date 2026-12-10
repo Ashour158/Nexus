@@ -169,13 +169,19 @@ describeWithDb('auth email lookups under RLS', OWNER_URL && APP_URL, () => {
     const inviteHashB = 'inviteHashForTenantB1111111111111111111111111111111111111111111111';
 
     beforeAll(async () => {
-      await owner.passwordReset.create({
-        data: {
+      // upsert, not create: this fixture has a fixed id, so a second run of the
+      // suite against the same database used to die with P2002 instead of
+      // testing anything. A suite that only passes on a freshly created database
+      // is a suite that will lie to somebody in CI.
+      await owner.passwordReset.upsert({
+        where: { id: 'reset-a' },
+        create: {
           id: 'reset-a',
           userId: 'user-a',
           token: resetTokenA,
           expiresAt: new Date(Date.now() + 3_600_000),
         } as never,
+        update: { token: resetTokenA, expiresAt: new Date(Date.now() + 3_600_000) } as never,
       });
       for (const [id, tenantId, tokenHash] of [
         ['inv-a', 'tenant-a', inviteHashA],

@@ -651,6 +651,26 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         if (!existing) throw new NotFoundError('Account', input.accountId);
       }
 
+      // The stage is resolved and validated BEFORE the transaction opens, not
+      // inside it. The account and contact inserts below are what make the Prisma
+      // extension write `account.created` and `contact.created` to the outbox, and
+      // that write goes through the base client - a second connection, outside
+      // this transaction - so it commits immediately and survives a rollback. A
+      // rejection after those inserts therefore leaves two events behind for rows
+      // that no longer exist. Validating first means a conversion that is going to
+      // be refused writes nothing at all. Same reads, same errors, same order.
+      let dealStage: { probability: number } | null = null;
+      if (input.createDeal) {
+        const stage = await prisma.stage.findFirst({
+          where: { id: input.stageId as string, tenantId },
+        });
+        if (!stage) throw new NotFoundError('Stage', input.stageId as string);
+        if (stage.pipelineId !== input.pipelineId) {
+          throw new BusinessRuleError('Stage does not belong to the given pipeline');
+        }
+        dealStage = stage;
+      }
+
       const result = await prisma.$transaction(async (tx) => {
         const account =
           input.accountId !== undefined
@@ -698,16 +718,9 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         });
 
         let deal: Deal | null = null;
-        if (input.createDeal) {
-          const stage = await tx.stage.findFirst({
-            where: { id: input.stageId as string, tenantId },
-          });
-          if (!stage) throw new NotFoundError('Stage', input.stageId as string);
-          if (stage.pipelineId !== input.pipelineId) {
-            throw new BusinessRuleError(
-              'Stage does not belong to the given pipeline'
-            );
-          }
+        // `input.createDeal` without a valid stage was rejected above, before this
+        // transaction opened, so `dealStage` is set whenever this branch runs.
+        if (input.createDeal && dealStage) {
           deal = await tx.deal.create({
             data: {
               tenantId,
@@ -718,7 +731,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
               name: input.dealName ?? `${account.name} Opportunity`,
               amount: new Prisma.Decimal(input.dealAmount ?? 0),
               currency: 'USD',
-              probability: stage.probability,
+              probability: dealStage.probability,
               contacts: { create: [{ tenantId, contactId: contact.id, isPrimary: true }] },
             },
           });
@@ -752,25 +765,13 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         })
         .catch(() => undefined);
 
-      if (result.deal) {
-        await producer
-          .publish(TOPICS.DEALS, {
-            type: 'deal.created',
-            tenantId,
-            payload: {
-              id: result.deal.id,
-              dealId: result.deal.id,
-              name: result.deal.name,
-              ownerId: result.deal.ownerId,
-              accountId: result.deal.accountId,
-              amount: Number(result.deal.amount.toFixed(2)),
-              currency: result.deal.currency,
-              pipelineId: result.deal.pipelineId,
-              stageId: result.deal.stageId,
-            },
-          })
-          .catch(() => undefined);
-      }
+      // `deal.created` for the deal this conversion creates is published by the
+      // Prisma extension's outbox write for the `tx.deal.create` above, so it is
+      // not published here. See the note in deals.service.ts createDeal for why
+      // there is only one publisher. The outbox write does happen inside that
+      // interactive transaction: Prisma 5.22.0 `$extends` query hooks run for
+      // operations issued on the tx client (measured, not assumed), so removing
+      // this publish does not leave conversion publishing nothing at all.
 
       // Compute data quality for converted records (fire-and-forget)
       updateAccountDataQuality(prisma, result.account.id).catch(() => undefined);

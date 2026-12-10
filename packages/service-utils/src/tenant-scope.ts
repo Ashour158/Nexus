@@ -189,6 +189,10 @@ export function createTenantScopedClient<T extends object>(
   return new Proxy(prisma as Record<string | symbol, unknown>, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
+      // The raw client behind the scoped one. Only for work that has no tenant
+      // to bind yet (see withPinnedSetting); everything else should go through
+      // the scoped client so the tenant is bound for it.
+      if (prop === RAW_CLIENT) return prisma;
       if (prop === '$transaction' && typeof value === 'function') {
         return (arg: unknown, ...rest: unknown[]) => runTransaction(arg, ...rest);
       }
@@ -200,6 +204,53 @@ export function createTenantScopedClient<T extends object>(
       return typeof value === 'function' ? value.bind(target) : value;
     },
   }) as unknown as T;
+}
+
+/**
+ * The raw client behind a tenant-scoped one.
+ *
+ * A public surface — a CSAT link, a deal-room link, a portal token — has no
+ * tenant to bind until it has read the row its pin admits. The scoped client
+ * refuses to open a transaction with no tenant in scope, which is correct for
+ * every ordinary query and fatal for a pinned lookup, so a pin has to be set on
+ * the raw client. This symbol is how a helper recovers that client from either
+ * one, so a caller cannot get it wrong by passing the scoped client.
+ */
+export const RAW_CLIENT = Symbol.for('nexus.rawPrismaClient');
+
+/** The raw client behind a scoped one; the client itself when it is already raw. */
+export function rawClientOf<T extends object>(client: T): T {
+  const raw = (client as unknown as Record<symbol, unknown>)[RAW_CLIENT];
+  return (raw as T | undefined) ?? client;
+}
+
+/**
+ * Bind a transaction-local pin and run `fn` inside that transaction, with no
+ * tenant in scope.
+ *
+ * WHY THIS EXISTS: every service that serves one unauthenticated link had its
+ * own copy of this, and each copy opened the transaction on the client it was
+ * handed. Handed the tenant-scoped client — which is what the request path
+ * holds — the guard refuses before the pin is set, so the link fails for every
+ * anonymous visitor. That is a wiring mistake with no visible symptom at the
+ * policy level, which is why it is a shared helper now and not a convention.
+ *
+ * The pin is transaction-local, so it cannot outlive the transaction or leak
+ * across a pooled connection; do not move it to session scope.
+ */
+export async function withPinnedSetting<T>(
+  client: object,
+  setting: string,
+  value: string,
+  fn: (tx: any) => Promise<T>
+): Promise<T> {
+  const raw = rawClientOf(client) as unknown as {
+    $transaction: (arg: (tx: any) => Promise<T>) => Promise<T>;
+  };
+  return raw.$transaction(async (tx: any) => {
+    await tx.$executeRawUnsafe('SELECT set_config($1, $2, true)', setting, value);
+    return fn(tx);
+  });
 }
 
 /**

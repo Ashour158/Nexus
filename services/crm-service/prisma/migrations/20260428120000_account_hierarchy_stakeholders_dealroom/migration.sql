@@ -1,5 +1,5 @@
 -- CreateTable
-CREATE TABLE "DealStakeholder" (
+CREATE TABLE IF NOT EXISTS "DealStakeholder" (
     "id" TEXT NOT NULL,
     "tenantId" TEXT NOT NULL,
     "dealId" TEXT NOT NULL,
@@ -16,7 +16,7 @@ CREATE TABLE "DealStakeholder" (
 );
 
 -- CreateTable
-CREATE TABLE "DealRoom" (
+CREATE TABLE IF NOT EXISTS "DealRoom" (
     "id" TEXT NOT NULL,
     "tenantId" TEXT NOT NULL,
     "dealId" TEXT NOT NULL,
@@ -33,7 +33,7 @@ CREATE TABLE "DealRoom" (
 );
 
 -- CreateTable
-CREATE TABLE "MutualActionItem" (
+CREATE TABLE IF NOT EXISTS "MutualActionItem" (
     "id" TEXT NOT NULL,
     "dealRoomId" TEXT NOT NULL,
     "title" TEXT NOT NULL,
@@ -49,7 +49,7 @@ CREATE TABLE "MutualActionItem" (
 );
 
 -- CreateTable
-CREATE TABLE "DealRoomDocument" (
+CREATE TABLE IF NOT EXISTS "DealRoomDocument" (
     "id" TEXT NOT NULL,
     "dealRoomId" TEXT NOT NULL,
     "name" TEXT NOT NULL,
@@ -62,40 +62,52 @@ CREATE TABLE "DealRoomDocument" (
 );
 
 -- CreateIndex
-CREATE UNIQUE INDEX "DealStakeholder_dealId_contactId_key" ON "DealStakeholder"("dealId", "contactId");
+CREATE UNIQUE INDEX IF NOT EXISTS "DealStakeholder_dealId_contactId_key" ON "DealStakeholder"("dealId", "contactId");
 
 -- CreateIndex
-CREATE INDEX "DealStakeholder_tenantId_dealId_idx" ON "DealStakeholder"("tenantId", "dealId");
+CREATE INDEX IF NOT EXISTS "DealStakeholder_tenantId_dealId_idx" ON "DealStakeholder"("tenantId", "dealId");
 
 -- AddForeignKey
-ALTER TABLE "DealStakeholder" ADD CONSTRAINT "DealStakeholder_dealId_fkey" FOREIGN KEY ("dealId") REFERENCES "Deal"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "DealStakeholder" ADD CONSTRAINT "DealStakeholder_dealId_fkey" FOREIGN KEY ("dealId") REFERENCES "Deal"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- AddForeignKey
-ALTER TABLE "DealStakeholder" ADD CONSTRAINT "DealStakeholder_contactId_fkey" FOREIGN KEY ("contactId") REFERENCES "Contact"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "DealStakeholder" ADD CONSTRAINT "DealStakeholder_contactId_fkey" FOREIGN KEY ("contactId") REFERENCES "Contact"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- AddForeignKey
-ALTER TABLE "DealStakeholder" ADD CONSTRAINT "DealStakeholder_reportsToId_fkey" FOREIGN KEY ("reportsToId") REFERENCES "DealStakeholder"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "DealStakeholder" ADD CONSTRAINT "DealStakeholder_reportsToId_fkey" FOREIGN KEY ("reportsToId") REFERENCES "DealStakeholder"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- CreateIndex
-CREATE UNIQUE INDEX "DealRoom_dealId_key" ON "DealRoom"("dealId");
+CREATE UNIQUE INDEX IF NOT EXISTS "DealRoom_dealId_key" ON "DealRoom"("dealId");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "DealRoom_slug_key" ON "DealRoom"("slug");
+CREATE UNIQUE INDEX IF NOT EXISTS "DealRoom_slug_key" ON "DealRoom"("slug");
 
 -- CreateIndex
-CREATE INDEX "DealRoom_tenantId_idx" ON "DealRoom"("tenantId");
+CREATE INDEX IF NOT EXISTS "DealRoom_tenantId_idx" ON "DealRoom"("tenantId");
 
 -- AddForeignKey
-ALTER TABLE "DealRoom" ADD CONSTRAINT "DealRoom_dealId_fkey" FOREIGN KEY ("dealId") REFERENCES "Deal"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "DealRoom" ADD CONSTRAINT "DealRoom_dealId_fkey" FOREIGN KEY ("dealId") REFERENCES "Deal"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- CreateIndex
-CREATE INDEX "MutualActionItem_dealRoomId_idx" ON "MutualActionItem"("dealRoomId");
+CREATE INDEX IF NOT EXISTS "MutualActionItem_dealRoomId_idx" ON "MutualActionItem"("dealRoomId");
 
 -- AddForeignKey
-ALTER TABLE "MutualActionItem" ADD CONSTRAINT "MutualActionItem_dealRoomId_fkey" FOREIGN KEY ("dealRoomId") REFERENCES "DealRoom"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "MutualActionItem" ADD CONSTRAINT "MutualActionItem_dealRoomId_fkey" FOREIGN KEY ("dealRoomId") REFERENCES "DealRoom"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- CreateIndex
-CREATE INDEX "DealRoomDocument_dealRoomId_idx" ON "DealRoomDocument"("dealRoomId");
+CREATE INDEX IF NOT EXISTS "DealRoomDocument_dealRoomId_idx" ON "DealRoomDocument"("dealRoomId");
 
 -- AddForeignKey
-ALTER TABLE "DealRoomDocument" ADD CONSTRAINT "DealRoomDocument_dealRoomId_fkey" FOREIGN KEY ("dealRoomId") REFERENCES "DealRoom"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "DealRoomDocument" ADD CONSTRAINT "DealRoomDocument_dealRoomId_fkey" FOREIGN KEY ("dealRoomId") REFERENCES "DealRoom"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;

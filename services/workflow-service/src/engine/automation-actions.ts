@@ -13,6 +13,7 @@ import { handleEmailNode } from './nodes/email.node.js';
 import { handleNotifyNode } from './nodes/notify.node.js';
 import { handleSetFieldNode } from './nodes/set-field.node.js';
 import { handleWebhookNode } from './nodes/webhook.node.js';
+import { handleSendCampaignNode } from './nodes/send-campaign.node.js';
 
 /**
  * Declarative automation-rule action. `type` selects one of the existing engine
@@ -39,6 +40,7 @@ const ACTION_TO_NODE: Record<string, WorkflowNodeType> = {
   UPDATE_FIELD: 'SET_FIELD',
   SET_FIELD: 'SET_FIELD',
   ASSIGN: 'ASSIGN',
+  SEND_CAMPAIGN: 'SEND_CAMPAIGN',
 };
 
 /** The action types an admin may configure (surfaced in /meta). */
@@ -68,6 +70,8 @@ async function dispatchNode(
       return handleSetFieldNode(node, context);
     case 'ASSIGN':
       return handleAssignNode(node, context);
+    case 'SEND_CAMPAIGN':
+      return handleSendCampaignNode(node, context);
     default:
       throw new Error(`Unsupported automation action node: ${String(nodeType)}`);
   }

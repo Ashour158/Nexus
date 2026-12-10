@@ -17,7 +17,8 @@ export type WorkflowNodeType =
   | 'END'
   | 'APPROVAL_REQUEST'
   | 'VALIDATION_RULE'
-  | 'SLA_CHECK';
+  | 'SLA_CHECK'
+  | 'SEND_CAMPAIGN';
 
 export interface WorkflowNode {
   id: string;

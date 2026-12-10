@@ -64,6 +64,8 @@ export const ACTION_PERMISSIONS: Record<string, string> = {
   UPDATE_FIELD: '',
   SET_FIELD: '',
   ASSIGN: '',
+  // Reaching people through a campaign is the campaign send permission.
+  SEND_CAMPAIGN: PERMISSIONS.CAMPAIGNS.SEND,
   // Opening an approval request is an approval-service write.
   APPROVAL_REQUEST: PERMISSIONS.SETTINGS.UPDATE,
 };

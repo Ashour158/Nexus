@@ -20,6 +20,7 @@ import { handleNotifyNode } from './nodes/notify.node.js';
 import { handleSetFieldNode } from './nodes/set-field.node.js';
 import { handleAssignNode } from './nodes/assign.node.js';
 import { handleCreateTaskNode } from './nodes/create-task.node.js';
+import { handleSendCampaignNode } from './nodes/send-campaign.node.js';
 
 export type JourneyStepType =
   | 'WAIT'
@@ -208,6 +209,10 @@ async function runAction(
     case 'create_task':
     case 'task':
       return handleCreateTaskNode(node, exec);
+    case 'send_campaign':
+    case 'campaign':
+      // Marketing action: record the send on the campaign, through its owner.
+      return handleSendCampaignNode(node, exec);
     case 'http':
     default:
       return handleActionNode(node, exec);

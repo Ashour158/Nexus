@@ -17,6 +17,13 @@ const leadsStore = createFakeContacts(5).map((c) => ({
 const authUser = createFakeUser({ roles: ['ADMIN'] });
 
 export const handlers = [
+  // Session lifecycle. The api client now refreshes through HttpOnly cookies
+  // on any 401 and clears the session when that fails, so both routes are hit
+  // by ordinary tests. In tests there is no refresh cookie, so refresh fails
+  // and logout succeeds, which is the realistic default.
+  http.post('/api/auth/session/refresh', () => new HttpResponse(null, { status: 401 })),
+  http.delete('/api/auth/session', () => new HttpResponse(null, { status: 204 })),
+
   // Auth
   http.get('/api/v1/users/me', () =>
     HttpResponse.json({

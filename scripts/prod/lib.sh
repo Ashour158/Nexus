@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# Shared helpers for Nexus production operations.
+#
+# Sourced by scripts/prod/*.sh. Never executed directly.
+#
+# Everything here assumes the documented production topology: a host running
+# Docker Compose with both compose files and the `prod` profile, and a runtime
+# dotenv that lives OUTSIDE the repository (default /etc/nexus/prod.env).
+
+# ─── Output ──────────────────────────────────────────────────────────────────
+_nexus_ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+log()  { printf '[%s] %s\n'        "$(_nexus_ts)" "$*" >&2; }
+step() { printf '\n[%s] == %s\n'   "$(_nexus_ts)" "$*" >&2; }
+ok()   { printf '[%s]   ok   %s\n' "$(_nexus_ts)" "$*" >&2; }
+warn() { printf '[%s]  warn  %s\n' "$(_nexus_ts)" "$*" >&2; }
+fail() { printf '[%s]  FAIL  %s\n' "$(_nexus_ts)" "$*" >&2; }
+die()  { printf '[%s] ERROR  %s\n' "$(_nexus_ts)" "$*" >&2; exit "${2:-1}"; }
+
+# ─── Paths and compose invocation ────────────────────────────────────────────
+# NEXUS_ENV_FILE is the decrypted runtime dotenv. It must never live inside the
+# repository; sops-decrypt.sh enforces the same rule.
+NEXUS_ENV_FILE="${NEXUS_ENV_FILE:-/etc/nexus/prod.env}"
+NEXUS_COMPOSE_PROFILE="${NEXUS_COMPOSE_PROFILE:-prod}"
+NEXUS_LOG_DIR="${NEXUS_LOG_DIR:-/var/log/nexus}"
+
+nexus_repo_root() {
+  local here
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  git -C "$here" rev-parse --show-toplevel 2>/dev/null && return 0
+  (cd "$here/../.." && pwd)
+}
+
+nexus_cd_repo() {
+  local root
+  root="$(nexus_repo_root)"
+  cd "$root" || die "cannot enter repository root: $root"
+}
+
+# Which kind of target this is (see scripts/prod/target.sh). Sourced here so every
+# script gets the same answer and nothing hardcodes compose file names.
+# shellcheck source=scripts/prod/target.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/target.sh"
+
+# Single definition of how compose is invoked. Every script goes through this so
+# the compose file set, `--profile prod` and the runtime env file cannot drift.
+nexus_compose() {
+  docker compose \
+    "${NEXUS_TARGET_COMPOSE_FILES[@]}" \
+    --env-file "$NEXUS_ENV_FILE" \
+    --profile "$NEXUS_COMPOSE_PROFILE" \
+    "$@"
+}
+
+# Same, for the places that must run compose without the env file existing yet
+# (the first preflight on a bare host).
+nexus_compose_noenv() {
+  docker compose "${NEXUS_TARGET_COMPOSE_FILES[@]}" --profile "$NEXUS_COMPOSE_PROFILE" "$@"
+}
+
+require_cmd() {
+  local c="$1" hint="${2:-}"
+  command -v "$c" >/dev/null 2>&1 && return 0
+  if [ -n "$hint" ]; then
+    die "missing required command '$c' — $hint"
+  fi
+  die "missing required command '$c'"
+}
+
+# ─── Values ──────────────────────────────────────────────────────────────────
+is_placeholder() {
+  case "${1:-}" in
+    ""|CHANGE_ME*|REPLACE_ME*|REPLACE_WITH*|REPLACE_*|TODO*|TBD*|*example.com*|*yourcompany*|git-sha-required|release-tag-required|203.0.113.*)
+      return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Read one key out of a dotenv file without sourcing it (no code execution, no
+# leaking of unrelated values). Later duplicates win, matching compose.
+dotenv_value() {
+  local name="$1" file="$2"
+  [ -f "$file" ] || return 0
+  sed -n "s/^${name}=//p" "$file" | tail -n 1 | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//"
+}
+
+# Reject image tags that could break out of a shell or a compose variable.
+assert_safe_tag() {
+  local tag="${1:-}"
+  [ -n "$tag" ] || die "image tag is empty"
+  case "$tag" in
+    *[!A-Za-z0-9._-]*) die "refusing unsafe image tag: $tag" ;;
+  esac
+}
+
+# Rewrite a connection URL to the owning role. The application connects as
+# POSTGRES_APP_USER (not a superuser, not a table owner) so row-level security
+# applies to it; migrations must run as the owner, which is POSTGRES_USER.
+# Built with parameter expansion so passwords containing sed metacharacters
+# survive unchanged.
+nexus_owner_url() {
+  local url="$1" user pass rest
+  user="$(dotenv_value POSTGRES_USER "$NEXUS_ENV_FILE")"; user="${user:-nexus}"
+  pass="$(dotenv_value POSTGRES_PASSWORD "$NEXUS_ENV_FILE")"
+  rest="${url#*://}"
+  rest="${rest#*@}"
+  printf '%s://%s:%s@%s' "${url%%://*}" "$user" "$pass" "$rest"
+}
+
+# One owner connection URL per distinct Nexus database, addressed the way a
+# process ON THE HOST reaches Postgres. The compose service names (postgres,
+# pgbouncer) do not resolve from the host, and pgbouncer must not be used for
+# DDL or dumps anyway, so this uses the loopback publish from
+# docker-compose.prod.yml. On a managed target, set NEXUS_TARGET_DB_HOST/PORT.
+nexus_owner_db_urls() {
+  local db user pass host port seen=""
+  user="$(dotenv_value POSTGRES_USER "$NEXUS_ENV_FILE")"; user="${user:-nexus}"
+  pass="$(dotenv_value POSTGRES_PASSWORD "$NEXUS_ENV_FILE")"
+  host="${NEXUS_TARGET_DB_HOST:-127.0.0.1}"
+  port="${NEXUS_TARGET_DB_PORT:-$(dotenv_value NEXUS_PG_HOST_PORT "$NEXUS_ENV_FILE")}"
+  port="${port:-5432}"
+  for db in $(nexus_compose config 2>/dev/null \
+      | grep -oE 'postgresql://[^"[:space:]]+' \
+      | sed -E 's#.*@[^/]*/([A-Za-z0-9_]+).*#\1#' | grep -E '^nexus' | sort -u); do
+    case " $seen " in *" $db "*) continue ;; esac
+    seen="$seen $db"
+    printf 'postgresql://%s:%s@%s:%s/%s\n' "$user" "$pass" "$host" "$port" "$db"
+  done
+}
+
+# ─── Runtime settings ───────────────────────────────────────────────────────
+# Operational paths and endpoints live in the runtime dotenv, not in the
+# scripts. Read the handful we need without sourcing the file (sourcing would
+# execute it and export every secret into the environment of every child).
+nexus_load_runtime_settings() {
+  [ -f "$NEXUS_ENV_FILE" ] || return 0
+  local v
+  v="$(dotenv_value BACKUP_LOCAL_DIR "$NEXUS_ENV_FILE")"; [ -n "$v" ] && BACKUP_LOCAL_DIR="$v"
+  v="$(dotenv_value PG_SNAPSHOT_DIR "$NEXUS_ENV_FILE")"; [ -n "$v" ] && PG_SNAPSHOT_DIR="$v"
+  v="$(dotenv_value RESTORE_DRILL_REPORT_DIR "$NEXUS_ENV_FILE")"; [ -n "$v" ] && RESTORE_DRILL_REPORT_DIR="$v"
+  v="$(dotenv_value ALERT_WEBHOOK_URL "$NEXUS_ENV_FILE")"; [ -n "$v" ] && ALERT_WEBHOOK_URL="$v"
+  v="$(dotenv_value ALERTMANAGER_URL "$NEXUS_ENV_FILE")"; [ -n "$v" ] && ALERTMANAGER_URL="$v"
+  v="$(dotenv_value NEXUS_ALERTMANAGER_CONFIG "$NEXUS_ENV_FILE")"; [ -n "$v" ] && NEXUS_ALERTMANAGER_CONFIG="$v"
+  export BACKUP_LOCAL_DIR PG_SNAPSHOT_DIR RESTORE_DRILL_REPORT_DIR ALERT_WEBHOOK_URL ALERTMANAGER_URL NEXUS_ALERTMANAGER_CONFIG
+  return 0
+}
+
+# ─── Locking ─────────────────────────────────────────────────────────────────
+# A deploy and a rollback must never interleave. flock on a fixed path.
+NEXUS_DEPLOY_LOCK="${NEXUS_DEPLOY_LOCK:-/var/lock/nexus-deploy.lock}"
+
+nexus_lock() {
+  local lock="${1:-$NEXUS_DEPLOY_LOCK}"
+  mkdir -p "$(dirname "$lock")" 2>/dev/null || true
+  exec 9>"$lock" || die "cannot open lock file $lock (run as root or set NEXUS_DEPLOY_LOCK)"
+  flock -n 9 || die "another deploy or rollback is running (lock: $lock). Refusing to run two at once."
+}
+
+# ─── Evidence ────────────────────────────────────────────────────────────────
+nexus_evidence_dir() {
+  mkdir -p "$NEXUS_LOG_DIR" 2>/dev/null || die "cannot create evidence dir $NEXUS_LOG_DIR"
+  printf '%s\n' "$NEXUS_LOG_DIR"
+}

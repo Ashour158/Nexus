@@ -17,7 +17,7 @@ for `$DOMAIN` and proxy to the web container; nothing needs to be written.
 existing Caddy profile can serve HTTPS immediately.
 
 ```bash
-cd /opt/nexus
+cd $NEXUS_DIR
 export DOMAIN=203-0-113-10.sslip.io    # replace with the host's address, dots as dashes
 docker compose --profile prod up -d caddy
 curl -sI "https://$DOMAIN" | head -1
@@ -73,12 +73,12 @@ keeping.
 
 ```bash
 # DNS: A record for demo.example.com -> the host address
-cd /opt/nexus
+cd $NEXUS_DIR
 export DOMAIN=demo.example.com
 docker compose --profile prod up -d caddy
 ```
 
-Open 80 and 443 in the DigitalOcean firewall. Caddy obtains and renews the
+Open 80 and 443 in the provider firewall. Caddy obtains and renews the
 certificate and sets HSTS.
 
 Cost: a domain, roughly 10 to 15 USD a year. Time: 20 minutes plus DNS
@@ -117,7 +117,7 @@ data and say so on the screen when you show it.
    workflows in this repository expect `SSH_HOST`, `SSH_USER` and `SSH_KEY`
    secrets; if those are already set, the deploy can be done from CI instead.
 3. **A decision on where the demo lives.** Same host as the pilot (cheap, one
-   command) or a second small droplet (about 6 to 12 USD a month, and a demo
+   command) or a second small host (about 6 to 12 USD a month, and a demo
    cannot affect the pilot). I would use the same host while there is no paying
    customer and move it the week there is one.
 4. **Confirmation that the demo may be public.** A URL on the open internet

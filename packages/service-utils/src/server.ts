@@ -17,6 +17,16 @@ import { type KeyObject } from 'node:crypto';
 // JWKS resolution is shared with the standalone GraphQL/context verifier so REST
 // and GraphQL enforce exactly the same trust model against one keyset cache.
 import { resolveJwksPublicKey } from './verify-token.js';
+// Central authorization + audit + body guards (security hardening).
+// Enforced here rather than per route so a route added tomorrow is covered.
+import {
+  evaluateRouteAccess,
+  isAuthOnlyRoute,
+  isRouteAuthorizationEnabled,
+  resolveRouteRequirement,
+} from './route-authorization.js';
+import { auditResourceForPath, createAuditTrail, isAuditTrailEnabled, isMutatingMethod } from './audit-trail.js';
+import { registerBodyGuards } from './input-guard.js';
 
 /** Pull the raw JWT out of the request's Authorization: Bearer header. */
 function rawBearerToken(request: { headers?: Record<string, unknown> }): string {
@@ -419,6 +429,136 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
       });
     }
   });
+
+  // ─── Central route authorization ───────────────────────────────────────────
+  //
+  // Per-route `requirePermission(...)` preHandlers are the primary gate, but
+  // coverage is uneven across ~35 services and a route that forgets one is
+  // reachable by any authenticated seat in the tenant (including READ_ONLY).
+  // This hook derives the requirement from the URL itself (see
+  // route-authorization.ts) and runs AFTER the JWT preHandler above, so
+  // `request.user` is already verified and `tenantId` comes from the signed
+  // token, never from a request header.
+  //
+  // Routes whose path names no catalogue resource keep the existing
+  // authentication-only footing and are reported once at boot, so the remaining
+  // gap is visible instead of assumed away. `NEXUS_ROUTE_AUTHZ=off` is the
+  // emergency rollback and logs a warning.
+  const routeAuthorizationEnabled = isRouteAuthorizationEnabled();
+  const unmappedRoutes = new Set<string>();
+
+  app.addHook('onRoute', (route) => {
+    if (!routeAuthorizationEnabled) return;
+    const url = typeof route.url === 'string' ? route.url : '';
+    if (!url.startsWith('/')) return;
+    const methods = Array.isArray(route.method) ? route.method : [route.method];
+    for (const method of methods) {
+      if (typeof method !== 'string') continue;
+      if (isPublicRoute(pathOnly(url), method)) continue;
+      if (isAuthOnlyRoute(url)) continue;
+      if (!resolveRouteRequirement(method, url).enforced) {
+        unmappedRoutes.add(`${method.toUpperCase()} ${url}`);
+      }
+    }
+  });
+
+  app.addHook('onReady', async () => {
+    if (!routeAuthorizationEnabled) {
+      app.log.warn(
+        'NEXUS_ROUTE_AUTHZ is off: central route authorization is DISABLED for this service'
+      );
+      return;
+    }
+    if (unmappedRoutes.size > 0) {
+      app.log.warn(
+        { service: config.name, count: unmappedRoutes.size, routes: [...unmappedRoutes].slice(0, 40) },
+        'routes with no mapped permission namespace: authenticated but not resource-authorized centrally'
+      );
+    }
+  });
+
+  app.addHook('preHandler', async (request, reply) => {
+    if (!routeAuthorizationEnabled) return;
+    const path = pathOnly(request.url);
+    if (isPublicRoute(path, request.method)) return;
+    if (isInternalServiceRoute(path, request.headers as Record<string, unknown>)) return;
+    if (isAuthOnlyRoute(path)) return;
+
+    const user = request.user as { permissions?: string[]; sub?: string; tenantId?: string } | undefined;
+    // No verified principal: the JWT preHandler above has already answered 401,
+    // or this route is on a public prefix. Nothing to authorize.
+    if (!user) return;
+
+    const decision = evaluateRouteAccess(user.permissions ?? [], request.method, path);
+    if (decision.allowed) return;
+
+    app.log.warn(
+      { service: config.name, path, method: request.method, userId: user.sub, resources: decision.resources },
+      'route authorization denied'
+    );
+    return reply.code(403).send({
+      success: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: `Permission required for ${decision.resources.join(', ') || path}`,
+        requestId: request.id,
+      },
+    });
+  });
+
+  // ─── Audit trail on mutating requests ──────────────────────────────────────
+  //
+  // One hook covers every service: who (verified JWT subject), what (route
+  // pattern + record id), and the outcome, published to nexus.compliance.audit
+  // where audit-consumer stores it append-only. Bodies are deliberately not
+  // recorded. Publishing never fails the customer's request; gaps are logged and
+  // counted (see audit-trail.ts).
+  const auditTrail = createAuditTrail({ logger: app.log, enabled: isAuditTrailEnabled() });
+
+  app.addHook('onResponse', async (request, reply) => {
+    if (!auditTrail.enabled) return;
+    if (!isMutatingMethod(request.method)) return;
+    const path = pathOnly(request.url);
+    if (path.startsWith('/health') || path.startsWith('/ready') || path.startsWith('/metrics')) return;
+    // Service-to-service internal calls carry no end-user principal and are
+    // audited by their own callers' request trails.
+    if (isInternalServiceRoute(path, request.headers as Record<string, unknown>)) return;
+
+    const user = request.user as
+      | { sub?: string; tenantId?: string; roles?: string[] }
+      | undefined;
+    const params = (request.params ?? {}) as Record<string, unknown>;
+    const resourceId = typeof params.id === 'string' ? params.id : undefined;
+    const routePattern =
+      (request as unknown as { routeOptions?: { url?: string } }).routeOptions?.url ?? path;
+
+    auditTrail.record({
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      action: `${request.method.toLowerCase()} ${routePattern}`,
+      resource: auditResourceForPath(path),
+      ...(resourceId ? { resourceId } : {}),
+      actorId: user?.sub ?? 'anonymous',
+      actorType: user?.sub ? 'user' : 'anonymous',
+      tenantId: user?.tenantId ?? 'system',
+      metadata: {
+        statusCode: reply.statusCode,
+        durationMs: Math.round(reply.elapsedTime),
+        roles: user?.roles ?? [],
+        outcome: reply.statusCode < 400 ? 'success' : 'failure',
+        service: config.name,
+      },
+      ...(request.ip ? { ipAddress: request.ip } : {}),
+      ...(typeof request.headers['user-agent'] === 'string'
+        ? { userAgent: request.headers['user-agent'] }
+        : {}),
+      correlationId: request.id,
+    });
+  });
+
+  // Reject prototype-pollution keys and non-JSON bodies before any handler or
+  // route validator sees them (see input-guard.ts).
+  registerBodyGuards(app as unknown as Parameters<typeof registerBodyGuards>[0], { logger: app.log });
 
   // RR-H18 — uniform validation. A zod-aware validator compiler so any route
   // that declares a zod schema (`{ schema: { body: zodSchema } }`) validates

@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Apply tenant isolation + audit immutability to Nexus service databases.
+#
+#   scripts/db/apply-rls.sh --database postgres://user:pw@host:5432/nexus_crm
+#   scripts/db/apply-rls.sh --enforce --database ... --database ...
+#
+# What it does, per database:
+#   1. runs infrastructure/postgres/migrations/2026121*_*.sql in order
+#   2. creates/asserts the non-owner `nexus_app` role and its password
+#   3. verifies the result from the catalog and FAILS if it is not what it claims
+#
+# --enforce adds FORCE ROW LEVEL SECURITY. Do not pass it until the service that
+# owns the database connects as `nexus_app` AND sets app.current_tenant_id in
+# every transaction that touches tenant data: without both, forcing RLS either
+# does nothing (superuser/owner) or empties every list in the product. Read
+# docs/security/TENANT-ISOLATION.md before using it.
+#
+# Exit codes: 0 = applied and verified, 1 = failed (nothing else runs).
+# =============================================================================
+set -euo pipefail
+
+MIGRATIONS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/infrastructure/postgres/migrations"
+ENFORCE=0
+SKIP_ROLE=0
+DRY_RUN=0
+DATABASES=()
+PASSWORD_FILE="${NEXUS_APP_PASSWORD_FILE:-/tmp/nexus-app-role-password}"
+
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+info() { printf '  %s\n' "$*"; }
+
+usage() {
+  sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --enforce) ENFORCE=1; shift ;;
+    --skip-role) SKIP_ROLE=1; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --database) [ "$#" -ge 2 ] || die "--database needs a connection URL"; DATABASES+=("$2"); shift 2 ;;
+    -h|--help) usage 0 ;;
+    *) die "unknown argument: $1 (try --help)" ;;
+  esac
+done
+
+if [ "${#DATABASES[@]}" -eq 0 ] && [ -n "${NEXUS_RLS_DATABASES:-}" ]; then
+  # shellcheck disable=SC2206
+  DATABASES=(${NEXUS_RLS_DATABASES})
+fi
+[ "${#DATABASES[@]}" -gt 0 ] || die "no databases given (--database URL, or NEXUS_RLS_DATABASES)"
+
+command -v psql >/dev/null 2>&1 || die "psql not found"
+
+[ -d "$MIGRATIONS_DIR" ] || die "migrations directory not found: $MIGRATIONS_DIR"
+MIGRATIONS=("$MIGRATIONS_DIR"/20261210120000_tenant_isolation_rls.sql)
+if [ "$SKIP_ROLE" -eq 0 ]; then
+  MIGRATIONS+=("$MIGRATIONS_DIR"/20261210120100_audit_log_immutability.sql "$MIGRATIONS_DIR"/20261210120200_app_role.sql)
+else
+  MIGRATIONS+=("$MIGRATIONS_DIR"/20261210120100_audit_log_immutability.sql)
+fi
+for migration in "${MIGRATIONS[@]}"; do
+  [ -f "$migration" ] || die "missing migration: $migration"
+done
+
+FORCE_FLAG=off
+[ "$ENFORCE" -eq 1 ] && FORCE_FLAG=on
+
+generate_password() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -base64 24 | tr -d '\n/+=' | cut -c1-32
+    return
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print("".join(secrets.choice(a) for _ in range(32)))'
+    return
+  fi
+  die "need openssl or python3 to generate the nexus_app password (or set NEXUS_APP_DB_PASSWORD)"
+}
+
+APP_PASSWORD="${NEXUS_APP_DB_PASSWORD:-}"
+if [ "$SKIP_ROLE" -eq 0 ] && [ -z "$APP_PASSWORD" ]; then
+  APP_PASSWORD="$(generate_password)"
+  ( umask 077; printf '%s' "$APP_PASSWORD" > "$PASSWORD_FILE" )
+  info "generated a password for nexus_app and wrote it to $PASSWORD_FILE (mode 0600)."
+  info "put it in the secret store and point DATABASE_URL at nexus_app; do not commit it."
+fi
+
+psql_run() {
+  local url="$1"; shift
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf '  [dry-run] psql %s\n' "$*"
+    return 0
+  fi
+  PGOPTIONS="-c nexus.force_rls=${FORCE_FLAG}" psql "$url" -v ON_ERROR_STOP=1 -q "$@"
+}
+
+verify_database() {
+  local url="$1"
+  local report
+  report="$(PGOPTIONS="-c nexus.force_rls=${FORCE_FLAG}" psql "$url" -v ON_ERROR_STOP=1 -tAq -F'|' -c "
+    WITH tenant_tables AS (
+      SELECT c.oid, c.relrowsecurity, c.relforcerowsecurity
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relkind = 'r' AND n.nspname = 'public'
+        AND EXISTS (SELECT 1 FROM information_schema.columns col
+                    WHERE col.table_schema = 'public' AND col.table_name = c.relname
+                      AND col.column_name = 'tenantId')
+    )
+    SELECT
+      (SELECT count(*) FROM tenant_tables),
+      (SELECT count(*) FROM tenant_tables WHERE relrowsecurity),
+      (SELECT count(*) FROM tenant_tables WHERE relforcerowsecurity),
+      (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND policyname = 'tenant_isolation'),
+      (SELECT count(*) FROM pg_trigger WHERE tgname = 'nexus_audit_append_only' AND NOT tgisinternal),
+      coalesce((SELECT (rolsuper OR rolbypassrls)::text FROM pg_roles WHERE rolname = 'nexus_app'), 'missing')
+  ")" || die "verification query failed on $url"
+
+  local tenant_tables enabled forced policies triggers app_unsafe
+  IFS='|' read -r tenant_tables enabled forced policies triggers app_unsafe <<<"$report"
+  info "tenant-scoped tables: ${tenant_tables}, policies: ${policies}, RLS enabled: ${enabled}, forced: ${forced}"
+  info "audit append-only triggers: ${triggers}, nexus_app privileged: ${app_unsafe}"
+
+  [ "${tenant_tables}" -gt 0 ] || die "no tenant-scoped tables found in public schema (wrong database?)"
+  [ "${policies}" -eq "${tenant_tables}" ] || die "policy coverage mismatch: ${policies} policies for ${tenant_tables} tenant tables"
+  [ "${enabled}" -eq "${tenant_tables}" ] || die "RLS not enabled on ${tenant_tables} tenant tables"
+  if [ "$ENFORCE" -eq 1 ]; then
+    [ "${forced}" -eq "${tenant_tables}" ] || die "FORCE RLS requested but only ${forced}/${tenant_tables} tables are forced"
+  fi
+  if [ "$SKIP_ROLE" -eq 0 ] && [ "$app_unsafe" != "false" ]; then
+    die "nexus_app is missing, SUPERUSER, or BYPASSRLS (${app_unsafe}) — RLS would not apply to it"
+  fi
+  info "OK"
+}
+
+for db_url in "${DATABASES[@]}"; do
+  printf 'applying tenant isolation to %s (force=%s)\n' "${db_url%%\?*}" "$FORCE_FLAG"
+  for migration in "${MIGRATIONS[@]}"; do
+    info "$(basename "$migration")"
+    psql_run "$db_url" -f "$migration"
+  done
+
+  if [ "$SKIP_ROLE" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
+    escaped_password="${APP_PASSWORD//\'/\'\'}"
+    psql_run "$db_url" -c "ALTER ROLE nexus_app PASSWORD '${escaped_password}'" >/dev/null
+    info "nexus_app password set from the secret source"
+  fi
+
+  if [ "$DRY_RUN" -eq 0 ]; then
+    verify_database "$db_url"
+  fi
+done
+
+printf 'done.\n'
+if [ "$ENFORCE" -eq 0 ]; then
+  printf 'NOTE: policies are installed but RLS is NOT forced, so the table owner (the role the app connects as today) still bypasses them.\n'
+  printf '      Isolation is still enforced in application code only until --enforce runs with the app on nexus_app. See docs/security/TENANT-ISOLATION.md.\n'
+fi

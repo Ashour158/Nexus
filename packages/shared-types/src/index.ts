@@ -919,6 +919,7 @@ export interface DiscountRequest {
  * Sources include activities, notes, stage changes, won/lost transitions, etc.
  */
 export * from './event-schemas.js';
+export * from './event-catalog.js';
 
 export interface TimelineEvent {
   id: string;

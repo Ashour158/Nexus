@@ -1,0 +1,17 @@
+[Unit]
+Description=Nexus restore verification drill
+Documentation=file:@NEXUS_REPO@/docs/runbooks/PRODUCTION_DEPLOY.md
+Wants=docker.service
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+Environment=ENV_FILE=/etc/nexus/prod.env
+Environment=BACKUP_AGE_IDENTITY_FILE=/root/.config/sops/age/nexus-prod-keys.txt
+WorkingDirectory=@NEXUS_REPO@
+ExecStart=/bin/bash @NEXUS_REPO@/scripts/prod/backup-verify.sh
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=4h

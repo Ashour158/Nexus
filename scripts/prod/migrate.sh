@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+# Nexus production migration runner — Docker-only, no host Node required.
+#
+# Applies every service's committed Prisma migrations with `prisma migrate
+# deploy`, using the service's own production image as a one-off container and
+# bind-mounting the repository's migrations read-only. Nothing is installed on
+# the host, and no container needs to be running first, so this works on the
+# very first deploy.
+#
+# Why a one-off container instead of the long-running one: the runtime images
+# ship the generated Prisma client (node_modules/.prisma/<svc>-client) but not
+# the repository's prisma/ directory. Prisma resolves migrations relative to the
+# schema it is given, so the migrations must land next to that generated schema.
+# scripts/db/baseline-cutover.sh does the same thing by hand.
+#
+#   scripts/prod/migrate.sh                  # apply pending migrations
+#   scripts/prod/migrate.sh --dry-run        # list what would run, change nothing
+#   scripts/prod/migrate.sh --create-missing-dbs   # create databases compose needs
+#   scripts/prod/migrate.sh --baseline       # record baselines as applied (no SQL)
+#
+# Exit codes: 0 all services up to date, 1 at least one service failed.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/prod/lib.sh
+. "$HERE/lib.sh"
+
+DRY_RUN=0
+CREATE_DBS=0
+BASELINE=0
+
+usage() { sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
+    --create-missing-dbs) CREATE_DBS=1; shift ;;
+    --baseline) BASELINE=1; shift ;;
+    --env-file) NEXUS_ENV_FILE="${2:-}"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown argument: $1 (try --help)" ;;
+  esac
+done
+
+nexus_cd_repo
+
+psql_nexus() {
+  # $1 = database, remaining args = psql args
+  local db="$1"; shift
+  nexus_compose exec -T postgres \
+    psql -X -q -U nexus -d "$db" "$@"
+}
+
+# ─── databases compose connects to ──────────────────────────────────────────
+wanted_databases() {
+  nexus_compose config 2>/dev/null \
+    | grep -oE 'postgresql://[^"[:space:]]+' \
+    | sed -E 's#.*@[^/]*/([A-Za-z0-9_]+).*#\1#' \
+    | grep -E '^nexus' | sort -u
+}
+
+ensure_databases() {
+  local existing missing="" db
+  existing="$(psql_nexus postgres -A -t -c "select datname from pg_database" 2>/dev/null || true)"
+  [ -n "$existing" ] || die "cannot reach Postgres to check databases; is the postgres service up?"
+  for db in $(wanted_databases); do
+    printf '%s\n' "$existing" | grep -qx "$db" || missing="$missing $db"
+  done
+  [ -n "$missing" ] || { ok "all databases compose needs already exist"; return 0; }
+
+  for db in $missing; do
+    case "$db" in
+      *[!A-Za-z0-9_]*) die "refusing to create database with unsafe name: $db" ;;
+    esac
+    if [ "$DRY_RUN" -eq 1 ]; then
+      log "  would create database $db"
+    else
+      # Tolerate "already exists": the existence check above can race another
+      # deploy or a database created between the two calls, and failing here
+      # would stop a deploy that has nothing wrong with it.
+      out="$(psql_nexus postgres -c "CREATE DATABASE \"$db\"" 2>&1)" \
+        || case "$out" in
+             *"already exists"*) : ;;
+             *) die "failed to create database $db: $out" ;;
+           esac
+      ok "created database $db"
+    fi
+  done
+}
+
+# ─── per-service migration ──────────────────────────────────────────────────
+# Services that ship committed migrations AND are part of the prod stack.
+migration_services() {
+  local stack svc
+  stack="$(nexus_compose config --services 2>/dev/null | sort)"
+  for d in services/*/prisma/migrations; do
+    [ -d "$d" ] || continue
+    svc="$(basename "$(dirname "$(dirname "$d")")")"
+    printf '%s\n' "$stack" | grep -qx "$svc" || continue
+    printf '%s\n' "$svc"
+  done
+}
+
+client_dir_for() {
+  local svc="$1" out
+  out="$(sed -n 's/^[[:space:]]*output[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' "services/$svc/prisma/schema.prisma" | head -n1)"
+  if [ -n "$out" ]; then
+    basename "$out"
+  else
+    printf '%s-client\n' "${svc%-service}"
+  fi
+}
+
+datasource_var_for() {
+  sed -n 's/^[[:space:]]*url[[:space:]]*=[[:space:]]*env("\([A-Z0-9_]*\)").*/\1/p' \
+    "services/$1/prisma/schema.prisma" | head -n1
+}
+
+# Prisma reports P3005 when a database already has tables but no migration
+# history — exactly the state production was left in by years of `db push`.
+# Resolving that automatically would silently mark unapplied migrations as
+# applied, so it stops and hands the operator the documented command.
+detect_unbaselined() {
+  local svc="$1" var db has_history has_tables
+  var="$(datasource_var_for "$svc")"
+  [ -n "$var" ] || return 0
+  db="$(dotenv_value "$var" "$NEXUS_ENV_FILE")"
+  # The env file holds a full URL; take the database name off the end.
+  db="${db##*/}"
+  case "$db" in nexus*) ;; *) return 0 ;; esac
+  has_history="$(psql_nexus "$db" -A -t -c "select to_regclass('public._prisma_migrations') is not null" 2>/dev/null || echo '')"
+  [ "$has_history" = "f" ] || return 0
+  has_tables="$(psql_nexus "$db" -A -t -c "select count(*) from information_schema.tables where table_schema='public'" 2>/dev/null || echo 0)"
+  [ "${has_tables:-0}" -gt 0 ] || return 0
+  printf '%s\n' "$db"
+}
+
+run_one() {
+  local svc="$1" client migdir var
+  client="$(client_dir_for "$svc")"
+  migdir="$PWD/services/$svc/prisma/migrations"
+  var="$(datasource_var_for "$svc")"
+
+  if [ -n "$var" ] && [ -z "$(dotenv_value "$var" "$NEXUS_ENV_FILE")" ]; then
+    fail "$svc: $var is not set in $NEXUS_ENV_FILE, so this service has no database to migrate"
+    return 1
+  fi
+
+  local unbaselined
+  unbaselined="$(detect_unbaselined "$svc" 2>/dev/null || true)"
+  if [ -n "$unbaselined" ]; then
+    fail "$svc: database $unbaselined already has tables but no migration history (Prisma P3005).
+       Production was built with 'prisma db push', so the baseline must be recorded once:
+         scripts/db/migrate-deploy.sh $svc <container> $client --baseline
+       or run the whole cutover: scripts/db/baseline-cutover.sh
+       Nothing was migrated. Fix this before deploying."
+    return 1
+  fi
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "  would migrate $svc (client: $client, db var: ${var:-?})"
+    return 0
+  fi
+
+  local script
+  if [ "$BASELINE" -eq 1 ]; then
+    script="mkdir -p node_modules/.prisma/${client}/migrations && cp -a /nexus-migrations/. node_modules/.prisma/${client}/migrations/ && npx prisma migrate resolve --applied 00000000000000_init --schema=node_modules/.prisma/${client}/schema.prisma"
+  else
+    script="mkdir -p node_modules/.prisma/${client}/migrations && cp -a /nexus-migrations/. node_modules/.prisma/${client}/migrations/ && npx prisma migrate deploy --schema=node_modules/.prisma/${client}/schema.prisma"
+  fi
+
+  # Migrations run as the owning role: the application role must never own the
+  # tables, or Postgres would let it bypass row-level security.
+  local app_url owner_url out rc
+  app_url="$(dotenv_value "$var" "$NEXUS_ENV_FILE")"
+  owner_url="$(nexus_owner_url "$app_url")"
+
+  set +e
+  out="$(nexus_compose run --rm --no-deps -T \
+      -e "$var=$owner_url" \
+      -v "$migdir:/nexus-migrations:ro" \
+      "$svc" sh -c "$script" 2>&1)"
+  rc=$?
+  set -e
+
+  if [ "$rc" -eq 0 ]; then
+    printf '%s\n' "$out" | grep -qE 'No pending migrations|Already in sync' \
+      && ok "$svc: already up to date" \
+      || ok "$svc: migrations applied"
+    return 0
+  fi
+  fail "$svc: migration failed"
+  printf '%s\n' "$out" | tail -n 12 | sed 's/^/        /' >&2
+  return 1
+}
+
+# ─── main ───────────────────────────────────────────────────────────────────
+[ "$DRY_RUN" -eq 1 ] && step "migration plan (dry run, nothing will change)" || step "database migrations"
+
+nexus_compose ps --status running --services 2>/dev/null | grep -qx postgres || {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    warn "postgres is not running; database checks will be limited to static analysis"
+    ensure_databases || true
+  else
+    die "the postgres service is not running; start the infrastructure first (deploy.sh does this)"
+  fi
+}
+
+[ "$DRY_RUN" -eq 1 ] || { [ "$CREATE_DBS" -eq 1 ] && ensure_databases || true; }
+
+SERVICES="$(migration_services)"
+[ -n "$SERVICES" ] || die "no services with prisma/migrations found in the prod stack"
+
+TOTAL=0
+FAILED=""
+for svc in $SERVICES; do
+  TOTAL=$((TOTAL + 1))
+  run_one "$svc" || FAILED="$FAILED $svc"
+done
+
+step "migration summary"
+printf '  services: %s\n' "$TOTAL"
+if [ -n "$FAILED" ]; then
+  printf '  failed:  %s\n' "$FAILED" >&2
+  die "migrations failed for:$FAILED — the deploy must not continue"
+fi
+ok "all $TOTAL services migrated"

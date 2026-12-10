@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { ValidationError, UnauthorizedError } from '@nexus/service-utils';
 import type { AuthPrisma } from '../prisma.js';
+import { createSession } from '../services/session-auth.js';
 import type { JwksKeyStore } from '../lib/jwt.js';
 import {
   setupMfa,
@@ -76,22 +77,15 @@ export async function registerMfaRoutes(
           user.userRoles.map((ur) => ur.role)
         );
 
-        const { randomToken } = await import('../lib/crypto-utils.js');
-        const refreshToken = randomToken(48);
-        const rawExpiry = process.env.REFRESH_TOKEN_EXPIRY ?? '7d';
-        const days = rawExpiry.endsWith('d') ? Number.parseInt(rawExpiry.slice(0, -1), 10) : 7;
-        const expiresAt = new Date(Date.now() + (Number.isFinite(days) ? days : 7) * 86400_000);
-
-        await prisma.session.create({
-          data: {
-            userId: user.id,
-            refreshToken,
-            expiresAt,
-            userAgent: request.headers['user-agent'],
-            ipAddress: request.ip,
-            mfaVerified: true,
-          },
-        });
+        // Session creation lives in session-auth so the refresh token is stored
+        // hashed here too — a second, hand-rolled insert is how the MFA path ends
+        // up with a token shape the refresh endpoint cannot verify.
+        const issued = await createSession(
+          prisma,
+          user,
+          { userAgent: request.headers['user-agent'], ip: request.ip },
+          { mfaVerified: true }
+        );
 
         const jwtPayload = {
           sub: user.id,
@@ -107,7 +101,7 @@ export async function registerMfaRoutes(
 
         return reply.send({
           success: true,
-          data: { accessToken, refreshToken, expiresIn: process.env.JWT_EXPIRY ?? '15m' },
+          data: { accessToken, refreshToken: issued.refreshToken, expiresIn: process.env.JWT_EXPIRY ?? '15m' },
         });
       });
 

@@ -24,6 +24,11 @@ services:
   # ─── Infrastructure ─────────────────────────────────────────────────────
   postgres:
     restart: always
+    # Loopback only: the security slice's apply-rls.sh and the tcp-mode backup
+    # path run on the host, and neither may go through pgbouncer. Nothing on
+    # the public interface ever reaches this port.
+    ports:
+      - '127.0.0.1:${NEXUS_PG_HOST_PORT:-5432}:5432'
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
@@ -111,8 +116,12 @@ services:
       resources:
         limits: { cpus: '0.25', memory: 256M }
 
+  # Legacy: not part of the CRM go-live path (no client code calls it) and its
+  # image build is broken. Kept in the file, excluded from the default stack by
+  # profile so a deploy never tries to pull an image that cannot exist.
   graphql-gateway:
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-graphql-gateway:${IMAGE_TAG:-release-tag-required}
+    profiles: ['legacy']
     restart: always
     ports:
       - '127.0.0.1:4000:4000'
@@ -384,8 +393,11 @@ services:
   # quotes-service DECOMMISSIONED — merged into finance-service (see
   # services/quotes-service/DEPRECATED.md). Removed from the stack.
 
+  # Legacy: see graphql-gateway above. Profile-gated so the deploy does not
+  # depend on an image that is not built.
   router-coprocessor:
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-router-coprocessor:${IMAGE_TAG:-release-tag-required}
+    profiles: ['legacy']
     restart: always
     environment: *release-metadata
     deploy:
@@ -417,15 +429,15 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       KAFKA_BROKERS: kafka:29092
       KAFKA_CLIENT_ID: outbox-relay
-      OUTBOX_RELAY_DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:-nexus}@pgbouncer:6432/nexus_auth
-      AUTH_DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:-nexus}@pgbouncer:6432/nexus_auth
-      CRM_DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:-nexus}@pgbouncer:6432/nexus_crm
-      APPROVAL_DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:-nexus}@pgbouncer:6432/nexus_approval
-      ANALYTICS_DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:-nexus}@pgbouncer:6432/nexus_analytics
-      INTEGRATION_DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:-nexus}@pgbouncer:6432/nexus_integration
-      REPORTING_DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:-nexus}@pgbouncer:6432/nexus_reporting
-      TERRITORY_DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:-nexus}@pgbouncer:6432/nexus_territory
-      FINANCE_DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:-nexus}@pgbouncer:6432/nexus_finance
+      OUTBOX_RELAY_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_auth
+      AUTH_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_auth
+      CRM_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_crm
+      APPROVAL_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_approval
+      ANALYTICS_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_analytics
+      INTEGRATION_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_integration
+      REPORTING_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_reporting
+      TERRITORY_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_territory
+      FINANCE_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_finance
     healthcheck:
       test: ['CMD-SHELL', 'wget -qO- http://localhost:3027/health || exit 1']
       interval: 30s
@@ -462,7 +474,9 @@ services:
     image: prom/alertmanager:v0.27.0
     restart: always
     volumes:
-      - ./infrastructure/prometheus/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      # Rendered by scripts/prod/render-alertmanager.sh into /etc/nexus/alertmanager.yml
+      # (mode 0600, outside the repo). Falls back to the committed safe default.
+      - ${NEXUS_ALERTMANAGER_CONFIG:-./infrastructure/prometheus/alertmanager.yml}:/etc/alertmanager/alertmanager.yml:ro
       - alertmanager_data:/alertmanager
     command:
       - '--config.file=/etc/alertmanager/alertmanager.yml'

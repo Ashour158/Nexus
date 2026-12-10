@@ -1,6 +1,15 @@
 # SOPS creation rules. The age recipient below is public and safe to commit.
-# Replace the placeholder before encrypting. For recipient/key rotation, SOPS
-# accepts multiple age recipients as a comma-separated string in this field.
+#
+# Generate a key outside the repository with scripts/age-keygen.sh, then replace
+# REPLACE_WITH_YOUR_AGE_PUBLIC_KEY with the age1... recipient it prints.
+# For recipient/key rotation, SOPS accepts multiple age recipients as a
+# comma-separated string in the age field.
+#
+# Only the encrypted bundles (*.sops.env) are committed. The plaintext dotenv and
+# the age private key never enter the repository: scripts/sops-encrypt.sh and
+# scripts/sops-decrypt.sh enforce that.
 creation_rules:
   - path_regex: secrets/prod\.env\.sops\.env$
+    age: 'REPLACE_WITH_YOUR_AGE_PUBLIC_KEY'
+  - path_regex: secrets/staging\.env\.sops\.env$
     age: 'REPLACE_WITH_YOUR_AGE_PUBLIC_KEY'

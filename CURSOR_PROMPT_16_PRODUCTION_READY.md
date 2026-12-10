@@ -388,7 +388,7 @@ jobs:
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
           script: |
-            cd /opt/nexus
+            cd /srv/nexus
             git pull origin main
             docker compose pull
             docker compose up -d --remove-orphans

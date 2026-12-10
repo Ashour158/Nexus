@@ -220,6 +220,7 @@ export function createPortalService(
         });
         return {
           token: row.token,
+          tenantId: row.tenantId,
           entityType: row.entityType,
           entityId: row.entityId,
           entityData,

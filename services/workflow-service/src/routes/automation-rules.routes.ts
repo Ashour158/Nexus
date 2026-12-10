@@ -1,8 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, ValidationError, requirePermission } from '@nexus/service-utils';
+import { PERMISSIONS, NotFoundError, ValidationError, requirePermission } from '@nexus/service-utils';
 import type { WorkflowPrisma } from '../prisma.js';
+import { buildHeader, createRunLog, renderRunLogText } from '../services/run-log.js';
 import {
   AUTOMATION_MODULES,
   SUPPORTED_OPERATORS,
@@ -12,6 +13,8 @@ import {
   type AutomationRuleInput,
 } from '../services/automation-rules.service.js';
 import { SUPPORTED_ACTION_TYPES } from '../engine/automation-actions.js';
+import { describeRule, validateRuleDraft } from '../services/rule-describe.js';
+import { previewSchedule } from '../services/rule-schedule.js';
 
 const DelayUnitEnum = z.enum(['minutes', 'hours', 'days']);
 
@@ -45,8 +48,10 @@ const RuleShape = z.object({
   name: z.string().min(1).max(200),
   description: z.string().max(1000).optional(),
   module: z.string().min(1).max(50),
-  triggerEvent: z.string().min(1).max(100),
-  triggerType: z.enum(['record_action', 'field_update', 'date_time', 'scheduled']).default('record_action'),
+  // A recurring-schedule rule has no domain event; it carries the sentinel
+  // 'schedule' so the field stays required and the list view can show it.
+  triggerEvent: z.string().min(1).max(100).optional(),
+  triggerType: z.enum(['record_action', 'field_update', 'date_time', 'scheduled', 'schedule']).default('record_action'),
   triggerConfig: z.record(z.unknown()).default({}),
   conditions: z.array(ConditionSchema).default([]),
   // date_time rules drive their behaviour off dateTriggers, not instant actions,
@@ -96,6 +101,13 @@ function refineTriggerForModule(
     }
   }
 
+  if (val.triggerType === 'schedule') {
+    // A scheduled rule runs on a clock, not on a record, so there is no event to
+    // validate against the module catalog. The schedule itself is validated by
+    // validateScheduledRule in the service (and previewed by the builder).
+    return;
+  }
+
   if (val.module === undefined || val.triggerEvent === undefined) return;
   const allowed = AUTOMATION_MODULES[val.module];
   if (!allowed) {
@@ -116,6 +128,19 @@ function refineTriggerForModule(
 }
 
 const CreateRuleSchema = RuleShape.superRefine(refineTriggerForModule);
+
+/**
+ * Normalize a body before validation: a scheduled rule's `triggerEvent` is the
+ * sentinel 'schedule', so a builder payload that omits it still saves.
+ */
+function normalizeRuleBody(body: unknown): unknown {
+  if (!body || typeof body !== 'object') return body;
+  const obj = { ...(body as Record<string, unknown>) };
+  if (obj.triggerType === 'schedule' && obj.triggerEvent === undefined) {
+    obj.triggerEvent = 'schedule';
+  }
+  return obj;
+}
 
 const UpdateRuleSchema = RuleShape.partial().superRefine(refineTriggerForModule);
 
@@ -182,11 +207,64 @@ export async function registerAutomationRulesRoutes(
         }
       );
 
+      // ─── Builder: check, explain, preview a schedule ──────────────────────
+      // These three are what the low-code builder calls while someone is typing.
+      // They are pure functions over the draft — nothing is saved, nothing runs.
+      const DraftSchema = z.object({
+        name: z.string().optional(),
+        module: z.string().optional(),
+        triggerEvent: z.string().optional(),
+        triggerType: z.string().optional(),
+        triggerConfig: z.record(z.unknown()).optional(),
+        conditions: z.array(z.record(z.unknown())).optional(),
+        actions: z.array(z.record(z.unknown())).optional(),
+        scheduledActions: z.array(z.record(z.unknown())).optional(),
+        dateTriggers: z.array(z.record(z.unknown())).optional(),
+      });
+
+      r.post(
+        '/automation-rules/validate',
+        { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.READ) },
+        async (request, reply) => {
+          const parsed = DraftSchema.safeParse(request.body ?? {});
+          if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
+          const result = validateRuleDraft(parsed.data as never);
+          return reply.send({ success: true, data: result });
+        }
+      );
+
+      r.post(
+        '/automation-rules/describe',
+        { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.READ) },
+        async (request, reply) => {
+          const parsed = DraftSchema.safeParse(request.body ?? {});
+          if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
+          const result = describeRule(parsed.data as never);
+          return reply.send({ success: true, data: result });
+        }
+      );
+
+      r.post(
+        '/automation-rules/preview-schedule',
+        { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.READ) },
+        async (request, reply) => {
+          const parsed = z
+            .object({
+              triggerConfig: z.record(z.unknown()).default({}),
+              count: z.number().int().min(1).max(20).default(5),
+            })
+            .safeParse(request.body ?? {});
+          if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
+          const result = previewSchedule(parsed.data.triggerConfig, new Date(), parsed.data.count);
+          return reply.send({ success: true, data: result });
+        }
+      );
+
       r.post(
         '/automation-rules',
         { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.CREATE) },
         async (request, reply) => {
-          const parsed = CreateRuleSchema.safeParse(request.body);
+          const parsed = CreateRuleSchema.safeParse(normalizeRuleBody(request.body));
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
           const row = await svc.create(jwt.tenantId, jwt.sub, parsed.data as AutomationRuleInput);
@@ -210,7 +288,7 @@ export async function registerAutomationRulesRoutes(
         { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.UPDATE) },
         async (request, reply) => {
           const id = IdParamSchema.parse(request.params).id;
-          const parsed = UpdateRuleSchema.safeParse(request.body);
+          const parsed = UpdateRuleSchema.safeParse(normalizeRuleBody(request.body));
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
           const row = await svc.update(jwt.tenantId, id, parsed.data as Partial<AutomationRuleInput>, jwt.sub);
@@ -300,6 +378,42 @@ export async function registerAutomationRulesRoutes(
           const jwt = request.user as JwtPayload;
           const rows = await svc.listRuns(jwt.tenantId, id, parsed.data.limit);
           return reply.send({ success: true, data: rows });
+        }
+      );
+
+      /** A run's readable log, in the rule builder's own navigation path. */
+      r.get(
+        '/automation-rules/:id/runs/:runId/log',
+        { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.READ) },
+        async (request, reply) => {
+          // Ids are only ever used inside tenant-scoped queries below, so a plain
+          // bounded string is enough; a malformed id resolves to a 404, not a 500.
+          const params = z
+            .object({ id: z.string().min(1).max(64), runId: z.string().min(1).max(64) })
+            .parse(request.params);
+          const jwt = request.user as JwtPayload;
+          const rule = await svc.get(jwt.tenantId, params.id); // tenant + ownership check
+          const run = await prisma.automationRuleRun.findFirst({
+            where: { id: params.runId, tenantId: jwt.tenantId, ruleId: rule.id },
+          });
+          if (!run) throw new NotFoundError('Run not found');
+          const runLog = createRunLog(prisma as never);
+          const entries = await runLog.read('automation_rule_run', run.id, 500);
+          const text = renderRunLogText(
+            buildHeader({
+              runKind: 'automation_rule_run',
+              runId: run.id,
+              tenantId: jwt.tenantId,
+              title: rule.name,
+              status: run.status,
+              trigger: (run as { triggerKind?: string }).triggerKind === 'schedule' ? 'schedule' : run.eventId,
+              startedAt: run.ranAt,
+              finishedAt: run.ranAt,
+              extra: { Event: run.eventId, Error: run.error ?? undefined },
+            }),
+            entries
+          );
+          return reply.type('text/plain; charset=utf-8').send(text);
         }
       );
     },

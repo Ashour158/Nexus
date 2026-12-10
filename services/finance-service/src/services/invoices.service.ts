@@ -21,6 +21,8 @@ import type {
 import type { FinancePrisma } from '../prisma.js';
 import { toPaginatedResult } from '@nexus/shared-types';
 import { allocateDocumentNumber, type SqlRunner } from '../lib/document-sequence.js';
+import { roundMoney } from '../lib/money.js';
+import { assertStatusUpdate, assertTransition } from '../lib/revenue-state.js';
 
 type InvoiceListFilters = Omit<
   InvoiceListQuery,
@@ -47,21 +49,28 @@ function computeTotals(items: InvoiceLineItemInput[]): InvoiceTotals {
   let taxTotal = new Decimal(0);
 
   for (const item of items) {
-    const lineSubtotal = new Decimal(item.quantity).times(item.unitPrice);
-    const lineDiscount = lineSubtotal.times(item.discountPercent).dividedBy(100);
+    // Each line is rounded to the currency scale before it is summed, so the
+    // printed lines and the printed totals agree to the cent. Previously the
+    // unrounded fractions were summed and then truncated on write to
+    // `Decimal(18,2)`, which is where a one-cent drift came from.
+    const lineSubtotal = roundMoney(new Decimal(item.quantity).times(item.unitPrice));
+    const lineDiscount = roundMoney(lineSubtotal.times(item.discountPercent).dividedBy(100));
     const afterDiscount = lineSubtotal.minus(lineDiscount);
-    const lineTax = afterDiscount.times(item.taxPercent).dividedBy(100);
+    const lineTax = roundMoney(afterDiscount.times(item.taxPercent).dividedBy(100));
 
     subtotal = subtotal.plus(lineSubtotal);
     discountTotal = discountTotal.plus(lineDiscount);
     taxTotal = taxTotal.plus(lineTax);
   }
 
-  const total = subtotal.minus(discountTotal).plus(taxTotal);
+  const roundedSubtotal = roundMoney(subtotal);
+  const roundedDiscount = roundMoney(discountTotal);
+  const roundedTax = roundMoney(taxTotal);
+  const total = roundMoney(roundedSubtotal.minus(roundedDiscount).plus(roundedTax));
   return {
-    subtotal,
-    discountAmount: discountTotal,
-    taxAmount: taxTotal,
+    subtotal: roundedSubtotal,
+    discountAmount: roundedDiscount,
+    taxAmount: roundedTax,
     total,
   };
 }
@@ -302,6 +311,22 @@ export function createInvoicesService(
         throw new BusinessRuleError('Cannot modify line items on a paid invoice');
       }
 
+      // A status arriving on a generic update is still a lifecycle move: DRAFT →
+      // PAID without a payment, PAID → DRAFT, un-voiding a void invoice. The
+      // table in lib/revenue-state.ts owns the legal moves; this route may not
+      // reach a human-only state (PAID) at all.
+      if (data.status !== undefined && data.status !== existing.status) {
+        assertStatusUpdate('invoice', existing.status, data.status);
+        if (existing.status === 'VOID') {
+          throw new BusinessRuleError('A voided invoice cannot be reopened');
+        }
+        if (data.status === 'PARTIAL') {
+          throw new BusinessRuleError(
+            'PARTIAL is derived from recorded payments, not set directly'
+          );
+        }
+      }
+
       const update: Prisma.InvoiceUpdateInput = {};
       if (data.status !== undefined) update.status = data.status;
       if (data.dueDate !== undefined) {
@@ -327,6 +352,7 @@ export function createInvoicesService(
       if (existing.status !== 'DRAFT') {
         throw new BusinessRuleError('Only draft invoices can be sent');
       }
+      assertTransition('invoice', existing.status, 'SENT');
       const updated = await prisma.invoice.update({
         where: { id },
         data: { status: 'SENT' },
@@ -354,6 +380,9 @@ export function createInvoicesService(
       if (existing.status === 'PAID') {
         throw new ConflictError('Invoice', 'already paid');
       }
+      // PAID is human-only: reaching it means money arrived, so the lifecycle
+      // table must agree before the row is written.
+      assertTransition('invoice', existing.status, 'PAID', { allowHumanOnly: true });
       const updated = await prisma.invoice.update({
         where: { id },
         data: { status: 'PAID', paidAt: new Date(), paidAmount: existing.total },
@@ -378,6 +407,7 @@ export function createInvoicesService(
       if (existing.status === 'PAID') {
         throw new BusinessRuleError('Cannot void a paid invoice');
       }
+      assertTransition('invoice', existing.status, 'VOID');
       return prisma.invoice.update({ where: { id }, data: { status: 'VOID' } });
     },
 

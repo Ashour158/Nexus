@@ -3,7 +3,7 @@ set -eu
 
 # Generate the pgbouncer auth file (userlist.txt) at container start from the
 # password carried in DATABASE_URL, instead of baking a credential into the
-# image. This keeps the real (droplet) password out of git entirely — it lives
+# image. This keeps the real (host) password out of git entirely — it lives
 # only in the deployment's .env / DATABASE_URL — and makes the container immune
 # to a `git reset --hard` clobbering a checked-in userlist.txt (which previously
 # broke fleet-wide DB auth: pgbouncer held a SCRAM verifier for the wrong
@@ -27,6 +27,14 @@ if [ -n "${DATABASE_URL:-}" ]; then
 
   if [ -n "$_user" ] && [ -n "$_pass" ] && [ "$_creds" != "$_user" ]; then
     printf '"%s" "%s"\n' "$_user" "$_pass" > "$AUTH_FILE"
+    # The application connects as a non-owner role (row-level security only
+    # applies to a non-owner), so its credential goes in the same auth file.
+    if [ -n "${PGBOUNCER_APP_USER:-}" ] && [ -n "${PGBOUNCER_APP_PASSWORD:-}" ]; then
+      printf '"%s" "%s"\n' "$PGBOUNCER_APP_USER" "$PGBOUNCER_APP_PASSWORD" >> "$AUTH_FILE"
+      echo "pgbouncer entrypoint: added app role '$PGBOUNCER_APP_USER' to $AUTH_FILE"
+    else
+      echo "pgbouncer entrypoint: PGBOUNCER_APP_USER/PASSWORD unset; only the owner entry is present" >&2
+    fi
     echo "pgbouncer entrypoint: wrote $AUTH_FILE for user '$_user' from DATABASE_URL"
   else
     echo "pgbouncer entrypoint: DATABASE_URL present but unparsable; keeping shipped $AUTH_FILE" >&2
@@ -38,10 +46,10 @@ fi
 # Parameterize the upstream Postgres host/port. The checked-in ini points at
 # the local dev container (`host=postgres port=5432`); prod runs against a
 # managed cluster. Until now that difference lived as an UNCOMMITTED hand-edit
-# of pgbouncer.ini inside the droplet's working tree — the exact divergence
+# of pgbouncer.ini inside the host's working tree — the exact divergence
 # pattern that made three deploys silently ship stale code earlier (git pull
 # --ff-only aborts on a locally-modified tracked file). With the override in
-# env, the repo file is the single source of truth everywhere and the droplet's
+# env, the repo file is the single source of truth everywhere and the host's
 # local edit can be reverted.
 INI="/etc/pgbouncer/pgbouncer.ini"
 if [ -n "${PGBOUNCER_UPSTREAM_HOST:-}" ]; then

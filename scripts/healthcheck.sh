@@ -4,7 +4,7 @@
 # network (via the crm container) and exits non-zero if any is unhealthy.
 # Optional: set HEALTHCHECK_WEBHOOK to POST a summary to Slack/Discord on failure.
 #
-# Cron (every 5 min):  */5 * * * * bash /opt/nexus/scripts/healthcheck.sh >> /var/log/nexus-health.log 2>&1
+# Run it on a schedule with scripts/install-health-monitor.sh (systemd timer), not cron.
 set -uo pipefail
 
 EXEC_CONTAINER="${EXEC_CONTAINER:-nexus-crm}"

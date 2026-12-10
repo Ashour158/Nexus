@@ -6,6 +6,7 @@ import { Topbar } from './topbar';
 import { MobileNav } from './mobile-nav';
 import { cn } from '@/lib/cn';
 import { useUiStore } from '@/stores/ui.store';
+import { SkipLink } from '@/components/ui/skip-link';
 
 export interface AppShellProps {
   children: ReactNode;
@@ -24,9 +25,8 @@ export function AppShell({ children, className }: AppShellProps): ReactElement {
   const setMobileOpen = useUiStore((s) => s.setSidebarOpenOnMobile);
 
   return (
-    <div
-      className="min-h-screen bg-background text-on-surface"
-    >
+    <div className="min-h-screen bg-background text-on-surface">
+      <SkipLink />
       <Sidebar mobileOpen={mobileOpen} onMobileClose={() => setMobileOpen(false)} />
       <div
         className={cn(
@@ -34,7 +34,14 @@ export function AppShell({ children, className }: AppShellProps): ReactElement {
         )}
       >
         <Topbar />
-        <main className={cn('flex-1 px-4 py-6 pb-24 sm:px-6 md:pb-6 lg:px-8', className)}>
+        <main
+          id="main-content"
+          // Focusable so the skip link actually moves focus here (a bare
+          // fragment jump leaves focus on the link, and the next Tab goes back
+          // into the sidebar).
+          tabIndex={-1}
+          className={cn('flex-1 px-4 py-6 pb-24 focus:outline-none sm:px-6 md:pb-6 lg:px-8', className)}
+        >
           {children}
         </main>
         <MobileNav />

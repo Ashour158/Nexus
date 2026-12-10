@@ -28,6 +28,8 @@ import { registerMoneyTimelineRoutes } from './money-timeline.routes.js';
 import { registerInternalPortalRoutes } from './internal-portal.routes.js';
 import { registerConfiguratorRoutes } from './configurator.routes.js';
 import { registerGuidedSellingRoutes } from './guided-selling.routes.js';
+import { registerRevenueDocumentRoutes, envSellerParty } from './revenue-documents.routes.js';
+import { registerInternalRevenueRoutes } from './internal-revenue.routes.js';
 
 /**
  * Registers every finance HTTP route under `/api/v1`.
@@ -64,4 +66,6 @@ export async function registerAllRoutes(
   await registerInternalPortalRoutes(app, prisma, producer);
   await registerConfiguratorRoutes(app, prisma);
   await registerGuidedSellingRoutes(app, prisma);
+  await registerRevenueDocumentRoutes(app, prisma, { seller: envSellerParty });
+  await registerInternalRevenueRoutes(app, prisma, producer);
 }

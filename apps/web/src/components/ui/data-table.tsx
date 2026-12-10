@@ -146,7 +146,7 @@ export function DataTable<T>({
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead
-              className="border-b text-left"
+              className="border-b text-start"
               style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-secondary)' }}
             >
               <tr>
@@ -170,7 +170,7 @@ export function DataTable<T>({
                     className={cn(
                       'px-4 py-3 text-xs font-medium uppercase tracking-wider',
                       col.align === 'center' && 'text-center',
-                      col.align === 'right' && 'text-right',
+                      col.align === 'right' && 'text-end',
                       col.sortable && 'cursor-pointer select-none'
                     )}
                     style={{ color: 'var(--text-muted)', width: col.width }}
@@ -260,7 +260,7 @@ export function DataTable<T>({
                           className={cn(
                             'px-4 py-3',
                             col.align === 'center' && 'text-center',
-                            col.align === 'right' && 'text-right'
+                            col.align === 'right' && 'text-end'
                           )}
                         >
                           {col.cell(row)}

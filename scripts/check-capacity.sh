@@ -103,8 +103,8 @@ check_path() {
   printf '%s bytes=%s%% inodes=%s%%\n' "$label" "$bytes" "$inodes"
   if [ -n "$level" ]; then
     status=1
-    item=$(jq -nc --arg level "$level" --arg host "$host" --arg path "$path" --arg label "$label" --arg startsAt "$now" --arg bytes "$bytes" --arg inodes "$inodes" \
-      '[{labels:{alertname:"NexusHostCapacity",severity:$level,instance:$host,path:$path,scope:$label},annotations:{summary:("Nexus capacity " + $level + " on " + $label),description:("bytes=" + $bytes + "% inodes=" + $inodes + "%")},startsAt:$startsAt}]')
+    item=$(jq -nc --arg level "$level" --arg host "$host" --arg path "$path" --arg lbl "$label" --arg startsAt "$now" --arg bytes "$bytes" --arg inodes "$inodes" \
+      '[{labels:{alertname:"NexusHostCapacity",severity:$level,instance:$host,path:$path,scope:$lbl},annotations:{summary:("Nexus capacity " + $level + " on " + $lbl),description:("bytes=" + $bytes + "% inodes=" + $inodes + "%")},startsAt:$startsAt}]')
     alerts=$(printf '%s\n%s\n' "$alerts" "$item" | jq -s 'add')
   fi
 }

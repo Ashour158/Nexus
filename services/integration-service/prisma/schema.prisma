@@ -33,7 +33,10 @@ model WebhookDelivery {
   tenantId       String
   eventType      String
   payload        Json
-  idempotencyKey String              @unique @default(uuid())
+  /// Deterministic per (subscription, event): `<subscriptionId>:<eventId>`.
+  /// Combined with the unique index below this makes at-least-once Kafka
+  /// delivery produce exactly one outbound POST per event per subscriber.
+  idempotencyKey String
   status         DeliveryStatus      @default(PENDING)
   httpStatus     Int?
   responseBody   String?             @db.Text
@@ -41,11 +44,38 @@ model WebhookDelivery {
   nextRetryAt    DateTime?
   deliveredAt    DateTime?
   createdAt      DateTime            @default(now())
+  /// Delivery lease. A worker sets these when it claims the row; a lease that
+  /// expires without a result means the worker died mid-send and the row is
+  /// claimable again, so an event is retried rather than lost.
+  lockedAt       DateTime?
+  lockedUntil    DateTime?
+  lockedBy       String?
 
+  @@unique([subscriptionId, idempotencyKey])
   @@index([tenantId, status])
   @@index([status, nextRetryAt])
-  @@index([idempotencyKey])
+  @@index([status, lockedUntil])
   @@unique([id, tenantId])
+}
+
+/// Scoped API tokens for external systems. Only the SHA-256 hash is stored; the
+/// plaintext is shown once at creation.
+model ApiToken {
+  id          String    @id @default(cuid())
+  tenantId    String
+  name        String
+  scopes      String[]  @default([])
+  /// First 12 chars of the hash — the lookup key, never the secret.
+  tokenPrefix String
+  tokenHash   String    @unique
+  createdBy   String?
+  expiresAt   DateTime?
+  revokedAt   DateTime?
+  lastUsedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([tenantId])
+  @@index([tokenPrefix])
 }
 
 model OAuthConnection {

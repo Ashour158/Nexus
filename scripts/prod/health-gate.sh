@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Nexus production health gate.
+#
+# Blocks until every service in the prod stack is running and passing its own
+# container healthcheck, then proves the public edge answers. Exits non-zero if
+# the stack is not ready before the timeout, and prints why.
+#
+#   scripts/prod/health-gate.sh                  # wait up to 600s
+#   scripts/prod/health-gate.sh --timeout 300
+#   scripts/prod/health-gate.sh --services "auth-service web"
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/prod/lib.sh
+. "$HERE/lib.sh"
+
+TIMEOUT=600
+ONLY=""
+EDGE_URL=""
+
+usage() { sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --timeout) TIMEOUT="${2:-600}"; shift 2 ;;
+    --services) ONLY="${2:-}"; shift 2 ;;
+    --edge-url) EDGE_URL="${2:-}"; shift 2 ;;
+    --env-file) NEXUS_ENV_FILE="${2:-}"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown argument: $1 (try --help)" ;;
+  esac
+done
+
+nexus_cd_repo
+
+# `docker compose ps --format json` emits either a JSON array or one object per
+# line depending on the compose version. Normalise both into one array.
+ps_json() {
+  nexus_compose ps --all --format json 2>/dev/null | jq -s 'flatten' 2>/dev/null
+}
+
+expected_services() {
+  if [ -n "$ONLY" ]; then
+    printf '%s\n' $ONLY
+    return
+  fi
+  nexus_compose config --services 2>/dev/null | sort
+}
+
+START="$(date +%s)"
+DEADLINE=$((START + TIMEOUT))
+ATTEMPT=0
+LAST_REPORT=""
+
+while :; do
+  ATTEMPT=$((ATTEMPT + 1))
+  SNAP="$(ps_json)"
+  if [ -z "$SNAP" ] || [ "$SNAP" = "null" ]; then
+    warn "could not read 'docker compose ps' yet (attempt $ATTEMPT)"
+    [ "$(date +%s)" -lt "$DEADLINE" ] || break
+    sleep 5
+    continue
+  fi
+
+  NOT_READY=""
+  for svc in $(expected_services); do
+    # state/health for this service, or empty when it has not been created
+    read -r state health < <(printf '%s' "$SNAP" | jq -r --arg s "$svc" '
+      [.[] | select(.Service == $s)] | first
+      | if . == null then "missing missing"
+        else "\(.State // "unknown") \(.Health // "")" end' 2>/dev/null)
+    case "$state" in
+      running)
+        case "$health" in
+          healthy|"") ;;
+          *) NOT_READY="$NOT_READY
+       $svc: running but $health" ;;
+        esac
+        ;;
+      *) NOT_READY="$NOT_READY
+       $svc: ${state:-unknown}" ;;
+    esac
+  done
+
+  if [ -z "$NOT_READY" ]; then
+    ok "all $(expected_services | grep -c .) services are running and healthy (${ATTEMPT} poll(s), $(( $(date +%s) - START ))s)"
+    break
+  fi
+
+  LAST_REPORT="$NOT_READY"
+  if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+    break
+  fi
+  [ $((ATTEMPT % 6)) -eq 1 ] && log "waiting: $(printf '%s' "$NOT_READY" | tr '\n' ';' | sed 's/; */; /g')"
+  sleep 5
+done
+
+if [ -n "$NOT_READY" ]; then
+  step "health gate FAILED after $(( $(date +%s) - START ))s"
+  printf 'not ready:%s\n' "$NOT_READY" >&2
+  printf '\nrecent logs from the first three unhealthy services:\n' >&2
+  printf '%s\n' "$NOT_READY" | sed -n 's/^ *\([a-z0-9-]*\):.*/\1/p' | head -3 | while IFS= read -r svc; do
+    printf -- '--- %s ---\n' "$svc" >&2
+    nexus_compose logs --tail=20 "$svc" 2>&1 | sed 's/^/    /' >&2 || true
+  done
+  exit 1
+fi
+
+# The container healthcheck proves each service answers /health on its own
+# loopback. This proves a real request gets through the public edge.
+if [ -z "$EDGE_URL" ]; then
+  DOMAIN_VALUE="$(dotenv_value DOMAIN "$NEXUS_ENV_FILE")"
+  case "$DOMAIN_VALUE" in
+    ""|CHANGE_ME*) EDGE_URL="http://127.0.0.1:3100/health" ;;
+    *) EDGE_URL="https://${DOMAIN_VALUE}/health" ;;
+  esac
+fi
+
+edge_ok=0
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$EDGE_URL" 2>/dev/null || echo 000)"
+  if [ "$code" = "200" ]; then
+    ok "edge responds 200 at $EDGE_URL"
+    edge_ok=1
+    break
+  fi
+  sleep 3
+done
+if [ "$edge_ok" -ne 1 ]; then
+  fail "edge did not return 200 at $EDGE_URL (last status: ${code:-000})"
+  fail "the containers are healthy but the public request path is not; check caddy: docker compose logs --tail=50 caddy"
+  exit 1
+fi
+
+exit 0

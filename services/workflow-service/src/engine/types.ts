@@ -1,3 +1,5 @@
+import type { ExecutionActor } from './authorization.js';
+
 export type WorkflowNodeType =
   | 'TRIGGER'
   | 'CONDITION'
@@ -56,6 +58,12 @@ export interface ExecutionContext {
    * consumer can refuse to execute past `AUTOMATION_MAX_CAUSATION_DEPTH`.
    */
   causationDepth?: number;
+  /**
+   * Who this execution acts as. Absent means the platform principal (an event or
+   * schedule trigger); a `user` actor is enforced against the permission matrix
+   * for every action (see engine/authorization.ts).
+   */
+  actor?: ExecutionActor;
   /** Original (root) event id that started this cause chain (AU-5). */
   rootEventId?: string;
 }

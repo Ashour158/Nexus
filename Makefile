@@ -50,12 +50,6 @@ logs:
 logs-%:
 	docker compose logs -f --tail=100 $*
 
-backup:
-	@bash infrastructure/postgres/backup.sh
-
-restore:
-	@bash infrastructure/postgres/restore.sh
-
 # GraphQL Federation
 graphql-compose:
 	cd services/graphql-gateway && pnpm compose
@@ -129,12 +123,54 @@ clean:
 	pnpm clean
 	@echo "✅ Clean complete. Run 'make dev' to start fresh."
 
-backup:
-	@bash infrastructure/postgres/backup.sh
+# ─── Production operations (see docs/runbooks/PRODUCTION_DEPLOY.md) ─────────
+# These all run on the production host and read the runtime dotenv outside the
+# repository (default /etc/nexus/prod.env).
 
-restore:
-	@echo "Usage: make restore DB=nexus_crm TS=20260426_020000"
-	@bash infrastructure/postgres/restore.sh $(DB) $(TS)
+preflight: ## Check this host can deploy, without changing anything
+	@bash scripts/prod/preflight.sh
+
+deploy-dry-run: ## Full deploy rehearsal: every check, no changes
+	@bash scripts/prod/deploy.sh --dry-run
+
+deploy: ## Deploy the current commit to this host
+	@bash scripts/prod/deploy.sh
+
+deploy-build: ## Deploy, building images on this host instead of pulling them
+	@bash scripts/prod/deploy.sh --images build
+
+rollback: ## Roll back to the last known-good release
+	@bash scripts/rollback.sh
+
+rollback-drill: ## Prove the recorded rollback target is still deployable
+	@bash scripts/prod/rollback-drill.sh
+
+snapshot: ## Take a verified Postgres snapshot before touching anything
+	@bash scripts/db/pg-backup.sh --label manual
+
+restore-drill: ## Restore the newest snapshot into scratch and compare counts
+	@bash scripts/db/pg-restore-drill.sh
+
+backup: ## Nightly full-stack encrypted backup (Postgres/ClickHouse/Meili/MinIO)
+	@bash scripts/nexus-backup.sh
+
+backup-drill: ## Restore the newest nightly artifact into scratch
+	@bash scripts/prod/backup-verify.sh
+
+backup-freshness: ## Fail if the newest backup or drill is too old
+	@bash scripts/check-backup-freshness.sh
+
+health: ## Check every service's /health
+	@bash scripts/run-healthcheck.sh
+
+secrets-init: ## Generate /etc/nexus/prod.env (nothing secret is printed)
+	@bash scripts/prod/secrets-init.sh
+
+alert-routing: ## Render the Alertmanager config with real credentials
+	@bash scripts/prod/render-alertmanager.sh
+
+migrate: ## Apply pending Prisma migrations (docker-only)
+	@bash scripts/prod/migrate.sh --create-missing-dbs
 
 kafka-topics: ## Bootstrap Kafka topics with correct partition/RF config
 	pnpm tsx scripts/bootstrap-kafka-topics.ts

@@ -28,6 +28,7 @@ import {
   DialogFooter,
 } from '../../components/ui/dialog';
 import { Button } from '../../components/ui/button';
+import { I18nProvider } from '../../i18n/provider';
 
 function createTestQueryClient() {
   return new QueryClient({
@@ -35,11 +36,16 @@ function createTestQueryClient() {
   });
 }
 
+// Screens are scanned inside the same i18n provider the app mounts, so a page
+// that starts calling useT() keeps being scanned instead of failing on a
+// missing provider.
 function wrapper({ children }: { children: React.ReactNode }) {
   return (
-    <QueryClientProvider client={createTestQueryClient()}>
-      {children}
-    </QueryClientProvider>
+    <I18nProvider locale="en">
+      <QueryClientProvider client={createTestQueryClient()}>
+        {children}
+      </QueryClientProvider>
+    </I18nProvider>
   );
 }
 

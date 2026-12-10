@@ -52,5 +52,6 @@ scrape_configs:
           - 'accounts-service:3031'
           - 'notes-service:3032'
           - 'quotes-service:3033'
-          - 'graphql-gateway:4000'
+          # graphql-gateway is profile-gated as legacy and is not started by the
+          # prod stack; scraping it only produces a permanently-down target.
     metrics_path: /metrics

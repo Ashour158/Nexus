@@ -74,3 +74,9 @@ nexus-observability-*.tar.age
 
 # Commercial documents - kept out of the repo
 NEXUS_Sales_*.docx
+
+# Local target override: contains platform endpoints. Commit only if it holds no
+# secrets (the .example file is the committed reference).
+deploy/target-managed.yml
+.nexus-last-good
+.nexus-deploy.lock

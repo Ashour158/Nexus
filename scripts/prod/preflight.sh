@@ -1,0 +1,483 @@
+#!/usr/bin/env bash
+# Nexus production preflight — read-only readiness check.
+#
+# Every check here is safe to run against a live host: it reads git, the
+# registry, the running containers and the database, and changes nothing.
+#
+#   scripts/prod/preflight.sh                 # full check for a deploy
+#   scripts/prod/preflight.sh --tag <sha>     # check a specific image tag
+#   scripts/prod/preflight.sh --images build  # check a build-on-host deploy
+#
+# Exit codes: 0 all required checks pass, 1 at least one required check failed.
+# Warnings never fail the run.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/prod/lib.sh
+. "$HERE/lib.sh"
+
+TAG=""
+IMAGES="registry"
+MIN_FREE_GB="${MIN_FREE_GB:-10}"
+FAILURES=0
+WARNINGS=0
+SKIPPED=0
+FAILED_NAMES=""
+
+usage() {
+  sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --tag) TAG="${2:-}"; shift 2 ;;
+    --images) IMAGES="${2:-}"; shift 2 ;;
+    --env-file) NEXUS_ENV_FILE="${2:-}"; shift 2 ;;
+    --min-free-gb) MIN_FREE_GB="${2:-}"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown argument: $1 (try --help)" ;;
+  esac
+done
+
+case "$IMAGES" in
+  registry|build) ;;
+  *) die "--images must be 'registry' or 'build'" ;;
+esac
+
+mark_fail() { FAILURES=$((FAILURES + 1)); FAILED_NAMES="$FAILED_NAMES
+  - $1"; fail "$1"; }
+mark_warn() { WARNINGS=$((WARNINGS + 1)); warn "$1"; }
+mark_skip() { SKIPPED=$((SKIPPED + 1)); log "  skip  $1"; }
+
+# ─── 1. Host runtime ─────────────────────────────────────────────────────────
+check_host() {
+  step "host runtime"
+  if ! command -v docker >/dev/null 2>&1; then
+    mark_fail "docker is not installed on this host"
+    return
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    mark_fail "docker daemon is not reachable (is the daemon running, and are you root or in the docker group?)"
+    return
+  fi
+  ok "docker $(docker version --format '{{.Server.Version}}' 2>/dev/null || echo '?')"
+
+  if ! docker compose version >/dev/null 2>&1; then
+    mark_fail "docker compose v2 plugin is missing ('docker compose version' failed)"
+    return
+  fi
+  local cv
+  cv="$(docker compose version --short 2>/dev/null || echo 0)"
+  ok "docker compose $cv"
+  # --wait/--wait-timeout need compose >= 2.17; ps --format json needs >= 2.20.
+  local major minor
+  major="${cv%%.*}"; minor="$(printf '%s' "$cv" | cut -d. -f2)"
+  if [ "${major:-0}" -lt 2 ] || { [ "${major:-0}" -eq 2 ] && [ "${minor:-0}" -lt 20 ]; }; then
+    mark_fail "docker compose $cv is too old; 2.20+ is required for 'ps --format json' and 'up --wait'"
+  fi
+
+  for c in curl git awk sed jq flock; do
+    command -v "$c" >/dev/null 2>&1 || mark_fail "required host command missing: $c"
+  done
+
+  # Disk and inodes on the docker data root, not just /.
+  local docker_root free_gb free_inode_pct
+  docker_root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || echo /)"
+  free_gb="$(df -Pk "$docker_root" 2>/dev/null | awk 'NR==2 {printf "%d", $4/1024/1024}')"
+  free_inode_pct="$(df -Pi "$docker_root" 2>/dev/null | awk 'NR==2 {gsub("%","",$5); print 100-$5}')"
+  if [ -z "$free_gb" ]; then
+    mark_warn "could not read free space on $docker_root"
+  elif [ "$free_gb" -lt "$MIN_FREE_GB" ]; then
+    mark_fail "only ${free_gb}GB free on $docker_root; a deploy needs at least ${MIN_FREE_GB}GB for image pulls and migration snapshots"
+  else
+    ok "${free_gb}GB free on $docker_root, ${free_inode_pct}% inodes free"
+  fi
+  if [ -n "$free_inode_pct" ] && [ "$free_inode_pct" -lt 5 ]; then
+    mark_fail "only ${free_inode_pct}% inodes free on $docker_root; image pulls will fail"
+  fi
+}
+
+# ─── 2. Repository state ────────────────────────────────────────────────────
+check_repo() {
+  step "repository"
+  if ! git rev-parse --git-dir >/dev/null 2>&1; then
+    mark_fail "not inside a git clone; run this from a clone of the Nexus repository"
+    return
+  fi
+  local head branch
+  head="$(git rev-parse HEAD)"
+  branch="$(git rev-parse --abbrev-ref HEAD)"
+  ok "HEAD ${head:0:12} on ${branch}"
+  [ -n "$TAG" ] || TAG="$head"
+
+  if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+    mark_warn "working tree has uncommitted changes; the deployed image tag will not match the tree you are looking at"
+  fi
+
+  for f in docker-compose.yml docker-compose.prod.yml scripts/migrate-all.sh; do
+    [ -f "$f" ] || mark_fail "expected file missing: $f"
+  done
+
+  # A tracked .env is the failure mode SECRETS.md exists to prevent: the deploy
+  # does `git fetch && git reset --hard`, which would clobber or resurrect it.
+  if git ls-files --error-unmatch .env >/dev/null 2>&1; then
+    mark_fail ".env is tracked by git; secrets must never be committed (git rm --cached .env)"
+  fi
+  local tracked_plaintext
+  tracked_plaintext="$(git ls-files 'secrets/*' | grep -vE '\.example$|\.sops\.env$' || true)"
+  if [ -n "$tracked_plaintext" ]; then
+    mark_fail "plaintext secret files are tracked by git: $(printf '%s' "$tracked_plaintext" | tr '\n' ' ')"
+  fi
+  ok "no tracked plaintext secrets"
+
+  if ! git ls-files --error-unmatch secrets/prod.env.sops.env >/dev/null 2>&1; then
+    mark_warn "secrets/prod.env.sops.env is not committed; the encrypted bundle that lets you rebuild /etc/nexus/prod.env on a fresh host is not in the repo"
+  fi
+}
+
+# ─── 3. Runtime dotenv ──────────────────────────────────────────────────────
+check_env_file() {
+  step "runtime dotenv ($NEXUS_ENV_FILE)"
+  case "$NEXUS_ENV_FILE" in
+    /*) ;;
+    *) mark_fail "NEXUS_ENV_FILE must be an absolute path, got: $NEXUS_ENV_FILE"; return ;;
+  esac
+  local root
+  root="$(nexus_repo_root)"
+  case "$(readlink -f "$NEXUS_ENV_FILE" 2>/dev/null || printf '%s' "$NEXUS_ENV_FILE")" in
+    "$root"/*) mark_fail "runtime dotenv lives inside the repository; a git reset would clobber it. Move it to /etc/nexus/prod.env"; return ;;
+  esac
+  if [ ! -f "$NEXUS_ENV_FILE" ]; then
+    mark_fail "runtime dotenv missing: $NEXUS_ENV_FILE
+       create it with: sudo scripts/prod/secrets-init.sh
+       or decrypt it with: sudo scripts/sops-decrypt.sh secrets/prod.env.sops.env $NEXUS_ENV_FILE"
+    return
+  fi
+  ok "exists"
+
+  local mode
+  mode="$(stat -c '%a' "$NEXUS_ENV_FILE" 2>/dev/null || echo '?')"
+  case "$mode" in
+    600|400) ok "mode $mode (owner-only)" ;;
+    *) mark_fail "mode is $mode; secrets must be owner-only (chmod 600 $NEXUS_ENV_FILE)" ;;
+  esac
+
+  if [ "$(id -u)" -ne 0 ] && [ "$(stat -c '%U' "$NEXUS_ENV_FILE")" != "$(id -un)" ]; then
+    mark_warn "runtime dotenv is owned by $(stat -c '%U' "$NEXUS_ENV_FILE"), you are $(id -un); the deploy must be run by the owning user or root"
+  fi
+
+  # CRLF line endings silently corrupt every value they touch.
+  if grep -q $'\r' "$NEXUS_ENV_FILE" 2>/dev/null; then
+    mark_fail "runtime dotenv contains CRLF line endings; convert it with dos2unix or sed -i 's/\r$//'"
+  fi
+
+  # Duplicate keys: compose takes the last one, humans read the first one.
+  local dups
+  dups="$(grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "$NEXUS_ENV_FILE" 2>/dev/null | tr -d '=' | sort | uniq -d | tr '\n' ' ')"
+  if [ -n "$dups" ]; then
+    mark_warn "duplicate keys in runtime dotenv (last value wins): $dups"
+  fi
+
+  local empty
+  empty="$(grep -cE '^[A-Za-z_][A-Za-z0-9_]*=$' "$NEXUS_ENV_FILE" 2>/dev/null || true)"
+  [ "${empty:-0}" -eq 0 ] || mark_warn "$empty key(s) in the runtime dotenv have empty values"
+
+  # The credentials the stack cannot start without. Placeholders here are the
+  # difference between a deploy that works and one that boots with 'nexus' as
+  # the database password.
+  local critical="POSTGRES_PASSWORD POSTGRES_APP_PASSWORD REDIS_PASSWORD MINIO_ROOT_PASSWORD JWT_SECRET INTERNAL_SERVICE_TOKEN ENCRYPTION_MASTER_KEY KEYCLOAK_ADMIN_PASSWORD MEILI_MASTER_KEY"
+  local name value bad=""
+  for name in $critical; do
+    value="$(dotenv_value "$name" "$NEXUS_ENV_FILE")"
+    if is_placeholder "$value"; then
+      bad="$bad $name"
+    fi
+  done
+  if [ -n "$bad" ]; then
+    mark_fail "runtime dotenv has missing or placeholder values for:$bad"
+  else
+    ok "all critical secrets present and non-placeholder"
+  fi
+
+  # Every service that ships committed migrations needs its datasource URL
+  # here. Without it the migrate step fails after the pre-deploy snapshot has
+  # already run; catching it in preflight keeps a broken config from touching
+  # the host at all.
+  local svc var missing_ds="" d
+  for d in "$root"/services/*/prisma/migrations; do
+    [ -d "$d" ] || continue
+    svc="$(basename "$(dirname "$(dirname "$d")")")"
+    var="$(sed -n 's/^[[:space:]]*url[[:space:]]*=[[:space:]]*env("\([A-Z0-9_]*\)").*/\1/p' "$root/services/$svc/prisma/schema.prisma" 2>/dev/null | head -n1)"
+    [ -n "$var" ] || continue
+    if is_placeholder "$(dotenv_value "$var" "$NEXUS_ENV_FILE")"; then
+      missing_ds="$missing_ds $svc:$var"
+    fi
+  done
+  if [ -n "$missing_ds" ]; then
+    mark_fail "runtime dotenv has no datasource URL for:$missing_ds
+       every service with committed migrations needs its <SERVICE>_DATABASE_URL; scripts/prod/secrets-init.sh writes them all"
+  else
+    ok "every migration service has a datasource URL"
+  fi
+
+  # Row-level security only applies to a non-owner. If the services still
+  # connect as the owning role, every tenant policy is decorative.
+  local owner_user owner_hits
+  owner_user="$(dotenv_value POSTGRES_USER "$NEXUS_ENV_FILE")"; owner_user="${owner_user:-nexus}"
+  # Count only datasource assignments (KEY: postgresql://...), never healthcheck
+  # command lines, which legitimately talk to pgbouncer as the owner.
+  owner_hits="$(nexus_compose config 2>/dev/null | grep -E '^[[:space:]]*[A-Z0-9_]*DATABASE_URL:' | grep -cE "postgresql://${owner_user}:")"
+  if [ "${owner_hits:-0}" -gt 1 ]; then
+    mark_fail "$owner_hits connection URLs still use the owning role '$owner_user'; only pgbouncer's own upstream URL may. Services must connect as POSTGRES_APP_USER or row-level security is bypassed"
+  elif [ "${owner_hits:-0}" -eq 1 ]; then
+    ok "only pgbouncer connects upstream as '$owner_user'; services use the app role"
+  fi
+
+  if [ ! -f "$root/scripts/db/apply-rls.sh" ]; then
+    mark_warn "scripts/db/apply-rls.sh is not in the working tree; the deploy will warn and continue (tenant policies not applied). Set NEXUS_REQUIRE_RLS=1 at go-live so a missing RLS script fails the deploy"
+  fi
+
+  local jwt
+  jwt="$(dotenv_value JWT_SECRET "$NEXUS_ENV_FILE")"
+  if [ -n "$jwt" ] && [ "${#jwt}" -lt 32 ]; then
+    mark_fail "JWT_SECRET is shorter than 32 characters; generate one with: openssl rand -base64 48"
+  fi
+}
+
+# ─── 4. Compose renders with these values ───────────────────────────────────
+check_compose_config() {
+  step "compose configuration"
+  if [ ! -f "$NEXUS_ENV_FILE" ]; then
+    mark_skip "compose render (no runtime dotenv yet)"
+    return
+  fi
+  local out rc
+  out="$(nexus_compose config 2>&1 >/dev/null)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    mark_fail "docker compose config failed:
+$(printf '%s' "$out" | head -20)"
+    return
+  fi
+  ok "compose config renders"
+
+  # compose only warns on unset variables; for the ones that decide whether the
+  # stack can start at all, a warning is a failure.
+  local critical="POSTGRES_PASSWORD REDIS_PASSWORD MINIO_ROOT_PASSWORD JWT_SECRET INTERNAL_SERVICE_TOKEN ENCRYPTION_MASTER_KEY KEYCLOAK_ADMIN_PASSWORD MEILI_MASTER_KEY IMAGE_TAG"
+  local var unset_list=""
+  for var in $critical; do
+    if printf '%s' "$out" | grep -q "The \"${var}\" variable is not set"; then
+      unset_list="$unset_list $var"
+    fi
+  done
+  if [ -n "$unset_list" ]; then
+    mark_fail "compose reports these variables as unset:$unset_list"
+  else
+    ok "no critical variable is unset"
+  fi
+
+  local other
+  other="$(printf '%s' "$out" | grep -oE 'The "[A-Za-z_][A-Za-z0-9_]*" variable is not set' | sed 's/The "//; s/" variable is not set//' | sort -u | tr '\n' ' ')"
+  if [ -n "$other" ]; then
+    mark_warn "optional variables unset (compose falls back to defaults): $other"
+  fi
+}
+
+# ─── 5. Image availability ──────────────────────────────────────────────────
+# A deploy that starts pulling and only then discovers image 31 of 34 does not
+# exist leaves the host half-way through a release.
+check_images() {
+  step "images (mode: $IMAGES, tag: ${TAG:-unset})"
+  if [ "$IMAGES" = "build" ]; then
+    local missing="" ctx
+    while IFS= read -r ctx; do
+      [ -n "$ctx" ] || continue
+      [ -f "$ctx/Dockerfile" ] || missing="$missing $ctx/Dockerfile"
+    done < <(nexus_compose config 2>/dev/null | awk '/^  [a-z0-9-]+:$/{svc=$1} /dockerfile:/{gsub(/"/,"",$2); print $2}' | sed 's#^\./##' | sort -u)
+    if [ -n "$missing" ]; then
+      mark_fail "build mode: Dockerfile missing for:$missing"
+    else
+      ok "every service in the rendered stack has a Dockerfile to build"
+    fi
+    return
+  fi
+
+  [ -n "$TAG" ] || { mark_fail "no image tag to check"; return; }
+  assert_safe_tag "$TAG" 2>/dev/null || { mark_fail "unsafe image tag: $TAG"; return; }
+
+  local images missing="" checked=0 first_err=""
+  images="$(nexus_compose config 2>/dev/null \
+    | awk '/image:/{gsub(/"/,"",$2); print $2}' \
+    | grep -E "/(nexus-[a-z0-9-]+):" | sort -u)"
+  if [ -z "$images" ]; then
+    mark_fail "could not read any Nexus image reference from the rendered compose config"
+    return
+  fi
+  local img
+  while IFS= read -r img; do
+    [ -n "$img" ] || continue
+    checked=$((checked + 1))
+    if ! docker manifest inspect "$img" >/dev/null 2>&1; then
+      missing="$missing
+       $img"
+      [ -n "$first_err" ] || first_err="$(docker manifest inspect "$img" 2>&1 | head -2 | tr '\n' ' ')"
+    fi
+  done <<< "$images"
+
+  if [ -n "$missing" ]; then
+    mark_fail "these images are not pullable from the registry:$missing
+       either CI has not built this commit yet, or the host is not logged in
+       (docker login ghcr.io), or those services should not be part of this deploy.
+       Fall back to a build-on-host deploy with: --images build
+       registry said: ${first_err}"
+  else
+    ok "all $checked images resolve in the registry"
+  fi
+}
+
+# ─── 6. Database readiness ──────────────────────────────────────────────────
+# Services crash-loop when their database does not exist. This compares the
+# databases compose actually connects to against what the server has.
+check_database() {
+  step "database"
+  local psql_cmd=()
+  if command -v psql >/dev/null 2>&1 && [ -n "${PGHOST:-}" ]; then
+    psql_cmd=(psql -X -q -A -t)
+  else
+    # Single-host topology: query through the running postgres container.
+    if ! nexus_compose ps --status running --services 2>/dev/null | grep -qx 'postgres'; then
+      mark_skip "database (postgres container not running yet — first deploy?)"
+      return
+    fi
+    if [ "$NEXUS_TARGET_BACKUP_MODE" = "tcp" ] && [ -n "${PGHOST:-}" ]; then
+      psql_cmd=(psql -X -q -A -t)
+    else
+      # shellcheck disable=SC2207
+      psql_cmd=(docker compose "${NEXUS_TARGET_COMPOSE_FILES[@]}" --env-file "$NEXUS_ENV_FILE" --profile "$NEXUS_COMPOSE_PROFILE" exec -T postgres psql -U nexus -A -t)
+    fi
+  fi
+
+  local dbs
+  dbs="$("${psql_cmd[@]}" -d postgres -c "select datname from pg_database where not datistemplate and datallowconn order by 1" 2>/dev/null)"
+  if [ -z "$dbs" ]; then
+    mark_fail "could not list databases (psql failed); migrations and every service would fail"
+    return
+  fi
+  ok "$(printf '%s\n' "$dbs" | grep -c .) databases present"
+
+  # Databases referenced by the rendered compose config.
+  local wanted missing=""
+  wanted="$(nexus_compose config 2>/dev/null \
+    | grep -oE 'postgresql://[^"[:space:]]+' \
+    | sed -E 's#.*@[^/]*/([A-Za-z0-9_]+).*#\1#' \
+    | grep -E '^nexus' | sort -u)"
+  local db
+  for db in $wanted; do
+    printf '%s\n' "$dbs" | grep -qx "$db" || missing="$missing $db"
+  done
+  if [ -n "$missing" ]; then
+    mark_fail "databases referenced by compose do not exist on the server:$missing
+       create them with: docker compose exec -T postgres psql -U nexus -f /dev/stdin < scripts/create-missing-dbs.sql
+       (or let the deploy do it: scripts/prod/deploy.sh creates missing databases in the migration step)"
+  else
+    ok "every database referenced by compose exists"
+  fi
+}
+
+# ─── 7. Release state ───────────────────────────────────────────────────────
+check_release_state() {
+  step "release state"
+  local state_file="${NEXUS_STATE_FILE:-.nexus-last-good}"
+  if [ -f "$state_file" ]; then
+    local tag commit
+    tag="$(sed -n 's/^IMAGE_TAG=//p' "$state_file" | head -n1)"
+    commit="$(sed -n 's/^COMMIT=//p' "$state_file" | head -n1)"
+    ok "last known-good release: ${tag:-<none>} (${commit:-<none>})"
+  else
+    mark_warn "no known-good release recorded yet ($state_file). The first deploy records one; until then rollback has nothing to return to."
+  fi
+
+  local running
+  running="$(nexus_compose ps --status running --services 2>/dev/null | grep -c . || true)"
+  ok "$running service(s) currently running"
+}
+
+# ─── 8. Backup freshness ────────────────────────────────────────────────────
+check_backup() {
+  step "backup freshness"
+  local dir="${BACKUP_LOCAL_DIR:-/var/backups/nexus}"
+  local newest
+  newest="$(find "$dir" -maxdepth 1 -name 'nexus-backup-*.tar.age' -type f -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1)"
+  if [ -z "$newest" ]; then
+    mark_warn "no encrypted backup artifact found in $dir; run scripts/nexus-backup.sh and install the timer before go-live"
+    return
+  fi
+  local age_h
+  age_h=$(( ( $(date +%s) - ${newest%% *} ) / 3600 ))
+  if [ "$age_h" -gt 48 ]; then
+    mark_fail "newest backup artifact is ${age_h}h old ($(printf '%s' "$newest" | cut -d' ' -f2-)); backups are not running"
+  elif [ "$age_h" -gt 26 ]; then
+    mark_warn "newest backup artifact is ${age_h}h old; the nightly timer may be failing"
+  else
+    ok "newest backup artifact is ${age_h}h old"
+  fi
+}
+
+# ─── 8b. Alert routing ──────────────────────────────────────────────────────
+check_alert_routing() {
+  step "alert routing"
+  local rendered="${NEXUS_ALERTMANAGER_CONFIG:-/etc/nexus/alertmanager.yml}"
+  if [ -f "$rendered" ]; then
+    ok "resolved Alertmanager config present: $rendered"
+    return
+  fi
+  if [ -n "${ALERT_WEBHOOK_URL:-}" ]; then
+    mark_warn "Alertmanager config is not rendered yet; run scripts/prod/render-alertmanager.sh (the deploy does this automatically)"
+  else
+    mark_warn "no ALERT_WEBHOOK_URL and no rendered Alertmanager config: alerts will be generated and delivered nowhere"
+  fi
+}
+
+# ─── 9. Edge ports ──────────────────────────────────────────────────────────
+check_ports() {
+  step "edge ports"
+  command -v ss >/dev/null 2>&1 || { mark_skip "port check (ss not available)"; return; }
+  local holders
+  holders="$(ss -ltnp 2>/dev/null | awk 'NR>1 {print $4}' | grep -E ':(80|443)$' | sort -u || true)"
+  if [ -z "$holders" ]; then
+    mark_warn "nothing is listening on 80/443; the public edge (caddy) is not up"
+    return
+  fi
+  ok "80/443 bound by: $(printf '%s' "$holders" | tr '\n' ' ')"
+}
+
+# ─── main ───────────────────────────────────────────────────────────────────
+nexus_cd_repo
+nexus_load_runtime_settings
+check_host
+check_repo
+check_env_file
+check_compose_config
+check_images
+check_database
+check_release_state
+check_backup
+check_alert_routing
+check_ports
+
+step "summary"
+printf '  target:   %s (%s)\n' "$NEXUS_TARGET_KIND" "$NEXUS_TARGET_DESCRIPTION"
+printf '  tag:      %s\n' "${TAG:-unset}"
+printf '  images:   %s\n' "$IMAGES"
+printf '  env file: %s\n' "$NEXUS_ENV_FILE"
+printf '  failures: %s\n' "$FAILURES"
+printf '  warnings: %s\n' "$WARNINGS"
+printf '  skipped:  %s\n' "$SKIPPED"
+
+if [ "$FAILURES" -gt 0 ]; then
+  printf '\npreflight FAILED — a deploy now would not be safe. Fix these first:%s\n' "$FAILED_NAMES" >&2
+  exit 1
+fi
+
+printf '\npreflight passed. Nothing was changed on this host.\n'
+exit 0

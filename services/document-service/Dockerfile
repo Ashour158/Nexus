@@ -35,7 +35,12 @@ COPY --from=builder --chown=service:nodejs /app/packages ./packages
 # Chromium for Puppeteer PDF rendering (Alpine has no bundled browser). Install
 # the system chromium + fonts and tell Puppeteer to use it instead of trying to
 # download/run its own (which won't run on musl/Alpine).
-RUN apk add --no-cache openssl chromium nss freetype harfbuzz ttf-freefont \
+#
+# font-noto-arabic is what makes a right-to-left quote or invoice print as
+# Arabic instead of boxes: finance-service sends those documents here because
+# its own in-process writer is ASCII-only. Chromium, harfbuzz and freetype were
+# already in this image for the report exports, so the only addition is the font.
+RUN apk add --no-cache openssl chromium nss freetype harfbuzz ttf-freefont font-noto-arabic \
  && ln -sf /app/node_modules /node_modules
 ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser PUPPETEER_SKIP_DOWNLOAD=true
 USER service

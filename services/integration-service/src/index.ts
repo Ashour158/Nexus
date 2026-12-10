@@ -30,6 +30,10 @@ import { registerOauthRoutes } from './routes/oauth.routes.js';
 import { registerCalendarRoutes } from './routes/calendar.routes.js';
 import { registerEmailRoutes } from './routes/email.routes.js';
 import { registerGraphQL } from './graphql/index.js';
+import { createPrismaApiTokenStore } from './api-tokens/store.js';
+import { registerApiTokenRoutes } from './routes/api-tokens.routes.js';
+import { registerPublicApiRoutes } from './routes/public-api.routes.js';
+import { createHttpFinanceGateway } from './services/finance-gateway.js';
 import { startIntegrationEventsConsumer } from './consumers/events.consumer.js';
 import { startWebhookDeliveryPoller } from './workers/webhook-delivery.poller.js';
 import { webhookQueue } from './queues/webhook.queue.js';
@@ -64,6 +68,10 @@ const app = await createService({
   corsOrigins: (process.env.CORS_ORIGINS ?? 'http://localhost:3000,http://localhost:3100')
     .split(',')
     .map((s) => s.trim()),
+  // The external API authenticates a scoped API token, not a user session, so it
+  // must bypass the end-user JWT preHandler. Every route under this prefix
+  // carries its own `requireApiToken` guard; nothing else lives here.
+  publicPrefixes: ['/api/v1/ext/'],
 });
 await app.register(rateLimit, {
   global: true,
@@ -80,6 +88,10 @@ registerHealthRoutes(app, 'integration-service', [() => checkDatabase(rawPrisma)
 app.setErrorHandler(globalErrorHandler);
 
 const webhooks = createWebhooksService({ prisma, raw: rawPrisma, crypto });
+const apiTokenStore = createPrismaApiTokenStore(
+  rawPrisma as unknown as Parameters<typeof createPrismaApiTokenStore>[0]
+);
+const financeGateway = createHttpFinanceGateway();
 const connections = createConnectionsService(prisma, crypto);
 const catalog = createCatalogService(prisma);
 const sync = createSyncService(prisma, producer, crypto);
@@ -133,4 +145,10 @@ await startService(app, port, async (a) => {
   await registerOauthRoutes(a, oauth);
   await registerCalendarRoutes(a, prisma, calendar, crypto, microsoftCalendar);
   await registerEmailRoutes(a, gmail);
+  await registerApiTokenRoutes(a, apiTokenStore);
+  await registerPublicApiRoutes(a, {
+    auth: { store: apiTokenStore },
+    finance: financeGateway,
+    webhooks,
+  });
 });

@@ -124,39 +124,54 @@ export function createCsatService(prisma: TicketPrisma, rawPrisma: TicketPrisma 
         return { ok: false as const, code: 'COMMENT_TOO_LONG' as const };
       }
 
-      const survey = await rawPrisma.csatSurvey.findUnique({ where: { token } });
-      if (!survey) return { ok: false as const, code: 'NOT_FOUND' as const };
-      if (survey.status === 'RESPONDED') return { ok: false as const, code: 'ALREADY_RESPONDED' as const };
-      if (survey.expiresAt.getTime() < Date.now()) {
-        await rawPrisma.csatSurvey.updateMany({
-          where: { id: survey.id, tenantId: survey.tenantId, status: { not: 'RESPONDED' } },
-          data: { status: 'EXPIRED' },
-        });
-        return { ok: false as const, code: 'EXPIRED' as const };
-      }
+      // The public path has no tenant, so the tenant_isolation policy cannot
+      // match. Bind the token itself inside one transaction: the policy added in
+      // 20261211130000_csat_public_token_policy admits exactly the survey whose
+      // token equals it, and nothing else on the table. Read, expiry marking and
+      // the conditional claim all happen in that one transaction, so the token
+      // setting never escapes it.
+      const outcome = await rawPrisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SELECT set_config('app.csat_token', $1, true)`, token);
 
-      // Conditional update: a double-submit from an impatient customer must not
-      // overwrite the first answer or resurrect an expired survey.
-      const updated = await rawPrisma.csatSurvey.updateMany({
-        where: {
-          id: survey.id,
-          tenantId: survey.tenantId,
-          status: { in: ['PENDING', 'SENT'] },
-          expiresAt: { gt: new Date() },
-        },
-        data: {
-          score,
-          comment: comment ?? null,
-          status: 'RESPONDED',
-          respondedAt: new Date(),
-        },
+        const survey = await tx.csatSurvey.findUnique({ where: { token } });
+        if (!survey) return { kind: 'NOT_FOUND' as const };
+        if (survey.status === 'RESPONDED') return { kind: 'ALREADY_RESPONDED' as const };
+
+        if (survey.expiresAt.getTime() < Date.now()) {
+          await tx.csatSurvey.updateMany({
+            where: { id: survey.id, tenantId: survey.tenantId, status: { not: 'RESPONDED' } },
+            data: { status: 'EXPIRED' },
+          });
+          return { kind: 'EXPIRED' as const };
+        }
+
+        // Conditional update: a double-submit from an impatient customer must
+        // not overwrite the first answer or resurrect an expired survey.
+        const updated = await tx.csatSurvey.updateMany({
+          where: {
+            id: survey.id,
+            tenantId: survey.tenantId,
+            status: { in: ['PENDING', 'SENT'] },
+            expiresAt: { gt: new Date() },
+          },
+          data: {
+            score,
+            comment: comment ?? null,
+            status: 'RESPONDED',
+            respondedAt: new Date(),
+          },
+        });
+        if (updated.count === 0) return { kind: 'ALREADY_RESPONDED' as const };
+
+        return { kind: 'OK' as const, tenantId: survey.tenantId, ticketId: survey.ticketId };
       });
-      if (updated.count === 0) return { ok: false as const, code: 'ALREADY_RESPONDED' as const };
+
+      if (outcome.kind !== 'OK') return { ok: false as const, code: outcome.kind };
 
       return {
         ok: true as const,
-        tenantId: survey.tenantId,
-        ticketId: survey.ticketId,
+        tenantId: outcome.tenantId,
+        ticketId: outcome.ticketId,
         score,
       };
     },

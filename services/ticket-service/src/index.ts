@@ -11,6 +11,7 @@ import {
 import rateLimit from '@fastify/rate-limit';
 import { NexusProducer } from '@nexus/kafka';
 import { getPrisma, getRawPrisma, tenantAls } from './prisma.js';
+import { createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
 import { createTicketsService } from './services/tickets.service.js';
 import { registerTicketRoutes } from './routes/tickets.routes.js';
 import { registerSlaRoutes } from './routes/sla.routes.js';
@@ -38,15 +39,28 @@ const app = await createService({
 });
 
 const prisma = getPrisma();
+/**
+ * Every request-path query goes through a client that binds
+ * `app.current_tenant_id` inside the transaction it runs in, so Postgres RLS
+ * policies have something to match. Without this the service, connected as the
+ * non-owner role, returns zero rows and fails every write (see
+ * packages/service-utils/src/tenant-scope.ts). The raw client stays for the
+ * cross-tenant SLA sweep below, which declares itself with runCrossTenant.
+ */
+const scopedPrisma = createTenantScopedClient(prisma);
 // Raw (non-tenant-extended) client for the cross-tenant SLA breach sweep.
 const rawPrisma = getRawPrisma() as unknown as typeof prisma;
 const producer = new NexusProducer('ticket-service');
-const tickets = createTicketsService(prisma, producer, rawPrisma);
+const tickets = createTicketsService(scopedPrisma, producer, rawPrisma);
 
 // Bridge Fastify request-context tenantId into Prisma tenant ALS (defense-in-depth).
 app.addHook('preHandler', async (request) => {
   const tenantId = (request as any).requestContext?.get('tenantId');
   if (tenantId) tenantAls.enterWith({ tenantId });
+  // Bind the same tenant for the RLS session, so the scoped client's
+  // transactions carry app.current_tenant_id.
+  const user = (request as any).user as { tenantId?: string; sub?: string } | undefined;
+  if (user?.tenantId) enterTenantScope({ tenantId: user.tenantId, userId: user.sub });
 });
 
 await app.register(rateLimit, {
@@ -70,9 +84,9 @@ await registerInternalPortalRoutes(app, prisma, tickets);
 // Service depth: CSAT capture + report, omnichannel queues/routing, and the
 // knowledge-base links on a ticket. CSAT's public respond route is authorised by
 // its unguessable token (see isPublicRoute in @nexus/service-utils).
-await registerCsatRoutes(app, tickets, createCsatService(prisma, rawPrisma));
-await registerQueueRoutes(app, createQueuesService(prisma));
-await registerArticleLinkRoutes(app, createArticleLinksService(prisma));
+await registerCsatRoutes(app, tickets, createCsatService(scopedPrisma, rawPrisma));
+await registerQueueRoutes(app, createQueuesService(scopedPrisma));
+await registerArticleLinkRoutes(app, createArticleLinksService(scopedPrisma));
 
 // Kafka producer is best-effort: if the broker is down we keep serving requests.
 try {

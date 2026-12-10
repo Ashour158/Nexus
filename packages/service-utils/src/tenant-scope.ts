@@ -86,7 +86,7 @@ const MODEL_OPERATIONS = new Set([
 /** Raw SQL entry points: wrapped as well, so raw queries cannot escape the session. */
 const RAW_OPERATIONS = new Set(['$queryRaw', '$queryRawUnsafe', '$executeRaw', '$executeRawUnsafe']);
 
-/** Everything else is passed straight through (`$transaction`, `$connect`, `$disconnect`, ...). */
+/** Everything else is passed straight through (`$connect`, `$disconnect`, `$extends`, ...). */
 export interface TenantScopedClientOptions {
   /**
    * What to do when a query runs with no tenant in scope.
@@ -108,9 +108,13 @@ function isModelDelegate(value: unknown): boolean {
  * Wrap a Prisma client so every model and raw query runs inside a transaction
  * bound to the current tenant scope.
  *
- * The wrapped client is API-compatible for reads and writes; `$transaction` is
- * passed through untouched, so code that manages its own transaction keeps
- * working — it must then set the tenant itself with `withTenantSession`.
+ * `$transaction` is wrapped too. Code that opens its own transaction — a ticket
+ * create that needs a gapless per-tenant counter, for example — gets the tenant
+ * bound as the first statement inside that transaction, so the statements the
+ * caller runs through `tx` see `app.current_tenant_id`. Passing the user's
+ * `$transaction` straight through leaves that transaction unscoped: with RLS
+ * enforced, every write inside it fails with 42501 and every read comes back
+ * empty. (Found by tests/ticket-service/.../tenant-isolation.test.ts.)
  */
 export function createTenantScopedClient<T extends object>(
   prisma: T,
@@ -118,7 +122,8 @@ export function createTenantScopedClient<T extends object>(
 ): T {
   const onMissingTenant = options.onMissingTenant ?? 'throw';
   const raw = prisma as unknown as {
-    $transaction: (fn: (tx: any) => Promise<unknown>) => Promise<unknown>;
+    $transaction: (arg: unknown, ...rest: never[]) => Promise<unknown>;
+    $executeRawUnsafe: (sql: string) => Promise<unknown>;
   };
 
   /** Run one operation with the tenant bound, in its own transaction. */
@@ -132,7 +137,7 @@ export function createTenantScopedClient<T extends object>(
           `withCrossTenantSession() from @nexus/security (deliberate cross-tenant work).`
       );
     }
-    return raw.$transaction(async (tx) => {
+    return raw.$transaction(async (tx: any) => {
       for (const statement of buildTenantSessionSql(ctx)) {
         await tx.$executeRawUnsafe(statement);
       }
@@ -151,9 +156,42 @@ export function createTenantScopedClient<T extends object>(
       },
     });
 
+  /**
+   * Run a caller-managed transaction with the tenant bound inside it. The
+   * callback form gets the real transaction client, so every statement the
+   * caller makes through `tx` runs in the bound transaction; the array form
+   * gets the session statements prepended, which run before the batch.
+   */
+  const runTransaction = async (arg: unknown, ...rest: unknown[]) => {
+    const ctx = storage.getStore();
+    if (!ctx?.tenantId) {
+      if (onMissingTenant === 'unscoped') return raw.$transaction(arg as never, ...(rest as never[]));
+      throw new Error(
+        '$transaction ran with no tenant in scope. RLS is enforced for this connection, so ' +
+          'every statement in the transaction would fail. Bind a tenant with runInTenantScope() ' +
+          '(request paths) or withCrossTenantSession() from @nexus/security (deliberate cross-tenant work).'
+      );
+    }
+    const statements = buildTenantSessionSql(ctx);
+    if (typeof arg === 'function') {
+      return raw.$transaction(async (tx: any) => {
+        for (const statement of statements) await tx.$executeRawUnsafe(statement);
+        return (arg as (tx: any) => Promise<unknown>)(tx);
+      }, ...(rest as never[]));
+    }
+    if (Array.isArray(arg)) {
+      const sessionOps = statements.map((statement) => raw.$executeRawUnsafe(statement));
+      return raw.$transaction([...sessionOps, ...arg] as never, ...(rest as never[]));
+    }
+    return raw.$transaction(arg as never, ...(rest as never[]));
+  };
+
   return new Proxy(prisma as Record<string | symbol, unknown>, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
+      if (prop === '$transaction' && typeof value === 'function') {
+        return (arg: unknown, ...rest: unknown[]) => runTransaction(arg, ...rest);
+      }
       if (typeof prop === 'string' && RAW_OPERATIONS.has(prop) && typeof value === 'function') {
         return (first: unknown, ...rest: unknown[]) =>
           scoped(prop, (tx) => tx[prop](first, ...rest));

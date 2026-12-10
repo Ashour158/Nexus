@@ -188,7 +188,7 @@ describe('createDeal', () => {
     ).rejects.toBeInstanceOf(BusinessRuleError);
   });
 
-  it('publishes deal.created Kafka event on success', async () => {
+  it('does not publish deal.created itself: the outbox write owns that event', async () => {
     primeOk(ctx.prisma);
 
     await ctx.service.createDeal(TENANT, {
@@ -201,13 +201,14 @@ describe('createDeal', () => {
       currency: 'USD',
     } as never);
 
-    expect(ctx.producer.publish).toHaveBeenCalledTimes(1);
-    const [topic, event] = ctx.producer.publish.mock.calls[0];
-    expect(topic).toContain('deals');
-    expect(event.type).toBe('deal.created');
-    expect(event.tenantId).toBe(TENANT);
-    expect(event.payload.dealId).toBe('deal_1');
-    expect(event.payload.amount).toBe(100_000);
+    // `deal.created` comes from the Prisma extension's outbox write for the same
+    // insert (prisma.ts MODEL_TOPIC_MAP Deal -> TOPICS.DEALS). A second publish
+    // here made every consumer see the creation twice, once with `payload.dealId`
+    // and once with only the canonical row's `id`.
+    const dealCreated = ctx.producer.publish.mock.calls.filter(
+      ([, event]: [string, { type?: string }]) => event?.type === 'deal.created'
+    );
+    expect(dealCreated).toHaveLength(0);
   });
 
   it('sets probability from stage default when not provided', async () => {

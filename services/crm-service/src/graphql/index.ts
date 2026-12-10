@@ -33,10 +33,51 @@ export function registerGraphQL(fastify: FastifyInstance, prisma: CrmPrisma) {
     },
   });
 
+  // The body has to survive both parsers. graphql-yoga's node adapter builds its
+  // Request from req.raw, and Fastify's JSON content-type parser has already
+  // drained that stream into req.body, so a JSON POST to /graphql answered 400
+  // "POST body sent invalid JSON" before any resolver ran: every GraphQL mutation
+  // in every service was unreachable. This tee copies the chunks onto req.rawBody
+  // as they stream past without consuming them, so Fastify's parser still sees the
+  // same stream and req.body is unchanged for every other route.
+  fastify.addHook('preParsing', (request, _reply, payload, done) => {
+    if (!(request.raw.url ?? '').split('?')[0].endsWith('/graphql')) {
+      done(null, payload);
+      return;
+    }
+    const chunks: Buffer[] = [];
+    payload.on('data', (chunk: Buffer) => {
+      chunks.push(Buffer.from(chunk));
+    });
+    payload.on('end', () => {
+      (request as unknown as { rawBody?: Buffer }).rawBody = Buffer.concat(chunks);
+    });
+    payload.on('error', (err: Error) => done(err));
+    done(null, payload);
+  });
+
   fastify.route({
     url: '/graphql',
     method: ['POST', 'GET', 'OPTIONS'],
     handler: async (req, reply) => {
+      // Hand yoga the body the tee captured. Falls through to the node adapter for
+      // GET and for any request that carries no body.
+      const rawBody = (req as unknown as { rawBody?: Buffer }).rawBody;
+      if (req.method === 'POST' && rawBody && rawBody.length > 0) {
+        const headers = new Headers();
+        for (const [key, value] of Object.entries(req.headers as Record<string, unknown>)) {
+          if (typeof value === 'string') headers.set(key, value);
+          else if (Array.isArray(value)) headers.set(key, value.join(', '));
+        }
+        const url = `${req.protocol}://${req.headers.host ?? 'localhost'}${req.raw.url}`;
+        const yogaRequest = new Request(url, { method: req.method, headers, body: new Uint8Array(rawBody) });
+        const response = await yoga.handleRequest(yogaRequest, { request: yogaRequest });
+        reply.status(response.status);
+        response.headers.forEach((value: string, key: string) => {
+          void reply.header(key, value);
+        });
+        return reply.send(response.body);
+      }
       const response = await yoga.handleNodeRequestAndResponse(req.raw, reply.raw);
       reply.status(response.status);
       for (const [key, value] of response.headers) {

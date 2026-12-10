@@ -38,13 +38,13 @@ export function registerCalendarRoutes(app: FastifyInstance, deps: ServiceDeps) 
   app.get('/records/:entity/:recordId/events', async (req, reply) => {
     const tenantId = tenantOf(req);
     const { entity, recordId } = req.params as { entity: string; recordId: string };
-    if (!['deal', 'contact', 'account'].includes(entity)) {
-      return fail(reply, 400, 'VALIDATION_ERROR', 'entity must be one of deal, contact, account.');
+    if (!['deal', 'contact', 'account', 'activity'].includes(entity)) {
+      return fail(reply, 400, 'VALIDATION_ERROR', 'entity must be one of deal, contact, account, activity.');
     }
     const q = req.query as { from?: string; to?: string };
     return eventsForRecord(prisma, {
       tenantId,
-      entity: entity as 'deal' | 'contact' | 'account',
+      entity: entity as 'deal' | 'contact' | 'account' | 'activity',
       recordId,
       from: parseDate(q.from) ?? undefined,
       to: parseDate(q.to) ?? undefined,
@@ -65,6 +65,7 @@ export function registerCalendarRoutes(app: FastifyInstance, deps: ServiceDeps) 
       dealId?: string | null;
       contactId?: string | null;
       accountId?: string | null;
+      activityId?: string | null;
       force?: boolean;
     };
     if (!body.userId || !body.subject) return fail(reply, 400, 'VALIDATION_ERROR', 'userId and subject are required.');
@@ -99,6 +100,7 @@ export function registerCalendarRoutes(app: FastifyInstance, deps: ServiceDeps) 
       dealId: body.dealId ?? null,
       contactId: body.contactId ?? null,
       accountId: body.accountId ?? null,
+      activityId: body.activityId ?? null,
     });
     return reply.code(201).send(created);
   });
@@ -178,6 +180,6 @@ export function registerCalendarRoutes(app: FastifyInstance, deps: ServiceDeps) 
     if (!conn) return fail(reply, 404, 'NOT_CONNECTED', 'No calendar connection found for this user.');
     const from = parseDate(body.from) ?? new Date(Date.now() - 7 * 86_400_000);
     const to = parseDate(body.to) ?? new Date(Date.now() + 30 * 86_400_000);
-    return pullCalendar(prisma, deps.calendarProviderFor(conn as any), conn as any, { from, to }, deps.resolveRecord);
+    return pullCalendar(prisma, deps.calendarProviderFor(conn as any), conn as any, { from, to }, deps.resolveRecord, deps.resolveActivity);
   });
 }

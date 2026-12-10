@@ -30,6 +30,7 @@ export interface TestContext {
 export async function makeTestApp(
   options: {
     resolveRecord?: ServiceDeps['resolveRecord'];
+    resolveActivity?: ServiceDeps['resolveActivity'];
     mail?: StubMailProvider;
     calendar?: StubCalendarProvider;
     withConnection?: boolean;
@@ -54,6 +55,7 @@ export async function makeTestApp(
     mailProviderFor: () => mail,
     calendarProviderFor: () => calendar,
     resolveRecord: options.resolveRecord,
+    resolveActivity: options.resolveActivity,
     producer,
   };
 

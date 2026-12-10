@@ -35,7 +35,7 @@ export function registerSyncRoutes(app: FastifyInstance, deps: ServiceDeps) {
     const from = body.from ? new Date(body.from) : new Date(Date.now() - 7 * 86_400_000);
     const to = body.to ? new Date(body.to) : new Date(Date.now() + 30 * 86_400_000);
     try {
-      const result = await pullCalendar(prisma, deps.calendarProviderFor(conn as any), conn as any, { from, to }, deps.resolveRecord);
+      const result = await pullCalendar(prisma, deps.calendarProviderFor(conn as any), conn as any, { from, to }, deps.resolveRecord, deps.resolveActivity);
       return { success: true, data: result };
     } catch (err: any) {
       deps.log.error({ err: err?.message }, 'calendar sync failed');

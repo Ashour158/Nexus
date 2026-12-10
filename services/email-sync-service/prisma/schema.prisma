@@ -182,6 +182,9 @@ model CalendarEvent {
   dealId            String?
   contactId         String?
   accountId         String?
+  /// The CRM Activity this meeting belongs to. Set when a provider event matches
+  /// an activity's externalCalendarEventId, so the meeting shows on the activity.
+  activityId        String?
   source            String    @default("provider")
   externalUpdatedAt DateTime?
   createdAt         DateTime  @default(now())
@@ -192,4 +195,5 @@ model CalendarEvent {
   @@index([tenantId, dealId, startsAt], map: "calendar_event_tenant_deal_idx")
   @@index([tenantId, contactId, startsAt], map: "calendar_event_tenant_contact_idx")
   @@index([tenantId, userId, startsAt], map: "calendar_event_tenant_user_idx")
+  @@index([tenantId, activityId, startsAt], map: "calendar_event_tenant_activity_idx")
 }

@@ -5,6 +5,15 @@ export interface CalendarRecordResolver {
   (tenantId: string, email: string): Promise<{ contactId: string | null; dealId: string | null; accountId: string | null } | null>;
 }
 
+/**
+ * Resolve the CRM Activity that owns a provider event. The CRM stores the
+ * provider's event id on Activity.externalCalendarEventId when a meeting is
+ * pushed to the calendar, so a pulled event can be matched back to it.
+ */
+export interface CalendarActivityResolver {
+  (tenantId: string, event: { externalId: string; iCalUid: string | null; startsAt: Date; subject: string }): Promise<string | null>;
+}
+
 export interface CalendarConn {
   tenantId: string;
   userId: string;
@@ -17,6 +26,8 @@ export interface PullResult {
   created: number;
   updated: number;
   attached: number;
+  /** Events newly matched to a CRM activity. */
+  linkedToActivity: number;
 }
 
 function attendeeEmails(attendees: ProviderAttendee[]): string[] {
@@ -34,10 +45,11 @@ export async function pullCalendar(
   provider: CalendarProvider,
   conn: CalendarConn,
   window: { from: Date; to: Date },
-  resolveRecord?: CalendarRecordResolver
+  resolveRecord?: CalendarRecordResolver,
+  resolveActivity?: CalendarActivityResolver
 ): Promise<PullResult> {
   const events = await provider.listEvents(window);
-  const result: PullResult = { fetched: events.length, created: 0, updated: 0, attached: 0 };
+  const result: PullResult = { fetched: events.length, created: 0, updated: 0, attached: 0, linkedToActivity: 0 };
 
   for (const evt of events) {
     const existing = await prisma.calendarEvent.findUnique({
@@ -66,7 +78,19 @@ export async function pullCalendar(
     };
 
     if (existing) {
-      await prisma.calendarEvent.update({ where: { id: existing.id }, data: base });
+      // Backfill the activity link when the meeting was pushed to the calendar
+      // after the event was first pulled, or when the link was added later.
+      let activityId: string | null = existing.activityId ?? null;
+      if (!activityId && resolveActivity) {
+        activityId = await resolveActivity(conn.tenantId, {
+          externalId: evt.externalId,
+          iCalUid: evt.iCalUid,
+          startsAt: evt.startsAt,
+          subject: evt.subject,
+        }).catch(() => null);
+        if (activityId) result.linkedToActivity += 1;
+      }
+      await prisma.calendarEvent.update({ where: { id: existing.id }, data: { ...base, ...(activityId ? { activityId } : {}) } });
       result.updated += 1;
       continue;
     }
@@ -87,6 +111,17 @@ export async function pullCalendar(
     }
     if (links.contactId) result.attached += 1;
 
+    let activityId: string | null = null;
+    if (resolveActivity) {
+      activityId = await resolveActivity(conn.tenantId, {
+        externalId: evt.externalId,
+        iCalUid: evt.iCalUid,
+        startsAt: evt.startsAt,
+        subject: evt.subject,
+      }).catch(() => null);
+      if (activityId) result.linkedToActivity += 1;
+    }
+
     await prisma.calendarEvent.create({
       data: {
         tenantId: conn.tenantId,
@@ -98,6 +133,7 @@ export async function pullCalendar(
         contactId: links.contactId,
         dealId: links.dealId,
         accountId: links.accountId,
+        activityId,
         ...base,
       },
     });
@@ -117,7 +153,7 @@ export async function pushEventCreate(
   prisma: Db,
   provider: CalendarProvider,
   conn: CalendarConn,
-  input: EventWriteInput & { dealId?: string | null; contactId?: string | null; accountId?: string | null }
+  input: EventWriteInput & { dealId?: string | null; contactId?: string | null; accountId?: string | null; activityId?: string | null }
 ) {
   const created = await provider.createEvent(input);
   return prisma.calendarEvent.create({
@@ -142,6 +178,7 @@ export async function pushEventCreate(
       dealId: input.dealId ?? null,
       contactId: input.contactId ?? null,
       accountId: input.accountId ?? null,
+      activityId: input.activityId ?? null,
     },
   });
 }
@@ -185,9 +222,10 @@ export async function pushEventDelete(prisma: Db, provider: CalendarProvider, co
 /** Events attached to a record: a meeting shows on the contact and on the deal. */
 export async function eventsForRecord(
   prisma: Db,
-  opts: { tenantId: string; entity: 'deal' | 'contact' | 'account'; recordId: string; from?: Date; to?: Date; take?: number }
+  opts: { tenantId: string; entity: 'deal' | 'contact' | 'account' | 'activity'; recordId: string; from?: Date; to?: Date; take?: number }
 ) {
-  const field = opts.entity === 'deal' ? 'dealId' : opts.entity === 'contact' ? 'contactId' : 'accountId';
+  const field =
+    opts.entity === 'deal' ? 'dealId' : opts.entity === 'contact' ? 'contactId' : opts.entity === 'account' ? 'accountId' : 'activityId';
   const where: Record<string, unknown> = { tenantId: opts.tenantId, [field]: opts.recordId };
   if (opts.from) where.startsAt = { gte: opts.from };
   if (opts.to) where.endsAt = { lte: opts.to };

@@ -2,6 +2,7 @@ import type { MailProvider } from '../providers/mail.provider.js';
 import type { CalendarProvider } from '../providers/calendar.provider.js';
 import type { RecordResolver } from '../services/mail-sync.service.js';
 import type { EventPublisher } from '../services/comm-events.service.js';
+import type { CalendarActivityResolver } from '../services/calendar.service.js';
 import type { Db } from '../services/threading.service.js';
 
 export interface MailConn {
@@ -34,6 +35,8 @@ export interface ServiceDeps {
   mailProviderFor: (conn: MailConn) => MailProvider;
   calendarProviderFor: (conn: CalendarConnRow) => CalendarProvider;
   resolveRecord?: RecordResolver;
+  /** Maps a pulled provider event back to the CRM Activity that owns it. */
+  resolveActivity?: CalendarActivityResolver;
   /** Kafka producer for email events. Absent in tests that do not assert events. */
   producer?: EventPublisher | null;
 }

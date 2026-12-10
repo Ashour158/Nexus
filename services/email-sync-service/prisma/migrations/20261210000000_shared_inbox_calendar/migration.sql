@@ -91,6 +91,7 @@ CREATE TABLE "CalendarEvent" (
     "dealId" TEXT,
     "contactId" TEXT,
     "accountId" TEXT,
+    "activityId" TEXT,
     "source" TEXT NOT NULL DEFAULT 'provider',
     "externalUpdatedAt" TIMESTAMP(3),
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -117,3 +118,4 @@ CREATE INDEX "calendar_event_tenant_window_idx" ON "CalendarEvent"("tenantId", "
 CREATE INDEX "calendar_event_tenant_deal_idx" ON "CalendarEvent"("tenantId", "dealId", "startsAt");
 CREATE INDEX "calendar_event_tenant_contact_idx" ON "CalendarEvent"("tenantId", "contactId", "startsAt");
 CREATE INDEX "calendar_event_tenant_user_idx" ON "CalendarEvent"("tenantId", "userId", "startsAt");
+CREATE INDEX "calendar_event_tenant_activity_idx" ON "CalendarEvent"("tenantId", "activityId", "startsAt");

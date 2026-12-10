@@ -7,7 +7,7 @@ import { buildDatabaseUrl } from '@nexus/service-utils/db';
 import { NexusProducer } from '@nexus/kafka';
 import { buildApp } from './app.js';
 import { createFieldCrypto } from './lib/crypto.js';
-import { resolveContactByEmail, resolvePrimaryDealForContact } from './lib/crm-client.js';
+import { resolveActivityIdByExternalEvent, resolveContactByEmail, resolvePrimaryDealForContact } from './lib/crm-client.js';
 import { GmailProvider } from './providers/gmail.provider.js';
 import { GoogleCalendarProvider } from './providers/gcal.provider.js';
 import { StubMailProvider } from './providers/mail.provider.js';
@@ -94,6 +94,7 @@ const deps: ServiceDeps = {
     const dealId = await resolvePrimaryDealForContact(tenantId, resolved.contactId).catch(() => null);
     return { contactId: resolved.contactId, dealId, accountId: resolved.accountId ?? null };
   },
+  resolveActivity: (tenantId, event) => resolveActivityIdByExternalEvent(tenantId, event),
   producer,
 };
 
@@ -144,7 +145,7 @@ if (calPollMs > 0) {
       const from = new Date(Date.now() - 7 * 86_400_000);
       const to = new Date(Date.now() + 30 * 86_400_000);
       for (const c of conns) {
-        await pullCalendar(prisma as any, deps.calendarProviderFor(c as any), c as any, { from, to }, deps.resolveRecord).catch((err: any) =>
+        await pullCalendar(prisma as any, deps.calendarProviderFor(c as any), c as any, { from, to }, deps.resolveRecord, deps.resolveActivity).catch((err: any) =>
           app.log.warn({ err: err?.message, userId: c.userId }, 'poller: calendar sync failed')
         );
       }

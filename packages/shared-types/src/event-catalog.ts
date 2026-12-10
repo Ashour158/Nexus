@@ -143,7 +143,7 @@ export const EVENT_CONTRACTS = {
   'portal.engagement': { type: 'portal.engagement', topics: ['nexus.crm.activities'], version: 1, payload: 'envelope' },
   'quote.discount_request.created': { type: 'quote.discount_request.created', topics: ['nexus.finance.quotes'], version: 1, payload: 'envelope' },
   'record.reassigned': { type: 'record.reassigned', topics: ['nexus.crm.accounts', 'nexus.crm.contacts', 'nexus.crm.deals', 'nexus.crm.leads'], version: 1, payload: 'envelope' },
-  'records.bulk.reassigned': { type: 'records.bulk.reassigned', topics: ['records.bulk.reassigned'], version: 1, payload: 'typed' },
+  'records.bulk.reassigned': { type: 'records.bulk.reassigned', topics: ['nexus.crm.accounts', 'nexus.crm.contacts', 'nexus.crm.deals', 'nexus.crm.leads'], version: 1, payload: 'typed' },
   'sla.breached': { type: 'sla.breached', topics: ['nexus.automation.workflows'], version: 1, payload: 'envelope' },
   'subscription.activated': { type: 'subscription.activated', topics: ['nexus.finance.payments'], version: 1, payload: 'envelope' },
   'subscription.cancelled': { type: 'subscription.cancelled', topics: ['nexus.finance.payments'], version: 1, payload: 'envelope' },
@@ -167,7 +167,7 @@ export const EVENT_TYPES = Object.keys(EVENT_CONTRACTS) as KnownEventType[];
  * Topics that are registered in `TOPICS` (`@nexus/kafka`) plus the literal
  * topics that predate the catalogue.
  *
- * These five literals are real, in-use topic strings that are NOT registered in
+ * These four literals are real, in-use topic strings that are NOT registered in
  * `TOPICS`. They are carried here so the catalogue reflects what the wire
  * actually does, and so the contract test can tell an old literal apart from a
  * NEW unregistered topic (which fails the test). Each is a known piece of debt,
@@ -177,8 +177,6 @@ export const EVENT_TYPES = Object.keys(EVENT_CONTRACTS) as KnownEventType[];
  *     GDPR erasure consumers subscribe to that literal. Deliberate, documented
  *     at the publisher, and works — but it is not in `TOPICS`.
  *   - `data.ownership.transfer`: same shape, published by auth-service.
- *   - `records.bulk.reassigned`: crm-service publishes the bulk-reassign event
- *     on a topic named after the event; nothing subscribes to it today.
  *   - `nexus.knowledge.articles`: a real topic used by knowledge-service and
  *     subscribed to by search-service, simply never registered in `TOPICS`.
  */
@@ -186,7 +184,6 @@ export const LEGACY_LITERAL_TOPICS = [
   'gdpr.erasure.requested',
   'gdpr.export.requested',
   'data.ownership.transfer',
-  'records.bulk.reassigned',
   'nexus.knowledge.articles',
 ] as const;
 

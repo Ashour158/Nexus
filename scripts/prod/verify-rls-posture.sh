@@ -258,6 +258,62 @@ for i in "${!DB_URLS[@]}"; do
       else
         info "relay capability not proved: no relay password in the environment (the deploy always has one)"
       fi
+      # Denial, not capability. The relay's narrowness is one GRANT line in
+      # 20261210120300_relay_role.sql: SELECT and UPDATE on the outbox tables and
+      # nothing else anywhere. A gate that only asks the relay to read what it may
+      # read cannot notice that grant widening, and a widened relay is a second
+      # cross-tenant identity nobody designed. So ask it, over a real connection,
+      # for two things it must be refused, and fail when either one succeeds.
+      if [ -n "$RELAY_PASSWORD" ]; then
+        url_no_pw_relay="$(printf '%s' "$url" | sed -E 's#^([a-z]+://)[^/@]*@#\1#')"
+        other_tables="$(psql "$url" -X -q -A -t -v ON_ERROR_STOP=1 -c "
+          SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname <> 'OutboxMessage'")"
+        # Ticket first when this database has one, because it is the table a
+        # widened relay would reach first and the name the operator needs to
+        # see. Otherwise the first table the relay holds no SELECT on.
+        deny_table="$(psql "$url" -X -q -A -t -v ON_ERROR_STOP=1 -c "
+          SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname <> 'OutboxMessage'
+          ORDER BY (c.relname = 'Ticket') DESC,
+                   (NOT has_table_privilege('${RELAY_USER}', c.oid, 'SELECT')) DESC,
+                   c.relname
+          LIMIT 1")"
+        if [ -z "$deny_table" ]; then
+          if [ "${other_tables:-0}" -eq 0 ]; then
+            info "relay denial not proved here: this database has no table other than \"OutboxMessage\" to be refused on"
+          else
+            bad "${RELAY_USER} can SELECT every table in this database (${other_tables} besides the outbox); its grant is SELECT and UPDATE on the outbox tables only"
+            bad "  fix: narrow the grant in 20261210120300_relay_role.sql, then re-run scripts/db/apply-rls.sh"
+            FAILURES=$((FAILURES + 1))
+          fi
+        else
+          if deny_err="$(PGPASSWORD="$RELAY_PASSWORD" psql "$url_no_pw_relay" -U "$RELAY_USER" -X -q -A -t -c "SELECT count(*) FROM \"${deny_table}\"" 2>&1)"; then
+            bad "${RELAY_USER} read \"${deny_table}\", which it was never granted: the GRANT in 20261210120300_relay_role.sql has been widened"
+            bad "  a role that reads more than the outbox is a cross-tenant boundary nobody designed; narrow the grant, then re-run apply-rls.sh"
+            FAILURES=$((FAILURES + 1))
+          elif printf '%s' "$deny_err" | grep -q 'permission denied'; then
+            info "relay denial on \"${deny_table}\": SELECT refused with permission denied, as its grant requires"
+          else
+            bad "cannot prove ${RELAY_USER} is refused on \"${deny_table}\": the query failed for another reason: $(printf '%s' "$deny_err" | head -1)"
+            bad "  a check that cannot see the refusal is not a pass; read the error above"
+            FAILURES=$((FAILURES + 1))
+          fi
+        fi
+        # The outbox grant is SELECT and UPDATE. DELETE is the verb an
+        # over-broad grant would use to destroy another tenant's events, and
+        # WHERE false keeps the probe harmless if it is ever permitted.
+        if del_err="$(PGPASSWORD="$RELAY_PASSWORD" psql "$url_no_pw_relay" -U "$RELAY_USER" -X -q -A -t -c 'DELETE FROM "OutboxMessage" WHERE false' 2>&1)"; then
+          bad "${RELAY_USER} was allowed to DELETE from \"OutboxMessage\"; its grant is SELECT and UPDATE only"
+          bad "  fix: narrow the grant in 20261210120300_relay_role.sql, then re-run scripts/db/apply-rls.sh"
+          FAILURES=$((FAILURES + 1))
+        elif printf '%s' "$del_err" | grep -q 'permission denied'; then
+          info "relay denial on \"OutboxMessage\": DELETE refused with permission denied, as its SELECT, UPDATE grant requires"
+        else
+          bad "cannot prove ${RELAY_USER} is refused DELETE on \"OutboxMessage\": the statement failed for another reason: $(printf '%s' "$del_err" | head -1)"
+          FAILURES=$((FAILURES + 1))
+        fi
+      fi
     fi
   fi
 

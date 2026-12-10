@@ -32,6 +32,7 @@ import type { FinancePrisma } from '../prisma.js';
 import { createDiscountRequestsService } from '../services/discount-requests.service.js';
 import { createQuotesService } from '../services/quotes.service.js';
 import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
+import { verifyInternalServiceToken } from '@nexus/service-utils';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -120,9 +121,7 @@ const INVOICE_SAFE_SELECT = {
 } as const;
 
 function verifyServiceToken(req: FastifyRequest): boolean {
-  const token = req.headers['x-service-token'];
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  return Boolean(expected && token === expected);
+  return verifyInternalServiceToken(req.headers['x-service-token']);
 }
 
 function unauthorized(reply: FastifyReply, requestId: string) {

@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { CrmPrisma } from '../prisma.js';
+import { verifyInternalServiceToken } from '@nexus/service-utils';
 
 /**
  * Search reindex sources — the authoritative read side of search-service's
@@ -32,9 +33,7 @@ const DEFAULT_LIMIT = 500;
 const MAX_LIMIT = 1000;
 
 function verifyServiceToken(req: FastifyRequest): boolean {
-  const token = req.headers['x-service-token'];
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  return Boolean(expected && token === expected);
+  return verifyInternalServiceToken(req.headers['x-service-token']);
 }
 
 function unauthorized(reply: FastifyReply, requestId: string) {

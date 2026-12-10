@@ -61,12 +61,18 @@ function evaluateConditions(
 
 export async function startTriggerConsumer(
   prisma: WorkflowPrisma,
-  producer: NexusProducer
+  producer: NexusProducer,
+  log?: { info?: (obj: unknown, msg?: string) => void; warn?: (obj: unknown, msg?: string) => void }
 ): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('workflow-service.triggers');
   const executions = createExecutionsService(prisma, producer);
 
-  const onEvent = async (event: { type: string; tenantId: string; payload: Record<string, unknown> }) => {
+  const onEvent = async (event: {
+    type: string;
+    tenantId: string;
+    eventId?: string;
+    payload: Record<string, unknown>;
+  }) => {
     const active = await prisma.workflowTemplate.findMany({
       where: { tenantId: event.tenantId, trigger: event.type, isActive: true },
       select: { id: true, triggerConditions: true },
@@ -76,12 +82,30 @@ export async function startTriggerConsumer(
       if (!evaluateConditions(wf.triggerConditions, event.payload)) {
         continue;
       }
-      const execution = await executions.createExecution(
+      // Idempotent per (workflow, event id): a redelivered, replayed or
+      // crash-retried event must not start a second execution. The guard is the
+      // unique index on WorkflowExecution — durable, unlike the in-process
+      // idempotency cache, which is empty after a restart. See
+      // createExecutionForEvent for why the claim lives in the execution row.
+      const execution = await executions.createExecutionForEvent(
         event.tenantId,
         wf.id,
         event.type,
-        event.payload
+        event.payload,
+        event.eventId
       );
+      if (!execution) {
+        log?.info?.(
+          {
+            eventId: event.eventId,
+            eventType: event.type,
+            tenantId: event.tenantId,
+            workflowId: wf.id,
+          },
+          'Trigger consumer: event already started an execution for this workflow; skipping'
+        );
+        continue;
+      }
       await executions.runExecution(execution.id);
     }
   };
@@ -120,6 +144,7 @@ export async function startTriggerConsumer(
   const onCustomButtonWorkflowTrigger = async (event: {
     type: string;
     tenantId: string;
+    eventId?: string;
     payload: Record<string, unknown>;
   }) => {
     const workflowId = event.payload.workflowId;
@@ -130,12 +155,16 @@ export async function startTriggerConsumer(
     });
     // Unknown / cross-tenant / inactive workflow id — ack and drop.
     if (!wf) return;
-    const execution = await executions.createExecution(
+    // Same idempotency guard as the event-keyed path: one execution per
+    // (workflow, event id). A button press delivered twice must not run twice.
+    const execution = await executions.createExecutionForEvent(
       event.tenantId,
       wf.id,
       event.type,
-      event.payload
+      event.payload,
+      event.eventId
     );
+    if (!execution) return;
     await executions.runExecution(execution.id);
   };
   consumer.on('custom_button.workflow.trigger', onCustomButtonWorkflowTrigger);

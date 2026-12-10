@@ -11,6 +11,8 @@ import { registerEscalationRulesRoutes } from './escalation-rules.routes.js';
 import { registerScoringRulesRoutes } from './scoring-rules.routes.js';
 import { registerThresholdAlertsRoutes } from './threshold-alerts.routes.js';
 import { registerDlqRoutes } from './dlq.routes.js';
+import { registerRunLogRoutes } from './run-log.routes.js';
+import { registerBuilderRoutes } from './builder.routes.js';
 
 export async function registerRoutes(
   app: FastifyInstance,
@@ -27,4 +29,6 @@ export async function registerRoutes(
   await registerScoringRulesRoutes(app, prisma);
   await registerThresholdAlertsRoutes(app, prisma);
   await registerDlqRoutes(app, prisma, producer);
+  await registerRunLogRoutes(app, prisma);
+  await registerBuilderRoutes(app);
 }

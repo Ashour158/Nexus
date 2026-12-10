@@ -48,12 +48,22 @@ AUTH_APP_URL="$(printf '%s' "$APP_URL" | sed -E 's#/[^/]+$##')/${AUTH_DB}"
 say "loading the ticket schema into ${DB} and installing the platform policies"
 TICKET_DATABASE_URL="$DB_URL" $PRISMA migrate deploy --schema services/ticket-service/prisma/schema.prisma >/dev/null
 psql "$DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
+# The removal migration follows immediately, because the line above installs the
+# cross-tenant disjunct into every policy it creates and this one takes it out.
+# A gate that stopped after the install would assert the shape this repository no
+# longer ships.
+psql "$DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261211180000_remove_cross_tenant_escape_hatch.sql >/dev/null
 
 say "loading the auth schema into ${AUTH_DB} and installing the platform policies"
 # `migrate deploy` since 20260428210000_create_sso_config was made idempotent:
 # the chain now applies from empty, which is also what the harness proves.
 AUTH_DATABASE_URL="$AUTH_DB_URL" $PRISMA migrate deploy --schema services/auth-service/prisma/schema.prisma >/dev/null
 psql "$AUTH_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
+# The removal migration follows immediately, because the line above installs the
+# cross-tenant disjunct into every policy it creates and this one takes it out.
+# A gate that stopped after the install would assert the shape this repository no
+# longer ships.
+psql "$AUTH_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261211180000_remove_cross_tenant_escape_hatch.sql >/dev/null
 psql "$AUTH_DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
 GRANT USAGE ON SCHEMA public TO ${APP_ROLE};
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${APP_ROLE};

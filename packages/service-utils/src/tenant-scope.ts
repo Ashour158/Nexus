@@ -7,8 +7,10 @@
  * that setting, so a service connected as the non-owner application role
  * (`nexus_app`, which is what docker-compose.prod.yml and scripts/prod/deploy.sh
  * configure) sees zero rows and fails every write: the policies are correct and
- * match nothing. `withTenantSession()` in @nexus/security can bind a transaction
- * to a tenant, but it had no callers outside its own test.
+ * match nothing. (@nexus/security used to carry a second implementation of this,
+ * `withTenantSession`, whose only caller was its own unit test; it was deleted
+ * rather than left beside this one, because two implementations of a binding and
+ * one green test is how a service ends up binding the one nothing reads.)
  *
  * HOW IT IS FIXED HERE
  *   runInTenantScope(ctx, fn)          put the request's tenant in AsyncLocalStorage
@@ -24,9 +26,12 @@
  * FAIL CLOSED
  * With no tenant in scope the scoped client throws instead of querying. A query
  * that silently returns nothing is a bug report; a query that silently returns
- * every tenant's rows is a breach. Background work that must span tenants calls
- * `withCrossTenantSession(prisma, reason, fn)` from @nexus/security, which sets
- * the documented escape hatch and leaves an audit trail in the call site.
+ * every tenant's rows is a breach. Background work that must span tenants needs a
+ * mechanism the database itself honours: a permissive policy bound to a dedicated
+ * role (the outbox relay's `nexus_relay`), or a SECURITY DEFINER function for the
+ * one read that has to span tenants. There is no flag: `app.cross_tenant` and the
+ * `nexus_cross_tenant()` policies that read it were removed, because a setting
+ * any application connection can set protects nothing.
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -133,8 +138,9 @@ export function createTenantScopedClient<T extends object>(
       if (onMissingTenant === 'unscoped') return run(prisma, { tenantId: '' });
       throw new Error(
         `${label} ran with no tenant in scope. RLS is enforced for this connection, so the query ` +
-          `would match nothing. Bind a tenant with runInTenantScope() (request paths) or ` +
-          `withCrossTenantSession() from @nexus/security (deliberate cross-tenant work).`
+          `would match nothing. Bind a tenant with runInTenantScope() (request paths). For ` +
+          `work that must span tenants, use a role-bound policy or a SECURITY DEFINER function: ` +
+          `there is no cross-tenant flag to set.`
       );
     }
     return raw.$transaction(async (tx: any) => {
@@ -169,7 +175,8 @@ export function createTenantScopedClient<T extends object>(
       throw new Error(
         '$transaction ran with no tenant in scope. RLS is enforced for this connection, so ' +
           'every statement in the transaction would fail. Bind a tenant with runInTenantScope() ' +
-          '(request paths) or withCrossTenantSession() from @nexus/security (deliberate cross-tenant work).'
+          '(request paths). For work that must span tenants, use a role-bound policy or a ' +
+          'SECURITY DEFINER function: there is no cross-tenant flag to set.'
       );
     }
     const statements = buildTenantSessionSql(ctx);

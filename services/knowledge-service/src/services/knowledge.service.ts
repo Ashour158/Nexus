@@ -235,5 +235,201 @@ export function createKnowledgeService(prisma: KnowledgePrisma, producer?: Nexus
         take: limit,
       });
     },
+
+    /**
+     * Full-text article search.
+     *
+     * Postgres ranks title+body+tags with `websearch_to_tsquery` (so an agent can
+     * type `smtp password -outlook` and get what they mean), and falls back to a
+     * substring scan when the tsquery finds nothing. The fallback matters in
+     * practice: partial words ("passw") and Arabic prefixes do not tokenise the
+     * way an English full-text index expects, and a knowledge base that returns
+     * an empty page for a near-miss is worse than a slower query.
+     *
+     * Tenant scoping is explicit in the SQL: `$queryRaw` bypasses the Prisma
+     * tenant extension, so every statement here pins `tenantId` itself.
+     */
+    async searchArticles(
+      tenantId: string,
+      params: {
+        q: string;
+        categoryId?: string | null;
+        status?: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
+        limit?: number;
+        offset?: number;
+      }
+    ) {
+      const q = params.q.trim();
+      const limit = Math.min(Math.max(params.limit ?? 20, 1), 100);
+      const offset = Math.max(params.offset ?? 0, 0);
+      const status = params.status ?? 'PUBLISHED';
+      const categoryId = params.categoryId ?? null;
+
+      if (q.length === 0) {
+        return { data: [], total: 0, mode: 'empty' as const, query: q };
+      }
+
+      // Full-text covers title + body only: `array_to_string(tags, ...)` is
+      // STABLE, so it cannot appear in the expression index that makes this
+      // query fast (see the 20261211090100_kb_search migration). A tag-only
+      // match therefore arrives through the substring fallback below, which
+      // reads tags directly.
+      const fullText = await prisma.$queryRaw<
+        Array<{
+          id: string;
+          rank: number;
+          snippet: string | null;
+          title: string;
+          slug: string;
+          categoryId: string | null;
+          tags: string[];
+          updatedAt: Date;
+        }>
+      >`
+        SELECT a."id" AS id,
+               ts_rank_cd(
+                 to_tsvector('simple', coalesce(a."title", '') || ' ' || coalesce(a."body", '')),
+                 websearch_to_tsquery('simple', ${q})
+               ) AS rank,
+               ts_headline('simple', a."body", websearch_to_tsquery('simple', ${q}),
+                           'MaxWords=28, MinWords=8, StartSel=**, StopSel=**') AS snippet,
+               a."title" AS title,
+               a."slug" AS slug,
+               a."categoryId" AS "categoryId",
+               a."tags" AS tags,
+               a."updatedAt" AS "updatedAt"
+        FROM "KbArticle" a
+        WHERE a."tenantId" = ${tenantId}
+          AND a."status"::text = ${status}
+          AND (${categoryId}::text IS NULL OR a."categoryId" = ${categoryId})
+          AND to_tsvector('simple', coalesce(a."title", '') || ' ' || coalesce(a."body", ''))
+              @@ websearch_to_tsquery('simple', ${q})
+        ORDER BY rank DESC, a."updatedAt" DESC
+        LIMIT ${limit} OFFSET ${offset}
+      `;
+
+      if (fullText.length > 0) {
+        return { data: fullText, total: fullText.length, mode: 'fulltext' as const, query: q };
+      }
+
+      const needle = `%${q.replace(/[%_\\]/g, (ch) => `\\${ch}`)}%`;
+      const substring = await prisma.$queryRaw<
+        Array<{
+          id: string;
+          rank: number;
+          snippet: string | null;
+          title: string;
+          slug: string;
+          categoryId: string | null;
+          tags: string[];
+          updatedAt: Date;
+        }>
+      >`
+        SELECT a."id" AS id,
+               0::float8 AS rank,
+               left(a."body", 240) AS snippet,
+               a."title" AS title,
+               a."slug" AS slug,
+               a."categoryId" AS "categoryId",
+               a."tags" AS tags,
+               a."updatedAt" AS "updatedAt"
+        FROM "KbArticle" a
+        WHERE a."tenantId" = ${tenantId}
+          AND a."status"::text = ${status}
+          AND (${categoryId}::text IS NULL OR a."categoryId" = ${categoryId})
+          AND (
+            a."title" ILIKE ${needle}
+            OR a."body" ILIKE ${needle}
+            OR array_to_string(a."tags", ' ') ILIKE ${needle}
+          )
+        ORDER BY a."updatedAt" DESC
+        LIMIT ${limit} OFFSET ${offset}
+      `;
+
+      return { data: substring, total: substring.length, mode: 'substring' as const, query: q };
+    },
+
+    /** Category tree with the article counts a browser needs in one call. */
+    async categoryTree(tenantId: string) {
+      const [categories, counts] = await Promise.all([
+        prisma.kbCategory.findMany({
+          where: { tenantId },
+          orderBy: [{ position: 'asc' }, { name: 'asc' }],
+        }),
+        prisma.kbArticle.groupBy({
+          by: ['categoryId'],
+          where: { tenantId, status: 'PUBLISHED' },
+          _count: { _all: true },
+        }),
+      ]);
+      const countByCategory = new Map<string, number>();
+      for (const row of counts) {
+        if (row.categoryId) countByCategory.set(row.categoryId, row._count._all);
+      }
+      const byId = new Map(
+        categories.map((category) => [
+          category.id,
+          {
+            id: category.id,
+            name: category.name,
+            icon: category.icon,
+            position: category.position,
+            parentCategoryId: category.parentCategoryId,
+            articleCount: countByCategory.get(category.id) ?? 0,
+            children: [] as unknown[],
+          },
+        ])
+      );
+      const roots: unknown[] = [];
+      for (const node of byId.values()) {
+        const parent = node.parentCategoryId ? byId.get(node.parentCategoryId) : null;
+        if (parent) parent.children.push(node);
+        else roots.push(node);
+      }
+      return roots;
+    },
+
+    /** Articles inside one category (and, optionally, its children). */
+    async listByCategory(
+      tenantId: string,
+      categoryId: string,
+      options: { includeChildren?: boolean; status?: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED'; limit?: number } = {}
+    ) {
+      const category = await prisma.kbCategory.findFirst({ where: { tenantId, id: categoryId } });
+      if (!category) return null;
+      let categoryIds = [categoryId];
+      if (options.includeChildren) {
+        const children = await prisma.kbCategory.findMany({
+          where: { tenantId, parentCategoryId: categoryId },
+          select: { id: true },
+        });
+        categoryIds = [categoryId, ...children.map((child) => child.id)];
+      }
+      const data = await prisma.kbArticle.findMany({
+        where: {
+          tenantId,
+          categoryId: { in: categoryIds },
+          status: options.status ?? 'PUBLISHED',
+        },
+        orderBy: { updatedAt: 'desc' },
+        take: Math.min(Math.max(options.limit ?? 50, 1), 200),
+      });
+      return { category, data };
+    },
+
+    /**
+     * Batch lookup used by other services (ticket-service hydrates the article
+     * titles attached to a ticket through this). Returns only the fields a
+     * caller needs to render a link, never the body.
+     */
+    async getArticleSummaries(tenantId: string, ids: string[]) {
+      const unique = [...new Set(ids.filter(Boolean))].slice(0, 200);
+      if (unique.length === 0) return [];
+      const articles = await prisma.kbArticle.findMany({
+        where: { tenantId, id: { in: unique } },
+        select: { id: true, title: true, slug: true, status: true, categoryId: true, updatedAt: true },
+      });
+      return articles;
+    },
   };
 }

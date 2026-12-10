@@ -1364,6 +1364,12 @@ model EnrichmentJob {
   confidence    Float?
   rawData       Json?
   appliedFields Json             @default("{}")
+  /// Field -> value before this run wrote it (null when the field was empty).
+  previousValues Json            @default("{}")
+  /// Fields deliberately not written, with the reason: field-permission,
+  /// already-populated or provider-empty. Recorded so "why is this blank" and
+  /// "why did enrichment skip the phone number" have answers on the row.
+  skippedFields  Json            @default("[]")
   errorMessage  String?
   deletedAt     DateTime?
   createdAt     DateTime         @default(now())

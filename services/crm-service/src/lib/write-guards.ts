@@ -247,6 +247,47 @@ export async function maskFieldPermissions<T extends Record<string, unknown>>(
 }
 
 /**
+ * Fields a SYSTEM writer must not touch.
+ *
+ * Enrichment, imports and automations write on behalf of nobody: there is no
+ * caller role to evaluate FieldPermission against. The safe reading is the union
+ * of every restriction the tenant has configured for the module — if ANY role is
+ * denied edit or denied read on a field, a background writer leaves that field
+ * alone. Populating a field that a role cannot see would push vendor data into a
+ * restricted column, and that disclosure cannot be undone by a later delete.
+ *
+ * FAIL-CLOSED, deliberately, unlike its siblings above: a UI write that fails
+ * open keeps the product usable, while a background job that fails open writes
+ * into columns it cannot prove are unrestricted. There is no user waiting on an
+ * enrichment job, so refusing to write and recording why is the cheap mistake.
+ *
+ * @throws GovernanceUnavailableError when the permission rows cannot be read.
+ */
+export async function getSystemWriteBlockedFields(
+  prisma: CrmPrisma,
+  tenantId: string,
+  objectType: string
+): Promise<Set<string>> {
+  let perms: Array<{ field: string; canEdit: boolean; canRead: boolean }>;
+  try {
+    perms = await prisma.fieldPermission.findMany({
+      where: { tenantId, module: objectType, deletedAt: null },
+      select: { field: true, canEdit: true, canRead: true },
+    });
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn('[write-guards] cannot read FieldPermission rows for a system write; refusing', err);
+    throw new GovernanceUnavailableError('field-permissions');
+  }
+
+  const blocked = new Set<string>();
+  for (const perm of perms) {
+    if (!perm.canEdit || !perm.canRead) blocked.add(perm.field);
+  }
+  return blocked;
+}
+
+/**
  * Returns the set of field names the caller may NOT read for `objectType`,
  * using the exact same DEFAULT-ALLOW, most-permissive-role-wins evaluation as
  * {@link maskFieldPermissions}. This is the companion helper for surfaces that

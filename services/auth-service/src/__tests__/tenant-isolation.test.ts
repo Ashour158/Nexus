@@ -44,6 +44,13 @@ function describeWithDb(name: string, url: string, fn: () => void): void {
   describe.skip(name, fn);
 }
 
+// PRECONDITION, stated because it cost sixteen hours to discover: this suite
+// needs row level security ENABLED on the tables it reads, not merely a policy
+// installed. `prisma migrate deploy` installs the policy and does not enable
+// RLS, so a database built that way reads every tenant's users and these tests
+// fail. CI runs scripts/db/apply-rls.sh against nexus_auth first, which is what
+// a deploy does; tests/tenant-isolation/policy-guard.test.ts asserts the same
+// invariant over the catalog.
 describeWithDb('auth email lookups under RLS', OWNER_URL && APP_URL, () => {
   let owner: PrismaClient;
   let appClient: PrismaClient;

@@ -1,0 +1,15 @@
+# Comparison sites that are allowed to exist outside the shared verifier.
+#
+# This list is not a ratchet and it must not grow by convenience. A comparison written
+# outside packages/service-utils/src/internal-service-token.ts is a second implementation:
+# it decides for itself what an unset token means, which is exactly how auth-service shipped
+# a gate that permitted every request when the variable was unset. Reads may remain in
+# scripts/internal-token-allowlist.txt and be ratcheted down; comparisons are zero here.
+#
+# Two exclusions exist, each with its own slice, and each reason says why it cannot simply
+# delegate today.
+#
+# Format: <path> | <reason> | <slice that removes it>
+services/auth-service/src/routes/internal.routes.ts | its own fail-closed slice owns this file, and the conversion rides with the shared-verifier adoption for auth-service rather than inside a refactor of it | nexus-auth-internal-token-failclosed-93a0959.sh
+services/comm-service/src/lib/http.ts | comm-service is out of scope by instruction; reported as a defect, not fixed | not scheduled, parent owns the decision
+services/comm-service/src/routes/internal-outbox.routes.ts | comm-service is out of scope by instruction; reported as a defect, not fixed | not scheduled, parent owns the decision

@@ -87,6 +87,37 @@ async function rotateTokens(refreshToken: string): Promise<RotatedPair> {
   return p;
 }
 
+/**
+ * True when a request path would land on a service's /api/v1/internal/* surface
+ * through the /bff rewrite or the /api proxy. Checks every segment, not just the
+ * one after the domain, so /bff/crm/contacts/../internal and deeper shapes are
+ * caught, and lowercases first because the upstream routers match
+ * case-insensitively.
+ */
+function isInternalPath(pathname: string): boolean {
+  // Check the raw path AND its decoded form: a percent-encoded separator
+  // (/bff/crm/internal%2Fcontacts) or an encoded letter (%69nternal) would slip
+  // past a segment split on the raw string, and Next does not decode before
+  // middleware runs. Malformed escapes keep the raw form only — the raw segment
+  // check still applies to it.
+  const candidates = [pathname];
+  try {
+    const decoded = decodeURIComponent(pathname);
+    if (decoded !== pathname) candidates.push(decoded);
+  } catch {
+    // Malformed escape sequence: fall through with the raw path.
+  }
+
+  for (const candidate of candidates) {
+    const segments = candidate.toLowerCase().split('/').filter(Boolean);
+    if (segments[0] !== 'bff' && segments[0] !== 'api') continue;
+    // Exact segment match, never a substring: /api/admin/audit/internal-operations
+    // is a real web route and must keep working, while /api/v1/internal is not.
+    if (segments.includes('internal')) return true;
+  }
+  return false;
+}
+
 const PUBLIC_PATHS = [
   '/login',
   '/register',
@@ -113,6 +144,20 @@ export async function middleware(request: NextRequest) {
   // never render it. /dashboard then runs the normal auth check below.
   if (pathname === '/') {
     return NextResponse.redirect(new URL('/dashboard', request.url));
+  }
+
+  // The next.config rewrites proxy /bff/<domain>/:path* straight onto
+  // /api/v1/:path* of the backing service, so a browser-reachable URL like
+  // /bff/crm/internal/contacts/by-email reaches crm-service's internal route.
+  // Those routes authenticate with the shared x-service-token header, which no
+  // browser holds — but any request that carries the secret would be served,
+  // and that secret grants every tenant. Nothing in the product calls an
+  // internal route from a browser, so refuse the path at the edge before the
+  // rewrite can forward it. Segment match, case-insensitive, because Express
+  // routes are case-insensitive by default (/bff/crm/INTERNAL/... would match
+  // upstream) and because a deeper segment would otherwise slip past.
+  if (isInternalPath(pathname)) {
+    return new NextResponse('Not Found', { status: 404 });
   }
 
   // The Next.js /api/* proxy handlers forward the incoming Authorization header

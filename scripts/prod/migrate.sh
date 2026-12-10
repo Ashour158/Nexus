@@ -186,7 +186,15 @@ run_one() {
   # tables, or Postgres would let it bypass row-level security.
   local app_url owner_url out rc
   app_url="$(dotenv_value "$var" "$NEXUS_ENV_FILE")"
-  owner_url="$(nexus_owner_url "$app_url")"
+  # errexit does not reach this assignment: run_one is called as `run_one "$svc"
+  # || FAILED=...`, and errexit is suppressed inside a function invoked in a ||
+  # list. Without a post-condition here, a refusal inside nexus_owner_url leaves
+  # OWNER_URL empty and the migration fails later as a connection error, which is
+  # the defect the guard exists to remove.
+  owner_url="$(nexus_owner_url "$app_url")" || {
+    fail "$svc: could not build the owner URL from $NEXUS_ENV_FILE, so this service was not migrated (the reason is above)"
+    return 1
+  }
 
   set +e
   out="$(nexus_compose run --rm --no-deps -T \

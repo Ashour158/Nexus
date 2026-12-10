@@ -81,8 +81,16 @@ AUTH_DATABASE_URL="postgresql://unused@127.0.0.1:1/unused" $PRISMA generate --sc
 }
 
 say "building the packages the suite imports"
-for pkg in shared-types security cache kafka queue outbox service-utils; do
-  (cd "packages/$pkg" && $TSC -p tsconfig.json >/dev/null)
+# Order matters: kafka imports @nexus/service-utils/request-context, so the
+# helper package has to be built before it. The loop reports the compiler's own
+# output on failure instead of swallowing it - a silent typecheck failure here
+# reads as a hung suite two steps later.
+for pkg in shared-types security cache service-utils kafka queue outbox validation domain-core; do
+  if ! (cd "packages/$pkg" && $TSC -p tsconfig.json >/tmp/tsc-$pkg.log 2>&1); then
+    printf 'typecheck failed in packages/%s:\n' "$pkg" >&2
+    cat "/tmp/tsc-$pkg.log" >&2
+    exit 1
+  fi
 done
 
 say "unit: the wiring (no database)"

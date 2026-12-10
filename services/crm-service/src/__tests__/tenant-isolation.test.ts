@@ -22,7 +22,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { PrismaClient } from '../../../../node_modules/.prisma/crm-client/index.js';
-import { createService, createTenantScopedClient, enterTenantScope, globalErrorHandler, runInTenantScope } from '@nexus/service-utils';
+import { createService, createTenantScopedClient, enterTenantScope, globalErrorHandler, runInTenantScope, runWithTenant } from '@nexus/service-utils';
 import { registerDealRoomRoutes } from '../routes/deal-room.routes.js';
 import { registerContactsRoutes } from '../routes/contacts.routes.js';
 import { registerDealsRoutes } from '../routes/deals.routes.js';
@@ -570,6 +570,29 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
     });
     expect(asA, 'a refused row must not exist').toEqual([]);
   });
+
+  // the consumer path
+  // A Kafka handler has no request. NexusConsumer binds the tenant from the event
+  // envelope around each handler with runWithTenant; this is that binding, and it
+  // has to reach the same client the routes use. The query below asks for another
+  // tenant's rows by id on purpose: the where clause is not what refuses it, the
+  // policy is, which is a claim the route cases cannot make.
+  it('a consumer bound to tenant B gets no rows for tenant A, even asking for them by tenant id', async () => {
+    const activity = await owner.activity.create({
+      data: { tenantId: 'tenant-a', ownerId: cuid(), type: 'CALL', subject: 'Keep me' } as never,
+    });
+
+    const asB = await runWithTenant('tenant-b', () =>
+      scoped.activity.findMany({ where: { tenantId: 'tenant-a' } } as never)
+    );
+    expect(asB, 'a consumer bound to tenant B must not see tenant A').toEqual([]);
+
+    const asA = await runWithTenant('tenant-a', () =>
+      scoped.activity.findMany({ where: { tenantId: 'tenant-a' } } as never)
+    );
+    expect(asA.length, 'the owning tenant must see its own row').toBe(1);
+    expect((asA[0] as { id: string }).id).toBe(activity.id);
+  }, 60_000);
 
   it("keeps tenant A's contact out of tenant B and tenant B's out of tenant A, through the routes", async () => {
     const accountA = await seedAccount('tenant-a', cuid());

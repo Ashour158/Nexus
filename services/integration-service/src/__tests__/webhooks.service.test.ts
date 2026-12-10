@@ -27,21 +27,25 @@ describe('integration webhooks', () => {
     const plainSecret = 'a'.repeat(64);
     const enc = crypto.encrypt(plainSecret);
 
+    const row = {
+      id: 'd1',
+      attemptCount: 1, // claimed: the claim increments the attempt counter
+      eventType: 'deal.created',
+      payload: { x: 1 },
+      idempotencyKey: 'sub_1:evt_1',
+      subscription: {
+        targetUrl: 'https://example.test/hook',
+        secret: enc,
+        isActive: true,
+      },
+    };
+
     const raw = {
       webhookDelivery: {
-        findMany: vi.fn().mockResolvedValue([
-          {
-            id: 'd1',
-            attemptCount: 0,
-            eventType: 'deal.created',
-            payload: { x: 1 },
-            subscription: {
-              targetUrl: 'https://example.test/hook',
-              secret: enc,
-              isActive: true,
-            },
-          },
-        ]),
+        findMany: vi.fn().mockResolvedValue([{ id: 'd1' }]),
+        // Atomic claim: this worker took the row.
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        findUnique: vi.fn().mockResolvedValue(row),
         update: vi.fn().mockResolvedValue({}),
       },
     };

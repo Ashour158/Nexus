@@ -105,3 +105,23 @@ groups:
         annotations:
           summary: 'Event-loop lag on {{ $labels.instance }}'
           description: 'p99 Node.js event-loop lag on {{ $labels.instance }} has exceeded 500ms for 10 minutes.'
+
+  - name: nexus-audit
+    rules:
+      # The audit trail is a compliance path, so a dropped or timed-out publish is
+      # a gap in the trail rather than a performance detail. Nothing else about a
+      # gap is visible: the customer's request still succeeds and the service
+      # still looks healthy, which is why this alerts on any loss at all instead
+      # of on a rate. `instance` comes from the scrape target, so the alert names
+      # the process that lost the events.
+      - alert: NexusAuditEventsLost
+        expr: |
+          sum by (instance, outcome) (
+            rate(nexus_audit_events_total{job="nexus-services",outcome=~"dropped|timed_out|failed"}[5m])
+          ) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Audit trail is losing events on {{ $labels.instance }} ({{ $labels.outcome }})'
+          description: '{{ $labels.instance }} has lost audit events for a minute ({{ $value | humanize }}/s, outcome {{ $labels.outcome }}). Requests still succeed, so this is the only signal that the trail has a gap.'

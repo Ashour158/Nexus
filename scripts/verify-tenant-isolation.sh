@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+#
+# Verify tenant isolation: the plumbing that binds each query to a tenant, and
+# the proof that tenant A cannot read or write tenant B's row.
+#
+# USAGE
+#   NEXUS_VERIFY_ADMIN_DATABASE_URL=postgresql://user:pass@host:5432/postgres \
+#     scripts/verify-tenant-isolation.sh
+#
+# The admin URL needs CREATE DATABASE and CREATE ROLE. Nothing here touches an
+# application database: it creates nexus_verify_isolation and a login role
+# nexus_isolation_probe, and leaves both for inspection.
+#
+set -euo pipefail
+
+ADMIN_URL="${NEXUS_VERIFY_ADMIN_DATABASE_URL:-postgresql://postgres@127.0.0.1:5432/postgres}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+PRISMA="node ${ROOT}/node_modules/.pnpm/prisma@5.22.0/node_modules/prisma/build/index.js"
+VITEST="node ${ROOT}/node_modules/.pnpm/vitest@1.6.1_@types+node@20.19.39_jsdom@24.1.0_terser@5.46.2/node_modules/vitest/vitest.mjs"
+TSC="node ${ROOT}/node_modules/typescript/bin/tsc"
+DB=nexus_verify_isolation
+APP_ROLE=nexus_isolation_probe
+APP_PASSWORD=probe-password
+
+say() { printf '\n=== %s\n' "$*"; }
+
+say "checking the admin connection"
+psql "$ADMIN_URL" -tAc 'SELECT version();' >/dev/null
+
+say "recreating ${DB}"
+psql "$ADMIN_URL" -c "DROP DATABASE IF EXISTS \"${DB}\" WITH (FORCE);" >/dev/null
+psql "$ADMIN_URL" -c "CREATE DATABASE \"${DB}\";" >/dev/null
+
+DB_URL="${ADMIN_URL%/*}/${DB}"
+# Same host and port, application role credentials.
+APP_URL="$(printf '%s' "$ADMIN_URL" | sed -E "s#^(postgres(ql)?://)[^@/]+@#\\1${APP_ROLE}:${APP_PASSWORD}@#")"
+APP_URL="${APP_URL%/*}/${DB}"
+
+say "generating the Prisma client the suite imports"
+$PRISMA generate --schema services/ticket-service/prisma/schema.prisma >/dev/null 2>&1 || true
+[ -d node_modules/.prisma/ticket-client ] || {
+  printf 'no Prisma client at node_modules/.prisma/ticket-client; run pnpm install && pnpm db:generate\n' >&2
+  exit 1
+}
+
+say "building the packages the suite imports"
+for pkg in shared-types security cache kafka queue outbox service-utils; do
+  (cd "packages/$pkg" && $TSC -p tsconfig.json >/dev/null)
+done
+
+say "unit: the wiring (no database)"
+(cd packages/service-utils && $VITEST run src/__tests__/tenant-scope.test.ts)
+
+say "database: isolation in both directions, with the negative control"
+export NEXUS_TEST_ISOLATION_DATABASE_URL="$DB_URL"
+export NEXUS_TEST_ISOLATION_APP_DATABASE_URL="$APP_URL"
+export NEXUS_TEST_ISOLATION_APP_PASSWORD="$APP_PASSWORD"
+(cd tests/tenant-isolation && $VITEST run)
+
+say "tenant isolation suites passed"

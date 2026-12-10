@@ -1,0 +1,138 @@
+/**
+ * Unit tests for the tenant scope: the wiring, without a database.
+ *
+ * The database behaviour (a policy matching nothing without the setting) is
+ * proven in tests/tenant-isolation/isolation.test.ts against a real Postgres.
+ * What is proven here is the part a real database cannot show: that every model
+ * and raw operation is routed through a transaction that sets the tenant first,
+ * and that a query with no tenant in scope is refused instead of run.
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  createTenantScopedClient,
+  currentTenantScope,
+  enterTenantScope,
+  runInTenantScope,
+} from '../tenant-scope.js';
+
+interface Recorded {
+  statements: string[];
+  delegateCalls: string[];
+  transactions: number;
+}
+
+/**
+ * A Prisma-shaped double: `$transaction(fn)` hands `fn` a client whose delegate
+ * and raw methods record what they were called with.
+ */
+function fakePrisma(recorded: Recorded) {
+  const tx = {
+    $executeRawUnsafe: async (sql: string) => {
+      recorded.statements.push(sql);
+      return 1;
+    },
+    $queryRawUnsafe: async (sql: string, ...values: unknown[]) => {
+      recorded.statements.push(`raw:${sql}`);
+      return [{ ok: true, values }];
+    },
+    probe: {
+      findMany: async (args: unknown) => {
+        recorded.delegateCalls.push(`probe.findMany:${JSON.stringify(args)}`);
+        return [{ id: 'row-1' }];
+      },
+      create: async (args: unknown) => {
+        recorded.delegateCalls.push(`probe.create:${JSON.stringify(args)}`);
+        return { id: 'row-2' };
+      },
+    },
+  };
+  return {
+    $transaction: async (fn: (client: unknown) => Promise<unknown>) => {
+      recorded.transactions += 1;
+      return fn(tx);
+    },
+    probe: {
+      findMany: async () => {
+        recorded.delegateCalls.push('probe.findMany:UNSCOPED');
+        return [{ id: 'unscoped' }];
+      },
+      create: async () => {
+        recorded.delegateCalls.push('probe.create:UNSCOPED');
+        return { id: 'unscoped' };
+      },
+    },
+    $queryRawUnsafe: async (sql: string) => {
+      recorded.statements.push(`raw:UNSCOPED:${sql}`);
+      return [];
+    },
+    $executeRawUnsafe: async (sql: string) => {
+      recorded.statements.push(`exec:UNSCOPED:${sql}`);
+      return 0;
+    },
+    $connect: async () => undefined,
+  } as never;
+}
+
+const emptyRecord = (): Recorded => ({ statements: [], delegateCalls: [], transactions: 0 });
+
+describe('tenant scope', () => {
+  it('binds the tenant before every model query, in its own transaction', async () => {
+    const recorded = emptyRecord();
+    const client = createTenantScopedClient(fakePrisma(recorded)) as any;
+
+    const rows = await runInTenantScope({ tenantId: 'tenant-a', userId: 'user-1' }, () =>
+      client.probe.findMany({ where: { id: 'x' } })
+    );
+
+    expect(rows).toEqual([{ id: 'row-1' }]);
+    expect(recorded.transactions).toBe(1);
+    expect(recorded.statements[0]).toContain("set_config('app.current_tenant_id', 'tenant-a', true)");
+    expect(recorded.statements[1]).toContain("set_config('app.current_user_id', 'user-1', true)");
+    // The delegate ran on the transaction client, not the raw client.
+    expect(recorded.delegateCalls).toEqual(['probe.findMany:{"where":{"id":"x"}}']);
+  });
+
+  it('binds the tenant for raw SQL too, so a raw query cannot escape the session', async () => {
+    const recorded = emptyRecord();
+    const client = createTenantScopedClient(fakePrisma(recorded)) as any;
+
+    await runInTenantScope({ tenantId: 'tenant-b' }, () =>
+      client.$queryRawUnsafe('SELECT 1 FROM "Probe"')
+    );
+
+    expect(recorded.transactions).toBe(1);
+    expect(recorded.statements[0]).toContain("set_config('app.current_tenant_id', 'tenant-b', true)");
+    expect(recorded.statements[1]).toBe('raw:SELECT 1 FROM "Probe"');
+  });
+
+  it('refuses a query with no tenant in scope instead of running it unscoped', async () => {
+    const recorded = emptyRecord();
+    const client = createTenantScopedClient(fakePrisma(recorded)) as any;
+
+    await expect(client.probe.findMany()).rejects.toThrow(/no tenant in scope/i);
+    expect(recorded.transactions).toBe(0);
+    expect(recorded.delegateCalls).toEqual([]);
+  });
+
+  it('passes through to the raw client only when explicitly allowed', async () => {
+    const recorded = emptyRecord();
+    const client = createTenantScopedClient(fakePrisma(recorded), { onMissingTenant: 'unscoped' }) as any;
+
+    const rows = await client.probe.findMany();
+    expect(rows).toEqual([{ id: 'unscoped' }]);
+    expect(recorded.transactions).toBe(0);
+  });
+
+  it('keeps the tenant in the async context a hook would leave behind', () => {
+    enterTenantScope({ tenantId: 'tenant-c' });
+    expect(currentTenantScope()).toEqual({ tenantId: 'tenant-c' });
+  });
+
+  it('escapes a quote in the tenant id rather than breaking the statement', async () => {
+    const recorded = emptyRecord();
+    const client = createTenantScopedClient(fakePrisma(recorded)) as any;
+    await runInTenantScope({ tenantId: "tenant'x" }, () => client.probe.findMany());
+    expect(recorded.statements[0]).toContain("'tenant''x'");
+  });
+});

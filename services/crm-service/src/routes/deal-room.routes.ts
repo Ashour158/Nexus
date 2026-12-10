@@ -25,30 +25,49 @@ function newRoomSlug(): string {
   return randomBytes(16).toString('hex');
 }
 
-export async function registerDealRoomRoutes(app: FastifyInstance, prisma: CrmPrisma): Promise<void> {
+export async function registerDealRoomRoutes(
+  app: FastifyInstance,
+  prisma: CrmPrisma,
+  /**
+   * Raw (unscoped) client, used only by the public viewer below. The buyer
+   * clicks a link and has no account and no tenant, so the unguessable slug is
+   * the credential: the lookup binds app.deal_room_slug inside one transaction
+   * and the policy in 20261211140000_deal_room_public_slug admits exactly that
+   * one row. Everything else in this file runs on the scoped client.
+   */
+  rawPrisma: CrmPrisma = prisma
+): Promise<void> {
   /** Public viewer — JWT skipped via `isPublicRoute` when published */
   app.get('/api/v1/deal-rooms/:slug/public', async (request, reply) => {
     const { slug } = request.params as { slug: string };
-    const found = await prisma.dealRoom.findUnique({
-      where: { slug },
-      include: {
-        items: { orderBy: { position: 'asc' } },
-        documents: { orderBy: { createdAt: 'desc' } },
-        deal: { select: { name: true } },
-      },
+    // No tenant is known here, so the tenant_isolation policy cannot match. Bind
+    // the slug inside this one transaction: the deal_room_public_slug policy
+    // admits exactly the room whose slug equals it, and nothing else.
+    const room = await rawPrisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(`SELECT set_config('app.deal_room_slug', $1, true)`, slug);
+      // Decide published-ness BEFORE reading anything the room hangs off. The
+      // policies that admit the deal, the documents and the items also require
+      // the room to be published, so reading them first turns a draft room into
+      // a 500 (a required relation comes back null) instead of the 404 the
+      // handler means to return.
+      const found = await tx.dealRoom.findUnique({
+        where: { slug },
+        select: { id: true, isPublished: true },
+      });
+      if (!found || !found.isPublished) return null;
+      return tx.dealRoom.update({
+        where: { id: found.id },
+        data: { viewCount: { increment: 1 }, lastViewedAt: new Date() },
+        include: {
+          items: { orderBy: { position: 'asc' } },
+          documents: { orderBy: { createdAt: 'desc' } },
+          deal: { select: { name: true } },
+        },
+      });
     });
-    if (!found || !found.isPublished) {
+    if (!room) {
       return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Deal room not found or not published', requestId: request.id } });
     }
-    const room = await prisma.dealRoom.update({
-      where: { id: found.id },
-      data: { viewCount: { increment: 1 }, lastViewedAt: new Date() },
-      include: {
-        items: { orderBy: { position: 'asc' } },
-        documents: { orderBy: { createdAt: 'desc' } },
-        deal: { select: { name: true } },
-      },
-    });
     return reply.send({ success: true, data: room });
   });
 

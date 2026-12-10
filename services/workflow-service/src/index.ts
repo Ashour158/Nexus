@@ -101,7 +101,7 @@ let automationDlqReplayConsumer: Awaited<ReturnType<typeof startAutomationDlqRep
 let recordScoringConsumer: Awaited<ReturnType<typeof startRecordScoringConsumer>> | null = null;
 try {
   await producer.connect();
-  await startTriggerConsumer(prisma, producer);
+  await startTriggerConsumer(prisma, producer, app.log);
   // Cross-module automation-rules consumer — fail-open, isolated from the others.
   try {
     automationConsumer = await startAutomationConsumer(prisma, producer);

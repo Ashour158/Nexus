@@ -1,0 +1,219 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+/**
+ * Defect 2 (audit at 37a3505): the analytics consumer wrote
+ * `deal_id: String(p.dealId ?? '')`, so the outbox copy of `deal.created` — whose
+ * payload is the raw Deal row and therefore has `id`, not `dealId` — landed as a
+ * row with an empty `deal_id`. Every report joined on deal_id then saw a phantom
+ * deal and none of the real one.
+ *
+ * These tests drive the REAL handler that `startAnalyticsConsumer` registers and
+ * assert on the rows it writes. Stood in for: the Kafka transport (no broker in
+ * a unit test) and ClickHouse (the client stand-in records what was inserted);
+ * the currency converter is stubbed so the test does not call finance-service.
+ */
+
+const kafka = vi.hoisted(() => {
+  type Handler = (event: unknown, raw?: unknown) => Promise<void>;
+
+  class FakeNexusConsumer {
+    static instances: FakeNexusConsumer[] = [];
+    handlers = new Map<string, Handler[]>();
+
+    constructor(public readonly groupId: string) {
+      FakeNexusConsumer.instances.push(this);
+    }
+
+    on(eventType: string, handler: Handler): this {
+      const list = this.handlers.get(eventType) ?? [];
+      list.push(handler);
+      this.handlers.set(eventType, list);
+      return this;
+    }
+
+    async subscribe(): Promise<void> {}
+
+    async start(): Promise<void> {}
+
+    async disconnect(): Promise<void> {}
+
+    /** Deliver one event the way NexusConsumer.processMessage dispatches it. */
+    async deliver(event: { type: string } & Record<string, unknown>): Promise<void> {
+      for (const handler of this.handlers.get(event.type) ?? []) {
+        await handler(event, { offset: '0' });
+      }
+    }
+  }
+
+  return { FakeNexusConsumer };
+});
+
+vi.mock('@nexus/kafka', () => ({
+  NexusConsumer: kafka.FakeNexusConsumer,
+  TOPICS: {
+    DEALS: 'nexus.crm.deals',
+    ACTIVITIES: 'nexus.crm.activities',
+    QUOTES: 'nexus.finance.quotes',
+    CONTACTS: 'nexus.crm.contacts',
+    INVOICES: 'nexus.finance.invoices',
+    PAYMENTS: 'nexus.finance.payments',
+    CONTRACTS: 'nexus.finance.contracts',
+    LEADS: 'nexus.crm.leads',
+    ACCOUNTS: 'nexus.crm.accounts',
+    COMMISSIONS: 'nexus.finance.commissions',
+    ANALYTICS: 'nexus.analytics.events',
+  },
+}));
+
+// The converter talks to finance-service over HTTP; conversion itself is not what
+// these tests are about, so it returns the amount unchanged.
+vi.mock('../../services/rates.service.js', () => ({
+  ratesService: {
+    convertToBase: async (_tenantId: string, amount: number, currency: string) => ({
+      baseAmount: amount,
+      baseCurrency: currency,
+    }),
+  },
+}));
+
+// eslint-disable-next-line import/first
+import { startAnalyticsConsumer } from '../events.consumer.js';
+
+const TENANT = 'tenant_acme';
+const DEAL_ID = 'clx9deal0001abcdefghijklmn';
+
+interface InsertCall {
+  table: string;
+  values: Array<Record<string, unknown>>;
+}
+
+function createClickHouse() {
+  const inserts: InsertCall[] = [];
+  const client = {
+    insert: vi.fn(async (call: InsertCall) => {
+      inserts.push(call);
+      return { executed: true };
+    }),
+    query: vi.fn(async () => ({ json: async () => [] })),
+  };
+  return { client, inserts };
+}
+
+async function start() {
+  const { client, inserts } = createClickHouse();
+  await startAnalyticsConsumer(client as never);
+  const consumer = kafka.FakeNexusConsumer.instances.at(-1)!;
+  /** Rows written to one ClickHouse table, in insert order. */
+  const rowsFor = (table: string) =>
+    inserts.filter((i) => i.table === table).flatMap((i) => i.values);
+  return { consumer, inserts, rowsFor };
+}
+
+/**
+ * The outbox copy of `deal.created`: the raw Deal row, relayed by
+ * outbox-relay. Has `id`, has no `dealId`, and Decimal amounts arrive as strings.
+ */
+function outboxDealCreated() {
+  return {
+    type: 'deal.created',
+    tenantId: TENANT,
+    eventId: 'f1d2c3b4-outbox-row-id',
+    timestamp: '2026-12-10T05:00:00.000Z',
+    payload: {
+      id: DEAL_ID,
+      tenantId: TENANT,
+      ownerId: 'user_owner',
+      accountId: 'acct_1',
+      pipelineId: 'pipe_1',
+      stageId: 'stage_1',
+      name: 'Acme renewal',
+      amount: '5000',
+      currency: 'USD',
+      probability: 40,
+      forecastCategory: 'PIPELINE',
+      source: 'crm-service',
+    },
+  };
+}
+
+/** The typed envelope published directly by crm-service's deals.service. */
+function typedDealCreated() {
+  return {
+    type: 'deal.created',
+    tenantId: TENANT,
+    eventId: '9a8b7c6d-direct-envelope-id',
+    timestamp: '2026-12-10T05:00:00.000Z',
+    payload: {
+      id: DEAL_ID,
+      dealId: DEAL_ID,
+      ownerId: 'user_owner',
+      accountId: 'acct_1',
+      amount: 5000,
+      currency: 'USD',
+      pipelineId: 'pipe_1',
+      stageId: 'stage_1',
+      probability: 40,
+      forecastCategory: 'PIPELINE',
+    },
+  };
+}
+
+describe('analytics deal.created deal_id (defect 2)', () => {
+  beforeEach(() => {
+    kafka.FakeNexusConsumer.instances.length = 0;
+  });
+
+  it('writes one deal_events row with the real deal id for the outbox copy', async () => {
+    const { consumer, rowsFor } = await start();
+
+    await consumer.deliver(outboxDealCreated());
+
+    const rows = rowsFor('deal_events');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].deal_id).toBe(DEAL_ID);
+    expect(rows[0].owner_id).toBe('user_owner');
+    expect(rows[0].account_id).toBe('acct_1');
+    expect(rows[0].amount).toBe(5000);
+    // The failure the audit found: a phantom row with no deal attached.
+    expect(rows.filter((r) => r.deal_id === '')).toHaveLength(0);
+  });
+
+  it('still resolves the id from the typed envelope', async () => {
+    const { consumer, rowsFor } = await start();
+
+    await consumer.deliver(typedDealCreated());
+
+    const rows = rowsFor('deal_events');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].deal_id).toBe(DEAL_ID);
+  });
+
+  it('refuses an event with no deal id instead of writing a phantom row', async () => {
+    const { consumer, rowsFor } = await start();
+    const malformed = {
+      ...outboxDealCreated(),
+      payload: { ownerId: 'user_owner', amount: 5000, currency: 'USD' },
+    };
+
+    await expect(consumer.deliver(malformed)).rejects.toThrow(/no deal id/);
+
+    expect(rowsFor('deal_events')).toHaveLength(0);
+  });
+
+  it('resolves the id for the other deal_events writers too', async () => {
+    const { consumer, rowsFor } = await start();
+    const won = {
+      ...outboxDealCreated(),
+      type: 'deal.won',
+      eventId: 'won-from-raw-row',
+      payload: { id: DEAL_ID, ownerId: 'user_owner', accountId: 'acct_1', amount: '5000', currency: 'USD' },
+    };
+
+    await consumer.deliver(won);
+
+    const rows = rowsFor('deal_events');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].deal_id).toBe(DEAL_ID);
+    expect(rows[0].event_type).toBe('deal.won');
+  });
+});

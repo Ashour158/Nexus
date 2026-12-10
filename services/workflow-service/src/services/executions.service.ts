@@ -3,6 +3,17 @@ import type { WorkflowPrisma } from '../prisma.js';
 import { WorkflowExecutor } from '../engine/executor.js';
 import type { NexusProducer } from '@nexus/kafka';
 
+type WorkflowExecutionRow = Awaited<ReturnType<WorkflowPrisma['workflowExecution']['create']>>;
+
+export interface CreateExecutionOptions {
+  /**
+   * The source domain-event id when a Kafka event is starting this execution.
+   * Stored on the row so the unique index `[workflowId, triggerEventId]` can
+   * reject a second execution for the same (workflow, event) pair.
+   */
+  triggerEventId?: string;
+}
+
 export function createExecutionsService(prisma: WorkflowPrisma, producer: NexusProducer) {
   const executor = new WorkflowExecutor(prisma, producer);
 
@@ -11,7 +22,8 @@ export function createExecutionsService(prisma: WorkflowPrisma, producer: NexusP
       tenantId: string,
       workflowId: string,
       triggerType: string,
-      triggerPayload: Record<string, unknown>
+      triggerPayload: Record<string, unknown>,
+      options: CreateExecutionOptions = {}
     ) {
       return prisma.workflowExecution.create({
         data: {
@@ -19,9 +31,74 @@ export function createExecutionsService(prisma: WorkflowPrisma, producer: NexusP
           workflowId,
           triggerType,
           triggerPayload: triggerPayload as object,
+          triggerEventId: options.triggerEventId ?? null,
           status: 'RUNNING',
         },
       });
+    },
+
+    /**
+     * Start the execution for a consumed domain event, at most once per
+     * (workflow, event id).
+     *
+     * Why the database and not the consumer's idempotency store: NexusConsumer's
+     * store is Redis/LRU-backed and per consumer group, so it protects a running
+     * process from a redelivery inside its TTL, and nothing else. A restart, a
+     * rebalance replaying from an earlier offset, or a DLQ replay after a crash
+     * all arrive with the store cold — and a second `deal.created` then started a
+     * second execution of the same workflow. The unique index on
+     * `WorkflowExecution[workflowId, triggerEventId]` makes the claim durable and
+     * atomic with the effect it guards: the row that proves the event was
+     * consumed IS the execution it started, so there is no window where a receipt
+     * exists without an execution (or the reverse).
+     *
+     * The key is per workflow, not per event: one event legitimately starts one
+     * execution of every workflow that matches it.
+     *
+     * Returns null when this event already started an execution for this
+     * workflow. The caller must NOT run anything in that case: the executor has
+     * no step-level checkpoint, so re-running an existing execution would repeat
+     * the side effects of every node that already completed.
+     */
+    async createExecutionForEvent(
+      tenantId: string,
+      workflowId: string,
+      triggerType: string,
+      triggerPayload: Record<string, unknown>,
+      eventId: string | undefined
+    ): Promise<WorkflowExecutionRow | null> {
+      const triggerEventId = typeof eventId === 'string' ? eventId.trim() : '';
+      // No event id means no identity to dedupe on (the framework falls back to
+      // the Kafka offset, which the handler does not receive). Create as before
+      // rather than drop the trigger; the caller logs the gap.
+      if (triggerEventId.length === 0) {
+        return prisma.workflowExecution.create({
+          data: {
+            tenantId,
+            workflowId,
+            triggerType,
+            triggerPayload: triggerPayload as object,
+            status: 'RUNNING',
+          },
+        });
+      }
+      try {
+        return await prisma.workflowExecution.create({
+          data: {
+            tenantId,
+            workflowId,
+            triggerType,
+            triggerPayload: triggerPayload as object,
+            triggerEventId,
+            status: 'RUNNING',
+          },
+        });
+      } catch (err) {
+        // P2002 = unique constraint violation on [workflowId, triggerEventId]:
+        // this event already started an execution of this workflow.
+        if ((err as { code?: string } | null)?.code === 'P2002') return null;
+        throw err;
+      }
     },
 
     async runExecution(executionId: string) {

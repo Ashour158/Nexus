@@ -99,6 +99,59 @@ async function sendEmailIfEnabled(
   });
 }
 
+function firstNonEmptyId(...candidates: unknown[]): string | undefined {
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim().length > 0) return candidate.trim();
+  }
+  return undefined;
+}
+
+/**
+ * Whether the recipient has explicitly muted their in-app inbox.
+ *
+ * `isChannelEnabled` answers `true` for IN_APP unconditionally: the inbox is the
+ * system of record, and every other deal handler must keep writing to it. That is
+ * right for events that carry action for the recipient (won, lost, assigned,
+ * rotten, at risk). `deal.created` carries none — it fires once per deal a tenant
+ * creates, which makes it the noisiest event in the CRM — so this one event reads
+ * the effective preference map instead, and a user who has explicitly turned
+ * IN_APP off gets nothing at all rather than the same noise pushed at them by
+ * email or SMS.
+ *
+ * Fail-open: a preference read error keeps the notification.
+ */
+async function inboxMuted(
+  deps: Pick<DealConsumerDeps, 'prefs'>,
+  tenantId: string,
+  userId: string
+): Promise<boolean> {
+  try {
+    const prefs = await deps.prefs.getEffectivePreferences(tenantId, userId);
+    return prefs.IN_APP === false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Payload shape of `deal.created`. Two producers ship this one fact, and both
+ * reach this consumer:
+ *   - crm-service's typed envelope from deals.service (`dealId`, `id`, `name`,
+ *     `ownerId`, `amount`, ...), and
+ *   - the raw Deal row written through the outbox and relayed by outbox-relay
+ *     (`id`, and no `dealId`) — the same duplicate publish that starts two
+ *     workflow executions.
+ * Read the deal id from either shape.
+ */
+interface DealCreatedPayload {
+  dealId?: string;
+  id?: string;
+  ownerId?: string;
+  name?: string;
+  amount?: number | string;
+  currency?: string;
+}
+
 /**
  * Payload shape of the `deal.rotten` event as emitted by crm-service's
  * rotten-deals poller (see services/crm-service/src/lib/rotten-deals.poller.ts).
@@ -154,14 +207,74 @@ interface DealAssignedPayload {
 }
 
 /**
- * Deal events → notifications. Handles deal.won / deal.lost /
- * deal.stage_changed (with rotten-deal detection against the CRM service),
- * deal.rotten (emitted asynchronously by the crm-service rotten-deals poller),
- * deal.at_risk (emitted by the crm-service AI at-risk detector) and
- * deal.assigned (owner handoff — notifies the new owner, NOT-02).
+ * Deal events → notifications. Handles deal.created (the owner learns the deal
+ * exists — see the handler for why it, alone, honours an inbox mute),
+ * deal.won / deal.lost / deal.stage_changed (with rotten-deal detection against
+ * the CRM service), deal.rotten (emitted asynchronously by the crm-service
+ * rotten-deals poller), deal.at_risk (emitted by the crm-service AI at-risk
+ * detector) and deal.assigned (owner handoff — notifies the new owner, NOT-02).
  */
 export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('notification-service.deals');
+
+  // `deal.created` → tell the owner the deal exists. Nothing notified anyone on
+  // creation before this handler, so the most frequent thing that happens in the
+  // CRM was the one thing the bell never showed.
+  //
+  // Idempotency is keyed on the business fact, not on the Kafka eventId: one
+  // creation arrives as two events (direct publish + outbox copy) with different
+  // eventIds and different payload shapes, so an eventId-derived key would notify
+  // twice — the differing eventIds are exactly what made the two copies look
+  // distinct. `deal.created:<dealId>:<recipient>` collapses both copies, and any
+  // redelivery of either, into the one inbox row the user should see.
+  consumer.on('deal.created', async (event) => {
+    if (event.type !== 'deal.created') return;
+    const evt = event as { tenantId: string; eventId?: string; payload?: unknown };
+    const payload = (evt.payload ?? {}) as DealCreatedPayload;
+    const dealId = firstNonEmptyId(payload.dealId, payload.id);
+    // No deal, or nobody to notify: ack and drop, like the other handlers guard
+    // their required fields. A malformed event must never stall the loop.
+    if (!dealId || !payload.ownerId) return;
+    if (await inboxMuted(deps, evt.tenantId, payload.ownerId)) return;
+
+    const dealLabel = payload.name ? `"${payload.name}"` : dealId;
+    const amountPhrase =
+      payload.amount === undefined || payload.amount === null
+        ? ''
+        : ` for ${payload.amount} ${payload.currency ?? 'USD'}`;
+    const title = 'New deal created';
+    const body = `Deal ${dealLabel} was created${amountPhrase}.`;
+    const actionUrl = `/deals/${dealId}`;
+
+    await deps.inApp.send({
+      eventId: evt.eventId,
+      dedupKey: `deal.created:${dealId}:${payload.ownerId}`,
+      tenantId: evt.tenantId,
+      userId: payload.ownerId,
+      type: 'DEAL_CREATED',
+      title,
+      body,
+      entityType: 'deal',
+      entityId: dealId,
+      actionUrl,
+      metadata: {
+        name: payload.name,
+        amount: payload.amount,
+        currency: payload.currency,
+      },
+    });
+    const owner = await deps.lookupOwner(evt.tenantId, payload.ownerId);
+    await sendEmailIfEnabled(
+      deps,
+      { tenantId: evt.tenantId, userId: payload.ownerId, email: owner.email },
+      { subject: title, heading: title, body, actionLabel: 'View deal', actionUrl }
+    );
+    await fanOutSmsPush(
+      deps,
+      { tenantId: evt.tenantId, userId: payload.ownerId, ...owner },
+      { title, body, actionUrl }
+    );
+  });
 
   // `deal.assigned` → notify the NEW owner they now own the deal (NOT-02). Guard on
   // required fields so a malformed event can never throw and stall the loop. The

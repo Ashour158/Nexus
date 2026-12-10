@@ -59,6 +59,15 @@ model WorkflowExecution {
   workflow       WorkflowTemplate      @relation(fields: [workflowId], references: [id])
   triggerType    String
   triggerPayload Json
+  /// Source domain-event id when a Kafka event started this execution. NULL for
+  /// executions started any other way (schedule, manual run, fork branch).
+  ///
+  /// This column plus the unique index below IS the trigger consumer's
+  /// idempotency guard: "one execution per (workflow, event)" is a database
+  /// fact, so a redelivered, replayed or crash-retried event cannot start a
+  /// second run. The consumer's in-process dedupe cache (NexusConsumer's
+  /// idempotency store) cannot promise that — it is empty after a restart.
+  triggerEventId String?
   status         ExecutionStatus       @default(RUNNING)
   currentNodeId  String?
   resumeAt       DateTime?
@@ -78,6 +87,10 @@ model WorkflowExecution {
   @@index([status, resumeAt])
   @@index([parentExecId])
   @@unique([id, tenantId])
+  // One execution per (workflow, source event). Postgres treats NULLs as
+  // distinct, so schedule/manual/branch executions (triggerEventId = NULL) are
+  // not constrained by this index.
+  @@unique([workflowId, triggerEventId])
 }
 
 model WorkflowForkTracker {

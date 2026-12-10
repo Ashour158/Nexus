@@ -35,4 +35,11 @@ export {
   tenantScopeMiddleware,
   type TenantScope,
   type TenantScopedClientOptions,
+  withPinnedSetting,
+  rawClientOf,
 } from './tenant-scope.js';
+
+// Service-to-service calls. These go to /api/v1/internal/* with x-service-token
+// rather than minting a user JWT, so they cannot launder permissions no human
+// granted; see internal-client.ts.
+export * from './internal-client.js';

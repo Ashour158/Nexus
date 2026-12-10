@@ -1,5 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
 import type { CrmPrisma } from '../prisma.js';
+import { ReportQuerySpecSchema, runReportQuery } from '../services/reports.query.js';
 
 function verifyServiceToken(req: FastifyRequest): boolean {
   const token = req.headers['x-service-token'];
@@ -136,6 +138,110 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
         }));
 
         return reply.send({ success: true, data: { groupBy, rows: data } });
+      });
+
+      /**
+       * Run a report spec for a tenant with no end-user JWT (scheduled reports).
+       *
+       * Same engine as `POST /api/v1/reports/query`; the tenant comes from
+       * `x-tenant-id`, never from the body, so a caller cannot read another
+       * tenant's rows by editing the payload. Before this route existed the
+       * scheduled path could only reach the deals dataset, so every other
+       * dataset came back empty and flagged degraded.
+       */
+      r.post('/internal/reporting/query', async (req, reply) => {
+        if (!verifyServiceToken(req)) {
+          return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: req.id } });
+        }
+        const tenantId = tenantIdFromRequest(req);
+        if (!tenantId) {
+          return reply.code(400).send({ success: false, error: { code: 'MISSING_X_TENANT_ID', message: 'Missing X-Tenant-Id header', requestId: req.id } });
+        }
+        const parsed = z
+          .object({ querySpec: ReportQuerySpecSchema })
+          .safeParse(req.body ?? {});
+        if (!parsed.success) {
+          return reply.code(422).send({
+            success: false,
+            error: { code: 'VALIDATION_ERROR', message: 'Invalid querySpec', details: parsed.error.flatten(), requestId: req.id },
+          });
+        }
+        const result = await runReportQuery(prisma, tenantId, parsed.data.querySpec);
+        return reply.send({ success: true, data: result });
+      });
+
+      /**
+       * Resolve who a cadence step should contact: the email and phone on a
+       * contact or lead record, scoped to the tenant in `x-tenant-id`.
+       *
+       * cadence-service used to call `GET /api/v1/contacts/:id` with the shared
+       * service token in an Authorization header. That route needs an end-user
+       * JWT, so every lookup was 401, cadence read it as "no email on the
+       * record", and no cadence email was ever sent.
+       */
+      r.get('/internal/reporting/recipient/:objectType/:objectId', async (req, reply) => {
+        if (!verifyServiceToken(req)) {
+          return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: req.id } });
+        }
+        const tenantId = tenantIdFromRequest(req);
+        if (!tenantId) {
+          return reply.code(400).send({ success: false, error: { code: 'MISSING_X_TENANT_ID', message: 'Missing X-Tenant-Id header', requestId: req.id } });
+        }
+        const params = req.params as { objectType?: string; objectId?: string };
+        const objectType = String(params.objectType ?? '').toUpperCase();
+        const objectId = String(params.objectId ?? '');
+        if (!objectId) {
+          return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'objectId is required', requestId: req.id } });
+        }
+
+        if (objectType === 'CONTACT') {
+          const contact = await prisma.contact.findFirst({
+            where: { id: objectId, tenantId, deletedAt: null },
+            select: { id: true, email: true, phone: true, mobile: true, doNotEmail: true, doNotCall: true },
+          });
+          if (!contact) {
+            return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Contact not found', requestId: req.id } });
+          }
+          return reply.send({
+            success: true,
+            data: {
+              objectType: 'CONTACT',
+              objectId: contact.id,
+              email: contact.email,
+              phone: contact.phone ?? contact.mobile ?? null,
+              doNotEmail: contact.doNotEmail,
+              doNotCall: contact.doNotCall,
+            },
+          });
+        }
+
+        if (objectType === 'LEAD') {
+          const lead = await prisma.lead.findFirst({
+            where: { id: objectId, tenantId, deletedAt: null },
+            select: { id: true, email: true, phone: true, doNotContact: true },
+          });
+          if (!lead) {
+            return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Lead not found', requestId: req.id } });
+          }
+          return reply.send({
+            success: true,
+            data: {
+              objectType: 'LEAD',
+              objectId: lead.id,
+              email: lead.email,
+              phone: lead.phone,
+              // Lead carries one opt-out flag; report it as both so a caller
+              // never emails or dials a lead who asked not to be contacted.
+              doNotEmail: lead.doNotContact,
+              doNotCall: lead.doNotContact,
+            },
+          });
+        }
+
+        return reply.code(400).send({
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: 'objectType must be CONTACT or LEAD', requestId: req.id },
+        });
       });
     },
     { prefix: '/api/v1' }

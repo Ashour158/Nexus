@@ -7,6 +7,7 @@
 // module only compares the already-computed metrics against the rule condition.
 
 import { Decimal } from 'decimal.js';
+import { BusinessRuleError, callInternalService } from '@nexus/service-utils';
 
 export type ApprovalMatrixCondition = {
   discountPctGt?: number;
@@ -118,8 +119,16 @@ export function computeQuoteMetrics(quote: {
 
 /**
  * Opens an approval request in approval-service for one matched matrix step.
- * Service-to-service authenticated with INTERNAL_SERVICE_TOKEN, mirroring the
- * discount-gate integration. Returns the created request id (or undefined).
+ *
+ * Goes through the internal mesh route with the service token, not the end-user
+ * route with a Bearer. The old call sent `Authorization: Bearer $INTERNAL_SERVICE_TOKEN`
+ * to a route that only accepts user JWTs, so it was refused 401 and the refusal
+ * was swallowed into `undefined` - the quote then moved to PENDING_APPROVAL with a
+ * null request id and could never be approved by anyone.
+ *
+ * Unlike the discount gate, a 404 here is NOT "no policy": the step matched a rule
+ * in finance's own matrix, so the approval must exist somewhere. Every non-2xx
+ * throws, and the caller blocks the submit.
  */
 export async function createMatrixApprovalRequest(
   tenantId: string,
@@ -128,41 +137,38 @@ export async function createMatrixApprovalRequest(
   requestedBy: string,
   step: MatchedApprovalStep,
   metrics: QuoteApprovalMetrics
-): Promise<string | undefined> {
+): Promise<string> {
   const base = (process.env.APPROVAL_SERVICE_URL ?? 'http://localhost:3014').replace(/\/$/, '');
-  const token = process.env.INTERNAL_SERVICE_TOKEN ?? '';
-  try {
-    const res = await fetch(`${base}/api/v1/approval/requests`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-tenant-id': tenantId,
-        Authorization: token ? `Bearer ${token}` : '',
+  const body = await callInternalService<{ data?: { id?: string } }>({
+    service: 'approval-service',
+    baseUrl: base,
+    path: '/api/v1/internal/approval/requests',
+    method: 'POST',
+    tenantId,
+    body: {
+      module: 'quote',
+      recordId: quoteId,
+      requestedBy,
+      data: {
+        quoteId,
+        quoteReference,
+        reason: 'APPROVAL_MATRIX',
+        ruleId: step.ruleId,
+        ruleName: step.ruleName,
+        level: step.level,
+        approverRole: step.approverRole,
+        approverChain: step.approverChain,
+        discountPercent: metrics.discountPct,
+        marginPercent: metrics.marginPct,
+        amount: metrics.amount,
+        currency: metrics.currency,
       },
-      body: JSON.stringify({
-        module: 'quote',
-        recordId: quoteId,
-        requestedBy,
-        data: {
-          quoteId,
-          quoteReference,
-          reason: 'APPROVAL_MATRIX',
-          ruleId: step.ruleId,
-          ruleName: step.ruleName,
-          level: step.level,
-          approverRole: step.approverRole,
-          approverChain: step.approverChain,
-          discountPercent: metrics.discountPct,
-          marginPercent: metrics.marginPct,
-          amount: metrics.amount,
-          currency: metrics.currency,
-        },
-      }),
-    });
-    if (!res.ok) return undefined;
-    const json = (await res.json()) as { success?: boolean; data?: { id?: string } };
-    return json.data?.id;
-  } catch {
-    return undefined;
+    },
+    timeoutMs: 5000,
+  });
+  const id = body?.data?.id;
+  if (!id) {
+    throw new BusinessRuleError('approval-service accepted the request without returning an id');
   }
+  return id;
 }

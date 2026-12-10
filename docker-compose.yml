@@ -289,6 +289,12 @@ services:
       ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY}
       # Money-object timeline endpoints proxy activities/notes to crm-service.
       CRM_SERVICE_URL: http://crm-service:3001
+      # Approval gates (quote send, discount) call approval-service's internal
+      # surface. Without this the caller falls back to localhost:3014 inside the
+      # finance container, where nothing listens - the gate then blocks every
+      # quote with "approval-service could not be reached" instead of asking
+      # anyone for approval.
+      APPROVAL_SERVICE_URL: http://approval-service:3014
     depends_on:
       postgres:
         condition: service_healthy

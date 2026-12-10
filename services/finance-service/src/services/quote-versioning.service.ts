@@ -206,21 +206,40 @@ export function createQuoteVersioningService(prisma: FinancePrisma, producer: Ne
       const reference = quoteReference ?? quote.quoteNumber;
       const approvalRequests: Array<Record<string, unknown>> = [];
       for (const step of steps) {
-        const requestId = await createMatrixApprovalRequest(
-          tenantId,
-          quoteId,
-          reference,
-          actor(ctx).userId,
-          step,
-          metrics
-        );
+        let requestId: string;
+        try {
+          requestId = await createMatrixApprovalRequest(
+            tenantId,
+            quoteId,
+            reference,
+            actor(ctx).userId,
+            step,
+            metrics
+          );
+        } catch (err) {
+          // The step exists locally and matched, so it must be created remotely.
+          // A failure here blocks the submit and names the step: moving the quote
+          // to PENDING_APPROVAL anyway leaves it waiting on an approval nobody
+          // can grant.
+          const status = (err as { status?: unknown } | null)?.status;
+          const code = (err as { code?: unknown } | null)?.code;
+          const prefix = [typeof code === 'string' ? code : undefined, typeof status === 'number' ? String(status) : undefined]
+            .filter(Boolean)
+            .join(' ');
+          const message = err instanceof Error ? err.message : String(err);
+          const detail = prefix ? `${prefix}: ${message}` : message;
+          throw new BusinessRuleError(
+            `Approval step "${step.ruleName}" (level ${step.level}, approver ${step.approverRole ?? step.approverChain.join(" > ")}) could not be created in approval-service: ${detail}. The quote was not submitted for approval.`,
+            { step: step.ruleName, level: step.level, ruleId: step.ruleId }
+          );
+        }
         approvalRequests.push({
           ruleId: step.ruleId,
           ruleName: step.ruleName,
           level: step.level,
           approverRole: step.approverRole,
           approverChain: step.approverChain,
-          approvalRequestId: requestId ?? null,
+          approvalRequestId: requestId,
         });
       }
 

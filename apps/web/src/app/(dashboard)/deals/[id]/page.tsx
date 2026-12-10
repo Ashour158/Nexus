@@ -51,14 +51,6 @@ import { useAuthStore } from '@/stores/auth.store';
 type DealTab = 'health' | 'journey' | 'timeline' | 'notes' | 'products' | 'team' | 'dealroom' | 'cpq' | 'orders' | 'documents' | 'stakeholders' | 'governance' | 'competitors';
 type AnyRecord = Record<string, unknown>;
 
-interface Stakeholder {
-  id: string;
-  name: string;
-  role: string;
-  email: string | null;
-  influence: string;
-}
-
 interface Competitor {
   id: string;
   name: string;

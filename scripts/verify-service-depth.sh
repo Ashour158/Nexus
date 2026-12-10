@@ -13,6 +13,24 @@
 #                        knowledge-service over HTTP (two live services)
 #   service-utils      role-grant audit for the knowledge namespace
 #
+# WHAT THIS SCRIPT DOES NOT MEASURE: tenant isolation. Its databases come up
+# through `migrate deploy`, which installs the schema a deploy installs, but no
+# row-level security policies - those are applied by
+# infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql, and
+# they only bind a NON-OWNER role. The crm suite's "does not enrich another
+# tenant's record" is an application-filter assertion: it proves the service
+# passes the right tenantId, not that the database would refuse the read.
+# Isolation is measured by scripts/verify-tenant-isolation.sh, which connects as
+# a NOBYPASSRLS role.
+#
+# HISTORY, so the next reader does not have to rediscover it: this script used
+# `prisma db push` for knowledge-service and crm-service, and justified it with a
+# comment claiming their migration histories could not replay. That was false -
+# both chains apply from empty in about a second - and the justification was the
+# kind of thing that gets copied into the next script. The schemas now come up the
+# way a deploy brings them up. The assertions are unchanged: this script measured
+# the same behaviours before and after.
+#
 # USAGE
 #   NEXUS_VERIFY_ADMIN_DATABASE_URL=postgresql://user:pass@host:5432/postgres \
 #     scripts/verify-service-depth.sh
@@ -74,15 +92,13 @@ TICKET_DATABASE_URL="$TICKET_URL" $PRISMA migrate deploy \
 # baseline folders (0_init and _init), so `migrate deploy` cannot replay them.
 # Their schemas come from the Prisma schema, and this slice's migrations are
 # applied directly: both are written to be idempotent.
-say "knowledge-service: prisma db push + this slice's migration"
-KNOWLEDGE_DATABASE_URL="$KNOWLEDGE_URL" $PRISMA db push \
-  --schema services/knowledge-service/prisma/schema.prisma --skip-generate --accept-data-loss
-psql "$KNOWLEDGE_URL" -f services/knowledge-service/prisma/migrations/20261211090100_kb_search/migration.sql
+say "knowledge-service: prisma migrate deploy"
+KNOWLEDGE_DATABASE_URL="$KNOWLEDGE_URL" $PRISMA migrate deploy \
+  --schema services/knowledge-service/prisma/schema.prisma
 
-say "crm-service: prisma db push + this slice's migration"
-CRM_DATABASE_URL="$CRM_URL" $PRISMA db push \
-  --schema services/crm-service/prisma/schema.prisma --skip-generate --accept-data-loss
-psql "$CRM_URL" -f services/crm-service/prisma/migrations/20261211090200_enrichment_provenance/migration.sql
+say "crm-service: prisma migrate deploy"
+CRM_DATABASE_URL="$CRM_URL" $PRISMA migrate deploy \
+  --schema services/crm-service/prisma/schema.prisma
 
 say "generating Prisma clients"
 # `prisma generate` can fail in an environment where it decides it must install
@@ -113,7 +129,12 @@ node scripts/check-test-deps.mjs \
 
 say "building the workspace packages the services import"
 TSC="node ${ROOT}/node_modules/typescript/bin/tsc"
-for pkg in shared-types security cache kafka queue outbox service-utils; do
+# ORDER MATTERS, and this order is the fix for a bug this script had on a clean
+# clone: packages/kafka imports @nexus/service-utils/request-context, so building
+# kafka before service-utils fails with TS2307 on a tree where service-utils has
+# not been built yet. It never showed up on a developer machine, where the
+# packages were already built from an earlier session.
+for pkg in shared-types security cache service-utils kafka queue outbox; do
   (cd "packages/$pkg" && $TSC -p tsconfig.json >/dev/null)
 done
 

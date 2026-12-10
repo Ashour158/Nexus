@@ -12,8 +12,10 @@ vi.hoisted(() => {
 import { registerAuthRoutes } from './auth.js';
 import { JwksKeyStore } from '../lib/jwt.js';
 
+const pinStatement = vi.fn(async () => undefined);
+
 function createMockPrisma() {
-  return {
+  const mock: Record<string, any> = {
     tenant: {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
@@ -36,9 +38,28 @@ function createMockPrisma() {
     userRole: {
       create: vi.fn(),
     },
-    $transaction: vi.fn(async (fn: unknown) => (typeof fn === 'function' ? fn() : fn)),
+    passwordReset: {
+      create: vi.fn(),
+    },
+    outboxMessage: {
+      create: vi.fn(),
+    },
     $disconnect: vi.fn(),
   };
+
+  // Prisma passes a transaction client to the callback, and the email-scope
+  // helper binds `app.auth_email` with a raw statement on that client. Calling
+  // fn() with no client made every pinned lookup throw, which is what turned
+  // forgot-password into a 500. The transaction client carries the same
+  // delegates as the client itself, so a lookup made inside the transaction is
+  // the one the test primes.
+  mock.$transaction = vi.fn(async (fn: unknown) =>
+    typeof fn === 'function'
+      ? (fn as (tx: unknown) => Promise<unknown>)({ ...mock, $executeRawUnsafe: pinStatement })
+      : fn
+  );
+
+  return mock;
 }
 
 function createTestApp(prisma: ReturnType<typeof createMockPrisma>, keyStore: JwksKeyStore) {

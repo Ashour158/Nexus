@@ -38,9 +38,27 @@ DB_URL="${ADMIN_URL%/*}/${DB}"
 APP_URL="$(printf '%s' "$ADMIN_URL" | sed -E "s#^(postgres(ql)?://)[^@/]+@#\\1${APP_ROLE}:${APP_PASSWORD}@#")"
 APP_URL="${APP_URL%/*}/${DB}"
 
+AUTH_DB=nexus_verify_isolation_auth
+say "recreating ${AUTH_DB} for the auth lookups"
+psql "$ADMIN_URL" -c "DROP DATABASE IF EXISTS \"${AUTH_DB}\" WITH (FORCE);" >/dev/null
+psql "$ADMIN_URL" -c "CREATE DATABASE \"${AUTH_DB}\";" >/dev/null
+AUTH_DB_URL="${ADMIN_URL%/*}/${AUTH_DB}"
+AUTH_APP_URL="$(printf '%s' "$APP_URL" | sed -E 's#/[^/]+$##')/${AUTH_DB}"
+
 say "loading the ticket schema into ${DB} and installing the platform policies"
 TICKET_DATABASE_URL="$DB_URL" $PRISMA migrate deploy --schema services/ticket-service/prisma/schema.prisma >/dev/null
 psql "$DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
+
+say "loading the auth schema into ${AUTH_DB} and installing the platform policies"
+# `migrate deploy` since 20260428210000_create_sso_config was made idempotent:
+# the chain now applies from empty, which is also what the harness proves.
+AUTH_DATABASE_URL="$AUTH_DB_URL" $PRISMA migrate deploy --schema services/auth-service/prisma/schema.prisma >/dev/null
+psql "$AUTH_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
+psql "$AUTH_DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
+GRANT USAGE ON SCHEMA public TO ${APP_ROLE};
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${APP_ROLE};
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${APP_ROLE};
+SQL
 # The suite connects as the non-owner role the deploy uses. Policies apply to it;
 # they would not apply to the owner.
 psql "$DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
@@ -56,6 +74,7 @@ SQL
 
 say "generating the Prisma client the suite imports"
 $PRISMA generate --schema services/ticket-service/prisma/schema.prisma >/dev/null 2>&1 || true
+AUTH_DATABASE_URL="postgresql://unused@127.0.0.1:1/unused" $PRISMA generate --schema services/auth-service/prisma/schema.prisma >/dev/null 2>&1 || true
 [ -d node_modules/.prisma/ticket-client ] || {
   printf 'no Prisma client at node_modules/.prisma/ticket-client; run pnpm install && pnpm db:generate\n' >&2
   exit 1
@@ -77,5 +96,10 @@ export NEXUS_TEST_ISOLATION_APP_PASSWORD="$APP_PASSWORD"
 say "database: the ticket API as the non-owner role (the per-service wiring gate)"
 (cd tests/tenant-isolation && $VITEST run)
 (cd services/ticket-service && $VITEST run src/__tests__/tenant-isolation.test.ts)
+
+say "database: the auth email lookups as the non-owner role"
+(cd services/auth-service && AUTH_TEST_ISOLATION_DATABASE_URL="$AUTH_DB_URL" \
+  AUTH_TEST_ISOLATION_APP_DATABASE_URL="$AUTH_APP_URL" \
+  $VITEST run src/__tests__/tenant-isolation.test.ts)
 
 say "tenant isolation suites passed"

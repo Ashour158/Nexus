@@ -1,0 +1,51 @@
+-- ============================================================================
+-- The email-keyed identity lookups: one email's rows, and nothing else
+-- ============================================================================
+--
+-- WHY: login, the workspace picker, password reset and the Keycloak path all
+-- start from an email address, and the tenant is derived FROM the row they find.
+-- Under the tenant_isolation policy those reads match nothing, because no tenant
+-- is bound yet: login returns "invalid email or password" for every user and the
+-- product cannot be entered at all. auth-service previously leaned on exempting
+-- User from the Prisma tenant extension (src/prisma.ts), which is not a database
+-- boundary: the raw client is the same non-owner role, so the exemption bought
+-- nothing once policies are enforced.
+--
+-- WHAT THIS ADMITS, AND NOTHING MORE: a session that sets the transaction-local
+-- `app.auth_email` can read exactly the User rows whose email equals it. That is
+-- the set the caller already knows: the person typed the address. It admits no
+-- other column of any other row, and it is SELECT only, so a bound email cannot
+-- be used to write.
+--
+-- WHY SELECT ONLY: the flows that follow (lastLoginAt, sessions, audit rows) all
+-- know the tenant by then and run inside runInTenantScope, so they do not need
+-- this path. Keeping the policy read-only means the one setting that is not
+-- derived from a JWT cannot modify anything.
+--
+-- FAIL CLOSED: current_setting(..., true) is NULL when unset, and NULLIF turns an
+-- empty string into NULL too, so unset, empty and non-matching all admit nothing.
+-- Emails are stored lowercased and the helper lowercases the setting, so the
+-- comparison is exact; a row stored with different casing would simply not match,
+-- which fails closed rather than open.
+--
+-- WHAT WOULD BREAK IT: dropping this policy or the withAuthEmail helper in
+-- src/lib/email-scope.ts (login stops working entirely); making it FOR ALL so a
+-- bound email can write; setting app.auth_email at session scope instead of
+-- transaction scope (a pooled connection would carry one person's address into
+-- the next request, which is the worst possible leak here); or widening the
+-- predicate to a LIKE or a domain suffix match, which would turn one known
+-- address into an enumeration of a whole customer's staff.
+--
+-- KNOWN GAP, DELIBERATELY NOT FIXED HERE: Session, UserRole, PasswordReset and
+-- MfaConfiguration have no tenantId column, so the catalog-derived policy loop
+-- does not cover them and they are unprotected by RLS. Adding tenantId to those
+-- child tables is the separate migration step, and it is named in the handover
+-- rather than excluded quietly.
+--
+-- Idempotent: safe to re-run.
+-- ============================================================================
+
+DROP POLICY IF EXISTS auth_email_lookup_select ON "User";
+CREATE POLICY auth_email_lookup_select ON "User"
+  FOR SELECT
+  USING (email = NULLIF(current_setting('app.auth_email', true), ''));

@@ -224,7 +224,7 @@ importers:
   packages/api-contract:
     devDependencies:
       '@types/node':
-        specifier: ^20.0.0
+        specifier: ^20.14.9
         version: 20.19.39
       typescript:
         specifier: ^5.5.3

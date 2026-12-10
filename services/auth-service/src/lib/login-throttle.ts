@@ -8,7 +8,18 @@ import { createRedisClient } from '@nexus/service-utils';
  * clears the counter. All Redis calls fail OPEN — if Redis is unavailable, login
  * proceeds normally rather than locking everyone out.
  */
-const redis = createRedisClient();
+/**
+ * Bounded on purpose, because "fail open" is a promise this file has to keep
+ * when Redis is *absent*, not only when a command errors.
+ *
+ * ioredis queues commands while the connection is down and retries them. With no
+ * maxRetriesPerRequest the promise never rejects, the catch below never fires,
+ * and the login request that awaits it never answers: sign-in hangs instead of
+ * proceeding. Measured at 45s+ with no Redis, which is indistinguishable from a
+ * hung route. packages/cache bounds its client the same way (3 retries, 5s
+ * connect timeout); this is the same two settings for the same reason.
+ */
+const redis = createRedisClient({ maxRetriesPerRequest: 3, connectTimeout: 5000 });
 
 const MAX_ATTEMPTS = Number(process.env.LOGIN_MAX_ATTEMPTS ?? 5);
 const WINDOW_SEC = Number(process.env.LOGIN_LOCKOUT_SECONDS ?? 900); // 15 minutes

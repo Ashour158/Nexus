@@ -120,4 +120,12 @@ say "database: the auth email lookups as the non-owner role"
   AUTH_TEST_ISOLATION_APP_DATABASE_URL="$AUTH_APP_URL" \
   $VITEST run src/__tests__/tenant-isolation.test.ts)
 
+say "unit: the login throttle fails open with no Redis (real client, closed port)"
+# No mock here on purpose. The login harness stubs the throttle because it is not
+# what that harness is about, and that stub is why no gate could see this: with
+# Redis unavailable the throttle used to queue its command forever and hang the
+# login request instead of failing open. This runs the real client against a port
+# nothing listens on, so removing the bounds in login-throttle.ts turns this red.
+(cd services/auth-service && REDIS_URL="redis://127.0.0.1:6390" $VITEST run src/__tests__/login-throttle.test.ts)
+
 say "tenant isolation suites passed"

@@ -82,6 +82,24 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${APP_ROL
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${APP_ROLE};
 SQL
 
+# A SECURITY DEFINER function revoked from PUBLIC is callable only by a role the
+# creating migration granted it to. That migration cannot grant it to this probe
+# role: the role does not exist when the migration runs here, and it holds no
+# SELECT on "Ticket" at that moment either, so both branches of the migration's
+# grant loop find nothing to grant. The grant has to happen where the role exists
+# - on a host that is 20261210120200_app_role.sql, and here it is this block.
+# Without it the sweep's guard dies with
+# 42501 permission denied for function nexus_active_tenants, which is how this
+# gate failed in CI while the same suite was green locally.
+psql "$DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
+DO \$\$
+BEGIN
+  IF to_regprocedure('public.nexus_active_tenants()') IS NOT NULL THEN
+    EXECUTE format('GRANT EXECUTE ON FUNCTION public.nexus_active_tenants() TO %I', '${APP_ROLE}');
+  END IF;
+END \$\$;
+SQL
+
 say "generating the Prisma client the suite imports"
 $PRISMA generate --schema services/ticket-service/prisma/schema.prisma >/dev/null 2>&1 || true
 AUTH_DATABASE_URL="postgresql://unused@127.0.0.1:1/unused" $PRISMA generate --schema services/auth-service/prisma/schema.prisma >/dev/null 2>&1 || true
@@ -128,6 +146,14 @@ export NEXUS_TEST_ISOLATION_APP_PASSWORD="$APP_PASSWORD"
 say "database: the ticket API as the non-owner role (the per-service wiring gate)"
 (cd tests/tenant-isolation && $VITEST run)
 (cd services/ticket-service && $VITEST run src/__tests__/tenant-isolation.test.ts)
+
+say "post-condition: the SLA sweep actually reads rows and actually writes them"
+# A cross-tenant sweep that reads nothing returns 0, logs nothing and looks
+# exactly like a clean run. This asserts the sweep flags two seeded tenants'
+# overdue tickets and that both rows changed, with a control proving the harness
+# can tell one tenant's row from two. It is red on main before the fix, which is
+# the point: the sweep is inert there and every other gate passes.
+(cd services/ticket-service && $VITEST run src/__tests__/sla-sweep-postcondition.test.ts)
 
 say "database: the auth email lookups as the non-owner role"
 (cd services/auth-service && AUTH_TEST_ISOLATION_DATABASE_URL="$AUTH_DB_URL" \

@@ -17,6 +17,9 @@ import { UnifiedAuditLogger } from './lib/unified-audit.js';
 import { PrismaClient } from '../../../node_modules/.prisma/auth-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
 import { createAuthPrisma } from './prisma.js';
+import { createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
+import { useRawPrismaForAuthLookups } from './services/session-auth.js';
+import { registerRawLookupClient } from './lib/raw-lookup-client.js';
 import { registerAllRoutes } from './routes/index.js';
 import { registerGraphQL } from './graphql/index.js';
 import { isIpAllowed } from './services/ip-restriction.service.js';
@@ -37,6 +40,15 @@ const prismaHealth = new PrismaClient({
   },
 });
 const prisma = createAuthPrisma();
+/**
+ * Request-path client: every query runs in a transaction that binds
+ * `app.current_tenant_id`, so the Postgres policies have something to match.
+ * The two email-keyed lookups below run before a tenant exists and use the raw
+ * client through withAuthEmail (see src/lib/email-scope.ts).
+ */
+const scopedPrisma = createTenantScopedClient(prisma);
+registerRawLookupClient(prisma);
+useRawPrismaForAuthLookups(prisma);
 const producer = new NexusProducer('auth-service');
 // Shared best-effort logger to the unified audit stream (TOPICS.AUDIT). Reuses
 // the connected `producer` above, so it shares the producer's connect/disconnect
@@ -165,8 +177,18 @@ app.addHook('preHandler', async (request, reply) => {
   }
 });
 
-await registerAllRoutes(app, prisma, producer, keyStore, unifiedAudit);
-await registerGraphQL(app, prisma, keyStore);
+// Bind the request's tenant for the RLS session, after the JWT hook has run.
+app.addHook('preHandler', async (request) => {
+  const tenantId = (request as unknown as { requestContext?: { get: (k: string) => unknown } })
+    .requestContext?.get('tenantId');
+  const user = (request as unknown as { user?: { sub?: string } }).user;
+  if (typeof tenantId === 'string' && tenantId) {
+    enterTenantScope({ tenantId, userId: user?.sub });
+  }
+});
+
+await registerAllRoutes(app, scopedPrisma, producer, keyStore, unifiedAudit);
+await registerGraphQL(app, scopedPrisma, keyStore);
 
 await startService(app, port, async () => {
   await prisma.$disconnect();

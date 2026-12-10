@@ -555,4 +555,17 @@ export default defineWorkspace([
       include: ['src/**/*.test.ts'],
     },
   },
+  {
+    test: {
+      // tests/tenant-isolation/isolation.test.ts was collected by no project,
+      // so it never ran anywhere, not even as a skip. It needs the Postgres
+      // service container the test job provides.
+      name: 'tenant-isolation',
+      root: './tests/tenant-isolation',
+      include: ['**/*.test.ts'],
+      environment: 'node',
+      hookTimeout: 120_000,
+      testTimeout: 60_000,
+    },
+  },
 ]);

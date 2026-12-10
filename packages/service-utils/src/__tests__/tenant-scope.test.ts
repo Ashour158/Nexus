@@ -202,3 +202,71 @@ describe('tenant scope', () => {
     });
   });
 });
+
+/**
+ * The transaction OPTIONS, which are not cosmetic.
+ *
+ * Prisma's interactive-transaction default maxWait is 2000 ms while these
+ * services configure pool_timeout=10 s, so without explicit options a scoped
+ * operation gives up on a busy pool two seconds in and returns P2028 where the
+ * raw client would have queued. Measured at 40 concurrent requests on a pool of
+ * 5 with a 202 ms statement: raw client 40/40 served, scoped client 20/40, the
+ * rest 500. See src/__tests__/tenant-scope-pool.test.ts in activities-service
+ * for the database-backed version of that measurement.
+ */
+describe('tenant scope transaction options', () => {
+  const optionsSeen: Array<Record<string, unknown>> = [];
+  const tx = {
+    $executeRawUnsafe: async () => 1,
+    $queryRawUnsafe: async () => [{ ok: true }],
+    probe: { findMany: async () => [{ id: 'row-1' }] },
+  };
+  const clientWithOptions = () =>
+    ({
+      $transaction: async (fn: (c: unknown) => Promise<unknown>, opts?: Record<string, unknown>) => {
+        optionsSeen.push(opts ?? {});
+        return fn(tx);
+      },
+      probe: { findMany: async () => [{ id: 'raw' }] },
+      $queryRawUnsafe: async () => [],
+      $executeRawUnsafe: async () => 0,
+    }) as never;
+
+  it('gives every scoped operation an explicit maxWait and timeout by default', async () => {
+    optionsSeen.length = 0;
+    const client = createTenantScopedClient(clientWithOptions()) as any;
+
+    await runInTenantScope({ tenantId: 'tenant-a' }, () => client.probe.findMany({ where: {} }));
+    await runInTenantScope({ tenantId: 'tenant-a' }, () => client.$queryRawUnsafe('SELECT 1'));
+    await runInTenantScope({ tenantId: 'tenant-a' }, () => client.$transaction(async () => 1));
+
+    expect(optionsSeen).toHaveLength(3);
+    for (const opts of optionsSeen) {
+      expect(opts.maxWait).toBe(10_000);
+      expect(opts.timeout).toBe(15_000);
+    }
+  });
+
+  it('honours explicit maxWaitMs and timeoutMs', async () => {
+    optionsSeen.length = 0;
+    const client = createTenantScopedClient(clientWithOptions(), {
+      maxWaitMs: 30_000,
+      timeoutMs: 45_000,
+    }) as any;
+
+    await runInTenantScope({ tenantId: 'tenant-a' }, () => client.probe.findMany({ where: {} }));
+
+    expect(optionsSeen[0]).toMatchObject({ maxWait: 30_000, timeout: 45_000 });
+  });
+
+  it('lets a caller tighten or widen the budget for its own transaction', async () => {
+    optionsSeen.length = 0;
+    const client = createTenantScopedClient(clientWithOptions()) as any;
+
+    await runInTenantScope({ tenantId: 'tenant-a' }, () =>
+      client.$transaction(async () => 1, { timeout: 60_000 })
+    );
+
+    expect(optionsSeen[0]).toMatchObject({ maxWait: 10_000, timeout: 60_000 });
+  });
+});

@@ -1,0 +1,66 @@
+# The burndown for scripts/db/migration-replay-gate.sh.
+#
+# This file is not a suppression list. It is the record of which services cannot
+# build their own database today, what exactly breaks, and which of them are on
+# the launch path. The gate enforces four rules on it, so it can only shrink:
+#
+#   - a red service with no entry here fails the gate (new breakage is loud)
+#   - an entry whose service now replays clean fails the gate (stale entry)
+#   - an entry whose class or failing migration no longer matches the
+#     measurement fails the gate (the list cannot describe last week's world)
+#   - the count below must equal the number of entries, so adding one is a
+#     visible two-line edit and removing one is a one-line edit
+#
+# FORMAT: service|class|failing-migration|ships|why
+#   ships is read back against scripts/db/migration-manifest.sh NOT_IN_STACK, so
+#   a reader can tell a launch blocker from debt. not-in-stack services are
+#   decommissioned: their chains are not repaired, and deleting the directories
+#   is a separate change.
+#
+# CLASSES, and the fix each one implies
+#   duplicate-baseline    Two init migrations in one chain. 00000000000000_init
+#                         (2240d4f, 2026-07-13) was squashed from the datamodel
+#                         and is canonical; 0_init (9fbb6eb, 2026-06-29) is an
+#                         earlier hand-rolled baseline that nothing removed, and
+#                         it sorts second so it is what fails. Fix: delete the
+#                         stale init. Measured, not assumed: applied alone,
+#                         00000000000000_init reproduces the datamodel exactly in
+#                         14 of the 17 two-baseline services.
+#   superseded-migration  One baseline, and a later migration re-creates an object
+#                         the baseline already made. Fix: delete the superseded
+#                         migration in the same commit as the chain fix.
+#   datamodel-drift       The chain builds, but the database and the datamodel
+#                         disagree. Fix: a new migration, never a deletion.
+#
+# allowlist-count: 25
+
+# ─── duplicate-baseline ─────────────────────────────────────────────────────
+activities-service|duplicate-baseline|0_init|in-stack|type ActivityType already exists; delete 0_init
+approval-service|duplicate-baseline|0_init|in-stack|type ApprovalStatus already exists; delete 0_init
+blueprint-service|duplicate-baseline|20260423160000_init_blueprint|in-stack|relation Playbook already exists; 00000000000000_init is canonical here too, so delete 20260423160000_init_blueprint
+cadence-service|duplicate-baseline|0_init|in-stack|type ObjectType already exists; delete 0_init
+chatbot-service|duplicate-baseline|0_init|in-stack|type Channel already exists; delete 0_init
+data-service|duplicate-baseline|0_init|in-stack|type ImportStatus already exists; delete 0_init
+deals-service|duplicate-baseline|0_init|not-in-stack|type DealStatus already exists; decommissioned, deal authority is crm-service, do not repair
+document-service|duplicate-baseline|0_init|in-stack|relation Document already exists; delete 0_init
+email-sync-service|duplicate-baseline|0_init|in-stack|relation EmailConnection already exists; delete 0_init
+incentive-service|duplicate-baseline|0_init|in-stack|type ContestMetric already exists; delete 0_init
+integration-service|duplicate-baseline|20260423150000_init_integration|in-stack|type DeliveryStatus already exists; delete 20260423150000_init_integration
+knowledge-service|duplicate-baseline|0_init|in-stack|type ArticleStatus already exists; delete 0_init
+leads-service|duplicate-baseline|0_init|not-in-stack|type LeadSource already exists; decommissioned, lead authority is crm-service, do not repair
+metadata-service|duplicate-baseline|0_init|in-stack|relation CustomFieldDefinition already exists; delete 0_init
+notes-service|duplicate-baseline|0_init|in-stack|relation Note already exists; delete 0_init
+notification-service|duplicate-baseline|0_init|in-stack|relation Notification already exists; delete 0_init
+portal-service|duplicate-baseline|0_init|in-stack|type EntityType already exists; delete 0_init
+quotes-service|duplicate-baseline|0_init|not-in-stack|type QuoteStatus already exists; decommissioned, quote authority is finance-service, do not repair
+storage-service|duplicate-baseline|0_init|in-stack|relation FileAttachment already exists; delete 0_init
+
+# ─── superseded-migration ───────────────────────────────────────────────────
+comm-service|superseded-migration|20260428173000_whatsapp_message|in-stack|relation WhatsAppMessage already exists; 00000000000000_init already creates it, so delete 20260428173000_whatsapp_message
+finance-service|superseded-migration|20260428174000_zatca_and_product_ar|in-stack|relation ZatcaSubmission already exists; delete 20260428174000_zatca_and_product_ar
+reporting-service|superseded-migration|20260428000000_reporting_engine_prompt29|in-stack|relation ReportDefinition already exists; delete 20260428000000_reporting_engine_prompt29
+workflow-service|superseded-migration|20260423130000_add_fork_tracker|in-stack|relation WorkflowForkTracker already exists; delete 20260423130000_add_fork_tracker
+
+# ─── datamodel-drift ────────────────────────────────────────────────────────
+auth-service|datamodel-drift|-|in-stack|two deltas: (1) outbox_messages is created by 20260428200000_add_outbox and the datamodel no longer has it - #84 dropped the legacy table from the model and added the DROP only to crm-service, so auth needs the same DROP migration; (2) User.publicSlug dbgenerated() text differs by parenthesisation from what Postgres reports (the default is present and works) - align the datamodel string, no behaviour change
+territory-service|datamodel-drift|-|in-stack|outbox_messages is created by 20260428200000_add_outbox and the datamodel no longer has it; #84 dropped the legacy table from the model and added the DROP only to crm-service, so territory needs the same DROP migration

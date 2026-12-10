@@ -30,7 +30,7 @@ export default function AttributionPage() {
   const [dealId, setDealId] = useState('');
   const [amount, setAmount] = useState('');
 
-  const rows = summary.data ?? [];
+  const rows = useMemo(() => summary.data ?? [], [summary.data]);
   const totals = useMemo(
     () => ({
       revenue: rows.reduce((sum, r) => sum + r.revenue, 0),

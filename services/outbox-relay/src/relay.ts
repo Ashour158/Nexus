@@ -34,6 +34,16 @@ export interface RelayOptions {
   effectProbes?: EffectProbeRegistry;
 }
 
+/**
+ * True for Postgres "relation does not exist" (SQLSTATE 42P01). Prisma surfaces
+ * the code on the error itself in some versions and under `meta.code` in others,
+ * so both are checked.
+ */
+function isMissingTableError(err: unknown): boolean {
+  const errWithCode = err as { code?: unknown; meta?: { code?: unknown } } | null;
+  return errWithCode?.code === '42P01' || errWithCode?.meta?.code === '42P01';
+}
+
 export class OutboxRelay {
   private producer: Producer;
   private services: ServiceConnection[];
@@ -45,6 +55,14 @@ export class OutboxRelay {
   private effectProbes?: EffectProbeRegistry;
   private intervals: NodeJS.Timeout[] = [];
   private running = false;
+  /**
+   * Services whose outbox table does not exist. Postgres says so with 42P01
+   * (undefined_table), which retrying cannot fix - a database without an
+   * `OutboxMessage` table will never produce one. Such a service is disabled for
+   * the life of the process with a single warning, instead of an error every
+   * poll interval.
+   */
+  private disabled = new Set<string>();
 
   constructor(opts: RelayOptions) {
     this.producer = opts.producer;
@@ -96,6 +114,7 @@ export class OutboxRelay {
   }
 
   private async pollService(svc: ServiceConnection): Promise<void> {
+    if (this.disabled.has(svc.name)) return;
     const batchStart = Date.now();
     let messages: OutboxMessage[] = [];
     let lastErr: unknown;
@@ -113,6 +132,15 @@ export class OutboxRelay {
         lastErr = undefined;
         break;
       } catch (err) {
+        if (isMissingTableError(err)) {
+          this.disabled.add(svc.name);
+          this.log.warn(
+            { service: svc.name },
+            'Outbox relay disabled for this service: its database has no "OutboxMessage" table (42P01). ' +
+              'Remove its *_DATABASE_URL from the relay configuration if the service is decommissioned.'
+          );
+          return;
+        }
         lastErr = err;
         const delay = 500 * 2 ** attempt;
         this.log.warn(

@@ -484,7 +484,7 @@ Also add a **deploy job** at the end of the workflow that runs on `main` branch 
           username: ${{ secrets.PROD_USER }}
           key: ${{ secrets.PROD_SSH_KEY }}
           script: |
-            cd /opt/nexus
+            cd /srv/nexus
             git pull origin main
             chmod +x scripts/deploy.sh
             ./scripts/deploy.sh ${{ github.sha }}

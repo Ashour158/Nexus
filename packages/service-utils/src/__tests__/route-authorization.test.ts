@@ -1,0 +1,152 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import {
+  evaluateRouteAccess,
+  resolveRouteRequirement,
+  isAuthOnlyRoute,
+  isRouteAuthorizationEnabled,
+  AUTHORIZED_RESOURCES,
+  PATH_SEGMENT_ALIASES,
+} from '../route-authorization.js';
+import { ROLE_PERMISSIONS } from '../rbac.js';
+
+const perms = (role: string): string[] => ROLE_PERMISSIONS[role] ?? [];
+
+describe('resolveRouteRequirement', () => {
+  it('maps a core CRM resource and its kind', () => {
+    const req = resolveRouteRequirement('GET', '/api/v1/contacts/abc');
+    expect(req.enforced).toBe(true);
+    expect(req.kind).toBe('read');
+    expect(req.resources).toEqual(['contacts']);
+    expect(req.read).toContain('contacts:read');
+    expect(req.write).toContain('contacts:delete');
+  });
+
+  it('treats POST/PATCH/PUT/DELETE as writes and GET/HEAD as reads', () => {
+    for (const method of ['POST', 'PATCH', 'PUT', 'DELETE']) {
+      expect(resolveRouteRequirement(method, '/api/v1/deals').kind).toBe('write');
+    }
+    for (const method of ['GET', 'HEAD', 'OPTIONS']) {
+      expect(resolveRouteRequirement(method, '/api/v1/deals').kind).toBe('read');
+    }
+  });
+
+  it('unions every resource named in a nested path', () => {
+    const req = resolveRouteRequirement('GET', '/api/v1/deals/abc/notes');
+    expect(req.resources.slice().sort()).toEqual(['deals', 'notes']);
+  });
+
+  it('resolves aliases used by sub-resource routes', () => {
+    expect(resolveRouteRequirement('GET', '/api/v1/deal-line-items/x').resources).toEqual(['deals']);
+    expect(resolveRouteRequirement('GET', '/api/v1/companies').resources).toEqual(['accounts']);
+    expect(resolveRouteRequirement('POST', '/api/v1/bulk/contacts').resources).toContain('contacts');
+  });
+
+  it('is not enforced when no segment names a catalogue resource', () => {
+    expect(resolveRouteRequirement('GET', '/api/v1/metadata/layouts').enforced).toBe(false);
+    expect(resolveRouteRequirement('POST', '/api/v1/saved-views').enforced).toBe(false);
+    expect(resolveRouteRequirement('GET', '/health').enforced).toBe(false);
+  });
+
+  it('ignores path params and query strings', () => {
+    expect(resolveRouteRequirement('GET', '/api/v1/contacts/:id?expand=deals').resources).toEqual(['contacts']);
+  });
+
+  it('never maps an alias to a namespace that does not exist', () => {
+    for (const [segment, namespace] of Object.entries(PATH_SEGMENT_ALIASES)) {
+      expect(AUTHORIZED_RESOURCES, `alias ${segment} -> ${namespace}`).toContain(namespace);
+    }
+  });
+});
+
+describe('evaluateRouteAccess - role matrix', () => {
+  it('lets a SUPER_ADMIN through on every enforced path', () => {
+    for (const resource of AUTHORIZED_RESOURCES) {
+      const decision = evaluateRouteAccess(perms('SUPER_ADMIN'), 'DELETE', `/api/v1/${resource}/x`);
+      expect(decision.allowed, resource).toBe(true);
+    }
+  });
+
+  it('stops a READ_ONLY seat from writing customer data', () => {
+    for (const resource of ['contacts', 'accounts', 'deals', 'leads', 'quotes', 'activities', 'campaigns']) {
+      const read = evaluateRouteAccess(perms('READ_ONLY'), 'GET', `/api/v1/${resource}/x`);
+      const write = evaluateRouteAccess(perms('READ_ONLY'), 'POST', `/api/v1/${resource}/x`);
+      expect(read.allowed, `${resource} read`).toBe(true);
+      expect(write.allowed, `${resource} write`).toBe(false);
+    }
+  });
+
+  it('lets a SALES_REP run the Monday core loop', () => {
+    const flows: Array<[string, string]> = [
+      ['GET', '/api/v1/contacts'],
+      ['POST', '/api/v1/contacts'],
+      ['PATCH', '/api/v1/contacts/abc'],
+      ['POST', '/api/v1/accounts'],
+      ['POST', '/api/v1/deals'],
+      ['PATCH', '/api/v1/deals/abc/stage'],
+      ['POST', '/api/v1/activities'],
+      ['GET', '/api/v1/deals/abc/timeline'],
+      ['POST', '/api/v1/bulk/contacts'],
+      ['POST', '/api/v1/deals/abc/notes'],
+    ];
+    for (const [method, path] of flows) {
+      expect(evaluateRouteAccess(perms('SALES_REP'), method, path).allowed, `${method} ${path}`).toBe(true);
+    }
+  });
+
+  it('denies a principal with no permissions on every enforced path', () => {
+    for (const method of ['GET', 'POST', 'DELETE']) {
+      const decision = evaluateRouteAccess([], method, '/api/v1/contacts');
+      expect(decision.allowed).toBe(false);
+      expect(decision.enforced).toBe(true);
+    }
+  });
+
+  it('honours scoped grants (own/team) as "can act at all"', () => {
+    expect(evaluateRouteAccess(['deals:read:own'], 'GET', '/api/v1/deals').allowed).toBe(true);
+    expect(evaluateRouteAccess(['deals:read:own'], 'POST', '/api/v1/deals').allowed).toBe(false);
+  });
+
+  it('allows a write on a resource whose catalogue has only read actions', () => {
+    // analytics has no write action in PERMISSIONS; a write must not become
+    // impossible for the roles that hold the read grant.
+    expect(evaluateRouteAccess(['analytics:read'], 'POST', '/api/v1/analytics/x').allowed).toBe(true);
+  });
+
+  it('does not enforce on resources outside the catalogue', () => {
+    const decision = evaluateRouteAccess([], 'POST', '/api/v1/saved-views');
+    expect(decision.enforced).toBe(false);
+    expect(decision.allowed).toBe(true);
+  });
+});
+
+describe('isAuthOnlyRoute', () => {
+  it('exempts self-service and platform endpoints', () => {
+    expect(isAuthOnlyRoute('/api/v1/me')).toBe(true);
+    expect(isAuthOnlyRoute('/api/v1/auth/change-password')).toBe(true);
+    expect(isAuthOnlyRoute('/api/v1/graphql')).toBe(true);
+    expect(isAuthOnlyRoute('/api/v1/contacts')).toBe(false);
+    expect(isAuthOnlyRoute('/api/v1/meetings')).toBe(false);
+  });
+});
+
+describe('isRouteAuthorizationEnabled', () => {
+  const original = process.env.NEXUS_ROUTE_AUTHZ;
+  afterEach(() => {
+    if (original === undefined) delete process.env.NEXUS_ROUTE_AUTHZ;
+    else process.env.NEXUS_ROUTE_AUTHZ = original;
+  });
+  beforeEach(() => {
+    delete process.env.NEXUS_ROUTE_AUTHZ;
+  });
+
+  it('is on by default', () => {
+    expect(isRouteAuthorizationEnabled()).toBe(true);
+  });
+
+  it('can be switched off for a rollback', () => {
+    for (const value of ['off', 'OFF', '0', 'false', 'disabled']) {
+      process.env.NEXUS_ROUTE_AUTHZ = value;
+      expect(isRouteAuthorizationEnabled(), value).toBe(false);
+    }
+  });
+});

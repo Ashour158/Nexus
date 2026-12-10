@@ -2,7 +2,7 @@
 
 Nexus monorepo (pnpm workspaces + Turborepo, ~39 Fastify services, Kafka, Prisma 5.22,
 ClickHouse, Meilisearch, Next.js 14 web). Windows/Git Bash locally; shell scripts run on a
-Linux droplet, so keep them POSIX `sh`-compatible.
+Linux host, so keep them POSIX `sh`-compatible.
 
 **Branch off current `fix/local-boot` HEAD:**
 ```

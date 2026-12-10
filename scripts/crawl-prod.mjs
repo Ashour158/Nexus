@@ -13,7 +13,7 @@
  *   node scripts/crawl-prod.mjs [baseUrl]
  * Env: CRAWL_EMAIL / CRAWL_PASSWORD override the default demo credentials.
  *
- * Serial on purpose: the droplet is load-fragile (one browser, one page,
+ * Serial on purpose: the host is load-fragile (one browser, one page,
  * small settle between routes).
  */
 import { createRequire } from 'module';

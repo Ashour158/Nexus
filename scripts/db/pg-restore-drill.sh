@@ -30,6 +30,26 @@
 #     tenant's rows in one table per database.
 #   - container mode's step 5. The probe runs inside the postgres container
 #     there; the test suite covers tcp mode only.
+#   - pgbouncer's own userlist. The posture gate proves the application role can
+#     log in to Postgres directly; pgbouncer writes its userlist at container
+#     start from the same two variables, so a deploy can pass that gate and still
+#     fail through the pooler. That is a separate check, not this one.
+#
+# THE POSTURE CONTRACT
+#   Policies are rows in the database, so a snapshot taken before they were
+#   installed carries none, and a restore of it is byte-perfect and has no tenant
+#   isolation. Row counts cannot tell that apart from a database that is simply
+#   not supposed to have policies, so the drill is told which is which, by the
+#   same posture file the deploy reads. A database whose posture is policies or
+#   enforced must restore with at least one policy installed; one whose posture
+#   is off or role-only may restore with policies (an old artifact from before
+#   the posture was lowered) and that is recorded, not failed; a database the
+#   file does not name is a failure, because guessing its posture is how this
+#   check would become decorative.
+#
+#   There is no default posture and no way to skip the check. A drill that runs
+#   without a posture file would satisfy every rule above vacuously and go
+#   green, which is the defect this exists to catch, one level up.
 #
 # It never writes to a production database. It prints measured RPO (how old the
 # snapshot is) and RTO (how long the restore took) and writes a JSON report.
@@ -37,6 +57,10 @@
 #   scripts/db/pg-restore-drill.sh                       # newest snapshot
 #   scripts/db/pg-restore-drill.sh --dir /var/backups/nexus/snapshots/pg-pre-deploy-...
 #   scripts/db/pg-restore-drill.sh --keep                # leave scratch DBs for inspection
+#
+#   --posture-file <file>   the same "<posture> <database>" file the deploy reads
+#                           (/etc/nexus/rls-posture.conf). Required: see below.
+#   --posture <posture>     the default for a database the file does not name
 #
 # Exit codes: 0 restored and matched, 1 mismatch or failure, 2 nothing to drill.
 set -euo pipefail
@@ -52,14 +76,18 @@ MODE="${PG_MODE:-auto}"
 DIR=""
 KEEP=0
 REPORT=""
+POSTURE_FILE="${NEXUS_RLS_POSTURE_FILE:-}"
+POSTURE_DEFAULT="${NEXUS_RLS_POSTURE:-}"
 
-usage() { sed -n '2,41p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,65p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dir) DIR="${2:-}"; shift 2 ;;
     --mode) MODE="${2:-auto}"; shift 2 ;;
     --report) REPORT="${2:-}"; shift 2 ;;
+    --posture-file) POSTURE_FILE="${2:?}"; shift 2 ;;
+    --posture) POSTURE_DEFAULT="${2:?}"; shift 2 ;;
     --keep) KEEP=1; shift ;;
     --env-file) NEXUS_ENV_FILE="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -74,6 +102,15 @@ case "$MODE" in
   tcp|container) ;;
   *) die "--mode must be auto, tcp or container" ;;
 esac
+
+# ─── the posture contract ───────────────────────────────────────────────────
+if [ -z "$POSTURE_FILE" ]; then
+  die "no posture file: pass --posture-file (the same file the deploy reads, /etc/nexus/rls-posture.conf) or set NEXUS_RLS_POSTURE_FILE. Without it the drill cannot tell a database that is not supposed to have policies from one whose policies were lost, and would pass both." 1
+fi
+[ -f "$POSTURE_FILE" ] || die "posture file does not exist: $POSTURE_FILE" 1
+# shellcheck source=scripts/db/posture.sh
+. "$HERE/posture.sh"
+posture_load_file "$POSTURE_FILE" || die "cannot read the posture file: $POSTURE_FILE" 1
 
 if [ "$MODE" = "tcp" ]; then
   : "${PGHOST:?PGHOST is required in tcp mode}"
@@ -360,6 +397,42 @@ for db in $DBS; do
   rm -f "$WORK/$db.err"
   restore_s=$(( $(date +%s) - t0 ))
 
+  # ─── the posture contract, measured on the restored copy ──────────────────
+  expected="$(posture_for "postgresql:///${db}" "" "$POSTURE_DEFAULT" 2>/dev/null)" || expected=""
+  policies="$(scratch_psql "$scratch" -c "select count(*) from pg_policies where schemaname not in ('pg_catalog','information_schema')" 2>/dev/null)"
+  case "$policies" in ''|*[!0-9]*) policies=-1 ;; esac
+  forced="$(scratch_psql "$scratch" -c "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and c.relforcerowsecurity" 2>/dev/null)"
+  case "$forced" in ''|*[!0-9]*) forced=0 ;; esac
+
+  if [ "$policies" -lt 0 ]; then
+    posture_verdict=could_not_count
+    fail "$db: could not count the policies in the restored copy, so the posture check did not run for this database"
+    MISMATCH=1
+  else
+    case "$expected" in
+      policies|enforced)
+        if [ "$policies" -eq 0 ]; then
+          posture_verdict=missing
+          fail "$db: the posture file says $expected for $db and the restored copy has no policy installed: a restore of this artifact would leave the database without tenant isolation, silently"
+          MISMATCH=1
+        else
+          posture_verdict=present
+          ok "$db: $policies policies installed in the restored copy, as the posture file's $expected requires ($forced tables forced)"
+        fi ;;
+      off|role-only)
+        if [ "$policies" -gt 0 ]; then
+          posture_verdict=present_under_off
+          warn "$db: $policies policies are installed and the posture file says $expected for this database. Recorded, not failed: an older artifact carries the policies the previous release had."
+        else
+          posture_verdict=absent_as_declared
+        fi ;;
+      *)
+        posture_verdict=undeclared
+        fail "$db: the posture file names no posture for this database and no --posture default was given; add a \"<posture> $db\" line to $POSTURE_FILE"
+        MISMATCH=1 ;;
+    esac
+  fi
+
   got_rows="$(scratch_psql "$scratch" -c "$(table_rows_sql)")"
   if [ -z "$got_rows" ]; then
     fail "$db: could not count rows in the restored copy"
@@ -425,7 +498,8 @@ for db in $DBS; do
   [ "$FIRST" -eq 1 ] || printf ',' >> "$WORK/results.json"
   FIRST=0
   jq -nc --arg name "$db" --arg verdict "$verdict" --argjson tables "$n_tables" --argjson rows "$n_rows" --argjson secs "$restore_s" --argjson probe "$probe_json" \
-    '{database:$name,verdict:$verdict,tables:$tables,rows:$rows,restore_seconds:$secs,app_probe:$probe}' >> "$WORK/results.json"
+    --arg pexpected "$expected" --arg pverdict "$posture_verdict" --argjson policies "$policies" --argjson forced "$forced" \
+    '{database:$name,verdict:$verdict,tables:$tables,rows:$rows,restore_seconds:$secs,posture:{expected:$pexpected,policies:$policies,forced:$forced,verdict:$pverdict},app_probe:$probe}' >> "$WORK/results.json"
 done
 printf ']' >> "$WORK/results.json"
 
@@ -460,9 +534,10 @@ jq -n \
   --argjson rows "$ROWS_CHECKED" \
   --argjson ok "$([ "$MISMATCH" -eq 0 ] && echo true || echo false)" \
   --arg approle "$APP_ROLE" \
+  --arg posturefile "$POSTURE_FILE" \
   --argjson probed "$APP_PROBED" \
   --slurpfile results "$WORK/results.json" \
-  '{run_id:$run,artifact:$artifact,mode:$mode,verify_mode:$verify,host:$host,started_at_utc:$started,ended_at_utc:$ended,RPO_SECONDS:$rpo,RTO_SECONDS:$rto,tables_checked:$tables,rows_checked:$rows,app_role:$approle,app_role_probed_databases:$probed,ok:$ok,databases:$results[0]}' \
+  '{run_id:$run,artifact:$artifact,mode:$mode,verify_mode:$verify,host:$host,started_at_utc:$started,ended_at_utc:$ended,RPO_SECONDS:$rpo,RTO_SECONDS:$rto,tables_checked:$tables,rows_checked:$rows,app_role:$approle,app_role_probed_databases:$probed,posture_file:$posturefile,ok:$ok,databases:$results[0]}' \
   > "$REPORT.tmp"
 mv "$REPORT.tmp" "$REPORT"
 rm -rf "$WORK"
@@ -475,4 +550,4 @@ if [ "$MISMATCH" -ne 0 ]; then
   fail "restore drill FAILED — this snapshot is not a trustworthy rollback target"
   exit 1
 fi
-ok "restore drill passed: $TABLES_CHECKED tables, $ROWS_CHECKED rows, RTO ${RTO}s${RPO:+, RPO ${RPO}s}; $APP_ROLE read tenant data in $APP_PROBED database(s)"
+ok "restore drill passed: $TABLES_CHECKED tables, $ROWS_CHECKED rows, RTO ${RTO}s${RPO:+, RPO ${RPO}s}; $APP_ROLE read tenant data in $APP_PROBED database(s); posture contract held for every database in $POSTURE_FILE"

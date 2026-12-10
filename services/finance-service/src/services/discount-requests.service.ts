@@ -1,5 +1,5 @@
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
-import { BusinessRuleError, NotFoundError } from '@nexus/service-utils';
+import { BusinessRuleError, callInternalService, NexusError, NotFoundError } from '@nexus/service-utils';
 import { toPaginatedResult, type PaginatedResult } from '@nexus/shared-types';
 import type {
   CreateDiscountRequestInput,
@@ -36,18 +36,17 @@ async function createApprovalRequest(input: {
   requestedById: string;
   data: Record<string, unknown>;
 }) {
-  const base = process.env.APPROVAL_SERVICE_URL ?? 'http://localhost:3014';
-  const token = process.env.INTERNAL_SERVICE_TOKEN ?? '';
-  const res = await fetch(`${base}/api/v1/approval/requests`, {
+  const base = (process.env.APPROVAL_SERVICE_URL ?? 'http://localhost:3014').replace(/\/$/, '');
+  const created = await callInternalService<{ data?: { id?: string } }>({
+    service: 'approval-service',
+    baseUrl: base,
+    path: '/api/v1/internal/approval/requests',
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-tenant-id': input.tenantId,
-      Authorization: token ? `Bearer ${token}` : '',
-    },
-    body: JSON.stringify({
+    tenantId: input.tenantId,
+    body: {
       module: 'quote.discount_request',
       recordId: input.discountRequestId,
+      // Explicit: the route never infers the requester from a header.
       requestedBy: input.requestedById,
       data: {
         ...input.data,
@@ -55,11 +54,9 @@ async function createApprovalRequest(input: {
         entityId: input.quoteId,
         discountRequestId: input.discountRequestId,
       },
-    }),
+    },
   });
-  if (!res.ok) return undefined;
-  const json = (await res.json()) as { success?: boolean; data?: { id?: string } };
-  return json.data?.id;
+  return created.data?.id;
 }
 
 function toDecimal(value: number): Prisma.Decimal {
@@ -196,37 +193,63 @@ export function createDiscountRequestsService(
         return request;
       });
 
-      const approvalRequestId = await createApprovalRequest({
-        tenantId,
-        discountRequestId: created.id,
-        quoteId: quote.id,
-        requestedById,
-        data: {
+      let approvalRequestId: string | undefined;
+      try {
+        approvalRequestId = await createApprovalRequest({
+          tenantId,
+          discountRequestId: created.id,
           quoteId: quote.id,
-          quoteNumber: quote.quoteNumber,
-          accountId: quote.accountId,
-          contactId: quote.contactId,
-          dealId: quote.dealId,
-          currency: quote.currency,
-          subtotal: quote.subtotal.toString(),
-          currentDiscountPercent: currentPercent,
-          requestedDiscountPercent: data.requestedDiscountPercent,
-          requestedDiscountAmount: requestedDiscountAmount.toString(),
-          reasonCode: data.reasonCode,
-          reasonLabel,
-          reasonNotes: data.reasonNotes,
-          winningProbabilityIfApproved: data.winningProbabilityIfApproved,
-          businessImpact: data.businessImpact,
-          competitorName: data.competitorName,
-        },
-      });
+          requestedById,
+          data: {
+            quoteId: quote.id,
+            quoteNumber: quote.quoteNumber,
+            accountId: quote.accountId,
+            contactId: quote.contactId,
+            dealId: quote.dealId,
+            currency: quote.currency,
+            subtotal: quote.subtotal.toString(),
+            currentDiscountPercent: currentPercent,
+            requestedDiscountPercent: data.requestedDiscountPercent,
+            requestedDiscountAmount: requestedDiscountAmount.toString(),
+            reasonCode: data.reasonCode,
+            reasonLabel,
+            reasonNotes: data.reasonNotes,
+            winningProbabilityIfApproved: data.winningProbabilityIfApproved,
+            businessImpact: data.businessImpact,
+            competitorName: data.competitorName,
+          },
+        });
+      } catch (err) {
+        // The discount request row was already committed by the transaction
+        // above. Leaving it PENDING with no approval request is a dead end: the
+        // idempotency check returns that row on every retry and no approver can
+        // ever act on it. Cancel it so the rep can resubmit, then fail loudly.
+        await prisma.discountRequest
+          .update({ where: { id: created.id }, data: { status: 'CANCELLED' } })
+          .catch(() => undefined);
+        throw new NexusError(
+          'APPROVAL_ROUTING_UNAVAILABLE',
+          `The discount request for quote ${quote.id} could not be sent for approval, so it was cancelled rather than left pending with nobody able to approve it: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+          502
+        );
+      }
+      if (!approvalRequestId) {
+        await prisma.discountRequest
+          .update({ where: { id: created.id }, data: { status: 'CANCELLED' } })
+          .catch(() => undefined);
+        throw new NexusError(
+          'APPROVAL_ROUTING_UNAVAILABLE',
+          `The discount request for quote ${quote.id} was cancelled: approval-service returned no request id, so no approver could act on it.`,
+          502
+        );
+      }
 
-      const withApproval = approvalRequestId
-        ? await prisma.discountRequest.update({
-            where: { id: created.id },
-            data: { approvalRequestId },
-          })
-        : created;
+      const withApproval = await prisma.discountRequest.update({
+        where: { id: created.id },
+        data: { approvalRequestId },
+      });
 
       await producer
         .publish(TOPICS.QUOTES, {

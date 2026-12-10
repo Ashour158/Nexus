@@ -1,3 +1,4 @@
+import { callInternalService, NexusError } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
 
 /** Approver tiers for the tiered discount matrix (feature 4). */
@@ -99,30 +100,33 @@ export function resolveDiscountTier(
   };
 }
 
+function approvalBase(): string {
+  return (process.env.APPROVAL_SERVICE_URL ?? 'http://localhost:3014').replace(/\/$/, '');
+}
+
+/**
+ * Reads the approval requests already open for this quote.
+ *
+ * Goes through the internal route with `x-service-token`. It used to send
+ * `Authorization: Bearer ${INTERNAL_SERVICE_TOKEN}` to the end-user route, which
+ * answered 401 and was read as "no approval exists" — so the gate opened a
+ * duplicate (also 401'd) and the quote waited for an approver who never saw it.
+ * A failure here now throws: "the approval service did not answer" must never be
+ * indistinguishable from "nobody has asked yet".
+ */
 async function fetchApprovalRows(
   tenantId: string,
   quoteId: string
 ): Promise<Array<{ id: string; status: string }>> {
-  const base = process.env.APPROVAL_SERVICE_URL ?? 'http://localhost:3014';
-  const token = process.env.INTERNAL_SERVICE_TOKEN ?? '';
-  const qs = new URLSearchParams({
-    module: 'quote',
-    recordId: quoteId,
-    limit: '100',
-    page: '1',
-  });
-  const res = await fetch(`${base}/api/v1/approval/requests?${qs.toString()}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      'x-tenant-id': tenantId,
-      Authorization: token ? `Bearer ${token}` : '',
-    },
-  });
-  if (!res.ok) return [];
-  const envelope = (await res.json()) as {
-    success?: boolean;
+  const envelope = await callInternalService<{
     data?: { data?: Array<{ id: string; status: string }> };
-  };
+  }>({
+    service: 'approval-service',
+    baseUrl: approvalBase(),
+    path: '/api/v1/internal/approval/requests',
+    tenantId,
+    query: { module: 'quote', recordId: quoteId, limit: 100, page: 1 },
+  });
   return envelope.data?.data ?? [];
 }
 
@@ -137,18 +141,16 @@ async function postApprovalRequest(
   thresholdPercent: number,
   approverTier: DiscountApproverTier
 ): Promise<string | undefined> {
-  const base = process.env.APPROVAL_SERVICE_URL ?? 'http://localhost:3014';
-  const token = process.env.INTERNAL_SERVICE_TOKEN ?? '';
-  const res = await fetch(`${base}/api/v1/approval/requests`, {
+  const created = await callInternalService<{ data?: { id?: string } }>({
+    service: 'approval-service',
+    baseUrl: approvalBase(),
+    path: '/api/v1/internal/approval/requests',
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-tenant-id': tenantId,
-      Authorization: token ? `Bearer ${token}` : '',
-    },
-    body: JSON.stringify({
+    tenantId,
+    body: {
       module: 'quote',
       recordId: quoteId,
+      // Explicit: the route never infers the requester from a header.
       requestedBy: requesterId,
       data: {
         quoteId,
@@ -160,12 +162,9 @@ async function postApprovalRequest(
         approverTier,
         reason: 'DISCOUNT_THRESHOLD',
       },
-    }),
+    },
   });
-
-  if (!res.ok) return undefined;
-  const json = (await res.json()) as { success?: boolean; data?: { id?: string } };
-  return json.data?.id;
+  return created.data?.id;
 }
 
 export async function checkDiscountApproval(
@@ -196,7 +195,18 @@ export async function checkDiscountApproval(
     };
   }
 
-  const rows = await fetchApprovalRows(tenantId, quoteId);
+  let rows: Array<{ id: string; status: string }>;
+  try {
+    rows = await fetchApprovalRows(tenantId, quoteId);
+  } catch (err) {
+    throw new NexusError(
+      'APPROVAL_ROUTING_UNAVAILABLE',
+      `Could not read the approval requests for quote ${quoteId}, so the discount cannot be routed: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+      502
+    );
+  }
   const pending = rows.find((r) => r.status === 'PENDING');
   if (pending) {
     return {
@@ -218,17 +228,35 @@ export async function checkDiscountApproval(
     };
   }
 
-  const requestId = await postApprovalRequest(
-    tenantId,
-    quoteId,
-    requesterId,
-    quoteReference,
-    actualDiscountPercent,
-    discountAmount,
-    subtotal,
-    thresholdPercent,
-    tier
-  );
+  let requestId: string | undefined;
+  try {
+    requestId = await postApprovalRequest(
+      tenantId,
+      quoteId,
+      requesterId,
+      quoteReference,
+      actualDiscountPercent,
+      discountAmount,
+      subtotal,
+      thresholdPercent,
+      tier
+    );
+  } catch (err) {
+    throw new NexusError(
+      'APPROVAL_ROUTING_UNAVAILABLE',
+      `The discount on quote ${quoteId} could not be sent for approval, so the quote stays blocked: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+      502
+    );
+  }
+  if (!requestId) {
+    throw new NexusError(
+      'APPROVAL_ROUTING_UNAVAILABLE',
+      `The discount on quote ${quoteId} could not be sent for approval: approval-service returned no request id, so the quote stays blocked.`,
+      502
+    );
+  }
 
   return {
     required: true,

@@ -27,7 +27,9 @@
 #   1. the application role exists, is NOSUPERUSER NOBYPASSRLS, owns no table,
 #      and can log in with the password the services use;
 #   2. the tables carrying a tenant_isolation policy are exactly the ones the
-#      declared posture explains, printed by name;
+#      declared posture explains, printed by name, and no policy body reads
+#      nexus_cross_tenant() - the cross-tenant disjunct that 20261210120000
+#      installs and 20261211180000 removes in the same run;
 #   3. the counts it compared are printed, so "RLS off" is a statement about
 #      named tables instead of an absence.
 #
@@ -358,6 +360,33 @@ EOF
     WHERE schemaname = 'public' AND policyname = 'tenant_isolation' ORDER BY 1")"
   policied_count=0
   [ -n "$policied" ] && policied_count="$(printf '%s\n' "$policied" | grep -c .)"
+
+  # The escape hatch is gone, and this is the only check that reads what a policy
+  # SAYS. 20261210120000 creates the disjunct and 20261211180000 removes it in the
+  # same apply-rls run, and ticket's own chain does the same for its four tables.
+  # A body that still reads nexus_cross_tenant() therefore means this database was
+  # left in the window between those two files: widened, and invisible to every
+  # other check here, which asks which policies exist and not what they contain.
+  if ! widened="$(psql "$url" -X -q -A -t -v ON_ERROR_STOP=1 -c "
+    SELECT string_agg(tablename || ':' || policyname, ', ' ORDER BY tablename, policyname)
+    FROM pg_policies
+    WHERE schemaname = 'public'
+      AND coalesce(qual, '') || coalesce(with_check, '') LIKE '%nexus_cross_tenant%'")"; then
+    bad "could not read pg_policies to check what the policy bodies say."
+    bad "  a check that cannot see the catalog is not a pass; read the error above, then re-run"
+    FAILURES=$((FAILURES + 1))
+    continue
+  fi
+  if [ -n "$widened" ]; then
+    bad "these policies still read nexus_cross_tenant(): ${widened}"
+    bad "  the function is created by 20261210120000 and dropped by 20261211180000 in the same apply-rls run,"
+    bad "  so a policy naming it means this database was left mid-run: widened, and one setting away from"
+    bad "  reading every tenant's rows. Once the drop has run, evaluating that policy also fails outright."
+    bad "  fix: re-run scripts/db/apply-rls.sh against this database at its declared posture"
+    FAILURES=$((FAILURES + 1))
+  else
+    info "no policy reads nexus_cross_tenant(): the cross-tenant escape hatch is not installed here"
+  fi
 
   info "tenantId tables: ${tenant_tables:-0}, RLS enabled: ${enabled:-0}, forced: ${forced:-0}, tenant_isolation policies: ${policied_count}"
   [ "$policied_count" -gt 0 ] && info "policied tables: $(printf '%s' "$policied" | tr '\n' ' ')"

@@ -32,6 +32,12 @@
  * one read that has to span tenants. There is no flag: `app.cross_tenant` and the
  * `nexus_cross_tenant()` policies that read it were removed, because a setting
  * any application connection can set protects nothing.
+ *
+ * The function is still CREATED by infrastructure/postgres/migrations/20261210120000
+ * and by ticket-service's 20261211090000, and DROPPED again by 20261211180000 and
+ * ticket-service's 20261211181000 in the same deploy. A migration that defines
+ * nexus_cross_tenant() is history, not state: do not restore it on the strength of
+ * finding it there.
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';

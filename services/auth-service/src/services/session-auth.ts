@@ -5,9 +5,19 @@ import type { AuthPrisma } from '../prisma.js';
 import { verifyKeycloakAccessToken } from '../lib/keycloak.js';
 import { hashPassword, validatePasswordStrength, verifyPassword } from '@nexus/security';
 import { randomToken } from '../lib/crypto-utils.js';
+import { createHash } from 'node:crypto';
 import { resolveUserPermissions } from '../lib/permissions.js';
 import type { JwksKeyStore } from '../lib/jwt.js';
 import { isMfaEnabled } from './mfa.service.js';
+
+/**
+ * Refresh tokens are bearer credentials, so only their SHA-256 hash is stored.
+ * A database dump, a backup, or a log that captured the row can no longer be
+ * replayed into a live session.
+ */
+export function hashRefreshToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
 
 function refreshExpiry(): Date {
   const raw = process.env.REFRESH_TOKEN_EXPIRY ?? '7d';
@@ -50,17 +60,25 @@ export async function loginWithKeycloak(
     (typeof claims.preferred_username === 'string' && claims.preferred_username) ||
     `${keycloakId}@placeholder.local`;
 
-  const tenantSlug =
-    (typeof claims.tenant_id === 'string' && claims.tenant_id) ||
-    process.env.DEFAULT_TENANT_SLUG ||
-    'default';
+  // The tenant comes from the token, or from an operator's explicit single-tenant
+  // configuration. It is never guessed: falling back to "the first active tenant"
+  // silently bound a user to whichever organisation happened to sort first, which
+  // is a cross-tenant identity bug rather than a convenience.
+  const claimedTenant = typeof claims.tenant_id === 'string' && claims.tenant_id ? claims.tenant_id : undefined;
+  const configuredTenant = process.env.DEFAULT_TENANT_SLUG;
+  const tenantSlug = claimedTenant ?? configuredTenant;
 
-  const tenant =
-    (await prisma.tenant.findUnique({ where: { slug: tenantSlug } })) ??
-    (await prisma.tenant.findFirst({ where: { isActive: true } }));
+  if (!tenantSlug) {
+    throw new UnauthorizedError('Keycloak token carries no tenant_id claim');
+  }
+
+  const tenant = await prisma.tenant.findUnique({ where: { slug: tenantSlug } });
 
   if (!tenant) {
     throw new NotFoundError('Tenant', tenantSlug);
+  }
+  if (!tenant.isActive) {
+    throw new UnauthorizedError('This workspace is not active');
   }
 
   ((request as any).requestContext as { set: (key: string, value: string) => void }).set('tenantId', tenant.id);
@@ -285,6 +303,64 @@ export async function registerWorkspace(
  * Shared session issuance: MFA gate → resolve roles (default SALES_REP) → persist
  * refresh session → mint access token. Used by both Keycloak and password login.
  */
+/** A session as handed to the caller: the raw token exists only in this value. */
+export interface IssuedSession {
+  sessionId: string;
+  refreshToken: string;
+  familyId: string;
+}
+
+/**
+ * Create a session row holding only the token's hash.
+ *
+ * `familyId` links every session produced by one sign-in through its rotations;
+ * passing the predecessor's family on rotation is what makes reuse detection
+ * able to revoke the whole chain.
+ */
+export async function createSession(
+  prisma: AuthPrisma,
+  user: { id: string },
+  meta: { userAgent?: string; ip?: string },
+  opts: { mfaVerified?: boolean; familyId?: string } = {}
+): Promise<IssuedSession> {
+  const refreshToken = randomToken(48);
+  const familyId = opts.familyId ?? randomToken(16);
+  const session = await prisma.session.create({
+    data: {
+      userId: user.id,
+      refreshTokenHash: hashRefreshToken(refreshToken),
+      familyId,
+      expiresAt: refreshExpiry(),
+      userAgent: meta.userAgent,
+      ipAddress: meta.ip,
+      mfaVerified: opts.mfaVerified ?? false,
+    },
+    select: { id: true },
+  });
+  return { sessionId: session.id, refreshToken, familyId };
+}
+
+/** Revoke every session in a rotation family. */
+export async function revokeSessionFamily(prisma: AuthPrisma, familyId: string): Promise<void> {
+  await prisma.session.deleteMany({
+    where: { OR: [{ familyId }, { id: familyId }] },
+  });
+}
+
+/**
+ * Issue a full session for an already-authenticated user. Exported so a flow that
+ * invalidates the caller's sessions (a password change) can hand back a fresh one
+ * instead of logging the person out mid-action.
+ */
+export async function issueSession(
+  keyStore: JwksKeyStore,
+  prisma: AuthPrisma,
+  user: { id: string; tenantId: string; email: string; mustChangePassword?: boolean },
+  meta: { userAgent?: string; ip?: string }
+): Promise<AuthResult> {
+  return finalizeSession(keyStore, prisma, user, meta);
+}
+
 async function finalizeSession(
   keyStore: JwksKeyStore,
   prisma: AuthPrisma,
@@ -326,17 +402,7 @@ async function finalizeSession(
 
   const { roleNames, permissions } = resolveUserPermissions(roles);
 
-  const refreshToken = randomToken(48);
-  await prisma.session.create({
-    data: {
-      userId: user.id,
-      refreshToken,
-      expiresAt: refreshExpiry(),
-      userAgent: meta.userAgent,
-      ipAddress: meta.ip,
-      mfaVerified: false,
-    },
-  });
+  const issued = await createSession(prisma, user, meta, { mfaVerified: false });
 
   const payload: JwtPayload = {
     sub: user.id,
@@ -352,23 +418,54 @@ async function finalizeSession(
 
   return {
     accessToken,
-    refreshToken,
+    refreshToken: issued.refreshToken,
     expiresIn: accessExpiresIn(),
     mfaRequired: false,
     ...(user.mustChangePassword ? { mustChangePassword: true } : {}),
   };
 }
 
+/**
+ * Exchange a refresh token for a new access token, rotating the refresh token.
+ *
+ * Four things are checked before a rotation is allowed, because each one is a way
+ * a stolen or stale token becomes a live session:
+ *   1. the token hash must match a session (it is never compared to a raw value);
+ *   2. a session that was already rotated (`replacedBy` set) means the token has
+ *      been replayed — the whole rotation family is revoked;
+ *   3. the session must not be expired;
+ *   4. the user and the workspace must still be active, so deactivating someone
+ *      takes effect at the next refresh instead of whenever the token lapses.
+ */
 export async function refreshTokens(
   keyStore: JwksKeyStore,
   prisma: AuthPrisma,
   refreshToken: string
 ): Promise<{ accessToken: string; refreshToken: string; expiresIn: string }> {
   const session = await prisma.session.findFirst({
-    where: { refreshToken, expiresAt: { gt: new Date() } },
-    include: { user: { include: { userRoles: { include: { role: true } } } } },
+    where: { refreshTokenHash: hashRefreshToken(refreshToken) },
+    include: { user: { include: { tenant: true, userRoles: { include: { role: true } } } } },
   });
   if (!session) {
+    throw new UnauthorizedError('Invalid refresh token');
+  }
+
+  // Replay of an already-rotated token: treat the family as compromised.
+  if (session.replacedBy) {
+    await revokeSessionFamily(prisma, session.familyId ?? session.id);
+    throw new UnauthorizedError('Invalid refresh token');
+  }
+
+  if (session.expiresAt.getTime() <= Date.now()) {
+    await prisma.session.deleteMany({ where: { id: session.id } });
+    throw new UnauthorizedError('Invalid refresh token');
+  }
+
+  const accountUsable = session.user.isActive && session.user.tenant?.isActive !== false;
+  if (!accountUsable) {
+    // Deactivated user or suspended workspace: drop this session and every
+    // sibling, so the account cannot keep refreshing on another device.
+    await revokeSessionFamily(prisma, session.familyId ?? session.id);
     throw new UnauthorizedError('Invalid refresh token');
   }
 
@@ -376,10 +473,16 @@ export async function refreshTokens(
     session.user.userRoles.map((ur: { role: { name: string; permissions: unknown } }) => ur.role)
   );
 
-  const newRefresh = randomToken(48);
+  // Rotate: the successor inherits the family, and this row is marked as used.
+  const issued = await createSession(
+    prisma,
+    session.user,
+    {},
+    { mfaVerified: session.mfaVerified, familyId: session.familyId ?? session.id }
+  );
   await prisma.session.update({
     where: { id: session.id },
-    data: { refreshToken: newRefresh, expiresAt: refreshExpiry() },
+    data: { replacedBy: issued.sessionId, expiresAt: new Date() },
   });
 
   const payload: JwtPayload = {
@@ -394,7 +497,7 @@ export async function refreshTokens(
     expiresIn: accessExpiresIn(),
   });
 
-  return { accessToken, refreshToken: newRefresh, expiresIn: accessExpiresIn() };
+  return { accessToken, refreshToken: issued.refreshToken, expiresIn: accessExpiresIn() };
 }
 
 export async function revokeSession(
@@ -404,7 +507,7 @@ export async function revokeSession(
 ): Promise<void> {
   if (refreshToken) {
     const s = await prisma.session.findFirst({
-      where: { refreshToken, userId },
+      where: { refreshTokenHash: hashRefreshToken(refreshToken), userId },
     });
     if (s) {
       await prisma.session.delete({ where: { id: s.id } });

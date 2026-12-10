@@ -20,6 +20,7 @@ model Tenant {
   users       User[]
   roles       Role[]
   apiKeys     ApiKey[]
+  invitations Invitation[]
 }
 
 model User {
@@ -49,11 +50,64 @@ model User {
   auditLogs       AuditLog[]
   passwordResets  PasswordReset[]
   mfaConfiguration MfaConfiguration?
+  invitationsSent     Invitation[] @relation("InvitationInviter")
+  invitationsAccepted Invitation[] @relation("InvitationAcceptor")
   @@unique([tenantId, email])
   @@index([tenantId])
   @@index([tenantId, isActive])
   @@index([tenantId, createdAt])
   @@unique([id, tenantId])
+}
+
+/// A pending invitation for someone to join a tenant (organisation).
+///
+/// Invitations are the only way a second person lands in an existing
+/// organisation: signup creates the tenant and its first SUPER_ADMIN, and every
+/// later member arrives through an invitation link. The raw token is never
+/// stored — only its SHA-256 hash — so a database read cannot be replayed into
+/// a working invite link.
+model Invitation {
+  id            String    @id @default(cuid())
+  tenantId      String
+  tenant        Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade, map: "Invitation_tenantId_fkey")
+  /// Normalised (trimmed, lowercased) invitee address. The invitation is only
+  /// acceptable by a caller who proves control of this address, or by the
+  /// invited person following the link that was mailed to it.
+  email         String
+  firstName     String?
+  lastName      String?
+  /// Roles the invitee receives on acceptance. Resolved against this tenant's
+  /// Role rows when the invitation is created, so a deleted role cannot grant
+  /// anything later.
+  roleIds       String[]
+  /// SHA-256 of the single-use invitation token. Unique: a hash collision would
+  /// mean two links resolve to the same invitation.
+  tokenHash     String    @unique(map: "Invitation_tokenHash_key")
+  invitedBy     String?
+  invitedByUser User?     @relation("InvitationInviter", fields: [invitedBy], references: [id], onDelete: SetNull, map: "Invitation_invitedBy_fkey")
+  acceptedBy    String?
+  acceptedByUser User?    @relation("InvitationAcceptor", fields: [acceptedBy], references: [id], onDelete: SetNull, map: "Invitation_acceptedBy_fkey")
+  expiresAt     DateTime
+  acceptedAt    DateTime?
+  revokedAt     DateTime?
+  /// Equal to `email` while the invitation is open, NULL once it is accepted or
+  /// revoked. Postgres treats NULLs as distinct in a unique index, so this gives
+  /// "at most one open invitation per (tenant, email)" enforced by the database,
+  /// while closed invitations keep their history.
+  pendingEmail  String?
+  lastSentAt    DateTime  @default(now())
+  /// How many times the link has been (re)issued. Resending rotates the token,
+  /// which invalidates the previous link.
+  sendCount     Int       @default(1)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([tenantId, pendingEmail], map: "Invitation_tenantId_pendingEmail_key")
+  @@index([tenantId], map: "Invitation_tenantId_idx")
+  @@index([tenantId, email], map: "Invitation_tenantId_email_idx")
+  @@index([tenantId, createdAt], map: "Invitation_tenantId_createdAt_idx")
+  @@index([tenantId, expiresAt], map: "Invitation_tenantId_expiresAt_idx")
+  @@index([invitedBy], map: "Invitation_invitedBy_idx")
 }
 
 model GdprErasureRequest {
@@ -129,7 +183,17 @@ model Session {
   id           String   @id @default(cuid())
   userId       String
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  refreshToken String   @unique
+  /// SHA-256 (hex) of the refresh token. The token itself is a bearer credential
+  /// and is never stored, so a database dump or a backup cannot be replayed into
+  /// a live session. `@map` keeps the existing column name, so this is a rename
+  /// in code only — no column is dropped.
+  refreshTokenHash String @unique @map("refreshToken")
+  /// Every session produced by one sign-in and its rotations shares a family id.
+  /// Presenting an already-rotated token revokes the whole family.
+  familyId     String?
+  /// Set on the session that a rotation replaced, pointing at its successor.
+  /// Non-null means this token has already been used once.
+  replacedBy   String?
   userAgent    String?
   ipAddress    String?
   expiresAt    DateTime
@@ -137,6 +201,7 @@ model Session {
   createdAt    DateTime @default(now())
   @@index([userId])
   @@index([expiresAt])
+  @@index([familyId])
 }
 
 model MfaConfiguration {

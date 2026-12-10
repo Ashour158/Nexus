@@ -25,7 +25,6 @@ services/chatbot-service/src/services/conversation.service.ts | sends the header
 services/comm-service/src/lib/http.ts | sends the header to another service
 services/comm-service/src/routes/internal-outbox.routes.ts | route gate; converts to verifyInternalServiceToken()
 services/comm-service/src/routes/whatsapp-outbound.routes.ts | route gate; converts to verifyInternalServiceToken()
-services/crm-service/src/lib/blueprint-client.ts | sends the header to another service
 services/crm-service/src/lib/cadence-client.ts | sends the header to another service
 services/crm-service/src/lib/currency.ts | sends the header to another service
 services/crm-service/src/lib/forecast-rollup.service.ts | sends the header to another service

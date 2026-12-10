@@ -98,6 +98,26 @@ if [ -z "${NEXUS_ALERTMANAGER_CONFIG:-}" ] && [ -f /etc/nexus/alertmanager.yml ]
   export NEXUS_ALERTMANAGER_CONFIG=/etc/nexus/alertmanager.yml
 fi
 
+# ─── per-database posture ───────────────────────────────────────────────────
+# One posture for the whole fleet was the only thing this deploy could express,
+# so a database that was safe to enforce could not be enforced without
+# enforcing every other one with it. The posture file adds the missing
+# dimension: "<posture> <database name>" per line, and any database it does not
+# name keeps NEXUS_RLS_POSTURE. scripts/db/posture.sh decides, once, so the
+# apply step and the gate cannot disagree about what a database was told.
+NEXUS_RLS_POSTURE_FILE="${NEXUS_RLS_POSTURE_FILE:-/etc/nexus/rls-posture.conf}"
+RLS_FILE_ARGS=()
+if [ -f "$NEXUS_RLS_POSTURE_FILE" ]; then
+  # shellcheck source=scripts/db/posture.sh
+  . "$REPO_ROOT/scripts/db/posture.sh"
+  if ! posture_load_file "$NEXUS_RLS_POSTURE_FILE"; then
+    printf 'ERROR: %s is not readable as a posture file. Nothing was changed.\n' \
+      "$NEXUS_RLS_POSTURE_FILE" >&2
+    exit 1
+  fi
+  RLS_FILE_ARGS=(--posture-file "$NEXUS_RLS_POSTURE_FILE")
+fi
+
 # ─── plan ───────────────────────────────────────────────────────────────────
 print_plan() {
   step "deploy plan"
@@ -113,6 +133,7 @@ print_plan() {
   snapshot       $( [ "$SKIP_BACKUP" -eq 1 ] && echo 'SKIPPED (--skip-backup)' || echo "$SNAPSHOT_DIR/pg-pre-deploy-*" )
   migrations     $( [ "$SKIP_MIGRATIONS" -eq 1 ] && echo 'SKIPPED (--skip-migrations)' || echo 'prisma migrate deploy, per service' )
   rls posture    ${NEXUS_RLS_POSTURE:-off} (NEXUS_RLS_POSTURE; the catalog is reconciled against it before anything starts)
+  rls per-db     $( if [ "${#RLS_FILE_ARGS[@]}" -gt 0 ]; then echo "$NEXUS_RLS_POSTURE_FILE (its entries override the posture above)"; else echo 'no posture file; one posture for every database'; fi )
   auto rollback  $( [ "$AUTO_ROLLBACK" -eq 1 ] && echo 'yes, to the last known-good release' || echo 'NO (--no-rollback)' )
 PLAN
 }
@@ -294,6 +315,16 @@ if is_placeholder "$APP_PW"; then
   on_failure "application role password"
 fi
 
+# The relay's own credential. It is checked here, before the security step, for
+# the same reason as the app role's: the step sets the role's password, and a
+# role whose password nobody sets is a relay that cannot log in.
+RELAY_PW="$(dotenv_value POSTGRES_RELAY_PASSWORD "$NEXUS_ENV_FILE")"
+if is_placeholder "$RELAY_PW"; then
+  fail "POSTGRES_RELAY_PASSWORD is not set in $NEXUS_ENV_FILE, so outbox-relay cannot authenticate."
+  fail "It reads every tenant's outbox as its own role; without the credential nothing is delivered."
+  on_failure "relay role password"
+fi
+
 RLS_ARGS=()
 RLS_COUNT=0
 while IFS= read -r url; do
@@ -309,7 +340,7 @@ if [ "$RLS_COUNT" -eq 0 ]; then
 fi
 
 RLS_SCRIPT="$REPO_ROOT/scripts/db/apply-rls.sh"
-if [ "$POSTURE" = "off" ]; then
+if [ "$POSTURE" = "off" ] && [ "${#RLS_FILE_ARGS[@]}" -eq 0 ]; then
   warn "row-level security: this deploy installs no policies (NEXUS_RLS_POSTURE=off)."
   warn "  it also does not create nexus_app, and every service connects as nexus_app,"
   warn "  so the posture gate below will stop this deploy. NEXUS_RLS_POSTURE=role-only"
@@ -330,26 +361,35 @@ else
     fail "Install it with scripts/prod/provision.sh --apply (postgresql-client) and re-run."
     on_failure "row-level security"
   }
-  POSTURE_ARGS=()
+  POSTURE_ARGS=(--posture "$POSTURE")
   case "$POSTURE" in
     role-only)
-      POSTURE_ARGS=(--role-only)
       printf '  creating nexus_app and its grants; installing no policies\n' >&2
       ;;
     policies)
       printf '  installing the tenant policies, without FORCE\n' >&2
       ;;
     enforced)
-      POSTURE_ARGS=(--enforce)
       printf '  installing the tenant policies with FORCE ROW LEVEL SECURITY\n' >&2
       ;;
+    off)
+      printf '  default posture off; the posture file decides which databases are installed\n' >&2
+      ;;
   esac
+  if [ "${#RLS_FILE_ARGS[@]}" -gt 0 ]; then
+    printf '  per-database posture (%s):\n' "$NEXUS_RLS_POSTURE_FILE" >&2
+    for ((_i = 0; _i < ${#RLS_ARGS[@]}; _i += 2)); do
+      _url="${RLS_ARGS[$((_i + 1))]}"
+      if _p="$(posture_for "$_url" "" "$POSTURE")"; then :; else _p="(none declared)"; fi
+      printf '    %-24s %s\n' "$(db_name_from_url "$_url")" "$_p" >&2
+    done
+  fi
   # The role password comes from the same secret the services use, so the role
   # and the DATABASE_URLs can never disagree.
-  if ! NEXUS_APP_DB_PASSWORD="$APP_PW" bash "$RLS_SCRIPT" "${POSTURE_ARGS[@]}" "${RLS_ARGS[@]}"; then
+  if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" bash "$RLS_SCRIPT" "${POSTURE_ARGS[@]}" "${RLS_FILE_ARGS[@]}" "${RLS_ARGS[@]}"; then
     on_failure "row-level security ($POSTURE)"
   fi
-  ok "security step applied to $RLS_COUNT database(s) at posture '$POSTURE'"
+  ok "security step applied to $RLS_COUNT database(s); default posture '$POSTURE'"
 fi
 
 # ── 4a-bis. posture gate ────────────────────────────────────────────────────
@@ -359,15 +399,9 @@ fi
 # policied tables is the one the declared posture explains. Without this, "RLS
 # is off" is an absence; with it, it is a statement.
 step "tenant isolation posture gate"
-RELAY_PW="$(dotenv_value POSTGRES_RELAY_PASSWORD "$NEXUS_ENV_FILE")"
-if is_placeholder "$RELAY_PW"; then
-  fail "POSTGRES_RELAY_PASSWORD is not set in $NEXUS_ENV_FILE, so outbox-relay cannot authenticate."
-  fail "It reads every tenant's outbox as its own role; without the credential nothing is delivered."
-  on_failure "relay role password"
-fi
 if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" bash "$HERE/verify-rls-posture.sh" \
-      --posture "$POSTURE" "${RLS_ARGS[@]}"; then
-  fail "the installed tenant-isolation state does not match posture '$POSTURE'."
+      --posture "$POSTURE" "${RLS_FILE_ARGS[@]}" "${RLS_ARGS[@]}"; then
+  fail "the installed tenant-isolation state does not match the declared posture."
   fail "Nothing was started. Fix the catalog, or change the declared posture, then re-run."
   on_failure "tenant isolation posture gate"
 fi

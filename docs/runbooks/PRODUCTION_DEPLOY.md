@@ -181,7 +181,7 @@ run, and it is not a side effect of a flag someone remembers.
 
 | `NEXUS_RLS_POSTURE` | What it installs | What it means for the product |
 | --- | --- | --- |
-| `off` (default) | nothing | The application role is **not created**, and every service connects as `nexus_app`, so the posture gate stops the deploy. A deploy at this posture cannot succeed. |
+| `off` (default) | nothing | The application role is **not created**, and every service connects as `nexus_app`, so on a host that has never had the role the posture gate stops the deploy. A deploy at this posture cannot succeed on a fresh host. |
 | `role-only` | `nexus_app`, its password and grants | The product works. No policies are installed, so the database does not restrict by tenant anywhere except the four ticket tables whose own service migration enables RLS. |
 | `policies` | the above, plus the tenant policies | Isolation is real for every table with a `tenantId` column. Every route that reads one must set `app.current_tenant_id` inside its transaction, or it reads zero rows and its writes are rejected. |
 | `enforced` | the above, plus `FORCE ROW LEVEL SECURITY` | Adds nothing for `nexus_app`, which `ENABLE` already binds. It extends the policies to the table owner, and matters only if a service ever connects as the owner. |
@@ -189,6 +189,37 @@ run, and it is not a side effect of a flag someone remembers.
 `NEXUS_APPLY_RLS=1` and `NEXUS_RLS_ENFORCE=1` are still honoured as aliases for
 `policies` and `enforced`, so an older runbook does not silently come to mean
 something else.
+
+#### Per-database posture
+
+`NEXUS_RLS_POSTURE` is the default for the whole fleet. A database that should
+not follow it is named in `/etc/nexus/rls-posture.conf`
+(`NEXUS_RLS_POSTURE_FILE`), one line per database, posture first:
+
+```
+# <posture> <database name>
+enforced    nexus_ticket
+policies    nexus_crm
+role-only   nexus_knowledge
+```
+
+The file is keyed on the database name, not the URL, so it carries no password
+and reads the same on any host. A database the file does not name keeps
+`NEXUS_RLS_POSTURE`. `--database URL=POSTURE` does the same thing for a one-off
+run of `scripts/db/apply-rls.sh` or `verify-rls-posture.sh`.
+
+`scripts/db/posture.sh` is the only place that decides which posture a database
+gets; the apply step, the gate and the deploy plan all resolve through it, so
+they cannot disagree about what a database was told. The deploy prints the
+resolved table before it applies anything, and a posture file that does not
+parse stops the deploy: a database that silently fell back to the default is
+worse than a deploy that refused.
+
+`off` for one database does not mean "skip the policies", it means this deploy
+installs nothing there, and the gate treats it that way: at `off` it asserts
+only that no policy exists beyond the service-migration tables and that
+`nexus_app` is not privileged. `role-only` is the posture for "the role and its
+grants, and no policies".
 
 `ENABLE ROW LEVEL SECURITY` alone already binds a non-owner role. `FORCE` only
 extends the policies to the table owner. Because every service connects as
@@ -264,6 +295,26 @@ tenant (`createTenantScopedClient` / `enterTenantScope` / `runInTenantScope` /
 the rows without a bound tenant are the work list: at posture `policies` every
 one of them reads zero rows.
 
+#### The shape every conversion takes
+
+Three rules, in the order that matters. If you read only one, read the first.
+
+1. **Never bind a policy to a role the service's API also uses.** A policy is the
+   only mechanism here that widens what a connection can see, so it belongs to a
+   credential that does nothing else. A service whose `DATABASE_URL` also
+   carries its API traffic gets a per-tenant loop, not a policy.
+2. **Per-tenant loop with a tenant-bound session, plus one narrow cross-tenant
+   enumeration.** Preferred, because its failure is loud: a loop that forgets to
+   bind the tenant throws `TenantContextError`, where a second client reading
+   with the wrong credential returns zero rows and reports success. The
+   enumeration ("which tenants have work") is the only cross-tenant read a loop
+   needs: one query, one table.
+3. **A role-bound policy only for a single global queue that genuinely cannot
+   decompose.** `outbox-relay` is the only one, and it qualifies for a specific
+   reason: it is one process draining one table across every tenant, with no
+   request and no tenant in scope, so there is no per-tenant unit of work to loop
+   over. Everything else decomposes, so everything else is rule 2.
+
 `auth-service` binds a tenant as of #42, and its email-lookup policy
 (`20261211150000_auth_email_lookup_policy`) is dormant until policies are
 installed, because nothing enables RLS on `User`.
@@ -293,7 +344,7 @@ installed, because nothing enables RLS on `User`.
 | `metadata-service` | nexus_app | none | no |
 | `notes-service` | nexus_app | none | no |
 | `notification-service` | nexus_app | none | no |
-| `outbox-relay` | nexus_app | none | no |
+| `outbox-relay` | nexus_relay | none | n/a |
 | `planning-service` | nexus_app | none | no |
 | `portal-service` | nexus_app | none | no |
 | `realtime-service` | no database URL | none | n/a |

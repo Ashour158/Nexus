@@ -86,6 +86,14 @@ scripts/db/apply-rls.sh --enforce --database "$CRM_DATABASE_URL"
 `apply-rls.sh` verifies its own work from the catalog and exits non-zero if the
 result is not what it claims (policy count, forced count, role privileges).
 
+Both steps decide the posture per database: `--database URL=policies` for a
+one-off run, or a posture file (`<posture> <database name>` per line) that the
+deploy reads. `scripts/db/posture.sh` is the single place that resolves it, and
+`scripts/prod/verify-rls-posture.sh` reconciles each database against its own
+posture, not against one flag for the fleet. Moving one database at a time is
+the point: a database can reach `enforced` while its neighbour is still at
+`role-only`, and the gate will hold each to what it was told.
+
 ### Cross-tenant work
 
 Background sweeps, relayers and retention jobs legitimately span tenants. They

@@ -275,6 +275,14 @@ describeWithDb('data enrichment', CRM_DB_URL, () => {
     expect(storedDomain?.website).toBe('https://acme.example');
   });
 
+  // NOT AN ISOLATION TEST, despite the name. This proves the service passes the
+  // caller's tenantId into the enrichment lookup and refuses a record outside it;
+  // it does not prove the database would refuse the read. The harness connects as
+  // the schema owner against a `migrate deploy` database, which carries no
+  // row-level security policies. Isolation is measured by
+  // scripts/verify-tenant-isolation.sh, which connects as a NOBYPASSRLS role with
+  // the policies installed. Someone will quote this test's name one day; this is
+  // what it actually says.
   it('does not enrich another tenant\'s record', async () => {
     const account = await ctx.prisma.account.create({
       data: { tenantId: TENANT_B, ownerId: 'user-2', name: 'Other Tenant Co' } as never,

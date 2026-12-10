@@ -5,5 +5,11 @@ export default defineConfig({
     globals: true,
     environment: 'node',
     include: ['src/**/*.test.ts'],
+    // The depth suite talks to a real PostgreSQL database, so it needs more
+    // than the default 5s. It skips itself when no URL is configured.
+    hookTimeout: 60_000,
+    testTimeout: 30_000,
+    // One file at a time: every suite truncates the same tables.
+    fileParallelism: false,
   },
 });

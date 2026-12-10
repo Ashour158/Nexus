@@ -3,6 +3,8 @@ import { BusinessRuleError } from '@nexus/service-utils';
 import type { TicketPrisma } from '../prisma.js';
 import { canTransition, isReopen, type TicketStatus } from '../lib/state-machine.js';
 import { computeDueDate } from '../lib/business-hours.js';
+import { resolveRoute, type RoutingDecision } from '../lib/routing.js';
+import { createCsatService } from './csat.service.js';
 
 /** Domain topic for ticket events (no CRM topic fits; use a dedicated one). */
 export const TICKET_TOPIC = 'nexus.ticket.events';
@@ -23,6 +25,7 @@ export interface TicketListFilters {
   requesterEmail?: string;
   teamId?: string;
   search?: string;
+  queueId?: string;
   page: number;
   limit: number;
 }
@@ -63,6 +66,9 @@ export function createTicketsService(
   producer: NexusProducer,
   rawPrisma: TicketPrisma = prisma
 ) {
+  // CSAT capture needs the raw client for the public, token-keyed respond path.
+  const csat = createCsatService(prisma, rawPrisma);
+
   /** Fire-and-forget domain event. Never throws into the caller. */
   async function emit(tenantId: string, type: string, payload: Record<string, unknown>) {
     await producer
@@ -217,6 +223,7 @@ export function createTicketsService(
       if (f.requesterContactId) where.requesterContactId = f.requesterContactId;
       if (f.requesterEmail) where.requesterEmail = f.requesterEmail;
       if (f.teamId) where.teamId = f.teamId;
+      if (f.queueId) where.queueId = f.queueId;
       if (f.search) {
         where.OR = [
           { subject: { contains: f.search, mode: 'insensitive' } },
@@ -254,6 +261,20 @@ export function createTicketsService(
       const now = new Date();
       const { firstResponseDueAt, resolutionDueAt } = dueDates(policy, now);
 
+      // Omnichannel routing runs before the insert so the ticket is created
+      // already sitting in its queue, with an owner when the queue's strategy
+      // picks one. An explicit assignee on the request always wins over the
+      // engine's choice; the queue is still recorded so the work is visible.
+      const channel = (input.channel ?? 'WEB') as Channel;
+      const routing = await resolveRoute(prisma, tenantId, {
+        channel,
+        priority,
+        supportLevel,
+        tags: input.tags ?? [],
+        subject: input.subject,
+      });
+      const routedAssignee = input.assigneeId ?? routing.assigneeId ?? null;
+
       const ticket = await prisma.$transaction(async (tx) => {
         // Atomic, gapless per-tenant sequence.
         const counter = await tx.ticketCounter.upsert({
@@ -269,11 +290,12 @@ export function createTicketsService(
             description: input.description ?? null,
             priority: priority as any,
             type: input.type ?? null,
-            channel: (input.channel ?? 'WEB') as any,
+            channel: channel as any,
             requesterContactId: input.requesterContactId ?? null,
             requesterEmail: input.requesterEmail ?? null,
             accountId,
-            assigneeId: input.assigneeId ?? null,
+            assigneeId: routedAssignee,
+            queueId: routing.queueId,
             teamId: input.teamId ?? null,
             slaPolicyId: policy?.id ?? null,
             entitlementId: entitlement?.id ?? null,
@@ -291,6 +313,21 @@ export function createTicketsService(
           entitlementId: entitlement?.id ?? null,
           supportLevel,
         });
+        if (routing.queueId) {
+          await record(tx as any, tenantId, created.id, 'routed', actorId, {
+            queueId: routing.queueId,
+            assigneeId: routedAssignee,
+            ruleId: routing.ruleId,
+            reason: routing.reason,
+            strategy: routing.strategy,
+          });
+          if (routedAssignee) {
+            await tx.supportQueue.updateMany({
+              where: { tenantId, id: routing.queueId },
+              data: { lastAssigneeId: routedAssignee, lastAssignedAt: now },
+            });
+          }
+        }
         return created;
       });
 
@@ -304,6 +341,15 @@ export function createTicketsService(
         entitlementId: ticket.entitlementId,
         supportLevel: ticket.supportLevel,
       });
+      if (routing.queueId) {
+        await emit(tenantId, 'ticket.routed', {
+          ticketId: ticket.id,
+          queueId: routing.queueId,
+          assigneeId: routedAssignee,
+          ruleId: routing.ruleId,
+          reason: routing.reason,
+        });
+      }
       return ticket;
     },
 
@@ -434,6 +480,99 @@ export function createTicketsService(
       return updated;
     },
 
+    /**
+     * Move a ticket to a queue (and owner) by hand, or re-run the routing
+     * engine when no explicit queue is given. Used by the queue screen's
+     * "route" action and by anything that changes a ticket's channel.
+     */
+    async routeTicket(
+      tenantId: string,
+      id: string,
+      actorId: string | undefined,
+      target: { queueId?: string | null; assigneeId?: string | null } = {}
+    ) {
+      const existing = await prisma.ticket.findFirst({ where: { tenantId, id, deletedAt: null } });
+      if (!existing) return null;
+
+      let decision: RoutingDecision;
+      if (target.queueId) {
+        const queue = await prisma.supportQueue.findFirst({
+          where: { tenantId, id: target.queueId, active: true },
+        });
+        if (!queue) return null;
+        let assigneeId: string | null = target.assigneeId ?? null;
+        if (assigneeId === null && queue.strategy !== 'MANUAL') {
+          // Same rotation/least-busy rules as the automatic path.
+          const rerouted = await resolveRoute(prisma, tenantId, {
+            channel: existing.channel as Channel,
+            priority: existing.priority as Priority,
+            supportLevel: (existing.supportLevel ?? null) as SupportLevel | null,
+            tags: existing.tags,
+            subject: existing.subject,
+          });
+          assigneeId = rerouted.queueId === queue.id ? rerouted.assigneeId : null;
+        }
+        decision = {
+          queueId: queue.id,
+          assigneeId,
+          ruleId: null,
+          strategy: queue.strategy as RoutingDecision['strategy'],
+          reason: 'rule',
+        };
+      } else {
+        decision = await resolveRoute(prisma, tenantId, {
+          channel: existing.channel as Channel,
+          priority: existing.priority as Priority,
+          supportLevel: (existing.supportLevel ?? null) as SupportLevel | null,
+          tags: existing.tags,
+          subject: existing.subject,
+        });
+      }
+
+      const assigneeId = target.assigneeId ?? decision.assigneeId ?? null;
+      const updated = await prisma.$transaction(async (tx) => {
+        const t = await tx.ticket.update({
+          where: { id },
+          data: { queueId: decision.queueId, assigneeId },
+        });
+        await record(tx as any, tenantId, id, 'routed', actorId, {
+          queueId: decision.queueId,
+          assigneeId,
+          ruleId: decision.ruleId,
+          reason: decision.reason,
+          strategy: decision.strategy,
+          manual: Boolean(target.queueId || target.assigneeId),
+        });
+        if (decision.queueId && assigneeId) {
+          await tx.supportQueue.updateMany({
+            where: { tenantId, id: decision.queueId },
+            data: { lastAssigneeId: assigneeId, lastAssignedAt: new Date() },
+          });
+        }
+        return t;
+      });
+
+      await emit(tenantId, 'ticket.routed', {
+        ticketId: id,
+        queueId: decision.queueId,
+        assigneeId,
+        ruleId: decision.ruleId,
+        reason: decision.reason,
+        manual: Boolean(target.queueId || target.assigneeId),
+      });
+      return updated;
+    },
+
+    /** Survey state for a ticket (the ticket screen's satisfaction panel). */
+    async getCsat(tenantId: string, id: string) {
+      const ticket = await prisma.ticket.findFirst({
+        where: { tenantId, id, deletedAt: null },
+        select: { id: true },
+      });
+      if (!ticket) return null;
+      return csat.getSurveyForTicket(tenantId, id);
+    },
+
     async transition(tenantId: string, id: string, actorId: string | undefined, to: TicketStatus) {
       const existing = await prisma.ticket.findFirst({ where: { tenantId, id, deletedAt: null } });
       if (!existing) return null;
@@ -460,13 +599,39 @@ export function createTicketsService(
         }
       }
 
+      // A ticket that becomes resolved gets its satisfaction survey in the same
+      // transaction as the status change: there is no window in which a
+      // resolved ticket exists without one, and no separate job to forget.
+      let surveyToken: string | null = null;
       const updated = await prisma.$transaction(async (tx) => {
         const t = await tx.ticket.update({ where: { id }, data });
         await record(tx as any, tenantId, id, 'status_changed', actorId, { from, to, reopen });
+        const becameResolved = to === 'RESOLVED' || (to === 'CLOSED' && !existing.resolvedAt);
+        if (becameResolved) {
+          const survey = await csat.createSurveyForResolvedTicket(
+            tx as unknown as TicketPrisma,
+            tenantId,
+            { ticketId: id, requesterEmail: existing.requesterEmail ?? null }
+          );
+          if (survey) {
+            surveyToken = survey.token;
+            await record(tx as any, tenantId, id, 'csat_requested', actorId, {
+              surveyId: survey.id,
+              deliverable: Boolean(survey.requesterEmail),
+            });
+          }
+        }
         return t;
       });
 
       await emit(tenantId, 'ticket.status_changed', { ticketId: id, from, to });
+      if (surveyToken) {
+        await emit(tenantId, 'ticket.csat.requested', {
+          ticketId: id,
+          token: surveyToken,
+          requesterEmail: existing.requesterEmail ?? null,
+        });
+      }
       if (reopen) await emit(tenantId, 'ticket.reopened', { ticketId: id, reopenCount: updated.reopenCount });
       if (to === 'RESOLVED') await emit(tenantId, 'ticket.resolved', { ticketId: id });
       if (to === 'CLOSED') await emit(tenantId, 'ticket.closed', { ticketId: id });

@@ -162,6 +162,15 @@ function isPublicRoute(url: string, method: string): boolean {
   if (path.startsWith('/api/v1/internal/codes')) {
     return true;
   }
+  /**
+   * Customer satisfaction survey response. The customer clicks a link in an
+   * email and has no account: the unguessable, single-use, expiring token in the
+   * path IS the credential (see ticket-service csat.service.ts). Nothing here
+   * reads or writes tenant data without that token.
+   */
+  if (method === 'POST' && /^\/api\/v1\/csat\/respond\/[A-Za-z0-9_-]{16,}$/.test(path)) {
+    return true;
+  }
   /** CRM public deal room (buyer link; no JWT). */
   if (method === 'GET' && /^\/api\/v1\/deal-rooms\/[^/]+\/public$/.test(path)) {
     return true;

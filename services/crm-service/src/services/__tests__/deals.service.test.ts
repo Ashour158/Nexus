@@ -205,8 +205,8 @@ describe('createDeal', () => {
     // insert (prisma.ts MODEL_TOPIC_MAP Deal -> TOPICS.DEALS). A second publish
     // here made every consumer see the creation twice, once with `payload.dealId`
     // and once with only the canonical row's `id`.
-    const dealCreated = ctx.producer.publish.mock.calls.filter(
-      ([, event]: [string, { type?: string }]) => event?.type === 'deal.created'
+    const dealCreated = (ctx.producer.publish.mock.calls as unknown[][]).filter(
+      (call) => (call[1] as { type?: string } | undefined)?.type === 'deal.created'
     );
     expect(dealCreated).toHaveLength(0);
   });

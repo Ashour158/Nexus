@@ -230,6 +230,34 @@ jobs:
         run: pnpm db:generate
       - name: Build workspace packages
         run: pnpm --filter "./packages/**" run build
+      # docker-compose.prod.yml decides whether a deploy completes on the 17th,
+      # and until this step nothing in CI ever parsed it. A YAML file that reads
+      # correctly can still be rejected by compose itself: a service that does
+      # not exist, a key defined twice, an interpolation that cannot resolve.
+      # `config` renders the whole file without starting a single container, so
+      # it costs a couple of seconds.
+      #
+      # The values below are not secrets and are not used: nothing is started.
+      # They exist because these six variables have no default in the file, and
+      # an unset variable makes compose render a blank string - which would let a
+      # real interpolation bug through while looking like a pass. The secret
+      # files the file points at are created empty for the same reason (they are
+      # gitignored, so the checkout stays clean).
+      - name: Validate the production compose file
+        env:
+          POSTGRES_PASSWORD: ci-not-a-secret
+          REDIS_PASSWORD: ci-not-a-secret
+          JWT_SECRET: ci-not-a-secret-not-used-because-nothing-starts
+          MINIO_ROOT_PASSWORD: ci-not-a-secret
+          KEYCLOAK_ADMIN_PASSWORD: ci-not-a-secret
+          APOLLO_KEY: ci-not-a-secret
+        run: |
+          set -euo pipefail
+          mkdir -p secrets
+          for f in jwt_secret postgres_password redis_password; do
+            : > "secrets/$f.txt"
+          done
+          docker compose -f docker-compose.prod.yml config -q
       # A literal fallback secret in a workflow file is a secret everyone can
       # read. Generate one per run instead, and still prefer a real repository
       # secret when one is configured.

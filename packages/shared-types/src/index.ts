@@ -1093,3 +1093,5 @@ export interface FieldMapping {
   targetField: string;
   transform?: string;
 }
+
+export * from './ambient-transaction.js';

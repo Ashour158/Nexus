@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Compass, Loader2, Plus, Trash2, X } from 'lucide-react';
 import { notify } from '@/lib/toast';
-import { useBff, useBffList } from '@/lib/use-bff';
+import { useBff, useBffList, type ListState } from '@/lib/use-bff';
 import { useConfirm } from '@/hooks/use-confirm';
 import { SetupHeader, SetupSelect } from '@/components/settings/setup-ui';
 import {
@@ -76,7 +76,7 @@ export default function BlueprintDesignerPage() {
   const [playbookId, setPlaybookId] = useState('');
   const [stages, setStages] = useState<Stage[]>([]);
   const [transitions, setTransitions] = useState<Transition[]>([]);
-  const [tState, setTState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [tState, setTState] = useState<'idle' | ListState>('idle');
   const [editing, setEditing] = useState<Transition | 'new' | null>(null);
 
   useEffect(() => {
@@ -98,8 +98,15 @@ export default function BlueprintDesignerPage() {
       }));
       normalized.sort((a, b) => a.position - b.position);
       setStages(normalized);
+      if (trans.forbidden || detail.forbidden) {
+        // 403 on the graph is not "no stages": say so instead of drawing an empty canvas.
+        setStages([]);
+        setTransitions([]);
+        setTState('forbidden');
+        return;
+      }
       setTransitions(Array.isArray(trans.data) ? trans.data : []);
-      setTState(trans.status === 0 ? 'error' : 'ready');
+      setTState(trans.status === 0 || !trans.ok || !detail.ok ? 'error' : 'ready');
     },
     [get]
   );
@@ -147,7 +154,17 @@ export default function BlueprintDesignerPage() {
         onRefresh={() => void reloadPlaybooks()}
       />
 
-      {pbState === 'ready' && playbooks.length === 0 ? (
+      {pbState === 'forbidden' ? (
+        <EmptyPanel
+          title="You don't have permission to view blueprints"
+          hint="Ask an administrator if your role should include blueprint design."
+        />
+      ) : pbState === 'error' ? (
+        <EmptyPanel
+          title="Couldn't load blueprints"
+          hint="The blueprint service may be starting up. Refresh to try again."
+        />
+      ) : pbState === 'empty' ? (
         <EmptyPanel
           title="No blueprints yet"
           hint="Create a blueprint playbook with stages first, then return here to design its state machine."
@@ -178,6 +195,11 @@ export default function BlueprintDesignerPage() {
             <div className="flex items-center justify-center gap-2 rounded-xl border border-outline-variant bg-surface p-12 text-sm text-on-surface-variant">
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading state machine…
             </div>
+          ) : tState === 'forbidden' ? (
+            <EmptyPanel
+              title="You don't have permission to view this blueprint"
+              hint="Ask an administrator if your role should include blueprint design."
+            />
           ) : tState === 'error' ? (
             <EmptyPanel title="Service unreachable" hint="The blueprint service may be starting up. Try refreshing." />
           ) : stages.length === 0 ? (

@@ -185,9 +185,22 @@ on_failure() {
 
 write_evidence() {
   local status="$1" stage="$2"
-  mkdir -p "$EVIDENCE_DIR" 2>/dev/null || { warn "cannot write evidence to $EVIDENCE_DIR"; return 0; }
+  # Returns non-zero when the record could not be written. The failure path calls
+  # this and then exits 1 regardless, so a broken evidence write can never mask a
+  # failed deploy; the success path checks the return, because a deploy that says
+  # "complete" with no record on disk is how a later reader comes to believe a
+  # record exists.
+  mkdir -p "$EVIDENCE_DIR" 2>/dev/null || {
+    fail "cannot create evidence directory $EVIDENCE_DIR - this deploy will not be recorded"
+    return 1
+  }
   local images_json='[]'
-  images_json="$(nexus_compose config --images 2>/dev/null | sort -u | jq -R . | jq -s . 2>/dev/null || echo '[]')"
+  # The `|| echo '[]'` that used to sit here appended to output the pipeline had
+  # already produced, so a failing compose left this as "[]\n[]" - not JSON. The
+  # record was then never written, and nothing said so. Validate the value instead.
+  images_json="$(nexus_compose config --images 2>/dev/null | sort -u | jq -R . 2>/dev/null | jq -s . 2>/dev/null)"
+  printf '%s' "$images_json" | jq -e 'type == "array"' >/dev/null 2>&1 || images_json='[]'
+
   jq -n \
     --arg id "$DEPLOY_ID" \
     --arg status "$status" \
@@ -205,7 +218,9 @@ write_evidence() {
     --argjson images "$images_json" \
     '{deploy_id:$id,status:$status,failed_stage:(if $stage=="" then null else $stage end),image_tag:$tag,git_sha:$sha,git_branch:$branch,images_mode:$images_mode,env_file:$env_file,host:$host,operator:$operator,started_at_utc:$started,ended_at_utc:$ended,pre_deploy_snapshot:(if $snapshot=="" then null else $snapshot end),images:$images}' \
     > "$EVIDENCE_DIR/$DEPLOY_ID.json" 2>/dev/null \
-    || warn "could not write $EVIDENCE_DIR/$DEPLOY_ID.json"
+    || { fail "could not write $EVIDENCE_DIR/$DEPLOY_ID.json - this deploy will not be recorded"; return 1; }
+  ok "evidence written to $EVIDENCE_DIR/$DEPLOY_ID.json"
+  return 0
 }
 
 # ─── dry run ────────────────────────────────────────────────────────────────
@@ -470,7 +485,11 @@ if ! IMAGE_TAG="$TAG" GIT_SHA="$GIT_SHA" BUILT_AT="$DEPLOY_STARTED" \
   warn "the deploy is healthy but recording the known-good release failed; rollback will not have this target"
 fi
 
-write_evidence "success" ""
+if ! write_evidence "success" ""; then
+  fail "the stack is up and passed its health gate, but this deploy could not be recorded."
+  fail "Treat the release as unrecorded: the next deploy has no known-good entry to roll back to."
+  exit 1
+fi
 
 step "deploy complete"
 DOMAIN_VALUE="$(dotenv_value DOMAIN "$NEXUS_ENV_FILE")"

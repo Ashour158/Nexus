@@ -25,6 +25,8 @@ import { PrismaClient } from '../../../../node_modules/.prisma/crm-client/index.
 import { createService, createTenantScopedClient, enterTenantScope, globalErrorHandler } from '@nexus/service-utils';
 import { registerDealRoomRoutes } from '../routes/deal-room.routes.js';
 import { registerContactsRoutes } from '../routes/contacts.routes.js';
+import { OutboxPublisher } from '@nexus/outbox';
+import { TOPICS } from '@nexus/kafka';
 // Declared here rather than imported from the enrichment suite's harness: this
 // file must stand on its own, and a test helper is not a reason to depend on a
 // sibling slice's file.
@@ -466,6 +468,45 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
       .filter((r) => Number(r.policies) === 0 && allowlist[r.name] === undefined)
       .map((r) => r.name);
     expect(unexplained, 'tables with no policy and no allowlist entry').toEqual([]);
+  });
+
+  it('writes an outbox row the tenant that wrote it can see, and no other tenant can', async () => {
+    // This is the assertion that was missing. The publisher used to put the
+    // tenant only in the headers JSON and leave the tenantId column NULL, which
+    // under these policies means two things: the INSERT from the app role is
+    // rejected outright, and a row that lands by any other route is invisible to
+    // the tenant that wrote it. The write is best-effort in every service that
+    // publishes, so the rejection was logged and swallowed and nothing failed.
+    const outbox = new OutboxPublisher('crm-service');
+
+    await appClient.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(`SELECT set_config('app.current_tenant_id', $1, true)`, 'tenant-a');
+      await outbox.publish(
+        tx as never,
+        TOPICS.CONTACTS,
+        { id: 'contact-outbox-1', action: 'CREATED' },
+        { eventType: 'contact.created', tenantId: 'tenant-a', aggregateId: 'contact-outbox-1' }
+      );
+    });
+
+    const asA = await appClient.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(`SELECT set_config('app.current_tenant_id', $1, true)`, 'tenant-a');
+      return tx.$queryRawUnsafe<{ id: string; tenantId: string | null }[]>(
+        'SELECT id, "tenantId" FROM "OutboxMessage"'
+      );
+    });
+    expect(asA.length, 'the tenant that wrote the row cannot see it').toBe(1);
+    expect(asA[0].tenantId, 'the row landed with no tenant, so no policy can scope it').toBe('tenant-a');
+
+    const asB = await appClient.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(`SELECT set_config('app.current_tenant_id', $1, true)`, 'tenant-b');
+      return tx.$queryRawUnsafe<{ id: string }[]>('SELECT id FROM "OutboxMessage"');
+    });
+    expect(asB, "another tenant can see the row").toEqual([]);
+
+    // And with no tenant bound at all, the row is invisible rather than open.
+    const unbound = await appClient.$queryRawUnsafe<{ id: string }[]>('SELECT id FROM "OutboxMessage"');
+    expect(unbound, 'an unbound session can see the row').toEqual([]);
   });
 
   it("keeps tenant A's contact out of tenant B and tenant B's out of tenant A, through the routes", async () => {

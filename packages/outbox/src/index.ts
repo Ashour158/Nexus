@@ -39,6 +39,14 @@ function validateTopic(topic: string): void {
 export interface OutboxMessage {
   topic: string;
   payload: Record<string, unknown>;
+  /**
+   * The tenant the row belongs to. It goes into the tenantId column, which is
+   * what the row level security policies scope by: a row with a NULL tenantId is
+   * invisible to every tenant, and an INSERT from the app role is rejected
+   * outright ("new row violates row-level security policy"). It is also copied
+   * into the headers JSON, which is where the relay reads it from.
+   */
+  tenantId?: string;
   aggregateId?: string;
   correlationId?: string;
   headers?: Record<string, string>;
@@ -56,7 +64,21 @@ export class OutboxWriter {
     // this raw INSERT (see note in OutboxPublisher.publish).
     await tx.$executeRaw`
       INSERT INTO "OutboxMessage" (
-        id, topic, payload, "aggregateId", "correlationId", headers, status, "createdAt", "updatedAt"
+        id, topic, "tenantId", payload, "aggregateId", "correlationId", headers, status, "createdAt", "updatedAt"
+      ) VALUES (
+        gen_random_uuid(),
+        ${message.topic},
+        ${message.tenantId ?? null},
+        ${JSON.stringify(message.payload)}::jsonb,
+        ${message.aggregateId ?? null},
+        ${message.correlationId ?? null},
+        ${JSON.stringify({
+          ...(message.headers ?? {}),
+          ...(message.tenantId ? { tenantId: message.tenantId } : {}),
+        })}::jsonb,
+        'PENDING',
+        NOW(),
+        NOW()
       ) VALUES (
         gen_random_uuid(),
         ${message.topic},
@@ -97,20 +119,25 @@ export class OutboxPublisher {
   ): Promise<void> {
     validateTopic(topic);
     // NOTE: "updatedAt" is NOT NULL with no DB default (Prisma manages @updatedAt
-    // at the ORM layer, which this raw INSERT bypasses) — it must be set here or
-    // every outbox write fails the not-null constraint. Only columns present in
-    // EVERY service's OutboxMessage table are used here; eventType/tenantId live
-    // in the headers JSON (some services' tables predate those columns).
+    // at the ORM layer, which this raw INSERT bypasses), so it is set here.
+    //
+    // "tenantId" IS written here. It used to be left NULL with the tenant carried
+    // only in the headers JSON, because some services' tables predated the column.
+    // Every service's OutboxMessage table has it now, and leaving it NULL was not
+    // harmless: the RLS policy scopes by that column, so an INSERT from the app
+    // role was rejected and a row that did land was invisible to the tenant that
+    // wrote it. The headers copy stays, because that is what the relay reads.
     const sql = `
       INSERT INTO "OutboxMessage" (
-        id, topic, payload, "aggregateId", "correlationId", headers, status, "createdAt", "updatedAt"
+        id, topic, "tenantId", payload, "aggregateId", "correlationId", headers, status, "createdAt", "updatedAt"
       ) VALUES (
         gen_random_uuid(),
         $1,
-        $2::jsonb,
-        $3,
+        $2,
+        $3::jsonb,
         $4,
-        $5::jsonb,
+        $5,
+        $6::jsonb,
         'PENDING',
         NOW(),
         NOW()
@@ -119,6 +146,7 @@ export class OutboxPublisher {
     await tx.$executeRawUnsafe(
       sql,
       topic,
+      meta.tenantId,
       JSON.stringify(payload),
       meta.aggregateId ?? null,
       meta.correlationId ?? meta.eventType,

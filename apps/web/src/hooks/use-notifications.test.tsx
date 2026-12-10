@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/msw/server';
+import { useMsw } from '@/test/msw/use-msw';
 import {
   useNotifications,
   useUnreadNotificationsCount,
@@ -20,6 +21,8 @@ function createWrapper() {
     );
   };
 }
+
+useMsw();
 
 describe('useNotifications', () => {
   afterEach(() => server.resetHandlers());

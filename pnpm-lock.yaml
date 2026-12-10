@@ -24,9 +24,15 @@ importers:
       '@faker-js/faker':
         specifier: ^10.4.0
         version: 10.4.0
+      '@types/pg':
+        specifier: ^8.11.10
+        version: 8.23.1
       eslint:
         specifier: ^9.5.0
         version: 9.39.5(jiti@1.21.7)
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
       tsx:
         specifier: ^4.21.0
         version: 4.21.0
@@ -12444,7 +12450,7 @@ snapshots:
 
   '@types/pg-pool@2.0.7':
     dependencies:
-      '@types/pg': 8.15.6
+      '@types/pg': 8.23.1
 
   '@types/pg@8.15.6':
     dependencies:

@@ -28,7 +28,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '../../../../node_modules/.prisma/auth-client/index.js';
-import { withAuthEmail } from '../lib/email-scope.js';
+import { withAuthEmail, withAuthUserId, withInviteToken } from '../lib/email-scope.js';
 import { createTenantScopedClient, runInTenantScope } from '@nexus/service-utils';
 
 const OWNER_URL = process.env.AUTH_TEST_ISOLATION_DATABASE_URL ?? '';
@@ -154,5 +154,104 @@ describeWithDb('auth email lookups under RLS', OWNER_URL && APP_URL, () => {
       return scoped.user.findMany({ select: { id: true } });
     });
     expect(updated).toEqual([{ id: 'user-a' }]);
+  });
+
+  /**
+   * The reset link and the invitation link. Both are public paths where the
+   * token is the credential, and both are the shape an attacker would actually
+   * try: a reset link for a tenant A user must not reach tenant B, and an invite
+   * token must not resolve a tenant it was not issued for. Both fail closed
+   * today, which is exactly why they would also have looked green today.
+   */
+  describe('reset and invitation lookups', () => {
+    const resetTokenA = 'resetTokenForUserA00000000000000000';
+    const inviteHashA = 'inviteHashForTenantA0000000000000000000000000000000000000000000000';
+    const inviteHashB = 'inviteHashForTenantB1111111111111111111111111111111111111111111111';
+
+    beforeAll(async () => {
+      await owner.passwordReset.create({
+        data: {
+          id: 'reset-a',
+          userId: 'user-a',
+          token: resetTokenA,
+          expiresAt: new Date(Date.now() + 3_600_000),
+        } as never,
+      });
+      for (const [id, tenantId, tokenHash] of [
+        ['inv-a', 'tenant-a', inviteHashA],
+        ['inv-b', 'tenant-b', inviteHashB],
+      ]) {
+        await owner.invitation.upsert({
+          where: { id },
+          create: {
+            id,
+            tenantId,
+            email: `invitee@${tenantId}.example`,
+            roleIds: [],
+            tokenHash,
+            expiresAt: new Date(Date.now() + 86_400_000),
+          } as never,
+          update: {},
+        });
+      }
+    });
+
+    it('resolves the user behind a reset row, and only that user', async () => {
+      const rows = await withAuthUserId(appClient, 'user-a', (tx) =>
+        tx.user.findMany({ select: { id: true, tenantId: true } })
+      );
+      expect(rows).toEqual([{ id: 'user-a', tenantId: tenantA }]);
+    });
+
+    it("cannot read tenant B through tenant A's reset user id", async () => {
+      const rows = await withAuthUserId(appClient, 'user-a', (tx) =>
+        tx.user.findMany({ where: { tenantId: tenantB }, select: { id: true } })
+      );
+      expect(rows).toEqual([]);
+      const byId = await withAuthUserId(appClient, 'user-a', (tx) =>
+        tx.user.findFirst({ where: { id: 'user-b' }, select: { id: true } })
+      );
+      expect(byId).toBeNull();
+    });
+
+    it('admits nothing with no reset user id bound, and nothing with an empty one', async () => {
+      const unset = await appClient.$transaction(async (tx) => tx.$queryRawUnsafe('SELECT id FROM "User"'));
+      expect(unset).toEqual([]);
+      const empty = await appClient.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SELECT set_config('app.auth_user_id', '', true)`);
+        return tx.$queryRawUnsafe('SELECT id FROM "User"');
+      });
+      expect(empty).toEqual([]);
+    });
+
+    it('resolves exactly the invitation a token names, for either tenant', async () => {
+      const a = await withInviteToken(appClient, inviteHashA, (tx) =>
+        tx.invitation.findMany({ select: { id: true, tenantId: true } })
+      );
+      expect(a).toEqual([{ id: 'inv-a', tenantId: tenantA }]);
+      const b = await withInviteToken(appClient, inviteHashB, (tx) =>
+        tx.invitation.findMany({ select: { id: true, tenantId: true } })
+      );
+      expect(b).toEqual([{ id: 'inv-b', tenantId: tenantB }]);
+    });
+
+    it("does not let tenant A's invite token resolve anything in tenant B", async () => {
+      const rows = await withInviteToken(appClient, inviteHashA, (tx) =>
+        tx.invitation.findMany({ where: { tenantId: tenantB }, select: { id: true } })
+      );
+      expect(rows).toEqual([]);
+    });
+
+    it('admits no invitation with the token setting unset or empty', async () => {
+      const unset = await appClient.$transaction(async (tx) =>
+        tx.$queryRawUnsafe('SELECT id FROM "Invitation"')
+      );
+      expect(unset).toEqual([]);
+      const empty = await appClient.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SELECT set_config('app.invite_token', '', true)`);
+        return tx.$queryRawUnsafe('SELECT id FROM "Invitation"');
+      });
+      expect(empty).toEqual([]);
+    });
   });
 });

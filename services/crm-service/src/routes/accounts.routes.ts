@@ -5,7 +5,6 @@ import {
   PERMISSIONS,
   requirePermission,
   ValidationError,
-  createHttpClient,
 } from '@nexus/service-utils';
 import type { NexusProducer } from '@nexus/kafka';
 import {
@@ -27,10 +26,8 @@ import { guardRecordWrite, partitionWritableRecords } from '../lib/record-write-
 import { canAccessRecord, filterReadableRecords, isSharingConfigured } from '../lib/sharing.js';
 import { withIdempotency } from '../lib/idempotency.js';
 import type { EngineContext } from '@nexus/domain-core';
+import { fileRecycleItem } from '../lib/internal-services.js';
 
-const dataServiceProxyClient = createHttpClient({
-  baseURL: process.env.DATA_SERVICE_URL ?? 'http://localhost:3015',
-});
 
 const DealsForAccountQuerySchema = PaginationSchema.extend({
   status: z.enum(['OPEN', 'WON', 'LOST', 'DORMANT']).optional(),
@@ -89,7 +86,10 @@ export async function registerAccountsRoutes(
       account: prisma.account as never,
     },
     recycle: async (input) => {
-      await dataServiceProxyClient.post('/api/v1/recycle', input, { Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}` });
+      // Internal route with the mesh credential; see fileRecycleItem. The user
+      // route this replaced requires a JWT, so the shared secret was 401'd on
+      // every archive and the caller's catch made the failure look like success.
+      await fileRecycleItem(input);
     },
   });
 

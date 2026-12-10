@@ -26,6 +26,7 @@ export type CustomerRecordsUseCaseDeps = {
   repositories: Record<CustomerEntityType, CustomerRepository>;
   leadRepository?: LeadRepository;
   recycle?: (input: {
+    tenantId: string;
     module: 'contacts' | 'accounts';
     recordId: string;
     recordSnapshot: CustomerRecordSnapshot;
@@ -102,6 +103,7 @@ export function createCustomerRecordsUseCase(deps: CustomerRecordsUseCaseDeps) {
     await deps.services[input.entityType].archive(actor(ctx).tenantId, input.id, actor(ctx).userId, actor(ctx).email);
     if (row) {
       await Promise.resolve(deps.recycle?.({
+        tenantId: actor(ctx).tenantId,
         module: moduleName(input.entityType),
         recordId: row.id,
         recordSnapshot: row,
@@ -139,6 +141,7 @@ export function createCustomerRecordsUseCase(deps: CustomerRecordsUseCaseDeps) {
       await deps.services[input.entityType].archive(actor(ctx).tenantId, row.id, actor(ctx).userId, actor(ctx).email);
       count += 1;
       await Promise.resolve(deps.recycle?.({
+        tenantId: actor(ctx).tenantId,
         module: moduleName(input.entityType),
         recordId: row.id,
         recordSnapshot: row,

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BusinessRuleError } from '@nexus/service-utils';
-import { handleAutoQuoteDealStageChanged } from './auto-quote.consumer.js';
+import { handleAutoQuoteDealStageChanged, resolveEvtCtx } from './auto-quote.consumer.js';
 
 function makePrisma(overrides: Record<string, unknown> = {}) {
   return {
@@ -126,5 +126,38 @@ describe('auto quote consumer authority', () => {
       expect.objectContaining({ rfqId: 'rfq_1', ruleId: 'rule_1' }),
       'Auto quote skipped by finance authority'
     );
+  });
+});
+
+describe('resolveEvtCtx against an outbox-shaped deal.created payload', () => {
+  // The outbox publishes the canonical Deal row: `id`, no `dealId`, and
+  // `amount` serialised from Prisma.Decimal, which is a string on the wire.
+  it('resolves the deal id from the canonical row id', () => {
+    const ctx = resolveEvtCtx({
+      type: 'deal.created',
+      tenantId: 'tenant_1',
+      payload: { id: 'deal_9', amount: '12500.50', currency: 'USD', stageId: 'stage_2' },
+    });
+    expect(ctx.dealId).toBe('deal_9');
+    expect(ctx.stageId).toBe('stage_2');
+  });
+
+  it('reads a Decimal-as-string amount as a number, not NaN', () => {
+    const ctx = resolveEvtCtx({
+      type: 'deal.created',
+      tenantId: 'tenant_1',
+      payload: { id: 'deal_9', amount: '12500.50' },
+    });
+    expect(ctx.amount).toBe(12500.5);
+  });
+
+  it('still prefers an explicit dealId when the payload carries both', () => {
+    const ctx = resolveEvtCtx({
+      type: 'deal.created',
+      tenantId: 'tenant_1',
+      payload: { id: 'deal_9', dealId: 'deal_7', amount: 100 },
+    });
+    expect(ctx.dealId).toBe('deal_7');
+    expect(ctx.amount).toBe(100);
   });
 });

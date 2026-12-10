@@ -38,6 +38,22 @@ DB_URL="${ADMIN_URL%/*}/${DB}"
 APP_URL="$(printf '%s' "$ADMIN_URL" | sed -E "s#^(postgres(ql)?://)[^@/]+@#\\1${APP_ROLE}:${APP_PASSWORD}@#")"
 APP_URL="${APP_URL%/*}/${DB}"
 
+say "loading the ticket schema into ${DB} and installing the platform policies"
+TICKET_DATABASE_URL="$DB_URL" $PRISMA migrate deploy --schema services/ticket-service/prisma/schema.prisma >/dev/null
+psql "$DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
+# The suite connects as the non-owner role the deploy uses. Policies apply to it;
+# they would not apply to the owner.
+psql "$DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
+DO \$\$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${APP_ROLE}') THEN
+    CREATE ROLE ${APP_ROLE} LOGIN PASSWORD '${APP_PASSWORD}' NOSUPERUSER NOBYPASSRLS;
+  END IF;
+END \$\$;
+GRANT USAGE ON SCHEMA public TO ${APP_ROLE};
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${APP_ROLE};
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${APP_ROLE};
+SQL
+
 say "generating the Prisma client the suite imports"
 $PRISMA generate --schema services/ticket-service/prisma/schema.prisma >/dev/null 2>&1 || true
 [ -d node_modules/.prisma/ticket-client ] || {
@@ -57,6 +73,9 @@ say "database: isolation in both directions, with the negative control"
 export NEXUS_TEST_ISOLATION_DATABASE_URL="$DB_URL"
 export NEXUS_TEST_ISOLATION_APP_DATABASE_URL="$APP_URL"
 export NEXUS_TEST_ISOLATION_APP_PASSWORD="$APP_PASSWORD"
+
+say "database: the ticket API as the non-owner role (the per-service wiring gate)"
 (cd tests/tenant-isolation && $VITEST run)
+(cd services/ticket-service && $VITEST run src/__tests__/tenant-isolation.test.ts)
 
 say "tenant isolation suites passed"

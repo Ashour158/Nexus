@@ -135,4 +135,25 @@ describe('tenant scope', () => {
     await runInTenantScope({ tenantId: "tenant'x" }, () => client.probe.findMany());
     expect(recorded.statements[0]).toContain("'tenant''x'");
   });
+
+  it('binds the tenant inside a transaction the caller opens', async () => {
+    const recorded = emptyRecord();
+    const client = createTenantScopedClient(fakePrisma(recorded)) as any;
+    const created = await runInTenantScope({ tenantId: 'tenant-tx' }, () =>
+      client.$transaction(async (tx: any) => tx.probe.create({ data: { subject: 'x' } }))
+    );
+    // The tenant is set inside the caller's transaction, before its first statement.
+    expect(recorded.statements[0]).toContain('tenant-tx');
+    expect(recorded.delegateCalls).toEqual(['probe.create:{"data":{"subject":"x"}}']);
+    expect(created).toEqual({ id: 'row-2' });
+  });
+
+  it('refuses a caller-opened transaction with no tenant in scope', async () => {
+    const recorded = emptyRecord();
+    const client = createTenantScopedClient(fakePrisma(recorded)) as any;
+    await expect(client.$transaction(async (tx: any) => tx.probe.findMany())).rejects.toThrow(
+      /no tenant in scope/
+    );
+    expect(recorded.transactions).toBe(0);
+  });
 });

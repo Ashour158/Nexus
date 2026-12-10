@@ -71,6 +71,11 @@ function createMockPrisma() {
     },
     auditLog: { create: vi.fn(async () => ({})) },
     outboxMessage: { create: vi.fn(async () => ({})) },
+    // acceptInvitation binds transaction-local settings before it reads: the
+    // invite token first, because that is what makes the invitation row visible
+    // under the policy, then the tenant the row names. The mock has to accept
+    // that call and record it, otherwise the test never reaches its assertion.
+    $executeRawUnsafe: vi.fn(async () => 1),
     $transaction: vi.fn(async (fn: any) => fn(prisma)),
   };
   return prisma;
@@ -229,6 +234,30 @@ describe('acceptInvitation', () => {
       expect.anything(),
       'acme-gulf'
     );
+  });
+
+  it('binds the invite token before the lookup, and the tenant before the write', async () => {
+    await service.acceptInvitation(request, validInput, {});
+
+    const raw = prisma.$executeRawUnsafe.mock.calls;
+    expect(raw).toHaveLength(2);
+    // The token hash is what makes the invitation visible: the policy admits a
+    // row only when "tokenHash" equals the bound value, so this has to be the
+    // hash of the link that was presented, not the link itself.
+    expect(raw[0]).toEqual(['SELECT set_config($1, $2, true)', 'app.invite_token', hash(token)]);
+    // The tenant comes from the row the token admitted, not from the caller.
+    expect(raw[1]).toEqual(['SELECT set_config($1, $2, true)', 'app.current_tenant_id', TENANT]);
+
+    // Order is the property, not the calls: token bound, row found, tenant bound
+    // from that row, then the write that consumes the link. A test that only
+    // asserted the calls happened would pass on a version that read first.
+    const order = (fn: { mock: { invocationCallOrder: number[] } }) => fn.mock.invocationCallOrder[0];
+    const bindToken = prisma.$executeRawUnsafe.mock.invocationCallOrder[0];
+    const bindTenant = prisma.$executeRawUnsafe.mock.invocationCallOrder[1];
+    expect(bindToken).toBeLessThan(order(prisma.invitation.findUnique));
+    expect(order(prisma.invitation.findUnique)).toBeLessThan(bindTenant);
+    expect(bindTenant).toBeLessThan(order(prisma.invitation.update));
+    expect(bindTenant).toBeLessThan(order(prisma.user.create));
   });
 
   it('refuses an expired link and creates nobody', async () => {

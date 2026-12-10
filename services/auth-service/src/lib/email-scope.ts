@@ -18,6 +18,10 @@
  */
 
 export const AUTH_EMAIL_SETTING = 'app.auth_email';
+/** Set from a password-reset row: admits exactly that one user. */
+export const AUTH_USER_ID_SETTING = 'app.auth_user_id';
+/** Set from an invitation link: admits exactly the invitation with that hash. */
+export const INVITE_TOKEN_SETTING = 'app.invite_token';
 
 /**
  * What the helpers need from a client: the ability to open a transaction and run
@@ -64,4 +68,27 @@ export async function withAuthEmail<Tx, T>(
   fn: (tx: Tx & LookupSettingStatement) => Promise<T>
 ): Promise<T> {
   return withLookupSetting(rawPrisma, AUTH_EMAIL_SETTING, email.toLowerCase().trim(), fn);
+}
+
+/**
+ * The password-reset path. PasswordReset carries no tenantId (it is one of the
+ * four auth tables still waiting on that decision), so the reset row itself is
+ * readable; the user it points at is not, because User is tenant-scoped. This
+ * admits exactly that one user id, and nothing else.
+ */
+export async function withAuthUserId<Tx, T>(
+  rawPrisma: LookupSettingClient<Tx>,
+  userId: string,
+  fn: (tx: Tx & LookupSettingStatement) => Promise<T>
+): Promise<T> {
+  return withLookupSetting(rawPrisma, AUTH_USER_ID_SETTING, userId, fn);
+}
+
+/** The invitation link. The value is the token hash the column stores. */
+export async function withInviteToken<Tx, T>(
+  rawPrisma: LookupSettingClient<Tx>,
+  tokenHash: string,
+  fn: (tx: Tx & LookupSettingStatement) => Promise<T>
+): Promise<T> {
+  return withLookupSetting(rawPrisma, INVITE_TOKEN_SETTING, tokenHash, fn);
 }

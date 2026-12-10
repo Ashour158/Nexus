@@ -9,7 +9,7 @@ import {
 } from '@nexus/validation';
 import { hashPassword, validatePasswordStrength, verifyPassword } from '@nexus/security';
 import type { AuthPrisma } from '../prisma.js';
-import { withAuthEmail } from '../lib/email-scope.js';
+import { withAuthEmail, withAuthUserId } from '../lib/email-scope.js';
 import { rawLookupClientForRoutes } from '../lib/raw-lookup-client.js';
 import { runInTenantScope } from '@nexus/service-utils';
 import { issueSession, listWorkspacesForEmail, loginWithKeycloak, loginWithPassword, refreshTokens, registerWorkspace, revokeSession } from '../services/session-auth.js';
@@ -284,32 +284,54 @@ export async function registerAuthRoutes(
           throw new ValidationError('Password too weak', { fieldErrors: { newPassword: strength.errors } });
         }
 
-        const resetRecord = await prisma.passwordReset.findFirst({
+        // No JWT on this route: the reset token is the credential. PasswordReset
+        // has no tenantId so it is not policy-protected, but the user it points at
+        // is, so that read is admitted by id and the tenant is bound for the rest.
+        const raw = rawLookupClientForRoutes(prisma);
+        const resetRecord = await raw.passwordReset.findFirst({
           where: { token, usedAt: null, expiresAt: { gt: new Date() } },
         });
         if (!resetRecord) {
           throw new ValidationError('Invalid or expired reset token');
         }
 
-        const targetUser = await prisma.user.findFirst({
-          where: { id: resetRecord.userId },
-          select: { id: true, tenantId: true },
-        });
+        const targetUser = await withAuthUserId(raw, resetRecord.userId, (tx) =>
+          tx.user.findFirst({
+            where: { id: resetRecord.userId },
+            select: { id: true, tenantId: true },
+          })
+        );
         if (!targetUser) {
           throw new ValidationError('Invalid or expired reset token');
         }
 
         const passwordHash = await hashPassword(newPassword);
-        const user = await prisma.user.update({
-          where: { id_tenantId: { id: targetUser.id, tenantId: targetUser.tenantId } },
-          data: { passwordHash },
-        });
-        await prisma.passwordReset.update({
-          where: { id: resetRecord.id },
-          data: { usedAt: new Date() },
-        });
-        // Invalidate all existing sessions for the user
-        await prisma.session.deleteMany({ where: { userId: user.id } });
+        const user = await runInTenantScope(
+          { tenantId: targetUser.tenantId, userId: targetUser.id },
+          async () => {
+            const updated = await prisma.user.update({
+              where: { id_tenantId: { id: targetUser.id, tenantId: targetUser.tenantId } },
+              data: { passwordHash },
+            });
+            await prisma.passwordReset.update({
+              where: { id: resetRecord.id },
+              data: { usedAt: new Date() },
+            });
+            // Invalidate all existing sessions for the user
+            await prisma.session.deleteMany({ where: { userId: updated.id } });
+            await prisma.auditLog.create({
+              data: {
+                tenantId: updated.tenantId,
+                userId: updated.id,
+                action: 'PASSWORD_RESET',
+                resource: 'user',
+                resourceId: updated.id,
+                newValue: { resetAt: new Date().toISOString() },
+              },
+            });
+            return updated;
+          }
+        );
         // Sync password to Keycloak
         if (user.keycloakId) {
           try {
@@ -318,17 +340,6 @@ export async function registerAuthRoutes(
             request.log.warn({ err: kcErr, userId: user.id }, 'Keycloak password sync failed');
           }
         }
-        // Audit log
-        await prisma.auditLog.create({
-          data: {
-            tenantId: user.tenantId,
-            userId: user.id,
-            action: 'PASSWORD_RESET',
-            resource: 'user',
-            resourceId: user.id,
-            newValue: { resetAt: new Date().toISOString() },
-          },
-        });
 
         return reply.send({
           success: true,

@@ -353,6 +353,10 @@ export async function registerAccountsRoutes(
             fileName: body.fileName,
             mimeType: body.mimeType,
             contentBase64: body.contentBase64,
+            tenantId: jwt.tenantId,
+            entityType: 'ACCOUNT',
+            entityId: id,
+            uploadedBy: jwt.sub,
           }));
           const data = await attachments.createAttachment(
             jwt.tenantId,

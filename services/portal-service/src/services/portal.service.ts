@@ -1,6 +1,8 @@
 import type { NexusProducer } from '@nexus/kafka';
+import { runInTenantScope } from '@nexus/service-utils';
 import type { PortalPrisma } from '../prisma.js';
 import { emitPortalEngagement } from './portal-events.js';
+import { findPortalTokenByToken, type PinnedPortalToken } from '../lib/pinned-lookup.js';
 
 type EntityType = 'QUOTE' | 'CONTRACT' | 'INVOICE' | 'ACCOUNT';
 
@@ -122,7 +124,27 @@ async function forwardDecisionToFinance(
   }
 }
 
-export function createPortalService(prisma: PortalPrisma, producer?: NexusProducer | null) {
+/**
+ * Portal service.
+ *
+ * THE TENANT BOUNDARY ON THE PUBLIC ROUTES
+ * `/portal/:token*` carries no JWT, so there is no tenant in the request. Every
+ * public method here therefore follows the same two steps:
+ *
+ *   1. `findPortalTokenByToken` — one transaction, one transaction-local setting,
+ *      one row: the token names it and the pin policy admits it. Read-only.
+ *   2. `runInTenantScope({ tenantId: row.tenantId }, ...)` — everything else, on
+ *      the tenant-scoped client, so tenant_isolation is the policy in force.
+ *
+ * Before this, step 1 ran on the raw client expecting the token to be enough.
+ * It is not: RLS applies to the app role whatever client you hold, so the lookup
+ * returned zero rows and every customer got a 404 on a live link.
+ */
+export function createPortalService(
+  prisma: PortalPrisma,
+  pinPrisma: PortalPrisma,
+  producer?: NexusProducer | null
+) {
   const service = {
     async createToken(
       tenantId: string,
@@ -149,71 +171,83 @@ export function createPortalService(prisma: PortalPrisma, producer?: NexusProduc
     },
 
     async getPortalContext(token: string, reqCtx: PortalRequestContext = {}) {
-      const row = await prisma.portalToken.findUnique({ where: { token } });
+      const row = await findPortalTokenByToken(pinPrisma, token);
       if (!row || row.expiresAt < new Date()) return null;
-      await prisma.portalToken.update({
-        where: { id: row.id },
-        data: { viewCount: { increment: 1 } },
-      });
-      // Persist the view to the portal audit trail, populating ipAddress /
-      // userAgent (columns that existed but were never written). Fail-open.
-      await service
-        .recordAction(token, 'viewed', row.tenantId, row.entityType, row.entityId, reqCtx)
-        .catch((err: unknown) => {
+      return runInTenantScope({ tenantId: row.tenantId }, async () => {
+        await prisma.portalToken.update({
+          where: { id: row.id },
+          data: { viewCount: { increment: 1 } },
+        });
+        // Persist the view to the portal audit trail, populating ipAddress /
+        // userAgent (columns that existed but were never written). Fail-open.
+        await service.recordAction(row, 'viewed', reqCtx).catch((err: unknown) => {
           // eslint-disable-next-line no-console
           console.warn('[portal-service] failed to record portal view audit log:', err);
         });
-      // For shared quotes, flip the quote SENT → VIEWED in finance (authority).
-      if (row.entityType === 'QUOTE') {
-        await markQuoteViewedInFinance(row.tenantId, row.entityId, row.token);
-      }
-      const base = serviceFor(row.entityType);
-      const path =
-        row.entityType === 'QUOTE'
-          ? `/api/v1/quotes/${row.entityId}`
-          : row.entityType === 'INVOICE'
-            ? `/api/v1/invoices/${row.entityId}`
-            : row.entityType === 'ACCOUNT'
-              ? `/api/v1/accounts/${row.entityId}`
-              : `/api/v1/contracts/${row.entityId}`;
-      const entityData = await fetch(`${base}${path}`, {
-        headers: { Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}` },
-      })
-        .then((res) => (res.ok ? res.json() : { data: null }))
-        .then((body: unknown) =>
-          typeof body === 'object' && body !== null && 'data' in body
-            ? (body as { data?: unknown }).data ?? null
-            : null
-        )
-        .catch(() => null);
-      const branding =
-        (await prisma.portalBranding.findUnique({ where: { tenantId: row.tenantId } })) ??
-        ({ logoUrl: null, primaryColor: '#3B82F6', companyName: 'Nexus' } as const);
-      // Surface the view to the internal CRM timeline (fire-and-forget).
-      await emitPortalEngagement(producer, {
-        tenantId: row.tenantId,
-        entityType: row.entityType,
-        entityId: row.entityId,
-        action: 'viewed',
-        token: row.token,
+        // For shared quotes, flip the quote SENT → VIEWED in finance (authority).
+        if (row.entityType === 'QUOTE') {
+          await markQuoteViewedInFinance(row.tenantId, row.entityId, row.token);
+        }
+        const base = serviceFor(row.entityType);
+        const path =
+          row.entityType === 'QUOTE'
+            ? `/api/v1/quotes/${row.entityId}`
+            : row.entityType === 'INVOICE'
+              ? `/api/v1/invoices/${row.entityId}`
+              : row.entityType === 'ACCOUNT'
+                ? `/api/v1/accounts/${row.entityId}`
+                : `/api/v1/contracts/${row.entityId}`;
+        const entityData = await fetch(`${base}${path}`, {
+          headers: { Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}` },
+        })
+          .then((res) => (res.ok ? res.json() : { data: null }))
+          .then((body: unknown) =>
+            typeof body === 'object' && body !== null && 'data' in body
+              ? (body as { data?: unknown }).data ?? null
+              : null
+          )
+          .catch(() => null);
+        const branding =
+          (await prisma.portalBranding.findUnique({ where: { tenantId: row.tenantId } })) ??
+          ({ logoUrl: null, primaryColor: '#3B82F6', companyName: 'Nexus' } as const);
+        // Surface the view to the internal CRM timeline (fire-and-forget).
+        await emitPortalEngagement(producer, {
+          tenantId: row.tenantId,
+          entityType: row.entityType,
+          entityId: row.entityId,
+          action: 'viewed',
+          token: row.token,
+        });
+        return {
+          token: row.token,
+          entityType: row.entityType,
+          entityId: row.entityId,
+          entityData,
+          branding,
+        };
       });
-      return {
-        token: row.token,
-        entityType: row.entityType,
-        entityId: row.entityId,
-        entityData,
-        branding,
-      };
     },
 
-    async recordAction(token: string, action: 'viewed' | 'accepted' | 'rejected' | 'downloaded', tenantId?: string, entityType?: string, entityId?: string, reqCtx: PortalRequestContext = {}) {
-      const row = await prisma.portalToken.findUnique({ where: { token } });
+    /**
+     * Record one portal action against the token's row.
+     *
+     * Takes the pinned row rather than a bare token: the audit row has to carry
+     * the tenant that owns the token, and the old signature defaulted to the
+     * literal string 'unknown' when it could not resolve one — a value the
+     * tenant_isolation WITH CHECK rejects outright. Must be called inside the
+     * tenant scope of `row.tenantId`.
+     */
+    async recordAction(
+      row: PinnedPortalToken,
+      action: 'viewed' | 'accepted' | 'rejected' | 'downloaded',
+      reqCtx: PortalRequestContext = {}
+    ) {
       const log = await (prisma as any).portalAuditLog.create({
         data: {
-          tenantId: tenantId ?? row?.tenantId ?? 'unknown',
-          token,
-          entityType: entityType ?? row?.entityType ?? 'UNKNOWN',
-          entityId: entityId ?? row?.entityId ?? 'unknown',
+          tenantId: row.tenantId,
+          token: row.token,
+          entityType: row.entityType,
+          entityId: row.entityId,
           action,
           // Populate the ipAddress/userAgent audit columns (previously unused).
           ipAddress: reqCtx.ipAddress ?? null,
@@ -225,20 +259,31 @@ export function createPortalService(prisma: PortalPrisma, producer?: NexusProduc
       // the internal timeline here to avoid missing that engagement signal.
       if (action === 'downloaded') {
         await emitPortalEngagement(producer, {
-          tenantId: tenantId ?? row?.tenantId ?? 'unknown',
-          entityType: entityType ?? row?.entityType ?? 'UNKNOWN',
-          entityId: entityId ?? row?.entityId ?? 'unknown',
+          tenantId: row.tenantId,
+          entityType: row.entityType,
+          entityId: row.entityId,
           action: 'downloaded',
-          token,
+          token: row.token,
         });
       }
       return log;
+    },
+
+    /** Record a download against the token that named it. */
+    async recordDownload(token: string, reqCtx: PortalRequestContext = {}) {
+      const row = await findPortalTokenByToken(pinPrisma, token);
+      if (!row) return null;
+      return runInTenantScope({ tenantId: row.tenantId }, () =>
+        service.recordAction(row, 'downloaded', reqCtx)
+      );
     },
 
     /**
      * Determine whether a token's entity already has a terminal decision by
      * inspecting the existing audit-log history. Fail-open: if the lookup
      * throws, we return null (no known decision) so we never block the action.
+     * Callers run this inside the token's tenant scope, where the audit rows are
+     * visible.
      */
     async priorDecision(token: string): Promise<PortalDecision | null> {
       try {
@@ -253,42 +298,46 @@ export function createPortalService(prisma: PortalPrisma, producer?: NexusProduc
     },
 
     async accept(token: string, reqCtx: PortalRequestContext = {}) {
-      const row = await prisma.portalToken.findUnique({ where: { token } });
+      const row = await findPortalTokenByToken(pinPrisma, token);
       if (!row) return null;
-      const prior = await service.priorDecision(token);
-      // Guarded transition: only allow accept from a fresh (no-decision) state.
-      if (prior && prior !== 'accepted') throw new IllegalPortalTransitionError(prior, 'accepted');
-      await service.recordAction(token, 'accepted', row.tenantId, row.entityType, row.entityId, reqCtx);
-      await emitPortalEngagement(producer, {
-        tenantId: row.tenantId,
-        entityType: row.entityType,
-        entityId: row.entityId,
-        action: 'accepted',
-        token,
+      return runInTenantScope({ tenantId: row.tenantId }, async () => {
+        const prior = await service.priorDecision(token);
+        // Guarded transition: only allow accept from a fresh (no-decision) state.
+        if (prior && prior !== 'accepted') throw new IllegalPortalTransitionError(prior, 'accepted');
+        await service.recordAction(row, 'accepted', reqCtx);
+        await emitPortalEngagement(producer, {
+          tenantId: row.tenantId,
+          entityType: row.entityType,
+          entityId: row.entityId,
+          action: 'accepted',
+          token: row.token,
+        });
+        // Flip the quote status in finance (authority). Surface failures: do NOT
+        // report success to the portal while the status flip silently failed.
+        const statusFlipped = await forwardDecisionToFinance(row.entityType, row.entityId, 'accept', row.tenantId, row.token);
+        return { accepted: true, statusFlipped };
       });
-      // Flip the quote status in finance (authority). Surface failures: do NOT
-      // report success to the portal while the status flip silently failed.
-      const statusFlipped = await forwardDecisionToFinance(row.entityType, row.entityId, 'accept', row.tenantId, row.token);
-      return { accepted: true, statusFlipped };
     },
 
     async reject(token: string, reason?: string, reqCtx: PortalRequestContext = {}) {
-      const row = await prisma.portalToken.findUnique({ where: { token } });
+      const row = await findPortalTokenByToken(pinPrisma, token);
       if (!row) return null;
-      const prior = await service.priorDecision(token);
-      // Guarded transition: only allow reject from a fresh (no-decision) state.
-      if (prior && prior !== 'rejected') throw new IllegalPortalTransitionError(prior, 'rejected');
-      await service.recordAction(token, 'rejected', row.tenantId, row.entityType, row.entityId, reqCtx);
-      await emitPortalEngagement(producer, {
-        tenantId: row.tenantId,
-        entityType: row.entityType,
-        entityId: row.entityId,
-        action: 'rejected',
-        token,
-        reason,
+      return runInTenantScope({ tenantId: row.tenantId }, async () => {
+        const prior = await service.priorDecision(token);
+        // Guarded transition: only allow reject from a fresh (no-decision) state.
+        if (prior && prior !== 'rejected') throw new IllegalPortalTransitionError(prior, 'rejected');
+        await service.recordAction(row, 'rejected', reqCtx);
+        await emitPortalEngagement(producer, {
+          tenantId: row.tenantId,
+          entityType: row.entityType,
+          entityId: row.entityId,
+          action: 'rejected',
+          token: row.token,
+          reason,
+        });
+        const statusFlipped = await forwardDecisionToFinance(row.entityType, row.entityId, 'reject', row.tenantId, row.token, reason);
+        return { rejected: true, statusFlipped };
       });
-      const statusFlipped = await forwardDecisionToFinance(row.entityType, row.entityId, 'reject', row.tenantId, row.token, reason);
-      return { rejected: true, statusFlipped };
     },
 
     async getBranding(tenantId: string) {

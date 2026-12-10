@@ -197,15 +197,22 @@ export function createOutboxService(
       return { sent, failed };
     },
 
-    async trackOpen(messageId: string): Promise<void> {
-      await (prisma as any).commOutbox.updateMany({
+    /**
+     * Mark an email opened. PUBLIC path (the tracking webhook): the caller supplies
+     * the tenant-bound client, because the route resolves the tenant from the row the
+     * tracking token names. With no tenant in scope the policies match nothing and the
+     * update silently changes zero rows, which is the bug this parameter fixes.
+     */
+    async trackOpen(messageId: string, client: any = prisma): Promise<void> {
+      await client.commOutbox.updateMany({
         where: { id: messageId },
         data: { openedAt: new Date(), status: 'DELIVERED' },
       });
     },
 
-    async trackClick(messageId: string): Promise<void> {
-      await (prisma as any).commOutbox.updateMany({
+    /** Mark an email link clicked. See trackOpen for why the client is a parameter. */
+    async trackClick(messageId: string, client: any = prisma): Promise<void> {
+      await client.commOutbox.updateMany({
         where: { id: messageId },
         data: { clickedAt: new Date() },
       });

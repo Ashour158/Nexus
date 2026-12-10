@@ -1,6 +1,11 @@
 import { randomBytes } from 'node:crypto';
+import { runInTenantScope } from '@nexus/service-utils';
 import type { PortalPrisma } from '../prisma.js';
 import { hashPassword, signPortalSession, verifyPassword, type PortalSession } from '../lib/portal-auth.js';
+import {
+  findPortalInviteeByInviteToken,
+  findPortalLoginCandidates,
+} from '../lib/pinned-lookup.js';
 
 /** Columns safe to return for a portal user (never the passwordHash). */
 const PORTAL_USER_SAFE_SELECT = {
@@ -71,7 +76,7 @@ async function proxyList(url: string, tenantId: string): Promise<unknown[]> {
   }
 }
 
-export function createPortalAccountService(prisma: PortalPrisma) {
+export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: PortalPrisma) {
   const users = (prisma as unknown as { portalUser: any }).portalUser;
   const shares = (prisma as unknown as { portalShare: any }).portalShare;
 
@@ -168,18 +173,35 @@ export function createPortalAccountService(prisma: PortalPrisma) {
      * accepted user still cannot log in.
      */
     async acceptInvite(inviteToken: string) {
-      const user = await users.findFirst({ where: { inviteToken } });
+      // The invitee is not authenticated and the token is the whole credential, so
+      // the row is read through the invite pin (one transaction, read-only), then
+      // the status change runs under the tenant that row names. It deliberately
+      // does NOT run inside the pinned transaction: the update sets inviteToken to
+      // NULL, and a pin that admitted that write would have to admit every row
+      // whose inviteToken is already NULL -- i.e. every active portal user.
+      const user = await findPortalInviteeByInviteToken(pinPrisma, inviteToken);
       if (!user) return { ok: false as const, code: 'NOT_FOUND' as const, message: 'Invite not found' };
       if (user.status === 'DISABLED') return { ok: false as const, code: 'DISABLED' as const, message: 'Invite is no longer valid' };
       if (user.inviteExpiresAt && user.inviteExpiresAt < new Date()) {
         return { ok: false as const, code: 'EXPIRED' as const, message: 'Invite has expired' };
       }
-      const updated = await users.update({
-        where: { id: user.id },
-        data: { status: 'ACTIVE', acceptedAt: new Date(), inviteToken: null, inviteExpiresAt: null },
-        select: PORTAL_USER_SAFE_SELECT,
+      return runInTenantScope({ tenantId: user.tenantId, userId: user.id }, async () => {
+        // Conditional on the token still matching: two clicks on the same invite
+        // link must not both succeed, and the second must not resurrect a token
+        // somebody else already cleared.
+        const updated = await users.updateMany({
+          where: { id: user.id, tenantId: user.tenantId, inviteToken },
+          data: { status: 'ACTIVE', acceptedAt: new Date(), inviteToken: null, inviteExpiresAt: null },
+        });
+        if (updated.count === 0) {
+          return { ok: false as const, code: 'NOT_FOUND' as const, message: 'Invite not found' };
+        }
+        const accepted = await users.findFirst({
+          where: { id: user.id, tenantId: user.tenantId },
+          select: PORTAL_USER_SAFE_SELECT,
+        });
+        return { ok: true as const, data: accepted };
       });
-      return { ok: true as const, data: updated };
     },
 
     async listUsers(tenantId: string, accountId?: string) {
@@ -197,18 +219,51 @@ export function createPortalAccountService(prisma: PortalPrisma) {
     },
 
     // ── Portal-user auth ────────────────────────────────────────────────────
-    async login(email: string, password: string) {
-      const user = await users.findFirst({
-        where: { email: email.toLowerCase().trim(), isActive: true, status: 'ACTIVE' },
-      });
+    /**
+     * Portal-user login.
+     *
+     * Login is the one public route that has to read tenant rows before a tenant
+     * is known: it authenticates an email + password, and the request carries no
+     * tenant at all. The lookup runs through a narrow, read-only pin keyed on the
+     * normalised email (see prisma/migrations/20261210140000_public_surface_policies),
+     * and the transaction that carries that setting does exactly one thing: this
+     * query. The lastLoginAt write happens afterwards, in the tenant scope of the
+     * row that was authenticated.
+     *
+     * An email is unique per tenant, not globally, so two tenants can legitimately
+     * hold the same address. `findFirst` across tenants would log the person into
+     * whichever portal the planner returned first -- a correctness bug with a
+     * security shape -- so an ambiguous address is refused explicitly and the
+     * caller maps it to its own error.
+     */
+    async login(
+      email: string,
+      password: string
+    ): Promise<
+      | { ok: true; data: { token: string; expiresAt: Date; user: { id: string; email: string; name: string | null; accountId: string } } }
+      | { ok: false; code: 'INVALID_CREDENTIALS' | 'AMBIGUOUS_ACCOUNT' }
+    > {
+      const normalisedEmail = email.toLowerCase().trim();
+      const candidates = await findPortalLoginCandidates(pinPrisma, normalisedEmail);
+      if (candidates.length === 0) return { ok: false as const, code: 'INVALID_CREDENTIALS' as const };
+      if (candidates.length > 1) return { ok: false as const, code: 'AMBIGUOUS_ACCOUNT' as const };
+
+      const user = candidates[0]!;
       // No passwordHash → invited-but-not-credentialed user (documented hook): cannot log in.
-      if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) return null;
-      await users.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
+      if (!user.passwordHash || !verifyPassword(password, user.passwordHash)) {
+        return { ok: false as const, code: 'INVALID_CREDENTIALS' as const };
+      }
+      await runInTenantScope({ tenantId: user.tenantId, userId: user.id }, () =>
+        users.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } })
+      );
       const { token, expiresAt } = signPortalSession({ sub: user.id, tid: user.tenantId, acc: user.accountId });
       return {
-        token,
-        expiresAt,
-        user: { id: user.id, email: user.email, name: user.name, accountId: user.accountId },
+        ok: true as const,
+        data: {
+          token,
+          expiresAt,
+          user: { id: user.id, email: user.email, name: user.name, accountId: user.accountId },
+        },
       };
     },
 

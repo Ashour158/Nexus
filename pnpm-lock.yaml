@@ -1239,6 +1239,9 @@ importers:
       '@apollo/subgraph':
         specifier: ^2.13.3
         version: 2.13.3(graphql@16.13.2)
+      '@fastify/jwt':
+        specifier: ^8.0.0
+        version: 8.0.1
       '@fastify/rate-limit':
         specifier: ^9.1.0
         version: 9.1.0

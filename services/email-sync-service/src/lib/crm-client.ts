@@ -1,54 +1,31 @@
-import { serviceAuthHeaders } from './http.js';
+import { callInternalService } from '@nexus/service-utils';
 
-const CRM_BASE = () =>
-  (process.env.CRM_SERVICE_URL ?? 'http://localhost:3001/api/v1').replace(/\/$/, '');
+/**
+ * CRM lookups for the sync, over crm-service's internal surface.
+ *
+ * The sync has no user, so it cannot call the end-user routes: they answer a
+ * service caller with 401. It used to send the mesh secret as a Bearer to those
+ * routes and read the 401 as "no contact matched", which is how the activity
+ * timeline stayed empty while the sync reported success. These calls carry
+ * `x-service-token` and the tenant, and a failure throws instead of returning
+ * null: null now means the tenant has no contact at that address, which is a
+ * real answer, not an error.
+ */
+
+const CRM_BASE = () => process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
 
 const TIMEOUT_MS = () => parseInt(process.env.CRM_HTTP_TIMEOUT_MS ?? '8000', 10);
 
-/**
- * A CRM lookup that could not be made. Distinct from "asked, and there is no
- * match": this one is the caller's problem to report, and it carries the URL so
- * the log says where the sync was pointed.
- */
-export class CrmLookupError extends Error {
-  readonly url: string;
-  readonly status?: number;
-
-  constructor(url: string, reason: string, status?: number) {
-    super(`crm-service lookup failed at ${url}: ${reason}`);
-    this.name = 'CrmLookupError';
-    this.url = url;
-    this.status = status;
-  }
-}
-
-/**
- * GET a CRM path. Throws `CrmLookupError` when the call cannot be made or is
- * refused; resolves the parsed body otherwise.
- *
- * This used to return null for every failure, and every caller read null as
- * "no contact matched" - so a sync pointed at an unreachable crm stored every
- * message unlinked and reported success. A refusal is not an empty result.
- */
-async function getJson<T>(path: string, tenantId: string): Promise<T> {
-  const url = `${CRM_BASE()}${path}`;
-  const controller = new AbortController();
-  const t = setTimeout(() => controller.abort(), TIMEOUT_MS());
-  try {
-    const res = await fetch(url, {
-      headers: serviceAuthHeaders(tenantId),
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      throw new CrmLookupError(url, `HTTP ${res.status}`, res.status);
-    }
-    return (await res.json()) as T;
-  } catch (err) {
-    if (err instanceof CrmLookupError) throw err;
-    throw new CrmLookupError(url, err instanceof Error ? err.message : String(err));
-  } finally {
-    clearTimeout(t);
-  }
+async function getJson<T>(path: string, tenantId: string, query?: Record<string, string>): Promise<T> {
+  return callInternalService<T>({
+    service: 'crm-service',
+    baseUrl: CRM_BASE(),
+    path,
+    method: 'GET',
+    tenantId,
+    query,
+    timeoutMs: TIMEOUT_MS(),
+  });
 }
 
 export interface ResolvedContact {
@@ -68,27 +45,15 @@ export async function resolveContactByEmail(
 ): Promise<ResolvedContact | null> {
   const normalized = email.trim().toLowerCase();
   if (!normalized) return null;
-  const json = await getJson<{
-    data?: { items?: Array<Record<string, unknown>>; data?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
-  }>(`/contacts?search=${encodeURIComponent(normalized)}&limit=25`, tenantId);
-
-  // The list endpoint wraps results as { data: { items, ... } }; tolerate a few shapes.
-  const container = (json as { data?: unknown }).data ?? json;
-  const rows: Array<Record<string, unknown>> = Array.isArray(container)
-    ? (container as Array<Record<string, unknown>>)
-    : ((container as { items?: unknown[]; data?: unknown[] }).items as Array<Record<string, unknown>>) ??
-      ((container as { items?: unknown[]; data?: unknown[] }).data as Array<Record<string, unknown>>) ??
-      [];
-
-  const match = rows.find((r) => {
-    const rowEmail = typeof r.email === 'string' ? r.email.trim().toLowerCase() : '';
-    return rowEmail === normalized && typeof r.id === 'string';
-  });
-  if (!match) return null;
-  return {
-    contactId: match.id as string,
-    accountId: (match.accountId as string | undefined) ?? null,
-  };
+  // Exact match on the normalised address, server side, through crm's blind
+  // index. No free-text search: the sync only ever asks "is there a contact at
+  // this address".
+  const body = await getJson<{
+    data?: { contactId?: string; displayName?: string; accountId?: string | null } | null;
+  }>('/api/v1/internal/contacts/by-email', tenantId, { email: normalized });
+  const match = body?.data;
+  if (!match?.contactId) return null;
+  return { contactId: match.contactId, accountId: match.accountId ?? null };
 }
 
 /**
@@ -100,22 +65,20 @@ export async function resolvePrimaryDealForContact(
   tenantId: string,
   contactId: string
 ): Promise<string | null> {
-  const json = await getJson<{
-    data?: { items?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
-  }>(`/contacts/${encodeURIComponent(contactId)}/deals?limit=25`, tenantId);
-  const container = (json as { data?: unknown }).data ?? json;
-  const rows: Array<Record<string, unknown>> = Array.isArray(container)
-    ? (container as Array<Record<string, unknown>>)
-    : ((container as { items?: unknown[] }).items as Array<Record<string, unknown>>) ?? [];
+  const body = await getJson<{ data?: Array<{ id?: string; status?: string; stage?: string | null }> }>(
+    `/api/v1/internal/contacts/${encodeURIComponent(contactId)}/deals`,
+    tenantId
+  );
+  const rows = body?.data ?? [];
   if (rows.length === 0) return null;
-  const isOpen = (r: Record<string, unknown>) => {
-    const s = typeof r.status === 'string' ? r.status.toUpperCase() : '';
-    const stage = typeof r.stage === 'string' ? r.stage.toUpperCase() : '';
-    return s !== 'WON' && s !== 'LOST' && stage !== 'CLOSED_WON' && stage !== 'CLOSED_LOST';
+  const isOpen = (r: { status?: string; stage?: string | null }) => {
+    const status = (r.status ?? '').toUpperCase();
+    const stage = (r.stage ?? '').toUpperCase();
+    return status !== 'WON' && status !== 'LOST' && stage !== 'CLOSED_WON' && stage !== 'CLOSED_LOST';
   };
   const open = rows.find((r) => typeof r.id === 'string' && isOpen(r));
   const chosen = open ?? rows.find((r) => typeof r.id === 'string');
-  return chosen ? (chosen.id as string) : null;
+  return chosen?.id ?? null;
 }
 
 /**
@@ -133,20 +96,17 @@ export async function resolveActivityIdByExternalEvent(
 ): Promise<string | null> {
   const from = new Date(event.startsAt.getTime() - 24 * 60 * 60 * 1000).toISOString();
   const to = new Date(event.startsAt.getTime() + 24 * 60 * 60 * 1000).toISOString();
-  const json = await getJson<{
-    data?: { events?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
-  }>(`/meetings/calendar?start=${encodeURIComponent(from)}&end=${encodeURIComponent(to)}`, tenantId);
-
-  const container = (json as { data?: unknown }).data ?? json;
-  const rows: Array<Record<string, unknown>> = Array.isArray(container)
-    ? (container as Array<Record<string, unknown>>)
-    : ((container as { events?: unknown[] }).events as Array<Record<string, unknown>>) ?? [];
+  const body = await getJson<{ data?: Array<{ id?: string; externalCalendarEventId?: string | null }> }>(
+    '/api/v1/internal/meetings/calendar',
+    tenantId,
+    { start: from, end: to }
+  );
+  const rows = body?.data ?? [];
   if (rows.length === 0) return null;
-
   const wanted = [event.externalId, event.iCalUid ?? ''].filter(Boolean);
   const match = rows.find((r) => {
-    const external = typeof r.externalCalendarEventId === 'string' ? r.externalCalendarEventId : '';
+    const external = r.externalCalendarEventId ?? '';
     return external !== '' && wanted.includes(external) && typeof r.id === 'string';
   });
-  return match ? (match.id as string) : null;
+  return match?.id ?? null;
 }

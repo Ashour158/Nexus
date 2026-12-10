@@ -28,6 +28,7 @@ import { registerInternalReportingRoutes } from './internal-reporting.routes.js'
 import { registerCrmInternalRoutes } from './internal.routes.js';
 import { registerInternalAutomationRoutes } from './internal-automation.routes.js';
 import { registerInternalSearchSourceRoutes } from './internal-search-source.routes.js';
+import { registerInternalEmailSyncRoutes } from './internal-email-sync.routes.js';
 import { registerWinLossRoutes } from './win-loss.routes.js';
 import { registerFieldHistoryRoutes } from './field-history.routes.js';
 import { registerValidationRulesRoutes } from './validation-rules.routes.js';
@@ -84,6 +85,8 @@ export async function registerAllRoutes(
   await registerEnrichmentRoutes(app, prisma, producer);
   await registerInternalReportingRoutes(app, prisma);
   await registerCrmInternalRoutes(app, prisma, producer);
+
+  await registerInternalEmailSyncRoutes(app, prisma);
   await registerInternalAutomationRoutes(app, prisma, producer);
   await registerInternalSearchSourceRoutes(app, prisma);
   await registerWinLossRoutes(app, prisma);

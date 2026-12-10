@@ -123,9 +123,12 @@ export async function connectWithDeadline(
 
   const retryLoop = async (firstDelayMs: number): Promise<void> => {
     let delay = firstDelayMs;
-    while (!stopped && status.value !== 'connected') {
+    // The cast is the point: the state changes from another async frame, and
+    // TypeScript's flow analysis in this frame cannot see it. Narrowing here is
+    // what produced TS2367, not the runtime behaviour.
+    while (!stopped && (status.value as StartupDeadlineState) !== 'connected') {
       await sleep(delay);
-      if (stopped || status.value === 'connected') return;
+      if (stopped || (status.value as StartupDeadlineState) === 'connected') return;
       const result = await attemptOnce();
       if (result.ok) {
         settleConnected();
@@ -156,7 +159,7 @@ export async function connectWithDeadline(
     settleConnected();
   } else {
     void firstAttempt.then((late) => {
-      if (late.ok && status.value === 'pending') settleConnected();
+      if (late.ok && (status.value as StartupDeadlineState) === 'pending') settleConnected();
     });
     const elapsedMs = (options.now ?? Date.now)() - startedAt;
     options.log?.warn(
@@ -175,7 +178,7 @@ export async function connectWithDeadline(
     },
     whenConnected: () => connected,
     stop: () => {
-      if (status.value !== 'connected') status.value = 'stopped';
+      if ((status.value as StartupDeadlineState) !== 'connected') status.value = 'stopped';
       stopped = true;
       resolveConnected?.();
     },

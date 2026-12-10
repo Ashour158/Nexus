@@ -40,6 +40,7 @@ import { registerContactsRoutes } from '../../services/crm-service/src/routes/co
 import { registerAccountsRoutes } from '../../services/crm-service/src/routes/accounts.routes.js';
 import { registerCoreLoopRoutes } from '../../services/crm-service/src/routes/core-loop.routes.js';
 import { registerAllRoutes } from '../../services/crm-service/src/routes/index.js';
+import { createStore, createRecordingProducer, listRows } from './helpers/store.js';
 
 const TENANT = 'ten_e2e_import';
 const ADMIN = {
@@ -58,154 +59,6 @@ const NOBODY = {
   roles: ['VIEWER'],
   permissions: [],
 };
-
-interface Row {
-  id: string;
-  tenantId: string;
-  [key: string]: unknown;
-}
-
-/**
- * A small stateful store shared by every service in the app, standing in for
- * the databases. A write is visible to a later read, which is what makes a
- * read-back assertion mean anything.
- */
-function createStore() {
-  const tables: Record<string, Row[]> = {
-    importJob: [],
-    contact: [],
-    account: [],
-    deal: [],
-    activity: [],
-    fieldChange: [],
-    pipeline: [],
-    stage: [],
-  };
-  let seq = 0;
-  const nextId = () => `c${String(++seq).padStart(24, '0')}`;
-
-  const matches = (row: Row, where: Record<string, unknown> = {}) =>
-    Object.entries(where).every(([k, v]) => {
-      // Prisma treats a missing column and an explicit null the same way for
-      // filters like `{ deletedAt: null }`; so must this store, or every
-      // soft-delete-scoped read comes back empty for a harness reason and
-      // reads like a product bug.
-      if (v === null) return row[k] === null || row[k] === undefined;
-      if (v && typeof v === 'object' && !Array.isArray(v)) {
-        const w = v as Record<string, unknown>;
-        if ('equals' in w) return row[k] === w.equals;
-        if ('in' in w) return (w.in as unknown[]).includes(row[k]);
-        if ('contains' in w) {
-          return String(row[k] ?? '').toLowerCase().includes(String(w.contains).toLowerCase());
-        }
-        return true;
-      }
-      return row[k] === v;
-    });
-
-  function model(name: string) {
-    return {
-      create: async ({ data }: { data: Record<string, unknown> }) => {
-        const row: Row = {
-          id: (data.id as string) ?? nextId(),
-          tenantId: (data.tenantId as string) ?? '',
-          createdAt: new Date(),
-          updatedAt: new Date(),
-          ...data,
-        };
-        tables[name].push(row);
-        return { ...row };
-      },
-      createMany: async ({ data }: { data: Array<Record<string, unknown>> }) => {
-        for (const d of data) {
-          tables[name].push({ id: nextId(), tenantId: '', createdAt: new Date(), updatedAt: new Date(), ...d } as Row);
-        }
-        return { count: data.length };
-      },
-      update: async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
-        const row = tables[name].find((r) => matches(r, where));
-        if (!row) throw new Error(`${name}.update: no row for ${JSON.stringify(where)}`);
-        Object.assign(row, data, { updatedAt: new Date() });
-        return { ...row };
-      },
-      updateMany: async ({ where, data }: { where?: Record<string, unknown>; data: Record<string, unknown> }) => {
-        const rows = tables[name].filter((r) => matches(r, where));
-        rows.forEach((r) => Object.assign(r, data));
-        return { count: rows.length };
-      },
-      findUnique: async ({ where }: { where: Record<string, unknown> }) =>
-        (tables[name].find((r) => matches(r, where)) as Row | undefined) ?? null,
-      findFirst: async ({ where }: { where?: Record<string, unknown> }) =>
-        (tables[name].find((r) => matches(r, where)) as Row | undefined) ?? null,
-      findFirstOrThrow: async ({ where }: { where?: Record<string, unknown> }) => {
-        const row = tables[name].find((r) => matches(r, where));
-        if (!row) throw new Error(`${name}.findFirstOrThrow: not found`);
-        return row;
-      },
-      findMany: async (
-        { where, skip, take }: { where?: Record<string, unknown>; skip?: number; take?: number } = {}
-      ) => {
-        let rows = tables[name].filter((r) => matches(r, where));
-        if (skip) rows = rows.slice(skip);
-        if (take) rows = rows.slice(0, take);
-        return rows.map((r) => ({ ...r }));
-      },
-      count: async ({ where }: { where?: Record<string, unknown> } = {}) =>
-        tables[name].filter((r) => matches(r, where)).length,
-      aggregate: async () => ({ _count: { _all: tables[name].length } }),
-      groupBy: async () => [],
-      delete: async ({ where }: { where: Record<string, unknown> }) => {
-        const i = tables[name].findIndex((r) => matches(r, where));
-        if (i >= 0) tables[name].splice(i, 1);
-        return {};
-      },
-      deleteMany: async ({ where }: { where?: Record<string, unknown> } = {}) => {
-        const keep = tables[name].filter((r) => !matches(r, where));
-        const removed = tables[name].length - keep.length;
-        tables[name].length = 0;
-        tables[name].push(...keep);
-        return { count: removed };
-      },
-    };
-  }
-
-  const prisma = new Proxy(
-    {
-      $transaction: async (fn: unknown) =>
-        typeof fn === 'function' ? (fn as (tx: unknown) => unknown)(prisma) : fn,
-      $queryRaw: async () => [],
-      $executeRaw: async () => 0,
-      $executeRawUnsafe: async () => 0,
-      $disconnect: async () => undefined,
-      $connect: async () => undefined,
-    } as Record<string, unknown>,
-    {
-      get(target, prop: string) {
-        if (prop in target) return target[prop];
-        if (!tables[prop]) tables[prop] = [];
-        const m = model(prop);
-        target[prop] = m;
-        return m;
-      },
-    }
-  ) as never;
-
-  return { prisma, tables };
-}
-
-function createRecordingProducer() {
-  const published: Array<{ topic: string; message: Record<string, unknown> }> = [];
-  return {
-    published,
-    producer: {
-      publish: async (topic: string, message: Record<string, unknown>) => {
-        published.push({ topic, message });
-      },
-      connect: async () => undefined,
-      disconnect: async () => undefined,
-    },
-  };
-}
 
 interface Harness {
   app: FastifyInstance;
@@ -231,15 +84,6 @@ async function createHarness(): Promise<Harness> {
   await app.ready();
 
   return { app, published, tables, close: async () => { await app.close(); } };
-}
-
-function listRows(payload: string): Array<Record<string, unknown>> {
-  const body = JSON.parse(payload);
-  const d = body.data;
-  if (Array.isArray(d)) return d;
-  if (Array.isArray(d?.data)) return d.data;
-  if (Array.isArray(d?.items)) return d.items;
-  return [];
 }
 
 describe('e2e: the retired data-service import path', () => {

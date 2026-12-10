@@ -7,13 +7,30 @@ import { useUiStore } from '@/stores/ui.store';
 import { useAuthStore } from '@/stores/auth.store';
 import { connectSocket, disconnectSocket } from '@/lib/socket';
 import { SessionKeeper } from '@/components/auth/session-keeper';
+import { I18nProvider } from '@/i18n/provider';
+import type { Messages } from '@/i18n/messages';
+import { directionFor } from '@/i18n/config';
 
 /**
  * Top-level client providers — React Query + global toast rendering.
  * Kept intentionally small; we'll layer on Auth/Feature-flag providers as the
  * respective systems come online.
  */
-export function AppProviders({ children }: { children: ReactNode }) {
+export interface AppProvidersProps {
+  children: ReactNode;
+  /** Active locale, resolved from the NEXUS_LOCALE cookie by the root layout. */
+  locale?: string;
+  /** Catalog for that locale; imported server-side so no request happens here. */
+  messages?: Messages;
+  /** IANA timezone used by every date/number format in the tree. */
+  timeZone?: string;
+}
+
+export function AppProviders({ children, locale = 'en', messages, timeZone }: AppProvidersProps) {
+  // Toasts anchor to the reading-end corner: bottom-right in English,
+  // bottom-left in Arabic, so they never cover the sidebar or the primary
+  // action column when the layout mirrors.
+  const toastPosition = directionFor(locale) === 'rtl' ? 'bottom-left' : 'bottom-right';
   const [queryClient] = useState(
     () =>
       new QueryClient({
@@ -29,29 +46,31 @@ export function AppProviders({ children }: { children: ReactNode }) {
   );
 
   return (
-    <QueryClientProvider client={queryClient}>
-      <DevAuthBootstrap />
-      <SessionKeeper />
-      <RealtimeBridge />
-      {children}
-      <Toaster
-        position="bottom-right"
-        richColors
-        closeButton
-        // Sonner's rich-colors error red (#e60000 on #fff0f0) is 4.34:1 —
-        // below the WCAG AA 4.5:1 minimum for small text. Darken the text.
-        style={{ '--error-text': '#b91c1c' } as React.CSSProperties}
-        toastOptions={{
-          duration: 4000,
-          classNames: {
-            toast: 'font-sans text-sm',
-            error: 'border-error/30',
-            success: 'border-success/30',
-          },
-        }}
-      />
-      <CustomToastViewport />
-    </QueryClientProvider>
+    <I18nProvider locale={locale} messages={messages} timeZone={timeZone}>
+      <QueryClientProvider client={queryClient}>
+        <DevAuthBootstrap />
+        <SessionKeeper />
+        <RealtimeBridge />
+        {children}
+        <Toaster
+          position={toastPosition}
+          richColors
+          closeButton
+          // Sonner's rich-colors error red (#e60000 on #fff0f0) is 4.34:1 —
+          // below the WCAG AA 4.5:1 minimum for small text. Darken the text.
+          style={{ '--error-text': '#b91c1c' } as React.CSSProperties}
+          toastOptions={{
+            duration: 4000,
+            classNames: {
+              toast: 'font-sans text-sm',
+              error: 'border-error/30',
+              success: 'border-success/30',
+            },
+          }}
+        />
+        <CustomToastViewport />
+      </QueryClientProvider>
+    </I18nProvider>
   );
 }
 

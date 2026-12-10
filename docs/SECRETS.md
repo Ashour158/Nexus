@@ -65,3 +65,59 @@ better if you're already on a cloud that offers one.
   committed.
 - CI `cd.yml` already references secrets via `${{ secrets.* }}` — never hardcode.
 - Least privilege: the deploy identity can read secrets; developers cannot read prod secrets directly.
+
+## Rotating `INTERNAL_SERVICE_TOKEN`
+
+This runbook exists because the token has never been rotated and the decision on when to rotate
+it is a launch-timing call, not a technical one. The steps below are what that call commits you
+to. Measured on main at 93a0959.
+
+### What the secret is
+
+- 191 non-test occurrences, 78 read sites across 69 files. 18 services each wrote their own local
+  `verifyServiceToken` helper instead of sharing one.
+- One runtime source: `/etc/nexus/prod.env` (or the SOPS bundle decrypted to it), read by
+  `scripts/prod/deploy.sh` and interpolated into `docker-compose.yml` as
+  `${INTERNAL_SERVICE_TOKEN}` for every service. `BLUEPRINT_SERVICE_TOKEN` is fed from the same
+  variable and needs nothing separate.
+- Not baked into any image (no Dockerfile references it), not in any database row, not in any
+  `infrastructure/k8s` manifest, and not in git in the clear.
+- Two copies a redeploy does not touch: the SOPS bundle (`secrets/prod.env.sops.env`) and any
+  second host-local `.env`. The SOPS bundle has to be re-encrypted or the next deploy restores
+  the old value.
+- Seven modules capture the value at import time (`planning-service` org-subtree/currency/
+  forecast-hierarchy, `analytics-service` rates, `crm-service` territory-client/currency/
+  cadence-client). A running process cannot pick up a new value: a restart is mandatory.
+
+### There is no zero-downtime path today
+
+Nothing accepts two tokens. Every check compares one string to `process.env.INTERNAL_SERVICE_TOKEN`
+(`packages/service-utils/src/server.ts:90` and the 18 local helpers), so a rotation is a flag day:
+from the first recreated service to the last, calls between a new-token caller and an old-token
+callee get 401, in both directions.
+
+Making it two deploys instead of a flag day requires consolidating those 18 helpers into one
+shared verifier that accepts a current and a previous token. That is the prerequisite for any
+rotation story and it is not built yet.
+
+### Flag day, step by step
+
+1. Generate: `openssl rand -base64 48`.
+2. Replace `INTERNAL_SERVICE_TOKEN` in `/etc/nexus/prod.env`. On the SOPS path, re-encrypt
+   `secrets/prod.env.sops.env` and decrypt it to the runtime file first, or step 4's deploy
+   restores the old value.
+3. Run `scripts/prod/preflight.sh`: it refuses placeholder values, so a typo stops here rather
+   than at the first 401.
+4. Recreate everything: `docker compose up -d --wait --wait-timeout 600`. This is the outage.
+   Compose recreates in dependency order, not atomically.
+5. Verify: smoke test, plus five minutes of service logs grepped for 401s on `/internal/` paths.
+
+Wall clock for step 4 depends on the host and on images being present; measure it on the host
+before scheduling the night rather than trusting a figure from a document.
+
+### Known and not fixed
+
+- The comparison in `server.ts:90` is plain string equality, not timing-safe. It becomes one fix
+  when the checks are consolidated into a shared helper.
+- There is no audit of who can read the token. Least privilege for the deploy identity is the
+  only control today.

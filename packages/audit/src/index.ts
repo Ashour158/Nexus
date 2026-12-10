@@ -5,6 +5,8 @@
 import { Kafka, type Producer } from 'kafkajs';
 import { randomUUID } from 'node:crypto';
 
+export type AuditActorType = 'user' | 'service' | 'system' | 'anonymous';
+
 export interface AuditEvent {
   id: string;
   timestamp: string;
@@ -12,7 +14,7 @@ export interface AuditEvent {
   resource: string;
   resourceId: string;
   actorId: string;
-  actorType: 'user' | 'service' | 'system';
+  actorType: AuditActorType;
   tenantId: string;
   changes?: Record<string, { old: unknown; new: unknown }>;
   metadata?: Record<string, unknown>;
@@ -210,20 +212,49 @@ export class AuditLogger {
   }
 }
 
-/** Fastify hook that logs HTTP requests as audit events. */
+/**
+ * Fastify hook that logs mutating HTTP requests as audit events.
+ *
+ * Fixed fields that made earlier audit rows unusable as evidence:
+ *   - actorId read `request.user.id`, but the JWT payload carries the subject as
+ *     `sub`, so every row said "anonymous".
+ *   - tenantId came from the `x-tenant-id` REQUEST HEADER, which the caller
+ *     controls. An audit row must attribute to the tenant in the signed token,
+ *     otherwise anyone can file their writes under another tenant.
+ *   - `action` embedded the raw URL, so path params (record ids, emails) leaked
+ *     into the audit log and every row got its own action label.
+ *
+ * Prefer the shared `createService` hook (packages/service-utils/audit-trail.ts)
+ * which does this for every service; this export remains for services that wire
+ * their own audit producer.
+ */
 export function auditHook(auditLogger: AuditLogger) {
   return async (request: Record<string, unknown>, reply: Record<string, unknown>) => {
+    const user = request.user as { sub?: string; tenantId?: string } | undefined;
+    const method = String(request.method ?? '').toUpperCase();
+    const routeOptions = request.routeOptions as { url?: string } | undefined;
+    const url = String(routeOptions?.url ?? request.url ?? '');
+    const path = url.split('?')[0] ?? '';
+    const segments = path.split('/').filter((segment) => segment.length > 0);
+    if (segments[0] === 'api') segments.shift();
+    if (segments[0] && /^v\d+$/.test(segments[0] as string)) segments.shift();
+    const params = (request.params ?? {}) as Record<string, unknown>;
+
     const event: AuditEvent = {
       id: randomUUID(),
       timestamp: new Date().toISOString(),
-      action: `${request.method}_${request.url}`,
-      resource: (request.url as string).split('/')[1] ?? 'unknown',
-      resourceId: (request.params as Record<string, string> | undefined)?.id ?? '',
-      actorId: (request.user as Record<string, string> | undefined)?.id ?? 'anonymous',
-      actorType: 'user',
-      tenantId: (request.headers as Record<string, string>)?.['x-tenant-id'] ?? 'system',
-      ipAddress: (request as Record<string, unknown>).ip as string ?? '',
-      userAgent: (request.headers as Record<string, string>)?.['user-agent'] ?? '',
+      action: `${method.toLowerCase()} ${url}`,
+      resource: segments[0] ?? 'unknown',
+      resourceId: typeof params.id === 'string' ? params.id : '',
+      actorId: user?.sub ?? 'anonymous',
+      actorType: user?.sub ? 'user' : 'anonymous',
+      tenantId: user?.tenantId ?? 'system',
+      ipAddress: typeof request.ip === 'string' ? request.ip : '',
+      userAgent: String((request.headers as Record<string, unknown>)?.['user-agent'] ?? ''),
+      correlationId: typeof request.id === 'string' ? request.id : undefined,
+      metadata: {
+        statusCode: (reply as { statusCode?: number }).statusCode,
+      },
     };
 
     try {

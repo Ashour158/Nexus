@@ -129,3 +129,28 @@ Never hand-write DDL and never `db push` in prod. Instead:
 
 **Do not** use `prisma db push` or `prisma migrate reset` against any shared or
 production database.
+
+---
+
+## 5. Post-schema hardening migrations (not Prisma)
+
+`infrastructure/postgres/migrations/` holds a second, smaller kind of migration:
+cross-cutting database hardening that is **not** part of any service's Prisma
+schema.
+
+| File | What it does | Applied by |
+|---|---|---|
+| `20250517190000_enable_rls.sql` | original RLS attempt (superseded, kept for history) | — |
+| `20261210120000_tenant_isolation_rls.sql` | row-level security policies on every table with a `tenantId` column | `scripts/db/apply-rls.sh` |
+| `20261210120100_audit_log_immutability.sql` | makes `AuditLog` append-only | `scripts/db/apply-rls.sh` |
+| `20261210120200_app_role.sql` | creates the non-owner `nexus_app` role | `scripts/db/apply-rls.sh` |
+
+Why these are not Prisma migrations: Prisma models describe a service's tables,
+and a policy on "every table with a tenantId" has no model to attach to. The
+files are catalog-driven and idempotent on purpose, so they can be re-run on
+every deploy and pick up tables a service added since. They never create or
+alter a business column, so they cannot drift from a schema.prisma.
+
+Run order and the enforcement switch are documented in
+`docs/security/TENANT-ISOLATION.md`. Applying them is not optional: without the
+policies, tenant isolation exists only in application code.

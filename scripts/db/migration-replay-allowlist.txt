@@ -32,7 +32,7 @@
 #   datamodel-drift       The chain builds, but the database and the datamodel
 #                         disagree. Fix: a new migration, never a deletion.
 #
-# allowlist-count: 24
+# allowlist-count: 23
 
 # ─── duplicate-baseline ─────────────────────────────────────────────────────
 activities-service|duplicate-baseline|0_init|in-stack|type ActivityType already exists; delete 0_init
@@ -62,4 +62,3 @@ reporting-service|superseded-migration|20260428000000_reporting_engine_prompt29|
 workflow-service|superseded-migration|20260423130000_add_fork_tracker|in-stack|relation WorkflowForkTracker already exists; delete 20260423130000_add_fork_tracker
 
 # ─── datamodel-drift ────────────────────────────────────────────────────────
-auth-service|datamodel-drift|-|in-stack|User.publicSlug dbgenerated() text differs by parenthesisation from what Postgres reports; the default is present and works (information_schema.columns returns substr(replace((gen_random_uuid())::text, '-'::text, ''::text), 1, 12)), so this is a textual alignment of the datamodel string, not a behaviour change. The outbox_messages half of this entry was fixed by 20261211180000_drop_legacy_outbox.

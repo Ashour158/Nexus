@@ -119,7 +119,8 @@ check_repo() {
   done
 
   # A tracked .env is the failure mode SECRETS.md exists to prevent: the deploy
-  # does `git fetch && git reset --hard`, which would clobber or resurrect it.
+  # reuses this checkout and never moves it, but a rollback does `git reset
+  # --hard` to the recorded commit, which would clobber or resurrect it.
   if git ls-files --error-unmatch .env >/dev/null 2>&1; then
     mark_fail ".env is tracked by git; secrets must never be committed (git rm --cached .env)"
   fi
@@ -145,7 +146,7 @@ check_env_file() {
   local root
   root="$(nexus_repo_root)"
   case "$(readlink -f "$NEXUS_ENV_FILE" 2>/dev/null || printf '%s' "$NEXUS_ENV_FILE")" in
-    "$root"/*) mark_fail "runtime dotenv lives inside the repository; a git reset would clobber it. Move it to /etc/nexus/prod.env"; return ;;
+    "$root"/*) mark_fail "runtime dotenv lives inside the repository; the rollback's git reset would clobber it. Move it to /etc/nexus/prod.env"; return ;;
   esac
   if [ ! -f "$NEXUS_ENV_FILE" ]; then
     mark_fail "runtime dotenv missing: $NEXUS_ENV_FILE

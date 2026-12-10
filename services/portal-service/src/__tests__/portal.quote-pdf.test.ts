@@ -37,6 +37,17 @@ const fetchStub = vi.fn(async (url: string | URL | Request, init?: RequestInit) 
   const headers = (init?.headers ?? {}) as Record<string, string>;
   calls.push({ url: target, headers });
 
+  // The context read the download route does first.
+  if (target.endsWith('/api/v1/internal/revenue/quotes/quote_1')) {
+    if (headers['x-service-token'] !== MESH_TOKEN) {
+      return new Response(JSON.stringify({ success: false }), { status: 401 });
+    }
+    return new Response(
+      JSON.stringify({ success: true, data: { id: 'quote_1', quoteNumber: 'Q-1' } }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  }
+
   const isInternalDocRoute = target.includes('/api/v1/internal/documents/quotes/');
   if (isInternalDocRoute) {
     if (headers['x-service-token'] !== MESH_TOKEN) {
@@ -113,7 +124,14 @@ describe('GET /portal/:token/download for a live quote link', () => {
   it('reports an upstream failure as a gateway failure, not as an expired link', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => new Response(JSON.stringify({ success: false }), { status: 502 }))
+      vi.fn(async (url: string | URL | Request) =>
+        String(url).endsWith('/api/v1/internal/revenue/quotes/quote_1')
+          ? new Response(JSON.stringify({ success: true, data: { id: 'quote_1' } }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })
+          : new Response(JSON.stringify({ success: false }), { status: 502 })
+      )
     );
 
     const res = await app.inject({ method: 'GET', url: '/portal/tok-live/download' });

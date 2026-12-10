@@ -124,6 +124,64 @@ async function forwardDecisionToFinance(
   }
 }
 
+
+/**
+ * Where the portal reads the entity a token names.
+ *
+ * These are the internal, tenant-from-header read routes - one record each, id and
+ * tenant in the same predicate on the serving side. The portal has no user session, so
+ * the user-JWT routes were a 401 for every customer; the old code turned that 401 into
+ * `data: null` and the page rendered blank with nothing logged, which is worse than an
+ * error because it looks like an empty record.
+ *
+ * QUOTE, INVOICE and CONTRACT are finance's internal revenue surface; ACCOUNT is crm's
+ * internal account route. There is deliberately no list route here.
+ */
+function entityReadRoute(entityType: EntityType, entityId: string): string {
+  const finance = process.env.FINANCE_SERVICE_URL ?? 'http://localhost:3003';
+  const crm = process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
+  const id = encodeURIComponent(entityId);
+  switch (entityType) {
+    case 'QUOTE':
+      return `${finance}/api/v1/internal/revenue/quotes/${id}`;
+    case 'INVOICE':
+      return `${finance}/api/v1/internal/revenue/invoices/${id}`;
+    case 'CONTRACT':
+      return `${finance}/api/v1/internal/revenue/contracts/${id}`;
+    case 'ACCOUNT':
+      return `${crm}/api/v1/internal/accounts/${id}`;
+    default:
+      throw new Error(`Portal has no read route for entity type ${String(entityType)}`);
+  }
+}
+
+/**
+ * Read the entity a portal token names, or explain why not.
+ *
+ * A 404 means the record is gone: the caller gets null and the route answers the same
+ * "expired or invalid" it answers for a dead token, which is the truth from the
+ * customer's side. Anything else is an outage and throws, so the customer gets a 502
+ * instead of a blank page.
+ */
+async function readPortalEntity(
+  entityType: EntityType,
+  entityId: string,
+  tenantId: string
+): Promise<unknown> {
+  const res = await fetch(entityReadRoute(entityType, entityId), {
+    headers: {
+      'x-service-token': process.env.INTERNAL_SERVICE_TOKEN ?? '',
+      'x-tenant-id': tenantId,
+    },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new Error(`Portal entity read failed for ${entityType} ${entityId} (status ${res.status})`);
+  }
+  const body = (await res.json()) as { data?: unknown };
+  return body.data ?? null;
+}
+
 /**
  * Portal service.
  *
@@ -188,25 +246,10 @@ export function createPortalService(
         if (row.entityType === 'QUOTE') {
           await markQuoteViewedInFinance(row.tenantId, row.entityId, row.token);
         }
-        const base = serviceFor(row.entityType);
-        const path =
-          row.entityType === 'QUOTE'
-            ? `/api/v1/quotes/${row.entityId}`
-            : row.entityType === 'INVOICE'
-              ? `/api/v1/invoices/${row.entityId}`
-              : row.entityType === 'ACCOUNT'
-                ? `/api/v1/accounts/${row.entityId}`
-                : `/api/v1/contracts/${row.entityId}`;
-        const entityData = await fetch(`${base}${path}`, {
-          headers: { Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}` },
-        })
-          .then((res) => (res.ok ? res.json() : { data: null }))
-          .then((body: unknown) =>
-            typeof body === 'object' && body !== null && 'data' in body
-              ? (body as { data?: unknown }).data ?? null
-              : null
-          )
-          .catch(() => null);
+        const entityData = await readPortalEntity(row.entityType, row.entityId, row.tenantId);
+        // The token is live but the record it names is gone: there is nothing to show, and
+        // the route's "expired or invalid" answer is the truth from the customer's side.
+        if (entityData === null) return null;
         const branding =
           (await prisma.portalBranding.findUnique({ where: { tenantId: row.tenantId } })) ??
           ({ logoUrl: null, primaryColor: '#3B82F6', companyName: 'Nexus' } as const);

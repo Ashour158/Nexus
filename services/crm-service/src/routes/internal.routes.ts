@@ -17,11 +17,10 @@ import {
   getFinanceTimelineReplayReport,
 } from '../consumers/finance-timeline.consumer.js';
 import type { FinanceSourceEvent, FinanceTimelineBackfillAuditRecord, FinanceTimelineBackfillOrphanAuditLookupResult } from '../consumers/finance-timeline.consumer.js';
+import { verifyInternalServiceToken } from '@nexus/service-utils';
 
 function verifyServiceToken(req: FastifyRequest): boolean {
-  const token = req.headers['x-service-token'];
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  return Boolean(expected && token === expected);
+  return verifyInternalServiceToken(req.headers['x-service-token']);
 }
 
 function tenantIdFromRequest(req: FastifyRequest): string | null {

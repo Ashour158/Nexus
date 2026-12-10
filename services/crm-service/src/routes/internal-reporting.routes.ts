@@ -2,11 +2,10 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { CrmPrisma } from '../prisma.js';
 import { ReportQuerySpecSchema, runReportQuery } from '../services/reports.query.js';
+import { verifyInternalServiceToken } from '@nexus/service-utils';
 
 function verifyServiceToken(req: FastifyRequest): boolean {
-  const token = req.headers['x-service-token'];
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  return Boolean(expected && token === expected);
+  return verifyInternalServiceToken(req.headers['x-service-token']);
 }
 
 function tenantIdFromRequest(req: FastifyRequest): string | null {

@@ -29,6 +29,7 @@ import { createDealsService } from '../services/deals.service.js';
 import { createLeadsService } from '../services/leads.service.js';
 import { createContactsService } from '../services/contacts.service.js';
 import { createAccountsService } from '../services/accounts.service.js';
+import { verifyInternalServiceToken } from '@nexus/service-utils';
 
 type SetFieldEntity = 'deal' | 'lead' | 'contact' | 'account';
 
@@ -49,9 +50,7 @@ const AUTOMATION_ACTOR_ID = 'automation';
 const AUTOMATION_ACTOR_NAME = 'Automation';
 
 function verifyServiceToken(req: FastifyRequest): boolean {
-  const token = req.headers['x-service-token'];
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  return Boolean(expected && token === expected);
+  return verifyInternalServiceToken(req.headers['x-service-token']);
 }
 
 function unauthorized(reply: FastifyReply, requestId: string) {

@@ -25,6 +25,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { TicketPrisma } from '../prisma.js';
 import type { TicketsService } from '../services/tickets.service.js';
+import { verifyInternalServiceToken } from '@nexus/service-utils';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -35,9 +36,7 @@ const ListQuerySchema = z.object({
 });
 
 function verifyServiceToken(req: FastifyRequest): boolean {
-  const token = req.headers['x-service-token'];
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  return Boolean(expected && token === expected);
+  return verifyInternalServiceToken(req.headers['x-service-token']);
 }
 
 function unauthorized(reply: FastifyReply, requestId: string) {

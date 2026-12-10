@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { NexusError, ValidationError } from '@nexus/service-utils';
+import { NexusError, ValidationError, verifyInternalServiceToken } from '@nexus/service-utils';
 import type { ClickHouseClient } from '@clickhouse/client';
 import { createQueryAnalyticsService, QueryExecutionError } from '../services/query.analytics.js';
 import { SpecError } from '../services/query.compiler.js';
@@ -34,9 +34,7 @@ function tenantIdFromRequest(req: FastifyRequest): string | null {
 }
 
 function verifyServiceToken(req: FastifyRequest): boolean {
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  if (!expected) return false;
-  return req.headers['x-service-token'] === expected;
+  return verifyInternalServiceToken(req.headers['x-service-token']);
 }
 
 export async function registerInternalAnalyticsRoutes(app: FastifyInstance, clickhouse: ClickHouseClient) {

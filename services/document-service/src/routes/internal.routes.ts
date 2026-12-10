@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { NexusError, ValidationError } from '@nexus/service-utils';
+import { NexusError, ValidationError, verifyInternalServiceToken } from '@nexus/service-utils';
 import { htmlToPdf } from '../services/pdf.service.js';
 
 /**
@@ -25,9 +25,7 @@ const HtmlToPdfSchema = z.object({
 
 /** Strict gate — fail closed when unconfigured. */
 function verifyServiceToken(req: FastifyRequest): boolean {
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  if (!expected) return false;
-  return req.headers['x-service-token'] === expected;
+  return verifyInternalServiceToken(req.headers['x-service-token']);
 }
 
 export async function registerInternalDocumentRoutes(app: FastifyInstance): Promise<void> {

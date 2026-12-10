@@ -1,10 +1,16 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, NotFoundError, requirePermission } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
 import { invoiceDocumentModel, quoteDocumentModel } from '../lib/pdf/from-records.js';
 import { renderRevenueDocumentPdf } from '../lib/pdf/revenue-document.js';
-import type { DocumentParty } from '../lib/pdf/revenue-document.js';
+import type { DocumentParty, RevenueDocumentModel } from '../lib/pdf/revenue-document.js';
+import { resolveDocumentLocale } from '../lib/pdf/document-locale.js';
+import { renderRevenueDocumentWithFallback } from '../lib/pdf/render-plan.js';
+import {
+  documentServiceRendererFromEnv,
+  type BrowserRenderer,
+} from '../lib/pdf/browser-renderer.js';
 
 /**
  * Quote and invoice PDF download.
@@ -28,6 +34,18 @@ export interface DocumentPartiesOptions {
   /** The seller block printed on every document. */
   seller(tenantId: string): Promise<DocumentParty> | DocumentParty;
   directory?: PartyDirectory;
+  /**
+   * Chromium-backed renderer for documents that need a real text engine. Left
+   * undefined, the route builds one from DOCUMENT_SERVICE_URL and
+   * INTERNAL_SERVICE_TOKEN when both are set, and otherwise renders everything
+   * in-process. Pass `null` to force in-process (tests, or a host with no
+   * document-service).
+   */
+  browser?: BrowserRenderer | null;
+  /** Locale used when the request names none. Defaults to DOCUMENT_DEFAULT_LOCALE, then `en`. */
+  defaultLocale?: string;
+  /** Send documents containing text the writer cannot print to the browser. Default true. */
+  routeUnrepresentableToBrowser?: boolean;
 }
 
 const IdParamsSchema = z.object({ id: z.string().min(1) });
@@ -116,6 +134,48 @@ export async function registerRevenueDocumentRoutes(
     return fallbackBuyer(accountId, country);
   }
 
+  // Chromium is not in this image. When document-service is configured, RTL
+  // documents and documents carrying text the in-process writer would print as
+  // `?` are printed there; everything else stays in-process.
+  const browser = parties.browser !== undefined ? parties.browser : documentServiceRendererFromEnv();
+  const defaultLocale = parties.defaultLocale ?? process.env.DOCUMENT_DEFAULT_LOCALE ?? 'en';
+  const routeUnrepresentableToBrowser = parties.routeUnrepresentableToBrowser ?? true;
+
+  async function sendDocument(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    model: RevenueDocumentModel
+  ) {
+    const query = request.query as { locale?: string } | undefined;
+    const locale = resolveDocumentLocale({
+      explicit: query?.locale ?? null,
+      acceptLanguage: request.headers['accept-language'],
+      fallback: defaultLocale,
+    });
+
+    const result = await renderRevenueDocumentWithFallback(model, locale, {
+      browser,
+      inProcess: renderRevenueDocumentPdf,
+      routeUnrepresentableToBrowser,
+    });
+
+    reply
+      .header('Content-Type', 'application/pdf')
+      .header('Content-Disposition', 'inline; filename="' + model.number + '.pdf"')
+      .header('X-Nexus-Document-Locale', result.locale)
+      .header('X-Nexus-Document-Renderer', result.renderer)
+      .header('X-Nexus-Document-Direction', result.direction);
+    if (result.trigger) reply.header('X-Nexus-Document-Browser-Trigger', result.trigger);
+    if (result.degraded) {
+      // The document came back, but something it needed was unavailable. Say so
+      // on the response instead of handing over a silently mangled page.
+      reply
+        .header('X-Nexus-Document-Degraded', 'true')
+        .header('X-Nexus-Document-Degraded-Reason', result.degraded);
+    }
+    return reply.send(result.pdf);
+  }
+
   await app.register(async (r) => {
     r.get(
       '/quotes/:id/document.pdf',
@@ -138,14 +198,7 @@ export async function registerRevenueDocumentRoutes(
           seller: await parties.seller(jwt.tenantId),
           buyer,
         });
-        const pdf = renderRevenueDocumentPdf(model);
-        return reply
-          .header('Content-Type', 'application/pdf')
-          .header(
-            'Content-Disposition',
-            'inline; filename="' + model.number + '.pdf"'
-          )
-          .send(pdf);
+        return sendDocument(request, reply, model);
       }
     );
 
@@ -170,14 +223,7 @@ export async function registerRevenueDocumentRoutes(
           seller: await parties.seller(jwt.tenantId),
           buyer,
         });
-        const pdf = renderRevenueDocumentPdf(model);
-        return reply
-          .header('Content-Type', 'application/pdf')
-          .header(
-            'Content-Disposition',
-            'inline; filename="' + model.number + '.pdf"'
-          )
-          .send(pdf);
+        return sendDocument(request, reply, model);
       }
     );
   });

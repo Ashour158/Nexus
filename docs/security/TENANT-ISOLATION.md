@@ -34,12 +34,10 @@ image makes `POSTGRES_USER` a **superuser**, and superusers bypass every policy.
 
 ### Why it is not forcing yet
 
-`FORCE ROW LEVEL SECURITY` is opt-in (`scripts/db/apply-rls.sh --enforce`)
-because it needs two things that are not in place across all 35 services:
-
-1. **The app must connect as `nexus_app`**, not as the owner/superuser. One
-   connection-string change per service, coordinated with the deploy.
-2. **Every transaction that touches tenant data must set
+`FORCE ROW LEVEL SECURITY` is opt-in (`scripts/db/apply-rls.sh --enforce`), and
+so is installing the policies at all (`NEXUS_RLS_POSTURE` in
+`scripts/prod/deploy.sh`), because one thing is still not in place across most of
+the 35 services: **every transaction that touches tenant data must set
    `app.current_tenant_id`.** With PgBouncer in transaction pooling mode a bare
    `SET` can land on a different backend than the query, so the setting has to be
    `SET LOCAL` inside the same transaction. `withTenantSession()` in
@@ -57,10 +55,15 @@ because it needs two things that are not in place across all 35 services:
    a nested `$transaction` inside a service's existing transaction does not see
    that transaction's uncommitted writes, and it deadlocks under a small pool.
 
-Turning on `--enforce` before both are done has one of two outcomes: nothing
-changes (still connecting as the owner), or every list in the product comes back
-empty (policies active, setting absent). That is why it is a separate,
-deliberate step rather than part of the default apply.
+The application already connects as `nexus_app`: every service `DATABASE_URL` in
+`docker-compose.yml` is built from `POSTGRES_APP_USER`, and
+`scripts/prod/secrets-init.sh` writes `nexus_app`. Nothing needs a
+connection-string change, which also means there is no configuration in which the
+services quietly run as the owner. What `ENABLE ROW LEVEL SECURITY` does on its
+own is bind that non-owner role: install the policies before the tenant session
+is wired and every list in the product comes back empty. `FORCE` only extends the
+policies to the table owner, and changes nothing for `nexus_app`. That is why
+both are separate, deliberate steps rather than part of a default apply.
 
 ### Rollout order (all four, in this order)
 
@@ -68,9 +71,10 @@ deliberate step rather than part of the default apply.
 # 1. policies + role, no forcing
 scripts/db/apply-rls.sh --database "$CRM_DATABASE_URL"
 
-# 2. put the generated nexus_app password in the secret store, point the
-#    service's DATABASE_URL at nexus_app, and set the tenant session in every
-#    transaction that touches tenant data (withTenantSession)
+# 2. put the generated nexus_app password in the secret store (the service
+#    DATABASE_URLs already name nexus_app; the password is the missing half),
+#    and set the tenant session in every transaction that touches tenant data
+#    (withTenantSession)
 
 # 3. prove the policies behave, against a real server
 scripts/db/verify-rls.sh --admin-url "$PG_ADMIN_URL"

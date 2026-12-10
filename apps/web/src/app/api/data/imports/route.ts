@@ -138,7 +138,7 @@ export async function POST(req: NextRequest) {
       : await fetch(`${CRM_SERVICE}/api/v1/${targetModule}/bulk`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', authorization },
-          body: JSON.stringify({ contacts: rows }),
+          body: JSON.stringify({ [targetModule]: rows }),
         });
 
   const result = (await upstream.json().catch(() => ({}))) as {

@@ -29,6 +29,10 @@ const BulkContactsBodySchema = z.object({
   contacts: z.array(z.record(z.unknown())).min(1).max(5000),
 });
 
+const BulkAccountsBodySchema = z.object({
+  accounts: z.array(z.record(z.unknown())).min(1).max(5000),
+});
+
 const DealsImportJsonSchema = z.object({
   rows: z.array(z.record(z.unknown())).min(1).max(5000),
 });
@@ -228,14 +232,14 @@ export async function registerCoreLoopRoutes(
         '/accounts/bulk',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.CREATE) },
         async (request, reply) => {
-          const parsed = BulkContactsBodySchema.safeParse(request.body);
+          const parsed = BulkAccountsBodySchema.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid import body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
           const errors: RowError[] = [];
           let created = 0;
-          for (const [index, row] of parsed.data.contacts.entries()) {
+          for (const [index, row] of parsed.data.accounts.entries()) {
             const rowNumber = index + 2;
             try {
               const name = str(row.name) ?? str(row.accountName) ?? str(row.company);
@@ -290,6 +294,14 @@ export async function registerCoreLoopRoutes(
           }
 
           const fallback = await defaultPipelineStage(jwt.tenantId);
+          const rowSuppliesStage = rows.some((row) => str(row.pipelineId) && str(row.stageId));
+          if (!fallback && !rowSuppliesStage) {
+            // Nothing to attach a deal to: refuse up front rather than counting
+            // rows that could never land anywhere.
+            throw new ValidationError(
+              'This tenant has no pipeline stage to import deals into. Create a pipeline with at least one stage, or send pipelineId and stageId on every row.'
+            );
+          }
           const errors: RowError[] = [];
           let created = 0;
           let placeholder: string | undefined;

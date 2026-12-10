@@ -37,6 +37,28 @@ export async function registerImportRoutes(
 
   app.post('/api/v1/import/:module', { preHandler: requirePermission(PERMISSIONS.DATA.IMPORT) }, async (request, reply) => {
     const { module } = ModuleParams.parse(request.params);
+
+    // CRM modules are written by crm-service now. This engine published events
+    // that nothing consumed, so it reported imported=N and stored nothing.
+    // Retired rather than taught to write, so there is exactly one import path
+    // per module and no way to point a script at the one that lies.
+    const CRM_IMPORT_REPLACEMENTS: Record<string, string> = {
+      contacts: '/api/v1/contacts/bulk',
+      accounts: '/api/v1/accounts/bulk',
+      deals: '/api/v1/deals/import',
+    };
+    const replacement = CRM_IMPORT_REPLACEMENTS[module];
+    if (replacement) {
+      return reply.code(410).send({
+        success: false,
+        error: {
+          code: 'GONE',
+          message: `Importing ${module} through data-service is retired: it reported rows it never stored. POST the rows to ${replacement} on crm-service instead.`,
+          requestId: request.id,
+        },
+      });
+    }
+
     const body = CreateBody.parse(request.body);
     const user = (request as any).user as { tenantId: string; sub?: string; userId?: string };
     const createdBy = user.userId ?? user.sub ?? 'system';

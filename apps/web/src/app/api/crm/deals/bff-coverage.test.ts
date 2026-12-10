@@ -17,6 +17,7 @@ const SURFACES = [
   'components/crm/DealRoomPanel.tsx',
   'components/crm/StakeholderOrgChart.tsx',
   'app/(dashboard)/deals/[id]/page.tsx',
+  'app/(dashboard)/settings/setup/page.tsx',
 ];
 
 /** Turns a fetched template literal into the App Router route file it needs. */
@@ -33,11 +34,13 @@ function routeFileFor(apiPath: string): string {
 }
 
 function apiPathsIn(source: string): string[] {
-  const found = source.match(/`\/api\/[^`]*`/g) ?? [];
+  // Both quoted and template literals: a fetch('/api/x') is as much a route
+  // dependency as fetch(`/api/x/${id}`).
+  const found = source.match(/[`'"]\/api\/[^`'"]*[`'"]/g) ?? [];
   return [...new Set(found.map((s) => s.slice(1, -1)))];
 }
 
-describe('deal surfaces only call routes that exist', () => {
+describe('deal and setup surfaces only call routes that exist', () => {
   for (const surface of SURFACES) {
     it(`${surface} has a handler for every endpoint it calls`, () => {
       const source = readFileSync(path.join(SRC, surface), 'utf8');

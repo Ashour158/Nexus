@@ -95,6 +95,21 @@ must declare it:
 await withCrossTenantSession(prisma, 'rotten-deal sweep runs across all tenants', fn);
 ```
 
+**This helper is not the pattern to copy.** It sets `app.cross_tenant`, a session
+setting any connection using `nexus_app` can also set, so it protects nothing
+against a service that wants to read another tenant. Nothing in production calls
+it: the sweeps use `runCrossTenant`, an in-process flag that stops the Prisma
+extension adding `where: { tenantId }` and never touches the database. The
+policy that honours the setting is scheduled for removal; the probe at
+`scripts/db/verify-rls.sh` that exercises it goes in the same change.
+
+The pattern that does hold is a policy bound to a role, which is how
+`outbox-relay` reads across tenants: `nexus_relay` is `NOBYPASSRLS` and owns
+nothing, and one permissive policy per outbox table, granted to that role alone,
+lets it see every row of those tables and nothing else. See the runbook section
+"The one cross-tenant role".
+```
+
 Inside that transaction the policy allows every row. `grep -r withCrossTenantSession`
 is the complete list of places that can see more than one tenant.
 

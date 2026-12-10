@@ -35,6 +35,8 @@ set -euo pipefail
 POSTURE=""
 APP_USER="nexus_app"
 APP_PASSWORD="${NEXUS_APP_DB_PASSWORD:-}"
+RELAY_USER="nexus_relay"
+RELAY_PASSWORD="${NEXUS_RELAY_DB_PASSWORD:-}"
 DATABASES=()
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -48,6 +50,8 @@ while [ "$#" -gt 0 ]; do
     --posture)      [ "$#" -ge 2 ] || die "--posture needs a value"; POSTURE="$2"; shift 2 ;;
     --app-user)     [ "$#" -ge 2 ] || die "--app-user needs a value"; APP_USER="$2"; shift 2 ;;
     --app-password) [ "$#" -ge 2 ] || die "--app-password needs a value"; APP_PASSWORD="$2"; shift 2 ;;
+    --relay-user)   [ "$#" -ge 2 ] || die "--relay-user needs a value"; RELAY_USER="$2"; shift 2 ;;
+    --relay-password) [ "$#" -ge 2 ] || die "--relay-password needs a value"; RELAY_PASSWORD="$2"; shift 2 ;;
     --database)     [ "$#" -ge 2 ] || die "--database needs a connection URL"; DATABASES+=("$2"); shift 2 ;;
     -h|--help) usage 0 ;;
     *) die "unknown argument: $1 (try --help)" ;;
@@ -132,6 +136,78 @@ for url in "${DATABASES[@]}"; do
   else
     bad "cannot log in as ${APP_USER} with POSTGRES_APP_PASSWORD; the services cannot either"
     FAILURES=$((FAILURES + 1))
+  fi
+
+  # The relay's identity. It is the only role allowed across tenants, so this is
+  # the check that keeps it that way: NOBYPASSRLS, owns nothing, holds outbox
+  # privileges and nothing else, and carries the one policy that lets it read
+  # every tenant's outbox rows. Then the capability itself is proved by logging
+  # in as the relay and counting the rows the owner counts, because a grant that
+  # exists is not the same as a query that works.
+  if [ "$POSTURE" != "off" ]; then
+    relay_report="$(psql "$url" -X -q -A -t -v ON_ERROR_STOP=1 -F'|' -c "
+      WITH r AS (SELECT rolsuper, rolbypassrls, rolcanlogin, oid FROM pg_roles WHERE rolname = '${RELAY_USER}')
+      SELECT coalesce((SELECT CASE WHEN rolsuper THEN 'superuser'
+                                   WHEN NOT rolcanlogin THEN 'nologin'
+                                   WHEN rolbypassrls THEN 'bypassrls'
+                                   ELSE 'ok' END FROM r), 'missing'),
+             (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname = 'public' AND c.relowner = (SELECT oid FROM r)),
+             (SELECT count(*) FROM information_schema.role_table_grants g
+               WHERE g.grantee = '${RELAY_USER}' AND g.table_schema = 'public'
+                 AND g.table_name <> 'OutboxMessage'),
+             (to_regclass('public.\"OutboxMessage\"') IS NOT NULL)::text,
+             (SELECT count(*) FROM pg_policies
+               WHERE schemaname = 'public' AND tablename = 'OutboxMessage'
+                 AND policyname = 'nexus_relay_outbox' AND '${RELAY_USER}'::name = ANY(roles))::text
+    ")" || { bad "could not read the relay role from the catalog"; FAILURES=$((FAILURES + 1)); }
+    IFS='|' read -r relay_state relay_owns relay_stray has_outbox relay_policy <<<"$relay_report"
+
+    case "$relay_state" in
+      ok) info "role ${RELAY_USER}: exists, can log in, NOBYPASSRLS (cross-tenant access is a policy, not an attribute)" ;;
+      missing)
+        bad "role ${RELAY_USER} is missing: the relay has no identity of its own, and as nexus_app it reads zero outbox rows and delivers nothing, with no error"
+        bad "  fix: run scripts/db/apply-rls.sh against this database (it creates both roles)"
+        FAILURES=$((FAILURES + 1)) ;;
+      *)
+        bad "role ${RELAY_USER} is ${relay_state}; it must be a plain login role with no bypass"
+        FAILURES=$((FAILURES + 1)) ;;
+    esac
+    if [ "${relay_owns:-0}" -ne 0 ]; then
+      bad "${RELAY_USER} owns ${relay_owns} table(s); it must own nothing"
+      FAILURES=$((FAILURES + 1))
+    fi
+    if [ "${relay_stray:-0}" -ne 0 ]; then
+      bad "${RELAY_USER} holds privileges on ${relay_stray} table(s) that are not the outbox; the grant is SELECT and UPDATE on the outbox tables only"
+      FAILURES=$((FAILURES + 1))
+    fi
+    if [ "$has_outbox" = "true" ]; then
+      if [ "${relay_policy:-0}" -ne 1 ]; then
+        bad "\"OutboxMessage\" carries no nexus_relay_outbox policy bound to ${RELAY_USER}, so the relay reads zero rows and delivers nothing, silently"
+        bad "  fix: run scripts/db/apply-rls.sh against this database"
+        FAILURES=$((FAILURES + 1))
+      else
+        info "relay policy on \"OutboxMessage\": present, bound to ${RELAY_USER} only"
+      fi
+      if [ -n "$RELAY_PASSWORD" ]; then
+        url_no_pw_relay="$(printf '%s' "$url" | sed -E 's#^([a-z]+://)[^/@]*@#\1#')"
+        owner_rows="$(psql "$url" -X -q -A -t -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM "OutboxMessage"')" \
+          || owner_rows="?"
+        if relay_rows="$(PGPASSWORD="$RELAY_PASSWORD" psql "$url_no_pw_relay" -U "$RELAY_USER" -X -q -A -t -c 'SELECT count(*) FROM "OutboxMessage"' 2>/dev/null)"; then
+          if [ "$relay_rows" = "$owner_rows" ]; then
+            info "relay reads \"OutboxMessage\" as ${RELAY_USER}: ${relay_rows} row(s), the same count the owner sees"
+          else
+            bad "the relay reads ${relay_rows} outbox row(s) where the owner sees ${owner_rows}: it is bound by a policy it should not be"
+            FAILURES=$((FAILURES + 1))
+          fi
+        else
+          bad "cannot read \"OutboxMessage\" as ${RELAY_USER} with POSTGRES_RELAY_PASSWORD; the relay cannot either, and delivery stops"
+          FAILURES=$((FAILURES + 1))
+        fi
+      else
+        info "relay capability not proved: no relay password in the environment (the deploy always has one)"
+      fi
+    fi
   fi
 
   # Counts plus the names that are missing, because "5 of 11" does not tell the

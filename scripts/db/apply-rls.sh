@@ -6,6 +6,14 @@
 #   scripts/db/apply-rls.sh --role-only --database ...     # role and grants only
 #   scripts/db/apply-rls.sh --enforce --database ... --database ...
 #
+# The relay role. outbox-relay reads and updates OutboxMessage rows belonging to
+# every tenant, as one process with no tenant in scope, so RLS on that table
+# would make it read zero rows and deliver nothing, with no error. It gets its
+# own role, nexus_relay: NOBYPASSRLS, granted SELECT and UPDATE on the outbox
+# tables and nothing else, and one permissive policy per outbox table bound to
+# that role. There is no second mechanism and no flag to choose one: a code path
+# nobody uses is a code path nobody has tested.
+#
 # What it does, per database:
 #   1. runs infrastructure/postgres/migrations/2026121*_*.sql in order
 #      (--role-only runs 20261210120200_app_role.sql only)
@@ -73,15 +81,20 @@ fi
 command -v psql >/dev/null 2>&1 || die "psql not found"
 
 [ -d "$MIGRATIONS_DIR" ] || die "migrations directory not found: $MIGRATIONS_DIR"
+# The relay role is created wherever nexus_app is: the relay connects to this
+# database whether or not this run installs policies, so its identity belongs
+# with the other role work rather than with a posture.
+RELAY_MIGRATIONS=("$MIGRATIONS_DIR"/20261210120300_relay_role.sql "$MIGRATIONS_DIR"/20261210120310_relay_policy.sql)
+
 if [ "$ROLE_ONLY" -eq 1 ]; then
   # The role and its grants, and nothing else. No policies, and no audit trigger:
   # the point of this mode is a working application role with no database-level
   # isolation installed by this run.
-  MIGRATIONS=("$MIGRATIONS_DIR"/20261210120200_app_role.sql)
+  MIGRATIONS=("$MIGRATIONS_DIR"/20261210120200_app_role.sql "${RELAY_MIGRATIONS[@]}")
 elif [ "$SKIP_ROLE" -eq 0 ]; then
   MIGRATIONS=("$MIGRATIONS_DIR"/20261210120000_tenant_isolation_rls.sql \
               "$MIGRATIONS_DIR"/20261210120100_audit_log_immutability.sql \
-              "$MIGRATIONS_DIR"/20261210120200_app_role.sql)
+              "$MIGRATIONS_DIR"/20261210120200_app_role.sql "${RELAY_MIGRATIONS[@]}")
 else
   MIGRATIONS=("$MIGRATIONS_DIR"/20261210120000_tenant_isolation_rls.sql \
               "$MIGRATIONS_DIR"/20261210120100_audit_log_immutability.sql)
@@ -164,6 +177,36 @@ verify_database() {
   fi
   if [ "$SKIP_ROLE" -eq 0 ] && [ "$app_unsafe" != "false" ]; then
     die "nexus_app is missing, SUPERUSER, or BYPASSRLS (${app_unsafe}) — RLS would not apply to it"
+  fi
+
+  # The relay role: the only identity that may read across tenants, and only on
+  # the outbox. Asserted from the catalog rather than trusted to the migration
+  # that wrote it, because this is the role a mistake here would open up.
+  if [ "$SKIP_ROLE" -eq 0 ]; then
+    relay_report="$(psql "$url" -v ON_ERROR_STOP=1 -tAq -F'|' -c "
+      WITH r AS (SELECT rolsuper, rolbypassrls, oid FROM pg_roles WHERE rolname = 'nexus_relay')
+      SELECT coalesce((SELECT rolsuper::text FROM r), 'missing'),
+             coalesce((SELECT rolbypassrls::text FROM r), 'missing'),
+             (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname = 'public' AND c.relowner = (SELECT oid FROM r)),
+             (SELECT count(*) FROM information_schema.role_table_grants g
+               WHERE g.grantee = 'nexus_relay' AND g.table_schema = 'public'
+                 AND g.table_name <> 'OutboxMessage'),
+             (SELECT count(*) FROM pg_policies
+               WHERE schemaname = 'public' AND tablename = 'OutboxMessage' AND policyname = 'nexus_relay_outbox'),
+             (to_regclass('public.\"OutboxMessage\"') IS NOT NULL)::text
+    ")" || die "relay role query failed on $url"
+    IFS='|' read -r relay_super relay_bypass relay_owns relay_stray relay_policy has_outbox <<<"$relay_report"
+
+    [ "$relay_super" != "missing" ] || die "nexus_relay is missing; the relay has no identity of its own in this database"
+    [ "$relay_super" = "false" ] || die "nexus_relay is SUPERUSER; a superuser bypasses every policy in every database it can reach"
+    [ "${relay_owns:-0}" -eq 0 ] || die "nexus_relay owns ${relay_owns} table(s); it must own nothing"
+    [ "${relay_stray:-0}" -eq 0 ] || die "nexus_relay holds privileges on ${relay_stray} table(s) that are not the outbox; the grant is SELECT and UPDATE on the outbox tables only"
+    [ "$relay_bypass" = "false" ] || die "nexus_relay has BYPASSRLS; its cross-tenant access is meant to be a policy on the outbox tables, which is narrower and needs no superuser"
+    if [ "$has_outbox" = "true" ]; then
+      [ "${relay_policy:-0}" -eq 1 ] || die "\"OutboxMessage\" carries no nexus_relay_outbox policy, so the relay reads zero rows and delivers nothing, silently"
+    fi
+    info "relay role: nexus_relay exists, NOBYPASSRLS, owns nothing, outbox privileges only, relay policy present"
   fi
   info "OK"
 }

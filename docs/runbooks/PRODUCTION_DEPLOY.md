@@ -197,6 +197,57 @@ all, not forcing them: with policies installed and no tenant set, connected as
 `nexus_app` exactly as the service `DATABASE_URL`s do, `SELECT count(*)` returns
 0 and `INSERT` raises `new row violates row-level security policy`.
 
+#### Precondition on any posture change: the background sweeps
+
+Raising a database to `policies` binds every query that has no tenant bound,
+including the background jobs. Thirteen sweeps in ten services call
+`runCrossTenant`, which stops the Prisma extension from adding
+`where: { tenantId }` but does not touch the database policy, so under
+`policies` each of them reads zero rows and does nothing, with no error:
+
+| Service | Sweep |
+| --- | --- |
+| crm-service | rotten-deal sweep, stale-enrichment sweep, AI re-scoring |
+| billing-service | subscription renewal and dunning |
+| activities-service | activity reminders |
+| ticket-service | SLA breach scan |
+| blueprint-service | blueprint SLA breach scan |
+| comm-service | sequence-step advance, comm email outbox drain |
+| integration-service | webhook delivery queue drain |
+| cadence-service | cadence step runner |
+| planning-service | daily forecast snapshot |
+
+`auth-service` and `ticket-service` are the only services that bind a tenant on
+their request paths, so they are the only databases that can be raised without
+touching this list - and ticket's own SLA sweep is on it, so ticket is
+enforced-minus-one, not enforced. Enforcing any other database silently turns
+off renewals, reminders, SLA scans, webhook delivery and the rest.
+
+Each sweep needs a mechanism before its database is raised: a role-bound policy
+on the tables it reads, the way `nexus_relay` works for the outbox, or a
+per-tenant loop where the sweep genuinely needs every tenant's rows.
+
+#### The one cross-tenant role: `nexus_relay`
+
+`outbox-relay` drains the `OutboxMessage` table of every service database as one
+process with no tenant in scope. As `nexus_app` it reads zero rows and delivers
+nothing, silently, so it has a role of its own:
+
+- `nexus_relay` is `NOBYPASSRLS` and owns nothing. It holds `SELECT` and `UPDATE`
+  on the outbox tables and no other table privilege anywhere.
+- Each outbox table carries one extra permissive policy, `nexus_relay_outbox`,
+  bound to `nexus_relay` only, `USING (true) WITH CHECK (true)`. Permissive
+  policies are OR'd, so this widens the relay and nothing else.
+- The policy variant is used everywhere rather than `BYPASSRLS`, for three
+  reasons: it gives away the outbox tables rather than every table in every
+  database the relay can reach; a policy bound to a role cannot be assumed by a
+  connection that is not that role; and it needs no superuser, so a managed
+  cluster can install it.
+- `scripts/prod/preflight.sh` fails when any connection string other than
+  `outbox-relay`'s names `nexus_relay`, and fails when none does. The gate then
+  proves the capability itself: it logs in as `nexus_relay` and counts the outbox
+  rows the owner counts, because a grant that exists is not a query that works.
+
 After the security step and before anything starts, `scripts/prod/verify-rls-posture.sh`
 reconciles the installed catalog against the declared posture: that `nexus_app`
 exists, can log in, is not `SUPERUSER` or `BYPASSRLS` and owns no table; and that

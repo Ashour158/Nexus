@@ -359,7 +359,13 @@ fi
 # policied tables is the one the declared posture explains. Without this, "RLS
 # is off" is an absence; with it, it is a statement.
 step "tenant isolation posture gate"
-if ! NEXUS_APP_DB_PASSWORD="$APP_PW" bash "$HERE/verify-rls-posture.sh" \
+RELAY_PW="$(dotenv_value POSTGRES_RELAY_PASSWORD "$NEXUS_ENV_FILE")"
+if is_placeholder "$RELAY_PW"; then
+  fail "POSTGRES_RELAY_PASSWORD is not set in $NEXUS_ENV_FILE, so outbox-relay cannot authenticate."
+  fail "It reads every tenant's outbox as its own role; without the credential nothing is delivered."
+  on_failure "relay role password"
+fi
+if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" bash "$HERE/verify-rls-posture.sh" \
       --posture "$POSTURE" "${RLS_ARGS[@]}"; then
   fail "the installed tenant-isolation state does not match posture '$POSTURE'."
   fail "Nothing was started. Fix the catalog, or change the declared posture, then re-run."

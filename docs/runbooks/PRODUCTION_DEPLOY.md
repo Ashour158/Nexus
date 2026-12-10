@@ -527,3 +527,17 @@ These are real and should be stated, not hidden:
   and the watchdog fires into a local sink. The deploy warns, it does not block.
 - **The GitHub Actions deploy path needs repo secrets.** The operator path above
   does not. With no `SSH_*` secrets the workflow is a green no-op.
+
+## After the first deploy: the relay's connections, and its auth file
+
+Two things to look at on the first real deploy rather than tune in advance.
+
+**The relay's pools.** `outbox-relay` now connects as `nexus_relay`, its own identity, with its own pool per database: eighteen pools against roughly 97 max connections. Read `pg_stat_activity` by `usename` before changing any number:
+
+```
+SELECT usename, count(*) FROM pg_stat_activity GROUP BY usename ORDER BY 2 DESC;
+```
+
+If `nexus_relay` is holding more connections than the headroom allows, the number to change is its pool size, not `max_connections`.
+
+**Its pgbouncer entry.** pgbouncer authenticates from its own auth file, not from Postgres, so a role missing from that file fails with "no such user" no matter what the database says. The credential is written into that file at start. If it is wrong, the relay fails at connect, which is the direction you want, but it fails with a message about pgbouncer rather than about the role.

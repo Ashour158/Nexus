@@ -5,6 +5,17 @@ import { useMutation } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth.store';
 import { notify } from '@/lib/toast';
 import { AnalyticsForecastSection } from './analytics-forecast';
+import { BadgeCheck, CircleDollarSign, Gauge, Trophy } from 'lucide-react';
+import {
+  CRMCard,
+  CRMEmptyState,
+  CRMErrorState,
+  CRMMetricCard,
+  CRMMetricGrid,
+  CRMModuleShell,
+  CRMPageHeader,
+  CRMTableShell,
+} from '@/components/ui/crm';
 
 
 interface ForecastStage {
@@ -43,6 +54,7 @@ export default function ForecastPage() {
   const userId = useAuthStore((s) => s.userId);
   const [data, setData] = useState<ForecastSummary | null>(null);
   const [teamData, setTeamData] = useState<TeamSummaryPayload | null>(null);
+  const [forecastError, setForecastError] = useState<string | null>(null);
   const [teamError, setTeamError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [teamLoading, setTeamLoading] = useState(false);
@@ -57,16 +69,41 @@ export default function ForecastPage() {
   }, [accessToken, tenantId]);
 
   useEffect(() => {
+    let cancelled = false;
     setLoading(true);
+    setForecastError(null);
     fetch(`/api/crm/forecast?period=${period}`, { headers: authHeaders })
-      .then((r) => r.json())
+      .then(async (r) => {
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          const message =
+            typeof body?.error?.message === 'string'
+              ? body.error.message
+              : `Forecast request failed (${r.status})`;
+          throw new Error(message);
+        }
+        return body;
+      })
       .then((d) => {
         // The /api/crm/forecast proxy wraps the payload in { success, data };
         // fall back to the raw body if an unwrapped shape is ever returned.
-        setData((d?.data ?? d) as ForecastSummary | null);
-        setLoading(false);
+        const payload = d?.data ?? d;
+        if (!payload || typeof payload !== 'object') {
+          throw new Error('Forecast response was malformed');
+        }
+        if (!cancelled) setData(payload as ForecastSummary);
       })
-      .catch(() => setLoading(false));
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setData(null);
+        setForecastError(error instanceof Error ? error.message : 'Unable to load forecast');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [period, authHeaders]);
 
   useEffect(() => {
@@ -96,12 +133,22 @@ export default function ForecastPage() {
       .finally(() => setTeamLoading(false));
   }, [period, accessToken, authHeaders]);
 
-  const fmt = (n: number) =>
+  const fmt = (n: number | null | undefined) =>
     new Intl.NumberFormat('en-US', {
       style: 'currency',
       currency: 'USD',
       maximumFractionDigits: 0,
-    }).format(n);
+    }).format(Number.isFinite(Number(n)) ? Number(n) : 0);
+
+  // The upstream payload is only partially trusted: `/api/crm/forecast` can
+  // return a 200 whose body lacks `stages` (e.g. a degraded/short-circuited
+  // response). `data.stages.map(...)` then threw
+  // "Cannot read properties of undefined (reading 'map')" and took the whole
+  // page down. Normalise to arrays here and render an explicit empty state.
+  const stages: ForecastStage[] = Array.isArray(data?.stages) ? data!.stages : [];
+  const stagesMissing = Boolean(data) && !Array.isArray(data?.stages);
+  const reps: TeamRepRow[] = Array.isArray(teamData?.reps) ? teamData!.reps : [];
+  const teamTotals = teamData?.totals ?? { repTotal: 0, managerTotal: 0 };
 
   const overrideMutation = useMutation({
     mutationFn: async ({ repId, value }: { repId: string; value: number | null }) => {
@@ -122,13 +169,12 @@ export default function ForecastPage() {
   });
 
   return (
-    <div className="p-6">
-      <div className="mb-6 flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-on-surface">Sales Forecast</h1>
-          <p className="mt-1 text-sm text-on-surface-variant">Pipeline weighted by deal probability</p>
-        </div>
-        <select
+    <CRMModuleShell>
+      <CRMPageHeader
+        icon={Gauge}
+        title="Sales Forecast"
+        description="Pipeline weighted by deal probability"
+        actions={<select
           value={period}
           onChange={(e) => setPeriod(e.target.value)}
           className="rounded-lg border border-outline-variant px-3 py-2 text-sm"
@@ -137,8 +183,16 @@ export default function ForecastPage() {
           <option value="this_quarter">This Quarter</option>
           <option value="this_year">This Year</option>
           <option value="next_quarter">Next Quarter</option>
-        </select>
-      </div>
+        </select>}
+        metrics={data ? (
+          <CRMMetricGrid>
+            <CRMMetricCard icon={CircleDollarSign} label="Pipeline" value={fmt(data.pipeline)} tone="slate" />
+            <CRMMetricCard icon={Gauge} label="Weighted" value={fmt(data.weighted)} tone="blue" />
+            <CRMMetricCard icon={BadgeCheck} label="Committed" value={fmt(data.committed)} tone="orange" />
+            <CRMMetricCard icon={Trophy} label="Closed Won" value={fmt(data.closed)} tone="emerald" />
+          </CRMMetricGrid>
+        ) : undefined}
+      />
 
       {loading ? (
         <div className="mb-6 grid grid-cols-4 gap-4">
@@ -147,24 +201,21 @@ export default function ForecastPage() {
           ))}
         </div>
       ) : !data ? (
-        <div className="py-16 text-center text-on-surface-variant">Unable to load forecast</div>
+        <CRMErrorState title={forecastError ?? 'Unable to load forecast'} />
       ) : (
         <>
-          <div className="mb-6 grid grid-cols-2 gap-4 md:grid-cols-4">
-            {[
-              { label: 'Pipeline', value: fmt(data.pipeline), color: 'bg-surface-container-low border-outline-variant' },
-              { label: 'Weighted', value: fmt(data.weighted), color: 'bg-primary-container border-primary/40' },
-              { label: 'Committed', value: fmt(data.committed), color: 'bg-primary-container border-primary/40' },
-              { label: 'Closed Won', value: fmt(data.closed), color: 'bg-success-container border-success/30' },
-            ].map((card) => (
-              <div key={card.label} className={`rounded-xl border p-4 ${card.color}`}>
-                <p className="mb-1 text-xs text-on-surface-variant">{card.label}</p>
-                <p className="text-xl font-bold text-on-surface">{card.value}</p>
-              </div>
-            ))}
-          </div>
-
-          <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface">
+          {stages.length === 0 ? (
+            <CRMEmptyState
+              icon={Gauge}
+              title={stagesMissing ? 'Stage breakdown unavailable' : 'No stages in this period'}
+              description={
+                stagesMissing
+                  ? 'The forecast service returned a response without a stage breakdown. Totals above may be incomplete.'
+                  : 'No open deals fall inside the selected period.'
+              }
+            />
+          ) : (
+          <CRMTableShell>
             <table className="w-full text-sm">
               <thead className="border-b border-outline-variant bg-surface-container-low">
                 <tr>
@@ -176,7 +227,7 @@ export default function ForecastPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-outline-variant">
-                {data.stages.map((s) => (
+                {stages.map((s) => (
                   <tr key={s.stageId} className="hover:bg-surface-container-low">
                     <td className="px-4 py-3 font-medium text-on-surface">{s.stageName}</td>
                     <td className="px-4 py-3 text-end text-on-surface-variant">{s.probability}%</td>
@@ -189,18 +240,19 @@ export default function ForecastPage() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </CRMTableShell>
+          )}
         </>
       )}
 
       {!accessToken ? (
         <p className="mt-8 text-sm text-on-surface-variant">Sign in to view team rollup and manager overrides.</p>
       ) : (
-        <section className="mt-10">
-          <h2 className="text-lg font-semibold text-on-surface">Team rollup & overrides</h2>
-          <p className="mt-1 text-sm text-on-surface-variant">
-            Rep commits from CRM weighted totals; managers can persist an override per rep for this period.
-          </p>
+        <CRMCard
+          className="mt-10"
+          title="Team rollup & overrides"
+          description="Rep commits from CRM weighted totals; managers can persist an override per rep for this period."
+        >
 
           {teamLoading ? (
             <div className="mt-4 h-32 animate-pulse rounded-xl bg-surface-container-high" />
@@ -211,15 +263,15 @@ export default function ForecastPage() {
               <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="rounded-lg border border-outline-variant bg-surface-container-low p-4">
                   <p className="text-xs text-on-surface-variant">Sum (rep commits)</p>
-                  <p className="text-lg font-semibold text-on-surface">{fmt(teamData.totals.repTotal)}</p>
+                  <p className="text-lg font-semibold text-on-surface">{fmt(teamTotals.repTotal)}</p>
                 </div>
                 <div className="rounded-lg border border-primary/40 bg-primary-container p-4">
                   <p className="text-xs text-primary">Sum (after overrides)</p>
-                  <p className="text-lg font-semibold text-on-primary-container">{fmt(teamData.totals.managerTotal)}</p>
+                  <p className="text-lg font-semibold text-on-primary-container">{fmt(teamTotals.managerTotal)}</p>
                 </div>
               </div>
 
-              <div className="mt-4 overflow-hidden rounded-xl border border-outline-variant bg-surface">
+              <CRMTableShell className="mt-4">
                 <table className="w-full text-sm">
                   <thead className="border-b border-outline-variant bg-surface-container-low">
                     <tr>
@@ -230,7 +282,7 @@ export default function ForecastPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {(teamData.reps ?? []).map((rep) => (
+                    {reps.map((rep) => (
                       <tr key={rep.repId} className="border-t border-outline-variant hover:bg-surface-container-low">
                         <td className="px-4 py-3 font-medium text-on-surface">{rep.repName}</td>
                         <td className="px-4 py-3 text-end text-on-surface">{fmt(rep.weightedCommit)}</td>
@@ -244,19 +296,21 @@ export default function ForecastPage() {
                           />
                         </td>
                         <td className={`px-4 py-3 text-end font-medium ${rep.attainment >= 100 ? 'text-success' : rep.attainment >= 70 ? 'text-warning' : 'text-error'}`}>
-                          {rep.attainment.toFixed(1)}%
+                          {Number.isFinite(Number(rep.attainment))
+                            ? `${Number(rep.attainment).toFixed(1)}%`
+                            : '—'}
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </CRMTableShell>
             </>
           ) : null}
-        </section>
+        </CRMCard>
       )}
 
       <AnalyticsForecastSection />
-    </div>
+    </CRMModuleShell>
   );
 }

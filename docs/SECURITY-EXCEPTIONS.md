@@ -20,3 +20,31 @@ The remaining flagged advisories, each with its justification and exit plan:
 
 Review cadence: re-run `pnpm audit --prod` in CI (security job) — any NEW
 critical/high not in this table blocks the pipeline.
+
+---
+
+## Two of these are now launch-blocking, not "pilot-acceptable"
+
+This table was written for a pilot. Production with live customer data on
+Monday December 14, 2026 changes two of the justifications:
+
+* **Next.js ×5 (high)** — the exit plan says "scheduled Next 14→15 migration
+  before commercial launch". That date is now. The mitigations still hold (App
+  Router only, every backend verifies the JWT independently, Caddy on a single
+  origin), but the SSRF and DoS advisories are unpatched in the version we ship.
+* **Fastify content-type validation bypass (high)** — the exit plan says
+  "scheduled fastify 4→5 migration before commercial launch". Partly compensated
+  centrally now: `registerBodyGuards` in `@nexus/service-utils` rejects
+  form-encoded bodies on mutating routes (415) and rejects bodies carrying
+  `__proto__`/`constructor`/`prototype` keys (400) before any handler or zod
+  schema sees them. That covers the confusion class this advisory enables, but
+  it is a mitigation, not the patch.
+
+Neither upgrade fits in the launch window (Next 15 and Fastify 5 are breaking
+majors across apps/web and ~37 services). They are listed here so the risk is
+recorded against the launch rather than inherited silently from a pilot.
+
+Row-level security, audit immutability, central route authorization and the
+body guards are **not** exceptions and are not listed above: they are fixed in
+this repo. See `docs/security/TENANT-ISOLATION.md` for the one part that still
+needs a coordinated deploy step (forcing RLS).

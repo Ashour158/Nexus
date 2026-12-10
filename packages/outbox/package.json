@@ -18,7 +18,8 @@
   },
   "dependencies": {
     "@prisma/client": "^5.22.0",
-    "@nexus/kafka": "workspace:*"
+    "@nexus/kafka": "workspace:*",
+    "@nexus/shared-types": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^20.14.9",

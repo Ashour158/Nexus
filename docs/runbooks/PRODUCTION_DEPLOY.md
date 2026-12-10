@@ -150,10 +150,49 @@ If step 7, 8 or 8b fails, the deploy rolls back to the last known-good release
 by itself, then exits non-zero. If there is no known-good release yet (first ever
 deploy), it says so and prints the recovery options instead of pretending.
 
+### What the deployment contains, and what it does not
+
+The stack is the merged compose project, not the `services/` directory. The list
+is whatever this prints, and it is the one to trust:
+
+```
+docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile prod config --services | sort
+```
+
+Fifty services on `cdb06862`. Three directories under `services/` are full of code
+and are not among them, deliberately, each with a `DEPRECATED.md` beside it:
+
+| directory | decommissioned in | why, and where the function went |
+| --- | --- | --- |
+| `services/deals-service` | 15203185, 2026-07-04 | Orphaned duplicate of crm-service. Deal CRUD was already served there, and the quote-projection read-model moved there; removed from compose and from the Kong routes. |
+| `services/leads-service` | 8e1f14b6 | Orphaned duplicate of crm-service. The web BFF proxies `/api/leads` to `crm-service:3001` and never to this service. |
+| `services/quotes-service` | 8e1f14b6 | Merged into finance-service: the DealRoom models and the deal-room routes moved there. It is the second half of the dual-Quote problem the merge removed. |
+
+Being in `services/` is not the same as being deployed. CI builds no image for
+any of the three (the image matrix has no entry for them), so a fix that merges
+into one of those directories changes nothing in production: the tenant binding
+added to `quotes-service`'s expiry poller in #171 is real code in a process that
+has no container.
+
+**The Argo CD path is not a deployment route.**
+`infrastructure/k8s/argocd-application-set.yaml` points at
+`github.com/nexus-crm/nexus-crm.git`, which is not this repository, renders a
+single generic chart (`infrastructure/helm/nexus-crm`) with `service.name` as a
+parameter, and still lists `deals-service` among its elements. Anyone who synced
+it would deploy the wrong repository and then fail to pull a
+`nexus-deals-service` image that CI has never built. The deploy is the compose
+path above; do not reach for the other one.
+
 ### Database order
 
 The deploy does these in order and stops at the first failure:
 
+0. the plan. Before it changes anything, `deploy.sh` prints the repository, the
+   tag, the env file and the resolved posture per database (`rls posture` and
+   `rls per-db`). Capture that output into the deploy record and read the
+   posture table against the fixed list above: if a database is about to be
+   raised while a sweep on it is unfixed, stop here. This is the control that
+   does not depend on anyone reading the section below;
 1. migrations, as the owning role (`POSTGRES_USER`). A service migration can
    enable RLS on its own tables, and ticket-service's does: see the table below;
 2. `scripts/db/apply-rls.sh` — at posture `role-only` it creates the non-owner
@@ -198,8 +237,15 @@ not follow it is named in `/etc/nexus/rls-posture.conf`
 
 ```
 # <posture> <database name>
-enforced    nexus_ticket
-policies    nexus_crm
+#
+# Raising a database here to `policies` or `enforced` binds every background job
+# that reads it, not only its request path: a sweep that does not bind a tenant
+# then reads zero rows and does nothing, with no error and no log. Name a
+# database at `policies` or `enforced` only when every sweep on it is fixed. The
+# list is under "Precondition on any posture change", below, and as of this
+# document none of them is. These are safe today:
+role-only   nexus_crm
+role-only   nexus_ticket
 role-only   nexus_knowledge
 ```
 
@@ -228,35 +274,224 @@ all, not forcing them: with policies installed and no tenant set, connected as
 `nexus_app` exactly as the service `DATABASE_URL`s do, `SELECT count(*)` returns
 0 and `INSERT` raises `new row violates row-level security policy`.
 
+#### What the policies cover: the database list
+
+There is no list of databases in this repository, and nothing sets
+`NEXUS_RLS_DATABASES`. The set is computed at deploy time: `nexus_owner_db_urls`
+in `scripts/prod/lib.sh` parses the merged compose configuration and takes every
+distinct database name that appears in a `postgresql://` URL in it, and both
+`deploy.sh` and `scripts/ci/cold-start-gate.sh` pass that set to
+`scripts/db/apply-rls.sh` as `--database`. The compose files are the definition.
+A database named in a service's environment is in the list the next time the
+deploy runs, with nothing else to change and nobody to tell.
+
+This is what that computes to on `cdb06862`. It is reproduced with:
+
+```
+docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile prod config --format json \
+  | jq -r '.. | strings | select(test("postgresql://.*/[^?\"[:space:]]+"))
+           | capture("postgresql://.*/(?<db>[^?\"[:space:]]+)").db' | sort -u
+```
+
+Thirty-three databases. The third column is whether the service that owns the
+database calls a tenant-scoping helper (`createTenantScopedClient`,
+`enterTenantScope`, `runInTenantScope`, `withCrossTenantSession`) anywhere in its
+non-test source, which is the check the next section asks for. It is a grep of
+that service's own directory, not a claim about how it queries.
+
+| database | owning service | binds a tenant |
+| --- | --- | --- |
+| `nexus` | `keycloak`, `pgbouncer` (not application services) | - |
+| `nexus_accounts` | `outbox-relay` only | - |
+| `nexus_activities` | `activities-service` | **no** |
+| `nexus_analytics` | `outbox-relay` only | - |
+| `nexus_approval` | `approval-service` | **no** |
+| `nexus_audit` | `audit-consumer` | **no** |
+| `nexus_auth` | `auth-service` | yes |
+| `nexus_billing` | `billing-service` | **no** |
+| `nexus_blueprint` | `blueprint-service` | **no** |
+| `nexus_cadence` | `cadence-service` | **no** |
+| `nexus_campaign` | `campaign-service` | **no** |
+| `nexus_chatbot` | `chatbot-service` | yes |
+| `nexus_comm` | `comm-service` | yes |
+| `nexus_contacts` | `outbox-relay` only | - |
+| `nexus_crm` | `crm-service` | yes |
+| `nexus_data` | `data-service` | **no** |
+| `nexus_document` | `document-service` | **no** |
+| `nexus_email_sync` | `email-sync-service` | **no** |
+| `nexus_finance` | `finance-service` | **no** |
+| `nexus_incentive` | `incentive-service` | **no** |
+| `nexus_integration` | `integration-service` | **no** |
+| `nexus_knowledge` | `knowledge-service` | **no** |
+| `nexus_metadata` | `metadata-service` | **no** |
+| `nexus_notes` | `notes-service` | **no** |
+| `nexus_notification` | `notification-service` | **no** |
+| `nexus_planning` | `planning-service` | **no** |
+| `nexus_portal` | `portal-service` | yes |
+| `nexus_reporting` | `reporting-service` | **no** |
+| `nexus_search` | `search-service` | **no** |
+| `nexus_storage` | `storage-service` | **no** |
+| `nexus_territory` | `territory-service` | **no** |
+| `nexus_ticket` | `ticket-service` | yes |
+| `nexus_workflow` | `workflow-service` | **no** |
+
+Two properties of that list matter more than the rows.
+
+**The migration is catalog-derived.** `20261210120000_tenant_isolation_rls.sql`
+builds its table list from `pg_class` and `pg_attribute`, not from a list anybody
+wrote, so every table in a listed database that has a `tenantId` column gets a
+policy. There is no per-table opt-in to review, and no way to be in the list for
+one table and out for another: being in the list is the whole act.
+
+**Being in the list is the compose path only.** The helm and Argo CD path
+(`.github/workflows/deploy-argocd.yml`, `infrastructure/helm/`) never runs
+`apply-rls.sh`, so a host deployed that way has no policies and no list at all.
+Three services in the tree, `deals-service`, `quotes-service` and
+`leads-service`, are in neither compose file, so their databases are not in the
+table above even though their charts exist; nothing in the compose path covers
+them if they are ever deployed some other way.
+
+CI exercises the migration against five databases and no more: `apply-rls.sh` is
+run against the test database `nexus_auth`, and
+`scripts/verify-tenant-isolation.sh` applies the raw migration to four scratch
+databases it creates (the base one, which carries the ticket schema, plus auth,
+crm and quotes). The other twenty-eight are never under policies until a real
+deploy puts them there.
+
+#### Precondition on any posture change: every listed service binds a tenant
+
+Raising any database in that table to `policies` or `enforced` is refused unless
+the service that owns it binds a tenant on its request path. Run this first; the
+services it prints are the ones that bind, so a service that owns a database and
+is not in the output is the blocker:
+
+```
+git grep -lE 'createTenantScopedClient|enterTenantScope|runInTenantScope|withCrossTenantSession' \
+  -- 'services/*/src/*' 'services/*/src/**/*' | grep -v '__tests__' | grep -v '\.test\.ts'
+```
+
+On `cdb06862` that prints seven services: auth, chatbot, comm, crm, portal,
+quotes and ticket. Twenty-three of the twenty-nine services that own a database
+in the list are not among them, and at `policies` each of those returns empty
+results on its request path and has its writes rejected, with no error and no
+log line that says why.
+
+That is the reason this is a precondition and not a cleanup ticket. The launch
+posture is `role-only`, where no policies are installed at all and all
+thirty-two units work, so nothing on the 17th depends on this. What it changes is
+that raising the posture later is a per-service wiring project of twenty-three
+services, not a configuration change, and the list of which twenty-three is the
+table above rather than anybody's memory.
+
 #### Precondition on any posture change: the background sweeps
 
 Raising a database to `policies` binds every query that has no tenant bound,
-including the background jobs. Thirteen sweeps in ten services call
-`runCrossTenant`, which stops the Prisma extension from adding
-`where: { tenantId }` but does not touch the database policy, so under
-`policies` each of them reads zero rows and does nothing, with no error:
+including the background jobs. Thirty-two non-test files under `services/`
+start a timer on this revision. Read one at a time, they split four ways:
 
-| Service | Sweep |
-| --- | --- |
-| crm-service | rotten-deal sweep, stale-enrichment sweep, AI re-scoring |
-| billing-service | subscription renewal and dunning |
-| activities-service | activity reminders |
-| ticket-service | SLA breach scan |
-| blueprint-service | blueprint SLA breach scan |
-| comm-service | sequence-step advance, comm email outbox drain |
-| integration-service | webhook delivery queue drain |
-| cadence-service | cadence step runner |
-| planning-service | daily forecast snapshot |
+| What the timer does | Files | Timers | Reads zero rows at `policies` |
+| --- | --- | --- | --- |
+| calls `runCrossTenant` | 12 | 12 | yes |
+| calls nothing, and reads the database | 17 | 18 | yes |
+| reads as `nexus_relay`, by design | 1 | 1 | no |
+| does not read the database | 2 | 2 | no |
+
+To reproduce the split: `git grep -l setInterval -- '*.ts' '*.js'`, drop the
+test files, then read each one for `runInTenantScope`, `enterTenantScope`,
+`runCrossTenant`, `createTenantScopedClient` or `tenantAls`. Counting by name
+is not enough: `deals-service` carries `tenantAls` on its request path and
+still scans deals with nothing bound, so it belongs in the second table.
+
+Nothing here blocks December 17. At `role-only` no policies are installed and
+all thirty-two work. This is the precondition for a later raise, and the raise
+is eighteen timers across seventeen files that nobody would guess from a
+sentence of prose.
+
+The rule, stated once: **a database may be raised to `policies` or `enforced`
+only when every timer below either binds a tenant or is on the fixed list.** A
+timer is fixed when it has a mechanism - a role-bound policy on the tables it
+reads, the way `nexus_relay` works for the outbox, or a per-tenant loop where
+the sweep genuinely needs every tenant's rows. Nothing else counts, and "it
+worked when I tried it" is not a mechanism, because at posture `off` or
+`role-only` every one of them works.
+
+##### The twelve that call `runCrossTenant`
+
+Thirteen call sites in twelve files. `runCrossTenant` stops the Prisma
+extension adding `where: { tenantId }` but does not touch the database policy,
+so under `policies` each of these reads zero rows and does nothing, with no
+error. The line is the `setInterval` that starts the unit.
+
+| Call site | Where | Fixed? |
+| --- | --- | --- |
+| crm rotten-deal sweep | `services/crm-service/src/lib/rotten-deals.poller.ts:118` | no |
+| crm stale-enrichment sweep | `services/crm-service/src/lib/stale-enrichment.poller.ts:124` | no |
+| crm AI re-scoring | `services/crm-service/src/lib/ai/scoring.poller.ts:82` | no |
+| billing renewal and dunning | `services/billing-service/src/lib/subscription.poller.ts:688` | no |
+| activities reminders | `services/activities-service/src/lib/reminders.poller.ts:188` | no |
+| ticket SLA breach scan | `services/ticket-service/src/index.ts:103` | no |
+| blueprint SLA breach scan | `services/blueprint-service/src/workers/sla-poller.ts:137` | no |
+| comm sequence-step advance | `services/comm-service/src/lib/sequence.poller.ts:79` | no |
+| comm email outbox drain | `services/comm-service/src/lib/outbox.poller.ts:82` | no |
+| integration webhook delivery | `services/integration-service/src/workers/webhook-delivery.poller.ts:59` | no |
+| cadence step runner | `services/cadence-service/src/services/queue.service.ts:286` | no |
+| planning forecast snapshot | `services/planning-service/src/lib/forecast-snapshot.poller.ts:45` | no |
+
+The planning sweep is the thirteenth call site: it runs one pass at startup
+before the interval, at `services/planning-service/src/lib/forecast-snapshot.poller.ts:43`.
+
+##### The seventeen files that call nothing
+
+Eighteen timers in seventeen files. None binds a tenant and none calls
+`runCrossTenant`, so under `policies` every query they make is filtered by
+`"tenantId" = nexus_current_tenant()` with nothing set, and each one reads
+nothing and does nothing, with no error. Most swallow the empty result and log
+nothing at all.
+
+| Unit | Where | Fixed? |
+| --- | --- | --- |
+| approval escalation sweep | `services/approval-service/src/services/escalation.worker.ts:41` | no |
+| data scheduled-job runner | `services/data-service/src/jobs/data-job.poller.ts:37` | no |
+| data recycle-bin retention purge | `services/data-service/src/jobs/retention.job.ts:23` | no |
+| deals rotten-deal scan | `services/deals-service/src/index.ts:72` | no |
+| email-sync mailbox sync | `services/email-sync-service/src/index.ts:120` | no |
+| email-sync calendar sync | `services/email-sync-service/src/index.ts:140` | no |
+| incentive leaderboard refresh | `services/incentive-service/src/services/contests.service.ts:76` | no |
+| quotes expiry sweep | `services/quotes-service/src/lib/quote-expiry.poller.ts:117` | no |
+| reporting saved-report schedules | `services/reporting-service/src/lib/schedule-runner.ts:326` | no |
+| reporting pipeline snapshot | `services/reporting-service/src/lib/snapshot.job.ts:121` | no |
+| storage orphan-file cleanup | `services/storage-service/src/lib/orphan-cleanup.poller.ts:117` | no |
+| workflow resume-at poller | `services/workflow-service/src/index.ts:157` | no |
+| workflow escalation sweep | `services/workflow-service/src/services/escalation.ts:458` | no |
+| workflow journey engine | `services/workflow-service/src/services/journey-engine.ts:268` | no |
+| workflow rule scheduler | `services/workflow-service/src/services/rule-scheduler.ts:173` | no |
+| workflow schedule trigger | `services/workflow-service/src/services/schedule-trigger.ts:165` | no |
+| workflow scheduled actions | `services/workflow-service/src/services/scheduled-actions.service.ts:458` | no |
+| workflow SLA scanner | `services/workflow-service/src/services/sla-scanner.ts:31` | no |
+
+##### The three timers that are in neither table
+
+- `services/outbox-relay/src/relay.ts:108` drains every service's
+  `OutboxMessage` as `nexus_relay`, which holds `SELECT` and `UPDATE` and a
+  permissive policy of its own (see below). It is the one cross-tenant reader
+  the design allows. Do not move it onto `nexus_app` and do not give it a
+  tenant.
+- `services/outbox-relay/src/dlq-replay.ts:75` replays Kafka dead letters. It
+  imports `kafkajs` and nothing else and opens no database connection, so there
+  is no policy for it to hit.
+- `services/realtime-service/src/socket/rate-limit.middleware.ts:32` sweeps an
+  in-memory `Map` of socket counters. There is nothing to bind; do not add a
+  tenant binding to a rate limiter.
 
 `auth-service` and `ticket-service` are the only services that bind a tenant on
 their request paths, so they are the only databases that can be raised without
-touching this list - and ticket's own SLA sweep is on it, so ticket is
-enforced-minus-one, not enforced. Enforcing any other database silently turns
-off renewals, reminders, SLA scans, webhook delivery and the rest.
+touching these tables - and ticket's own SLA scan is in the first one, so
+ticket is enforced-minus-one, not enforced. Enforcing any other database
+silently turns off renewals, reminders, SLA scans, webhook delivery, quote
+expiry, report schedules and the rest.
 
-Each sweep needs a mechanism before its database is raised: a role-bound policy
-on the tables it reads, the way `nexus_relay` works for the outbox, or a
-per-tenant loop where the sweep genuinely needs every tenant's rows.
+Update these tables when a mechanism lands, not when a timer is believed to
+work.
 
 #### The one cross-tenant role: `nexus_relay`
 
@@ -295,6 +530,11 @@ tenant (`createTenantScopedClient` / `enterTenantScope` / `runInTenantScope` /
 the rows without a bound tenant are the work list: at posture `policies` every
 one of them reads zero rows.
 
+Measured on `cdb06862` with the command in the precondition section above. The
+column said `no` for chatbot, comm, crm and portal until this revision, because
+the table was written before those four conversions landed; it is a measurement
+of a tree that moves, so re-run the command rather than trusting the column.
+
 #### The shape every conversion takes
 
 Three rules, in the order that matters. If you read only one, read the first.
@@ -330,9 +570,9 @@ installed, because nothing enables RLS on `User`.
 | `blueprint-service` | nexus_app | none | no |
 | `cadence-service` | nexus_app | none | no |
 | `campaign-service` | nexus_app | none | no |
-| `chatbot-service` | nexus_app | none | no |
-| `comm-service` | nexus_app | none | no |
-| `crm-service` | nexus_app | none | no |
+| `chatbot-service` | nexus_app | none | yes |
+| `comm-service` | nexus_app | none | yes |
+| `crm-service` | nexus_app | none | yes |
 | `data-service` | nexus_app | none | no |
 | `document-service` | nexus_app | none | no |
 | `email-sync-service` | nexus_app | none | no |
@@ -346,7 +586,7 @@ installed, because nothing enables RLS on `User`.
 | `notification-service` | nexus_app | none | no |
 | `outbox-relay` | nexus_relay | none | n/a |
 | `planning-service` | nexus_app | none | no |
-| `portal-service` | nexus_app | none | no |
+| `portal-service` | nexus_app | none | yes |
 | `realtime-service` | no database URL | none | n/a |
 | `reporting-service` | nexus_app | none | no |
 | `router-coprocessor` | no database URL | none | n/a |
@@ -527,6 +767,12 @@ These are real and should be stated, not hidden:
   and the watchdog fires into a local sink. The deploy warns, it does not block.
 - **The GitHub Actions deploy path needs repo secrets.** The operator path above
   does not. With no `SSH_*` secrets the workflow is a green no-op.
+- **Quotes do not expire on their own.** The only quote-expiry sweep in the tree
+  is `services/quotes-service/src/lib/quote-expiry.poller.ts`, inside the
+  decommissioned service above, so it has never run in production. finance-service
+  owns quotes now and has no timer; its `auto-quote.consumer.ts` says the
+  `quote_expiring` trigger waits on a scheduled scan that has not been written.
+  Nothing moves a quote to `EXPIRED` when its validity date passes.
 
 ## After the first deploy: the relay's connections, and its auth file
 

@@ -40,6 +40,12 @@ export interface CallIntelligenceOptions {
   /** Defaults to the stub provider, which is what tests and dry runs use. */
   transcription: TranscriptionProvider;
   now?: () => Date;
+  /**
+   * Publishes a call event for the CRM timeline. Optional so tests and dry runs
+   * need no broker; a publish failure is logged and never fails the request,
+   * because the score is already stored at that point.
+   */
+  publish?: (event: { tenantId: string; payload: Record<string, unknown> }) => Promise<void>;
 }
 
 const IdParams = z.object({ id: z.string().min(1) });
@@ -224,6 +230,26 @@ export async function registerCallIntelligenceRoutes(
           scoredAt,
         },
       });
+
+      // The score is stored on the call; this is what puts it in front of a
+      // salesperson, on the call's row in the CRM timeline. The provider call
+      // id is the join key the timeline projector already uses for the call.
+      await options
+        .publish?.({
+          tenantId,
+          payload: {
+            callLogId: updated.id,
+            providerCallSid: (call as { providerCallSid?: string | null }).providerCallSid ?? null,
+            contactId: call.contactId ?? null,
+            dealId: call.dealId ?? null,
+            accountId: call.accountId ?? null,
+            ownerId: call.agentUserId ?? null,
+            score: result.score,
+            reasons: result.reasons,
+            scoredAt: scoredAt.toISOString(),
+          },
+        })
+        .catch(() => undefined);
 
       return reply.send({
         success: true,

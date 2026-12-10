@@ -41,6 +41,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { runInAmbientTransaction } from '@nexus/shared-types';
 
 export interface TenantScope {
   tenantId: string;
@@ -226,7 +227,20 @@ export function createTenantScopedClient<T extends object>(
       for (const statement of buildTenantSessionSql(ctx)) {
         await tx.$executeRawUnsafe(statement);
       }
-      return run(tx, ctx);
+      // Publish the transaction to the ambient store so a writer that runs
+      // inside this operation - the outbox row a mutation announces - writes
+      // on THIS connection and commits with THIS commit, instead of taking a
+      // second connection from the pool and committing on its own.
+      // `await` inside the scope, not `return run(...)`: Prisma's delegate call
+      // returns a thenable whose query is executed when it is awaited, and the
+      // query hooks run at that point. Returning it directly lets the execution
+      // happen after this callback's async context has ended, and the hook then
+      // sees an empty store. Awaiting inside keeps the transaction visible to
+      // every hook the operation runs.
+      return runInAmbientTransaction(tx, async () => {
+        const result = await run(tx, ctx);
+        return result;
+      });
     }, txOptions);
   };
 
@@ -263,7 +277,7 @@ export function createTenantScopedClient<T extends object>(
       const callerOptions = (rest[0] ?? {}) as Record<string, unknown>;
       return raw.$transaction(async (tx: any) => {
         for (const statement of statements) await tx.$executeRawUnsafe(statement);
-        return (arg as (tx: any) => Promise<unknown>)(tx);
+        return runInAmbientTransaction(tx, () => (arg as (tx: any) => Promise<unknown>)(tx));
       }, { ...txOptions, ...callerOptions } as never);
     }
     if (Array.isArray(arg)) {

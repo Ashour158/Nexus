@@ -3,7 +3,7 @@ import { startTracing } from '@nexus/service-utils/tracing';
 import { createService, startService } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
 import { NexusProducer } from '@nexus/kafka';
-import { createTenantScopedClient } from '@nexus/service-utils';
+import { createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
 import { createActivitiesPrisma, tenantAls } from './prisma.js';
 import { registerActivitiesHealthRoutes } from './routes/health.routes.js';
 import { registerActivitiesRoutes } from './routes/activities.routes.js';
@@ -24,10 +24,15 @@ if (!jwtSecret || jwtSecret.length < 32) {
 const app = await createService({ name: 'activities-service', port, jwtSecret, corsOrigins: ['http://localhost:3000'] });
 
 const prisma = createActivitiesPrisma();
-// The scoped client is what binds a tenant: runInTenantScope sets the session variable
-// for its transaction, and a raw client's queries run on a pooled connection with no
-// app.current_tenant_id. The poller gets the scoped client, plus the raw one for
-// nexus_active_tenants.
+/**
+ * Request-path client: every query runs inside a transaction that binds
+ * `app.current_tenant_id`, so the Postgres policies have something to match.
+ * Without it this service, connected as the non-owner role, reads zero rows and
+ * fails every write - measured, not assumed: see
+ * src/__tests__/tenant-isolation.test.ts, first case.
+ * The raw client stays for the health probe and the reminders poller, which are
+ * not request-scoped.
+ */
 const scopedPrisma = createTenantScopedClient(prisma);
 const producer = new NexusProducer('activities-service');
 
@@ -35,6 +40,10 @@ const producer = new NexusProducer('activities-service');
 app.addHook('preHandler', async (request) => {
   const tenantId = (request as any).requestContext?.get('tenantId');
   if (tenantId) tenantAls.enterWith({ tenantId });
+  // Bind the same tenant for the RLS session, so the scoped client's
+  // transactions carry app.current_tenant_id.
+  const user = (request as any).user as { tenantId?: string; sub?: string } | undefined;
+  if (user?.tenantId) enterTenantScope({ tenantId: user.tenantId, userId: user.sub });
 });
 
 await app.register(rateLimit, {
@@ -75,7 +84,7 @@ app.addHook('onClose', async () => {
 });
 
 await startService(app, port, async () => {
-  await registerActivitiesRoutes(app, prisma, producer);
-  await registerTasksRoutes(app, prisma);
-  await registerMeetingsRoutes(app, prisma);
+  await registerActivitiesRoutes(app, scopedPrisma, producer);
+  await registerTasksRoutes(app, scopedPrisma);
+  await registerMeetingsRoutes(app, scopedPrisma);
 });

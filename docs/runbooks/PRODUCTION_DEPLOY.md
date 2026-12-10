@@ -241,6 +241,115 @@ all, not forcing them: with policies installed and no tenant set, connected as
 `nexus_app` exactly as the service `DATABASE_URL`s do, `SELECT count(*)` returns
 0 and `INSERT` raises `new row violates row-level security policy`.
 
+#### What the policies cover: the database list
+
+There is no list of databases in this repository, and nothing sets
+`NEXUS_RLS_DATABASES`. The set is computed at deploy time: `nexus_owner_db_urls`
+in `scripts/prod/lib.sh` parses the merged compose configuration and takes every
+distinct database name that appears in a `postgresql://` URL in it, and both
+`deploy.sh` and `scripts/ci/cold-start-gate.sh` pass that set to
+`scripts/db/apply-rls.sh` as `--database`. The compose files are the definition.
+A database named in a service's environment is in the list the next time the
+deploy runs, with nothing else to change and nobody to tell.
+
+This is what that computes to on `cdb06862`. It is reproduced with:
+
+```
+docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile prod config --format json \
+  | jq -r '.. | strings | select(test("postgresql://.*/[^?\"[:space:]]+"))
+           | capture("postgresql://.*/(?<db>[^?\"[:space:]]+)").db' | sort -u
+```
+
+Thirty-three databases. The third column is whether the service that owns the
+database calls a tenant-scoping helper (`createTenantScopedClient`,
+`enterTenantScope`, `runInTenantScope`, `withCrossTenantSession`) anywhere in its
+non-test source, which is the check the next section asks for. It is a grep of
+that service's own directory, not a claim about how it queries.
+
+| database | owning service | binds a tenant |
+| --- | --- | --- |
+| `nexus` | `keycloak`, `pgbouncer` (not application services) | - |
+| `nexus_accounts` | `outbox-relay` only | - |
+| `nexus_activities` | `activities-service` | **no** |
+| `nexus_analytics` | `outbox-relay` only | - |
+| `nexus_approval` | `approval-service` | **no** |
+| `nexus_audit` | `audit-consumer` | **no** |
+| `nexus_auth` | `auth-service` | yes |
+| `nexus_billing` | `billing-service` | **no** |
+| `nexus_blueprint` | `blueprint-service` | **no** |
+| `nexus_cadence` | `cadence-service` | **no** |
+| `nexus_campaign` | `campaign-service` | **no** |
+| `nexus_chatbot` | `chatbot-service` | yes |
+| `nexus_comm` | `comm-service` | yes |
+| `nexus_contacts` | `outbox-relay` only | - |
+| `nexus_crm` | `crm-service` | yes |
+| `nexus_data` | `data-service` | **no** |
+| `nexus_document` | `document-service` | **no** |
+| `nexus_email_sync` | `email-sync-service` | **no** |
+| `nexus_finance` | `finance-service` | **no** |
+| `nexus_incentive` | `incentive-service` | **no** |
+| `nexus_integration` | `integration-service` | **no** |
+| `nexus_knowledge` | `knowledge-service` | **no** |
+| `nexus_metadata` | `metadata-service` | **no** |
+| `nexus_notes` | `notes-service` | **no** |
+| `nexus_notification` | `notification-service` | **no** |
+| `nexus_planning` | `planning-service` | **no** |
+| `nexus_portal` | `portal-service` | yes |
+| `nexus_reporting` | `reporting-service` | **no** |
+| `nexus_search` | `search-service` | **no** |
+| `nexus_storage` | `storage-service` | **no** |
+| `nexus_territory` | `territory-service` | **no** |
+| `nexus_ticket` | `ticket-service` | yes |
+| `nexus_workflow` | `workflow-service` | **no** |
+
+Two properties of that list matter more than the rows.
+
+**The migration is catalog-derived.** `20261210120000_tenant_isolation_rls.sql`
+builds its table list from `pg_class` and `pg_attribute`, not from a list anybody
+wrote, so every table in a listed database that has a `tenantId` column gets a
+policy. There is no per-table opt-in to review, and no way to be in the list for
+one table and out for another: being in the list is the whole act.
+
+**Being in the list is the compose path only.** The helm and Argo CD path
+(`.github/workflows/deploy-argocd.yml`, `infrastructure/helm/`) never runs
+`apply-rls.sh`, so a host deployed that way has no policies and no list at all.
+Three services in the tree, `deals-service`, `quotes-service` and
+`leads-service`, are in neither compose file, so their databases are not in the
+table above even though their charts exist; nothing in the compose path covers
+them if they are ever deployed some other way.
+
+CI exercises the migration against five databases and no more: `apply-rls.sh` is
+run against the test database `nexus_auth`, and
+`scripts/verify-tenant-isolation.sh` applies the raw migration to four scratch
+databases it creates (the base one, which carries the ticket schema, plus auth,
+crm and quotes). The other twenty-eight are never under policies until a real
+deploy puts them there.
+
+#### Precondition on any posture change: every listed service binds a tenant
+
+Raising any database in that table to `policies` or `enforced` is refused unless
+the service that owns it binds a tenant on its request path. Run this first; the
+services it prints are the ones that bind, so a service that owns a database and
+is not in the output is the blocker:
+
+```
+git grep -lE 'createTenantScopedClient|enterTenantScope|runInTenantScope|withCrossTenantSession' \
+  -- 'services/*/src/*' 'services/*/src/**/*' | grep -v '__tests__' | grep -v '\.test\.ts'
+```
+
+On `cdb06862` that prints seven services: auth, chatbot, comm, crm, portal,
+quotes and ticket. Twenty-three of the twenty-nine services that own a database
+in the list are not among them, and at `policies` each of those returns empty
+results on its request path and has its writes rejected, with no error and no
+log line that says why.
+
+That is the reason this is a precondition and not a cleanup ticket. The launch
+posture is `role-only`, where no policies are installed at all and all
+thirty-two units work, so nothing on the 17th depends on this. What it changes is
+that raising the posture later is a per-service wiring project of twenty-three
+services, not a configuration change, and the list of which twenty-three is the
+table above rather than anybody's memory.
+
 #### Precondition on any posture change: the background sweeps
 
 Raising a database to `policies` binds every query that has no tenant bound,
@@ -388,6 +497,11 @@ tenant (`createTenantScopedClient` / `enterTenantScope` / `runInTenantScope` /
 the rows without a bound tenant are the work list: at posture `policies` every
 one of them reads zero rows.
 
+Measured on `cdb06862` with the command in the precondition section above. The
+column said `no` for chatbot, comm, crm and portal until this revision, because
+the table was written before those four conversions landed; it is a measurement
+of a tree that moves, so re-run the command rather than trusting the column.
+
 #### The shape every conversion takes
 
 Three rules, in the order that matters. If you read only one, read the first.
@@ -423,9 +537,9 @@ installed, because nothing enables RLS on `User`.
 | `blueprint-service` | nexus_app | none | no |
 | `cadence-service` | nexus_app | none | no |
 | `campaign-service` | nexus_app | none | no |
-| `chatbot-service` | nexus_app | none | no |
-| `comm-service` | nexus_app | none | no |
-| `crm-service` | nexus_app | none | no |
+| `chatbot-service` | nexus_app | none | yes |
+| `comm-service` | nexus_app | none | yes |
+| `crm-service` | nexus_app | none | yes |
 | `data-service` | nexus_app | none | no |
 | `document-service` | nexus_app | none | no |
 | `email-sync-service` | nexus_app | none | no |
@@ -439,7 +553,7 @@ installed, because nothing enables RLS on `User`.
 | `notification-service` | nexus_app | none | no |
 | `outbox-relay` | nexus_relay | none | n/a |
 | `planning-service` | nexus_app | none | no |
-| `portal-service` | nexus_app | none | no |
+| `portal-service` | nexus_app | none | yes |
 | `realtime-service` | no database URL | none | n/a |
 | `reporting-service` | nexus_app | none | no |
 | `router-coprocessor` | no database URL | none | n/a |

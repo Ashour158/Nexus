@@ -1,6 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { timingSafeEqual } from 'crypto';
-import { ValidationError } from '@nexus/service-utils';
+import { ValidationError, verifyInternalServiceToken } from '@nexus/service-utils';
 import { ValidateTransitionSchema } from '@nexus/validation';
 import type { createValidationService } from '../services/validation.service.js';
 import { alsStore } from '../request-context.js';
@@ -10,11 +9,11 @@ export async function registerBlueprintInternalRoutes(
   validation: ReturnType<typeof createValidationService>
 ): Promise<void> {
   app.post('/api/v1/blueprints/internal/validate-transition', async (request, reply) => {
-    const expected = process.env.BLUEPRINT_SERVICE_TOKEN;
-    const token = String(request.headers['x-blueprint-service-token'] ?? '');
-    const isValid = expected && token
-      ? timingSafeEqual(Buffer.from(token), Buffer.from(expected))
-      : false;
+    // The comparison lives in the shared verifier. It takes the header VALUE, so this service
+    // keeps its own header name on the wire while having no comparison of its own.
+    // It also removes a crash: timingSafeEqual throws when the two buffers differ in length,
+    // so a wrong-length credential used to return 500 from this route instead of 401.
+    const isValid = verifyInternalServiceToken(request.headers['x-blueprint-service-token']);
     if (!isValid) {
       return reply.code(401).send({
         success: false,

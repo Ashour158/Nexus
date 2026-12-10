@@ -4,14 +4,6 @@
     "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
   },
   {
-    "file": "services/chatbot-service/src/services/chat.service.ts",
-    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
-  },
-  {
-    "file": "services/chatbot-service/src/services/conversation.service.ts",
-    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
-  },
-  {
     "file": "services/comm-service/src/routes/whatsapp-outbound.routes.ts",
     "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
   },

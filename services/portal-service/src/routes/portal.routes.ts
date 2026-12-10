@@ -19,7 +19,18 @@ export async function registerPortalRoutes(
 ): Promise<void> {
   app.get('/portal/:token', async (request, reply) => {
     const { token } = z.object({ token: z.string().min(1) }).parse(request.params);
-    const data = await portal.getPortalContext(token, reqCtx(request));
+    let data;
+    try {
+      data = await portal.getPortalContext(token, reqCtx(request));
+    } catch (err) {
+      // The entity could not be read from its owning service. That is an outage, not an
+      // expired link and not an empty record: say so, and log it.
+      request.log.error({ err }, 'portal context: entity read failed');
+      return reply.code(502).send({
+        success: false,
+        error: { code: 'ENTITY_READ_FAILED', message: 'Could not load this portal page', requestId: request.id },
+      });
+    }
     if (!data) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Portal link expired or invalid', requestId: request.id } });
     return reply.send({ success: true, data });
   });
@@ -58,7 +69,16 @@ export async function registerPortalRoutes(
   app.get('/portal/:token/download', async (request, reply) => {
     const { token } = z.object({ token: z.string().min(1) }).parse(request.params);
     const rc = reqCtx(request);
-    const ctx = await portal.getPortalContext(token, rc);
+    let ctx;
+    try {
+      ctx = await portal.getPortalContext(token, rc);
+    } catch (err) {
+      request.log.error({ err }, 'portal download: entity read failed');
+      return reply.code(502).send({
+        success: false,
+        error: { code: 'ENTITY_READ_FAILED', message: 'Could not load this portal page', requestId: request.id },
+      });
+    }
     if (!ctx) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Portal link expired or invalid', requestId: request.id } });
     await portal.recordDownload(token, rc);
     const documentUrl = process.env.DOCUMENT_SERVICE_URL ?? 'http://localhost:3016';

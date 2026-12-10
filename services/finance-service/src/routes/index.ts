@@ -29,6 +29,7 @@ import { registerInternalPortalRoutes } from './internal-portal.routes.js';
 import { registerConfiguratorRoutes } from './configurator.routes.js';
 import { registerGuidedSellingRoutes } from './guided-selling.routes.js';
 import { registerRevenueDocumentRoutes, envSellerParty } from './revenue-documents.routes.js';
+import { registerInternalRatesRoutes } from './internal-rates.routes.js';
 import { registerInternalRevenueRoutes } from './internal-revenue.routes.js';
 
 /**
@@ -67,5 +68,6 @@ export async function registerAllRoutes(
   await registerConfiguratorRoutes(app, prisma);
   await registerGuidedSellingRoutes(app, prisma);
   await registerRevenueDocumentRoutes(app, prisma, { seller: envSellerParty });
+  await registerInternalRatesRoutes(app, prisma);
   await registerInternalRevenueRoutes(app, prisma, producer);
 }

@@ -122,6 +122,33 @@ describe('internal approval-request routes', () => {
     await app.close();
   });
 
+  it('lists a request that was created through the same route', async () => {
+    // A 200 on the POST is not the outcome that matters: the approver has to be
+    // able to see the request afterwards. A created row that no list returns is
+    // the phantom approval in a different disguise.
+    const { app } = await createApp();
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/v1/internal/approval/requests',
+      headers: AUTH,
+      payload: { policyId: 'pol-1', module: 'quote', recordId: 'q-1', requestedBy: 'user-1', data: { discountPercent: 30 } },
+    });
+    expect(created.statusCode).toBe(201);
+    const createdId = (created.json() as { data?: { id?: string } }).data?.id;
+    expect(createdId).toBeTruthy();
+
+    const list = await app.inject({
+      method: 'GET',
+      url: '/api/v1/internal/approval/requests?module=quote&recordId=q-1',
+      headers: AUTH,
+    });
+    expect(list.statusCode).toBe(200);
+    const body = list.json() as { data?: { data?: Array<{ id: string }> } | Array<{ id: string }> };
+    const rows = Array.isArray(body.data) ? body.data : (body.data?.data ?? []);
+    expect(rows.map((r) => r.id)).toContain(createdId);
+    await app.close();
+  });
+
   it('opens a request on the matching policy', async () => {
     const { app, rows } = await createApp();
     const res = await app.inject({

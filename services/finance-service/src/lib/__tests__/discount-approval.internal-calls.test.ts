@@ -14,7 +14,9 @@ const QUOTE = 'quote-1';
 type Seen = { method: string; url: string; headers: http.IncomingHttpHeaders; body: string };
 let seen: Seen[] = [];
 let server: http.Server;
-let behaviour: 'ok' | 'refuse' | 'no-policy' | 'broken-id';
+let behaviour: 'ok' | 'refuse' | 'no-policy' | 'broken-id' | 'stateful';
+/** Requests the stand-in actually holds, so a POST can be read back through the list. */
+let store: Array<{ id: string; status: string; module: string; recordId: string }> = [];
 
 /** Stand-in for approval-service's internal surface: it enforces the production rule. */
 function startServer(port = 0): Promise<number> {
@@ -40,6 +42,13 @@ function startServer(port = 0): Promise<number> {
         return send(404, { success: false, error: { code: 'NO_APPROVAL_POLICY' } });
       }
       if (behaviour === 'broken-id') return send(201, { success: true, data: {} });
+      if (behaviour === 'stateful') {
+        if (req.method === 'GET') return send(200, { success: true, data: { data: store, total: store.length } });
+        const payload = JSON.parse(body || '{}') as { module?: string; recordId?: string };
+        const created = { id: `req-${store.length + 1}`, status: 'PENDING', module: payload.module ?? '', recordId: payload.recordId ?? '' };
+        store.push(created);
+        return send(201, { success: true, data: created });
+      }
       if (req.method === 'GET') return send(200, { success: true, data: { data: [], total: 0 } });
       return send(201, { success: true, data: { id: 'req-1', status: 'PENDING' } });
     });
@@ -53,6 +62,7 @@ let warn: { mockRestore: () => void; mock: { calls: unknown[][] } };
 
 beforeEach(async () => {
   seen = [];
+  store = [];
   behaviour = 'ok';
   const port = await startServer();
   process.env.APPROVAL_SERVICE_URL = `http://127.0.0.1:${port}`;
@@ -119,5 +129,45 @@ describe('discount approval gate', () => {
     expect(result.required).toBe(true);
     expect(result.requestId).toBeUndefined();
     expect(result.blockedReason).toBeDefined();
+  });
+
+  it('creates a request that the approver can then list', async () => {
+    // The point of the gate is that somebody can approve the discount. A request
+    // id handed back to the quote screen is worth nothing if the approval queue
+    // cannot see the request, so this drives both calls against one service that
+    // holds what it was given: create through the gate, then read the queue the
+    // way an approver's screen reads it.
+    behaviour = 'stateful';
+    const result = await gate();
+    // Unpatched, the gate's own read is 401'd and it hands the quote back with no
+    // request id and a blocked reason - so nothing was ever created to list.
+    expect(result.blockedReason).toBeUndefined();
+    expect(result.requestId, 'the discount gate returned no request id, so there is nothing for an approver to act on').toBeTruthy();
+    const port = new URL(process.env.APPROVAL_SERVICE_URL as string).port;
+    const listed = await new Promise<Array<{ id: string }>>((resolve, reject) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          path: '/api/v1/internal/approval/requests?module=quote&recordId=' + QUOTE,
+          method: 'GET',
+          headers: { 'x-service-token': 'mesh-secret', 'x-tenant-id': TENANT },
+        },
+        (res) => {
+          let out = '';
+          res.on('data', (c) => (out += c));
+          res.on('end', () => {
+            try {
+              resolve((JSON.parse(out) as { data?: { data?: Array<{ id: string }> } }).data?.data ?? []);
+            } catch (err) {
+              reject(err);
+            }
+          });
+        }
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    expect(listed.map((r) => r.id), 'the approval queue cannot see the request the gate reported').toContain(result.requestId);
   });
 });

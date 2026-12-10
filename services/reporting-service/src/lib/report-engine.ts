@@ -1,3 +1,4 @@
+import { callInternalService } from '@nexus/service-utils';
 import type { ReportingPrisma } from '../prisma.js';
 
 export type ReportFilter = {
@@ -120,7 +121,7 @@ export async function executeReport(
   const crm = process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
 
   if (opts.serviceToken && !opts.authorization) {
-    return executeReportViaServiceToken(crm, tenantId, query, limit, offset, opts.serviceToken);
+    return executeReportViaServiceToken(crm, tenantId, query, limit, offset);
   }
 
   const auth = opts.authorization;
@@ -164,47 +165,74 @@ export async function executeReport(
 
 const ANALYTICS_TIMEOUT_MS = 4000;
 
+/** Root URL of analytics-service, whatever suffix ANALYTICS_SERVICE_URL carries. */
+function analyticsServiceBase(): string {
+  const raw = process.env.ANALYTICS_SERVICE_URL ?? 'http://localhost:3008/api/v1/analytics';
+  const idx = raw.indexOf('/api/v1');
+  return idx >= 0 ? raw.slice(0, idx) : raw;
+}
+
+/**
+ * The year a revenue report covers: an explicit `year` filter when the report has
+ * one, otherwise the current year.
+ *
+ * The revenue summary requires `year` and rejects a call without it, which was
+ * one more reason revenue reports always came back empty.
+ */
+function revenueYear(query: ReportQuery): number {
+  const filter = query.filters.find((f) => f.field === 'year' && f.operator === 'eq');
+  const parsed = filter ? Number(filter.value) : Number.NaN;
+  return Number.isInteger(parsed) && parsed >= 2000 && parsed <= 2100
+    ? parsed
+    : new Date().getUTCFullYear();
+}
+
+/**
+ * Pipeline and revenue summaries from analytics-service.
+ *
+ * Uses the internal routes with `x-service-token` + `x-tenant-id`. The previous
+ * implementation requested the public `/analytics/*` routes with
+ * `Authorization: Bearer ${INTERNAL_SERVICE_TOKEN}`; that token is a shared
+ * secret, not a JWT, so the JWT preHandler answered 401, the 401 was swallowed
+ * here, and every analytics-backed report and dashboard came back empty while
+ * looking healthy.
+ *
+ * A failure now throws. Callers isolate one report's failure from the rest (the
+ * schedule runner logs it and still advances `nextRunAt`), so an operator sees
+ * the error instead of a silently empty report.
+ */
 async function executeAnalyticsReport(
   tenantId: string,
   query: ReportQuery,
   limit: number,
   offset: number
 ): Promise<{ rows: Record<string, unknown>[]; total: number }> {
-  const analyticsUrl = process.env.ANALYTICS_SERVICE_URL ?? 'http://localhost:3008/api/v1/analytics';
-  const endpoint = query.objectType === 'pipeline_analytics' ? '/pipeline/summary' : '/revenue/summary';
-  const token = process.env.INTERNAL_SERVICE_TOKEN ?? '';
+  const isPipeline = query.objectType === 'pipeline_analytics';
+  const path = isPipeline
+    ? '/api/v1/internal/analytics/pipeline/summary'
+    : '/api/v1/internal/analytics/revenue/summary';
 
-  // Guarded: analytics is a live read model. On timeout/unreachable/non-2xx we
-  // degrade to an empty result instead of throwing, so report/dashboard runs
-  // keep working when analytics-service is down.
-  let raw: Record<string, unknown> | Record<string, unknown>[] | undefined;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ANALYTICS_TIMEOUT_MS);
-  try {
-    const res = await fetch(`${analyticsUrl}${endpoint}`, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'x-tenant-id': tenantId,
-      },
-      signal: controller.signal,
-    });
-    if (res.ok) {
-      const body = (await res.json()) as {
-        success?: boolean;
-        data?: Record<string, unknown> | Record<string, unknown>[];
-      };
-      raw = body.data;
-    }
-  } catch {
-    // Timeout / connection error / malformed body → fall through to empty result.
-  } finally {
-    clearTimeout(timer);
-  }
+  const body = await callInternalService<{
+    data?: Record<string, unknown> | Record<string, unknown>[];
+  }>({
+    service: 'analytics-service',
+    baseUrl: analyticsServiceBase(),
+    path,
+    tenantId,
+    query: isPipeline ? {} : { year: revenueYear(query) },
+    timeoutMs: ANALYTICS_TIMEOUT_MS,
+  });
 
+  const raw = body.data;
   // A missing/malformed response leaves raw undefined → zero rows, NOT a fake
   // [{}] null row that would report total:1.
   const rows = raw === undefined ? [] : Array.isArray(raw) ? raw : [raw];
-  const filtered = applyFiltersInMemory(rows, query.filters, query.objectType);
+  // `year` and `quarter` select the period; they are not columns on a summary
+  // row, so filtering by them here would drop every row.
+  const rowFilters = query.filters.filter(
+    (filter) => filter.field !== 'year' && filter.field !== 'quarter'
+  );
+  const filtered = applyFiltersInMemory(rows, rowFilters, query.objectType);
   const total = filtered.length;
   const slice = filtered.slice(offset, offset + limit);
   const projected = slice.map((r) =>
@@ -215,47 +243,46 @@ async function executeAnalyticsReport(
   return { rows: projected, total };
 }
 
+/**
+ * Run a report with no end-user JWT (scheduled runs, background deliveries).
+ *
+ * Uses CRM's internal report route, which runs the same query engine as the
+ * public `/api/v1/reports/query` behind the service-token gate and takes the
+ * tenant from `x-tenant-id`. This path used to reach CRM's deals-only internal
+ * endpoint and fail open with an empty result flagged `degraded` for every other
+ * dataset, so a scheduled contacts report was always blank.
+ */
 async function executeReportViaServiceToken(
   crm: string,
   tenantId: string,
   query: ReportQuery,
   limit: number,
-  offset: number,
-  serviceToken: string
-): Promise<{ rows: Record<string, unknown>[]; total: number; degraded?: boolean }> {
-  // Scheduled (background) runs have no end-user JWT, so they can only pull from
-  // CRM's internal reporting endpoint, which currently exposes deals. For every
-  // OTHER dataset we FAIL OPEN — return an empty result flagged `degraded`
-  // instead of throwing, so the schedule still delivers and advances its
-  // nextRunAt rather than throwing every 60s. (analytics datasets are routed
-  // earlier in executeReport.)
-  if (query.objectType !== 'deals') {
-    return { rows: [], total: 0, degraded: true };
-  }
-
-  const u = new URL(`${crm}/api/v1/internal/reporting/deals`);
-  u.searchParams.set('limit', String(Math.min(limit + offset + 50, 5000)));
-
-  const res = await fetch(u, {
-    headers: {
-      'x-service-token': serviceToken,
-      'x-tenant-id': tenantId,
+  offset: number
+): Promise<{ rows: Record<string, unknown>[]; total: number }> {
+  const body = await callInternalService<{
+    data?: { columns?: string[]; rows?: Record<string, unknown>[]; total?: number };
+  }>({
+    service: 'crm-service',
+    baseUrl: crm,
+    path: '/api/v1/internal/reporting/query',
+    method: 'POST',
+    tenantId,
+    body: {
+      querySpec: {
+        entity: entityFromObjectType(query.objectType),
+        columns: mapColumns(query.objectType, query.columns),
+        filters: mapFilters(query.objectType, query.filters),
+        groupBy: query.groupBy ? mapField(query.objectType, query.groupBy) : undefined,
+        sortBy: query.sortBy ? mapField(query.objectType, query.sortBy) : undefined,
+        sortDir: query.sortDir ?? 'desc',
+        limit,
+        offset,
+      },
     },
   });
-  if (!res.ok) throw new Error(`CRM internal deals failed: ${res.status}`);
-  const body = (await res.json()) as {
-    data?: Array<Record<string, unknown>>;
-  };
-  const raw = (body.data ?? []) as Record<string, unknown>[];
-  const filtered = applyFiltersInMemory(raw, query.filters, 'deals');
-  const total = filtered.length;
-  const slice = filtered.slice(offset, offset + limit);
-  const projected = slice.map((r) =>
-    Object.fromEntries(
-      query.columns.map((col) => [col, r[col] ?? r[mapField('deals', col)] ?? null])
-    )
-  );
-  return { rows: projected, total };
+
+  const rows = body.data?.rows ?? [];
+  return { rows, total: body.data?.total ?? rows.length };
 }
 
 function applyFiltersInMemory(

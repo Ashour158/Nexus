@@ -1,0 +1,319 @@
+/**
+ * End-to-end: a due cadence email step reaches the mail provider.
+ *
+ * Three real services run in this process, none of them mocked at the seam the
+ * bug lived in:
+ *   - cadence-service's real queue service (`processQueue`)
+ *   - crm-service's real internal reporting routes (recipient lookup + report query)
+ *   - comm-service's real internal outbox route and real outbox service
+ *
+ * The only stand-ins are the databases (an in-memory Prisma double) and the mail
+ * transport, which is the provider boundary: `EmailChannel` is the interface the
+ * real SMTP channel implements, and this one records what it was asked to send.
+ *
+ * What this proves: the step resolves the contact's email through CRM's
+ * service-token route and an email actually leaves for that address. Before the
+ * fix, cadence called `GET /api/v1/contacts/:id` with the shared service token in
+ * an Authorization header, was 401'd, read that as "no email on the record", and
+ * recorded the step SKIPPED. Nothing was ever delivered.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { registerInternalReportingRoutes } from '../../crm-service/src/routes/internal-reporting.routes';
+import { registerInternalOutboxRoutes } from '../../comm-service/src/routes/internal-outbox.routes';
+import { createOutboxService } from '../../comm-service/src/services/outbox.service';
+import { createQueueService } from '../src/services/queue.service';
+import { memoryPrisma } from './helpers/memory-prisma';
+
+const SERVICE_TOKEN = 'test-mesh-token';
+const TENANT = 'tenant-cadence-test';
+
+type Row = Record<string, any>;
+
+interface SentEmail {
+  to: string;
+  subject: string;
+  html: string;
+}
+
+interface TestRig {
+  cadencePrisma: Record<string, any>;
+  commPrisma: Record<string, any>;
+  crmUrl: string;
+  commUrl: string;
+  sent: SentEmail[];
+  crmRequests: Array<{ path: string; headers: Record<string, unknown> }>;
+  seedStep: (options: {
+    objectType?: 'CONTACT' | 'LEAD';
+    objectId: string;
+    stepType?: 'EMAIL' | 'SMS';
+    subject?: string;
+    body?: string;
+  }) => { executionId: string; enrollmentId: string };
+}
+
+async function listen(app: FastifyInstance): Promise<string> {
+  await app.listen({ port: 0, host: '127.0.0.1' });
+  const address = app.server.address();
+  if (!address || typeof address === 'string') throw new Error('no port');
+  return `http://127.0.0.1:${address.port}`;
+}
+
+describe('cadence email step end to end', () => {
+  let crmApp: FastifyInstance;
+  let commApp: FastifyInstance;
+  let rejectingApp: FastifyInstance;
+  let rig: TestRig;
+  const originalEnv = { ...process.env };
+
+  beforeAll(async () => {
+    process.env.INTERNAL_SERVICE_TOKEN = SERVICE_TOKEN;
+
+    // ── CRM: the real internal routes over an in-memory database ────────────
+    const crmPrisma = memoryPrisma({
+      contact: [],
+      lead: [],
+      deal: [],
+      activity: [],
+      account: [],
+    });
+    crmApp = Fastify({ logger: false });
+    const crmRequests: TestRig['crmRequests'] = [];
+    crmApp.addHook('onRequest', async (request) => {
+      crmRequests.push({ path: request.url, headers: { ...request.headers } });
+    });
+    await registerInternalReportingRoutes(crmApp, crmPrisma as any);
+    const crmUrl = await listen(crmApp);
+
+    // ── comm-service: the real internal outbox route and outbox service ─────
+    const commPrisma = memoryPrisma({ commOutbox: [] });
+    const sent: SentEmail[] = [];
+    const emailChannel = {
+      async send(message: { to: string; subject: string; html: string }) {
+        sent.push({ to: message.to, subject: message.subject, html: message.html });
+        return { messageId: 'smtp-test' };
+      },
+    };
+    const smsChannel = { async send() { return { id: 'sms-test' }; } };
+    const outbox = createOutboxService(commPrisma as any, emailChannel as any, smsChannel as any);
+    commApp = Fastify({ logger: false });
+    await registerInternalOutboxRoutes(commApp, outbox as any);
+    const commUrl = await listen(commApp);
+
+    // ── A CRM that rejects the service token, for the failure-path test ─────
+    rejectingApp = Fastify({ logger: false });
+    rejectingApp.all('/api/v1/internal/*', async (_request, reply) =>
+      reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED' } })
+    );
+    const rejectingUrl = await listen(rejectingApp);
+
+    rig = {
+      crmPrisma,
+      cadencePrisma: memoryPrisma({
+        stepExecution: [],
+        cadenceStep: [],
+        cadenceEnrollment: [],
+        cadence: [],
+        contact: [],
+        lead: [],
+      }),
+      commPrisma,
+      crmUrl,
+      commUrl,
+      sent,
+      crmRequests,
+      seedStep({ objectType = 'CONTACT', objectId, stepType = 'EMAIL', subject = 'Quick question', body = '<p>Hello</p>' }) {
+        const enrollmentId = `enr_${rig.cadencePrisma.stepExecution.rows.length + 1}`;
+        const executionId = `exe_${rig.cadencePrisma.stepExecution.rows.length + 1}`;
+        const enrollment = {
+          id: enrollmentId,
+          tenantId: TENANT,
+          cadenceId: 'cad_1',
+          objectType,
+          objectId,
+          ownerId: 'user_1',
+          status: 'ACTIVE',
+          currentStep: 0,
+          cadence: { id: 'cad_1', name: 'Welcome', status: 'ACTIVE' },
+        };
+        rig.cadencePrisma.cadenceEnrollment.rows.push(enrollment);
+        rig.cadencePrisma.cadenceStep.rows.push({
+          id: 'step_1',
+          cadenceId: 'cad_1',
+          position: 0,
+          type: stepType,
+          subject,
+          body,
+          taskTitle: null,
+          variantB: null,
+          delayDays: 0,
+          delayHours: 0,
+        });
+        rig.cadencePrisma.stepExecution.rows.push({
+          id: executionId,
+          enrollmentId,
+          stepPosition: 0,
+          stepType,
+          status: 'PENDING',
+          scheduledAt: new Date(Date.now() - 60_000),
+          attempts: 0,
+          variant: 'A',
+          enrollment,
+        });
+        return { executionId, enrollmentId };
+      },
+    };
+
+    // Seed one contact that belongs to this tenant, with an email on the record.
+    (crmPrisma as any).contact.rows.push({
+      id: 'con_ada',
+      tenantId: TENANT,
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+      email: 'ada@example.com',
+      phone: '+201000000001',
+      mobile: null,
+      doNotEmail: false,
+      doNotCall: false,
+      deletedAt: null,
+    });
+    (crmPrisma as any).lead.rows.push({
+      id: 'lea_grace',
+      tenantId: TENANT,
+      firstName: 'Grace',
+      lastName: 'Hopper',
+      email: 'grace@example.com',
+      phone: '+201000000002',
+      doNotContact: false,
+      deletedAt: null,
+    });
+
+    process.env.CRM_SERVICE_URL = crmUrl;
+    process.env.COMM_SERVICE_URL = commUrl;
+    process.env.REJECTING_CRM_URL = rejectingUrl;
+  });
+
+  afterAll(async () => {
+    await crmApp.close();
+    await commApp.close();
+    await rejectingApp.close();
+    process.env = { ...originalEnv };
+  });
+
+  beforeEach(() => {
+    rig.cadencePrisma.stepExecution.rows.length = 0;
+    rig.cadencePrisma.cadenceStep.rows.length = 0;
+    rig.cadencePrisma.cadenceEnrollment.rows.length = 0;
+    rig.commPrisma.commOutbox.rows.length = 0;
+    rig.sent.length = 0;
+    rig.crmRequests.length = 0;
+    process.env.CRM_SERVICE_URL = rig.crmUrl;
+  });
+
+  function queue() {
+    const producer = { publish: async () => undefined };
+    return createQueueService(rig.cadencePrisma as any, producer as any);
+  }
+
+  it('resolves the contact through CRM and sends the email through the mail channel', async () => {
+    const { executionId } = rig.seedStep({ objectId: 'con_ada' });
+
+    const result = await queue().processQueue();
+    expect(result.processed).toBe(1);
+
+    const execution = rig.cadencePrisma.stepExecution.rows.find((row) => row.id === executionId);
+    expect(execution?.status).toBe('EXECUTED');
+    expect(execution?.result).toBe('ok');
+
+    // The email was queued for the contact's address, not skipped.
+    const queued = rig.commPrisma.commOutbox.rows;
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toMatchObject({
+      tenantId: TENANT,
+      channel: 'EMAIL',
+      to: 'ada@example.com',
+      subject: 'Quick question',
+      status: 'QUEUED',
+    });
+
+    // ...and the outbox worker hands it to the mail channel.
+    const outbox = createOutboxService(
+      rig.commPrisma as any,
+      { async send(message: SentEmail) { rig.sent.push(message); return { messageId: 'smtp' }; } } as any,
+      { async send() { return { id: 'sms' }; } } as any
+    );
+    const flush = await outbox.processQueue(TENANT);
+    expect(flush.sent).toBe(1);
+    expect(rig.sent).toHaveLength(1);
+    expect(rig.sent[0]).toMatchObject({
+      to: 'ada@example.com',
+      subject: 'Quick question',
+      html: '<p>Hello</p>',
+    });
+  });
+
+  it('calls CRM on the internal service-token path, never with a Bearer header', async () => {
+    rig.seedStep({ objectId: 'con_ada' });
+    await queue().processQueue();
+
+    const recipientCall = rig.crmRequests.find((request) =>
+      request.path.includes('/internal/reporting/recipient/')
+    );
+    expect(recipientCall).toBeDefined();
+    expect(recipientCall?.headers['x-service-token']).toBe(SERVICE_TOKEN);
+    expect(recipientCall?.headers['x-tenant-id']).toBe(TENANT);
+    expect(recipientCall?.headers.authorization).toBeUndefined();
+  });
+
+  it('sends to a lead through the same route', async () => {
+    const { executionId } = rig.seedStep({ objectType: 'LEAD', objectId: 'lea_grace' });
+    await queue().processQueue();
+
+    const execution = rig.cadencePrisma.stepExecution.rows.find((row) => row.id === executionId);
+    expect(execution?.status).toBe('EXECUTED');
+    expect(rig.commPrisma.commOutbox.rows[0]).toMatchObject({ to: 'grace@example.com' });
+  });
+
+  it('skips a contact who opted out instead of emailing them', async () => {
+    const contact = rig.crmPrisma.contact.rows.find((row: Row) => row.id === 'con_ada');
+    contact.doNotEmail = true;
+    try {
+      const { executionId } = rig.seedStep({ objectId: 'con_ada' });
+      await queue().processQueue();
+
+      const execution = rig.cadencePrisma.stepExecution.rows.find((row) => row.id === executionId);
+      expect(execution?.status).toBe('SKIPPED');
+      expect(String(execution?.result)).toContain('opted out');
+      expect(rig.commPrisma.commOutbox.rows).toHaveLength(0);
+    } finally {
+      contact.doNotEmail = false;
+    }
+  });
+
+  it('fails the step and schedules a retry when CRM rejects the call', async () => {
+    const { executionId } = rig.seedStep({ objectId: 'con_ada' });
+    process.env.CRM_SERVICE_URL = process.env.REJECTING_CRM_URL;
+
+    await queue().processQueue();
+
+    const execution = rig.cadencePrisma.stepExecution.rows.find((row) => row.id === executionId);
+    // A rejected lookup is NOT "this record has no email": the step must not
+    // advance the sequence as if it had been handled.
+    expect(execution?.status).toBe('PENDING');
+    expect(execution?.attempts).toBe(1);
+    expect(String(execution?.result)).toContain('retry');
+    expect(String(execution?.result)).toContain('401');
+    expect(String(execution?.result)).not.toContain('no email');
+    expect(rig.commPrisma.commOutbox.rows).toHaveLength(0);
+  });
+
+  it('does not email a record that belongs to another tenant', async () => {
+    const { executionId } = rig.seedStep({ objectId: 'con_other_tenant' });
+    await queue().processQueue();
+
+    const execution = rig.cadencePrisma.stepExecution.rows.find((row) => row.id === executionId);
+    expect(execution?.status).toBe('SKIPPED');
+    expect(String(execution?.result)).toContain('not found');
+    expect(rig.commPrisma.commOutbox.rows).toHaveLength(0);
+  });
+});

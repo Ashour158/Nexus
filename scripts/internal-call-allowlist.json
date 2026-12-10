@@ -1,0 +1,98 @@
+[
+  {
+    "file": "services/analytics-service/src/services/rates.service.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/chatbot-service/src/services/chat.service.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/chatbot-service/src/services/conversation.service.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/comm-service/src/routes/whatsapp-outbound.routes.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/crm-service/src/lib/currency.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/crm-service/src/lib/storage.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/crm-service/src/routes/accounts.routes.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/crm-service/src/routes/contacts.routes.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/crm-service/src/routes/deals.routes.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/crm-service/src/routes/leads.routes.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/data-service/src/services/export.service.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/data-service/src/services/recycle.service.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/email-sync-service/src/lib/http.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/finance-service/src/lib/approval-matrix.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/finance-service/src/lib/discount-approval.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/finance-service/src/services/discount-requests.service.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/finance-service/src/services/quotes.service.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/integration-service/src/services/geocoding.service.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/planning-service/src/lib/currency.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/planning-service/src/services/quotas.service.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/portal-service/src/routes/portal.routes.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/portal-service/src/services/portal.service.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/workflow-service/src/engine/nodes/approval-request.node.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  },
+  {
+    "file": "services/workflow-service/src/engine/nodes/sla-check.node.ts",
+    "reason": "Sends INTERNAL_SERVICE_TOKEN as an Authorization Bearer to another service. That credential is a shared secret, not a JWT, so a user-JWT route rejects it. Known instance, not fixed in this change: migrate it to an /api/v1/internal/* route via callInternalService (@nexus/service-utils)."
+  }
+]

@@ -29,6 +29,10 @@
     "./request-context": {
       "import": "./dist/request-context.js",
       "types": "./dist/request-context.d.ts"
+    },
+    "./internal-client": {
+      "import": "./dist/internal-client.js",
+      "types": "./dist/internal-client.d.ts"
     }
   },
   "scripts": {

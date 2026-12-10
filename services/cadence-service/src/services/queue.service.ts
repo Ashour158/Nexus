@@ -1,4 +1,5 @@
 import { runCrossTenant } from '@nexus/service-utils/prisma-tenant';
+import { InternalServiceError, callInternalService } from '@nexus/service-utils';
 import { createHash } from 'node:crypto';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
 import type { CadencePrisma } from '../prisma.js';
@@ -19,61 +20,91 @@ function pickVariant(enrollmentId: string): 'A' | 'B' {
 }
 
 export function createQueueService(prisma: CadencePrisma, producer: NexusProducer) {
-  async function resolveEmail(enrollment: {
-    objectType: string;
-    objectId: string;
-    tenantId: string;
-  }): Promise<string | null> {
-    const token = process.env.INTERNAL_SERVICE_TOKEN ?? '';
-    if (enrollment.objectType === 'CONTACT') {
-      const url = `${process.env.CRM_SERVICE_URL ?? 'http://localhost:3001'}/api/v1/contacts/${enrollment.objectId}`;
-      const res = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      }).catch(() => null);
-      if (!res?.ok) return null;
-      const json = (await res.json().catch(() => null)) as { data?: { email?: string | null } } | null;
-      return json?.data?.email ?? null;
-    }
-    if (enrollment.objectType === 'LEAD') {
-      const url = `${process.env.CRM_SERVICE_URL ?? 'http://localhost:3001'}/api/v1/leads/${enrollment.objectId}`;
-      const res = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      }).catch(() => null);
-      if (!res?.ok) return null;
-      const json = (await res.json().catch(() => null)) as { data?: { email?: string | null } } | null;
-      return json?.data?.email ?? null;
-    }
-    return null;
+  const crmBaseUrl = () => process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
+  const commBaseUrl = () => process.env.COMM_SERVICE_URL ?? 'http://localhost:3002';
+
+  interface Recipient {
+    email: string | null;
+    phone: string | null;
+    doNotEmail: boolean;
+    doNotCall: boolean;
   }
 
-  async function resolvePhone(enrollment: {
+  /**
+   * Who this enrollment's step should contact.
+   *
+   * Goes through CRM's internal recipient route with `x-service-token` +
+   * `x-tenant-id`. The previous implementation called the end-user route
+   * `GET /api/v1/contacts/:id` with the shared service token in an Authorization
+   * header. That token is not a JWT, so the route 401'd every time, the 401 was
+   * read as "this record has no email", and every cadence email was recorded as
+   * SKIPPED. Nothing was ever delivered.
+   *
+   * A 404 means the record genuinely is not there (skip the step). Anything else
+   * throws, so the step fails and retries instead of reporting a clean skip.
+   */
+  async function fetchRecipient(enrollment: {
     objectType: string;
     objectId: string;
     tenantId: string;
-  }): Promise<string | null> {
-    const token = process.env.INTERNAL_SERVICE_TOKEN ?? '';
-    const base = process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
-    const path =
-      enrollment.objectType === 'CONTACT'
-        ? `contacts/${enrollment.objectId}`
-        : enrollment.objectType === 'LEAD'
-          ? `leads/${enrollment.objectId}`
-          : null;
-    if (!path) return null;
-    const res = await fetch(`${base}/api/v1/${path}`, {
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    }).catch(() => null);
-    if (!res?.ok) return null;
-    const json = (await res.json().catch(() => null)) as {
-      data?: { phone?: string | null; mobilePhone?: string | null };
-    } | null;
-    return json?.data?.phone ?? json?.data?.mobilePhone ?? null;
+  }): Promise<Recipient | null> {
+    if (enrollment.objectType !== 'CONTACT' && enrollment.objectType !== 'LEAD') return null;
+    try {
+      const body = await callInternalService<{ data?: Recipient }>({
+        service: 'crm-service',
+        baseUrl: crmBaseUrl(),
+        path: `/api/v1/internal/reporting/recipient/${enrollment.objectType}/${enrollment.objectId}`,
+        tenantId: enrollment.tenantId,
+      });
+      return body.data ?? null;
+    } catch (err) {
+      if (err instanceof InternalServiceError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  /** Queue one email through comm-service's outbox (service-token path). */
+  async function queueEmail(
+    tenantId: string,
+    to: string,
+    subject: string,
+    htmlBody: string
+  ): Promise<void> {
+    await callInternalService({
+      service: 'comm-service',
+      baseUrl: commBaseUrl(),
+      path: '/api/v1/internal/outbox/email-broadcast',
+      method: 'POST',
+      tenantId,
+      body: { tenantId, recipients: [to], subject, htmlBody },
+    });
+  }
+
+  /** Queue one SMS through comm-service's outbox (service-token path). */
+  async function queueSms(tenantId: string, to: string, body: string): Promise<void> {
+    await callInternalService({
+      service: 'comm-service',
+      baseUrl: commBaseUrl(),
+      path: '/api/v1/internal/outbox/sms-broadcast',
+      method: 'POST',
+      tenantId,
+      body: { tenantId, recipients: [to], body },
+    });
+  }
+
+  /** Create the CALL_TASK / LINKEDIN_TASK activity in CRM (service-token path). */
+  async function createTaskActivity(
+    tenantId: string,
+    payload: Record<string, unknown>
+  ): Promise<void> {
+    await callInternalService({
+      service: 'crm-service',
+      baseUrl: crmBaseUrl(),
+      path: '/api/v1/internal/automation/activities',
+      method: 'POST',
+      tenantId,
+      body: { tenantId, ...payload },
+    });
   }
 
   async function processQueue() {
@@ -109,30 +140,27 @@ export function createQueueService(prisma: CadencePrisma, producer: NexusProduce
             ? (step.variantB as { subject?: string; body?: string })
             : { subject: step.subject, body: step.body };
 
-          const email = await resolveEmail(enrollment);
-          if (!email) {
+          const recipient = await fetchRecipient(enrollment);
+          const email = recipient?.email ?? null;
+          if (!recipient) {
             status = 'SKIPPED';
-            result = 'no email found for contact/lead';
+            result = `${enrollment.objectType.toLowerCase()} record not found`;
+          } else if (recipient.doNotEmail) {
+            status = 'SKIPPED';
+            result = 'contact opted out of email';
+          } else if (!email) {
+            status = 'SKIPPED';
+            result = 'no email on the contact/lead record';
           } else {
             // A customer-facing effect must not be reported as done when the
             // send failed: a swallowed error here used to advance the sequence
             // as if the email went out.
-            const res = await fetch(`${process.env.COMM_SERVICE_URL}/api/v1/internal/outbox/email-broadcast`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-service-token': process.env.INTERNAL_SERVICE_TOKEN ?? '',
-              },
-              body: JSON.stringify({
-                tenantId: enrollment.tenantId,
-                recipients: [email],
-                subject: payload.subject ?? 'Cadence email',
-                htmlBody: payload.body ?? '',
-              }),
-            });
-            if (!res.ok) {
-              throw new Error(`email dispatch failed: comm-service ${res.status}`);
-            }
+            await queueEmail(
+              enrollment.tenantId,
+              email,
+              payload.subject ?? 'Cadence email',
+              payload.body ?? ''
+            );
           }
 
           await prisma.stepExecution.update({
@@ -141,54 +169,35 @@ export function createQueueService(prisma: CadencePrisma, producer: NexusProduce
           });
         } else if (step.type === 'CALL_TASK' || step.type === 'LINKEDIN_TASK') {
           // Create the task via the CRM internal automation route (service-token
-          // guarded, tenant taken from the body) — this is the supported
+          // guarded, tenant taken from the header and body) — the supported
           // service-to-service write path; the plain /api/v1/activities route is
           // end-user-JWT gated and would 401 for a service caller.
-          const res = await fetch(`${process.env.CRM_SERVICE_URL}/api/v1/internal/automation/activities`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-service-token': process.env.INTERNAL_SERVICE_TOKEN ?? '',
-              'x-tenant-id': enrollment.tenantId,
-            },
-            body: JSON.stringify({
-              tenantId: enrollment.tenantId,
-              type: 'TASK',
-              subject: step.taskTitle ?? `${step.type} task`,
-              ownerId: enrollment.ownerId,
-              contactId: enrollment.objectType === 'CONTACT' ? enrollment.objectId : undefined,
-              leadId: enrollment.objectType === 'LEAD' ? enrollment.objectId : undefined,
-              priority: 'NORMAL',
-              customFields: { source: 'cadence', cadenceId: enrollment.cadenceId, enrollmentId: enrollment.id },
-            }),
+          await createTaskActivity(enrollment.tenantId, {
+            type: 'TASK',
+            subject: step.taskTitle ?? `${step.type} task`,
+            ownerId: enrollment.ownerId,
+            contactId: enrollment.objectType === 'CONTACT' ? enrollment.objectId : undefined,
+            leadId: enrollment.objectType === 'LEAD' ? enrollment.objectId : undefined,
+            priority: 'NORMAL',
+            customFields: { source: 'cadence', cadenceId: enrollment.cadenceId, enrollmentId: enrollment.id },
           });
-          if (!res.ok) {
-            throw new Error(`task creation failed: crm-service ${res.status}`);
-          }
         } else if (step.type === 'SMS') {
-          const phone = await resolvePhone(enrollment);
-          if (!phone) {
+          const recipient = await fetchRecipient(enrollment);
+          const phone = recipient?.phone ?? null;
+          if (!recipient) {
             status = 'SKIPPED';
-            result = 'no phone found for contact/lead';
+            result = `${enrollment.objectType.toLowerCase()} record not found`;
+          } else if (recipient.doNotCall) {
+            status = 'SKIPPED';
+            result = 'contact opted out of SMS';
+          } else if (!phone) {
+            status = 'SKIPPED';
+            result = 'no phone on the contact/lead record';
           } else {
             // Queue through comm-service's SMS outbox, exactly like the EMAIL
             // step. Delivery is env-gated on Twilio in comm-service; a queue
             // failure throws so the step does not advance as if it were sent.
-            const res = await fetch(`${process.env.COMM_SERVICE_URL}/api/v1/internal/outbox/sms-broadcast`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-service-token': process.env.INTERNAL_SERVICE_TOKEN ?? '',
-              },
-              body: JSON.stringify({
-                tenantId: enrollment.tenantId,
-                recipients: [phone],
-                body: step.body ?? '',
-              }),
-            });
-            if (!res.ok) {
-              throw new Error(`sms dispatch failed: comm-service ${res.status}`);
-            }
+            await queueSms(enrollment.tenantId, phone, step.body ?? '');
           }
         }
       } catch (err) {

@@ -13,7 +13,8 @@
     "db:generate": "turbo db:generate",
     "db:migrate": "turbo db:migrate",
     "db:create-missing": "docker compose exec -T postgres psql -U nexus -f /dev/stdin < scripts/create-missing-dbs.sql",
-    "seed": "tsx scripts/seed.ts"
+    "seed": "tsx scripts/seed.ts",
+    "internal:check": "node scripts/check-internal-calls.mjs --check"
   },
   "devDependencies": {
     "@faker-js/faker": "^10.4.0",

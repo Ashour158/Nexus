@@ -287,12 +287,63 @@ async function resolveContactIdByPhone(
   }
 }
 
+/**
+ * The score of a call, written onto the call's own timeline row.
+ *
+ * `call.logged` projects the call as an Activity keyed by `call:<providerCallSid>`.
+ * A score arrives later, after transcription, so it is an update to that row and
+ * not a new one: a second row would show the same call twice, once without a
+ * score. Idempotent by construction - re-applying a score sets the same values.
+ */
+async function applyCallScore(
+  prisma: Pick<CrmPrisma, 'activity'>,
+  event: EngagementEvent
+): Promise<ProjectionResult> {
+  const payload = eventPayload(event);
+  const tenantId = event.tenantId ?? stringField(payload, 'tenantId');
+  const sid = stringField(payload, 'providerCallSid') ?? stringField(payload, 'callSid');
+  const score = typeof payload.score === 'number' ? payload.score : null;
+
+  if (!tenantId) return { status: 'ignored', reason: 'missing_tenant' };
+  if (!sid) return { status: 'ignored', reason: 'missing_call_sid' };
+  if (score === null) return { status: 'ignored', reason: 'missing_score' };
+
+  const sourceEventId = `call:${sid}`;
+  const existing = (await prisma.activity.findFirst({
+    where: {
+      tenantId,
+      type: 'CALL',
+      customFields: { path: ['sourceEventId'], equals: sourceEventId },
+    },
+    select: { id: true, customFields: true },
+  } as never)) as { id: string; customFields: unknown } | null;
+
+  if (!existing) return { status: 'ignored', reason: 'no_call_activity' };
+
+  const current =
+    existing.customFields && typeof existing.customFields === 'object'
+      ? (existing.customFields as Record<string, unknown>)
+      : {};
+  const reasons = Array.isArray(payload.reasons) ? payload.reasons : [];
+  const scoredAt = stringField(payload, 'scoredAt') ?? event.occurredAt ?? new Date().toISOString();
+
+  await prisma.activity.update({
+    where: { id: existing.id },
+    data: {
+      customFields: { ...current, callScore: score, callScoreReasons: reasons, callScoredAt: scoredAt },
+    },
+  } as never);
+
+  return { status: 'projected', activityId: existing.id, sourceEventId };
+}
+
 export async function projectEngagementTimelineEvent(
   prisma: Pick<CrmPrisma, 'activity' | 'contact'>,
   event: EngagementEvent
 ): Promise<ProjectionResult> {
   const type = event.type;
   if (!type) return { status: 'ignored', reason: 'missing_type' };
+  if (type === 'call.scored') return applyCallScore(prisma, event);
   const timelineSource = timelineSourceFor(type);
   if (!timelineSource) return { status: 'ignored', reason: 'unsupported_event' };
 
@@ -430,6 +481,10 @@ export async function startEngagementTimelineConsumer(prisma: CrmPrisma): Promis
       console.warn('[engagement-timeline] projection failed (ignored)', err);
     }
   };
+
+  // `call.scored` updates the row `call.logged` created, rather than adding one,
+  // so it is registered by name rather than through the create-a-row list.
+  consumer.on('call.scored', handle);
 
   for (const eventType of [
     ...EMAIL_TIMELINE_EVENTS,

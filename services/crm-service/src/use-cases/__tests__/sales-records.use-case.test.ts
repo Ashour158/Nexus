@@ -65,23 +65,35 @@ describe('sales records use-case', () => {
     })).rejects.toMatchObject({ code: 'NO_VALID_SALES_MASS_UPDATE_FIELDS' });
   });
 
-  it('archives deal rows through service and sends best-effort recycle snapshots', async () => {
+  // The rows must NOT be archived when the bin write fails; see the customer
+  // records equivalent for why this test used to assert the opposite.
+  it('refuses to mass-archive deal rows when the bin row cannot be filed', async () => {
     const deps = makeDeps();
     deps.repositories.deal.findMany.mockResolvedValue([{ id: 'deal_1', name: 'Expansion' }]);
     deps.recycle.mockRejectedValue(new Error('recycle offline'));
     const useCase = createSalesRecordsUseCase(deps);
     const ctx = createTestEngineContext();
 
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(useCase.massArchive(ctx, { entityType: 'deal', ids: ['deal_1'] })).rejects.toMatchObject({
+      code: 'RECYCLE_FILING_FAILED',
+    });
+    logged.mockRestore();
+    expect(deps.deals.archive).not.toHaveBeenCalled();
+  });
+
+  it('files each bin row before archiving the row it belongs to', async () => {
+    const deps = makeDeps();
+    deps.repositories.deal.findMany.mockResolvedValue([{ id: 'deal_1', name: 'Expansion' }]);
+    const useCase = createSalesRecordsUseCase(deps);
+    const ctx = createTestEngineContext();
+
     const result = await useCase.massArchive(ctx, { entityType: 'deal', ids: ['deal_1'] });
 
     expect(result.count).toBe(1);
-    expect(deps.deals.archive).toHaveBeenCalledWith(
-      'tenant_test',
-      'deal_1',
-      'usr_test',
-      undefined
+    expect(deps.recycle.mock.invocationCallOrder[0]).toBeLessThan(
+      deps.deals.archive.mock.invocationCallOrder[0]
     );
-    expect(deps.recycle).toHaveBeenCalled();
   });
 
   it('routes lead conversion and duplicate checks through lead service', async () => {

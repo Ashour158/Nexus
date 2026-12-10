@@ -1,4 +1,5 @@
 import { ValidationDomainError, type EngineContext } from '@nexus/domain-core';
+import { NexusError } from '@nexus/service-utils';
 
 export type CustomerEntityType = 'contact' | 'account';
 
@@ -100,17 +101,52 @@ export function createCustomerRecordsUseCase(deps: CustomerRecordsUseCaseDeps) {
     const row = await deps.repositories[input.entityType].findFirst({
       where: { id: input.id, tenantId: actor(ctx).tenantId },
     });
+    // File the bin row first, then archive. If the bin write fails the archive
+    // does not happen and the user is told why; the reverse order is what made
+    // every archive look successful while the Recycle Bin stayed empty. The two
+    // writes cannot be atomic across services, so this is the order whose
+    // half-finished state is harmless: a bin row for a still-live record is
+    // visible and cleanable, an archived record with no bin row is not.
+    if (row) await fileInBin(ctx, input.entityType, row);
     await deps.services[input.entityType].archive(actor(ctx).tenantId, input.id, actor(ctx).userId, actor(ctx).email);
-    if (row) {
-      await Promise.resolve(deps.recycle?.({
+    return { id: input.id, deleted: true };
+  }
+
+  async function fileInBin(ctx: EngineContext, entityType: CustomerEntityType, row: CustomerRecordSnapshot): Promise<void> {
+    try {
+      await deps.recycle?.({
         tenantId: actor(ctx).tenantId,
-        module: moduleName(input.entityType),
+        module: moduleName(entityType),
         recordId: row.id,
         recordSnapshot: row,
         deletedBy: actor(ctx).userId,
-      })).catch(() => undefined);
+      });
+    } catch (err) {
+      // The transport's own text (a host, a port, an errno, a stack) is for the
+      // log, not for the person using the product: it means nothing to them and
+      // it leaks internal topology. The user gets the cause in human terms and
+      // the record id they can quote; the log line carries the detail, joined to
+      // the same recordId.
+      // eslint-disable-next-line no-console
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          service: 'crm-service',
+          component: 'recycle-filing',
+          message: 'could not file the recycle bin row; the record was not archived',
+          code: 'RECYCLE_FILING_FAILED',
+          module: moduleName(entityType),
+          recordId: row.id,
+          cause: err instanceof Error ? err.message : String(err),
+        })
+      );
+      throw new NexusError(
+        'RECYCLE_FILING_FAILED',
+        'The record was not archived because it could not be filed in the recycle bin. Nothing was changed.',
+        502,
+        { module: moduleName(entityType), recordId: row.id }
+      );
     }
-    return { id: input.id, deleted: true };
   }
 
   async function restore(ctx: EngineContext, input: { entityType: CustomerEntityType; id: string }): Promise<unknown> {
@@ -138,15 +174,11 @@ export function createCustomerRecordsUseCase(deps: CustomerRecordsUseCaseDeps) {
 
     let count = 0;
     for (const row of rows) {
+      // Same order as a single archive: the bin row first, so a filing failure
+      // stops the row from being archived instead of losing its recovery path.
+      await fileInBin(ctx, input.entityType, row);
       await deps.services[input.entityType].archive(actor(ctx).tenantId, row.id, actor(ctx).userId, actor(ctx).email);
       count += 1;
-      await Promise.resolve(deps.recycle?.({
-        tenantId: actor(ctx).tenantId,
-        module: moduleName(input.entityType),
-        recordId: row.id,
-        recordSnapshot: row,
-        deletedBy: actor(ctx).userId,
-      })).catch(() => undefined);
     }
 
     return { count };

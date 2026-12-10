@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { defineWorkspace } from 'vitest/config';
 
 /**
@@ -269,6 +270,12 @@ export default defineWorkspace([
       name: 'reporting-service',
       root: './services/reporting-service',
       include: ['src/**/*.test.ts'],
+      // The two *.live-db.test.ts suites need a real Postgres they can write
+      // to (they create and drop tables). They never ran in CI, they only
+      // reported green while skipping. They now run from
+      // vitest.live.config.ts (`pnpm test:live`) against a database you point
+      // them at, and the in-process sql-schema suite covers schema drift.
+      exclude: ['**/node_modules/**', '**/dist/**', '**/*.live-db.test.ts'],
     },
   },
   {
@@ -566,6 +573,32 @@ export default defineWorkspace([
       environment: 'node',
       hookTimeout: 120_000,
       testTimeout: 60_000,
+    },
+  },
+  // Cross-service end-to-end suites. These mount the real route
+  // registrations from services/* on a Fastify instance and drive them over
+  // HTTP with app.inject, so the launch-critical user journeys (CSV import,
+  // pipeline stage moves) are covered without any external infrastructure.
+  {
+    // `fastify` is a per-service dependency, so the root workspace cannot
+    // resolve it by bare specifier. Point the alias at the copy the service
+    // under test actually uses, resolved from the repo, not a hard-coded path.
+    resolve: {
+      alias: {
+        fastify: createRequire(process.cwd() + '/package.json').resolve('fastify', {
+          paths: ['./services/data-service'],
+        }),
+      },
+    },
+    test: {
+      name: 'e2e',
+      root: './',
+      // The real-DB core loop uses tests/e2e/vitest.config.ts and its own setup.
+      include: ['tests/e2e/csv-import.e2e.test.ts', 'tests/e2e/launch-flow.e2e.test.ts'],
+      environment: 'node',
+      globals: true,
+      testTimeout: 30_000,
+      hookTimeout: 30_000,
     },
   },
 ]);

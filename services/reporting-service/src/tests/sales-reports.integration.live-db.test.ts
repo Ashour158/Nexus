@@ -12,9 +12,12 @@ import type { SalesReportParams } from '../lib/crm-read/types.js';
  * End-to-end verification of the report SQL against a real Postgres with the
  * CRM domain tables and real rows.
  *
- * Skipped unless CRM_REPORTING_TEST_URL points at a database that can be
- * written to (it creates and drops its own tables). In CI, point it at a
- * throwaway database; locally, at a scratch instance.
+ * Needs CRM_REPORTING_TEST_URL pointing at a database that can be written to
+ * (it creates and drops its own tables). Run it with `pnpm test:live`, not
+ * with the default suite: it is excluded from the workspace run, because a
+ * suite that skips itself when no database is present reports green while
+ * proving nothing. The schema-drift checks that do run on every commit live in
+ * src/lib/crm-read/__tests__/sql-schema.test.ts.
  */
 
 const URL = process.env.CRM_REPORTING_TEST_URL;

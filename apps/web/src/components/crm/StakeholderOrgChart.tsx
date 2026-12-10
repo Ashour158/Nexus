@@ -64,12 +64,26 @@ export function StakeholderOrgChart({ dealId }: { dealId: string }) {
     notes: '',
   });
 
-  const { data: stakeholders = [] } = useQuery<Stakeholder[]>({
+  const {
+    data: stakeholders = [],
+    isError,
+    error,
+    refetch,
+  } = useQuery<Stakeholder[]>({
     queryKey: ['stakeholders', dealId, accessToken],
     queryFn: async () => {
       const r = await fetch(`/api/crm/deals/${dealId}/stakeholders`, {
         headers: authHeaders,
       });
+      // A 403 used to fall through as `data ?? []`, so a permission failure
+      // rendered as "No stakeholders mapped yet" — the screen told the user the
+      // deal has no stakeholders when the truth was that they may not see them.
+      if (!r.ok) {
+        const body = (await r.json().catch(() => null)) as { error?: { message?: string } } | null;
+        const failure = new Error(body?.error?.message ?? `Request failed (${r.status})`);
+        (failure as Error & { status?: number }).status = r.status;
+        throw failure;
+      }
       const d = (await r.json()) as { data?: Stakeholder[] };
       return d.data ?? [];
     },
@@ -201,7 +215,23 @@ export function StakeholderOrgChart({ dealId }: { dealId: string }) {
         </button>
       </div>
 
-      {stakeholders.length === 0 ? (
+      {isError ? (
+        <div role="alert" className="rounded-xl border border-error/30 bg-error/5 p-4 text-center">
+          <p className="text-sm font-medium text-on-surface">
+            {(error as Error & { status?: number })?.status === 403 ||
+            (error as Error & { status?: number })?.status === 401
+              ? 'You do not have permission to see stakeholders on this deal.'
+              : 'Stakeholders could not be loaded.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="mt-2 rounded-lg border border-outline-variant px-3 py-1.5 text-xs font-medium text-on-surface hover:bg-surface-container-low"
+          >
+            Try again
+          </button>
+        </div>
+      ) : stakeholders.length === 0 ? (
         <div className="rounded-xl border-2 border-dashed border-outline-variant py-8 text-center text-on-surface-variant dark:border-outline-variant">
           <User className="mx-auto mb-2 h-8 w-8 opacity-40" />
           <p className="text-sm">No stakeholders mapped yet</p>

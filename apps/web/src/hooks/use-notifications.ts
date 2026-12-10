@@ -1,7 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AxiosError } from 'axios';
 import { apiClients } from '@/lib/api-client';
-import type { ListState } from '@/lib/use-bff';
+
+/**
+ * The list states this screen distinguishes. Declared here rather than imported
+ * from lib/use-bff on purpose: the notifications screen must not depend on the
+ * shape of that file, so this patch can land before or after the work that
+ * widens its list state.
+ */
+export type NotificationListState = 'loading' | 'ready' | 'empty' | 'forbidden' | 'error';
 
 export interface NotificationItem {
   id: string;
@@ -51,7 +58,7 @@ export function useNotificationsList(limit = 50) {
   const status = (query.error as AxiosError | null)?.response?.status;
   const rows = query.data?.data ?? [];
 
-  let state: ListState;
+  let state: NotificationListState;
   let message = '';
   if (query.isLoading) {
     state = 'loading';

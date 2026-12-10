@@ -24,3 +24,15 @@ export * from './rule-engine.js';
 export * from './route-authorization.js';
 export * from './audit-trail.js';
 export * from './input-guard.js';
+
+// Tenant-scoped database access for services running with RLS enforced.
+export {
+  buildTenantSessionSql,
+  createTenantScopedClient,
+  currentTenantScope,
+  enterTenantScope,
+  runInTenantScope,
+  tenantScopeMiddleware,
+  type TenantScope,
+  type TenantScopedClientOptions,
+} from './tenant-scope.js';

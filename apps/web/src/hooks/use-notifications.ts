@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { AxiosError } from 'axios';
 import { apiClients } from '@/lib/api-client';
+import type { ListState } from '@/lib/use-bff';
 
 export interface NotificationItem {
   id: string;
@@ -34,6 +36,38 @@ export function useNotifications(limit = 5) {
       }),
     staleTime: 15_000,
   });
+}
+
+/**
+ * The list state the notifications screen renders, using the same vocabulary as
+ * useBffList: loading, ready, empty, forbidden, error.
+ *
+ * The screen used to read `data?.data ?? []`, so a dead notification service, a
+ * 403 and a genuinely quiet inbox all rendered the same bell and "No
+ * notifications yet". They are three different facts and this reports which one.
+ */
+export function useNotificationsList(limit = 50) {
+  const query = useNotifications(limit);
+  const status = (query.error as AxiosError | null)?.response?.status;
+  const rows = query.data?.data ?? [];
+
+  let state: ListState;
+  let message = '';
+  if (query.isLoading) {
+    state = 'loading';
+  } else if (query.isError) {
+    if (status === 401 || status === 403) {
+      state = 'forbidden';
+      message = 'You do not have permission to see notifications.';
+    } else {
+      state = 'error';
+      message = 'Couldn\'t reach the notification service.';
+    }
+  } else {
+    state = rows.length === 0 ? 'empty' : 'ready';
+  }
+
+  return { state, message, rows, refetch: query.refetch, isFetching: query.isFetching };
 }
 
 export function useUnreadNotificationsCount() {

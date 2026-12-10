@@ -1,10 +1,10 @@
 'use client';
 
 import { useState } from 'react';
-import { Bell, Check, CheckCheck, ExternalLink, RefreshCw } from 'lucide-react';
+import { Bell, Check, CheckCheck, ExternalLink, Lock, RefreshCw, TriangleAlert } from 'lucide-react';
 import Link from 'next/link';
 import {
-  useNotifications,
+  useNotificationsList,
   useMarkNotificationRead,
   useMarkAllNotificationsRead,
   type NotificationItem,
@@ -12,17 +12,44 @@ import {
 import { cn } from '@/lib/cn';
 import { formatDate } from '@/lib/format';
 
+/** The message a refused or failed write should show, from the axios error. */
+function writeFailureMessage(error: unknown): string {
+  const status = (error as { response?: { status?: number } } | null)?.response?.status;
+  if (status === 401 || status === 403) return 'You do not have permission to change notifications.';
+  const detail = (error as { response?: { data?: { error?: { message?: string } | string } } } | null)?.response
+    ?.data?.error;
+  if (typeof detail === 'string') return detail;
+  if (detail && typeof detail === 'object' && detail.message) return detail.message;
+  return 'That did not save. Try again.';
+}
+
 export default function NotificationsPage() {
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
+  const [writeError, setWriteError] = useState<string | null>(null);
   const limit = 50;
 
-  const { data, isLoading, refetch, isFetching } = useNotifications(limit);
+  const { state, message, rows, refetch, isFetching } = useNotificationsList(limit);
   const markRead = useMarkNotificationRead();
   const markAllRead = useMarkAllNotificationsRead();
 
-  const notifications = data?.data ?? [];
+  const notifications = rows;
   const filtered = filter === 'unread' ? notifications.filter((n) => !n.isRead) : notifications;
   const unreadCount = notifications.filter((n) => !n.isRead).length;
+
+  // A write the server refused must say so: before this, "Mark all read" did
+  // nothing visible on a 403 and the badge simply stayed put.
+  const markAll = () => {
+    setWriteError(null);
+    markAllRead.mutate(undefined, {
+      onError: (error) => setWriteError(writeFailureMessage(error)),
+    });
+  };
+  const markOne = (id: string) => {
+    setWriteError(null);
+    markRead.mutate(id, {
+      onError: (error) => setWriteError(writeFailureMessage(error)),
+    });
+  };
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-8">
@@ -47,7 +74,7 @@ export default function NotificationsPage() {
           </button>
           {unreadCount > 0 && (
             <button
-              onClick={() => markAllRead.mutate()}
+              onClick={markAll}
               disabled={markAllRead.isPending}
               className="flex items-center gap-1.5 rounded-lg border border-outline-variant bg-surface px-3 py-2 text-sm font-medium text-on-surface transition hover:bg-surface-container-low"
             >
@@ -57,6 +84,12 @@ export default function NotificationsPage() {
           )}
         </div>
       </div>
+
+      {writeError ? (
+        <div role="alert" className="mb-4 rounded-lg border border-error/30 bg-error/5 p-3 text-sm text-error">
+          {writeError}
+        </div>
+      ) : null}
 
       <div className="mb-4 flex gap-2 border-b border-outline-variant">
         {(['all', 'unread'] as const).map((tab) => (
@@ -75,9 +108,27 @@ export default function NotificationsPage() {
         ))}
       </div>
 
-      {isLoading ? (
+      {state === 'loading' ? (
         <div className="flex h-48 items-center justify-center text-on-surface-variant">Loading…</div>
-      ) : filtered.length === 0 ? (
+      ) : state === 'forbidden' ? (
+        <div className="flex h-48 flex-col items-center justify-center gap-2 text-on-surface-variant">
+          <Lock className="h-10 w-10 opacity-40" />
+          <p className="font-medium text-on-surface">You don&apos;t have permission to see notifications</p>
+          <p className="text-sm">Ask an administrator if your role should include them.</p>
+        </div>
+      ) : state === 'error' ? (
+        <div className="flex h-48 flex-col items-center justify-center gap-2 text-on-surface-variant">
+          <TriangleAlert className="h-10 w-10 opacity-40" />
+          <p className="font-medium text-on-surface-variant">{message}</p>
+          <p className="text-sm">This is not the same as having no notifications.</p>
+          <button
+            onClick={() => void refetch()}
+            className="mt-2 rounded-lg border border-outline-variant px-3 py-1.5 text-sm font-medium text-on-surface transition hover:bg-surface-container-low"
+          >
+            Try again
+          </button>
+        </div>
+      ) : state === 'empty' || filtered.length === 0 ? (
         <div className="flex h-48 flex-col items-center justify-center gap-2 text-on-surface-variant">
           <Bell className="h-10 w-10 opacity-40" />
           <p>{filter === 'unread' ? 'No unread notifications' : 'No notifications yet'}</p>
@@ -88,7 +139,7 @@ export default function NotificationsPage() {
             <NotificationRow
               key={n.id}
               notification={n}
-              onMarkRead={() => markRead.mutate(n.id)}
+              onMarkRead={() => markOne(n.id)}
             />
           ))}
         </ul>

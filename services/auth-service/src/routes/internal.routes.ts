@@ -1,22 +1,34 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { verifyInternalServiceToken } from '@nexus/service-utils';
 import type { AuthPrisma } from '../prisma.js';
 
 /**
  * Internal service-to-service routes for auth-service.
  *
  * These endpoints are NOT authenticated with an end-user JWT. They self-verify
- * the shared `x-service-token` (INTERNAL_SERVICE_TOKEN) header, mirroring the
- * pattern used by finance-service `internal-operations.routes.ts`
- * (`verifyServiceToken`). The shared `createService` bootstrap skips its global
+ * the shared `x-service-token` (INTERNAL_SERVICE_TOKEN) header through the one
+ * verifier every service uses, `packages/service-utils/src/internal-service-token.ts`.
+ * The shared `createService` bootstrap skips its global
  * JWT preHandler for `/api/v1/internal/*` requests that carry a valid service
  * token (see packages/service-utils/src/server.ts), so this in-route check is
  * the authoritative gate for these routes.
  */
 
 /**
- * Gate for the internal (docker-network-only) routes: an exact match of the shared
- * `x-service-token` against `INTERNAL_SERVICE_TOKEN`.
+ * Gate for the internal (docker-network-only) routes.
+ *
+ * It delegates to `verifyInternalServiceToken` in `@nexus/service-utils`, the one place
+ * `INTERNAL_SERVICE_TOKEN` is compared. That verifier accepts the current token and, while
+ * `INTERNAL_SERVICE_TOKEN_PREVIOUS` is set, the previous one as well, so a rotation runs as a
+ * sequence of deploys rather than a flag day; it compares in constant time; and it refuses
+ * when neither is configured.
+ *
+ * What stood here before: `req.headers['x-service-token'] === process.env.INTERNAL_SERVICE_TOKEN`,
+ * an exact match against the current token only. It made this service the one that 401'd every
+ * caller still presenting the previous token while the rest of the mesh accepted both. The
+ * comparison is gone; the history below stays, because the branch it describes got through
+ * review on the strength of a claim about another service that was not true.
  *
  * FAILS CLOSED. An unset `INTERNAL_SERVICE_TOKEN` refuses every request to these routes.
  * It used to `return true` in that case, on the reasoning that "these routes are not
@@ -45,9 +57,7 @@ import type { AuthPrisma } from '../prisma.js';
  * why the claim is corrected here rather than deleted.
  */
 export function verifyServiceToken(req: FastifyRequest): boolean {
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  if (!expected) return false;
-  return req.headers['x-service-token'] === expected;
+  return verifyInternalServiceToken(req.headers['x-service-token']);
 }
 
 const IdParam = z.object({ id: z.string().min(1) });

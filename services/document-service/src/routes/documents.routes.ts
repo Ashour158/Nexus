@@ -72,6 +72,42 @@ function sanitizeHtmlStrings(obj: unknown): unknown {
   return obj;
 }
 
+
+/**
+ * Map a finance quote row onto the template's shape.
+ *
+ * Exported because the internal quote-PDF route renders the same document from a quote
+ * it read through finance's internal surface; one mapping means the public page and the
+ * internal render cannot drift apart.
+ */
+export function quoteToTemplateData(q: Record<string, unknown>): QuoteData {
+  const lineItemsRaw = Array.isArray(q.lineItems) ? q.lineItems : [];
+  const lineItems = lineItemsRaw.map((x) => {
+    const row = x as Record<string, unknown>;
+    return {
+      name: String(row.productName ?? row.name ?? 'Item'),
+      description: typeof row.description === 'string' ? row.description : '',
+      qty: Number(row.quantity ?? 1),
+      unitPrice: String(row.unitPrice ?? '0'),
+      discount: String(row.discountPercent ?? row.discount ?? '0'),
+      total: String(row.total ?? '0'),
+    };
+  });
+  return {
+    quoteNumber: String(q.quoteNumber ?? 'Q-NA'),
+    name: String(q.name ?? 'Quote'),
+    validUntil: q.validUntil ? String(q.validUntil) : undefined,
+    currency: String(q.currency ?? 'USD'),
+    subtotal: String(q.subtotal ?? '0'),
+    discountAmount: String(q.discountAmount ?? q.discountTotal ?? '0'),
+    taxAmount: String(q.taxAmount ?? q.taxTotal ?? '0'),
+    total: String(q.total ?? '0'),
+    terms: typeof q.terms === 'string' ? q.terms : undefined,
+    notes: typeof q.notes === 'string' ? q.notes : undefined,
+    lineItems,
+  } satisfies QuoteData;
+}
+
 export async function registerDocumentsRoutes(app: FastifyInstance, prisma?: DocumentsRoutesPrisma) {
   app.post(
     '/api/v1/documents/quotes/:quoteId/pdf',
@@ -87,31 +123,7 @@ export async function registerDocumentsRoutes(app: FastifyInstance, prisma?: Doc
     }
     const quote = (await res.json()) as { data?: Record<string, unknown> };
     const q = (quote.data ?? {}) as Record<string, unknown>;
-    const lineItemsRaw = Array.isArray(q.lineItems) ? q.lineItems : [];
-    const lineItems = lineItemsRaw.map((x) => {
-      const row = x as Record<string, unknown>;
-      return {
-        name: String(row.productName ?? row.name ?? 'Item'),
-        description: typeof row.description === 'string' ? row.description : '',
-        qty: Number(row.quantity ?? 1),
-        unitPrice: String(row.unitPrice ?? '0'),
-        discount: String(row.discountPercent ?? row.discount ?? '0'),
-        total: String(row.total ?? '0'),
-      };
-    });
-    const html = renderQuoteHtml({
-      quoteNumber: String(q.quoteNumber ?? 'Q-NA'),
-      name: String(q.name ?? 'Quote'),
-      validUntil: q.validUntil ? String(q.validUntil) : undefined,
-      currency: String(q.currency ?? 'USD'),
-      subtotal: String(q.subtotal ?? '0'),
-      discountAmount: String(q.discountAmount ?? q.discountTotal ?? '0'),
-      taxAmount: String(q.taxAmount ?? q.taxTotal ?? '0'),
-      total: String(q.total ?? '0'),
-      terms: typeof q.terms === 'string' ? q.terms : undefined,
-      notes: typeof q.notes === 'string' ? q.notes : undefined,
-      lineItems,
-    } satisfies QuoteData);
+    const html = renderQuoteHtml(quoteToTemplateData(q));
     const pdf = await htmlToPdf(html);
     // GUARDED: persist to MinIO if configured; never block the PDF response.
     if (prisma) {

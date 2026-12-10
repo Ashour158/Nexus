@@ -2,6 +2,8 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { NexusError, ValidationError, verifyInternalServiceToken } from '@nexus/service-utils';
 import { htmlToPdf } from '../services/pdf.service.js';
+import { renderQuoteHtml } from '../services/templates/quote.template.js';
+import { quoteToTemplateData } from './documents.routes.js';
 
 /**
  * Internal (docker-network-only) HTML→PDF conversion.
@@ -15,6 +17,13 @@ import { htmlToPdf } from '../services/pdf.service.js';
  * `/api/v1/internal/*` requests carrying a valid `x-service-token`, so the check
  * below is the authoritative gate.
  */
+
+const QuotePdfParams = z.object({ quoteId: z.string().min(1) });
+
+function tenantFromHeaders(req: FastifyRequest): string {
+  const raw = req.headers['x-tenant-id'];
+  return typeof raw === 'string' ? raw.trim() : '';
+}
 
 const HtmlToPdfSchema = z.object({
   // Generous but bounded: a large report still fits well under this, while an
@@ -51,6 +60,60 @@ export async function registerInternalDocumentRoutes(app: FastifyInstance): Prom
         }
         reply.header('Content-Type', 'application/pdf');
         return reply.send(pdf);
+      });
+
+      /**
+       * Quote PDF for a caller with no user session — the public portal's download.
+       *
+       * Same renderer and template as the user route, but the quote is read through
+       * finance's internal revenue surface with this service's own mesh token and the
+       * caller's tenant header. The user route forwards a person's JWT to finance, which
+       * a portal has none of; posting a mesh token there got a 401 and surfaced to the
+       * customer as a broken download.
+       */
+      r.get('/internal/documents/quotes/:quoteId/pdf', async (request, reply) => {
+        if (!verifyServiceToken(request)) {
+          return reply.code(401).send({
+            success: false,
+            error: { code: 'UNAUTHORIZED', message: 'Invalid service token', requestId: request.id },
+          });
+        }
+        const tenantId = tenantFromHeaders(request);
+        if (!tenantId) {
+          return reply.code(400).send({
+            success: false,
+            error: { code: 'VALIDATION_ERROR', message: 'x-tenant-id header is required', requestId: request.id },
+          });
+        }
+        const params = QuotePdfParams.safeParse(request.params);
+        if (!params.success) throw new ValidationError('Invalid params', params.error.flatten());
+        const financeBase = process.env.FINANCE_SERVICE_URL ?? 'http://localhost:3002';
+        const res = await fetch(
+          `${financeBase}/api/v1/internal/revenue/quotes/${encodeURIComponent(params.data.quoteId)}`,
+          {
+            headers: {
+              'x-service-token': process.env.INTERNAL_SERVICE_TOKEN ?? '',
+              'x-tenant-id': tenantId,
+            },
+          }
+        );
+        if (!res.ok) {
+          request.log.error(
+            { quoteId: params.data.quoteId, status: res.status },
+            'quote PDF: finance refused the quote read'
+          );
+          return reply.code(502).send({
+            success: false,
+            error: {
+              code: 'QUOTE_READ_FAILED',
+              message: `Could not read the quote from finance (status ${res.status})`,
+              requestId: request.id,
+            },
+          });
+        }
+        const body = (await res.json()) as { data?: Record<string, unknown> };
+        const pdf = await htmlToPdf(renderQuoteHtml(quoteToTemplateData(body.data ?? {})));
+        return reply.header('content-type', 'application/pdf').send(pdf);
       });
     },
     { prefix: '/api/v1' }

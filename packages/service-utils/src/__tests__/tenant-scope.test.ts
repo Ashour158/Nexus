@@ -14,6 +14,7 @@ import {
   currentTenantScope,
   enterTenantScope,
   runInTenantScope,
+  withPinnedSetting,
 } from '../tenant-scope.js';
 
 interface Recorded {
@@ -155,5 +156,49 @@ describe('tenant scope', () => {
       /no tenant in scope/
     );
     expect(recorded.transactions).toBe(0);
+  });
+
+  /**
+   * THE REGRESSION THIS EXISTS FOR: a public surface has no tenant to bind until
+   * it has read the row its pin admits. If a pinned lookup is handed the scoped
+   * client, the client refuses to open a transaction and the link fails for every
+   * anonymous visitor — with no policy-level symptom, because no statement is
+   * ever sent. Handing the helper the scoped client must still work.
+   */
+  describe('withPinnedSetting', () => {
+    it('sets the pin and returns the row with no tenant in scope, given the scoped client', async () => {
+      const recorded: Recorded = { statements: [], delegateCalls: [], transactions: 0 };
+      const scoped = createTenantScopedClient(fakePrisma(recorded));
+
+      const row = await withPinnedSetting(scoped, 'app.csat_token', 'tok-1', (tx) =>
+        tx.probe.findMany({ where: { token: 'tok-1' } })
+      );
+
+      expect(row).toBeTruthy();
+      expect(recorded.statements[0]).toContain('set_config');
+      // It went through the raw client's transaction, not the scoped client's.
+      expect(recorded.transactions).toBe(1);
+    });
+
+    it('works the same way when it is handed the raw client', async () => {
+      const recorded: Recorded = { statements: [], delegateCalls: [], transactions: 0 };
+      const raw = fakePrisma(recorded);
+
+      const row = await withPinnedSetting(raw, 'app.deal_room_slug', 'slug-1', (tx) =>
+        tx.probe.findMany({ where: { slug: 'slug-1' } })
+      );
+
+      expect(row).toBeTruthy();
+      expect(recorded.statements[0]).toContain('set_config');
+    });
+
+    it('still refuses an ordinary transaction on the scoped client with no tenant', async () => {
+      const recorded: Recorded = { statements: [], delegateCalls: [], transactions: 0 };
+      const scoped = createTenantScopedClient(fakePrisma(recorded));
+
+      await expect(scoped.$transaction(async (tx: any) => tx.probe.findMany({}))).rejects.toThrow(
+        /no tenant in scope/
+      );
+    });
   });
 });

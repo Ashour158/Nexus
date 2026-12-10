@@ -32,12 +32,9 @@
 #   datamodel-drift       The chain builds, but the database and the datamodel
 #                         disagree. Fix: a new migration, never a deletion.
 #
-# allowlist-count: 3
+# allowlist-count: 0
 
 # ─── duplicate-baseline ─────────────────────────────────────────────────────
-document-service|duplicate-baseline|0_init|in-stack|relation Document already exists; delete 0_init
-email-sync-service|duplicate-baseline|0_init|in-stack|relation EmailConnection already exists; delete 0_init
-storage-service|duplicate-baseline|0_init|in-stack|relation FileAttachment already exists; delete 0_init
 
 # ─── superseded-migration ───────────────────────────────────────────────────
 

@@ -1142,11 +1142,32 @@
       "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
     },
     {
-      "category": "unsupported",
+      "category": "unconsumed",
       "service": "crm-service",
-      "event": "'records.bulk.reassigned'",
-      "topic": "reassignTopicFor(entity)",
-      "reason": "The bulk-reassign publisher resolves its topic at run time from the event catalogue (topicsForEvent), so the static scan cannot enumerate it. The topic is constrained by the catalogue entry and asserted in the use-case test."
+      "event": "records.bulk.reassigned",
+      "topic": "nexus.crm.contacts",
+      "reason": "Bulk reassignment is published on the record domain topic so a consumer can subscribe per domain; no consumer exists yet."
+    },
+    {
+      "category": "unconsumed",
+      "service": "crm-service",
+      "event": "records.bulk.reassigned",
+      "topic": "nexus.crm.accounts",
+      "reason": "Bulk reassignment is published on the record domain topic so a consumer can subscribe per domain; no consumer exists yet."
+    },
+    {
+      "category": "unconsumed",
+      "service": "crm-service",
+      "event": "records.bulk.reassigned",
+      "topic": "nexus.crm.deals",
+      "reason": "Bulk reassignment is published on the record domain topic so a consumer can subscribe per domain; no consumer exists yet."
+    },
+    {
+      "category": "unconsumed",
+      "service": "crm-service",
+      "event": "records.bulk.reassigned",
+      "topic": "nexus.crm.leads",
+      "reason": "Bulk reassignment is published on the record domain topic so a consumer can subscribe per domain; no consumer exists yet."
     }
   ]
 }

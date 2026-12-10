@@ -179,3 +179,26 @@ CREATE DATABASE nexus_campaign;
 GRANT ALL PRIVILEGES ON DATABASE nexus_campaign TO nexus;
 \c nexus_campaign;
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+-- Databases that services connect to but that were never provisioned here.
+-- Without these, notification-service, search-service and analytics-service
+-- crash-loop on a fresh volume (Prisma P1003: database does not exist).
+\c postgres;
+CREATE DATABASE nexus_notification;
+GRANT ALL PRIVILEGES ON DATABASE nexus_notification TO nexus;
+\c nexus_notification;
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+\c postgres;
+CREATE DATABASE nexus_search;
+GRANT ALL PRIVILEGES ON DATABASE nexus_search TO nexus;
+\c nexus_search;
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+\c postgres;
+CREATE DATABASE nexus_analytics;
+GRANT ALL PRIVILEGES ON DATABASE nexus_analytics TO nexus;
+\c nexus_analytics;
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+\c postgres;

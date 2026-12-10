@@ -1,7 +1,7 @@
 # Nexus — Go-Live Checklist
 
-Pre-launch sign-off for the Nexus CRM production deployment (DigitalOcean droplet
-`$NEXUS_HOST`, `/opt/nexus`, `docker-compose.yml`, branch `fix/local-boot`).
+Pre-launch sign-off for the Nexus CRM production deployment (Linux VPS
+`$NEXUS_HOST`, `$NEXUS_DIR`, `docker-compose.yml`, branch `fix/local-boot`).
 
 The host address is deliberately not recorded here. It lives in the operator's
 private runbook and in DNS; a public document is not the place for a live target.
@@ -33,8 +33,8 @@ dependency). Do not sign off while any launch-blocker (§8) is OPEN.
 
 ## 2. Data
 
-- [ ] **Backups scheduled + verified** — `scripts/backup.sh` (pg_dump all DBs → `/opt/nexus/backups/`, 14-dump retention) installed as the 03:15 UTC cron per PRODUCTION.md §2; confirm `crontab -l` shows it and a test restore succeeds. ⬜
-- [ ] **Backups copied off-box** — droplet-local dumps do not survive host loss; `rclone`/`aws s3 cp` to object storage (PRODUCTION.md §8). ⬜
+- [ ] **Backups scheduled + verified** — `scripts/nexus-backup.sh` installed as the 03:15 UTC systemd timer (`sudo sh scripts/install-backup-timer.sh`), a restore drill report exists in `/var/log/nexus/`, and `scripts/check-backup-freshness.sh` exits 0. ⬜
+- [ ] **Backups copied off-box** — host-local dumps do not survive host loss; `rclone`/`aws s3 cp` to object storage (PRODUCTION.md §8). ⬜
 - [ ] **Migrations applied** — `scripts/migrate-all.sh` / `make db-migrate` run against all 30 per-service DBs; `prisma migrate deploy` history clean. ⬜
 - [x] **Recycle-Bin restore is non-destructive** — verify MOD-RecycleBin-05 patched (restore must clear `deletedAt`, not permanently drop the record). ✅ FIXED (d20d462, deployed): restore calls owning-service restore, verified round-trip.
 - [ ] **Deal↔Account delete cascade reviewed** — `onDelete:Cascade` mass-delete hazard (DI-05); confirm reparent/Restrict behavior before any bulk/GDPR account delete. ⬜
@@ -52,7 +52,7 @@ dependency). Do not sign off while any launch-blocker (§8) is OPEN.
 
 ## 4. Scaling / DR
 
-- [ ] **Single-node caveat acknowledged** — no HA/failover; droplet loss = outage until restore. Box shows transient contention under concurrent load; keep pilot concurrency low (≤2 heavy testers) or scale the droplet / add a `web`/`crm` replica. ⬜
+- [ ] **Single-node caveat acknowledged** — no HA/failover; host loss = outage until restore. Box shows transient contention under concurrent load; keep pilot concurrency low (≤2 heavy testers) or scale the host / add a `web`/`crm` replica. ⬜
 - [ ] **DR runbook validated** — restore procedure + full-host-loss steps in [PRODUCTION.md §8](./PRODUCTION.md) walked through once. RPO ≈ 24h (nightly dumps), RTO depends on prebuilt images. ⬜
 - [x] **Event backbone recovery** — outbox-relay drains queued Postgres `outbox` events to Kafka on restart (no domain-event loss on Kafka outage). ✅
 - [ ] **ClickHouse rebuild path confirmed** — analytics read-model is rebuildable via `POST /api/v1/analytics/admin/rebuild` after a restore. ⬜
@@ -76,7 +76,7 @@ dependency). Do not sign off while any launch-blocker (§8) is OPEN.
 
 ## 7. External Dependency (BLOCKED)
 
-- [ ] 🚧 **TLS + domain cutover** — **blocked until a hostname is provisioned.** No hostname exists yet. Caddy prod profile is staged and ready: point an A record at the droplet, set `DOMAIN=` in `.env`, then `docker compose --profile prod up -d caddy` (auto Let's Encrypt, HSTS). Until then the app is reachable only as plain HTTP on the host's port 3100 and **must not be exposed publicly**. See [PRODUCTION.md §1](./PRODUCTION.md) and [docs/runbooks/DEMO-ENV.md](./docs/runbooks/DEMO-ENV.md). This is the one hard external blocker to a public launch. 🚧
+- [ ] 🚧 **TLS + domain cutover** — **blocked until a hostname is provisioned.** No hostname exists yet. Caddy prod profile is staged and ready: point an A record at the host, set `DOMAIN=` in `.env`, then `docker compose --profile prod up -d caddy` (auto Let's Encrypt, HSTS). Until then the app is reachable only as plain HTTP on the host's port 3100 and **must not be exposed publicly**. See [PRODUCTION.md §1](./PRODUCTION.md) and [docs/runbooks/DEMO-ENV.md](./docs/runbooks/DEMO-ENV.md). This is the one hard external blocker to a public launch. 🚧
 
 ---
 

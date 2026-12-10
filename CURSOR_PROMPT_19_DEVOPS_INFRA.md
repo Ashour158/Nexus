@@ -393,7 +393,7 @@ jobs:
           port: ${{ secrets.DEPLOY_PORT || 22 }}
           script: |
             set -e
-            cd /opt/nexus
+            cd /srv/nexus
             echo "Pulling latest code..."
             git fetch origin main
             git reset --hard origin/main

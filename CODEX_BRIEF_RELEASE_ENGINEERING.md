@@ -175,7 +175,7 @@ cd packages/service-utils   && npx vitest run     # 13 tenant-isolation tests mu
 ```
 Note: `collect` times in this repo are slow (~2 min/suite). That is normal, not a hang.
 
-Windows/Git Bash environment. Shell scripts under `scripts/` run on the Linux droplet, so
+Windows/Git Bash environment. Shell scripts under `scripts/` run on the Linux host, so
 keep them POSIX `sh`-compatible.
 
 ---

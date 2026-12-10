@@ -1,0 +1,274 @@
+# Production deploy runbook
+
+One command deploys Nexus to the production host. This runbook says what has to
+exist on the host first, what the command does, how to rehearse it, and what to
+do when it fails.
+
+The target is not fixed. `scripts/prod/target.sh` is the one place that decides
+what the stack looks like (`vps` by default, `managed` for a platform that
+provides the data services), and everything here follows from it. To provision a
+fresh host from nothing, read [PROVISION.md](./PROVISION.md) instead: it is the
+one-pager. This document is the reference for what the deploy does and how to
+operate it afterwards.
+
+For total host loss, see [DISASTER_RECOVERY.md](./DISASTER_RECOVERY.md).
+
+---
+
+## 1. What the host must have before the first run
+
+Nothing here is in the repository, and nothing here can be created by the deploy
+script itself. This is the real go-live checklist.
+
+| # | Requirement | Why | Check |
+|---|---|---|---|
+| 1 | Docker Engine + Compose v2.20 or newer | `up --wait` and `ps --format json` need it | `docker compose version` |
+| 2 | A git clone of this repo anywhere (`$NEXUS_DIR`) | scripts resolve the repo from their own location | `ls $NEXUS_DIR/docker-compose.yml` |
+| 3 | `/etc/nexus/prod.env`, mode 0600, outside the repo | every secret the stack needs; a tracked `.env` gets clobbered by `git reset` | `sudo scripts/prod/deploy.sh --dry-run` |
+| 4 | 10 GB free on the Docker data root | image pulls plus the pre-deploy snapshot | `df -h /var/lib/docker` |
+| 5 | The release images in the registry, **or** a decision to build on the host | the deploy refuses to start a release it cannot fully pull | `--images registry` / `--images build` |
+| 6 | DNS for `DOMAIN` pointing at this host | the health gate proves the public edge answers | `dig +short $DOMAIN` |
+| 7 | Ports 80 and 443 free (vps target only) | caddy binds them | `ss -ltnp \| grep -E ':(80\|443)'` |
+
+Optional but required for the full production story:
+
+| # | Requirement | Why |
+|---|---|---|
+| 8 | `age` + `sops` on the host, and the age private key at `/root/.config/sops/age/nexus-prod-keys.txt` | only needed to *decrypt* `/etc/nexus/prod.env` from the committed SOPS bundle, or to re-encrypt it for recovery |
+| 8b | `NEXUS_TARGET_KIND` and, for `managed`, `deploy/target-managed.yml` | says whether this host runs the data services or points at a platform | `sudo scripts/prod/deploy.sh --dry-run` prints the target |
+| 9 | An alert webhook (`ALERT_WEBHOOK_URL`) | without it Alertmanager starts but delivers nowhere |
+| 10 | `rclone` remote + `age` recipient for backups | the nightly backup uploads off-host and refuses to run without them |
+| 11 | A restore drill report | a backup nobody restored is unproven |
+
+### 1a. Fastest path to a deployable host (no SOPS yet)
+
+```sh
+cd $NEXUS_DIR
+sudo scripts/prod/secrets-init.sh --domain crm.example.com --public-ip $NEXUS_HOST
+```
+
+It generates strong random values with `openssl`, writes `/etc/nexus/prod.env`
+mode 0600 outside the repository, and prints the path and key names. It never
+prints a secret value. If `DOMAIN` is the only thing you know, pass only that.
+
+Keep a recovery copy so a replacement host can be rebuilt (optional, recommended):
+
+```sh
+cd $NEXUS_DIR
+cp /etc/nexus/prod.env ./secrets/prod.env
+scripts/sops-encrypt.sh secrets/prod.env secrets/prod.env.sops.env   # needs an age recipient in .sops.yaml
+rm -f ./secrets/prod.env
+git add .sops.yaml secrets/prod.env.sops.env && git commit -m "chore(secrets): encrypted prod bundle"
+```
+
+### 1b. Host with a SOPS bundle
+
+```sh
+sudo install -d -m 700 /root/.config/sops/age /etc/nexus
+sudo install -m 600 nexus-prod-keys.txt /root/.config/sops/age/nexus-prod-keys.txt
+cd $NEXUS_DIR
+sudo SOPS_AGE_KEY_FILE=/root/.config/sops/age/nexus-prod-keys.txt \
+  scripts/sops-decrypt.sh secrets/prod.env.sops.env /etc/nexus/prod.env
+```
+
+`sops-decrypt.sh` refuses to write inside the repository, rejects placeholder
+values, and writes atomically at mode 0600.
+
+---
+
+## 2. Rehearse before you deploy
+
+```sh
+cd $NEXUS_DIR
+sudo scripts/prod/deploy.sh --dry-run
+```
+
+Every check in the dry run is read-only. It reads git, the registry, the running
+containers and the database, and changes nothing on the host. It reports each
+check as `ok`, `warn`, `FAIL` or `skip`, then a summary. `FAIL` means a real run
+would refuse to start, so the first real run is never the first time you learn
+what is missing.
+
+What it verifies:
+
+- docker present, daemon reachable, compose version new enough
+- free disk and inodes on the Docker data root
+- not inside a broken clone; no tracked `.env`; no tracked plaintext secrets
+- runtime dotenv exists, is outside the repo, is mode 0600, has no CRLF or
+  duplicate keys, and has real (non-placeholder) values for the critical secrets
+- `docker compose config` renders, and no critical variable is unset
+- every image for the target tag exists in the registry (or every Dockerfile
+  exists in build mode)
+- every database the compose file connects to exists on the server
+- the last known-good release is recorded, and how many services are running
+- age of the newest backup artifact
+- something is listening on 80/443
+
+---
+
+## 3. Deploy
+
+```sh
+cd $NEXUS_DIR
+sudo scripts/prod/deploy.sh
+```
+
+It prints the plan and asks you to type `deploy`. For automation, add `--yes`.
+
+What it does, in order, stopping at the first failure:
+
+1. **preflight** (as above). A failure here changes nothing.
+2. **lock**. Refuses to run while another deploy or rollback holds the lock.
+3. **snapshot**. `pg_dump` every database to
+   `/var/backups/nexus/snapshots/pg-pre-deploy-<utc>/`, then restores each dump
+   into a scratch database and records the per-table row counts. A dump that
+   cannot be restored fails the deploy before anything is migrated.
+4. **migrate**. `prisma migrate deploy` per service, inside the service's own
+   image, with the repository's migrations bind-mounted read-only. No Node or
+   pnpm is needed on the host. Missing databases are created first. A service
+   whose database already has tables but no migration history stops the deploy
+   with the exact baseline command (Prisma P3005).
+5. **alert routing**. Renders the Alertmanager config with real credentials when
+   `ALERT_WEBHOOK_URL` is set, so alerts actually deliver.
+6. **images**. `docker compose pull` for the whole stack (or `build` with
+   `--images build`).
+7. **start**. `docker compose up -d --wait --wait-timeout <timeout> --remove-orphans`.
+8. **health gate**. Every service running and passing its own container
+   healthcheck, then a real request to the public edge that must return 200.
+9. **record**. Writes the release to `.nexus-last-good` and appends to
+   `releases.log`, which is what rollback reads.
+10. **evidence**. Writes `/var/log/nexus/deploy-<utc>.json` with the tag, commit,
+    image list, timings, snapshot path and outcome.
+
+If step 7 or 8 fails, the deploy rolls back to the last known-good release by
+itself, then exits non-zero. If there is no known-good release yet (first ever
+deploy), it says so and prints the recovery options instead of pretending.
+
+### Database order
+
+The deploy does these in order and stops at the first failure:
+
+1. migrations, as the owning role (`POSTGRES_USER`);
+2. `scripts/db/apply-rls.sh` — installs the tenant policies, creates the
+   non-owner `nexus_app` role, sets its password from `POSTGRES_APP_PASSWORD`
+   and verifies the catalog, failing the deploy if the result is not what it
+   claims. It needs `psql` on the host (`provision.sh` installs
+   `postgresql-client`) and one `--database` owner URL per database, which the
+   deploy derives from the rendered compose config. A missing script stops the
+   deploy unless `NEXUS_ALLOW_MISSING_RLS=1` (throwaway hosts only);
+3. `docker compose up`.
+
+Policies are installed but not FORCE'd by default. `NEXUS_RLS_ENFORCE=1` passes
+`--enforce`, which is correct only once every tenant route sets
+`app.current_tenant_id` inside its own transaction. Until then the app role is a
+non-owner with no policies enforced, so isolation is application-level only.
+
+The application connects as `POSTGRES_APP_USER` (`nexus_app`). That role is not
+a superuser and owns no tables, which is what makes the policies apply.
+
+### Useful flags
+
+| Flag | Use |
+|---|---|
+| `--dry-run` | full rehearsal, no changes |
+| `--yes` | no interactive confirmation |
+| `--tag <ref>` | deploy a specific image tag (default: HEAD commit) |
+| `--images build` | build images on this host instead of pulling |
+| `--skip-backup` | skip the pre-deploy snapshot (records that it did) |
+| `--skip-migrations` | only for re-running an already-migrated release |
+| `--no-rollback` | do not roll back automatically on failure |
+| `--timeout <s>` | health wait budget, default 600 |
+
+---
+
+## 4. Rollback
+
+Automatic on a failed start or a failed health gate. Manual:
+
+```sh
+cd $NEXUS_DIR
+sudo scripts/prod/rollback-drill.sh            # is the recorded target still deployable?
+sudo scripts/rollback.sh                       # do it
+```
+
+`rollback-drill.sh` checks that the recorded release still parses, that its tag
+is safe, that every image for that tag is still in the registry, and that compose
+renders at that tag. It touches nothing. `scripts/rollback.sh` performs the
+rollback, then verifies with the same health gate the deploy uses.
+
+A rollback restores code. It does not undo migrations. That is what the
+pre-deploy snapshot is for:
+
+```sh
+scripts/db/pg-restore-drill.sh --dir /var/backups/nexus/snapshots/pg-pre-deploy-<utc>
+```
+
+Run the drill first. It restores into scratch databases and compares row counts
+with the manifest, so you find out the snapshot is good before you point
+production at it.
+
+---
+
+## 5. Backups and restore proof
+
+| Job | Schedule | Command | Proof it ran |
+|---|---|---|---|
+| Nightly full backup (Postgres, ClickHouse, Meilisearch, MinIO), age-encrypted, uploaded off-host | daily 03:15 UTC | `scripts/nexus-backup.sh` | artifact in `/var/backups/nexus/nexus-backup-*.tar.age` and off-host |
+| Pre-deploy Postgres snapshot, verified by restore | every deploy | `scripts/db/pg-backup.sh --label pre-deploy` | `snapshots/pg-pre-deploy-*/manifest.json` |
+| Weekly restore drill, both artifact kinds | Sunday 04:30 UTC | `scripts/prod/backup-verify.sh` | `/var/log/nexus/backup-verify-*.json` |
+| Freshness check, alerts when anything is stale | hourly | `scripts/check-backup-freshness.sh` | Alertmanager `NexusBackupStale` / `NexusRestoreDrill*` |
+
+Install the schedules once:
+
+```sh
+sudo sh scripts/install-backup-timer.sh        # nightly encrypted backup
+sudo sh scripts/install-backup-verify-timer.sh # weekly restore drill
+sudo sh scripts/install-health-monitor.sh      # 5-min health, hourly freshness
+```
+
+Each installer runs a preflight before it schedules anything, so a timer that
+would fail immediately is not installed.
+
+Run a drill by hand any time:
+
+```sh
+sudo scripts/prod/backup-verify.sh             # newest nightly artifact + newest snapshot
+sudo scripts/db/pg-restore-drill.sh            # Postgres snapshot only, fast
+```
+
+---
+
+## 6. Health and error visibility
+
+| Layer | What it shows | Where |
+|---|---|---|
+| Container healthchecks | per-service `/health` | `docker compose ps` |
+| Scheduled health check | every service, posts to the alert webhook on failure | `scripts/run-healthcheck.sh`, `nexus-healthcheck.timer` (5 min) |
+| Deploy health gate | container health plus a real public request | `scripts/prod/health-gate.sh` |
+| Metrics | request rate, 5xx ratio, p95 latency, CPU, event-loop lag | Prometheus `nexus-services` job |
+| Alerts | service down, 5xx rate, latency, restart loop, all-targets-down, scrape-targets-missing, watchdog | `infrastructure/prometheus/rules/*.yml` |
+| Delivery | webhook, optional Slack and PagerDuty | `scripts/prod/render-alertmanager.sh` |
+| Logs | container logs, off-host evidence export | `scripts/export-observability-evidence.sh`, `nexus-observability-export.timer` |
+
+The watchdog alert (`NexusWatchdog`) fires forever on purpose. Route it to a
+dead-man's switch: if it stops arriving, alerting is broken, not quiet.
+
+---
+
+## 7. Known limits at go-live
+
+These are real and should be stated, not hidden:
+
+- **Single host.** The app and Postgres share one host. That is one point of
+  failure and roughly two concurrent users of headroom. Managed Postgres with
+  PITR is the fix; see [STAGING.md](../STAGING.md) section 2.
+- **Migrations are forward-only.** There are no down migrations. Rolling back
+  code across a schema change requires restoring the pre-deploy snapshot.
+- **The first deploy on an existing volume may need a baseline.** If production
+  was built with `prisma db push`, the migrate step stops with Prisma P3005 and
+  prints the exact `baseline-cutover.sh` command. That is deliberate: silently
+  marking migrations applied is how you lose a schema change.
+- **Alerting delivery depends on `ALERT_WEBHOOK_URL`.** Without it the stack runs
+  and the watchdog fires into a local sink. The deploy warns, it does not block.
+- **The GitHub Actions deploy path needs repo secrets.** The operator path above
+  does not. With no `SSH_*` secrets the workflow is a green no-op.

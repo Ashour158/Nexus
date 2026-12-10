@@ -12,6 +12,12 @@ FROM deps AS builder
 COPY apps/web/ ./apps/web/
 COPY packages/ ./packages/
 ENV NEXT_TELEMETRY_DISABLED=1
+# `next build` over 173 routes needs more than 2.5 GB of heap. Under the default
+# limit the build dies three ways: V8 ineffective mark-compact at ~1.68 GB RSS,
+# the kernel OOM-killing it, or SIGABRT. The code is fine; it is the bundling and
+# static-generation step. 4096 is the working figure, so any host or runner that
+# builds this image needs at least 4 GB free.
+ENV NODE_OPTIONS=--max-old-space-size=4096
 # Point the browser at the same-origin BFF proxy paths (see next.config rewrites).
 # NEXT_PUBLIC_* are inlined at build time, so they must be set before `next build`.
 ENV NEXT_PUBLIC_AUTH_URL=/bff/auth \

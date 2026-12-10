@@ -1,14 +1,26 @@
 # Nexus Production Cutover Runbook
 
-Production is a single DigitalOcean droplet running Docker Compose. Always use
-both Compose files and the prod profile for production commands:
+Production runs on a single Linux host with Docker Compose. To build that host
+from nothing, follow [docs/runbooks/PROVISION.md](./docs/runbooks/PROVISION.md):
+install, set the runtime dotenv, then one command. The target is chosen in one
+place, `scripts/prod/target.sh` (`vps` by default, `managed` for a platform that
+provides the data services), so this document describes the `vps` shape.
+
+Every command below that needs the host address uses `$NEXUS_HOST`. Set it once
+per shell; it is your host's address, not something this repository knows:
+
+```sh
+export NEXUS_HOST=<your host or IP>
+```
+
+Always use both Compose files and the prod profile for production commands:
 
 ```sh
 docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile prod ...
 ```
 
 This repo contains no real production credentials. The host, DNS, firewall, TLS,
-backup, and decrypt steps below must be run by an operator on the droplet or from
+backup, and decrypt steps below must be run by an operator on the host or from
 an external machine as noted.
 
 ## Launch Readiness
@@ -22,26 +34,45 @@ Before cutover, work the pre-launch sign-off:
 - [ARCHITECTURE_RISKS.md](./ARCHITECTURE_RISKS.md) - honest single-host
   topology, residual risks, and phased HA targets.
 - [docs/runbooks/DISASTER_RECOVERY.md](./docs/runbooks/DISASTER_RECOVERY.md) -
-  total droplet loss recovery sequence.
+  total host loss recovery sequence.
 
-The host address is not recorded in this repository. Confirm the current droplet
-address in the DigitalOcean console and confirm DNS points at it before running
+The host address is not recorded in this repository. Confirm the current host
+address in the provider's console and confirm DNS points at it before running
 any procedure here; several older documents named addresses that were never
 verified against the provider. Read the address from the operator's private
 runbook, not from git.
+
+## 0. The one-command deploy
+
+Everything in this document can be driven from one script once the host has its
+runtime dotenv. Read
+[docs/runbooks/PRODUCTION_DEPLOY.md](./docs/runbooks/PRODUCTION_DEPLOY.md) for
+what the host needs first, then:
+
+```sh
+cd $NEXUS_DIR
+sudo scripts/prod/deploy.sh --dry-run   # rehearse: every check, no changes
+sudo scripts/prod/deploy.sh             # snapshot, migrate, pull, start, verify, record
+```
+
+The deploy takes a verified Postgres snapshot before migrations, applies
+migrations inside the service images, pulls the release, waits for every
+container healthcheck, proves the public edge answers, records the release as
+known-good, and rolls back by itself if the start or the health gate fails.
+Sections 1 to 10 below remain the reference for the individual steps it drives.
 
 ## 1. DNS and Caddy Cutover
 
 Prerequisites:
 
 - A real production hostname in `DOMAIN`.
-- An A record for `DOMAIN` pointing at the confirmed droplet public IP.
+- An A record for `DOMAIN` pointing at the confirmed host public IP.
 - A decrypted runtime dotenv outside the repo, for example `/etc/nexus/prod.env`.
 
-Cutover from the droplet:
+Cutover from the host:
 
 ```sh
-cd /opt/nexus
+cd $NEXUS_DIR
 export ENV_FILE=/etc/nexus/prod.env
 docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file "$ENV_FILE" --profile prod pull
 docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file "$ENV_FILE" --profile prod up -d
@@ -59,17 +90,17 @@ needed for portal links, callbacks, or similar flows, set it before building the
 
 ## 2. External Edge Verification
 
-Run the hostname verifier from a machine outside the droplet network after DNS
+Run the hostname verifier from a machine outside the host network after DNS
 has propagated:
 
 ```sh
-DOMAIN=crm.example.com PUBLIC_IP=203.0.113.10 sh scripts/ssl-check.sh
+DOMAIN=crm.example.com PUBLIC_IP=$NEXUS_HOST sh scripts/ssl-check.sh
 ```
 
 or:
 
 ```sh
-sh scripts/ssl-check.sh --domain crm.example.com --public-ip 203.0.113.10
+sh scripts/ssl-check.sh --domain crm.example.com --public-ip $NEXUS_HOST
 ```
 
 The script verifies DNS, hostname TLS with SNI and chain verification, HTTPS
@@ -87,7 +118,7 @@ The negative probe list intentionally excludes 80/443 and includes:
 Docker-published ports can bypass UFW, so Docker port protection primarily comes
 from Compose loopback bindings. UFW is still the host edge policy.
 
-From the droplet, after confirming the SSH session terminates on server port 22:
+From the host, after confirming the SSH session terminates on server port 22:
 
 ```sh
 sudo sh scripts/ufw-edge.sh
@@ -127,11 +158,11 @@ loopback-only or internal Docker-network ports.
 Loopback services are reachable for operators with SSH tunnels:
 
 ```sh
-ssh -L 3034:127.0.0.1:3034 root@203.0.113.10   # Grafana
-ssh -L 9090:127.0.0.1:9090 root@203.0.113.10   # Prometheus
-ssh -L 9093:127.0.0.1:9093 root@203.0.113.10   # Alertmanager
-ssh -L 8080:127.0.0.1:8080 root@203.0.113.10   # Keycloak
-ssh -L 8001:127.0.0.1:8001 root@203.0.113.10   # Kong admin
+ssh -L 3034:127.0.0.1:3034 root@$NEXUS_HOST   # Grafana
+ssh -L 9090:127.0.0.1:9090 root@$NEXUS_HOST   # Prometheus
+ssh -L 9093:127.0.0.1:9093 root@$NEXUS_HOST   # Alertmanager
+ssh -L 8080:127.0.0.1:8080 root@$NEXUS_HOST   # Keycloak
+ssh -L 8001:127.0.0.1:8001 root@$NEXUS_HOST   # Kong admin
 ```
 
 Use `localhost:<local-port>` in the browser after opening the tunnel.
@@ -143,21 +174,24 @@ deployment. Their host ports are loopback-only, so use SSH tunnels or `docker
 exec` for operator access rather than public URLs.
 
 ```sh
-ssh -L 3034:127.0.0.1:3034 root@203.0.113.10
-ssh -L 9090:127.0.0.1:9090 root@203.0.113.10
+ssh -L 3034:127.0.0.1:3034 root@$NEXUS_HOST
+ssh -L 9090:127.0.0.1:9090 root@$NEXUS_HOST
 ```
 
 Uptime health check:
 
 ```sh
-bash /opt/nexus/scripts/healthcheck.sh
+sudo sh $NEXUS_DIR/scripts/install-health-monitor.sh   # 5-min health + hourly backup freshness
+bash $NEXUS_DIR/scripts/run-healthcheck.sh             # run it once now
 ```
 
-Schedule with alerting after the host path and webhook are confirmed:
-
-```sh
-( crontab -l 2>/dev/null; echo '*/5 * * * * HEALTHCHECK_WEBHOOK=https://hooks.slack.com/... bash /opt/nexus/scripts/healthcheck.sh >> /var/log/nexus-health.log 2>&1' ) | crontab -
-```
+`install-health-monitor.sh` installs `nexus-healthcheck.timer` and
+`nexus-backup-freshness.timer`, and runs a preflight before scheduling so a timer
+that would fail immediately is never installed. The webhook comes from
+`ALERT_WEBHOOK_URL` in the runtime dotenv or from
+`/etc/nexus/healthcheck-webhook` (mode 0600), so it never has to be written into
+a unit file or this repository. Do not use the old crontab snippet: it put the
+webhook URL in the crontab and in shell history.
 
 The exact healthy count can change as services are added or removed; treat a
 non-zero exit and DOWN list as the actionable signal.
@@ -191,7 +225,7 @@ rm -f secrets/prod.env
 Commit `.sops.yaml` and `secrets/prod.env.sops.env`. Do not commit plaintext
 dotenv files or age private keys.
 
-On the droplet, install the age private key outside the repo and decrypt
+On the host, install the age private key outside the repo and decrypt
 atomically to the runtime env file:
 
 ```sh
@@ -213,7 +247,7 @@ Recipient/key rotation:
 2. Add the new public recipient to `.sops.yaml` as a comma-separated recipient
    while keeping the old recipient.
 3. Run `sops updatekeys -y secrets/prod.env.sops.env`.
-4. Install the new private key on the droplet and verify decrypt works.
+4. Install the new private key on the host and verify decrypt works.
 5. Remove the old recipient, run `sops updatekeys -y` again, then remove the old
    private key from hosts and CI.
 
@@ -235,14 +269,14 @@ Generate strong values with `openssl rand -base64 48`.
 ## 8. Backups and Disaster Recovery
 
 Production backups are serialized, fail-loud, age-encrypted, and must upload to
-an off-host rclone prefix. A droplet-local artifact alone is failure. The
+an off-host rclone prefix. A host-local artifact alone is failure. The
 workflow captures every non-template managed Postgres database through direct
 `BACKUP_PGHOST`/`BACKUP_PGPORT` credentials, ClickHouse application tables,
 Meilisearch dumps, and every MinIO bucket/object. Do not use PgBouncer port
 `6432` for backup, DDL, or restore.
 
 ```sh
-cd /opt/nexus
+cd $NEXUS_DIR
 ENV_FILE=/etc/nexus/prod.env sh scripts/nexus-backup.sh --preflight
 ENV_FILE=/etc/nexus/prod.env BACKUP_AGE_IDENTITY_FILE=/root/.config/age/nexus-backup-age-identity.txt sh scripts/nexus-backup.sh
 ```
@@ -266,6 +300,15 @@ scratch Postgres container; the exact per-table counts written to the manifest
 come from that restored dump, so live application writes cannot make the
 manifest disagree with the artifact.
 
+Install the scheduled verification drill as well. A backup that is never
+restored is an assumption:
+
+```sh
+sudo sh scripts/install-backup-verify-timer.sh
+sudo scripts/prod/backup-verify.sh        # run both drills now
+sudo scripts/check-backup-freshness.sh    # alert when anything is stale
+```
+
 Run a restore drill against a real encrypted artifact before relying on a
 backup. The drill restores into scratch containers and scratch names only,
 compares component evidence, prints measured `RPO_SECONDS` and `RTO_SECONDS`,
@@ -276,7 +319,7 @@ repo state.
 ENV_FILE=/etc/nexus/prod.env BACKUP_AGE_IDENTITY_FILE=/root/.config/age/nexus-backup-age-identity.txt sh scripts/nexus-restore-drill.sh /path/to/nexus-backup-YYYYmmddTHHMMSSZ.tar.age
 ```
 
-Total droplet loss is covered in
+Total host loss is covered in
 [docs/runbooks/DISASTER_RECOVERY.md](./docs/runbooks/DISASTER_RECOVERY.md).
 Production restart always uses both Compose files and the prod profile:
 
@@ -319,11 +362,11 @@ client-side age-encrypts the bundle, uploads it under
 retains a short local spool. It is periodic off-host evidence export, not HA
 remote-write or live log replication. A later managed remote-write and log
 ingestion endpoint would reduce evidence loss windows and make alerting survive
-droplet loss.
+host loss.
 
 ## 10. Host Facts to Verify
 
-- Current droplet public IP and DNS A record.
+- Current host public IP and DNS A record.
 - Runtime path, owner, and mode for `/etc/nexus/prod.env`.
 - UFW state after running `scripts/ufw-edge.sh`.
 - External TLS and direct-port results from `scripts/ssl-check.sh`.

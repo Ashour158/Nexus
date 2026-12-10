@@ -107,7 +107,7 @@ Ranked by what stops a sale, not by what is missing.
 2. **No mobile.** Field sales in the GCC runs on a phone. A responsive web app is not a substitute for offline-capable capture.
 3. **No sandbox or promotion path.** No serious buyer will let an admin change production configuration without one. This is also the cheapest of the P0s to build, because the metadata layer already exists.
 4. **No public API contract.** No OpenAPI, no versioning, no keys story in docs. Integration partners cannot start.
-5. **Operational weight.** 38 services, 30 databases and a single droplet is a story no CTO signs off. This is an architecture decision, not a feature: consolidate.
+5. **Operational weight.** 38 services, 30 databases and a single host is a story no CTO signs off. This is an architecture decision, not a feature: consolidate.
 6. **Trust surface.** No licence on a public repo, red CI, a stale main, a live HTTP-only server, committed production IPs. None of it is product, all of it is due diligence.
 
 ### P1, these lose deals to Zoho and HubSpot

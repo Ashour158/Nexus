@@ -9,7 +9,7 @@ import {
 } from '@nexus/validation';
 import { hashPassword, validatePasswordStrength, verifyPassword } from '@nexus/security';
 import type { AuthPrisma } from '../prisma.js';
-import { listWorkspacesForEmail, loginWithKeycloak, loginWithPassword, refreshTokens, registerWorkspace, revokeSession } from '../services/session-auth.js';
+import { issueSession, listWorkspacesForEmail, loginWithKeycloak, loginWithPassword, refreshTokens, registerWorkspace, revokeSession } from '../services/session-auth.js';
 import { z } from 'zod';
 import type { JwksKeyStore } from '../lib/jwt.js';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
@@ -381,7 +381,31 @@ export async function registerAuthRoutes(
             newValue: { changedAt: new Date().toISOString() },
           },
         });
-        return reply.send({ success: true, data: { message: 'Password changed. Please use your new password from now on.' } });
+        // A password change is the moment a stolen session has to die. Every
+        // session for this user is revoked, including the caller's, and the
+        // caller is handed a fresh one so they are not logged out mid-action.
+        // /auth/reset-password has always done this; the self-service change did
+        // not, so a hijacked session survived the exact action meant to end it.
+        await revokeSession(prisma, undefined, user.id);
+        const reissued = await issueSession(
+          keyStore,
+          prisma,
+          { id: user.id, tenantId: user.tenantId, email: user.email },
+          { userAgent: request.headers['user-agent'], ip: request.ip }
+        );
+        return reply.send({
+          success: true,
+          data: {
+            message: 'Password changed. Please use your new password from now on.',
+            ...('accessToken' in reissued
+              ? {
+                  accessToken: reissued.accessToken,
+                  refreshToken: reissued.refreshToken,
+                  expiresIn: reissued.expiresIn,
+                }
+              : { mfaRequired: true, mfaToken: reissued.mfaToken }),
+          },
+        });
       });
     },
     { prefix: '/api/v1' }

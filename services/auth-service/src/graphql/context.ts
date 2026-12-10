@@ -19,9 +19,15 @@ export function buildContext(prisma: AuthPrisma, keyStore: JwksKeyStore) {
     if (authHeader?.startsWith('Bearer ')) {
       try {
         const token = authHeader.slice(7);
-        const verified = await keyStore.verify(token);
-        tenantId = (verified as { tenantId?: string }).tenantId ?? null;
-        userId = (verified as { sub?: string }).sub ?? null;
+        // keyStore.verify returns { payload, protectedHeader }. Casting the result
+        // to the payload shape made both of these null on every request, and null
+        // degrades quietly: enterTenantScope binds an empty tenant, every resolver
+        // that filters on ctx.tenantId filters on null, and a delete by
+        // { id, tenantId: null } cannot match anything. Same defect as the MFA
+        // route, and quieter because it never throws.
+        const { payload } = await keyStore.verify(token);
+        tenantId = typeof payload.tenantId === 'string' ? payload.tenantId : null;
+        userId = typeof payload.sub === 'string' ? payload.sub : null;
       } catch {
         // ignore invalid/malformed/expired token
       }

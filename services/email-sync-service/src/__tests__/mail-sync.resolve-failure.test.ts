@@ -11,7 +11,7 @@
 // Unpatched failure text:
 //   expected undefined to be 1        (resolveFailures did not exist)
 //   expected [] to contain "127.0.0.1:<port>"   (nothing was logged)
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createFakePrisma } from '../test/fake-prisma.js';
@@ -30,8 +30,13 @@ async function deadPort(): Promise<number> {
   return port;
 }
 
+beforeEach(() => {
+  process.env.INTERNAL_SERVICE_TOKEN = 'mesh-secret';
+});
+
 afterEach(() => {
   delete process.env.CRM_SERVICE_URL;
+  delete process.env.INTERNAL_SERVICE_TOKEN;
 });
 
 describe('mail sync with an unreachable CRM', () => {
@@ -126,6 +131,32 @@ describe('mail sync with an unreachable CRM', () => {
     );
 
     expect(result.resolveFailures).toBe(0);
+    await new Promise<void>((resolve) => server!.close(() => resolve()));
+    server = undefined;
+  });
+
+  it('asks crm on the internal surface, with the service token and no Authorization header', async () => {
+    // The end-user route this used to call requires a JWT; a service caller got
+    // 401 and the 401 was read as "no contact matched".
+    const seen: Array<{ url: string; headers: http.IncomingHttpHeaders }> = [];
+    server = http.createServer((req, res) => {
+      seen.push({ url: req.url ?? '', headers: req.headers });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ success: true, data: { contactId: 'contact-1', displayName: 'Dana Reyes', accountId: 'account-1', ownerId: 'user-1' } }));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    process.env.CRM_SERVICE_URL = `http://127.0.0.1:${port}`;
+
+    const resolved = await resolveContactByEmail('tenant-acme', 'Dana@Client.test');
+    expect(resolved).toEqual({ contactId: 'contact-1', accountId: 'account-1' });
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0].url).toBe('/api/v1/internal/contacts/by-email?email=dana%40client.test');
+    expect(seen[0].headers['x-service-token']).toBe('mesh-secret');
+    expect(seen[0].headers['x-tenant-id']).toBe('tenant-acme');
+    expect(seen[0].headers.authorization).toBeUndefined();
+
     await new Promise<void>((resolve) => server!.close(() => resolve()));
     server = undefined;
   });

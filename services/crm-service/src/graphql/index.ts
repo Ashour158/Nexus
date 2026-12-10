@@ -7,11 +7,18 @@ import { buildSubgraphSchema } from '@apollo/subgraph';
 import { parse } from 'graphql';
 import { resolvers } from './resolvers.js';
 import { buildContext } from './context.js';
+import type { CrmPrisma } from '../prisma.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const typeDefs = readFileSync(join(__dirname, 'schema.graphql'), 'utf-8');
 
-export function registerGraphQL(fastify: FastifyInstance, prisma: any) {
+/**
+ * `prisma` is the extended crm client, and the type says so: the Prisma extension
+ * is what publishes `deal.created` for a Deal insert, so handing GraphQL a raw
+ * client would silently stop the web app's deal creations from reaching the
+ * timeline. A raw client does not type-check here.
+ */
+export function registerGraphQL(fastify: FastifyInstance, prisma: CrmPrisma) {
   const schema = buildSubgraphSchema([{ typeDefs: parse(typeDefs), resolvers: resolvers as any }]);
 
   const yoga = createYoga({

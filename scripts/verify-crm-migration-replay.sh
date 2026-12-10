@@ -25,11 +25,10 @@
 # WHAT THIS PROVES
 #   1. The chain applies, in order, to an empty database. Every migration, no
 #      errors, one `migrate deploy`.
-#   2. The database it produces IS the datamodel, up to one named exception.
+#   2. The database it produces IS the datamodel, with no exceptions.
 #      `migrate diff --from-url <that database> --to-schema-datamodel` prints
-#      the difference; this script requires it to equal the pinned text below
-#      byte for byte. Any new drift - a column, an index, a default, a type -
-#      changes that text and fails the run.
+#      the difference; this script requires it to be EMPTY. Any drift - a column,
+#      an index, a default, a type, a table - appears there and fails the run.
 #   3. The guards are load-bearing, not decoration. One scratch copy has the
 #      guard on DealRoom removed, and its deploy MUST fail with the duplicate
 #      that was the original defect. If it succeeds, the guards are doing
@@ -38,13 +37,13 @@
 #      removed, and the gate against it MUST report a difference. A gate that
 #      passes on a tree that has drifted proves nothing.
 #
-# THE ONE EXPECTED DIFFERENCE, and why it is written down instead of removed
-#   outbox_messages is created by 20260428200000_add_outbox and is owned by the
-#   outbox package, not by Prisma: it is not a model, it must not appear in the
-#   generated client, and `migrate dev` must never try to alter it. Prisma's
-#   diff has no way to be told that, so it reports the table as something to
-#   drop. Pinning the exact text keeps the exception honest: it is one statement
-#   with a reason, and anything else that appears is a failure.
+# WHY THERE IS NO EXPECTED DIFFERENCE ANY MORE
+#   This gate used to pin one statement, "DROP TABLE \"outbox_messages\"", because
+#   20260428200000_add_outbox created a legacy outbox table the datamodel never
+#   declared. That table had no writer and no reader - the publisher writes
+#   "OutboxMessage" - so the pin was describing dead weight. 20261211180000
+#   drops it, and this gate now requires the difference to be empty. A gate with
+#   an exception list is a gate that drifts; zero is the number that stays zero.
 #
 # WHAT IS NOT HERE
 #   Nothing is built. This script never compiles a package, so a warm tree
@@ -107,19 +106,26 @@ $PRISMA migrate diff --from-url "$(url_for "$DB")" --to-schema-datamodel "$SCHEM
   exit 1
 }
 
-normalise() { grep -v '^[[:space:]]*$' "$1" | sed 's/[[:space:]]*$//'; }
-cat > /tmp/replay-expected.sql <<'EXPECTED'
--- DropTable
-DROP TABLE "outbox_messages";
-EXPECTED
+# Prisma prints this comment when there is nothing to migrate. It is the way the
+# empty answer looks, so it is stripped rather than pinned: the requirement is an
+# empty difference, not a particular sentence describing one.
+normalise() {
+  grep -v '^[[:space:]]*$' "$1" | grep -v '^-- This is an empty migration\.$' | sed 's/[[:space:]]*$//'
+}
+# No expected text: the difference must be empty. The file is kept so the check
+# below reads the same way it always did.
+: > /tmp/replay-expected.sql
 
 if ! diff -u <(normalise /tmp/replay-expected.sql) <(normalise /tmp/replay-gate.sql) >/tmp/replay-gate.diff; then
   printf 'the replayed schema does not match the datamodel. Difference:\n' >&2
   cat /tmp/replay-gate.diff >&2
-  printf '\nThe pinned exception is outbox_messages only (see this script header).\n' >&2
+  printf '\nThere is no allowlist any more: every difference is a failure.\n' >&2
   exit 1
 fi
-printf 'gate clean: the only difference is the pinned outbox_messages exception\n'
+printf 'gate clean: the replayed schema is the datamodel, with no exceptions.\n'
+printf 'migrate diff said, in full:\n'
+cat /tmp/replay-gate.sql
+
 
 say "negative control 1: remove a guard and the replay must fail"
 scratch_tree /tmp/replay-neg-guard

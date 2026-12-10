@@ -95,7 +95,9 @@ export async function verifyAndEnableMfa(
   if (!config) throw new Error('MFA not configured');
   if (config.enabledAt) throw new Error('MFA is already enabled');
 
-  const isValid = await verifyMfaCode(prisma, userId, code);
+  // Enrolment: the code is checked against the pending secret, which is the
+  // whole point of the split above.
+  const isValid = await verifyCodeAgainstConfig(prisma, config, code);
   if (!isValid) throw new Error('Invalid TOTP code');
 
   await prisma.mfaConfiguration.update({
@@ -104,14 +106,22 @@ export async function verifyAndEnableMfa(
   });
 }
 
-export async function verifyMfaCode(
+/**
+ * The code check itself, against a configuration row the caller already holds.
+ *
+ * Split out of verifyMfaCode because the two callers want opposite things from
+ * the same row. A login code is checked against a configuration that is already
+ * enabled; an enrolment code is checked against the pending secret before
+ * enabledAt is set. Sharing one function meant verifyMfaCode returned false for
+ * every enrolment code - it refuses when enabledAt is null, which is exactly the
+ * state enrolment is trying to leave - so nobody could enable MFA at all, and the
+ * failure surfaced as "Invalid TOTP code" for a correct code.
+ */
+async function verifyCodeAgainstConfig(
   prisma: AuthPrisma,
-  userId: string,
+  config: { userId: string; secret: string; backupCodes: unknown },
   code: string
 ): Promise<boolean> {
-  const config = await prisma.mfaConfiguration.findUnique({ where: { userId } });
-  if (!config || !config.enabledAt) return false;
-
   // Check TOTP
   const secretBase32 = decryptSecret(config.secret);
   const totp = new TOTP({
@@ -124,7 +134,7 @@ export async function verifyMfaCode(
   const delta = totp.validate({ token: code, window: 1 });
   if (delta !== null) {
     await prisma.mfaConfiguration.update({
-      where: { userId },
+      where: { userId: config.userId },
       data: { lastVerifiedAt: new Date() },
     });
     return true;
@@ -138,13 +148,24 @@ export async function verifyMfaCode(
     const updated = [...backupCodes];
     updated.splice(idx, 1);
     await prisma.mfaConfiguration.update({
-      where: { userId },
+      where: { userId: config.userId },
       data: { backupCodes: updated, lastVerifiedAt: new Date() },
     });
     return true;
   }
 
   return false;
+}
+
+/** The login path: the configuration must already be enabled. */
+export async function verifyMfaCode(
+  prisma: AuthPrisma,
+  userId: string,
+  code: string
+): Promise<boolean> {
+  const config = await prisma.mfaConfiguration.findUnique({ where: { userId } });
+  if (!config || !config.enabledAt) return false;
+  return verifyCodeAgainstConfig(prisma, config, code);
 }
 
 export async function disableMfa(

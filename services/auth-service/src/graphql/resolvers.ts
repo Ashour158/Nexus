@@ -1,4 +1,6 @@
 import type { GraphQLContext } from './context.js';
+import { withAuthEmail } from '../lib/email-scope.js';
+import { rawLookupClientForRoutes } from '../lib/raw-lookup-client.js';
 import { hashPassword, verifyPassword } from '@nexus/security';
 
 export const resolvers = {
@@ -24,7 +26,19 @@ export const resolvers = {
       return user ? mapUser(user) : null;
     },
     async tenants(_parent: unknown, _args: unknown, ctx: GraphQLContext) {
-      const tenants = await ctx.prisma.tenant.findMany();
+      // This was `findMany()` with no filter, and Tenant is outside the
+      // catalog-derived policy loop (it has no tenantId column - it IS the
+      // tenant), so nothing stopped it: any authenticated caller got every
+      // tenant's row. Not an RLS gap, a query that was never scoped.
+      //
+      // Scoped to the caller's own tenant, which is the only membership this
+      // datamodel expresses today (User carries one tenantId). The workspace
+      // picker needs the cross-tenant list before a tenant is chosen, and it
+      // gets that from its own policy keyed on the bound user, not from this
+      // resolver - so this stays the narrow answer rather than becoming the
+      // enumeration the picker's function is written to avoid.
+      if (!ctx.tenantId) return [];
+      const tenants = await ctx.prisma.tenant.findMany({ where: { id: ctx.tenantId } });
       for (const tenant of tenants) {
         ctx.loaders.tenantLoader.prime(tenant.id, tenant);
       }
@@ -37,7 +51,14 @@ export const resolvers = {
   },
   Mutation: {
     async login(_parent: unknown, { email, password }: { email: string; password: string }, ctx: GraphQLContext) {
-      const user = await ctx.prisma.user.findFirst({ where: { email }, include: { tenant: true, userRoles: { include: { role: true } } } });
+      // No JWT on this mutation, so no request scope is entered and nothing is
+      // bound: under the User policies this read returned null for every user
+      // and GraphQL login answered INVALID_CREDENTIALS for a correct password.
+      // Same defect as the REST MFA verify, at the other entrance. The email arm
+      // on User is what admits it, exactly as it does for POST /auth/login.
+      const user = await withAuthEmail(rawLookupClientForRoutes(ctx.prisma), email, (tx) =>
+        tx.user.findFirst({ where: { email }, include: { tenant: true, userRoles: { include: { role: true } } } })
+      );
       if (!user || !user.passwordHash) throw new Error('INVALID_CREDENTIALS');
       const valid = await verifyPassword(password, user.passwordHash);
       if (!valid) throw new Error('INVALID_CREDENTIALS');

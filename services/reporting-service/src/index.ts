@@ -11,6 +11,7 @@ import { registerFunnelRoutes } from './routes/funnel.routes.js';
 import { registerBiRoutes } from './routes/bi.routes.js';
 import { registerAnnotationRoutes } from './routes/annotations.routes.js';
 import { registerExportRoutes } from './routes/export.routes.js';
+import { registerSalesReportsRoutes } from './routes/sales-reports.routes.js';
 import { startSnapshotScheduler } from './lib/snapshot.job.js';
 import { startScheduleRunner } from './lib/schedule-runner.js';
 import { registerGraphQL } from './graphql/index.js';
@@ -61,6 +62,7 @@ await startService(app, port, async (a) => {
   await registerBiRoutes(a, prisma);
   await registerAnnotationRoutes(a, prisma);
   await registerExportRoutes(a, reports, prisma);
+  await registerSalesReportsRoutes(a, prisma);
 
   // Start background jobs (non-blocking)
   try {

@@ -2,6 +2,7 @@ import { createService, globalErrorHandler, registerHealthRoutes, requireEnv, op
 import { PrismaClient } from '../../../node_modules/.prisma/crm-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
 import { createCrmPrisma } from './prisma.js';
+import { createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
 import { registerAllRoutes } from './routes/index.js';
 import { registerGraphQL } from './graphql/index.js';
 import { startScoringConsumer } from './consumers/scoring.consumer.js';
@@ -21,6 +22,13 @@ export async function buildServer(): Promise<{ app: FastifyInstance; prismaHealt
   });
   const producer = new NexusProducer('crm-service');
   const prisma = createCrmPrisma();
+  /**
+   * Request-path client: every query runs inside a transaction that binds
+   * `app.current_tenant_id`, so the Postgres policies have something to match.
+   * The consumers and pollers below keep the raw client on purpose — they are
+   * cross-tenant by design and declare it with runCrossTenant.
+   */
+  const scopedPrisma = createTenantScopedClient(prisma);
   const env = requireEnv(['DATABASE_URL', 'JWT_SECRET']);
   const jwtSecret = env.JWT_SECRET;
 
@@ -132,8 +140,19 @@ export async function buildServer(): Promise<{ app: FastifyInstance; prismaHealt
     try { staleEnrichmentPoller?.stop(); } catch { /* ignore */ }
   });
 
-  await registerAllRoutes(app, prisma, producer);
-  await registerGraphQL(app, prisma);
+  // Bind the request's tenant for the RLS session. Registered after createService,
+  // so the JWT and request-context hooks have already run.
+  app.addHook('preHandler', async (request) => {
+    const tenantId = (request as unknown as { requestContext?: { get: (k: string) => unknown } })
+      .requestContext?.get('tenantId');
+    const user = (request as unknown as { user?: { sub?: string } }).user;
+    if (typeof tenantId === 'string' && tenantId) {
+      enterTenantScope({ tenantId, userId: user?.sub });
+    }
+  });
+
+  await registerAllRoutes(app, scopedPrisma, producer, prisma);
+  await registerGraphQL(app, scopedPrisma);
 
   return { app, prismaHealth };
 }

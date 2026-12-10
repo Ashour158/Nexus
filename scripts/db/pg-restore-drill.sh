@@ -1,13 +1,35 @@
 #!/usr/bin/env bash
-# Restore drill for a Postgres snapshot: proves the artifact actually restores.
+# Restore drill for a Postgres snapshot: proves the artifact actually restores,
+# and that the application role can read what it restored.
 #
 # Takes a snapshot directory written by scripts/db/pg-backup.sh, and for every
 # database in its manifest:
 #   1. re-checks the dump's sha256 against the manifest,
 #   2. checks the archive listing is readable (pg_restore --list),
-#   3. restores it into a scratch database (nexus_drill_*),
+#   3. restores it into a scratch database inside a scratch cluster that starts
+#      with no roles at all, after applying the artifact's globals.sql to it,
 #   4. counts rows per table in the restored copy and compares them with the
-#      counts recorded when the snapshot was taken.
+#      counts recorded when the snapshot was taken,
+#   5. connects to the restored copy AS THE APPLICATION ROLE (nexus_app, over a
+#      password this drill sets on the scratch cluster), binds a tenant, and
+#      reads that tenant's rows. It fails if the role cannot get in, is refused,
+#      reads nothing, or reads fewer rows than the owner does.
+#
+# Step 5 exists because steps 3 and 4 are measured as the superuser: they prove
+# the bytes arrived, not that the application can reach them. RLS enforced with
+# no tenant bound returns zero rows and exits clean, and a GRANT lost between
+# the dump and globals.sql is invisible to an owner count.
+#
+# WHAT THIS STILL DOES NOT PROVE
+#   - the production password. The drill sets its own on the scratch cluster,
+#     because it cannot know the plaintext behind the SCRAM hash in globals.sql.
+#     A role that authenticates here can still be misconfigured on the host.
+#   - the host's pg_hba, TLS enforcement, or the pooler: none of them exist in
+#     the scratch cluster, so a green says nothing about them.
+#   - that the application's own queries work. It proves its role can reach one
+#     tenant's rows in one table per database.
+#   - container mode's step 5. The probe runs inside the postgres container
+#     there; the test suite covers tcp mode only.
 #
 # It never writes to a production database. It prints measured RPO (how old the
 # snapshot is) and RTO (how long the restore took) and writes a JSON report.
@@ -31,7 +53,7 @@ DIR=""
 KEEP=0
 REPORT=""
 
-usage() { sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,41p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -140,6 +162,14 @@ scratch_psql() {
   fi
 }
 
+scratch_sh() { # run a shell command where the scratch cluster lives
+  if [ "${#SCRATCH_EXEC[@]}" -gt 0 ]; then
+    "${SCRATCH_EXEC[@]}" sh -c "$1"
+  else
+    sh -c "$1"
+  fi
+}
+
 scratch_restore() {
   if [ "${#SCRATCH_EXEC[@]}" -gt 0 ]; then
     "${SCRATCH_EXEC[@]}" pg_restore -U nexus -h 127.0.0.1 -p "$SCRATCH_PORT" -d "$2" \
@@ -235,6 +265,43 @@ for role in $(sed -n 's/^CREATE ROLE \([A-Za-z0-9_]*\).*/\1/p' "$DIR/$GLOBALS_FI
     || die "role $role from globals.sql is missing after applying it"
 done
 ok "globals applied: $(sed -n 's/^CREATE ROLE \([A-Za-z0-9_]*\).*/\1/p' "$DIR/$GLOBALS_FILE" | tr '\n' ' ')"
+
+# ─── the application role has to get in and read ───────────────────────────
+# Steps 3 and 4 run as the superuser. This one runs as the role the services
+# use, because a restore nobody can log into is not a restore.
+APP_ROLE=nexus_app
+APP_PASSWORD=""
+APP_PROBED=0
+PROBE="$HERE/app-connect-probe.sh"
+[ -f "$PROBE" ] || die "scripts/db/app-connect-probe.sh is missing; the drill cannot prove the application can read the restored data"
+
+if sed -n 's/^CREATE ROLE \([A-Za-z0-9_]*\).*/\1/p' "$DIR/$GLOBALS_FILE" | grep -qx "$APP_ROLE"; then
+  APP_PASSWORD="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  # A trust line for the application role would let the probe pass without a
+  # password ever being checked, so the cluster gets one scram line for that
+  # role ahead of the trust rules. Everything else still connects as the
+  # superuser over trust, which is why the drill's own connections need no
+  # password.
+  scratch_sh "printf 'host all $APP_ROLE 127.0.0.1/32 scram-sha-256\\n' | cat - '$SCRATCH_DATA/pg_hba.conf' > '$SCRATCH_DATA/pg_hba.new' && mv '$SCRATCH_DATA/pg_hba.new' '$SCRATCH_DATA/pg_hba.conf'" \
+    || die "could not add a password rule for $APP_ROLE to the scratch cluster's pg_hba.conf"
+  scratch_psql postgres -c "select pg_reload_conf()" >/dev/null \
+    || die "could not reload the scratch cluster's pg_hba.conf"
+  scratch_psql postgres -c "alter role \"$APP_ROLE\" with password '$APP_PASSWORD'" >/dev/null \
+    || die "could not set a drill password on $APP_ROLE in the scratch cluster"
+  ok "$APP_ROLE will be probed with a password this drill sets on the scratch cluster"
+else
+  warn "the artifact's globals.sql defines no $APP_ROLE: the application's own connection will not be proven"
+fi
+
+run_app_probe() { # run_app_probe <database>
+  if [ "${#SCRATCH_EXEC[@]}" -gt 0 ]; then
+    "${SCRATCH_EXEC[@]}" env NEXUS_PROBE_PASSWORD="$APP_PASSWORD" sh -s -- \
+      --host 127.0.0.1 --port "$SCRATCH_PORT" --db "$1" --role "$APP_ROLE" --owner nexus < "$PROBE"
+  else
+    NEXUS_PROBE_PASSWORD="$APP_PASSWORD" "$PROBE" \
+      --host 127.0.0.1 --port "$SCRATCH_PORT" --db "$1" --role "$APP_ROLE" --owner nexus
+  fi
+}
 
 SCRATCH_DBS=""
 cleanup() {
@@ -333,12 +400,41 @@ for db in $DBS; do
     warn "$db: restored, $n_tables tables / $n_rows rows, but the snapshot was taken without verification so there is nothing to compare against"
   fi
 
+  # ─── the application role's own connection into the restored copy ────────
+  probe_json='{"state":"not_run","detail":"the artifact defines no application role"}'
+  if [ -n "$APP_PASSWORD" ]; then
+    probe_out=""
+    probe_rc=0
+    probe_out="$(run_app_probe "$scratch" 2>"$WORK/$db.probe.err")" || probe_rc=$?
+    if [ -n "$probe_out" ] && printf '%s' "$probe_out" | jq -e . >/dev/null 2>&1; then
+      probe_json="$(printf '%s' "$probe_out" | jq -c .)"
+    else
+      probe_json="$(jq -nc --arg d "$(head -c 300 "$WORK/$db.probe.err" 2>/dev/null | tr '\n' ' ')" \
+        '{state:"unparsed",detail:$d}')"
+      probe_rc=99
+    fi
+    case "$probe_rc" in
+      0) APP_PROBED=$((APP_PROBED + 1))
+         ok "$db: $(printf '%s' "$probe_json" | jq -r '"\(.role) read \(.app_rows) row(s) of \(.table) as tenant \(.tenant)"')" ;;
+      4) warn "$db: not probed as $APP_ROLE: $(printf '%s' "$probe_json" | jq -r '.detail')" ;;
+      *) fail "$db: $APP_ROLE could not read the restored data: $(printf '%s' "$probe_json" | jq -r '"\(.state): \(.detail)"')"
+         MISMATCH=1 ;;
+    esac
+  fi
+
   [ "$FIRST" -eq 1 ] || printf ',' >> "$WORK/results.json"
   FIRST=0
-  jq -nc --arg name "$db" --arg verdict "$verdict" --argjson tables "$n_tables" --argjson rows "$n_rows" --argjson secs "$restore_s" \
-    '{database:$name,verdict:$verdict,tables:$tables,rows:$rows,restore_seconds:$secs}' >> "$WORK/results.json"
+  jq -nc --arg name "$db" --arg verdict "$verdict" --argjson tables "$n_tables" --argjson rows "$n_rows" --argjson secs "$restore_s" --argjson probe "$probe_json" \
+    '{database:$name,verdict:$verdict,tables:$tables,rows:$rows,restore_seconds:$secs,app_probe:$probe}' >> "$WORK/results.json"
 done
 printf ']' >> "$WORK/results.json"
+
+# A drill where nothing was probed as the application role has not closed the
+# gap it exists for, even if every row count matched.
+if [ "$APP_PROBED" -eq 0 ]; then
+  fail "no database was probed as $APP_ROLE: the row counts matched, but the drill cannot say the application can read what it restored"
+  MISMATCH=1
+fi
 
 END_EPOCH="$(date +%s)"
 END_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -363,8 +459,10 @@ jq -n \
   --argjson tables "$TABLES_CHECKED" \
   --argjson rows "$ROWS_CHECKED" \
   --argjson ok "$([ "$MISMATCH" -eq 0 ] && echo true || echo false)" \
+  --arg approle "$APP_ROLE" \
+  --argjson probed "$APP_PROBED" \
   --slurpfile results "$WORK/results.json" \
-  '{run_id:$run,artifact:$artifact,mode:$mode,verify_mode:$verify,host:$host,started_at_utc:$started,ended_at_utc:$ended,RPO_SECONDS:$rpo,RTO_SECONDS:$rto,tables_checked:$tables,rows_checked:$rows,ok:$ok,databases:$results[0]}' \
+  '{run_id:$run,artifact:$artifact,mode:$mode,verify_mode:$verify,host:$host,started_at_utc:$started,ended_at_utc:$ended,RPO_SECONDS:$rpo,RTO_SECONDS:$rto,tables_checked:$tables,rows_checked:$rows,app_role:$approle,app_role_probed_databases:$probed,ok:$ok,databases:$results[0]}' \
   > "$REPORT.tmp"
 mv "$REPORT.tmp" "$REPORT"
 rm -rf "$WORK"
@@ -377,4 +475,4 @@ if [ "$MISMATCH" -ne 0 ]; then
   fail "restore drill FAILED — this snapshot is not a trustworthy rollback target"
   exit 1
 fi
-ok "restore drill passed: $TABLES_CHECKED tables, $ROWS_CHECKED rows, RTO ${RTO}s${RPO:+, RPO ${RPO}s}"
+ok "restore drill passed: $TABLES_CHECKED tables, $ROWS_CHECKED rows, RTO ${RTO}s${RPO:+, RPO ${RPO}s}; $APP_ROLE read tenant data in $APP_PROBED database(s)"

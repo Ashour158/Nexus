@@ -232,6 +232,42 @@ jobs:
           # would create the tables and silently leave the boundary untested.
           AUTH_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_auth" \
             pnpm --filter @nexus/auth-service exec prisma migrate deploy
+      - name: Apply tenant isolation to the auth database
+        env:
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: postgres
+        run: |
+          set -euo pipefail
+          # migrate deploy installs the policy; it does not enable row level
+          # security, and a policy on a table with RLS off enforces nothing.
+          # This is the same script deploy.sh runs, so the suite measures the
+          # posture a real deploy would have rather than one CI invented.
+          scripts/db/apply-rls.sh --skip-role \
+            --database "postgresql://postgres:postgres@127.0.0.1:5432/nexus_auth"
+          # Assert the catalog directly, before any test runs. A policy on a
+          # table with RLS off is decoration, and that is exactly what the auth
+          # email lookup migration shipped: the suite found it as five assertion
+          # failures. Here it fails by table name, in one line, before the suite.
+          offenders="$(psql -v ON_ERROR_STOP=1 -d nexus_auth -tAc "
+            SELECT coalesce(string_agg(c.relname, ', '), '') FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind = 'r' AND n.nspname = 'public' AND c.relrowsecurity = false
+              AND EXISTS (SELECT 1 FROM pg_policies p
+                          WHERE p.schemaname = 'public' AND p.tablename = c.relname)
+          ")"
+          if [ -n "$offenders" ]; then
+            echo "row level security is OFF on tables that carry a policy: $offenders" >&2
+            exit 1
+          fi
+          user_rls="$(psql -v ON_ERROR_STOP=1 -d nexus_auth -tAc "
+            SELECT relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relname = 'User'
+          ")"
+          if [ "$user_rls" != "t" ]; then
+            echo 'row level security is NOT enabled on "User" (relrowsecurity='"$user_rls"')' >&2
+            exit 1
+          fi
           # The isolation suite connects a second time as this non-owner role,
           # because RLS is invisible to the table owner. Without these grants the
           # suite fails on permission denied rather than on the policy.

@@ -3,7 +3,7 @@ import { PrismaClient } from '../../../node_modules/.prisma/quotes-client/index.
 import { createPrismaClientWithReplicas } from '@nexus/service-utils/prisma-client';
 import { createTenantPrismaExtension } from '@nexus/service-utils/prisma-tenant';
 import { withFieldEncryption } from '@nexus/security';
-import { OutboxPublisher } from '@nexus/outbox';
+import { OutboxPublisher, isOutboxWriteRefusal } from '@nexus/outbox';
 import { TOPICS } from '@nexus/kafka';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
@@ -22,7 +22,7 @@ function getEventType(model: string, operation: string): string | null {
   }
 }
 
-async function publishEvent(
+export async function publishEvent(
   prisma: any,
   model: string,
   operation: string,
@@ -44,6 +44,10 @@ async function publishEvent(
       aggregateId: record.id as string | undefined,
     } as any);
   } catch (err) {
+    // A refusal is the database rejecting the row we wrote, and it will
+    // reject every write of that shape until it is fixed. Swallowing it here
+    // is how the events stopped without anyone noticing.
+    if (isOutboxWriteRefusal(err)) throw err;
     const store = tenantAls.getStore();
     console.error(`Failed to outbox ${eventType}:`, err, { tenantId: store?.tenantId, payload });
   }

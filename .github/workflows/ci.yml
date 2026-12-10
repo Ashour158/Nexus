@@ -70,7 +70,12 @@ jobs:
 
   a11y-runtime:
     name: Accessibility (axe runtime)
-    runs-on: ubuntu-latest
+    # Pinned on purpose. ubuntu-latest now resolves to ubuntu 26.04, and the
+    # Playwright 1.60.0 pinned in apps/web has no chromium build for it, so
+    # `playwright install` fails with "Playwright does not support chromium on
+    # ubuntu26.04-x64" before a single test runs. Move this back to
+    # ubuntu-latest when Playwright is upgraded.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4

@@ -230,6 +230,52 @@ jobs:
         run: pnpm db:generate
       - name: Build workspace packages
         run: pnpm --filter "./packages/**" run build
+      # docker-compose.prod.yml decides whether a deploy completes on the 17th,
+      # and nothing in CI parsed it until this step existed.
+      #
+      # It is validated as the project the deploy actually runs, not as a file on
+      # its own. docker-compose.prod.yml is an override: it sets restart,
+      # healthchecks and limits on top of docker-compose.yml, and five services
+      # (postgres, redis, keycloak, pgbouncer, otel-collector) get their image or
+      # build context from the base file. Compose rejects an override on its own
+      # with "service X has neither an image nor a build context", which is true
+      # and irrelevant: nothing deploys that file alone.
+      #
+      # The file list is not written down here. It is read from
+      # scripts/prod/target.sh, the same array deploy.sh passes to every compose
+      # call, so this check cannot validate a different project than the one that
+      # ships and it stays correct if the target or the file list changes.
+      #
+      # The values below are placeholders, not secrets, and nothing is started
+      # with them. They are set rather than left unset because compose renders an
+      # unset variable as a blank string: a missing one would let a genuine
+      # interpolation mistake pass as a green. The list is derived from the
+      # merged project (base + prod), which is one variable longer than the prod
+      # file alone: ENCRYPTION_MASTER_KEY comes from the base file.
+      - name: Validate the production compose project
+        env:
+          POSTGRES_PASSWORD: ci-not-a-secret
+          REDIS_PASSWORD: ci-not-a-secret
+          JWT_SECRET: ci-not-a-secret-not-used-because-nothing-starts
+          MINIO_ROOT_PASSWORD: ci-not-a-secret
+          KEYCLOAK_ADMIN_PASSWORD: ci-not-a-secret
+          APOLLO_KEY: ci-not-a-secret
+          ENCRYPTION_MASTER_KEY: ci-not-a-secret
+        run: |
+          set -euo pipefail
+          # The three secret files docker-compose.prod.yml points at. They are
+          # gitignored, so creating them leaves the checkout clean. Compose
+          # resolves these paths while rendering.
+          mkdir -p secrets
+          for f in jwt_secret postgres_password redis_password; do
+            : > "secrets/$f.txt"
+          done
+          # Same files, same profile, as scripts/prod/lib.sh's nexus_compose.
+          # shellcheck source=scripts/prod/target.sh
+          . scripts/prod/target.sh
+          NEXUS_COMPOSE_PROFILE="${NEXUS_COMPOSE_PROFILE:-prod}"
+          docker compose "${NEXUS_TARGET_COMPOSE_FILES[@]}" --profile "$NEXUS_COMPOSE_PROFILE" config -q
+
       # A literal fallback secret in a workflow file is a secret everyone can
       # read. Generate one per run instead, and still prefer a real repository
       # secret when one is configured.

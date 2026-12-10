@@ -7,6 +7,7 @@
 // module only compares the already-computed metrics against the rule condition.
 
 import { Decimal } from 'decimal.js';
+import { callInternalService, NexusError } from '@nexus/service-utils';
 
 export type ApprovalMatrixCondition = {
   discountPctGt?: number;
@@ -130,18 +131,17 @@ export async function createMatrixApprovalRequest(
   metrics: QuoteApprovalMetrics
 ): Promise<string | undefined> {
   const base = (process.env.APPROVAL_SERVICE_URL ?? 'http://localhost:3014').replace(/\/$/, '');
-  const token = process.env.INTERNAL_SERVICE_TOKEN ?? '';
   try {
-    const res = await fetch(`${base}/api/v1/approval/requests`, {
+    const created = await callInternalService<{ data?: { id?: string } }>({
+      service: 'approval-service',
+      baseUrl: base,
+      path: '/api/v1/internal/approval/requests',
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-tenant-id': tenantId,
-        Authorization: token ? `Bearer ${token}` : '',
-      },
-      body: JSON.stringify({
+      tenantId,
+      body: {
         module: 'quote',
         recordId: quoteId,
+        // Explicit: the route never infers the requester from a header.
         requestedBy,
         data: {
           quoteId,
@@ -157,12 +157,19 @@ export async function createMatrixApprovalRequest(
           amount: metrics.amount,
           currency: metrics.currency,
         },
-      }),
+      },
     });
-    if (!res.ok) return undefined;
-    const json = (await res.json()) as { success?: boolean; data?: { id?: string } };
-    return json.data?.id;
-  } catch {
-    return undefined;
+    return created.data?.id;
+  } catch (err) {
+    // The matrix step used to disappear on a 401 (`return undefined`), and the
+    // quote then proceeded as if the rule did not exist. Fail the submission
+    // instead: a quote that needed a director's sign-off must not skip it.
+    throw new NexusError(
+      'APPROVAL_ROUTING_UNAVAILABLE',
+      `Approval matrix step "${step.ruleName}" (level ${step.level}) could not be opened for quote ${quoteId}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+      502
+    );
   }
 }

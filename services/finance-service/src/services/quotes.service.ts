@@ -2,7 +2,9 @@ import type { CpqPricingResult, PaginatedResult } from '@nexus/shared-types';
 import type { CpqPricingResultEx } from '../cpq/pricing-engine.js';
 import {
   BusinessRuleError,
+  callInternalService,
   ConflictError,
+  NexusError,
   NotFoundError,
 } from '@nexus/service-utils';
 import type {
@@ -510,25 +512,42 @@ export function createQuotesService(
         );
 
         if (created.approvalRequired) {
-          await fetch(`${process.env.APPROVAL_SERVICE_URL}/api/v1/approval/requests`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}`,
-            },
-            body: JSON.stringify({
-              module: 'quote',
-              recordId: created.id,
-              requestedBy: data.ownerId,
-              data: {
-                amount: created.total.toString(),
-                currency: created.currency,
-                quoteNumber: created.quoteNumber,
+          try {
+            await callInternalService<{ data?: { id?: string } }>({
+              service: 'approval-service',
+              baseUrl: (process.env.APPROVAL_SERVICE_URL ?? 'http://localhost:3014').replace(/\/$/, ''),
+              path: '/api/v1/internal/approval/requests',
+              method: 'POST',
+              tenantId,
+              body: {
+                module: 'quote',
+                recordId: created.id,
+                // Explicit: the route never infers the requester from a header.
+                requestedBy: data.ownerId,
+                data: {
+                  amount: created.total.toString(),
+                  currency: created.currency,
+                  quoteNumber: created.quoteNumber,
+                },
               },
-            }),
-          }).catch((err: unknown) => {
-            console.error('[quotes.service] Failed to create approval request for quote — discount may require manual approval', { quoteId: created.id, err });
-          });
+            });
+          } catch (err) {
+            // The quote row is already written and stays PENDING_APPROVAL, which
+            // blocks send (approvalRequired && approvalStatus !== APPROVED). Mark
+            // the routing failure on the record so the quote page shows it, then
+            // fail the create: returning success would tell the rep an approval
+            // went out when no approver will ever see it.
+            await prisma.quote
+              .update({ where: { id: created.id }, data: { approvalStatus: 'FAILED' } })
+              .catch(() => undefined);
+            throw new NexusError(
+              'APPROVAL_ROUTING_UNAVAILABLE',
+              `Quote ${created.quoteNumber} was created but its approval could not be routed, so it is marked FAILED and cannot be sent: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+              502
+            );
+          }
         }
 
         return created;

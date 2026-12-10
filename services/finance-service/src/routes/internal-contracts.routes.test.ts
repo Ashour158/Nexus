@@ -53,7 +53,7 @@ describe('GET /internal/revenue/contracts/:id', () => {
   it('returns the contract to its own tenant, querying by id and tenant together', async () => {
     const res = await app.inject({
       method: 'GET',
-      url: '/internal/revenue/contracts/con_own',
+      url: '/api/v1/internal/revenue/contracts/con_own',
       headers: { 'x-service-token': TOKEN, 'x-tenant-id': 'tenant_1' },
     });
 
@@ -67,7 +67,7 @@ describe('GET /internal/revenue/contracts/:id', () => {
   it("answers 404 for another tenant's real contract id", async () => {
     const res = await app.inject({
       method: 'GET',
-      url: '/internal/revenue/contracts/con_other',
+      url: '/api/v1/internal/revenue/contracts/con_other',
       headers: { 'x-service-token': TOKEN, 'x-tenant-id': 'tenant_1' },
     });
 
@@ -77,7 +77,7 @@ describe('GET /internal/revenue/contracts/:id', () => {
   it('answers 404 for a soft-deleted contract', async () => {
     const res = await app.inject({
       method: 'GET',
-      url: '/internal/revenue/contracts/con_deleted',
+      url: '/api/v1/internal/revenue/contracts/con_deleted',
       headers: { 'x-service-token': TOKEN, 'x-tenant-id': 'tenant_1' },
     });
 
@@ -87,7 +87,7 @@ describe('GET /internal/revenue/contracts/:id', () => {
   it('refuses without the service token and reads nothing', async () => {
     const res = await app.inject({
       method: 'GET',
-      url: '/internal/revenue/contracts/con_own',
+      url: '/api/v1/internal/revenue/contracts/con_own',
       headers: { 'x-tenant-id': 'tenant_1' },
     });
 
@@ -98,7 +98,7 @@ describe('GET /internal/revenue/contracts/:id', () => {
   it('refuses without a tenant header rather than defaulting one', async () => {
     const res = await app.inject({
       method: 'GET',
-      url: '/internal/revenue/contracts/con_own',
+      url: '/api/v1/internal/revenue/contracts/con_own',
       headers: { 'x-service-token': TOKEN },
     });
 

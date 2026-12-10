@@ -34,7 +34,7 @@ const fetchStub = vi.fn(async (url: string | URL | Request, init?: RequestInit) 
   const headers = (init?.headers ?? {}) as Record<string, string>;
   calls.push({ url: target, headers });
 
-  if (target.endsWith('/internal/revenue/quotes/quote_1')) {
+  if (target.endsWith('/api/v1/internal/revenue/quotes/quote_1')) {
     if (headers['x-service-token'] !== MESH_TOKEN) {
       return new Response(JSON.stringify({ success: false }), { status: 401 });
     }
@@ -96,9 +96,9 @@ describe('GET /portal/:token', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json().data.entityData).toMatchObject({ id: 'quote_1', quoteNumber: 'Q-1' });
 
-    const read = calls.find((c) => c.url.includes('/internal/revenue/quotes/quote_1'));
+    const read = calls.find((c) => c.url.includes('/api/v1/internal/revenue/quotes/quote_1'));
     expect(read).toBeDefined();
-    expect(read?.url).toBe('http://finance-service.test/internal/revenue/quotes/quote_1');
+    expect(read?.url).toBe('http://finance-service.test/api/v1/internal/revenue/quotes/quote_1');
     expect(read?.headers['x-service-token']).toBe(MESH_TOKEN);
     expect(read?.headers['x-tenant-id']).toBe('tenant_1');
   });

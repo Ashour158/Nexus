@@ -143,11 +143,11 @@ function entityReadRoute(entityType: EntityType, entityId: string): string {
   const id = encodeURIComponent(entityId);
   switch (entityType) {
     case 'QUOTE':
-      return `${finance}/internal/revenue/quotes/${id}`;
+      return `${finance}/api/v1/internal/revenue/quotes/${id}`;
     case 'INVOICE':
-      return `${finance}/internal/revenue/invoices/${id}`;
+      return `${finance}/api/v1/internal/revenue/invoices/${id}`;
     case 'CONTRACT':
-      return `${finance}/internal/revenue/contracts/${id}`;
+      return `${finance}/api/v1/internal/revenue/contracts/${id}`;
     case 'ACCOUNT':
       return `${crm}/api/v1/internal/accounts/${id}`;
     default:

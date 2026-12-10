@@ -398,15 +398,28 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
       const at = now();
       // The token is the credential: the policy admits exactly the invitation
       // whose hash it names, and the tenant comes from that row.
-      const row = (await withInviteToken(
+      // Two bound steps, the same shape as the reset path: the invitation is
+      // admitted by the token hash the caller presented, and the workspace behind it
+      // by the tenant that row names. The tenant include used to ride inside the
+      // token-bound transaction, where the Tenant policies admit nothing, so
+      // row.tenant came back null and the preview threw.
+      const invitation = (await withInviteToken(
         rawLookupClientForRoutes(deps.prisma),
         hashToken(token),
-        (tx) =>
-          tx.invitation.findUnique({
-            where: { tokenHash: hashToken(token) },
-            include: { tenant: { select: { name: true, slug: true } } },
-          })
-      )) as unknown as (InvitationRow & { tenant: { name: string; slug: string } }) | null;
+        (tx) => tx.invitation.findUnique({ where: { tokenHash: hashToken(token) } })
+      )) as unknown as InvitationRow | null;
+
+      if (!invitation) throw new NotFoundError('Invitation', 'token');
+
+      const tenant = await runInTenantScope({ tenantId: invitation.tenantId }, () =>
+        deps.prisma.tenant.findUnique({
+          where: { id: invitation.tenantId },
+          select: { name: true, slug: true },
+        })
+      );
+      if (!tenant) throw new NotFoundError('Tenant', invitation.tenantId);
+
+      const row = { ...invitation, tenant };
 
       if (!row) throw new NotFoundError('Invitation', 'token');
       const status = invitationStatus(row, at);

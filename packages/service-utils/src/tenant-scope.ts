@@ -64,15 +64,57 @@ export function enterTenantScope(ctx: TenantScope): void {
   storage.enterWith({ ...ctx });
 }
 
+/**
+ * The row level security setting names, defined once, here.
+ *
+ * Every policy in every policied database reads one of these and every binding in
+ * the services writes one. A call site that spells a setting name out by hand is a
+ * bug: it stops being greppable next to the policies that read it, and the two
+ * spellings drift until a path binds one thing and is policied by another. Import
+ * from here; do not retype a name.
+ *
+ * WHICH ONE TO REACH FOR
+ *   tenant        the request's tenant. The request scope sets it for authenticated
+ *                 requests. A public path binds it by hand only once it has
+ *                 resolved the tenant from something the caller presented (a reset
+ *                 row, an invitation row, a slug) or from the id it is about to
+ *                 write.
+ *   user          the request's verified user id. The request scope sets it from
+ *                 the JWT. Never bound by hand: there is no path where a caller
+ *                 should be able to name a user this way.
+ *   authUserId    a person named by a credential on a path with no session (an MFA
+ *                 challenge token, a password-reset row). Bound explicitly with
+ *                 withAuthUserId.
+ *   authEmail     an address the caller typed, before any row is known.
+ *   inviteToken / resetToken / sessionToken
+ *                 the hash of a bearer credential the caller presented.
+ *   workspaceSlug a workspace slug, for the one read that tells login which tenant
+ *                 an email belongs to.
+ */
+export const RLS_SETTINGS = {
+  tenant: 'app.current_tenant_id',
+  user: 'app.current_user_id',
+  authUserId: 'app.auth_user_id',
+  authEmail: 'app.auth_email',
+  inviteToken: 'app.invite_token',
+  resetToken: 'app.reset_token',
+  sessionToken: 'app.session_token',
+  workspaceSlug: 'app.workspace_slug',
+} as const;
+
 /** SQL that binds the transaction to a tenant. Values are escaped, not interpolated raw. */
 export function buildTenantSessionSql(ctx: TenantScope): string[] {
   const escape = (value: string, name: string): string => {
     if (/[\0\n\r;\\\x1a]/.test(value)) throw new Error(`Invalid characters in RLS setting ${name}`);
     return value.replace(/'/g, "''");
   };
-  const statements = [`SELECT set_config('app.current_tenant_id', '${escape(ctx.tenantId, 'app.current_tenant_id')}', true)`];
+  const statements = [
+    `SELECT set_config('${RLS_SETTINGS.tenant}', '${escape(ctx.tenantId, RLS_SETTINGS.tenant)}', true)`,
+  ];
   if (ctx.userId) {
-    statements.push(`SELECT set_config('app.current_user_id', '${escape(ctx.userId, 'app.current_user_id')}', true)`);
+    statements.push(
+      `SELECT set_config('${RLS_SETTINGS.user}', '${escape(ctx.userId, RLS_SETTINGS.user)}', true)`
+    );
   }
   return statements;
 }

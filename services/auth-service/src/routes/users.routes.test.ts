@@ -24,6 +24,8 @@ function createMockPrisma() {
       create: vi.fn(),
     },
     $transaction: vi.fn(async (fn: unknown) => (typeof fn === 'function' ? fn() : fn)),
+    $queryRaw: vi.fn(async () => []),
+    $executeRawUnsafe: vi.fn(async () => ({})),
     $disconnect: vi.fn(),
   };
 }
@@ -72,15 +74,28 @@ describe('users routes', () => {
     expect(body.data.id).toBe(user.id);
   });
 
-  it('GET /api/v1/users/:id/availability returns slots', async () => {
+  it('GET /api/v1/users/:slug/availability returns slots for the projection only', async () => {
     const app = await createTestApp(prisma);
     const user = userFactory({ isActive: true, email: 'test@example.com' });
-    prisma.user.findFirst.mockResolvedValue(user);
+    // The route reads through public_rep_by_slug, whose projection is the
+    // contract: id, tenantId, firstName, timezone. It never selects the row, so
+    // the address and the surname cannot come back to an unauthenticated caller.
+    prisma.$queryRaw.mockResolvedValueOnce([
+      { id: user.id, tenantId: user.tenantId, firstName: user.firstName, timezone: 'UTC' },
+    ] as never);
 
     const res = await app.inject({ method: 'GET', url: '/api/v1/users/test/availability' });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
     expect(body.success).toBe(true);
     expect(Array.isArray(body.data.slots)).toBe(true);
+    expect(body.data.rep).toEqual({
+      id: user.id,
+      tenantId: user.tenantId,
+      firstName: user.firstName,
+      timezone: 'UTC',
+    });
+    expect(JSON.stringify(body)).not.toContain('test@example.com');
+    expect(prisma.user.findFirst).not.toHaveBeenCalled();
   });
 });

@@ -34,6 +34,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { createHash, randomBytes, createCipheriv } from 'node:crypto';
 import { TOTP, Secret } from 'otpauth';
 import { PrismaClient } from '../../../../node_modules/.prisma/auth-client/index.js';
+import { createTenantScopedClient } from '@nexus/service-utils';
 
 const OWNER_URL = process.env.AUTH_TEST_ISOLATION_DATABASE_URL ?? '';
 const APP_URL = process.env.AUTH_TEST_ISOLATION_APP_DATABASE_URL ?? '';
@@ -127,12 +128,18 @@ describeWithDb('mid-login MFA verify under RLS', OWNER_URL && APP_URL, () => {
     // Imported after the env var above, because mfa.service throws at module load
     // when no encryption key is configured.
     const { registerMfaRoutes } = await import('../routes/mfa.routes.js');
+    const { registerRawLookupClient } = await import('../lib/raw-lookup-client.js');
+    // src/index.ts registers the raw client for the pre-tenant lookups and hands
+    // the routes a tenant-scoped client. The session insert at the end of this
+    // route is a write on that client, so the suite has to wire it the same way
+    // or it would be testing a wiring the service does not ship.
+    registerRawLookupClient(appClient as never);
     const keyStore = {
       verify: async () => ({ payload: { sub: userId, type: 'mfa_challenge' }, protectedHeader: {} }),
       sign: async () => 'signed-access-token',
     };
     app = withErrorHandler(Fastify());
-    await registerMfaRoutes(app, appClient as never, keyStore as never);
+    await registerMfaRoutes(app, createTenantScopedClient(appClient as never) as never, keyStore as never);
     await app.ready();
   });
 
@@ -183,7 +190,11 @@ describeWithDb('mid-login MFA verify under RLS', OWNER_URL && APP_URL, () => {
       verify: async () => ({ payload: { sub: noConfigUserId, type: 'mfa_challenge' }, protectedHeader: {} }),
       sign: async () => 'signed-access-token',
     };
-    await registerMfaRoutes(noConfigApp, appClient as never, keyStore as never);
+    await registerMfaRoutes(
+      noConfigApp,
+      createTenantScopedClient(appClient as never) as never,
+      keyStore as never
+    );
     await noConfigApp.ready();
     try {
       const res = await noConfigApp.inject({

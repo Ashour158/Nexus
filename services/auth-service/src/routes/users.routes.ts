@@ -12,6 +12,8 @@ import {
 import type { AuthPrisma } from '../prisma.js';
 import type { UnifiedAuditLogger } from '../lib/unified-audit.js';
 import { createUsersService } from '../services/users.service.js';
+import { rawLookupClientForRoutes } from '../lib/raw-lookup-client.js';
+import { hashToken } from '../lib/crypto-utils.js';
 
 /**
  * Registers `/api/v1/users/*` (Section 34.1) using the users service layer.
@@ -112,20 +114,20 @@ export async function registerUsersRoutes(
         '/users/:slug/availability',
         async (request, reply) => {
           const { slug } = request.params as { slug: string };
-          const user = await prisma.user.findFirst({
-            where: {
-              isActive: true,
-              OR: [{ id: slug }, { email: { startsWith: `${slug}@` } }],
-            },
-            select: {
-              id: true,
-              tenantId: true,
-              firstName: true,
-              lastName: true,
-              email: true,
-              timezone: true,
-            },
-          });
+          // Public route. Exact equality on a slug that carries no personal data,
+          // through a SECURITY DEFINER function whose projection is the contract:
+          // id, tenantId, firstName, timezone.
+          //
+          // This used to match `OR: [{ id: slug }, { email: { startsWith } }]` and
+          // return email and lastName, so an unauthenticated caller controlled a
+          // prefix match on the email column and read the addresses back. It also
+          // ran on the tenant-scoped client with no scope entered, which throws, so
+          // the route answered 500 in production while its own test - which hands it
+          // a plain fake - passed.
+          const rows = await rawLookupClientForRoutes(prisma).$queryRaw<
+            Array<{ id: string; tenantId: string; firstName: string; timezone: string }>
+          >`SELECT id, "tenantId", "firstName", timezone FROM public_rep_by_slug(${slug})`;
+          const user = rows[0];
           if (!user) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Rep not found', requestId: request.id } });
           const slots: string[] = [];
           const cursor = new Date();
@@ -238,10 +240,13 @@ export async function registerUsersRoutes(
   // Public booking token validation (used by CRM scheduler)
   app.get('/api/v1/users/by-booking-token/:token', async (request, reply) => {
     const { token } = z.object({ token: z.string().min(1) }).parse(request.params);
-    const user = await prisma.user.findFirst({
-      where: { bookingToken: token, isActive: true },
-      select: { id: true, tenantId: true, firstName: true, lastName: true, email: true, timezone: true },
-    });
+    // The token is a bearer credential, so the value is hashed here and the function
+    // compares hashes; the plaintext never reaches the database as a value. The
+    // projection is the two fields its one consumer (the CRM scheduler) reads.
+    const rows = await rawLookupClientForRoutes(prisma).$queryRaw<
+      Array<{ id: string; tenantId: string }>
+    >`SELECT id, "tenantId" FROM public_booking_by_token(${hashToken(token)})`;
+    const user = rows[0];
     if (!user) {
       return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Invalid booking token', requestId: request.id } });
     }

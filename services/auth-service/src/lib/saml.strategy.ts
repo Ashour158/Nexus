@@ -1,4 +1,5 @@
 import { Strategy as SamlStrategy, type Profile, type VerifiedCallback } from '@node-saml/passport-saml';
+import { runInTenantScope } from '@nexus/service-utils';
 import type { AuthPrisma } from '../prisma.js';
 
 export function createSamlStrategy(
@@ -13,7 +14,12 @@ export function createSamlStrategy(
         String(profileAny.nameID ?? profileAny.email ?? '').trim().toLowerCase();
       if (!email) return done(new Error('No email in SAML response'));
 
-      let user = await prisma.user.findFirst({ where: { tenantId, email } });
+      // The tenant is a parameter of this strategy, taken from the IdP configuration.
+      // Binding it admits this tenant's users and nothing else; unbound, the read
+      // matches nothing and every assertion is treated as a new user.
+      let user = await runInTenantScope({ tenantId }, () =>
+        prisma.user.findFirst({ where: { tenantId, email } })
+      );
       if (!user) {
         const first =
           String(
@@ -23,17 +29,19 @@ export function createSamlStrategy(
         const last = String(
           profileAny['http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname'] ?? ''
         );
-        user = await prisma.user.create({
-          data: {
-            tenantId,
-            email,
-            firstName: first,
-            lastName: last,
-            keycloakId: `saml:${tenantId}:${email}`,
-            ssoProvider: 'saml',
-            emailVerified: true,
-          },
-        });
+        user = await runInTenantScope({ tenantId }, () =>
+          prisma.user.create({
+            data: {
+              tenantId,
+              email,
+              firstName: first,
+              lastName: last,
+              keycloakId: `saml:${tenantId}:${email}`,
+              ssoProvider: 'saml',
+              emailVerified: true,
+            },
+          })
+        );
       }
 
       return done(null, user);

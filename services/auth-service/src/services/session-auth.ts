@@ -1,13 +1,19 @@
 import type { FastifyRequest } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
-import { NotFoundError, ROLE_PERMISSIONS, runCrossTenant, UnauthorizedError, ValidationError } from '@nexus/service-utils';
+import { NotFoundError, RLS_SETTINGS, ROLE_PERMISSIONS, UnauthorizedError, ValidationError } from '@nexus/service-utils';
 import type { AuthPrisma } from '../prisma.js';
-import { withAuthEmail } from '../lib/email-scope.js';
+import {
+  withAuthEmail,
+  withAuthUserId,
+  withBoundSettings,
+  withSessionToken,
+  withWorkspaceSlug,
+} from '../lib/email-scope.js';
 import { runInTenantScope } from '@nexus/service-utils';
 import { verifyKeycloakAccessToken } from '../lib/keycloak.js';
 import { hashPassword, validatePasswordStrength, verifyPassword } from '@nexus/security';
-import { randomToken } from '../lib/crypto-utils.js';
-import { createHash } from 'node:crypto';
+import { hashToken, randomToken } from '../lib/crypto-utils.js';
+import { createHash, randomUUID } from 'node:crypto';
 import { resolveUserPermissions } from '../lib/permissions.js';
 import type { JwksKeyStore } from '../lib/jwt.js';
 import { isMfaEnabled } from './mfa.service.js';
@@ -89,9 +95,13 @@ export async function loginWithKeycloak(
     throw new UnauthorizedError('Keycloak token carries no tenant_id claim');
   }
 
-  // Tenant comes from the token claim, so it is known before any tenant row is
-  // touched; Tenant itself is a global table and is read on the raw client.
-  const tenant = await rawLookupClient(prisma).tenant.findUnique({ where: { slug: tenantSlug } });
+  // The slug is the credential here, so it is the value the policy admits: Tenant
+  // has no tenantId column, and its policies are the bound id and an exact slug
+  // match. Reading it on the raw client with nothing bound returned null and
+  // answered "Tenant not found" for every Keycloak login.
+  const tenant = await withWorkspaceSlug(rawLookupClient(prisma), tenantSlug, (tx) =>
+    (tx as unknown as AuthPrisma).tenant.findUnique({ where: { slug: tenantSlug } })
+  );
 
   if (!tenant) {
     throw new NotFoundError('Tenant', tenantSlug);
@@ -155,10 +165,12 @@ export async function loginWithPassword(
     isActive: true,
   };
   if (tenantSlug?.trim()) {
-    const tenant = await prisma.tenant.findUnique({
-      where: { slug: tenantSlug.toLowerCase().trim() },
-      select: { id: true },
-    });
+    const tenant = await withWorkspaceSlug(rawLookupClient(prisma), tenantSlug, (tx) =>
+      (tx as unknown as AuthPrisma).tenant.findUnique({
+        where: { slug: tenantSlug.toLowerCase().trim() },
+        select: { id: true },
+      })
+    );
     // Unknown workspace → uniform invalid-credentials error (no enumeration).
     if (!tenant) {
       await verifyPassword(password, '$2b$10$0000000000000000000000000000000000000000000000000000').catch(() => false);
@@ -208,16 +220,15 @@ export async function listWorkspacesForEmail(
 ): Promise<WorkspaceRef[]> {
   const normalizedEmail = email.toLowerCase().trim();
   if (!normalizedEmail) return [];
-  const users = await withAuthEmail(rawLookupClient(prisma), normalizedEmail, (tx) =>
-    tx.user.findMany({
-      where: { email: normalizedEmail, isActive: true },
-      select: { tenant: { select: { id: true, slug: true, name: true } } },
-    })
-  );
-  return users
-    .map((u) => u.tenant)
-    .filter((t): t is { id: string; slug: string; name: string } => Boolean(t))
-    .map((t) => ({ tenantId: t.id, slug: t.slug, name: t.name }));
+  // One SECURITY DEFINER function rather than a join, because the Tenant rows
+  // behind these memberships are exactly what the Tenant policies refuse to hand to
+  // a caller with no tenant bound: the relation read returned null and the picker
+  // answered "no workspaces" for every address. The function takes the address the
+  // caller typed and returns name and slug only.
+  const rows = await rawLookupClient(prisma).$queryRaw<
+    Array<{ tenantId: string; slug: string; name: string }>
+  >`SELECT "tenantId", slug, name FROM auth_workspaces_for_email(${normalizedEmail})`;
+  return rows.map((t) => ({ tenantId: t.tenantId, slug: t.slug, name: t.name }));
 }
 
 /** Derive a URL-safe workspace slug from a company name. */
@@ -264,65 +275,80 @@ export async function registerWorkspace(
     throw new ValidationError(strength.errors?.[0] ?? 'Password does not meet the security policy');
   }
 
-  // Resolve a unique workspace slug (append a short suffix on collision).
+  // Resolve a unique workspace slug (append a short suffix on collision). The
+  // clash check reads other tenants' rows by slug, which is what the slug arm of
+  // the Tenant policy is for.
   const base = slugifyWorkspace(companyName);
   let slug = base;
   for (let i = 0; i < 5; i += 1) {
-    const clash = await prisma.tenant.findUnique({ where: { slug }, select: { id: true } });
+    const clash = await withWorkspaceSlug(rawLookupClient(prisma), slug, (tx) =>
+      (tx as unknown as AuthPrisma).tenant.findUnique({ where: { slug }, select: { id: true } })
+    );
     if (!clash) break;
     slug = `${base}-${randomToken(3).toLowerCase()}`;
   }
 
   const passwordHash = await hashPassword(input.password);
 
-  // Bootstrap the tenant + its roles + admin under an explicit cross-tenant
-  // context. Every write below carries the new tenantId directly, but this is a
-  // PUBLIC route with no tenant in AsyncLocalStorage, so the tenant-scoped Prisma
-  // extension would otherwise fail-closed on Role.createMany / user.create.
-  const user = await runCrossTenant('self-service workspace registration', () =>
-    prisma.$transaction(async (tx) => {
-    const tenant = await tx.tenant.create({
-      data: { slug, name: companyName },
-    });
-    // Seed the full built-in role catalogue so the roles admin isn't empty.
-    await tx.role.createMany({
-      data: Object.entries(ROLE_PERMISSIONS).map(([name, permissions]) => ({
-        tenantId: tenant.id,
-        name,
-        description: `${name} (built-in)`,
-        permissions,
-        isSystem: true,
-      })),
-    });
-    const superAdmin = await tx.role.findFirst({
-      where: { tenantId: tenant.id, name: 'SUPER_ADMIN' },
-      select: { id: true },
-    });
-    const created = await tx.user.create({
-      data: {
-        tenantId: tenant.id,
-        email,
-        firstName,
-        lastName,
-        keycloakId: `local:${tenant.id}:${email}`,
-        passwordHash,
-        emailVerified: true,
-        isActive: true,
-        bookingToken: randomToken(16),
-        ...(superAdmin ? { userRoles: { create: { roleId: superAdmin.id } } } : {}),
-      },
-    });
-    return created;
-    })
+  // Bootstrap the tenant + its roles + admin with the tenant bound to the id this
+  // code is about to write.
+  //
+  // This used to be runCrossTenant, which switched the application layer off and
+  // told the database nothing: the tenant-scoped policies still had no tenant, so
+  // the create would fail closed the day this table is forced. Binding the id is
+  // not a marker that says "trust me" - it is a value this code is about to write,
+  // and it is exactly what the policy compares.
+  const newTenantId = randomUUID();
+  const user = await withBoundSettings(
+    rawLookupClient(prisma),
+    { [RLS_SETTINGS.tenant]: newTenantId },
+    async (tx) => {
+      const client = tx as unknown as AuthPrisma;
+      const tenant = await client.tenant.create({
+        data: { id: newTenantId, slug, name: companyName },
+      });
+      // Seed the full built-in role catalogue so the roles admin isn't empty.
+      await client.role.createMany({
+        data: Object.entries(ROLE_PERMISSIONS).map(([name, permissions]) => ({
+          tenantId: tenant.id,
+          name,
+          description: `${name} (built-in)`,
+          permissions,
+          isSystem: true,
+        })),
+      });
+      const superAdmin = await client.role.findFirst({
+        where: { tenantId: tenant.id, name: 'SUPER_ADMIN' },
+        select: { id: true },
+      });
+      return client.user.create({
+        data: {
+          tenantId: tenant.id,
+          email,
+          firstName,
+          lastName,
+          keycloakId: `local:${tenant.id}:${email}`,
+          passwordHash,
+          emailVerified: true,
+          isActive: true,
+          bookingToken: hashToken(randomToken(16)),
+          ...(superAdmin ? { userRoles: { create: { roleId: superAdmin.id } } } : {}),
+        },
+      });
+    }
   );
 
   (request as unknown as { requestContext: { set: (k: string, v: string) => void } }).requestContext.set(
     'tenantId',
     user.tenantId
   );
-  // finalizeSession runs with the request tenant context set above, so its
-  // tenant-scoped reads/writes resolve correctly without cross-tenant mode.
-  return finalizeSession(keyStore, prisma, user, meta);
+  // finalizeSession reads MFA configuration, roles and the session row, all of
+  // which the person-keyed policies admit only with the scope entered. Setting
+  // requestContext above does not enter it: the preHandler that does that has
+  // already run.
+  return runInTenantScope({ tenantId: user.tenantId, userId: user.id }, () =>
+    finalizeSession(keyStore, prisma, user, meta)
+  );
 }
 
 /**
@@ -468,62 +494,105 @@ export async function refreshTokens(
   prisma: AuthPrisma,
   refreshToken: string
 ): Promise<{ accessToken: string; refreshToken: string; expiresIn: string }> {
-  const session = await prisma.session.findFirst({
-    where: { refreshTokenHash: hashRefreshToken(refreshToken) },
-    include: { user: { include: { tenant: true, userRoles: { include: { role: true } } } } },
-  });
+  // Three steps, because this path has no JWT and each read needs a different
+  // setting: the session row is admitted by the hash the caller presented, the user
+  // by the id that row names, and everything after by the tenant that user belongs
+  // to. Reading them in one query returned nothing under the policies, and the
+  // caller saw "invalid refresh token" for a valid one.
+  const raw = rawLookupClient(prisma);
+  const presentedHash = hashRefreshToken(refreshToken);
+
+  const session = await withSessionToken(raw, presentedHash, (tx) =>
+    (tx as unknown as AuthPrisma).session.findFirst({
+      where: { refreshTokenHash: presentedHash },
+      select: {
+        id: true,
+        userId: true,
+        familyId: true,
+        replacedBy: true,
+        expiresAt: true,
+        mfaVerified: true,
+      },
+    })
+  );
   if (!session) {
     throw new UnauthorizedError('Invalid refresh token');
   }
 
-  // Replay of an already-rotated token: treat the family as compromised.
-  if (session.replacedBy) {
-    await revokeSessionFamily(prisma, session.familyId ?? session.id);
-    throw new UnauthorizedError('Invalid refresh token');
-  }
-
-  if (session.expiresAt.getTime() <= Date.now()) {
-    await prisma.session.deleteMany({ where: { id: session.id } });
-    throw new UnauthorizedError('Invalid refresh token');
-  }
-
-  const accountUsable = session.user.isActive && session.user.tenant?.isActive !== false;
-  if (!accountUsable) {
-    // Deactivated user or suspended workspace: drop this session and every
-    // sibling, so the account cannot keep refreshing on another device.
-    await revokeSessionFamily(prisma, session.familyId ?? session.id);
-    throw new UnauthorizedError('Invalid refresh token');
-  }
-
-  const { roleNames, permissions } = resolveUserPermissions(
-    session.user.userRoles.map((ur: { role: { name: string; permissions: unknown } }) => ur.role)
+  const account = await withAuthUserId(raw, session.userId, (tx) =>
+    (tx as unknown as AuthPrisma).user.findFirst({
+      where: { id: session.userId },
+      // The tenant relation is read below, inside the tenant scope: a relation
+      // include here asks for the Tenant row while only the person is bound, and
+      // the policy refuses it - which Prisma reports as "tenant is required to
+      // return data, got null".
+      select: {
+        id: true,
+        tenantId: true,
+        email: true,
+        isActive: true,
+        userRoles: { select: { role: { select: { name: true, permissions: true } } } },
+      },
+    })
   );
+  if (!account) {
+    throw new UnauthorizedError('Invalid refresh token');
+  }
 
-  // Rotate: the successor inherits the family, and this row is marked as used.
-  const issued = await createSession(
-    prisma,
-    session.user,
-    {},
-    { mfaVerified: session.mfaVerified, familyId: session.familyId ?? session.id }
-  );
-  await prisma.session.update({
-    where: { id: session.id },
-    data: { replacedBy: issued.sessionId, expiresAt: new Date() },
+  return runInTenantScope({ tenantId: account.tenantId, userId: account.id }, async () => {
+    // Replay of an already-rotated token: treat the family as compromised.
+    if (session.replacedBy) {
+      await revokeSessionFamily(prisma, session.familyId ?? session.id);
+      throw new UnauthorizedError('Invalid refresh token');
+    }
+
+    if (session.expiresAt.getTime() <= Date.now()) {
+      await prisma.session.deleteMany({ where: { id: session.id } });
+      throw new UnauthorizedError('Invalid refresh token');
+    }
+
+    const tenant = await prisma.tenant.findUnique({
+      where: { id: account.tenantId },
+      select: { isActive: true },
+    });
+    const accountUsable = account.isActive && tenant?.isActive !== false;
+    if (!accountUsable) {
+      // Deactivated user or suspended workspace: drop this session and every
+      // sibling, so the account cannot keep refreshing on another device.
+      await revokeSessionFamily(prisma, session.familyId ?? session.id);
+      throw new UnauthorizedError('Invalid refresh token');
+    }
+
+    const { roleNames, permissions } = resolveUserPermissions(
+      account.userRoles.map((ur: { role: { name: string; permissions: unknown } }) => ur.role)
+    );
+
+    // Rotate: the successor inherits the family, and this row is marked as used.
+    const issued = await createSession(
+      prisma,
+      account,
+      {},
+      { mfaVerified: session.mfaVerified, familyId: session.familyId ?? session.id }
+    );
+    await prisma.session.update({
+      where: { id: session.id },
+      data: { replacedBy: issued.sessionId, expiresAt: new Date() },
+    });
+
+    const payload: JwtPayload = {
+      sub: account.id,
+      tenantId: account.tenantId,
+      email: account.email,
+      roles: roleNames,
+      permissions,
+    };
+
+    const accessToken = await keyStore.sign({ ...payload } as Record<string, unknown>, {
+      expiresIn: accessExpiresIn(),
+    });
+
+    return { accessToken, refreshToken: issued.refreshToken, expiresIn: accessExpiresIn() };
   });
-
-  const payload: JwtPayload = {
-    sub: session.user.id,
-    tenantId: session.user.tenantId,
-    email: session.user.email,
-    roles: roleNames,
-    permissions,
-  };
-
-  const accessToken = await keyStore.sign({ ...payload } as Record<string, unknown>, {
-    expiresIn: accessExpiresIn(),
-  });
-
-  return { accessToken, refreshToken: issued.refreshToken, expiresIn: accessExpiresIn() };
 }
 
 export async function revokeSession(

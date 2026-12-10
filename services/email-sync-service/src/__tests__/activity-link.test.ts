@@ -124,16 +124,23 @@ describe('CRM activity resolver', () => {
     expect(calls[0]).toContain('end=2026-12-16T10');
   });
 
-  it('returns null when no activity carries the event id, and on a CRM error', async () => {
+  it('returns null when no activity carries the event id', async () => {
     vi.stubGlobal('fetch', async () => ({
       ok: true,
       json: async () => ({ success: true, data: { events: [{ id: 'activity-1', externalCalendarEventId: 'nope' }] } }),
     }) as any);
     expect(await resolveActivityIdByExternalEvent('tenant-acme', { externalId: 'provider-evt-42', startsAt: meetingStart })).toBeNull();
+  });
 
+  it('throws when the CRM cannot be reached, instead of reporting no match', async () => {
+    // "No activity carries this event" and "the CRM never answered" are
+    // different facts. Reading the second as the first is how a sync pointed at
+    // a dead CRM reports clean runs forever.
     vi.stubGlobal('fetch', async () => {
       throw new Error('CRM down');
     });
-    expect(await resolveActivityIdByExternalEvent('tenant-acme', { externalId: 'provider-evt-42', startsAt: meetingStart })).toBeNull();
+    await expect(
+      resolveActivityIdByExternalEvent('tenant-acme', { externalId: 'provider-evt-42', startsAt: meetingStart })
+    ).rejects.toThrow(/crm-service lookup failed at .*: CRM down/);
   });
 });

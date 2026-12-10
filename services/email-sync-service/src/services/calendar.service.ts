@@ -28,6 +28,12 @@ export interface PullResult {
   attached: number;
   /** Events newly matched to a CRM activity. */
   linkedToActivity: number;
+  /**
+   * Meetings that could not be linked because the CRM lookup itself failed.
+   * Counted apart from "no contact matched", so a calendar pointed at a dead
+   * CRM cannot report a clean pull.
+   */
+  resolveFailures: number;
 }
 
 function attendeeEmails(attendees: ProviderAttendee[]): string[] {
@@ -46,10 +52,11 @@ export async function pullCalendar(
   conn: CalendarConn,
   window: { from: Date; to: Date },
   resolveRecord?: CalendarRecordResolver,
-  resolveActivity?: CalendarActivityResolver
+  resolveActivity?: CalendarActivityResolver,
+  log?: { error?: (...a: unknown[]) => void }
 ): Promise<PullResult> {
   const events = await provider.listEvents(window);
-  const result: PullResult = { fetched: events.length, created: 0, updated: 0, attached: 0, linkedToActivity: 0 };
+  const result: PullResult = { fetched: events.length, created: 0, updated: 0, attached: 0, linkedToActivity: 0, resolveFailures: 0 };
 
   for (const evt of events) {
     const existing = await prisma.calendarEvent.findUnique({
@@ -87,7 +94,14 @@ export async function pullCalendar(
           iCalUid: evt.iCalUid,
           startsAt: evt.startsAt,
           subject: evt.subject,
-        }).catch(() => null);
+        }).catch((err: unknown) => {
+          result.resolveFailures += 1;
+          log?.error?.(
+            { tenantId: conn.tenantId, externalId: evt.externalId, error: err instanceof Error ? err.message : String(err) },
+            'calendar-sync could not resolve the activity for a meeting'
+          );
+          return null;
+        });
         if (activityId) result.linkedToActivity += 1;
       }
       await prisma.calendarEvent.update({ where: { id: existing.id }, data: { ...base, ...(activityId ? { activityId } : {}) } });
@@ -102,7 +116,14 @@ export async function pullCalendar(
     };
     if (resolveRecord) {
       for (const email of attendeeEmails(evt.attendees)) {
-        const resolved = await resolveRecord(conn.tenantId, email).catch(() => null);
+        const resolved = await resolveRecord(conn.tenantId, email).catch((err: unknown) => {
+          result.resolveFailures += 1;
+          log?.error?.(
+            { tenantId: conn.tenantId, attendee: email, externalId: evt.externalId, error: err instanceof Error ? err.message : String(err) },
+            'calendar-sync could not resolve the contact for a meeting attendee'
+          );
+          return null;
+        });
         if (resolved?.contactId) {
           links = resolved;
           break;
@@ -118,7 +139,14 @@ export async function pullCalendar(
         iCalUid: evt.iCalUid,
         startsAt: evt.startsAt,
         subject: evt.subject,
-      }).catch(() => null);
+      }).catch((err: unknown) => {
+        result.resolveFailures += 1;
+        log?.error?.(
+          { tenantId: conn.tenantId, externalId: evt.externalId, error: err instanceof Error ? err.message : String(err) },
+          'calendar-sync could not resolve the activity for a meeting'
+        );
+        return null;
+      });
       if (activityId) result.linkedToActivity += 1;
     }
 

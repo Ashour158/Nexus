@@ -5,18 +5,47 @@ const CRM_BASE = () =>
 
 const TIMEOUT_MS = () => parseInt(process.env.CRM_HTTP_TIMEOUT_MS ?? '8000', 10);
 
-async function getJson<T>(path: string, tenantId: string): Promise<T | null> {
+/**
+ * A CRM lookup that could not be made. Distinct from "asked, and there is no
+ * match": this one is the caller's problem to report, and it carries the URL so
+ * the log says where the sync was pointed.
+ */
+export class CrmLookupError extends Error {
+  readonly url: string;
+  readonly status?: number;
+
+  constructor(url: string, reason: string, status?: number) {
+    super(`crm-service lookup failed at ${url}: ${reason}`);
+    this.name = 'CrmLookupError';
+    this.url = url;
+    this.status = status;
+  }
+}
+
+/**
+ * GET a CRM path. Throws `CrmLookupError` when the call cannot be made or is
+ * refused; resolves the parsed body otherwise.
+ *
+ * This used to return null for every failure, and every caller read null as
+ * "no contact matched" - so a sync pointed at an unreachable crm stored every
+ * message unlinked and reported success. A refusal is not an empty result.
+ */
+async function getJson<T>(path: string, tenantId: string): Promise<T> {
+  const url = `${CRM_BASE()}${path}`;
   const controller = new AbortController();
   const t = setTimeout(() => controller.abort(), TIMEOUT_MS());
   try {
-    const res = await fetch(`${CRM_BASE()}${path}`, {
+    const res = await fetch(url, {
       headers: serviceAuthHeaders(tenantId),
       signal: controller.signal,
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      throw new CrmLookupError(url, `HTTP ${res.status}`, res.status);
+    }
     return (await res.json()) as T;
-  } catch {
-    return null;
+  } catch (err) {
+    if (err instanceof CrmLookupError) throw err;
+    throw new CrmLookupError(url, err instanceof Error ? err.message : String(err));
   } finally {
     clearTimeout(t);
   }
@@ -42,7 +71,6 @@ export async function resolveContactByEmail(
   const json = await getJson<{
     data?: { items?: Array<Record<string, unknown>>; data?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
   }>(`/contacts?search=${encodeURIComponent(normalized)}&limit=25`, tenantId);
-  if (!json) return null;
 
   // The list endpoint wraps results as { data: { items, ... } }; tolerate a few shapes.
   const container = (json as { data?: unknown }).data ?? json;
@@ -75,7 +103,6 @@ export async function resolvePrimaryDealForContact(
   const json = await getJson<{
     data?: { items?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
   }>(`/contacts/${encodeURIComponent(contactId)}/deals?limit=25`, tenantId);
-  if (!json) return null;
   const container = (json as { data?: unknown }).data ?? json;
   const rows: Array<Record<string, unknown>> = Array.isArray(container)
     ? (container as Array<Record<string, unknown>>)
@@ -109,7 +136,6 @@ export async function resolveActivityIdByExternalEvent(
   const json = await getJson<{
     data?: { events?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
   }>(`/meetings/calendar?start=${encodeURIComponent(from)}&end=${encodeURIComponent(to)}`, tenantId);
-  if (!json) return null;
 
   const container = (json as { data?: unknown }).data ?? json;
   const rows: Array<Record<string, unknown>> = Array.isArray(container)

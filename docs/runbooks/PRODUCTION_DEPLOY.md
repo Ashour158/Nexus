@@ -166,6 +166,66 @@ non-owner with no policies enforced, so isolation is application-level only.
 The application connects as `POSTGRES_APP_USER` (`nexus_app`). That role is not
 a superuser and owns no tables, which is what makes the policies apply.
 
+### What the first deploy does and does not install: tenant isolation
+
+The first deploy ships **without** row-level security, deliberately. The policy
+SQL in `scripts/db/apply-rls.sh` is correct, but nothing in the application sets
+`app.current_tenant_id` yet, and `ENABLE ROW LEVEL SECURITY` alone already binds
+a non-owner role. With the policies installed and no tenant set, connected as
+`nexus_app` exactly as the service `DATABASE_URL`s do, `SELECT count(*)` returns
+0 and `INSERT` raises `new row violates row-level security policy`: every read
+empty, every write rejected. So `deploy.sh` does not run `apply-rls.sh` unless
+`NEXUS_APPLY_RLS=1` is set, and it prints on stdout that it did not.
+
+Both branches are real, and neither is a middle ground:
+
+* **RLS installed now** — the product is unusable.
+* **RLS skipped, as shipped** — every service connects as the owner role, which
+  is a SUPERUSER, so there is no database-level isolation at all and isolation
+  rests on application code alone.
+
+The first deploy takes the second branch. The smoke test below states that in
+words instead of leaving it implied.
+
+### The two claims the smoke test proves
+
+`scripts/prod/tenant-smoke.sh`, run by `deploy.sh` after the health gate, proves
+two claims separately. Neither is evidence for the other, and the plan records
+them in these words:
+
+1. **The product works in the configuration this deploy ships.** Proven by an
+   ordinary user journey against the deployed edge: register a workspace, create
+   an account and a contact, read the contact back by id and in a search. That is
+   the shipped shape: owner role, no row-level security.
+2. **That same configuration has no database-level tenant isolation.** Proven
+   from the catalog: no table has row-level security enabled, and the services
+   connect as the owner role, a SUPERUSER. The cross-tenant read (a second
+   workspace asking for the first workspace's contact by id, and searching for
+   it) returns nothing, which shows what actually holds the line:
+   application-level tenant scoping, not the database.
+
+If the catalog ever shows row-level security installed, the script reports claim
+2 as refuted rather than reinterpreting it, because that is a different
+configuration from the one this test was written for. A smoke test that proves
+only the first claim passes just as happily on a system with no isolation at all.
+
+The run creates two throwaway workspaces, `smoke-<timestamp>-a` and `-b`, and
+prints their names; delete them from the admin surface afterwards.
+
+### blueprint-service health is a hard precondition
+
+Every deal stage move validates over HTTP against blueprint-service
+(`deals.service.ts` → `blueprint-client.ts`). With blueprint-service down, a
+won/lost move is always refused, and other moves are refused unless a 45s cache
+positively knows the transition needs no blueprint. Its health is therefore a
+precondition, not a nice-to-have:
+
+* `preflight.sh` fails if `blueprint-service` is missing from the prod compose
+  service list.
+* `health-gate.sh` refuses the release unless `blueprint-service` is healthy and
+  answers `/health`; the deploy then rolls back instead of recording a
+  known-good release nobody can move a deal on.
+
 ### Useful flags
 
 | Flag | Use |

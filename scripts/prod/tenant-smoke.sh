@@ -1,0 +1,403 @@
+#!/usr/bin/env bash
+# Nexus tenant smoke test — two claims, tested separately, on fixed fixtures.
+#
+#   scripts/prod/tenant-smoke.sh                       # derive the URL from DOMAIN
+#   scripts/prod/tenant-smoke.sh --edge-url https://crm.example.com
+#   scripts/prod/tenant-smoke.sh --dry-run             # print the plan, change nothing
+#
+# CLAIM 1  The product works in the configuration this deploy actually ships.
+#          Proven by an ordinary user journey against the deployed edge: sign in
+#          to a workspace, create an account and a contact, then read that
+#          contact back by id and in a search. No test hooks, no mocks, no SQL.
+#
+# CLAIM 2  That same configuration has no database-level tenant isolation.
+#          Proven from the catalog, not from the API: no table has row-level
+#          security enabled and the services connect as the database owner, which
+#          is a SUPERUSER, so the database will hand any tenant's rows to any
+#          query that asks. The cross-tenant read below then shows what is really
+#          holding the line — application-level tenant scoping.
+#
+# The two claims are not interchangeable, and neither one implies the other. If
+# the catalog shows row-level security installed, this script reports claim 2 as
+# REFUTED rather than quietly reinterpreting it: that would be a different
+# configuration from the one this test was written for.
+#
+# FIXTURES, NOT NEW TENANTS EVERY RUN
+# The two workspaces this test needs are created ONCE and reused on every later
+# run. A deploy that created smoke-<timestamp>-a and -b each time would leak two
+# tenants into production on every release, and nobody would ever delete them,
+# because the deletion note is read by a machine and not a person. So:
+#
+#   * each fixture is looked up first (GET /auth/workspaces), and signed into if
+#     it exists, registered only if it does not;
+#   * the fixture account and contact carry the stable prefix
+#     nexus-smoke-fixture, so a sweep is a search for one string;
+#   * if the lookup returns more than one workspace for a fixture email, or more
+#     than one account or contact under the prefix, the run FAILS instead of
+#     creating a third one.
+#
+# The fixture credential comes from NEXUS_SMOKE_PASSWORD in the runtime dotenv
+# (or --password). It must be stable: it is what lets a later run sign in to the
+# fixtures the first run created.
+#
+# Exits non-zero if either claim fails. It never deletes anything and never
+# touches a record outside the nexus-smoke-fixture prefix.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/prod/lib.sh
+. "$HERE/lib.sh"
+
+EDGE_URL=""
+DRY_RUN=0
+TIMEOUT=20
+PASSWORD=""
+
+usage() { sed -n '2,48p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --edge-url) EDGE_URL="${2:-}"; shift 2 ;;
+    --env-file) NEXUS_ENV_FILE="${2:-}"; shift 2 ;;
+    --password) PASSWORD="${2:-}"; shift 2 ;;
+    --timeout) TIMEOUT="${2:-20}"; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown argument: $1 (try --help)" ;;
+  esac
+done
+
+nexus_cd_repo
+nexus_load_runtime_settings
+
+require_cmd curl
+require_cmd jq
+
+# Every record this test owns carries this prefix, so a sweep is one search.
+PREFIX="nexus-smoke-fixture"
+FIXTURE_A_EMAIL="${PREFIX}-a@smoke.invalid"
+FIXTURE_B_EMAIL="${PREFIX}-b@smoke.invalid"
+FIXTURE_A_NAME="${PREFIX}-a"
+FIXTURE_B_NAME="${PREFIX}-b"
+ACCOUNT_NAME="${PREFIX}-account (created by tenant-smoke)"
+CONTACT_FIRST="${PREFIX}"
+CONTACT_LAST="contact"
+CONTACT_EMAIL="${PREFIX}-contact@smoke.invalid"
+
+if [ -z "$EDGE_URL" ]; then
+  DOMAIN_VALUE="$(dotenv_value DOMAIN "$NEXUS_ENV_FILE")"
+  case "$DOMAIN_VALUE" in
+    ""|CHANGE_ME*) EDGE_URL="http://127.0.0.1:3100" ;;
+    *) EDGE_URL="https://${DOMAIN_VALUE}" ;;
+  esac
+fi
+EDGE_URL="${EDGE_URL%/}"
+API="${EDGE_URL}/api/v1"
+
+if [ -z "$PASSWORD" ]; then
+  PASSWORD="$(dotenv_value NEXUS_SMOKE_PASSWORD "$NEXUS_ENV_FILE")"
+fi
+if [ -z "$PASSWORD" ]; then
+  die "no fixture credential. Set NEXUS_SMOKE_PASSWORD in $NEXUS_ENV_FILE (or pass --password):
+       the smoke test signs in to its two fixture workspaces on every run after the
+       first, so the credential has to be stable rather than generated per run."
+fi
+
+REPO_ROOT="$(nexus_repo_root)"
+HOST_NAME="$(hostname 2>/dev/null || echo unknown)"
+COMMIT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+COMMIT_BRANCH="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+IMAGE_TAG_VALUE="$(dotenv_value IMAGE_TAG "$NEXUS_ENV_FILE")"
+
+step "tenant smoke test against $API"
+log "host:   $HOST_NAME"
+log "commit: ${COMMIT_SHA:0:12} on ${COMMIT_BRANCH} (image tag ${IMAGE_TAG_VALUE:-unknown})"
+log "fixtures: $FIXTURE_A_NAME, $FIXTURE_B_NAME (prefix '$PREFIX'; created once, reused after)"
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  cat <<PLAN
+
+  plan (nothing was called):
+    claim 1  sign in to (or first create) the two fixture workspaces, create the
+             fixture account and contact if absent, read the contact back by id
+             and by search — proves the product works in the shipped
+             configuration (owner role, no row-level security)
+    claim 2  read the catalog: no table with row-level security enabled, services
+             connected as the owner (SUPERUSER); then have $FIXTURE_B_NAME read
+             $FIXTURE_A_NAME's contact and require nothing — proves the shipped
+             configuration has no database-level isolation and that application
+             scoping is what holds the line
+    exit     non-zero if either claim fails; fails rather than guessing if a
+             fixture lookup is ambiguous
+PLAN
+  exit 0
+fi
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+BODY="$WORK/body.json"
+# Counters live in files, not variables: the fixture calls run in command
+# substitution subshells, so a variable bumped inside them would be lost and a
+# failed claim would still report as proven.
+pass() { ok "$1"; }
+nope1() { fail "$1"; printf 'x\n' >> "$WORK/bad1"; }
+nope2() { fail "$1"; printf 'x\n' >> "$WORK/bad2"; }
+count_bad() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else printf 0; fi; }
+
+# http <method> <path> <token|-> [json-body] -> prints the status code, body in $BODY
+http() {
+  local method="$1" path="$2" token="$3" data="${4:-}"
+  local args=(-sS -o "$BODY" -w '%{http_code}' --max-time "$TIMEOUT" -X "$method" "${API}${path}")
+  [ "$token" != "-" ] && args+=(-H "Authorization: Bearer ${token}")
+  if [ -n "$data" ]; then
+    args+=(-H 'Content-Type: application/json' --data-binary "$data")
+  fi
+  local code
+  code="$(curl "${args[@]}" 2>/dev/null)"
+  printf '%s' "${code:-000}"
+}
+
+jwt_sub() {
+  printf '%s' "$1" | cut -d. -f2 | tr '_-' '/+' \
+    | awk '{l=length($0)%4; if(l==2)$0=$0"=="; else if(l==3)$0=$0"="; print}' \
+    | base64 -d 2>/dev/null | jq -r '.sub // empty'
+}
+
+# ensure_workspace <email> <companyName> -> prints the access token
+# Signs in when the fixture exists, registers it only when the lookup is empty,
+# and fails loudly when the lookup is ambiguous.
+ensure_workspace() {
+  local email="$1" company="$2" payload status count token slug
+  status="$(http GET "/auth/workspaces?email=$(printf '%s' "$email" | sed 's/@/%40/')" -)"
+  if [ "$status" != "200" ]; then
+    nope1 "workspace lookup for $email returned $status: $(head -c 300 "$BODY" 2>/dev/null)"
+    return 0
+  fi
+  count="$(jq -r '(.data.workspaces // []) | length' "$BODY" 2>/dev/null)"
+  case "${count:-x}" in
+    0)
+      payload="$(jq -nc --arg c "$company" --arg e "$email" --arg p "$PASSWORD" \
+        '{companyName:$c,email:$e,password:$p,firstName:"Smoke",lastName:"Fixture"}')"
+      status="$(http POST /auth/register - "$payload")"
+      if [ "$status" != "201" ]; then
+        nope1 "register $company returned $status: $(head -c 400 "$BODY" 2>/dev/null)"
+        return 0
+      fi
+      pass "created fixture workspace $company (201, first run)"
+      jq -r '.data.accessToken // empty' "$BODY"
+      return 0
+      ;;
+    1)
+      slug="$(jq -r '.data.workspaces[0].slug // empty' "$BODY" 2>/dev/null)"
+      payload="$(jq -nc --arg e "$email" --arg p "$PASSWORD" --arg s "$slug" \
+        '{email:$e,password:$p} + (if $s == "" then {} else {workspaceSlug:$s} end)')"
+      status="$(http POST /auth/login - "$payload")"
+      if [ "$status" != "200" ]; then
+        nope1 "sign-in to existing fixture $company returned $status: $(head -c 400 "$BODY" 2>/dev/null)"
+        nope1 "  the fixture exists but NEXUS_SMOKE_PASSWORD does not match it; set the credential the first run used"
+        return 0
+      fi
+      pass "signed in to existing fixture workspace $company (200)"
+      jq -r '.data.accessToken // empty' "$BODY"
+      return 0
+      ;;
+    *)
+      nope1 "AMBIGUOUS: $count workspaces carry the fixture email $email; refusing to guess or create a third"
+      return 0
+      ;;
+  esac
+}
+
+# ensure_account <token> <ownerId> -> prints the account id
+ensure_account() {
+  local token="$1" owner="$2" status payload id matches
+  status="$(http GET "/accounts?search=$(printf '%s' "$ACCOUNT_NAME" | sed 's/ /%20/g')&limit=20" "$token")"
+  matches="$(jq -r --arg n "$ACCOUNT_NAME" '[ (.data.data // [])[] | select(.name == $n) ] | length' "$BODY" 2>/dev/null)"
+  case "${matches:-0}" in
+    1)
+      id="$(jq -r --arg n "$ACCOUNT_NAME" '[ (.data.data // [])[] | select(.name == $n) ][0].id // empty' "$BODY" 2>/dev/null)"
+      pass "reused the existing fixture account"
+      printf '%s' "$id"
+      return 0
+      ;;
+    0) ;;
+    *)
+      nope1 "AMBIGUOUS: $matches accounts named '$ACCOUNT_NAME'; refusing to pick one or create another"
+      return 0
+      ;;
+  esac
+  if [ "$status" != "200" ]; then
+    nope1 "account lookup returned $status: $(head -c 300 "$BODY" 2>/dev/null)"
+    return 0
+  fi
+  payload="$(jq -nc --arg o "$owner" --arg n "$ACCOUNT_NAME" '{name:$n,ownerId:$o}')"
+  status="$(http POST /accounts "$token" "$payload")"
+  id="$(jq -r '.data.id // .data.account.id // empty' "$BODY" 2>/dev/null)"
+  if [ "$status" = "201" ] && [ -n "$id" ]; then
+    pass "created the fixture account (201, first run)"
+    printf '%s' "$id"
+  else
+    nope1 "create fixture account returned $status: $(head -c 400 "$BODY" 2>/dev/null)"
+  fi
+}
+
+# ensure_contact <token> <ownerId> <accountId> -> prints the contact id
+ensure_contact() {
+  local token="$1" owner="$2" account="$3" status payload id matches
+  status="$(http GET "/contacts?search=$(printf '%s' "$CONTACT_EMAIL" | sed 's/@/%40/')&limit=20" "$token")"
+  matches="$(jq -r --arg e "$CONTACT_EMAIL" '[ (.data.data // [])[] | select(.email == $e) ] | length' "$BODY" 2>/dev/null)"
+  case "${matches:-0}" in
+    1)
+      id="$(jq -r --arg e "$CONTACT_EMAIL" '[ (.data.data // [])[] | select(.email == $e) ][0].id // empty' "$BODY" 2>/dev/null)"
+      pass "reused the existing fixture contact"
+      printf '%s' "$id"
+      return 0
+      ;;
+    0) ;;
+    *)
+      nope1 "AMBIGUOUS: $matches contacts with the fixture email; refusing to pick one or create another"
+      return 0
+      ;;
+  esac
+  if [ "$status" != "200" ]; then
+    nope1 "contact lookup returned $status: $(head -c 300 "$BODY" 2>/dev/null)"
+    return 0
+  fi
+  payload="$(jq -nc --arg o "$owner" --arg a "$account" --arg e "$CONTACT_EMAIL" \
+    --arg f "$CONTACT_FIRST" --arg l "$CONTACT_LAST" \
+    '{firstName:$f,lastName:$l,ownerId:$o,accountId:$a,email:$e}')"
+  status="$(http POST /contacts "$token" "$payload")"
+  id="$(jq -r '.data.id // .data.contact.id // empty' "$BODY" 2>/dev/null)"
+  if [ "$status" = "201" ] && [ -n "$id" ]; then
+    pass "created the fixture contact (201, first run)"
+    printf '%s' "$id"
+  else
+    nope1 "create fixture contact returned $status: $(head -c 400 "$BODY" 2>/dev/null)"
+  fi
+}
+
+# ── claim 1: the product works in the shipped configuration ─────────────────
+step "claim 1: the product works in the configuration this deploy ships"
+TOKEN_A="$(ensure_workspace "$FIXTURE_A_EMAIL" "$FIXTURE_A_NAME")"
+TOKEN_B="$(ensure_workspace "$FIXTURE_B_EMAIL" "$FIXTURE_B_NAME")"
+
+CONTACT_ID=""
+if [ -n "$TOKEN_A" ]; then
+  SUB_A="$(jwt_sub "$TOKEN_A")"
+  if [ -z "$SUB_A" ]; then
+    nope1 "could not read the user id out of the access token"
+  else
+    ACCOUNT_ID="$(ensure_account "$TOKEN_A" "$SUB_A")"
+    if [ -n "$ACCOUNT_ID" ]; then
+      CONTACT_ID="$(ensure_contact "$TOKEN_A" "$SUB_A" "$ACCOUNT_ID")"
+    fi
+    if [ -n "$CONTACT_ID" ]; then
+      READ_STATUS="$(http GET "/contacts/${CONTACT_ID}" "$TOKEN_A")"
+      READ_ID="$(jq -r '.data.id // empty' "$BODY" 2>/dev/null)"
+      if [ "$READ_STATUS" = "200" ] && [ "$READ_ID" = "$CONTACT_ID" ]; then
+        pass "read the contact back by id (200, same id)"
+      else
+        nope1 "read back by id returned $READ_STATUS with id '${READ_ID}'"
+      fi
+
+      SEARCH_STATUS="$(http GET "/contacts?search=$(printf '%s' "$CONTACT_EMAIL" | sed 's/@/%40/')&limit=5" "$TOKEN_A")"
+      SEARCH_HITS="$(jq -r '(.data.data // []) | length' "$BODY" 2>/dev/null)"
+      if [ "$SEARCH_STATUS" = "200" ] && [ "${SEARCH_HITS:-0}" -ge 1 ]; then
+        pass "found the contact in a search ($SEARCH_HITS row(s))"
+      else
+        nope1 "search returned $SEARCH_STATUS with ${SEARCH_HITS:-0} row(s)"
+      fi
+    fi
+  fi
+fi
+
+CLAIM1_BAD="$(count_bad "$WORK/bad1")"
+if [ "$CLAIM1_BAD" -eq 0 ]; then
+  ok "CLAIM 1 HOLDS: the product works in the shipped configuration (owner role, no row-level security)"
+else
+  fail "CLAIM 1 FAILS: the shipped configuration does not complete an ordinary user journey"
+fi
+
+# ── claim 2: that configuration has no database-level isolation ─────────────
+step "claim 2: the shipped configuration has no database-level tenant isolation"
+RLS_TABLES=0
+DBS=0
+CATALOG_OK=1
+while IFS= read -r url; do
+  [ -n "$url" ] || continue
+  db="${url##*/}"; db="${db%%\?*}"
+  DBS=$((DBS + 1))
+  out="$(nexus_compose exec -T postgres \
+      psql -U "$(dotenv_value POSTGRES_USER "$NEXUS_ENV_FILE" || echo nexus)" -d "$db" -tAc \
+      "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where c.relkind = 'r' and c.relrowsecurity and n.nspname = 'public'" 2>/dev/null | tr -d '[:space:]')"
+  case "$out" in
+    ''|*[!0-9]*) CATALOG_OK=0; warn "could not read the row-level-security catalog for $db" ;;
+    *) RLS_TABLES=$((RLS_TABLES + out)) ;;
+  esac
+done <<EOF
+$(nexus_owner_db_urls)
+EOF
+
+if [ "$CATALOG_OK" -ne 1 ] || [ "$DBS" -eq 0 ]; then
+  nope2 "could not read the catalog of every database, so claim 2 is unverified (checked $DBS)"
+elif [ "$RLS_TABLES" -gt 0 ]; then
+  nope2 "CLAIM 2 REFUTED: $RLS_TABLES table(s) have row-level security enabled, so this is not the configuration the plan describes"
+else
+  pass "no table in any of the $DBS databases has row-level security enabled"
+
+  OWNER_ROW="$(nexus_compose exec -T postgres \
+      psql -U "$(dotenv_value POSTGRES_USER "$NEXUS_ENV_FILE" || echo nexus)" -d "$(printf '%s' "$(nexus_owner_db_urls)" | head -1 | sed -E 's#.*/([A-Za-z0-9_]+).*#\1#')" -tAc \
+      "select current_user || ' ' || (select rolsuper from pg_roles where rolname = current_user)" 2>/dev/null | tr -s '[:space:]' ' ' | sed 's/ *$//')"
+  case "$OWNER_ROW" in
+    *" t") pass "services connect as ${OWNER_ROW% t}, which is a SUPERUSER (no policy can bind it)" ;;
+    *) nope2 "the owner role is not a superuser (${OWNER_ROW:-unknown}), so the catalog result needs a second look" ;;
+  esac
+fi
+
+if [ -n "$CONTACT_ID" ] && [ -n "$TOKEN_B" ]; then
+  CROSS_STATUS="$(http GET "/contacts/${CONTACT_ID}" "$TOKEN_B")"
+  case "$CROSS_STATUS" in
+    404|403) pass "the second fixture reading the first fixture's contact by id got $CROSS_STATUS" ;;
+    200) nope2 "CROSS-TENANT LEAK: the second fixture read the first fixture's contact by id (200)" ;;
+    *) nope2 "cross-tenant read by id returned $CROSS_STATUS, which is neither a refusal nor a leak; investigate before go-live" ;;
+  esac
+
+  CROSS_SEARCH_STATUS="$(http GET "/contacts?search=$(printf '%s' "$CONTACT_EMAIL" | sed 's/@/%40/')&limit=5" "$TOKEN_B")"
+  CROSS_HITS="$(jq -r '(.data.data // []) | length' "$BODY" 2>/dev/null)"
+  if [ "$CROSS_SEARCH_STATUS" = "200" ] && [ "${CROSS_HITS:-1}" = "0" ]; then
+    pass "the second fixture's search for it returned no rows"
+  elif [ "${CROSS_HITS:-0}" -ge 1 ] 2>/dev/null; then
+    nope2 "CROSS-TENANT LEAK: the second fixture's search returned ${CROSS_HITS} row(s)"
+  else
+    nope2 "cross-tenant search returned $CROSS_SEARCH_STATUS, which is not a clean empty result"
+  fi
+else
+  nope2 "the cross-tenant half of claim 2 could not run because claim 1 did not produce a contact"
+fi
+
+CLAIM2_BAD="$(count_bad "$WORK/bad2")"
+if [ "$CLAIM2_BAD" -eq 0 ]; then
+  ok "CLAIM 2 HOLDS: this configuration has no database-level isolation, and application scoping is what held the line above"
+else
+  fail "CLAIM 2 FAILS"
+fi
+
+# ── summary ─────────────────────────────────────────────────────────────────
+FAILED=$(( CLAIM1_BAD + CLAIM2_BAD ))
+step "summary"
+printf '  host     %s\n' "$HOST_NAME"
+printf '  commit   %s on %s (image tag %s)\n' "${COMMIT_SHA:0:12}" "$COMMIT_BRANCH" "${IMAGE_TAG_VALUE:-unknown}"
+printf '  endpoint %s\n' "$API"
+printf '  claim 1  product works in the shipped configuration: %s\n' \
+  "$( [ "$CLAIM1_BAD" -eq 0 ] && echo 'proven' || echo 'NOT proven' )"
+printf '  claim 2  no database-level tenant isolation:        %s\n' \
+  "$( [ "$CLAIM2_BAD" -eq 0 ] && echo 'proven (RLS absent, owner role is SUPERUSER)' || echo 'NOT proven' )"
+printf '  fixtures %s, %s (prefix %s)\n' "$FIXTURE_A_NAME" "$FIXTURE_B_NAME" "$PREFIX"
+
+if [ "$FAILED" -gt 0 ]; then
+  printf '\ntenant smoke FAILED (%s check(s)). The release is not proven for go-live.\n' "$FAILED" >&2
+  exit 1
+fi
+printf '\ntenant smoke passed: both claims hold, separately.\n'
+exit 0

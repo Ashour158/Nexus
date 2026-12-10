@@ -106,6 +106,31 @@ if [ -n "$NOT_READY" ]; then
   exit 1
 fi
 
+# blueprint-service is a hard precondition, not an ordinary service: every deal
+# stage move validates over HTTP against it (deals.service.ts ->
+# blueprint-client.ts), so with it down a won/lost move is always refused and
+# other moves are refused unless a 45s cache positively knows the transition
+# needs no blueprint. A release where it is not healthy is not a release anyone
+# can move a deal on, so this fails rather than warns.
+if expected_services | grep -qx 'blueprint-service'; then
+  BP="$(printf '%s' "$(ps_json)" | jq -r '[.[] | select(.Service == "blueprint-service")] | first | "\(.State // "missing") \(.Health // "")"' 2>/dev/null)"
+  case "$BP" in
+    "running healthy") ok "blueprint-service is healthy (deal stage validation depends on it)" ;;
+    "running ")
+      if nexus_compose exec -T blueprint-service wget -qO- http://localhost:3013/health >/dev/null 2>&1; then
+        ok "blueprint-service answers /health (deal stage validation depends on it)"
+      else
+        fail "blueprint-service is running but does not answer /health. Every deal stage move validates against it: won/lost moves would be refused, and other moves refused unless a 45s cache knows the transition needs no blueprint."
+        exit 1
+      fi
+      ;;
+    *)
+      fail "blueprint-service is not healthy ($BP). Deal stage moves validate against it over HTTP; do not move a deal on this release."
+      exit 1
+      ;;
+  esac
+fi
+
 # The container healthcheck proves each service answers /health on its own
 # loopback. This proves a real request gets through the public edge.
 if [ -z "$EDGE_URL" ]; then

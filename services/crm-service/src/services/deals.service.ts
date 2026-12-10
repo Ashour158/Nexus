@@ -437,7 +437,8 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
      * Creates a deal for a tenant, validates that `accountId`, `pipelineId`,
      * and `stageId` all belong to the same tenant and that the stage is a
      * member of the given pipeline. Links optional `contactIds` via
-     * `DealContact`. Publishes `deal.created` to `TOPICS.DEALS`.
+     * `DealContact`. `deal.created` is published by the outbox write for the
+     * insert, not from here.
      */
     async createDeal(tenantId: string, data: CreateDealInput): Promise<Deal> {
       const [account, pipeline, stage] = await Promise.all([
@@ -520,29 +521,13 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         },
       });
 
-      await producer.publish(TOPICS.DEALS, {
-        type: 'deal.created',
-        tenantId,
-        payload: {
-          // `id` is the primary key the search-service indexer keys on;
-          // `dealId` is retained for back-compat with existing consumers.
-          id: created.id,
-          dealId: created.id,
-          name: created.name,
-          ownerId: created.ownerId,
-          accountId: created.accountId,
-          amount: decimalToNumber(created.amount),
-          currency: created.currency,
-          pipelineId: created.pipelineId,
-          stageId: created.stageId,
-          // Forecast fields (RR-C4 follow-up): let analytics bucket by close date.
-          expectedCloseDate: created.expectedCloseDate?.toISOString() ?? null,
-          probability: created.probability,
-          // B7: forecast category (PIPELINE|BEST_CASE|COMMIT|CLOSED|OMITTED) so
-          // analytics can group the forecast by category.
-          forecastCategory: created.forecastCategory,
-        },
-      });
+      // `deal.created` is published by the Prisma extension's outbox write for
+      // this same insert, so it is not published here. Two publishers meant every
+      // consumer saw one creation twice with different payloads and different
+      // event ids: a duplicate analytics row with an empty deal id, a duplicate
+      // workflow execution, and a `payload.dealId` that only one of the two
+      // carried. Consumers read the canonical row now (`dealId ?? id`, and
+      // `Number(amount)` which handles the Decimal-as-string form).
 
       // ─── External territory-service routing (additive, enrichment-only) ─────
       // STRICTLY FAIL-OPEN: runs AFTER the row is committed (no open
@@ -619,7 +604,8 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
      * source, flags the new deal `isRenewal=true` with `renewedFromDealId`
      * pointing at the source, and opens it at the first stage of a `renewal`-type
      * pipeline if one exists (else the source deal's own pipeline/stage).
-     * Publishes an enriched `deal.created` so search picks the renewal up.
+     * `deal.created` for the new row is published by the outbox write, as it is
+     * for every other Deal insert.
      */
     async convertDealToRenewal(
       tenantId: string,
@@ -703,24 +689,8 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         });
       });
 
-      await producer.publish(TOPICS.DEALS, {
-        type: 'deal.created',
-        tenantId,
-        payload: {
-          id: created.id,
-          dealId: created.id,
-          name: created.name,
-          ownerId: created.ownerId,
-          accountId: created.accountId,
-          amount: decimalToNumber(created.amount),
-          currency: created.currency,
-          pipelineId: created.pipelineId,
-          stageId: created.stageId,
-          expectedCloseDate: created.expectedCloseDate?.toISOString() ?? null,
-          probability: created.probability,
-          forecastCategory: created.forecastCategory,
-        },
-      });
+      // The outbox write for this insert publishes `deal.created`; see the note
+      // in createDeal for why there is only one publisher.
 
       updateDealDataQuality(prisma, created.id).catch(() => undefined);
 

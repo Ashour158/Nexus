@@ -115,11 +115,13 @@ function engineContextForAutoQuote(event: AutoQuoteEventLike, actorId: string): 
   };
 }
 
-function resolveEvtCtx(event: AutoQuoteEventLike): EvtCtx {
+export function resolveEvtCtx(event: AutoQuoteEventLike): EvtCtx {
   const p = event.payload ?? {};
   return {
     tenantId: String(event.tenantId ?? ''),
-    dealId: firstString(p.dealId),
+    // The outbox publishes the canonical row, which carries `id` and no
+    // `dealId`; the direct publish this replaced carried both.
+    dealId: firstString(p.dealId, p.id),
     accountId: firstString(p.accountId),
     rfqId: firstString(p.rfqId),
     ownerId: firstString(p.ownerId, p.actorId) || 'system',

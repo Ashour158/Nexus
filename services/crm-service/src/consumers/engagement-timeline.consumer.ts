@@ -12,6 +12,7 @@ import type { CrmPrisma } from '../prisma.js';
  *   - portal events   (TOPICS.ACTIVITIES: portal.engagement)
  *   - call events     (TOPICS.CALLS: call.logged)
  *   - whatsapp events (TOPICS.CALLS: whatsapp.sent / whatsapp.received)
+ *   - deal lifecycle  (TOPICS.DEALS: deal.created / deal.stage_changed)
  *
  * Internal `activity.created` / `activity.completed` events are intentionally
  * NOT projected — those describe rows that already live in the Activity table
@@ -36,11 +37,19 @@ const CALL_TIMELINE_EVENTS = ['call.logged'] as const;
 // internal activity.created rows. crm has no WHATSAPP ActivityType, so these
 // project as NOTE (see activityTypeFor).
 const WHATSAPP_TIMELINE_EVENTS = ['whatsapp.sent', 'whatsapp.received'] as const;
+// Deal lifecycle. `deal.created` is published by crm's own outbox relay for every
+// Deal insert (REST and GraphQL alike) and directly by deals-service, and
+// `deal.stage_changed` is published by moveDealToStage. Nothing projected either
+// of them, which is why a brand-new deal's timeline tab was empty while the tab
+// itself promised "activities, quotes and stage changes".
+const DEAL_TIMELINE_EVENTS = ['deal.created', 'deal.stage_changed'] as const;
 
-type TimelineSource = 'email' | 'portal' | 'call' | 'whatsapp';
+type TimelineSource = 'email' | 'portal' | 'call' | 'whatsapp' | 'deal';
 
 type EngagementEvent = {
   id?: string;
+  /** The relay's own event id, set on every envelope it publishes. */
+  eventId?: string;
   type?: string;
   tenantId?: string;
   occurredAt?: string;
@@ -85,6 +94,7 @@ function timelineSourceFor(type: string): TimelineSource | null {
   if ((PORTAL_TIMELINE_EVENTS as readonly string[]).includes(type)) return 'portal';
   if ((CALL_TIMELINE_EVENTS as readonly string[]).includes(type)) return 'call';
   if ((WHATSAPP_TIMELINE_EVENTS as readonly string[]).includes(type)) return 'whatsapp';
+  if ((DEAL_TIMELINE_EVENTS as readonly string[]).includes(type)) return 'deal';
   return null;
 }
 
@@ -106,6 +116,21 @@ function sourceEventId(event: EngagementEvent, type: string, payload: Record<str
   if (type === 'call.logged') {
     const sid = stringField(payload, 'providerCallSid') ?? stringField(payload, 'callSid');
     if (sid) return `call:${sid}`;
+  }
+
+  // Deal lifecycle has a natural key, and it is the one that survives a
+  // republication: one `deal.created` per deal, and a stage move is identified by
+  // the pair of stages it moved between. Using the event id alone would write a
+  // second timeline row whenever the relay republished the same outbox row.
+  if (type.startsWith('deal.')) {
+    const dealId = stringField(payload, 'dealId') ?? stringField(payload, 'id');
+    if (dealId) {
+      if (type === 'deal.created') return `deal:${dealId}:created`;
+      const from = stringField(payload, 'previousStageId') ?? 'none';
+      const to = stringField(payload, 'newStageId') ?? stringField(payload, 'stageId') ?? 'none';
+      const at = stringField(payload, 'occurredAt') ?? event.occurredAt ?? event.eventId ?? '';
+      return `deal:${dealId}:stage:${from}:${to}:${at}`;
+    }
   }
 
   // Portal engagement has no natural event id — build one from its natural key.
@@ -142,6 +167,13 @@ function titleForEvent(type: string, payload: Record<string, unknown>): string {
       const body = stringField(payload, 'body');
       const snippet = body ? (body.length > 80 ? `${body.slice(0, 80)}…` : body) : undefined;
       return snippet ? `${verb}: ${snippet}` : verb;
+    }
+    case 'deal.created':
+      return stringField(payload, 'name') ? `Deal created: ${stringField(payload, 'name')}` : 'Deal created';
+    case 'deal.stage_changed': {
+      const from = stringField(payload, 'previousStageName') ?? stringField(payload, 'previousStageId');
+      const to = stringField(payload, 'newStageName') ?? stringField(payload, 'newStageId');
+      return from && to ? `Stage moved: ${from} to ${to}` : 'Deal stage changed';
     }
     default:
       return type.replaceAll('.', ' ');
@@ -184,6 +216,25 @@ function descriptionForEvent(type: string, payload: Record<string, unknown>): st
       duration ? `Duration: ${duration}` : undefined,
       from ? `From: ${from}` : undefined,
       to ? `To: ${to}` : undefined,
+    ]
+      .filter(Boolean)
+      .join(' | ') || null;
+  }
+  if (type === 'deal.created') {
+    const amount = payload.amount;
+    const currency = stringField(payload, 'currency');
+    return [
+      amount !== undefined && amount !== null ? `Amount: ${String(amount)}${currency ? ` ${currency}` : ''}` : undefined,
+      stringField(payload, 'pipelineId') ? `Pipeline: ${stringField(payload, 'pipelineId')}` : undefined,
+      stringField(payload, 'stageId') ? `Stage: ${stringField(payload, 'stageId')}` : undefined,
+    ]
+      .filter(Boolean)
+      .join(' | ') || null;
+  }
+  if (type === 'deal.stage_changed') {
+    return [
+      stringField(payload, 'previousStageId') ? `From: ${stringField(payload, 'previousStageId')}` : undefined,
+      stringField(payload, 'newStageId') ? `To: ${stringField(payload, 'newStageId')}` : undefined,
     ]
       .filter(Boolean)
       .join(' | ') || null;
@@ -255,7 +306,11 @@ export async function projectEngagementTimelineEvent(
   // cannot anchor, so they are ignored (fail-open, no noise).
   const accountId = stringField(payload, 'accountId');
   let contactId = stringField(payload, 'contactId');
-  const dealId = stringField(payload, 'dealId') ?? stringField(payload, 'opportunityId');
+  const dealId =
+    stringField(payload, 'dealId') ??
+    stringField(payload, 'opportunityId') ??
+    // crm's outbox payload is the Deal row itself, so the id is `id`.
+    (timelineSource === 'deal' ? stringField(payload, 'id') : undefined);
 
   // Inbound WhatsApp is phone-only (no CRM ids). Best-effort resolve the sender
   // to a Contact by phone/mobile; if unresolved, skip rather than create an
@@ -287,6 +342,7 @@ export async function projectEngagementTimelineEvent(
   if (existing) return { status: 'duplicate', sourceEventId: sourceId };
 
   const actorId =
+    stringField(payload, 'ownerId') ??
     stringField(payload, 'actorId') ??
     stringField(metadata, 'actorId') ??
     stringField(payload, 'agentUserId') ??
@@ -296,6 +352,8 @@ export async function projectEngagementTimelineEvent(
     stringField(payload, 'occurredAt') ?? stringField(payload, 'endedAt') ?? event.occurredAt ?? new Date().toISOString();
   // crm's ActivityType enum has no WHATSAPP member, so WhatsApp projects as NOTE
   // (the timelineSource customField distinguishes it downstream).
+  // crm's ActivityType enum has no DEAL member either, so deal lifecycle rows
+  // project as NOTE too; `timelineSource: 'deal'` is what distinguishes them.
   const activityType =
     timelineSource === 'email' ? 'EMAIL' : timelineSource === 'call' ? 'CALL' : 'NOTE';
 
@@ -362,7 +420,7 @@ export async function projectEngagementTimelineEvent(
  */
 export async function startEngagementTimelineConsumer(prisma: CrmPrisma): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('crm-service.engagement-timeline');
-  await consumer.subscribe([TOPICS.EMAILS, TOPICS.ACTIVITIES, TOPICS.CALLS]);
+  await consumer.subscribe([TOPICS.EMAILS, TOPICS.ACTIVITIES, TOPICS.CALLS, TOPICS.DEALS]);
 
   const handle = async (event: unknown): Promise<void> => {
     try {
@@ -378,6 +436,7 @@ export async function startEngagementTimelineConsumer(prisma: CrmPrisma): Promis
     ...PORTAL_TIMELINE_EVENTS,
     ...CALL_TIMELINE_EVENTS,
     ...WHATSAPP_TIMELINE_EVENTS,
+    ...DEAL_TIMELINE_EVENTS,
   ]) {
     consumer.on(eventType, handle);
   }

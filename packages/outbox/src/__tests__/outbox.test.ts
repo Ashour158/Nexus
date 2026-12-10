@@ -38,10 +38,17 @@ describe('OutboxPublisher', () => {
       { eventType: 'contact.created', tenantId: 't1', aggregateId: '123' }
     );
     expect(mockClient.$executeRawUnsafe).toHaveBeenCalledOnce();
-    const [, topic, payload, aggregateId, correlationId, headers] = mockClient.$executeRawUnsafe.mock.calls[0];
+    const [sql, topic, tenantId, payload, aggregateId, correlationId, headers] = mockClient.$executeRawUnsafe.mock.calls[0];
     expect(topic).toBe(TOPICS.CONTACTS);
+    // The tenant goes into the tenantId COLUMN, which is what the row level
+    // security policies scope by. Leaving it out is what made the write fail
+    // under RLS and, when it landed anyway, hid the row from the tenant that
+    // wrote it.
+    expect(sql).toContain('"tenantId"');
+    expect(tenantId).toBe('t1');
     expect(JSON.parse(payload)).toEqual({ id: '123' });
     expect(aggregateId).toBe('123');
+    // The headers copy stays: the relay reads the tenant from there.
     expect(JSON.parse(headers)).toMatchObject({ eventType: 'contact.created', source: 'test-service', tenantId: 't1' });
   });
 });

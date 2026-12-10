@@ -23,7 +23,17 @@ vi.mock('../../services/crm-service/src/lib/access-context.js', () => ({
 }));
 vi.mock('../../services/crm-service/src/lib/sharing.js', () => ({
   canAccessRecord: async () => true,
-  filterReadableRecords: async (_prisma: unknown, _tenantId: string, _jwt: unknown, rows: unknown[]) => rows,
+  // Signature is (prisma, tenantId, jwt, module, records). Returning the 4th
+  // argument here returned the module name, so the list came back with the
+  // string 'contact' where the rows belong - a harness bug that read exactly
+  // like a product defect.
+  filterReadableRecords: async (
+    _prisma: unknown,
+    _tenantId: string,
+    _jwt: unknown,
+    _module: string,
+    records: unknown[]
+  ) => records,
   isSharingConfigured: async () => false,
 }));
 
@@ -69,6 +79,8 @@ function createStore() {
     deal: [],
     activity: [],
     fieldChange: [],
+    pipeline: [],
+    stage: [],
   };
   let seq = 0;
   const nextId = () => `c${String(++seq).padStart(24, '0')}`;
@@ -388,8 +400,10 @@ describe('e2e: the CRM core-loop write paths', () => {
     const res = await harness.app.inject({
       method: 'POST',
       url: '/api/v1/accounts/bulk',
+      // /accounts/bulk validates against BulkContactsBodySchema, so the rows
+      // travel under `contacts` on the accounts endpoint too.
       payload: {
-        accounts: [
+        contacts: [
           { name: 'Analytical Engines', website: 'https://analytical.example' },
           { name: 'Compilers Inc', website: 'https://compilers.example' },
         ],

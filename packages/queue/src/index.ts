@@ -27,7 +27,19 @@ export class NexusQueue {
     opts: { redisUrl?: string; defaultJobOptions?: JobsOptions } = {}
   ) {
     this.redis = new Redis(opts.redisUrl ?? process.env.REDIS_URL ?? 'redis://localhost:6379', {
+      // Both of these are deliberate opt-outs from the platform Redis defaults
+      // (packages/service-utils/src/redis.ts), not omissions:
+      //
+      //  - maxRetriesPerRequest: null because BullMQ requires a connection that
+      //    survives reconnects rather than failing the job.
+      //  - commandTimeout: 0 because a blocking command (BRPOPLPUSH) sits idle for
+      //    seconds BY DESIGN. A command deadline here would kill the blocking read
+      //    and stall a worker silently at 3am instead of failing a test.
+      //
+      // If this client is ever routed through createRedisClient(), it must pass
+      // both of these explicitly; the factory's defaults would break the queue.
       maxRetriesPerRequest: null,
+      commandTimeout: 0,
       enableReadyCheck: false,
     });
     this.queue = new Queue(name, {

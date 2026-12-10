@@ -271,12 +271,24 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
   // separately by the per-email login-throttle (see allowList below).
   const rateLimitMax = parseInt(process.env.RATE_LIMIT_MAX ?? '600', 10);
   const rateLimitWindow = process.env.RATE_LIMIT_WINDOW ?? '1 minute';
+  // The store's client disables the offline queue on purpose, and that is a
+  // different fix from the bounded defaults in createRedisClient(). `skipOnError`
+  // below only helps if the store FAILS: a queued command does not fail, it waits
+  // for the connection attempt to give up (10 s by ioredis's default connectTimeout,
+  // measured), so every request on every service sat behind an unavailable Redis
+  // and the safety valve could never fire. With the
+  // offline queue off, a command issued while the connection is not ready rejects
+  // immediately, the plugin surfaces the error, `skipOnError` swallows it and the
+  // request proceeds unthrottled. Bounded retries are not enough here: three
+  // retries is still seconds added to every request during an outage.
+  const rateLimitRedis = process.env.REDIS_URL
+    ? createRedisClient({ enableOfflineQueue: false })
+    : undefined;
   try {
-    const redis = process.env.REDIS_URL ? createRedisClient() : undefined;
     await app.register(fastifyRateLimit as any, {
       max: rateLimitMax,
       timeWindow: rateLimitWindow,
-      redis: redis,
+      redis: rateLimitRedis,
       skipOnError: true,
       // Never rate-limit infra probes: liveness/readiness health checks and
       // Prometheus /metrics scrapes all originate from a single IP with no JWT,
@@ -337,6 +349,14 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
     });
   } catch (err) {
     app.log.warn({ err }, 'Failed to register rate-limit plugin; continuing without rate limiting');
+  }
+
+  if (rateLimitRedis) {
+    // Disconnect with the app. A reconnecting client holds the event loop open,
+    // which blocks a graceful shutdown and any test process that built a service.
+    app.addHook('onClose', async () => {
+      rateLimitRedis.disconnect();
+    });
   }
 
   await app.register(fastifyRequestContext, {

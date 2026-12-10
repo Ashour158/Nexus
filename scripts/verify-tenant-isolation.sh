@@ -128,4 +128,19 @@ say "unit: the login throttle fails open with no Redis (real client, closed port
 # nothing listens on, so removing the bounds in login-throttle.ts turns this red.
 (cd services/auth-service && REDIS_URL="redis://127.0.0.1:6390" $VITEST run src/__tests__/login-throttle.test.ts)
 
+say "unit: an unavailable Redis fails the request instead of hanging it (real client, closed port)"
+# The shared service factory registers the rate-limit store, so this is the
+# launch-day shape: an authenticated request through createService while Redis is
+# down. No mock: the client points at a port nothing listens on. Reverting the
+# bounded defaults in packages/service-utils/src/redis.ts or the store's disabled
+# offline queue in server.ts turns this red - and it HANGS rather than failing
+# fast, which is why scripts/verify-redis-bounds-control.sh exists to prove it.
+(cd packages/service-utils && REDIS_URL="redis://127.0.0.1:6391" $VITEST run src/__tests__/redis-unavailable.test.ts)
+
+say "unit: the queue keeps its unbounded blocking read (opt-outs, not omissions)"
+# A command deadline in the factory would cut off BullMQ's BRPOPLPUSH, which sits
+# idle for seconds by design. That does not fail a test, it stalls a worker, so the
+# queue's two opt-outs are asserted here and the control removes one of them.
+(cd packages/queue && $VITEST run src/__tests__/redis-options.test.ts)
+
 say "tenant isolation suites passed"

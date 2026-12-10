@@ -73,6 +73,10 @@ function buildPrismaMock() {
       update: vi.fn(),
       updateMany: vi.fn(),
     },
+    account: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
+    contact: { create: vi.fn() },
+    stage: { findFirst: vi.fn() },
+    deal: { create: vi.fn() },
     fieldChangeLog: {
       createMany: vi.fn(),
     },
@@ -207,6 +211,55 @@ describe('leads service hardening', () => {
       expect.any(String),
       expect.objectContaining({ type: 'lead.restored', tenantId: TENANT })
     );
+  });
+
+  it('publishes exactly one deal.created when a lead is converted: the outbox write owns it, not the service', async () => {
+    ctx.prisma.lead.findFirst.mockResolvedValueOnce(makeLead());
+    // Run the callback against the same mock so `tx` is the extended client.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ctx.prisma.$transaction.mockImplementation(async (fn: any) => fn(ctx.prisma));
+    ctx.prisma.account.create.mockResolvedValue({ id: 'acct_1', name: 'Nova Trading' });
+    ctx.prisma.contact.create.mockResolvedValue({ id: 'contact_1' });
+    ctx.prisma.stage.findFirst.mockResolvedValue({
+      id: 'stage_1',
+      pipelineId: 'pipe_1',
+      probability: 40,
+    });
+    ctx.prisma.deal.create.mockResolvedValue({
+      id: 'deal_9',
+      tenantId: TENANT,
+      name: 'Nova Trading Opportunity',
+      ownerId: 'user_1',
+      accountId: 'acct_1',
+      amount: 12500.5,
+      currency: 'USD',
+      pipelineId: 'pipe_1',
+      stageId: 'stage_1',
+    });
+    ctx.prisma.lead.update.mockResolvedValue(makeLead({ status: 'CONVERTED' }));
+    ctx.prisma.lead.findFirstOrThrow.mockResolvedValue(
+      makeLead({ status: 'CONVERTED', convertedToId: 'acct_1' })
+    );
+
+    const result = await ctx.service.convertLead(TENANT, 'lead_1', {
+      createDeal: true,
+      pipelineId: 'pipe_1',
+      stageId: 'stage_1',
+    } as never);
+
+    expect(result.deal?.id).toBe('deal_9');
+
+    const publishedTypes = ctx.producer.publish.mock.calls.map(
+      (call) => (call[1] as { type: string }).type
+    );
+    // The conversion event still goes out from the service.
+    expect(publishedTypes).toContain('lead.converted');
+    // `deal.created` is published by the Prisma extension's outbox write for the
+    // `tx.deal.create` inside the transaction, not from here. Two publishers meant
+    // every consumer saw one creation twice with different payloads and different
+    // event ids (a duplicate analytics row with an empty deal id, a duplicate
+    // workflow execution). This is the assertion that keeps it at one.
+    expect(publishedTypes.filter((type) => type === 'deal.created')).toHaveLength(0);
   });
 
   it('throws NotFoundError when restoring a non-archived or missing lead', async () => {

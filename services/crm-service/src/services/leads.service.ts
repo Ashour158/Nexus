@@ -752,25 +752,13 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         })
         .catch(() => undefined);
 
-      if (result.deal) {
-        await producer
-          .publish(TOPICS.DEALS, {
-            type: 'deal.created',
-            tenantId,
-            payload: {
-              id: result.deal.id,
-              dealId: result.deal.id,
-              name: result.deal.name,
-              ownerId: result.deal.ownerId,
-              accountId: result.deal.accountId,
-              amount: Number(result.deal.amount.toFixed(2)),
-              currency: result.deal.currency,
-              pipelineId: result.deal.pipelineId,
-              stageId: result.deal.stageId,
-            },
-          })
-          .catch(() => undefined);
-      }
+      // `deal.created` for the deal this conversion creates is published by the
+      // Prisma extension's outbox write for the `tx.deal.create` above, so it is
+      // not published here. See the note in deals.service.ts createDeal for why
+      // there is only one publisher. The outbox write does happen inside that
+      // interactive transaction: Prisma 5.22.0 `$extends` query hooks run for
+      // operations issued on the tx client (measured, not assumed), so removing
+      // this publish does not leave conversion publishing nothing at all.
 
       // Compute data quality for converted records (fire-and-forget)
       updateAccountDataQuality(prisma, result.account.id).catch(() => undefined);

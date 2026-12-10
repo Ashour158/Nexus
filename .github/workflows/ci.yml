@@ -206,11 +206,14 @@ jobs:
           PGPASSWORD: postgres
         run: |
           set -euo pipefail
-          DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_crm" \
+          # Each schema names its own env var (env("CRM_DATABASE_URL") and so on),
+          # so DATABASE_URL alone leaves prisma with "Environment variable not
+          # found" and the step fails before a single table is created.
+          CRM_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_crm" \
             pnpm --filter @nexus/crm-service exec prisma db push --skip-generate
-          DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_knowledge" \
+          KNOWLEDGE_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_knowledge" \
             pnpm --filter @nexus/knowledge-service exec prisma db push --skip-generate
-          DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_ticket" \
+          TICKET_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_ticket" \
             pnpm --filter @nexus/ticket-service exec prisma db push --skip-generate
       - name: Run tests
         run: pnpm test

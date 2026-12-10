@@ -3,18 +3,34 @@
 # Apply tenant isolation + audit immutability to Nexus service databases.
 #
 #   scripts/db/apply-rls.sh --database postgres://user:pw@host:5432/nexus_crm
+#   scripts/db/apply-rls.sh --role-only --database ...     # role and grants only
 #   scripts/db/apply-rls.sh --enforce --database ... --database ...
 #
 # What it does, per database:
 #   1. runs infrastructure/postgres/migrations/2026121*_*.sql in order
+#      (--role-only runs 20261210120200_app_role.sql only)
 #   2. creates/asserts the non-owner `nexus_app` role and its password
 #   3. verifies the result from the catalog and FAILS if it is not what it claims
 #
-# --enforce adds FORCE ROW LEVEL SECURITY. Do not pass it until the service that
-# owns the database connects as `nexus_app` AND sets app.current_tenant_id in
-# every transaction that touches tenant data: without both, forcing RLS either
-# does nothing (superuser/owner) or empties every list in the product. Read
-# docs/security/TENANT-ISOLATION.md before using it.
+# The application already connects as nexus_app: every service DATABASE_URL in
+# docker-compose.yml is built from POSTGRES_APP_USER, and
+# scripts/prod/secrets-init.sh writes POSTGRES_APP_USER=nexus_app. This script
+# does not switch the application onto the role; it creates the role the
+# application has been trying to use, grants it, and installs the policies that
+# bind it.
+#
+# ENABLE ROW LEVEL SECURITY alone already binds a non-owner role. FORCE, which is
+# what --enforce adds, only extends the policies to the table OWNER, so on this
+# configuration it changes nothing for the application. Do not pass --enforce
+# until every route that reads a tenant table sets app.current_tenant_id inside
+# its transaction: without that, every list in the product comes back empty.
+# Read docs/security/TENANT-ISOLATION.md before using it.
+#
+# --role-only is the middle state: nexus_app exists and is granted, no policies
+# are installed, so nothing is bound by RLS except the tables whose service
+# migrations enable it (ticket-service's four). It is the mode for a deploy that
+# must work while the tenant binding is still being written, and it prints that
+# it installed no policies.
 #
 # Exit codes: 0 = applied and verified, 1 = failed (nothing else runs).
 # =============================================================================
@@ -23,6 +39,7 @@ set -euo pipefail
 MIGRATIONS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/infrastructure/postgres/migrations"
 ENFORCE=0
 SKIP_ROLE=0
+ROLE_ONLY=0
 DRY_RUN=0
 DATABASES=()
 PASSWORD_FILE="${NEXUS_APP_PASSWORD_FILE:-/tmp/nexus-app-role-password}"
@@ -38,6 +55,7 @@ usage() {
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --enforce) ENFORCE=1; shift ;;
+    --role-only) ROLE_ONLY=1; shift ;;
     --skip-role) SKIP_ROLE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --database) [ "$#" -ge 2 ] || die "--database needs a connection URL"; DATABASES+=("$2"); shift 2 ;;
@@ -55,11 +73,18 @@ fi
 command -v psql >/dev/null 2>&1 || die "psql not found"
 
 [ -d "$MIGRATIONS_DIR" ] || die "migrations directory not found: $MIGRATIONS_DIR"
-MIGRATIONS=("$MIGRATIONS_DIR"/20261210120000_tenant_isolation_rls.sql)
-if [ "$SKIP_ROLE" -eq 0 ]; then
-  MIGRATIONS+=("$MIGRATIONS_DIR"/20261210120100_audit_log_immutability.sql "$MIGRATIONS_DIR"/20261210120200_app_role.sql)
+if [ "$ROLE_ONLY" -eq 1 ]; then
+  # The role and its grants, and nothing else. No policies, and no audit trigger:
+  # the point of this mode is a working application role with no database-level
+  # isolation installed by this run.
+  MIGRATIONS=("$MIGRATIONS_DIR"/20261210120200_app_role.sql)
+elif [ "$SKIP_ROLE" -eq 0 ]; then
+  MIGRATIONS=("$MIGRATIONS_DIR"/20261210120000_tenant_isolation_rls.sql \
+              "$MIGRATIONS_DIR"/20261210120100_audit_log_immutability.sql \
+              "$MIGRATIONS_DIR"/20261210120200_app_role.sql)
 else
-  MIGRATIONS+=("$MIGRATIONS_DIR"/20261210120100_audit_log_immutability.sql)
+  MIGRATIONS=("$MIGRATIONS_DIR"/20261210120000_tenant_isolation_rls.sql \
+              "$MIGRATIONS_DIR"/20261210120100_audit_log_immutability.sql)
 fi
 for migration in "${MIGRATIONS[@]}"; do
   [ -f "$migration" ] || die "missing migration: $migration"
@@ -123,6 +148,14 @@ verify_database() {
   info "tenant-scoped tables: ${tenant_tables}, policies: ${policies}, RLS enabled: ${enabled}, forced: ${forced}"
   info "audit append-only triggers: ${triggers}, nexus_app privileged: ${app_unsafe}"
 
+  if [ "$ROLE_ONLY" -eq 1 ]; then
+    # Nothing about policies is asserted here, because this run installs none.
+    # The role facts above are the whole contract of --role-only.
+    [ "$app_unsafe" = "false" ] || die "nexus_app is missing, SUPERUSER, or BYPASSRLS (${app_unsafe}); the services authenticate as it and it must not bypass RLS"
+    info "role-only: ${tenant_tables} tenant-scoped table(s) exist, ${policies} tenant_isolation polic(ies) present (not installed by this run)"
+    info "OK (role only)"
+    return 0
+  fi
   [ "${tenant_tables}" -gt 0 ] || die "no tenant-scoped tables found in public schema (wrong database?)"
   [ "${policies}" -eq "${tenant_tables}" ] || die "policy coverage mismatch: ${policies} policies for ${tenant_tables} tenant tables"
   [ "${enabled}" -eq "${tenant_tables}" ] || die "RLS not enabled on ${tenant_tables} tenant tables"
@@ -154,7 +187,13 @@ for db_url in "${DATABASES[@]}"; do
 done
 
 printf 'done.\n'
-if [ "$ENFORCE" -eq 0 ]; then
-  printf 'NOTE: policies are installed but RLS is NOT forced, so the table owner (the role the app connects as today) still bypasses them.\n'
-  printf '      Isolation is still enforced in application code only until --enforce runs with the app on nexus_app. See docs/security/TENANT-ISOLATION.md.\n'
+if [ "$ROLE_ONLY" -eq 1 ]; then
+  printf 'NOTE: role-only run. nexus_app exists and is granted, and NO policies were installed by this run.\n'
+  printf '      Isolation rests on application code except on tables whose service migrations enable RLS\n'
+  printf '      (ticket-service: SupportQueue, RoutingRule, CsatSurvey, TicketArticle). See docs/security/TENANT-ISOLATION.md.\n'
+elif [ "$ENFORCE" -eq 0 ]; then
+  printf 'NOTE: policies are installed and RLS is NOT forced. The application connects as nexus_app, a non-owner\n'
+  printf '      role, so ENABLE alone already binds it: every route that does not set app.current_tenant_id inside\n'
+  printf '      its transaction reads zero rows and has its writes rejected. FORCE only extends the policies to\n'
+  printf '      the table owner, which the application is not. See docs/security/TENANT-ISOLATION.md.\n'
 fi

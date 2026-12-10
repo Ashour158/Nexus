@@ -7,9 +7,9 @@ import {
   registerHealthRoutes,
   requireEnv,
   startService,
-  connectWithDeadline,
 } from '@nexus/service-utils';
 import { PrismaClient } from '../../../node_modules/.prisma/audit-consumer-client/index.js';
+import { startConsumerUnderDeadline } from './broker-startup.js';
 import { AuditConsumer } from './consumer.js';
 import { registerInternalOperationAuditRoutes } from './internal-operation-audit.routes.js';
 
@@ -39,58 +39,24 @@ const prismaHealth = new PrismaClient({
 
 const auditConsumer = new AuditConsumer('audit-consumer-group');
 
-registerHealthRoutes(app, 'audit-consumer', [
-  () => checkDatabase(prismaHealth),
-  async () => {
-    const running = auditConsumer.isRunning();
-    return {
-      name: 'kafka-consumer',
-      ok: running && broker.state === 'connected',
-      ...(running && broker.state !== 'connected'
-        ? {
-            message:
-              broker.state === 'stopped'
-                ? 'kafka consumer stopped'
-                : `kafka unreachable after ${broker.attempts} attempt(s); retrying in the background`,
-          }
-        : {}),
-    };
-  },
-]);
-
-app.addHook('onClose', async () => {
-  await auditConsumer.stop();
-});
-
-/**
- * Connect the consumer under a deadline rather than before listening.
- *
- * This was the last crash-loop site in the production profile: `start()` called
- * `consumer.connect()` before `startService`, so an unreachable broker threw,
- * `restart: always` restarted it, and it threw again. With the deadline the
- * service listens immediately, retries in the background, and reports the
- * broker's real state on /health instead of never answering at all.
- */
-const broker = await connectWithDeadline({
+// The broker connect and the subscription both live in broker-startup.ts, where
+// they are testable without a broker: the caller is released within a deadline
+// even with nothing listening, and the subscription is registered when the
+// broker does appear rather than being lost to a failed connect at boot.
+const startup = await startConsumerUnderDeadline({
   connect: () => auditConsumer.connectBroker(),
-  deadlineMs: Number(process.env.KAFKA_CONNECT_DEADLINE_MS ?? 5_000),
-  retryInitialDelayMs: Number(process.env.KAFKA_CONNECT_RETRY_INITIAL_MS ?? 500),
-  retryMaxDelayMs: Number(process.env.KAFKA_CONNECT_RETRY_MAX_MS ?? 30_000),
-  label: 'kafka consumer',
+  subscribeAndRun: () => auditConsumer.start({ connect: false }),
   log: app.log,
 });
 
-// Subscribe and run once the broker is up. Subscribing needs a connection, so
-// this is driven by the connect rather than racing it: if the broker is already
-// there, whenConnected() resolves immediately and this is the same order as
-// before; if it is not, the service is listening and saying so while it waits,
-// and the subscription happens the moment the broker appears.
-void broker.whenConnected().then(async () => {
-  try {
-    await auditConsumer.start({ connect: false });
-  } catch (err) {
-    app.log.error({ err }, 'audit-consumer connected but could not subscribe');
-  }
+registerHealthRoutes(app, 'audit-consumer', [
+  () => checkDatabase(prismaHealth),
+  async () => startup.health(),
+]);
+
+app.addHook('onClose', async () => {
+  startup.broker.stop();
+  await auditConsumer.stop();
 });
 
 await startService(app, port, async () => {

@@ -90,3 +90,37 @@ export async function resolvePrimaryDealForContact(
   const chosen = open ?? rows.find((r) => typeof r.id === 'string');
   return chosen ? (chosen.id as string) : null;
 }
+
+/**
+ * Find the CRM Activity that owns a provider calendar event.
+ *
+ * The CRM records the provider's event id on `Activity.externalCalendarEventId`
+ * when a meeting is pushed out to the calendar (see crm-service meetings routes).
+ * We read the unified calendar for a window around the event's start and match on
+ * that id, so a pulled meeting attaches to the activity instead of only the other
+ * way round. Fail-open: returns null on any error or when nothing matches.
+ */
+export async function resolveActivityIdByExternalEvent(
+  tenantId: string,
+  event: { externalId: string; iCalUid?: string | null; startsAt: Date }
+): Promise<string | null> {
+  const from = new Date(event.startsAt.getTime() - 24 * 60 * 60 * 1000).toISOString();
+  const to = new Date(event.startsAt.getTime() + 24 * 60 * 60 * 1000).toISOString();
+  const json = await getJson<{
+    data?: { events?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
+  }>(`/meetings/calendar?start=${encodeURIComponent(from)}&end=${encodeURIComponent(to)}`, tenantId);
+  if (!json) return null;
+
+  const container = (json as { data?: unknown }).data ?? json;
+  const rows: Array<Record<string, unknown>> = Array.isArray(container)
+    ? (container as Array<Record<string, unknown>>)
+    : ((container as { events?: unknown[] }).events as Array<Record<string, unknown>>) ?? [];
+  if (rows.length === 0) return null;
+
+  const wanted = [event.externalId, event.iCalUid ?? ''].filter(Boolean);
+  const match = rows.find((r) => {
+    const external = typeof r.externalCalendarEventId === 'string' ? r.externalCalendarEventId : '';
+    return external !== '' && wanted.includes(external) && typeof r.id === 'string';
+  });
+  return match ? (match.id as string) : null;
+}

@@ -1,0 +1,139 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MAILBOX_USER, TENANT, makeTestApp } from '../test/helpers.js';
+import { resolveActivityIdByExternalEvent } from '../lib/crm-client.js';
+
+const meetingStart = new Date('2026-12-15T10:00:00Z');
+
+async function calendarCtx(options: Parameters<typeof makeTestApp>[0] = {}) {
+  const ctx = await makeTestApp(options);
+  await ctx.prisma.calendarConnection.create({
+    data: { tenantId: TENANT, userId: MAILBOX_USER, provider: 'google', calendarId: 'primary', email: 'rep1@acme.test', syncEnabled: true },
+  });
+  return ctx;
+}
+
+/**
+ * A meeting that comes back from the provider has to attach to the CRM Activity
+ * that owns it, not only the other way round: "open the activity and see the
+ * meeting" is the activity timeline the CRM is judged on.
+ */
+describe('calendar events link to their CRM activity', () => {
+  it('attaches a pulled provider event to the activity and reads it back from the activity', async () => {
+    const ctx = await calendarCtx({
+      resolveActivity: async (_tenantId, event) => (event.externalId === 'stub-evt-1' ? 'activity-5' : null),
+    });
+    const meeting = ctx.calendar.push({ subject: 'Renewal review', startsAt: meetingStart, endsAt: new Date('2026-12-15T11:00:00Z') });
+    expect(meeting.externalId).toBe('stub-evt-1');
+
+    const sync = await ctx.app.inject({ method: 'POST', url: `/calendar/sync/${MAILBOX_USER}`, headers: ctx.auth });
+    expect(sync.statusCode).toBe(200);
+    expect(sync.json().data.linkedToActivity).toBe(1);
+
+    const [row] = await ctx.prisma.calendarEvent.findMany({ where: { tenantId: TENANT } });
+    expect(row.activityId).toBe('activity-5');
+
+    const fromActivity = (await ctx.app.inject({ method: 'GET', url: '/records/activity/activity-5/events', headers: ctx.auth })).json();
+    expect(fromActivity).toHaveLength(1);
+    expect(fromActivity[0].subject).toBe('Renewal review');
+    expect(fromActivity[0].activityId).toBe('activity-5');
+
+    // A different activity sees nothing.
+    const otherActivity = (await ctx.app.inject({ method: 'GET', url: '/records/activity/activity-9/events', headers: ctx.auth })).json();
+    expect(otherActivity).toHaveLength(0);
+
+    await ctx.close();
+  });
+
+  it('backfills the link on a later sync when the activity was created after the event', async () => {
+    let activityExists = false;
+    const ctx = await calendarCtx({
+      resolveActivity: async () => (activityExists ? 'activity-7' : null),
+    });
+    ctx.calendar.push({ subject: 'Discovery call', startsAt: meetingStart, endsAt: new Date('2026-12-15T11:00:00Z') });
+
+    const first = await ctx.app.inject({ method: 'POST', url: `/calendar/sync/${MAILBOX_USER}`, headers: ctx.auth });
+    expect(first.json().data.created).toBe(1);
+    expect(first.json().data.linkedToActivity).toBe(0);
+    let [row] = await ctx.prisma.calendarEvent.findMany({ where: { tenantId: TENANT } });
+    expect(row.activityId).toBeNull();
+
+    activityExists = true;
+    const second = await ctx.app.inject({ method: 'POST', url: `/calendar/sync/${MAILBOX_USER}`, headers: ctx.auth });
+    expect(second.json().data.created).toBe(0);
+    expect(second.json().data.linkedToActivity).toBe(1);
+
+    [row] = await ctx.prisma.calendarEvent.findMany({ where: { tenantId: TENANT } });
+    expect(row.activityId).toBe('activity-7');
+    const rows = await ctx.prisma.calendarEvent.findMany({ where: { tenantId: TENANT } });
+    expect(rows).toHaveLength(1);
+
+    await ctx.close();
+  });
+
+  it('keeps the activity link when a local event is created for an activity', async () => {
+    const ctx = await calendarCtx();
+    const created = await ctx.app.inject({
+      method: 'POST',
+      url: '/calendar/events',
+      headers: ctx.auth,
+      payload: {
+        userId: MAILBOX_USER,
+        subject: 'Kickoff',
+        startsAt: '2026-12-18T09:00:00Z',
+        endsAt: '2026-12-18T09:30:00Z',
+        activityId: 'activity-11',
+      },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().activityId).toBe('activity-11');
+    const fromActivity = (await ctx.app.inject({ method: 'GET', url: '/records/activity/activity-11/events', headers: ctx.auth })).json();
+    expect(fromActivity).toHaveLength(1);
+    await ctx.close();
+  });
+});
+
+describe('CRM activity resolver', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('matches the activity that stores the provider event id', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      calls.push(String(url));
+      return {
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            start: '2026-12-14T10:00:00.000Z',
+            end: '2026-12-16T10:00:00.000Z',
+            events: [
+              { id: 'activity-1', title: 'Unrelated', externalCalendarEventId: 'some-other-event' },
+              { id: 'activity-2', title: 'Renewal review', externalCalendarEventId: 'provider-evt-42' },
+            ],
+          },
+        }),
+      } as any;
+    });
+
+    const activityId = await resolveActivityIdByExternalEvent('tenant-acme', { externalId: 'provider-evt-42', startsAt: meetingStart });
+    expect(activityId).toBe('activity-2');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain('/meetings/calendar?start=2026-12-14T10');
+    expect(calls[0]).toContain('end=2026-12-16T10');
+  });
+
+  it('returns null when no activity carries the event id, and on a CRM error', async () => {
+    vi.stubGlobal('fetch', async () => ({
+      ok: true,
+      json: async () => ({ success: true, data: { events: [{ id: 'activity-1', externalCalendarEventId: 'nope' }] } }),
+    }) as any);
+    expect(await resolveActivityIdByExternalEvent('tenant-acme', { externalId: 'provider-evt-42', startsAt: meetingStart })).toBeNull();
+
+    vi.stubGlobal('fetch', async () => {
+      throw new Error('CRM down');
+    });
+    expect(await resolveActivityIdByExternalEvent('tenant-acme', { externalId: 'provider-evt-42', startsAt: meetingStart })).toBeNull();
+  });
+});

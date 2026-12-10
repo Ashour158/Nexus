@@ -13,16 +13,13 @@
 apps/web/src/app/api/admin/audit/internal-operations/route.ts | reads the variable directly
 packages/service-utils/src/entitlement.ts | reads the variable directly
 packages/service-utils/src/internal-client.ts | reads the variable directly
-packages/service-utils/src/server.ts | reads the variable directly
 services/analytics-service/src/routes/admin.routes.ts | route gate; converts to verifyInternalServiceToken()
 services/analytics-service/src/services/rates.service.ts | sends the header to another service
 services/approval-service/src/services/approver-resolver.ts | sends the header to another service
 services/auth-service/src/routes/auth.ts | route gate; converts to verifyInternalServiceToken()
 services/auth-service/src/routes/internal.routes.ts | route gate; converts to verifyInternalServiceToken()
-services/billing-service/src/routes/internal.routes.ts | route gate; converts to verifyInternalServiceToken()
 services/blueprint-service/src/services/stage-actions.service.ts | sends the header to another service
 services/blueprint-service/src/services/transition-actions.service.ts | sends the header to another service
-services/cadence-service/src/routes/internal.routes.ts | route gate; converts to verifyInternalServiceToken()
 services/chatbot-service/src/services/chat.service.ts | sends the header to another service
 services/chatbot-service/src/services/conversation.service.ts | sends the header to another service
 services/comm-service/src/lib/http.ts | sends the header to another service
@@ -39,10 +36,8 @@ services/crm-service/src/routes/internal.routes.ts | route gate; converts to ver
 services/data-service/src/services/export.service.ts | sends the header to another service
 services/data-service/src/services/recycle.service.ts | sends the header to another service
 services/deals-service/src/routes/health.routes.ts | route gate; converts to verifyInternalServiceToken()
-services/finance-service/src/routes/internal-revenue.routes.ts | route gate; converts to verifyInternalServiceToken()
 services/integration-service/src/services/finance-gateway.ts | sends the header to another service
 services/integration-service/src/services/geocoding.service.ts | sends the header to another service
-services/knowledge-service/src/routes/internal-articles.routes.ts | route gate; converts to verifyInternalServiceToken()
 services/planning-service/src/lib/currency.ts | sends the header to another service
 services/planning-service/src/lib/org-subtree.ts | sends the header to another service
 services/planning-service/src/routes/forecast-override.routes.ts | route gate; converts to verifyInternalServiceToken()

@@ -152,6 +152,44 @@ if (one.error) {
   if (one.candidates !== 1) problems.push(`${SHARED} yields ${one.candidates} candidate(s) with only the current token; expected 1.`);
 }
 
+// (3) Comparison sites. A file may still READ the variable - that is the ratchet above - but
+// a comparison written outside the helper is a second implementation of the check, and it
+// decides for itself what an unset token means. Those are zero in scope. The exclusions file
+// names the two that cannot delegate yet, each with its reason and the slice that removes it.
+const COMPARE_EXCLUSIONS = new Map();
+for (const line of readFileSync(join(ROOT, 'scripts/internal-token-compare-exclusions.txt'), 'utf8').split('\n')) {
+  const t = line.trim();
+  if (!t || t.startsWith('#')) continue;
+  const [path, ...rest] = t.split('|');
+  COMPARE_EXCLUSIONS.set(path.trim(), rest.join('|').trim());
+}
+
+const READ = 'process.env.INTERNAL_SERVICE_TOKEN';
+for (const rel of seen) {
+  const src = readFileSync(join(ROOT, rel), 'utf8');
+  if (!src.includes(READ)) continue;
+  const lines = src.split('\n');
+  let compares = false;
+  for (const line of lines) {
+    if (!line.includes(READ)) continue;
+    const assigned = line.match(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=.*process\.env\.INTERNAL_SERVICE_TOKEN/);
+    if (assigned) {
+      const name = assigned[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const cmp = new RegExp(`(===|!==|timingSafeEqual)\\s*\\(?[^\\n]*\\b${name}\\b|\\b${name}\\b[^\\n]*(===|!==|timingSafeEqual)`);
+      if (cmp.test(src)) compares = true;
+    }
+    if (/===|!==|timingSafeEqual/.test(line)) compares = true;
+  }
+  if (compares && !COMPARE_EXCLUSIONS.has(rel)) {
+    problems.push(`${rel} compares INTERNAL_SERVICE_TOKEN outside the shared verifier. Reads may stay in the ratchet; a comparison may not. Delegate to verifyInternalServiceToken(), or add it to scripts/internal-token-compare-exclusions.txt with a reason and the slice that removes it.`);
+  }
+}
+for (const rel of COMPARE_EXCLUSIONS.keys()) {
+  if (!seen.has(rel)) {
+    problems.push(`${rel} is a comparison exclusion but no longer reads the variable at all. Delete its entry.`);
+  }
+}
+
 if (problems.length > 0) {
   console.error('check-internal-token-compare: FAILED\n');
   for (const p of problems) console.error(`  - ${p}`);

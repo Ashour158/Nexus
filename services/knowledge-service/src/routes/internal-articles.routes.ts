@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { createKnowledgeService } from '../services/knowledge.service.js';
+import { verifyInternalServiceToken } from '@nexus/service-utils';
 
 /**
  * Batch article lookup for other services (ticket-service hydrates the article
@@ -14,9 +15,7 @@ export async function registerInternalArticleRoutes(
   await app.register(
     async (r) => {
       r.get('/internal/knowledge/articles', async (request: FastifyRequest, reply) => {
-        const token = request.headers['x-service-token'];
-        const expected = process.env.INTERNAL_SERVICE_TOKEN;
-        if (!expected || token !== expected) {
+        if (!verifyInternalServiceToken(request.headers['x-service-token'])) {
           return reply.code(401).send({
             success: false,
             error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: String(request.id) },

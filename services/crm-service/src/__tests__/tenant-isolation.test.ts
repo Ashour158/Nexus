@@ -429,9 +429,15 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
     // The allowlist is what makes the check useful: an entry is a decision
     // someone wrote down, and a missing entry is an oversight.
     const allowlist: Record<string, string> = {
-      // Intentionally empty: every table in this schema now either carries
-      // tenant_isolation or derives one through its parent. Add an entry only
-      // with the reason the table needs neither.
+      // The platform outbox (migration 20260428200000_add_outbox): id, topic,
+      // payload, headers, timestamps. It is a queue row, not a tenant record, and
+      // it has no tenantId column to scope by. Nothing on a tenant route reads it;
+      // the outbox worker drains it. This entry says the table carries no tenant
+      // of its own - not that its payload is safe to show a tenant, because it can
+      // hold one tenant's data, so no tenant-facing code may read it with the app
+      // role. It only shows up here now that the schema comes from the migration
+      // chain: the datamodel never declared it, so db push never created it.
+      outbox_messages: 'platform outbox queue row: no tenantId column, drained by the outbox worker, never read on a tenant route',
     };
 
     const rows = await owner.$queryRawUnsafe<

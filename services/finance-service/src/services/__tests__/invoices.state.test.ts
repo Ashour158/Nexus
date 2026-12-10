@@ -1,0 +1,166 @@
+import { describe, expect, it, vi } from 'vitest';
+import { BusinessRuleError } from '@nexus/service-utils';
+import { createInvoicesService } from '../invoices.service.js';
+
+/**
+ * Invoice states, at the service boundary.
+ *
+ * The lifecycle table is only worth having if the routes actually consult it.
+ * These tests drive `createInvoicesService` with a fake Prisma client and assert
+ * that the illegal moves are refused *before* a row is written — the exact hole
+ * `updateInvoice` used to have, where `data.status` was copied straight onto the
+ * invoice.
+ */
+
+const TENANT = 'tenant_inv';
+
+function invoiceRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'inv_1',
+    tenantId: TENANT,
+    invoiceNumber: 'INV-2026-000001',
+    accountId: 'acc_1',
+    orderId: null,
+    status: 'DRAFT',
+    currency: 'EGP',
+    issueDate: new Date('2026-12-01T00:00:00Z'),
+    dueDate: new Date('2026-12-31T00:00:00Z'),
+    subtotal: 100,
+    discountAmount: 0,
+    taxAmount: 14,
+    total: 114,
+    paidAmount: 0,
+    paidAt: null,
+    notes: null,
+    customFields: {},
+    lineItems: [],
+    createdAt: new Date('2026-12-01T00:00:00Z'),
+    updatedAt: new Date('2026-12-01T00:00:00Z'),
+    ...overrides,
+  };
+}
+
+function fakePrisma(row: ReturnType<typeof invoiceRow>) {
+  const update = vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+    ...row,
+    ...data,
+  }));
+  return {
+    invoice: {
+      findFirst: vi.fn(async () => row),
+      update,
+      create: vi.fn(),
+      count: vi.fn(async () => 1),
+      findMany: vi.fn(async () => [row]),
+    },
+    payment: { findMany: vi.fn(async () => []), create: vi.fn(), count: vi.fn(async () => 0) },
+    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn({} as never)),
+    update,
+  };
+}
+
+const producer = { publish: vi.fn(async () => undefined) } as never;
+
+function serviceFor(row: ReturnType<typeof invoiceRow>) {
+  const prisma = fakePrisma(row);
+  const service = createInvoicesService(prisma as never, producer);
+  return { service, prisma };
+}
+
+describe('updateInvoice status guard', () => {
+  it('refuses DRAFT → PAID because money has not arrived', async () => {
+    const { service, prisma } = serviceFor(invoiceRow({ status: 'DRAFT' }));
+    await expect(
+      service.updateInvoice(TENANT, 'inv_1', { status: 'PAID' } as never)
+    ).rejects.toThrow(BusinessRuleError);
+    expect(prisma.invoice.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses to move a PAID invoice back to DRAFT', async () => {
+    const { service, prisma } = serviceFor(invoiceRow({ status: 'PAID' }));
+    await expect(
+      service.updateInvoice(TENANT, 'inv_1', { status: 'DRAFT' } as never)
+    ).rejects.toThrow(/is final/);
+    expect(prisma.invoice.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses to reopen a VOID invoice', async () => {
+    const { service, prisma } = serviceFor(invoiceRow({ status: 'VOID' }));
+    await expect(
+      service.updateInvoice(TENANT, 'inv_1', { status: 'SENT' } as never)
+    ).rejects.toThrow(/is final/);
+    expect(prisma.invoice.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses to set PARTIAL directly — it is derived from payments', async () => {
+    const { service } = serviceFor(invoiceRow({ status: 'SENT' }));
+    await expect(
+      service.updateInvoice(TENANT, 'inv_1', { status: 'PARTIAL' } as never)
+    ).rejects.toThrow(/derived from recorded payments/);
+  });
+
+  it('still allows the legal moves and a no-op status', async () => {
+    const sent = serviceFor(invoiceRow({ status: 'DRAFT' }));
+    await expect(
+      sent.service.updateInvoice(TENANT, 'inv_1', { status: 'VOID' } as never)
+    ).resolves.toBeTruthy();
+
+    const same = serviceFor(invoiceRow({ status: 'SENT' }));
+    await expect(
+      same.service.updateInvoice(TENANT, 'inv_1', { status: 'SENT' } as never)
+    ).resolves.toBeTruthy();
+  });
+
+  it('leaves a status-less update alone', async () => {
+    const { service, prisma } = serviceFor(invoiceRow({ status: 'DRAFT' }));
+    await service.updateInvoice(TENANT, 'inv_1', { notes: 'net 30' } as never);
+    expect(prisma.invoice.update).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('send / void / markPaid guards', () => {
+  it('sends only a draft', async () => {
+    const draft = serviceFor(invoiceRow({ status: 'DRAFT' }));
+    await expect(draft.service.sendInvoice(TENANT, 'inv_1')).resolves.toBeTruthy();
+
+    const paid = serviceFor(invoiceRow({ status: 'PAID' }));
+    await expect(paid.service.sendInvoice(TENANT, 'inv_1')).rejects.toThrow(
+      /Only draft invoices can be sent/
+    );
+  });
+
+  it('refuses to void a paid invoice', async () => {
+    const { service } = serviceFor(invoiceRow({ status: 'PAID' }));
+    await expect(service.voidInvoice(TENANT, 'inv_1')).rejects.toThrow(/Cannot void a paid invoice/);
+  });
+
+  it('refuses to mark a draft paid without a payment', async () => {
+    const { service, prisma } = serviceFor(invoiceRow({ status: 'DRAFT' }));
+    await expect(service.markPaid(TENANT, 'inv_1')).rejects.toThrow(/allowed from DRAFT/);
+    expect(prisma.invoice.update).not.toHaveBeenCalled();
+  });
+
+  it('marks a sent invoice paid', async () => {
+    const { service } = serviceFor(invoiceRow({ status: 'SENT' }));
+    const updated = await service.markPaid(TENANT, 'inv_1');
+    expect(updated.status).toBe('PAID');
+  });
+});
+
+describe('line-item totals rounding', () => {
+  it('rounds each line and the totals to the cent', async () => {
+    const { service, prisma } = serviceFor(invoiceRow({ status: 'DRAFT' }));
+    await service.updateInvoice(TENANT, 'inv_1', {
+      lineItems: [
+        { description: 'A', quantity: 3, unitPrice: 33.33, discountPercent: 0, taxPercent: 14 },
+        { description: 'B', quantity: 1, unitPrice: 0.07, discountPercent: 0, taxPercent: 14 },
+      ],
+    } as never);
+
+    const written = prisma.invoice.update.mock.calls[0]?.[0].data as Record<string, unknown>;
+    // 33.33 × 3 = 99.99 (tax 13.9986 → 14.00), 0.07 (tax 0.0098 → 0.01)
+    expect(Number(written.subtotal)).toBe(100.06);
+    expect(Number(written.taxAmount)).toBe(14.01);
+    expect(Number(written.total)).toBe(114.07);
+  });
+});

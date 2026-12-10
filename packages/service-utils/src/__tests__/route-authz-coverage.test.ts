@@ -86,6 +86,7 @@ const KNOWN_UNMAPPED: ReadonlyArray<[string, string]> = [
   ['enrollments', 'cadence enrollment state, permission-gated in-handler'],
   ['entitlements', 'billing/ticket entitlement config'],
   ['escalation-rules', 'workflow config, permission-gated in-handler'],
+  ['ext', 'public API surface; authenticated by its own API token scheme, not the session permission hook'],
   ['executions', 'workflow run history, permission-gated in-handler'],
   ['feature-flags', 'metadata-service flags'],
   ['field-permissions', 'field-level permission config; every UI reads it, admin writes are gated in-handler'],

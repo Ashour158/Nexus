@@ -4,7 +4,7 @@ import type { PrismaClient } from '../../../../node_modules/.prisma/integration-
 import type { IntegrationPrisma } from '../prisma.js';
 import type { createFieldCrypto } from '../lib/crypto.js';
 import { signWebhookBody } from '../lib/crypto.js';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import type {
   CreateWebhookSubscriptionInput,
@@ -48,12 +48,34 @@ type DeliveryWithSub = Awaited<
   };
 };
 
+/** Stable fallback identity for an event that carries no id. */
+function hashPayload(event: unknown): string {
+  return createHash('sha256').update(JSON.stringify(event)).digest('hex').slice(0, 32);
+}
+
+export interface WebhookServiceOptions {
+  /** Clock, injectable so retry and lease timing is testable. */
+  now?: () => Date;
+  /** Jitter source, injectable for deterministic tests. */
+  random?: () => number;
+  /** Identifies this worker in the delivery lease. */
+  workerId?: string;
+}
+
+/** Retry budget per delivery before it is parked as DEAD. */
+export const WEBHOOK_MAX_ATTEMPTS = 5;
+/** How long a worker owns a delivery before another worker may take it back. */
+export const WEBHOOK_CLAIM_LEASE_MS = 60_000;
+
 export function createWebhooksService(deps: {
   prisma: IntegrationPrisma;
   raw: PrismaClient;
   crypto: Crypto;
-}) {
+} & WebhookServiceOptions) {
   const { prisma, raw, crypto } = deps;
+  const clock = deps.now ?? (() => new Date());
+  const random = deps.random ?? Math.random;
+  const workerId = deps.workerId ?? 'worker-' + process.pid;
 
   function newSigningSecret(): string {
     return randomBytes(32).toString('hex');
@@ -73,46 +95,62 @@ export function createWebhooksService(deps: {
     }
   }
 
+  /**
+   * Retry only what can succeed later.
+   *
+   * A 4xx (except 408/429) means the subscriber rejected the payload itself —
+   * retrying it five times changes nothing and delays everything behind it, so
+   * those go straight to FAILED. 5xx, 429, 408 and network failures are retried
+   * with exponential backoff and jitter.
+   */
+  function isRetryableStatus(httpStatus: number): boolean {
+    if (httpStatus === 0) return true;
+    if (httpStatus === 408 || httpStatus === 429) return true;
+    return httpStatus >= 500;
+  }
+
+  function backoffMs(attempt: number): number {
+    const base = Math.min(60_000, 1000 * 2 ** Math.max(0, attempt - 1));
+    return base + Math.floor(random() * 250);
+  }
+
+  /** Clears the delivery lease; every terminal or retry write goes through it. */
+  async function finishDelivery(id: string, data: Record<string, unknown>): Promise<void> {
+    await raw.webhookDelivery.update({
+      where: { id },
+      data: { ...data, lockedAt: null, lockedUntil: null, lockedBy: null },
+    });
+  }
+
   async function scheduleRetry(
     id: string,
     attempt: number,
     httpStatus: number,
     responseBody: string
   ): Promise<void> {
-    const max = 5;
-    if (attempt >= max) {
-      await raw.webhookDelivery.update({
-        where: { id },
-        data: {
-          // Retry budget exhausted — terminal DEAD (distinct from a single-shot FAILED).
-          status: 'DEAD',
-          httpStatus: httpStatus || null,
-          responseBody: responseBody.slice(0, 8000),
-          attemptCount: attempt,
-          nextRetryAt: null,
-        },
-      });
-      return;
-    }
-    const delayMs = Math.min(60_000, 1000 * 2 ** (attempt - 1));
-    await raw.webhookDelivery.update({
-      where: { id },
-      data: {
-        status: 'RETRYING',
+    if (attempt >= WEBHOOK_MAX_ATTEMPTS || !isRetryableStatus(httpStatus)) {
+      await finishDelivery(id, {
+        // Retry budget exhausted, or a permanent rejection — terminal.
+        status: 'DEAD',
         httpStatus: httpStatus || null,
         responseBody: responseBody.slice(0, 8000),
         attemptCount: attempt,
-        nextRetryAt: new Date(Date.now() + delayMs),
-      },
+        nextRetryAt: null,
+      });
+      return;
+    }
+    await finishDelivery(id, {
+      status: 'RETRYING',
+      httpStatus: httpStatus || null,
+      responseBody: responseBody.slice(0, 8000),
+      attemptCount: attempt,
+      nextRetryAt: new Date(clock().getTime() + backoffMs(attempt)),
     });
   }
 
   async function deliverOne(row: DeliveryWithSub): Promise<void> {
     if (!row.subscription?.isActive) {
-      await raw.webhookDelivery.update({
-        where: { id: row.id },
-        data: { status: 'FAILED', responseBody: 'subscription_inactive' },
-      });
+      await finishDelivery(row.id, { status: 'FAILED', responseBody: 'subscription_inactive' });
       return;
     }
 
@@ -120,18 +158,12 @@ export function createWebhooksService(deps: {
     try {
       plainSecret = crypto.decrypt(row.subscription.secret);
     } catch {
-      await raw.webhookDelivery.update({
-        where: { id: row.id },
-        data: { status: 'FAILED', responseBody: 'decrypt_failed' },
-      });
+      await finishDelivery(row.id, { status: 'FAILED', responseBody: 'decrypt_failed' });
       return;
     }
 
     if (!(await isSsrfSafe(row.subscription.targetUrl))) {
-      await raw.webhookDelivery.update({
-        where: { id: row.id },
-        data: { status: 'FAILED', responseBody: 'ssrf_blocked_private_ip' },
-      });
+      await finishDelivery(row.id, { status: 'FAILED', responseBody: 'ssrf_blocked_private_ip' });
       return;
     }
 
@@ -142,7 +174,7 @@ export function createWebhooksService(deps: {
       idempotencyKey: row.idempotencyKey ?? row.id,
     });
     const sig = signWebhookBody(plainSecret, body);
-    const attempt = row.attemptCount + 1;
+    const attempt = row.attemptCount;
 
     try {
       const res = await fetch(row.subscription.targetUrl, {
@@ -151,6 +183,8 @@ export function createWebhooksService(deps: {
           'Content-Type': 'application/json',
           'X-Nexus-Event': row.eventType,
           'X-Nexus-Delivery': row.id,
+          'X-Nexus-Idempotency-Key': row.idempotencyKey ?? row.id,
+          'X-Nexus-Attempt': String(attempt),
           'X-Nexus-Signature': `sha256=${sig}`,
         },
         body,
@@ -158,16 +192,13 @@ export function createWebhooksService(deps: {
       });
       const text = await res.text().catch(() => '');
       if (res.ok) {
-        await raw.webhookDelivery.update({
-          where: { id: row.id },
-          data: {
-            status: 'DELIVERED',
-            httpStatus: res.status,
-            responseBody: text.slice(0, 8000),
-            deliveredAt: new Date(),
-            attemptCount: attempt,
-            nextRetryAt: null,
-          },
+        await finishDelivery(row.id, {
+          status: 'DELIVERED',
+          httpStatus: res.status,
+          responseBody: text.slice(0, 8000),
+          deliveredAt: clock(),
+          attemptCount: attempt,
+          nextRetryAt: null,
         });
         return;
       }
@@ -176,6 +207,41 @@ export function createWebhooksService(deps: {
       const msg = err instanceof Error ? err.message : 'fetch_error';
       await scheduleRetry(row.id, attempt, 0, msg);
     }
+  }
+
+  /**
+   * Take ownership of one delivery.
+   *
+   * The claim is a single conditional UPDATE: it succeeds only for a row that is
+   * still PENDING/RETRYING and is not leased by another worker. That is what
+   * stops two replicas from delivering the same event twice, and what makes a
+   * crashed worker's rows recoverable — its lease expires and the next pass
+   * claims them again, so an event is never dropped because a pod died mid-send.
+   */
+  async function claimDelivery(id: string): Promise<DeliveryWithSub | null> {
+    const now = clock();
+    const claimed = await raw.webhookDelivery.updateMany({
+      where: {
+        id,
+        status: { in: ['PENDING', 'RETRYING'] },
+        AND: [
+          { OR: [{ lockedUntil: null }, { lockedUntil: { lte: now } }] },
+          { OR: [{ status: 'PENDING' }, { nextRetryAt: null }, { nextRetryAt: { lte: now } }] },
+        ],
+      },
+      data: {
+        lockedAt: now,
+        lockedUntil: new Date(now.getTime() + WEBHOOK_CLAIM_LEASE_MS),
+        lockedBy: workerId,
+        attemptCount: { increment: 1 },
+      },
+    });
+    if (!claimed || claimed.count !== 1) return null;
+    const row = await raw.webhookDelivery.findUnique({
+      where: { id },
+      include: { subscription: true },
+    });
+    return (row as unknown as DeliveryWithSub) ?? null;
   }
 
   return {
@@ -233,6 +299,11 @@ export function createWebhooksService(deps: {
       });
       if (subs.length === 0) return;
       const payload = { ...event };
+      // Kafka delivers at least once, so the same event can arrive twice. The
+      // idempotency key is derived from the event id, not random, and the unique
+      // index on (subscriptionId, idempotencyKey) makes the second insert a no-op
+      // instead of a second POST to the customer's endpoint.
+      const eventId = String((event as { eventId?: string }).eventId ?? '') || hashPayload(event);
       await raw.webhookDelivery.createMany({
         data: subs.map((s) => ({
           subscriptionId: s.id,
@@ -240,7 +311,9 @@ export function createWebhooksService(deps: {
           eventType,
           payload: payload as object,
           status: 'PENDING' as const,
+          idempotencyKey: s.id + ':' + eventId,
         })),
+        skipDuplicates: true,
       });
     },
 
@@ -317,37 +390,52 @@ export function createWebhooksService(deps: {
       if (!row || !row.subscription?.isActive) return false;
       await raw.webhookDelivery.update({
         where: { id: deliveryId },
-        data: { status: 'PENDING', attemptCount: 0, nextRetryAt: null, responseBody: null, httpStatus: null },
+        data: {
+          status: 'PENDING',
+          attemptCount: 0,
+          nextRetryAt: null,
+          responseBody: null,
+          httpStatus: null,
+          lockedAt: null,
+          lockedUntil: null,
+          lockedBy: null,
+        },
       });
       return true;
     },
 
     async processDeliveryQueue(batch = 25): Promise<number> {
-      const now = new Date();
-      const pending = await raw.webhookDelivery.findMany({
+      const now = clock();
+      const candidates = await raw.webhookDelivery.findMany({
         where: {
-          OR: [
-            { status: 'PENDING' },
-            {
-              status: 'RETRYING',
-              OR: [{ nextRetryAt: null }, { nextRetryAt: { lte: now } }],
-            },
+          status: { in: ['PENDING', 'RETRYING'] },
+          AND: [
+            { OR: [{ lockedUntil: null }, { lockedUntil: { lte: now } }] },
+            { OR: [{ status: 'PENDING' }, { nextRetryAt: null }, { nextRetryAt: { lte: now } }] },
           ],
         },
         take: batch,
         orderBy: { createdAt: 'asc' },
-        include: { subscription: true },
+        select: { id: true },
       });
 
-      // Deliver webhooks with bounded concurrency to avoid head-of-line blocking
+      // Bounded concurrency: claim one row at a time, then deliver. A row that
+      // another worker already claimed is skipped, not retried here.
       const CONCURRENCY = 10;
       let done = 0;
-      for (let i = 0; i < pending.length; i += CONCURRENCY) {
-        const chunk = pending.slice(i, i + CONCURRENCY);
-        await Promise.allSettled(
-          chunk.map((d) => deliverOne(d as unknown as DeliveryWithSub))
+      for (let i = 0; i < candidates.length; i += CONCURRENCY) {
+        const chunk = candidates.slice(i, i + CONCURRENCY);
+        const results = await Promise.allSettled(
+          chunk.map(async (candidate) => {
+            const claimed = await claimDelivery(candidate.id);
+            if (!claimed) return 0;
+            await deliverOne(claimed);
+            return 1;
+          })
         );
-        done += chunk.length;
+        for (const result of results) {
+          if (result.status === 'fulfilled') done += result.value;
+        }
       }
       return done;
     },

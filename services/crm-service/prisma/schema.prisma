@@ -1383,6 +1383,12 @@ model EnrichmentJob {
   @@unique([id, tenantId])
   @@index([tenantId, entityType, entityId])
   @@index([tenantId, status])
+  /// The enrichment listing reads one entity's jobs newest-first; without this
+  /// the index stops at entityId and the sort falls back to a full scan of the
+  /// tenant's rows. Declared here because 20261211090200_enrichment_provenance
+  /// already creates it: the migration and the datamodel have to agree, or the
+  /// replay gate reports the difference as drift on every run.
+  @@index([tenantId, entityType, entityId, createdAt(sort: Desc)], map: "EnrichmentJob_tenant_entity_created_idx")
 }
 
 enum EnrichmentStatus {

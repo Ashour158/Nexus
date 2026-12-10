@@ -1,7 +1,11 @@
 -- Add soft delete support to CRM core models
 
 ALTER TABLE "Lead" ADD COLUMN IF NOT EXISTS "deletedAt" TIMESTAMP(3);
-ALTER TABLE "ConsentRecord" ADD COLUMN IF NOT EXISTS "deletedAt" TIMESTAMP(3);
+-- ConsentRecord is deliberately not in this list. A consent record is the evidence that
+-- consent was given; the datamodel has no deletedAt on it and nothing reads one, so the
+-- sweep added a column the contract does not have. Removed here rather than added to the
+-- datamodel: an existing database keeps the column, harmlessly, and a fresh one now
+-- matches the datamodel instead of drifting from it.
 ALTER TABLE "Account" ADD COLUMN IF NOT EXISTS "deletedAt" TIMESTAMP(3);
 ALTER TABLE "Deal" ADD COLUMN IF NOT EXISTS "deletedAt" TIMESTAMP(3);
 ALTER TABLE "DealStakeholder" ADD COLUMN IF NOT EXISTS "deletedAt" TIMESTAMP(3);

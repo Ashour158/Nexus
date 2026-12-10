@@ -46,6 +46,8 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/prod/lib.sh
 . "$HERE/lib.sh"
+# shellcheck source=scripts/prod/fail-step.sh
+. "$HERE/fail-step.sh"
 
 DRY_RUN=0
 ASSUME_YES=0
@@ -449,18 +451,15 @@ fi
 
 # ── 6. start ────────────────────────────────────────────────────────────────
 step "starting the stack"
-if ! nexus_compose up -d --wait --wait-timeout "$TIMEOUT" --remove-orphans 2>&1 | tail -n 40; then
-  fail "docker compose up did not reach a healthy state"
-  rollback_to_known_good "failed start" || true
-  on_failure "start"
-fi
+start_the_stack() {
+  nexus_compose up -d --wait --wait-timeout "$TIMEOUT" --remove-orphans 2>&1 | tail -n 40 \
+    || { printf 'docker compose up did not reach a healthy state\n' >&2; return 1; }
+}
+fail_step "start" start_the_stack
 
 # ── 7. health gate ──────────────────────────────────────────────────────────
 step "health gate"
-if ! bash "$HERE/health-gate.sh" --timeout "$TIMEOUT" --env-file "$NEXUS_ENV_FILE"; then
-  rollback_to_known_good "failed health gate" || true
-  on_failure "health gate"
-fi
+fail_step "health gate" bash "$HERE/health-gate.sh" --timeout "$TIMEOUT" --env-file "$NEXUS_ENV_FILE"
 
 # ── 7b. tenant smoke test ───────────────────────────────────────────────────
 # Two claims, tested separately: that the product works in the configuration this
@@ -470,10 +469,10 @@ fi
 # all. The posture is passed through, because the second claim is only a claim
 # about the postures that install no policies.
 step "tenant smoke test (two separate claims)"
-if ! NEXUS_RLS_POSTURE="$POSTURE" bash "$HERE/tenant-smoke.sh" --env-file "$NEXUS_ENV_FILE"; then
-  rollback_to_known_good "failed tenant smoke test" || true
-  on_failure "tenant smoke test"
-fi
+tenant_smoke() {
+  NEXUS_RLS_POSTURE="$POSTURE" bash "$HERE/tenant-smoke.sh" --env-file "$NEXUS_ENV_FILE"
+}
+fail_step "tenant smoke test" tenant_smoke
 
 # ── 8. record ───────────────────────────────────────────────────────────────
 step "recording the release as known-good"

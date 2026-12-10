@@ -58,6 +58,11 @@ export async function registerConversationsRoutes(
             leadId: true,
             visitorName: true,
             visitorEmail: true,
+            // The conversation context carries what the visitor actually asked
+            // for - the quote lines they built before the flow stopped. Without
+            // it a staff member sees that someone wanted a quote but not what,
+            // and a lead nobody can act on gets closed unread.
+            context: true,
             createdAt: true,
           },
         }),

@@ -176,8 +176,25 @@ export async function registerInternalRevenueRoutes(
         throw new ValidationError('Invalid query', pagination.error.flatten());
       }
       const limit = Math.min(pagination.data.limit ?? 50, 200);
+      // ?search= is what the chatbot's product search needs. Without it this route
+      // returned the first page of every product, so a caller searching for one
+      // name matched nothing and rendered that as "no products found" - a call
+      // that succeeds and reads as an empty result instead of an error.
+      const rawSearch = (request.query as { search?: unknown } | undefined)?.search;
+      const search = typeof rawSearch === 'string' ? rawSearch.trim() : '';
       const rows = await prisma.product.findMany({
-        where: { tenantId, isActive: true },
+        where: {
+          tenantId,
+          isActive: true,
+          ...(search
+            ? {
+                OR: [
+                  { name: { contains: search, mode: 'insensitive' as const } },
+                  { sku: { contains: search, mode: 'insensitive' as const } },
+                ],
+              }
+            : {}),
+        },
         orderBy: { sku: 'asc' },
         take: limit,
         select: {

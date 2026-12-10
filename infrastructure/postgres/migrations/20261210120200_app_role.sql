@@ -54,6 +54,23 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
   GRANT USAGE, SELECT ON SEQUENCES TO nexus_app;
 
+-- Functions, both orders. A service migration that creates a function can run
+-- before this file (fresh database: service schemas first) or after it (a deploy
+-- that adds the migration later). The two statements below cover the two cases
+-- between them, so neither order leaves the application role unable to call a
+-- function it is expected to call:
+--   * the default privilege covers functions created AFTER this file, including
+--     the moment they are created, which is the case a REVOKE FROM PUBLIC in the
+--     creating migration cannot undo (it does not touch a named grantee);
+--   * the blanket grant covers functions that already exist, and is idempotent.
+-- This exists because a SECURITY DEFINER tenant-list function revoked from PUBLIC
+-- was granted only by its own migration's loop, which can find no role to grant to
+-- when the role does not exist yet. The result was a function nobody could call,
+-- failing at runtime with 42501 rather than at deploy time.
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT EXECUTE ON FUNCTIONS TO nexus_app;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO nexus_app;
+
 DO $$
 DECLARE
   is_super boolean;

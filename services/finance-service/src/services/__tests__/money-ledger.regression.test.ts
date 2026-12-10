@@ -54,7 +54,7 @@ function producer() {
 }
 
 describe('money ledger regression protection', () => {
-  it('publishes invoice.paid exactly once for one mark-paid action', async () => {
+  it('writes invoice.paid to the outbox exactly once for one mark-paid action', async () => {
     // Catches the finance outage where one domain action emitted duplicate money events.
     const kafka = producer();
     const updated = invoice({
@@ -62,29 +62,48 @@ describe('money ledger regression protection', () => {
       paidAmount: new Prisma.Decimal(100),
       paidAt: NOW,
     });
-    const prisma = {
+    // markPaid writes the status change and the event that announces it in one
+    // transaction, so the fixture has to hand the callback a real client. The
+    // event is a raw INSERT into "OutboxMessage"; the producer is no longer
+    // called on this path at all.
+    const executeRaw = vi.fn(async () => 1);
+    const tx = {
       invoice: {
         findFirst: vi.fn(async () => invoice()),
         update: vi.fn(async () => updated),
       },
+      $executeRaw: executeRaw,
+    };
+    const prisma = {
+      ...tx,
+      $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
     };
     const service = createInvoicesService(prisma as never, kafka as never);
 
     await service.markPaid(TENANT, 'invoice-1');
 
     expect(prisma.invoice.update).toHaveBeenCalledTimes(1);
-    expect(kafka.publish).toHaveBeenCalledTimes(1);
-    expect(kafka.publish).toHaveBeenCalledWith(
-      'nexus.finance.payments',
-      expect.objectContaining({
-        type: 'invoice.paid',
-        tenantId: TENANT,
-        payload: expect.objectContaining({
-          invoiceId: 'invoice-1',
-          amount: 100,
-        }),
-      })
-    );
+    // One mark-paid action, one row announcing it. The row is what survives a
+    // rollback, so it is the stronger claim: a publish that was called can still
+    // have failed, and a second publish is invisible in the row count.
+    expect(executeRaw).toHaveBeenCalledTimes(1);
+    const [, topic, tenantId, payloadJson, aggregateId, correlationId, headersJson] =
+      executeRaw.mock.calls[0] as unknown as [TemplateStringsArray, string, string, string, string, string, string];
+    expect(topic).toBe('nexus.finance.payments');
+    expect(tenantId).toBe(TENANT);
+    expect(aggregateId).toBe('invoice-1');
+    expect(correlationId).toBe('invoice.paid:invoice-1');
+    expect(JSON.parse(headersJson)).toMatchObject({
+      eventType: 'invoice.paid',
+      source: 'finance-service',
+      tenantId: TENANT,
+    });
+    expect(JSON.parse(payloadJson)).toMatchObject({
+      invoiceId: 'invoice-1',
+      amount: 100,
+      markedPaid: true,
+    });
+    expect(kafka.publish).not.toHaveBeenCalled();
   });
 
   it('keeps decimal line totals, three-way discounts, tax, and invoice total balanced', async () => {

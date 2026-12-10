@@ -342,6 +342,17 @@ if is_placeholder "$RELAY_PW"; then
   on_failure "relay role password"
 fi
 
+# The SLA sweep's own credential, for the same reason as the two above. The sweep
+# role is created by ticket-service's migration 20261210130000_sla_sweep_role, and
+# that migration creates it with no password: a login that cannot log in is a sweep
+# that does not run, which is an SLA feature that does not exist. This step sets it.
+SWEEP_PW="$(dotenv_value POSTGRES_SLA_SWEEP_PASSWORD "$NEXUS_ENV_FILE")"
+if is_placeholder "$SWEEP_PW"; then
+  fail "POSTGRES_SLA_SWEEP_PASSWORD is not set in $NEXUS_ENV_FILE, so the SLA breach sweep cannot authenticate."
+  fail "It reads every tenant's tickets as its own role; without the credential no breach is ever flagged."
+  on_failure "sweep role password"
+fi
+
 RLS_ARGS=()
 RLS_COUNT=0
 while IFS= read -r url; do
@@ -403,7 +414,7 @@ else
   fi
   # The role password comes from the same secret the services use, so the role
   # and the DATABASE_URLs can never disagree.
-  if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" bash "$RLS_SCRIPT" "${POSTURE_ARGS[@]}" "${RLS_FILE_ARGS[@]}" "${RLS_ARGS[@]}"; then
+  if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" NEXUS_SLA_SWEEP_DB_PASSWORD="$SWEEP_PW" bash "$RLS_SCRIPT" "${POSTURE_ARGS[@]}" "${RLS_FILE_ARGS[@]}" "${RLS_ARGS[@]}"; then
     on_failure "row-level security ($POSTURE)"
   fi
   ok "security step applied to $RLS_COUNT database(s); default posture '$POSTURE'"
@@ -416,7 +427,7 @@ fi
 # policied tables is the one the declared posture explains. Without this, "RLS
 # is off" is an absence; with it, it is a statement.
 step "tenant isolation posture gate"
-if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" bash "$HERE/verify-rls-posture.sh" \
+if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" NEXUS_SLA_SWEEP_DB_PASSWORD="$SWEEP_PW" bash "$HERE/verify-rls-posture.sh" \
       --posture "$POSTURE" "${RLS_FILE_ARGS[@]}" "${RLS_ARGS[@]}"; then
   fail "the installed tenant-isolation state does not match the declared posture."
   fail "Nothing was started. Fix the catalog, or change the declared posture, then re-run."

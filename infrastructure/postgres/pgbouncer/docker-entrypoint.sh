@@ -44,6 +44,16 @@ if [ -n "${DATABASE_URL:-}" ]; then
     else
       echo "pgbouncer entrypoint: PGBOUNCER_RELAY_USER/PASSWORD unset; the relay cannot authenticate through pgbouncer" >&2
     fi
+    # The SLA breach sweep authenticates as its own role too: it crosses tenants
+    # through a policy bound to that role, so it cannot use the application's
+    # credential. Without this entry the sweep's connection is rejected by pgbouncer
+    # with an authentication error that reads like a wrong password.
+    if [ -n "${PGBOUNCER_SLA_SWEEP_USER:-}" ] && [ -n "${PGBOUNCER_SLA_SWEEP_PASSWORD:-}" ]; then
+      printf '"%s" "%s"\n' "$PGBOUNCER_SLA_SWEEP_USER" "$PGBOUNCER_SLA_SWEEP_PASSWORD" >> "$AUTH_FILE"
+      echo "pgbouncer entrypoint: added sweep role '$PGBOUNCER_SLA_SWEEP_USER' to $AUTH_FILE"
+    else
+      echo "pgbouncer entrypoint: PGBOUNCER_SLA_SWEEP_USER/PASSWORD unset; the SLA sweep cannot authenticate through pgbouncer" >&2
+    fi
     echo "pgbouncer entrypoint: wrote $AUTH_FILE for user '$_user' from DATABASE_URL"
   else
     echo "pgbouncer entrypoint: DATABASE_URL present but unparsable; keeping shipped $AUTH_FILE" >&2

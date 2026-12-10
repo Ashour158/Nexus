@@ -57,8 +57,10 @@ services:
       PGBOUNCER_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-nexus_app}
       # outbox-relay has its own role for the same reason: it reads every
       # tenant's outbox through a policy bound to that role.
-      PGBOUNCER_RELAY_USER: ${POSTGRES_RELAY_USER:-nexus_relay}
-      PGBOUNCER_RELAY_PASSWORD: ${POSTGRES_RELAY_PASSWORD:-nexus_relay}
+      # The SLA breach sweep has its own role for the same reason as the relay: it
+      # reads every tenant's tickets through a policy bound to that role.
+      PGBOUNCER_SLA_SWEEP_USER: ${POSTGRES_SLA_SWEEP_USER:-nexus_sla_sweep}
+      PGBOUNCER_SLA_SWEEP_PASSWORD: ${POSTGRES_SLA_SWEEP_PASSWORD:-}
 
   redis:
     image: redis:7-alpine
@@ -1301,6 +1303,12 @@ services:
       ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
       PORT: '3029'
       TICKET_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_ticket
+      # The SLA breach sweep runs on its own role, which crosses tenants by policy
+      # (services/ticket-service/prisma/migrations/20261210130000_sla_sweep_role).
+      # NOTE: it is in THIS service's environment because the sweep still runs inside
+      # this process. That is outstanding item one, not a design goal: until the sweep
+      # is its own process with its own secret, the application can read this value.
+      TICKET_SLA_SWEEP_DATABASE_URL: postgresql://${POSTGRES_SLA_SWEEP_USER:-nexus_sla_sweep}:${POSTGRES_SLA_SWEEP_PASSWORD:-}@pgbouncer:6432/nexus_ticket
       KAFKA_BROKERS: kafka:29092
       JWT_SECRET: ${JWT_SECRET}
       REDIS_URL: redis://:${REDIS_PASSWORD:-nexus}@redis:6379

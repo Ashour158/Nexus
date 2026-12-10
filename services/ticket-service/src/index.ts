@@ -10,7 +10,7 @@ import {
 } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
 import { NexusProducer } from '@nexus/kafka';
-import { getPrisma, getRawPrisma, tenantAls } from './prisma.js';
+import { getPrisma, getRawPrisma, getSweepPrisma, tenantAls } from './prisma.js';
 import { createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
 import { createTicketsService } from './services/tickets.service.js';
 import { registerTicketRoutes } from './routes/tickets.routes.js';
@@ -51,7 +51,11 @@ const scopedPrisma = createTenantScopedClient(prisma);
 // Raw (non-tenant-extended) client for the cross-tenant SLA breach sweep.
 const rawPrisma = getRawPrisma() as unknown as typeof prisma;
 const producer = new NexusProducer('ticket-service');
-const tickets = createTicketsService(scopedPrisma, producer, rawPrisma);
+// The SLA sweep runs on its own role, not on the application's client. See
+// prisma/migrations/20261210130000_sla_sweep_role for the grants and for what is not
+// built yet: keeping this role's password away from the application.
+const sweepPrisma = getSweepPrisma();
+const tickets = createTicketsService(scopedPrisma, producer, rawPrisma, sweepPrisma);
 
 // Bridge Fastify request-context tenantId into Prisma tenant ALS (defense-in-depth).
 app.addHook('preHandler', async (request) => {
@@ -100,7 +104,16 @@ try {
 // Cross-tenant scan (no request context), guarded so a slow run never overlaps.
 const SLA_POLL_MS = parseInt(process.env.SLA_POLL_INTERVAL_MS ?? '60000', 10);
 let slaRunning = false;
-const slaTimer = setInterval(async () => {
+let slaTimer: NodeJS.Timeout | null = null;
+if (!sweepPrisma) {
+  // Loud, and no sweep. The alternative is starting it on the application client,
+  // where the cross-tenant scan returns nothing and the sweep reports a quiet week
+  // forever. A missing secret must look like a missing sweep, not like good news.
+  app.log.error(
+    'SLA breach sweep NOT started: TICKET_SLA_SWEEP_DATABASE_URL is not set. The sweep needs the nexus_sla_sweep role; the application role cannot scan across tenants.'
+  );
+} else {
+  slaTimer = setInterval(async () => {
   if (slaRunning) return;
   slaRunning = true;
   try {
@@ -111,11 +124,12 @@ const slaTimer = setInterval(async () => {
   } finally {
     slaRunning = false;
   }
-}, SLA_POLL_MS);
-slaTimer.unref?.();
+  }, SLA_POLL_MS);
+  slaTimer.unref?.();
+}
 
 app.addHook('onClose', async () => {
-  clearInterval(slaTimer);
+  if (slaTimer) clearInterval(slaTimer);
   try {
     await producer.disconnect();
   } catch {

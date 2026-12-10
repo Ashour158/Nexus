@@ -58,13 +58,19 @@ export interface EntitlementInput {
 /**
  * @param prisma    tenant-extended client (all request-scoped work).
  * @param producer  Kafka producer for domain + notification events.
+ * @param sweepPrisma the sweep role's client, used ONLY by the cross-tenant SLA
+ *   sweep. Null means the sweep was not configured, and evaluateSlaBreaches refuses
+ *   to run rather than fall back to a client that would find nothing.
  * @param rawPrisma non-tenant-extended client used ONLY by the cross-tenant SLA
  *                  breach sweep; defaults to `prisma` so tests can pass one arg.
  */
 export function createTicketsService(
   prisma: TicketPrisma,
   producer: NexusProducer,
-  rawPrisma: TicketPrisma = prisma
+  rawPrisma: TicketPrisma = prisma,
+  // The SLA sweep's own client, on the sweep role. Deliberately not defaulted to
+  // rawPrisma: a default would be the quiet fallback this parameter exists to remove.
+  sweepPrisma: TicketPrisma | null = null
 ) {
   // CSAT capture needs the raw client for the public, token-keyed respond path.
   const csat = createCsatService(prisma, rawPrisma);
@@ -788,8 +794,16 @@ export function createTicketsService(
      * `tenantId` — a tenant-scoped client would fail-closed here.
      */
     async evaluateSlaBreaches(): Promise<number> {
+      // Fail loud, never fall back. With no sweep client every query below would run
+      // on the application role, whose policies match only a bound tenant, so the scan
+      // would return nothing and the sweep would look healthy while flagging nothing.
+      if (!sweepPrisma) {
+        throw new Error(
+          'SLA breach sweep has no sweep client: set TICKET_SLA_SWEEP_DATABASE_URL to the nexus_sla_sweep role. Refusing to run on the application client, which would find nothing and flag nothing.'
+        );
+      }
       const now = new Date();
-      const candidates = await rawPrisma.ticket.findMany({
+      const candidates = await sweepPrisma.ticket.findMany({
         where: {
           deletedAt: null,
           slaBreached: false,
@@ -811,14 +825,14 @@ export function createTicketsService(
         try {
           // Idempotent claim: only the update that flips slaBreached false→true
           // proceeds, so overlapping sweeps can't double-escalate.
-          const claim = await rawPrisma.ticket.updateMany({
+          const claim = await sweepPrisma.ticket.updateMany({
             where: { id: t.id, tenantId: t.tenantId, slaBreached: false },
             data: { slaBreached: true, firstResponseBreached, resolutionBreached },
           });
           if (claim.count === 0) continue;
 
           const breachType = firstResponseBreached ? 'first_response' : 'resolution';
-          await rawPrisma.ticketEvent.create({
+          await sweepPrisma.ticketEvent.create({
             data: {
               tenantId: t.tenantId,
               ticketId: t.id,

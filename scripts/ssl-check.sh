@@ -25,8 +25,8 @@ die() {
 }
 
 usage() {
-  echo "Usage: DOMAIN=crm.example.com PUBLIC_IP=203.0.113.10 sh scripts/ssl-check.sh" >&2
-  echo "   or: sh scripts/ssl-check.sh --domain crm.example.com --public-ip 203.0.113.10" >&2
+  echo "Usage: DOMAIN=crm.example.com PUBLIC_IP=$NEXUS_HOST sh scripts/ssl-check.sh" >&2
+  echo "   or: sh scripts/ssl-check.sh --domain crm.example.com --public-ip $NEXUS_HOST" >&2
 }
 
 while [ "$#" -gt 0 ]; do

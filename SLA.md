@@ -1,8 +1,8 @@
 # Nexus — Service Level Agreement (SLA) / Objectives (SLO)
 
 Operator-adoptable template for the Nexus CRM production service. Numbers below
-are **sensible defaults** for the current single-node deployment (DigitalOcean
-droplet, `/opt/nexus`, docker-compose) — tune them to what you can actually
+are **sensible defaults** for the current single-node deployment (the provider
+host, `$NEXUS_DIR`, docker-compose) — tune them to what you can actually
 commit to, then publish to customers. This document defines availability
 targets, support response times, maintenance windows, and incident handling.
 
@@ -24,7 +24,7 @@ targets, support response times, maintenance windows, and incident handling.
 **Exclusions from the uptime calculation:** scheduled maintenance (§3); force
 majeure; customer-caused issues (misuse, invalid config, their network);
 third-party dependency outages outside our control (Let's Encrypt, upstream
-email/SMS providers, DigitalOcean); and any pre-GA / pilot period.
+email/SMS providers, the provider); and any pre-GA / pilot period.
 
 ## 2. Support Response Times
 
@@ -67,7 +67,7 @@ On a P1/P2, follow the established runbooks — do not improvise:
 
 **Flow (summary):** detect (healthcheck cron / Prometheus alert) → declare
 severity → assign an incident lead → mitigate or roll back (`scripts/rollback.sh`
-to prior image tag; restore from `/opt/nexus/backups/` if data is affected) →
+to prior image tag; restore from `$NEXUS_DIR/backups/` if data is affected) →
 verify with `scripts/healthcheck.sh` (**ALL HEALTHY**) → communicate status to
 affected tenants → **post-mortem** within 5 business days for any P1
 (blameless; track corrective actions).
@@ -94,7 +94,7 @@ runbooks) running on the agreed environment.
 
 **Out of scope / no commitment:** customer-side network or devices; third-party
 integrations and their providers (Gmail/Twilio/WhatsApp/Stripe/SAML IdP/
-Let's Encrypt/DigitalOcean); custom code or configuration the customer supplies;
+Let's Encrypt/the provider); custom code or configuration the customer supplies;
 any environment other than the designated production deployment; and features
 explicitly marked pilot/beta. During the current **🟠 Pilot Only** phase these
 targets are objectives (SLO), not contractual guarantees — see

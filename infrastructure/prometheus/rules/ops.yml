@@ -1,0 +1,46 @@
+# Operational alerts that are about the monitoring path itself and about
+# scheduled jobs, not about request rates. Loaded by prometheus.yml from
+# /etc/prometheus/rules/*.yml.
+groups:
+  - name: nexus-ops
+    rules:
+      # Fires forever by design. Route it to a dead-man's-switch receiver: if the
+      # watchdog stops arriving, Prometheus or Alertmanager is down.
+      - alert: NexusWatchdog
+        expr: vector(1)
+        labels:
+          severity: none
+        annotations:
+          summary: 'Nexus alerting is alive'
+          description: 'Always firing. Absence of this alert means the alerting path is broken.'
+
+      # Every scraped service target is down at once: the host or the docker
+      # network is gone, not one service.
+      - alert: NexusServicesAllDown
+        expr: sum(up{job="nexus-services"}) == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Every Nexus service target is down'
+          description: 'Prometheus cannot scrape any Nexus service. The host, the docker network or the whole stack is down.'
+
+      # Nothing scraped at all for 10 minutes: Prometheus itself is misconfigured
+      # or the target list is empty. This is the failure that makes every other
+      # alert silently useless.
+      - alert: NexusScrapeTargetsMissing
+        expr: absent_over_time(up{job="nexus-services"}[10m])
+        labels:
+          severity: critical
+        annotations:
+          summary: 'No Nexus scrape targets are reporting'
+          description: 'Prometheus has no up{} series for job nexus-services for 10 minutes; alerting on service health is blind.'
+
+      # A single service flapping: restarts show up here before users notice.
+      - alert: NexusServiceRestartLoop
+        expr: increase(nexus_process_start_time_seconds{job="nexus-services"}[30m]) > 3
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.instance }} is restarting repeatedly'
+          description: '{{ $labels.instance }} restarted more than 3 times in 30 minutes; check its logs for a crash loop.'

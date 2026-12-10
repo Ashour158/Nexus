@@ -1,0 +1,175 @@
+name: Deploy to Production
+
+# Operator-triggered deploy of an already-built release to the production host.
+#
+# This workflow is a thin wrapper: it SSHes to the host and runs the same
+# one-command deploy an operator runs by hand, so the CI path and the manual path
+# cannot drift.
+#
+#   .github/workflows/deploy.yml      → scripts/prod/deploy.sh on the host
+#
+# Required secrets (Settings → Secrets and variables → Actions):
+#   SSH_HOST, SSH_USER, SSH_KEY            required to do anything
+#   SSH_PORT                               optional, default 22
+#   DEPLOY_PATH                            clone location on the host (default /srv/nexus)
+# With none of them set the workflow finishes green and deploys nothing, which is
+# the intended no-op for forks and for a repo that has not been wired up yet.
+#
+# The deploy itself does not depend on this workflow: an operator with shell
+# access to the host runs `sudo scripts/prod/deploy.sh`. See
+# docs/runbooks/PRODUCTION_DEPLOY.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Image tag to deploy (commit SHA from the CI image build). Empty = the host current HEAD.'
+        required: false
+        default: ''
+      images:
+        description: 'Where images come from'
+        required: true
+        default: registry
+        type: choice
+        options: [registry, build]
+      dry_run:
+        description: 'Rehearsal only: run every check, change nothing'
+        required: true
+        default: true
+        type: boolean
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Check deploy secrets
+    runs-on: ubuntu-latest
+    outputs:
+      configured: ${{ steps.check.outputs.configured }}
+    steps:
+      - id: check
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+        run: |
+          if [ -n "$SSH_HOST" ] && [ -n "$SSH_USER" ] && [ -n "$SSH_KEY" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::SSH_HOST/SSH_USER/SSH_KEY are not set; nothing will be deployed."
+            echo "Deploy from the host instead: sudo scripts/prod/deploy.sh"
+          fi
+
+  # Images are built here, never on the VPS. `next build` over 173 routes needs
+  # more than 2.5 GB of heap (apps/web/Dockerfile pins --max-old-space-size=4096),
+  # so building on the host would force a bigger box than the stack itself needs.
+  # A GitHub-hosted runner has 16 GB, which is why the split exists.
+  images:
+    name: Build and push images
+    needs: preflight
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      services: ${{ steps.meta.outputs.services }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: |
+          # Every image the prod compose builds from this repository:
+          # one per service directory with a Dockerfile, plus the web app.
+          svcs=$(ls services/*/Dockerfile 2>/dev/null | xargs -r -n1 dirname | sort)
+          # the web app is its own image (nexus-web), built from apps/web
+          [ -f apps/web/Dockerfile ] && svcs="apps/web $svcs"
+          echo "services=$(printf '%s' "$svcs" | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
+          echo "tag=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "building for tag ${GITHUB_SHA}:"
+          printf '%s\n' "$svcs"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push, one image at a time
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          OWNER: ${{ github.repository_owner }}
+          SERVICES: ${{ steps.meta.outputs.services }}
+        run: |
+          set -euo pipefail
+          fail=0
+          for dir in $SERVICES; do
+            case "$dir" in
+              apps/web) name="nexus-web" ;;
+              *)        name="nexus-$(basename "$dir")" ;;
+            esac
+            image="ghcr.io/${OWNER}/${name}:${TAG}"
+            echo "== $name"
+            if ! docker buildx build --push \
+                 --tag "$image" \
+                 --tag "ghcr.io/${OWNER}/${name}:latest" \
+                 --cache-from "type=registry,ref=ghcr.io/${OWNER}/${name}:buildcache" \
+                 --cache-to "type=registry,ref=ghcr.io/${OWNER}/${name}:buildcache,mode=max" \
+                 --file "$dir/Dockerfile" .; then
+              echo "::error::failed to build $name"
+              fail=1
+            fi
+          done
+          exit "$fail"
+
+  deploy:
+    name: Deploy
+    needs: [preflight, images]
+    if: needs.preflight.outputs.configured == 'true' && needs.images.result == 'success'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 90
+    steps:
+      - name: Install SSH key
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+      - name: Run the one-command deploy on the host
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '/srv/nexus' }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          IMAGES: ${{ inputs.images }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          # Values are passed through the environment and quoted into a single
+          # remote command; none of them are interpolated by GitHub into the
+          # script body.
+          set -eu
+          args="--yes --images $IMAGES"
+          if [ -n "$IMAGE_TAG" ]; then args="$args --tag $IMAGE_TAG"; fi
+          if [ "$DRY_RUN" = "true" ]; then args="$args --dry-run"; fi
+          ssh -i ~/.ssh/deploy_key -p "$SSH_PORT" -o StrictHostKeyChecking=accept-new \
+            "$SSH_USER@$SSH_HOST" \
+            "cd '$DEPLOY_PATH' && git fetch --all --prune && sudo bash scripts/prod/deploy.sh $args"
+
+      - name: Show the host's deploy evidence
+        if: always()
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -p "$SSH_PORT" -o StrictHostKeyChecking=accept-new \
+            "$SSH_USER@$SSH_HOST" \
+            'ls -1t /var/log/nexus/deploy-*.json 2>/dev/null | head -n1 | xargs -r cat' || true

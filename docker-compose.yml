@@ -55,6 +55,10 @@ services:
       # entries (owner from DATABASE_URL, app from these) at container start.
       PGBOUNCER_APP_USER: ${POSTGRES_APP_USER:-nexus_app}
       PGBOUNCER_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-nexus_app}
+      # outbox-relay has its own role for the same reason: it reads every
+      # tenant's outbox through a policy bound to that role.
+      PGBOUNCER_RELAY_USER: ${POSTGRES_RELAY_USER:-nexus_relay}
+      PGBOUNCER_RELAY_PASSWORD: ${POSTGRES_RELAY_PASSWORD:-nexus_relay}
 
   redis:
     image: redis:7-alpine
@@ -1182,29 +1186,34 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       REDIS_URL: redis://:${REDIS_PASSWORD:-nexus}@redis:6379
       KAFKA_CLIENT_ID: outbox-relay
-      AUTH_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_auth
-      CRM_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_crm
-      APPROVAL_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_approval
+      # These are the relay's own credential, not the application's. The relay
+      # reads and updates OutboxMessage rows for every tenant in one pass, which
+      # RLS forbids for nexus_app; it is allowed by one policy per outbox table
+      # bound to nexus_relay, and by nothing else. A service URL that names this
+      # role is a service with no isolation at all, and preflight fails on it.
+      AUTH_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_auth
+      CRM_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_crm
+      APPROVAL_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_approval
       # analytics-service is ClickHouse-backed with no Postgres/OutboxMessage table —
       # do NOT poll it (was causing continuous "table does not exist" relay errors).
-      INTEGRATION_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_integration
-      REPORTING_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_reporting
-      TERRITORY_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_territory
-      FINANCE_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_finance
-      NOTIFICATION_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_notification
-      WORKFLOW_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_workflow
-      COMM_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_comm
-      DOCUMENT_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_document
-      CADENCE_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_cadence
-      PLANNING_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_planning
-      PORTAL_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_portal
-      KNOWLEDGE_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_knowledge
-      INCENTIVE_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_incentive
-      EMAIL_SYNC_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_email_sync
-      CONTACTS_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_contacts
+      INTEGRATION_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_integration
+      REPORTING_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_reporting
+      TERRITORY_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_territory
+      FINANCE_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_finance
+      NOTIFICATION_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_notification
+      WORKFLOW_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_workflow
+      COMM_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_comm
+      DOCUMENT_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_document
+      CADENCE_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_cadence
+      PLANNING_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_planning
+      PORTAL_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_portal
+      KNOWLEDGE_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_knowledge
+      INCENTIVE_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_incentive
+      EMAIL_SYNC_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_email_sync
+      CONTACTS_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_contacts
       # deals-service & leads-service decommissioned (merged into crm-service) — not polled.
-      ACCOUNTS_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_accounts
-      OUTBOX_RELAY_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_auth
+      ACCOUNTS_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_accounts
+      OUTBOX_RELAY_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_auth
       # DLQ replay is opt-in: flip DLQ_REPLAY_ENABLED=true in .env only for a
       # supervised drain (POST /admin/dlq/replay on loopback :3027), then revert.
       DLQ_REPLAY_ENABLED: ${DLQ_REPLAY_ENABLED:-false}

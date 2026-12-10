@@ -261,6 +261,37 @@ check_env_file() {
       ;;
   esac
 
+  # outbox-relay reads every tenant's outbox in one pass, so it runs as its own
+  # role and is allowed across tenants by a policy bound to that role. Two
+  # checks, and the second is the one that matters: a role with cross-tenant
+  # access that a second process can use is not a boundary at all. So the relay
+  # URL must appear exactly once, in outbox-relay, and no service URL may name
+  # the relay role.
+  local relay_user relay_pw app_user relay_map relay_urls relay_other
+  relay_user="$(dotenv_value POSTGRES_RELAY_USER "$NEXUS_ENV_FILE")"; relay_user="${relay_user:-nexus_relay}"
+  app_user="$(dotenv_value POSTGRES_APP_USER "$NEXUS_ENV_FILE")"; app_user="${app_user:-nexus_app}"
+  relay_pw="$(dotenv_value POSTGRES_RELAY_PASSWORD "$NEXUS_ENV_FILE")"
+  if is_placeholder "$relay_pw"; then
+    mark_fail "POSTGRES_RELAY_PASSWORD is missing or a placeholder: the relay cannot authenticate, and every outbox event stops"
+  fi
+  if [ "$relay_user" = "$owner_user" ] || [ "$relay_user" = "$app_user" ]; then
+    mark_fail "POSTGRES_RELAY_USER is '$relay_user', which is the owner or the application role; the relay needs its own identity or the check below cannot tell a relay URL from a service URL"
+  fi
+  relay_map="$(nexus_compose config 2>/dev/null | awk -v u="postgresql://${relay_user}:" '
+    /^  [A-Za-z0-9_.-]+:/ { svc = $1; sub(/:$/, "", svc) }
+    /DATABASE_URL:/ && index($0, u) { printf "%s %s\n", svc, $1 }
+  ')"
+  relay_urls="$(printf '%s\n' "$relay_map" | grep -c '^outbox-relay ' || true)"
+  relay_other="$(printf '%s\n' "$relay_map" | grep -v '^outbox-relay ' | grep -v '^$' | tr '\n' ' ' || true)"
+  if [ "${relay_urls:-0}" -eq 0 ]; then
+    mark_fail "no connection string names the relay role '$relay_user'; outbox-relay has no working URL, so nothing is delivered"
+  elif [ -n "$relay_other" ]; then
+    mark_fail "the relay role '$relay_user' is named by connection strings outside outbox-relay: $relay_other
+       that role reads across tenants by policy, so a second process using it has no isolation at all"
+  else
+    ok "relay role '$relay_user' is used by outbox-relay only ($relay_urls URL(s)); no service URL names it"
+  fi
+
   if [ ! -f "$root/scripts/db/apply-rls.sh" ]; then
     mark_warn "scripts/db/apply-rls.sh is not in the working tree: the deploy cannot create $app_user, so it stops at the posture gate unless NEXUS_ALLOW_MISSING_RLS=1 on a throwaway host"
   fi

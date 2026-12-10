@@ -35,6 +35,15 @@ if [ -n "${DATABASE_URL:-}" ]; then
     else
       echo "pgbouncer entrypoint: PGBOUNCER_APP_USER/PASSWORD unset; only the owner entry is present" >&2
     fi
+    # outbox-relay authenticates as its own role: it reads across tenants
+    # through a policy bound to that role, so it cannot share the application's
+    # credential without the policy applying to every service as well.
+    if [ -n "${PGBOUNCER_RELAY_USER:-}" ] && [ -n "${PGBOUNCER_RELAY_PASSWORD:-}" ]; then
+      printf '"%s" "%s"\n' "$PGBOUNCER_RELAY_USER" "$PGBOUNCER_RELAY_PASSWORD" >> "$AUTH_FILE"
+      echo "pgbouncer entrypoint: added relay role '$PGBOUNCER_RELAY_USER' to $AUTH_FILE"
+    else
+      echo "pgbouncer entrypoint: PGBOUNCER_RELAY_USER/PASSWORD unset; the relay cannot authenticate through pgbouncer" >&2
+    fi
     echo "pgbouncer entrypoint: wrote $AUTH_FILE for user '$_user' from DATABASE_URL"
   else
     echo "pgbouncer entrypoint: DATABASE_URL present but unparsable; keeping shipped $AUTH_FILE" >&2

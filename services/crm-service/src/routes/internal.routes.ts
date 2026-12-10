@@ -561,6 +561,38 @@ export async function registerCrmInternalRoutes(
       });
 
       /**
+       * Contact lookup by email for the service mesh (chatbot visitor -> contact
+       * resolution). Read-only. Same contract as the rest of the internal surface:
+       * `x-service-token`, tenant from `x-tenant-id`, no actor inference, no writes.
+       *
+       * A contact in another tenant answers 404, exactly like an email that does
+       * not exist: a service caller must not be able to tell the two apart, and the
+       * response shape must not differ either.
+       */
+      r.get('/internal/contacts/lookup', async (req, reply) => {
+        if (!verifyServiceToken(req)) {
+          return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: req.id } });
+        }
+        const tenantId = tenantIdFromRequest(req);
+        if (!tenantId) {
+          return reply.code(400).send({ success: false, error: { code: 'MISSING_X_TENANT_ID', message: 'Missing X-Tenant-Id header', requestId: req.id } });
+        }
+        const rawEmail = (req.query as { email?: unknown } | undefined)?.email;
+        const email = typeof rawEmail === 'string' ? rawEmail.trim() : '';
+        if (!email) {
+          return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'email query parameter is required', requestId: req.id } });
+        }
+        const contact = await prisma.contact.findFirst({
+          where: { tenantId, email: { equals: email, mode: 'insensitive' }, deletedAt: null },
+          select: { id: true, email: true, firstName: true, lastName: true },
+        });
+        if (!contact) {
+          return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Contact not found', requestId: req.id } });
+        }
+        return reply.send({ success: true, data: contact });
+      });
+
+      /**
        * Contact read for the service mesh (used by comm-service sequence enroll
        * to validate a contact + resolve its email). Protected by `x-service-token`
        * — no end-user JWT. Tenant scoping is enforced from the `x-tenant-id` header.

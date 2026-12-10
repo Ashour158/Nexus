@@ -314,4 +314,36 @@ describe('e2e: CSV import', () => {
       `import job ${jobId} reported imported=${String(job.imported)} but the CRM accounts read path returned ${rows.length} records`
     ).toEqual(['Analytical Engines', 'Compilers Inc']);
   });
+
+  it('an import of any other module also creates records it can be read back for', async () => {
+    // The generic import path is reachable for any module name: an unknown
+    // module falls back to a permissive config, so it accepts the file and
+    // reports rows imported. Deals are the case that matters here, because
+    // deals are the records the pipeline board reads.
+    const dealsCsv = [
+      'Name,Amount,Stage',
+      'Acme renewal,42000,Discovery',
+      'Globex new logo,18000,Proposal',
+    ].join('\n');
+
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/api/v1/import/deals',
+      payload: {
+        fileName: 'deals.csv',
+        csvBase64: b64(dealsCsv),
+        fieldMap: { Name: 'name', Amount: 'amount', Stage: 'stage' },
+      },
+    });
+    expect(created.statusCode).toBe(202);
+    const jobId = JSON.parse(created.payload).data.id as string;
+    const job = await waitForJob(harness, jobId);
+
+    // Whatever the module reports, the records have to exist.
+    const deals = harness.tables.deal;
+    expect(
+      deals.map((d) => d.name),
+      `import job ${jobId} reported imported=${String(job.imported)} but the deal store holds ${deals.length} deals`
+    ).toEqual(['Acme renewal', 'Globex new logo']);
+  });
 });

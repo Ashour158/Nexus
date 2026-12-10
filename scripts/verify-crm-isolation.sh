@@ -7,6 +7,18 @@
 #   NEXUS_VERIFY_ADMIN_DATABASE_URL=postgresql://user:pass@host:5432/postgres \
 #     scripts/verify-crm-isolation.sh
 #
+#   NEXUS_VERIFY_ADMIN_DATABASE_URL=... NEXUS_VERIFY_DROP_CHILD_POLICIES=1 \
+#     scripts/verify-crm-isolation.sh          # the negative control
+#
+# THE NEGATIVE CONTROL
+#   A green suite with the child-table policies installed does not show that the
+#   policies are what makes it green. NEXUS_VERIFY_DROP_CHILD_POLICIES=1 installs
+#   everything exactly as a normal run does, then drops the four policies the
+#   child-table slice adds, then runs the same suite and REQUIRES it to fail. A
+#   pass in that mode is the failure: it means the suite does not test the
+#   policies. The database is recreated at the start of every run, so there is
+#   nothing to restore afterwards - the next normal run is the restored state.
+#
 # The admin URL needs CREATE DATABASE and CREATE ROLE. Nothing here touches an
 # application database: it creates nexus_verify_isolation_crm and leaves it for
 # inspection.
@@ -45,6 +57,7 @@ cd "$ROOT"
 PRISMA="node ${ROOT}/node_modules/.pnpm/prisma@5.22.0/node_modules/prisma/build/index.js"
 VITEST="node ${ROOT}/node_modules/.pnpm/vitest@1.6.1_@types+node@20.19.39_jsdom@24.1.0_terser@5.46.2/node_modules/vitest/vitest.mjs"
 TSC="node ${ROOT}/node_modules/typescript/bin/tsc"
+CONTROL="${NEXUS_VERIFY_DROP_CHILD_POLICIES:-0}"
 DB=nexus_verify_isolation_crm
 APP_ROLE=nexus_isolation_probe
 APP_PASSWORD=probe-password
@@ -77,6 +90,18 @@ for migration in \
   [ -f "$migration" ] || { printf 'missing migration: %s\n' "$migration" >&2; exit 1; }
   psql "$DB_URL" -q -v ON_ERROR_STOP=1 -f "$migration" >/dev/null
 done
+
+if [ "$CONTROL" = "1" ]; then
+  say "CONTROL: dropping the four child-table policies the slice adds"
+  # By name, so a renamed policy fails this control loudly instead of silently
+  # leaving the thing it was supposed to remove in place.
+  psql "$DB_URL" -q -v ON_ERROR_STOP=1 <<'SQL'
+DROP POLICY IF EXISTS tenant_isolation_via_parent ON "ContactAddress";
+DROP POLICY IF EXISTS tenant_isolation_via_parent ON "ContactEmail";
+DROP POLICY IF EXISTS tenant_isolation_via_parent ON "EmailMessage";
+DROP POLICY IF EXISTS tenant_isolation_via_parent ON "DuplicateRecord";
+SQL
+fi
 
 say "creating the non-owner role and granting it"
 psql "$DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
@@ -132,6 +157,28 @@ done
 say "database: contacts on the authenticated routes, and the public deal room"
 export CRM_TEST_ISOLATION_DATABASE_URL="$DB_URL"
 export CRM_TEST_ISOLATION_APP_DATABASE_URL="$APP_URL"
-(cd services/crm-service && $VITEST run src/__tests__/tenant-isolation.test.ts)
+suite_out=/tmp/crm-isolation-suite.out
+set +e
+(cd services/crm-service && $VITEST run src/__tests__/tenant-isolation.test.ts) >"$suite_out" 2>&1
+suite_status=$?
+set -e
+grep -vE 'ioredis|^\s+at ' "$suite_out" | tail -30
+
+if [ "$CONTROL" = "1" ]; then
+  if [ "$suite_status" -eq 0 ]; then
+    printf '\nCONTROL FAILED: the suite passed with the four child-table policies dropped.\n' >&2
+    printf 'That means it does not test them, and a green run in the normal mode proves nothing.\n' >&2
+    exit 1
+  fi
+  printf '\nCONTROL OK: the suite failed with the four policies dropped, as it must.\n'
+  printf 'The failures it reported:\n'
+  grep -E 'FAIL |AssertionError|×' "$suite_out" | head -12
+  exit 0
+fi
+
+[ "$suite_status" -eq 0 ] || {
+  printf '\ncrm isolation suite failed (exit %s)\n' "$suite_status" >&2
+  exit "$suite_status"
+}
 
 say "crm isolation suite passed"

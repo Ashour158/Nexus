@@ -2,6 +2,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DLQReplay } from '../dlq-replay.js';
 import type { Producer } from 'kafkajs';
 
+// Every test here drives DLQReplay's real wait loop, which polls on a 500ms tick:
+// a batch that is consumed and then goes quiet costs one or two ticks, so the
+// slowest test in this file sits around a second and the file around five. That
+// is comfortable against vitest's 5s per-test default, but it is a real clock
+// with a real consumer mock, so the headroom is declared rather than assumed -
+// 20s, still a third of the 60s ceiling a single loop can reach.
+vi.setConfig({ testTimeout: 20_000 });
+
 function createMockAdmin() {
   return {
     connect: vi.fn().mockResolvedValue(undefined),
@@ -248,11 +256,32 @@ describe('DLQReplay', () => {
       fetchTimeoutMs: 50,
     });
 
-    const promise1 = replay.replayBatch('deal.created.dlq', 10);
-    const promise2 = replay.replayBatch('deal.created.dlq', 10);
+    // What this test proves is the guard: a second replay of the same topic is
+    // refused while the first one is still in flight. It used to await the first
+    // replay too, which only ever asserted the batch loop's timing - the mock
+    // consumer delivers no batch, so nothing is ever counted as processed and the
+    // loop runs to its 60s ceiling, far past the test's timeout. Fake timers let
+    // that loop reach its ceiling immediately instead of leaving it in flight for
+    // a minute, so the assertion below is about the guard and nothing else.
+    vi.useFakeTimers();
+    try {
+      const promise1 = replay.replayBatch('deal.created.dlq', 10);
+      const promise2 = replay.replayBatch('deal.created.dlq', 10);
 
-    await expect(promise2).rejects.toThrow('already in progress');
-    await promise1;
+      await expect(promise2).rejects.toThrow('already in progress');
+
+      await vi.advanceTimersByTimeAsync(61_000);
+      await expect(promise1).resolves.toMatchObject({ topic: 'deal.created.dlq', replayed: 0 });
+
+      // The guard is released when the batch returns, not only when it throws:
+      // the same topic can be replayed again afterwards. A leaked entry here
+      // would refuse every later replay of that topic.
+      const promise3 = replay.replayBatch('deal.created.dlq', 10);
+      await vi.advanceTimersByTimeAsync(61_000);
+      await expect(promise3).resolves.toMatchObject({ topic: 'deal.created.dlq' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('should track metrics across replays', async () => {

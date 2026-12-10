@@ -1,10 +1,30 @@
 import { InvariantDomainError, NotFoundDomainError, PermissionDomainError, ValidationDomainError, type EngineContext } from '@nexus/domain-core';
 import type { NexusProducer } from '@nexus/kafka';
-import type { JwtPayload } from '@nexus/shared-types';
+import { topicsForEvent, type JwtPayload } from '@nexus/shared-types';
 import type { CrmPrisma } from '../prisma.js';
 import { partitionWritableRecords, type SkippedRecord } from '../lib/record-write-guard.js';
 
 export type BulkEntityType = 'contact' | 'deal' | 'lead' | 'account';
+
+/**
+ * Topic for a bulk-reassign event, resolved from the canonical catalogue.
+ *
+ * The event carries one entity type per publish and travels on that entity's
+ * CRM domain topic. Publishing it on a topic named after the event type is what
+ * the catalogue used to allow; nothing subscribes to such a topic, so the event
+ * was effectively dropped on the floor.
+ */
+function reassignTopicFor(entity: BulkEntityType): string {
+  const declared = topicsForEvent('records.bulk.reassigned');
+  const topic = declared.find((candidate) => candidate.endsWith(`.${entity}s`));
+  if (!topic) {
+    throw new InvariantDomainError(
+      'NO_CATALOGUE_TOPIC',
+      `The event catalogue declares no topic for bulk reassignment of ${entity}`
+    );
+  }
+  return topic;
+}
 export type BulkReassignEntityType = BulkEntityType | 'all';
 
 type ModuleService = {
@@ -203,17 +223,17 @@ export function createBulkRecordsUseCase(deps: BulkRecordsUseCaseDeps) {
       }
       results[`${entity}s`] = partition.allowed.length;
       skipped.push(...partition.skipped);
-    }
 
-    await deps.producer.publish('records.bulk.reassigned', {
-      type: 'records.bulk.reassigned',
-      tenantId: actor(ctx).tenantId,
-      userId: actor(ctx).userId,
-      toUserId: input.toUserId,
-      fromUserId: input.fromUserId,
-      entityType: input.entityType,
-      results,
-    });
+      await deps.producer.publish(reassignTopicFor(entity), {
+        type: 'records.bulk.reassigned',
+        tenantId: actor(ctx).tenantId,
+        userId: actor(ctx).userId,
+        toUserId: input.toUserId,
+        fromUserId: input.fromUserId,
+        entityType: entity,
+        results: { [`${entity}s`]: partition.allowed.length },
+      });
+    }
 
     return { results, skipped };
   }

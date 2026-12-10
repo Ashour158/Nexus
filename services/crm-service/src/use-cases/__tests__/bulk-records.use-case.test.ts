@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createTestEngineContext } from '@nexus/domain-core';
+import { topicsForEvent } from '@nexus/shared-types';
 import { createBulkRecordsUseCase } from '../bulk-records.use-case.js';
 
 function makeDeps() {
@@ -66,5 +67,31 @@ describe('bulk records use-case', () => {
         toUserId: 'usr_missing',
       })
     ).rejects.toMatchObject({ code: 'TARGET_USER_NOT_IN_TENANT' });
+  });
+
+  it('publishes bulk reassignment on a topic the catalogue declares', async () => {
+    const deps = makeDeps();
+    deps.prisma.user.findFirst.mockResolvedValue({ id: 'usr_target' });
+    deps.prisma.contact.findMany.mockResolvedValue([{ id: 'contact_1' }]);
+    deps.prisma.deal.findMany.mockResolvedValue([{ id: 'deal_1' }]);
+    deps.prisma.lead.findMany.mockResolvedValue([]);
+    deps.prisma.account.findMany.mockResolvedValue([]);
+    const useCase = createBulkRecordsUseCase(deps as never);
+    const ctx = createTestEngineContext();
+
+    await useCase.bulkReassign(ctx, { entityType: 'all', ids: ['contact_1', 'deal_1'], toUserId: 'usr_target' });
+
+    const declared = topicsForEvent('records.bulk.reassigned');
+    const published = deps.producer.publish.mock.calls.map((call) => call[0]);
+
+    // Every publish must land on a topic the catalogue declares for this event.
+    expect(published.length).toBeGreaterThan(0);
+    for (const topic of published) {
+      expect(declared).toContain(topic);
+    }
+    // The event name is never used as a topic string.
+    expect(published).not.toContain('records.bulk.reassigned');
+    // One publish per entity type actually touched, on that entity's own topic.
+    expect(published).toEqual(expect.arrayContaining(['nexus.crm.contacts', 'nexus.crm.deals']));
   });
 });

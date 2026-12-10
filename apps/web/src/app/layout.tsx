@@ -2,6 +2,9 @@ import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import { Inter } from 'next/font/google';
 import { getLocale } from 'next-intl/server';
+import { cookies } from 'next/headers';
+import { directionFor, TIMEZONE_COOKIE, defaultTimeZone } from '@/i18n/config';
+import { messagesFor } from '@/i18n/messages';
 import { AppProviders } from './providers';
 import { CookieConsent } from '@/components/consent/cookie-consent';
 import './globals.css';
@@ -39,7 +42,12 @@ export const viewport: Viewport = {
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const locale = await getLocale();
-  const dir = locale === 'ar' ? 'rtl' : 'ltr';
+  // Direction is derived from the locale in one place (i18n/config), never
+  // hardcoded here, so adding a locale cannot leave `dir` behind.
+  const dir = directionFor(locale);
+  const cookieStore = await cookies();
+  const timeZone = cookieStore.get(TIMEZONE_COOKIE)?.value || defaultTimeZone;
+  const messages = messagesFor(locale);
 
   return (
     <html lang={locale} dir={dir} className={inter.variable}>
@@ -78,7 +86,9 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         )}
       </head>
       <body className={inter.className}>
-        <AppProviders>{children}</AppProviders>
+        <AppProviders locale={locale} messages={messages} timeZone={timeZone}>
+          {children}
+        </AppProviders>
         <CookieConsent />
       </body>
     </html>

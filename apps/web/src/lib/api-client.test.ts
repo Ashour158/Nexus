@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/msw/server';
-import { useMsw } from '@/test/msw/use-msw';
+import { setupMsw } from '@/test/msw/setup-msw';
 import { useAuthStore } from '@/stores/auth.store';
 
 // Mock toast to avoid console noise
@@ -9,7 +9,7 @@ vi.mock('@/lib/toast', () => ({
   notify: { error: vi.fn() },
 }));
 
-useMsw();
+setupMsw();
 
 describe('apiClients', () => {
   beforeEach(() => {

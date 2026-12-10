@@ -27,9 +27,21 @@ if (typeof window !== 'undefined' && !window.matchMedia) {
 
 // Mock Next.js navigation
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn(), refresh: vi.fn(), prefetch: vi.fn() }),
   useSearchParams: () => new URLSearchParams(),
   usePathname: () => '/',
+  // Settings screens import these directly; without them a page that guards
+  // itself crashes on `undefined is not a function` instead of rendering.
+  useParams: () => ({}),
+  redirect: (url: string) => {
+    // Recorded as well as thrown: React rethrows a render error asynchronously,
+    // so a test that wants to prove a redirect happened reads the record.
+    ((globalThis as { __nextRedirects?: string[] }).__nextRedirects ??= []).push(url);
+    throw new Error(`redirect(${url}) called during render`);
+  },
+  notFound: () => {
+    throw new Error('notFound() called during render');
+  },
 }));
 
 // Mock Zustand stores (reset between tests)
@@ -47,6 +59,10 @@ vi.mock('@/stores/auth.store', () => {
     // (not just the "no access" branch) render for accessibility scanning.
     hasPermission: () => true,
     hasRole: () => true,
+    // Settings screens gate admin-only sections on these; a store without them
+    // crashes the page with "isAdmin is not a function".
+    isAdmin: () => true,
+    isSuperAdmin: () => false,
   };
   const useAuthStore = (selector?: (s: typeof state) => unknown) =>
     selector ? selector(state) : state;
@@ -58,7 +74,7 @@ vi.mock('@/stores/auth.store', () => {
 // client and loaded 400+ lines of handlers for every test file in the app,
 // including the twenty that never make a request: that was the largest single
 // cost in this project's setup time. A file that needs the shared server calls
-// useMsw() from './msw/use-msw'.
+// setupMsw() from './msw/setup-msw'.
 afterEach(() => {
   cleanup();
 });

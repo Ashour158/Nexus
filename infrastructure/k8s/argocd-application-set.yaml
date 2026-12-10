@@ -11,8 +11,6 @@ spec:
             port: 3000
           - service: crm-service
             port: 3001
-          - service: contacts-service
-            port: 3003
           - service: deals-service
             port: 3002
           - service: notification-service

@@ -44,6 +44,12 @@ done
 
 nexus_cd_repo
 
+# The service list and its order live in one recorded place, shared with
+# scripts/db-migrate-all.sh, so the two drivers cannot disagree about which
+# schemas exist or what order they migrate in.
+# shellcheck source=scripts/db/migration-manifest.sh
+. "$PWD/scripts/db/migration-manifest.sh"
+
 psql_nexus() {
   # $1 = database, remaining args = psql args
   local db="$1"; shift
@@ -89,14 +95,21 @@ ensure_databases() {
 }
 
 # ─── per-service migration ──────────────────────────────────────────────────
-# Services that ship committed migrations AND are part of the prod stack.
+# The recorded order, restricted to what the production stack actually runs.
+# A schema in the tree that the manifest does not know about is a hard error:
+# that is how the old hardcoded list silently missed twenty-two services.
 migration_services() {
-  local stack svc
-  stack="$(nexus_compose config --services 2>/dev/null | sort)"
-  for d in services/*/prisma/migrations; do
-    [ -d "$d" ] || continue
-    svc="$(basename "$(dirname "$(dirname "$d")")")"
-    printf '%s\n' "$stack" | grep -qx "$svc" || continue
+  local svc in_stack
+  manifest_verify || die "the migration manifest and the tree disagree; refusing to migrate a partial list"
+  for svc in $(manifest_services_all); do
+    in_stack=0
+    for running in $(nexus_compose config --services 2>/dev/null); do
+      [ "$running" = "$svc" ] && in_stack=1 && break
+    done
+    if [ "$in_stack" -eq 0 ]; then
+      log "  skipping $svc: $(manifest_reason_for_skip "$svc" 2>/dev/null || echo 'not in the compose stack')"
+      continue
+    fi
     printf '%s\n' "$svc"
   done
 }

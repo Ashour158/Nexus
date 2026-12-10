@@ -188,7 +188,7 @@ jobs:
           PGPASSWORD: postgres
         run: |
           set -euo pipefail
-          for db in nexus_crm nexus_knowledge nexus_ticket nexus_isolation nexus_auth; do
+          for db in nexus_crm nexus_knowledge nexus_ticket nexus_isolation nexus_auth nexus_reporting; do
             psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db" || true
           done
           # tests/tenant-isolation connects twice: once as the owner and once as
@@ -292,6 +292,10 @@ jobs:
           # configured" while a database is right there.
           AUTH_TEST_ISOLATION_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_auth
           AUTH_TEST_ISOLATION_APP_DATABASE_URL: postgresql://nexus_isolation_probe:probe-password@127.0.0.1:5432/nexus_auth
+          # The sales-reports integration suite provisions its own tables and
+          # skips itself unless it is given a database it may write to, so this
+          # is the whole fix: a database and the variable it reads.
+          CRM_REPORTING_TEST_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_reporting
       - name: Upload coverage
         if: always()
         uses: actions/upload-artifact@v4

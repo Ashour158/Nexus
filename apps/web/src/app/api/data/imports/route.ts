@@ -77,7 +77,7 @@ export async function POST(req: NextRequest) {
   const formData = await req.formData();
   const file = formData.get('file');
   const moduleField = formData.get('module') ?? formData.get('entityType');
-  const module = typeof moduleField === 'string' && moduleField ? moduleField : 'contacts';
+  const targetModule = typeof moduleField === 'string' && moduleField ? moduleField : 'contacts';
 
   if (!(file instanceof File)) {
     return NextResponse.json({ error: 'file is required' }, { status: 400 });
@@ -86,9 +86,9 @@ export async function POST(req: NextRequest) {
   const mapping = readMapping(formData);
   const buffer = Buffer.from(await file.arrayBuffer());
 
-  if (!CRM_MODULES.has(module)) {
+  if (!CRM_MODULES.has(targetModule)) {
     // Everything else keeps using the data-service job engine.
-    const res = await fetch(`${DATA_SERVICE}/api/v1/import/${module}`, {
+    const res = await fetch(`${DATA_SERVICE}/api/v1/import/${targetModule}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -129,13 +129,13 @@ export async function POST(req: NextRequest) {
 
   const startedAt = new Date().toISOString();
   const upstream =
-    module === 'deals'
+    targetModule === 'deals'
       ? await fetch(`${CRM_SERVICE}/api/v1/deals/import`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', authorization },
           body: JSON.stringify({ rows }),
         })
-      : await fetch(`${CRM_SERVICE}/api/v1/${module}/bulk`, {
+      : await fetch(`${CRM_SERVICE}/api/v1/${targetModule}/bulk`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', authorization },
           body: JSON.stringify({ contacts: rows }),
@@ -152,7 +152,7 @@ export async function POST(req: NextRequest) {
   const errors = Array.isArray(result.errors) ? result.errors : [];
   const record = putImportJob({
     id: `crm-import-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-    module,
+    module: targetModule,
     status: upstream.ok ? 'COMPLETED' : 'FAILED',
     total: rows.length,
     imported,

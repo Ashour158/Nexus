@@ -183,6 +183,10 @@ model CallLog {
   @@index([tenantId])
   @@index([tenantId, contactId])
   @@index([providerCallSid])
+  // Declared so the datamodel agrees with the chain: 20261210130000 creates
+  // this index and nothing declared it, so a replayed database differed from
+  // the datamodel by an index the application actually uses.
+  @@index([tenantId, score], map: "CallLog_tenantId_score_idx")
   @@unique([id, tenantId])
 }
 

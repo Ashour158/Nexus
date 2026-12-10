@@ -40,6 +40,7 @@ import {
   type SplitType,
 } from '@/hooks/use-deal-team';
 import { DealRoomPanel } from '@/components/crm/DealRoomPanel';
+import { StakeholderOrgChart } from '@/components/crm/StakeholderOrgChart';
 import { DynamicRecordLayout } from '@/components/crm/DynamicRecordLayout';
 import { RecordTimeline } from '@/components/crm/RecordTimeline';
 import { api } from '@/lib/api-client';
@@ -90,12 +91,6 @@ export default function DealDetailPage() {
   const insightsQuery = useDealScoringInsights(dealId);
   const notesQuery = useDealNotes(dealId, { limit: 50 });
   const usersQuery = useUsers({ limit: 100 });
-
-  const stakeholdersQuery = useQuery<{ data: Stakeholder[] }>({
-    queryKey: ['deals', dealId, 'stakeholders'],
-    queryFn: () => api.get<{ data: Stakeholder[] }>(`/deals/${dealId}/stakeholders`),
-    enabled: Boolean(dealId) && tab === 'stakeholders',
-  });
 
   const competitorsQuery = useQuery<{ data: Competitor[] }>({
     queryKey: ['deals', dealId, 'competitors'],
@@ -361,7 +356,7 @@ export default function DealDetailPage() {
               onPick={() => fileInputRef.current?.click()}
             />
           )}
-          {tab === 'stakeholders' && <StakeholdersTab data={stakeholdersQuery.data} isLoading={stakeholdersQuery.isLoading} />}
+          {tab === 'stakeholders' && <StakeholderOrgChart dealId={dealId} />}
           {tab === 'governance' && (
             <GovernanceTab
               fieldHistory={unwrapRows<AnyRecord>(fieldHistoryQuery.data)}
@@ -790,26 +785,6 @@ function DocumentsTab({ rows, isLoading, canUpload, isUploading, onPick }: { row
           ))}
         </div>
       )}
-    </div>
-  );
-}
-
-function StakeholdersTab({ data, isLoading }: { data: { data: Stakeholder[] } | undefined; isLoading: boolean }) {
-  if (isLoading) return <Skeleton className="h-32" />;
-  const items = data?.data ?? [];
-  if (items.length === 0) return <EmptyState icon="people" title="No stakeholders" description="Add stakeholders to track decision makers." />;
-  return (
-    <div className="space-y-3">
-      {items.map((s) => (
-        <div key={s.id} className="rounded-lg border border-outline-variant bg-surface p-4">
-          <div className="flex items-center justify-between">
-            <p className="text-sm font-medium text-on-surface">{s.name}</p>
-            <span className="rounded-full bg-surface-container-high px-2 py-0.5 text-[11px] text-on-surface-variant">{s.influence}</span>
-          </div>
-          <p className="text-xs text-on-surface-variant">{s.role}</p>
-          {s.email && <p className="text-xs text-on-surface-variant">{s.email}</p>}
-        </div>
-      ))}
     </div>
   );
 }

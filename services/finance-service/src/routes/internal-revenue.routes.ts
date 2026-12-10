@@ -8,7 +8,7 @@ import {
   PaginationSchema,
   QuoteListQuerySchema,
 } from '@nexus/validation';
-import { ValidationError } from '@nexus/service-utils';
+import { ValidationError, verifyInternalServiceToken } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
 import { CpqPricingEngine } from '../cpq/pricing-engine.js';
 import { checkDiscountApproval } from '../lib/discount-approval.js';
@@ -34,9 +34,7 @@ import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.
  */
 
 function serviceTokenOk(request: FastifyRequest): boolean {
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  const presented = request.headers['x-service-token'];
-  return Boolean(expected && typeof presented === 'string' && presented === expected);
+  return verifyInternalServiceToken(request.headers['x-service-token']);
 }
 
 function tenantFromHeaders(request: FastifyRequest): string {

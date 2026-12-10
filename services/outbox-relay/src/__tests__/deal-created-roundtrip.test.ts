@@ -66,11 +66,19 @@ describe('deal.created from the outbox write to the published event', () => {
     });
 
     expect(captured).toHaveLength(1);
-    // captured.values is [topic, payloadJson, aggregateId, correlationId, headersJson]
-    const [topic, payloadJson, aggregateId, , headersJson] = captured[0].values as [
-      string, string, string, string, string
-    ];
+    // Column order as the INSERT binds it:
+    // [topic, tenantId, payloadJson, aggregateId, correlationId, headersJson].
+    // Every position is destructured by name, and the arity is asserted below,
+    // so the next column added to that INSERT breaks this test loudly instead of
+    // silently shifting an index.
+    const [topic, tenantId, payloadJson, aggregateId, correlationId, headersJson] = captured[0]
+      .values as [string, string, string, string, string, string];
+    expect(captured[0].values).toHaveLength(6);
     expect(topic).toBe(TOPICS.DEALS);
+    expect(tenantId).toBe('tenant_1');
+    expect(aggregateId).toBe('deal_9');
+    // No correlationId is passed, so the publisher falls back to the event type.
+    expect(correlationId).toBe('deal.created');
     expect(JSON.parse(headersJson)).toMatchObject({ eventType: 'deal.created', tenantId: 'tenant_1' });
 
     // The stored row, as the relay's outboxMessage.findMany returns it.

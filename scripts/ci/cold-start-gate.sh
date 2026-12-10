@@ -1,0 +1,445 @@
+#!/usr/bin/env bash
+# Nexus cold-start gate — empty volumes to every healthcheck passing, or a red
+# that names the container and the healthcheck it never reached.
+#
+# The defect this exists for: a service that awaits its broker before it listens
+# has no way to serve /health while the broker is not up. On a first deploy there
+# is no previous release to roll back to, so "the stack comes up" was a claim
+# nobody had tested end to end. This gate tests it end to end, from nothing.
+#
+# What it does, in this order:
+#
+#   1. preconditions   docker + compose + jq + psql + openssl, a project with no
+#                      volumes, and a tag whose images exist
+#   2. runtime env     scripts/prod/secrets-init.sh writes a real dotenv with real
+#                      random values, outside the repository, exactly as a first
+#                      deploy on a bare host does. No placeholder secret is used:
+#                      a JWT_SECRET too short to parse would make a service fail
+#                      for a reason that is the harness's fault, not the stack's.
+#   3. datastores      postgres, pgbouncer and redis up and healthy
+#   4. migrations      scripts/prod/migrate.sh --create-missing-dbs, on the same
+#                      images, so a cold start reaches a migrated database
+#   5. posture         scripts/db/apply-rls.sh, because every service authenticates
+#                      as nexus_app and that role only exists once this has run
+#   6. images          pulled, or built with --images build
+#   7. start           docker compose up -d. Not --wait: this watches the stack
+#                      itself, so a crash is named as a crash and not as a bare
+#                      exit code from compose.
+#   8. watch           every service running, every healthcheck healthy, and no
+#                      container restarted, for two consecutive polls. A stack
+#                      that is healthy for one instant does not pass.
+#   9. verdict         green, or a diagnosis naming the container, the healthcheck
+#                      command, its last output, and the container's last logs
+#
+# It fails rather than warns. There is no --warn, no allow-failure mode, and no
+# continue-on-error in the workflow that calls it: the red is the point.
+#
+# Restarts are fatal, not tolerated. A cold start that needed one restart is the
+# "works by luck" shape this gate exists to catch: a service that owns a connect
+# deadline does not need restarting, because it serves while it retries. The
+# --allow-restarts flag exists for investigating a stack known to do this, and
+# nothing in CI passes it.
+#
+# Exit codes: 0 the stack reached a clean cold start; 1 it did not; 2 the gate
+# could not run (missing tool, dirty project, no image), which is not a verdict
+# about the stack and says so.
+#
+#   scripts/ci/cold-start-gate.sh                 # pull the current tag's images
+#   scripts/ci/cold-start-gate.sh --images build  # build them on this host
+#   scripts/ci/cold-start-gate.sh --keep          # leave the stack up to look at
+#   scripts/ci/cold-start-gate.sh --skip-setup    # the stack is already migrated
+#   scripts/ci/cold-start-gate.sh --timeout 900 --poll-interval 5
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/prod/lib.sh
+. "$HERE/../prod/lib.sh"
+
+TIMEOUT=900
+UP_TIMEOUT=600
+POLL_INTERVAL=5
+STABLE_POLLS=2
+ALLOW_RESTARTS=0
+IMAGES="pull"
+KEEP=0
+SKIP_SETUP=0
+ONLY=""
+PROJECT="${COLD_START_PROJECT:-nexus-coldstart}"
+ENV_FILE=""
+TAG="${IMAGE_TAG:-}"
+
+usage() { sed -n '2,52p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --timeout) TIMEOUT="${2:-900}"; shift 2 ;;
+    --up-timeout) UP_TIMEOUT="${2:-600}"; shift 2 ;;
+    --poll-interval) POLL_INTERVAL="${2:-5}"; shift 2 ;;
+    --stable-polls) STABLE_POLLS="${2:-2}"; shift 2 ;;
+    --allow-restarts) ALLOW_RESTARTS="${2:-0}"; shift 2 ;;
+    --images) IMAGES="${2:-pull}"; shift 2 ;;
+    --tag) TAG="${2:-}"; shift 2 ;;
+    --services) ONLY="${2:-}"; shift 2 ;;
+    --project) PROJECT="${2:-nexus-coldstart}"; shift 2 ;;
+    --env-file) ENV_FILE="${2:-}"; shift 2 ;;
+    --keep) KEEP=1; shift ;;
+    --skip-setup) SKIP_SETUP=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown argument: $1 (try --help)" 2 ;;
+  esac
+done
+
+nexus_cd_repo
+REPO_ROOT="$(pwd)"
+
+for c in docker jq psql openssl; do
+  command -v "$c" >/dev/null 2>&1 || die "the cold-start gate needs '$c' on PATH" 2
+done
+docker compose version >/dev/null 2>&1 || die "docker compose v2 is required" 2
+
+# A project of its own, so this can never start against the stack that is
+# serving, and so "the volumes are empty" is a fact the gate checked rather than
+# a property of whatever directory the job happened to run in.
+export COMPOSE_PROJECT_NAME="$PROJECT"
+
+if [ -n "$TAG" ]; then export IMAGE_TAG="$TAG"; fi
+[ -n "${IMAGE_TAG:-}" ] || die "set --tag or IMAGE_TAG: the production compose renders the tag as 'release-tag-required' otherwise" 2
+export IMAGE_TAG
+export REGISTRY="${REGISTRY:-ghcr.io}"
+export GHCR_OWNER="${GHCR_OWNER:-nexus-crm}"
+export GIT_SHA="${GIT_SHA:-$IMAGE_TAG}"
+export BUILT_AT="${BUILT_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+
+TOUCHED=0
+GENERATED_ENV=0
+cleanup() {
+  if [ "$TOUCHED" -eq 0 ]; then
+    [ "$GENERATED_ENV" -eq 1 ] && rm -f "$ENV_FILE"
+    return 0
+  fi
+  if [ "$KEEP" -eq 1 ]; then
+    warn "leaving the stack up (--keep): docker compose -p $PROJECT ps -a"
+    return 0
+  fi
+  log "removing project $PROJECT, containers and volumes, so the next run is a cold start"
+  nexus_compose down -v --remove-orphans >/dev/null 2>&1 \
+    || warn "could not remove project $PROJECT; a later run may not start empty"
+  [ "$GENERATED_ENV" -eq 1 ] && rm -f "$ENV_FILE"
+  return 0
+}
+trap cleanup EXIT
+
+# ─── 1. preconditions ───────────────────────────────────────────────────────
+step "preconditions"
+EXISTING_VOLUMES="$(docker volume ls --filter "label=com.docker.compose.project=$PROJECT" -q 2>/dev/null)"
+if [ -n "$EXISTING_VOLUMES" ]; then
+  fail "project $PROJECT already has volumes, so this would not be a cold start:"
+  printf '%s\n' "$EXISTING_VOLUMES" | sed 's/^/         /' >&2
+  fail "remove them first: docker compose -p $PROJECT down -v"
+  exit 2
+fi
+ok "project $PROJECT has no volumes: this run starts from nothing"
+
+SERVICES="$(nexus_compose config --services 2>/dev/null | sort)"
+[ -n "$SERVICES" ] || die "compose returned no services for this project" 2
+ok "$(printf '%s\n' "$SERVICES" | grep -c .) services in the production project (${NEXUS_TARGET_COMPOSE_FILES[*]}, profile $NEXUS_COMPOSE_PROFILE)"
+
+# Every healthcheck command, resolved once from the merged project. This is what
+# makes a red name the healthcheck and not only the container: the command below
+# is the one compose will run, whether it came from the compose file or the image.
+CONFIG_JSON="$(nexus_compose config --format json 2>/dev/null)"
+[ -n "$CONFIG_JSON" ] || die "cannot read the merged compose configuration, so the gate could not name a healthcheck" 2
+
+healthcheck_of() {
+  printf '%s' "$CONFIG_JSON" | jq -r --arg s "$1" '
+    .services[$s].healthcheck.test // empty
+    | if type == "array" then .[1:] | join(" ") else . end' 2>/dev/null
+}
+
+# ─── 2. runtime env ─────────────────────────────────────────────────────────
+step "runtime env"
+if [ -z "$ENV_FILE" ]; then
+  ENV_FILE="${TMPDIR:-/tmp}/nexus-cold-start-$$.env"
+  if ! bash "$REPO_ROOT/scripts/prod/secrets-init.sh" \
+        --domain coldstart.nexus.internal --target "$ENV_FILE" --force >&2; then
+    fail "could not generate a runtime dotenv, so nothing can be started"
+    exit 2
+  fi
+  GENERATED_ENV=1
+  ok "runtime dotenv generated at $ENV_FILE (mode 0600, outside the repository)"
+else
+  [ -f "$ENV_FILE" ] || die "no runtime dotenv at $ENV_FILE" 2
+  ok "runtime dotenv: $ENV_FILE"
+fi
+export NEXUS_ENV_FILE="$ENV_FILE"
+
+# ─── 3-5. the cold path a first deploy takes ────────────────────────────────
+if [ "$SKIP_SETUP" -eq 1 ]; then
+  warn "--skip-setup: not starting datastores, not migrating, not installing the application role"
+else
+  step "datastores"
+  DATASTORES=""
+  for s in $NEXUS_TARGET_DATASTORE_SERVICES; do
+    printf '%s\n' "$SERVICES" | grep -qx "$s" && DATASTORES="$DATASTORES $s"
+  done
+  TOUCHED=1
+  # --wait-timeout bounds this; the containers it leaves behind are the evidence
+  # if it fails, so the project is left in place and the trap cleans it up.
+  if ! nexus_compose up -d --wait --wait-timeout 240 $DATASTORES >&2; then
+    fail "the datastores did not become healthy, so no service could have started"
+    # Name what the datastores actually did. This is the red a first deploy gets
+    # when the broker never answers its own healthcheck: without this the report
+    # would say "datastores" and leave the operator to guess which one.
+    printf 'datastore state at failure:\n' >&2
+    nexus_compose ps -a --format json 2>/dev/null | jq -s 'flatten' 2>/dev/null \
+      | jq -r '.[] | "  \(.Name) (\(.Service)): \(.State) \(.Health // "no healthcheck")"' >&2 \
+      || printf '  (no containers to report)\n' >&2
+    for s in $DATASTORES; do
+      printf -- '--- %s healthcheck: %s\n' "$s" "$(healthcheck_of "$s")" >&2
+      nexus_compose logs --tail=20 "$s" 2>&1 | sed 's/^/    /' >&2 || true
+    done
+    exit 1
+  fi
+  ok "datastores healthy:$DATASTORES"
+
+  step "migrations"
+  if ! IMAGE_TAG="$IMAGE_TAG" GIT_SHA="$GIT_SHA" bash "$REPO_ROOT/scripts/prod/migrate.sh" \
+        --create-missing-dbs --env-file "$NEXUS_ENV_FILE" >&2; then
+    fail "migrations did not apply, so a cold start would reach an empty database"
+    exit 1
+  fi
+  ok "migrations applied"
+
+  step "tenant isolation posture"
+  # role-only: the application role exists and is granted, no policies. Every
+  # service authenticates as nexus_app, so with 'off' nothing can log in and the
+  # gate would be red for a reason that has nothing to do with the stack.
+  POSTURE="${NEXUS_RLS_POSTURE:-role-only}"
+  APP_PW="$(dotenv_value POSTGRES_APP_PASSWORD "$NEXUS_ENV_FILE")"
+  RELAY_PW="$(dotenv_value POSTGRES_RELAY_PASSWORD "$NEXUS_ENV_FILE")"
+  RLS_ARGS=()
+  DB_COUNT=0
+  while IFS= read -r url; do
+    [ -n "$url" ] || continue
+    RLS_ARGS+=(--database "$url")
+    DB_COUNT=$((DB_COUNT + 1))
+  done <<EOF
+$(nexus_owner_db_urls)
+EOF
+  if [ "$DB_COUNT" -eq 0 ]; then
+    fail "could not derive any database URL from the compose configuration"
+    exit 2
+  fi
+  if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" \
+       bash "$REPO_ROOT/scripts/db/apply-rls.sh" --posture "$POSTURE" "${RLS_ARGS[@]}" >&2; then
+    fail "the tenant isolation posture '$POSTURE' was not installed, so nexus_app may not exist"
+    exit 1
+  fi
+  ok "posture installed: $POSTURE ($DB_COUNT databases)"
+fi
+
+# ─── 6. images ──────────────────────────────────────────────────────────────
+step "images (tag $IMAGE_TAG, $IMAGES)"
+if [ "$IMAGES" = "build" ]; then
+  if ! nexus_compose build >&2; then
+    fail "the images did not build"
+    exit 2
+  fi
+  ok "images built on this host"
+else
+  if ! nexus_compose pull --quiet >&2; then
+    fail "the release images for tag $IMAGE_TAG could not be pulled"
+    fail "this is not a verdict about the stack: the gate cannot start images it does not have"
+    exit 2
+  fi
+  ok "images pulled"
+fi
+
+# ─── 7. start ───────────────────────────────────────────────────────────────
+step "starting the stack"
+TOUCHED=1
+UP_STARTED="$(date +%s)"
+# timeout needs a program, not a shell function, so the compose call is re-made in
+# a subshell that sources the same lib.sh. Every value it reads is exported above,
+# so the subshell starts the same project with the same tag.
+if ! timeout "$UP_TIMEOUT" bash -c 'cd "$1" && . scripts/prod/lib.sh && nexus_compose up -d --remove-orphans' _ "$REPO_ROOT" >&2; then
+  # compose waits for service_healthy dependencies during up, so a timeout here
+  # is usually a datastore that never became healthy. Do not exit: the watch
+  # below is what names the container and the healthcheck, and that is the useful
+  # output even when up itself gave up.
+  warn "docker compose up did not return cleanly within ${UP_TIMEOUT}s; watching the containers it did create"
+fi
+ok "start returned after $(( $(date +%s) - UP_STARTED ))s; watching"
+
+# ─── 8. watch ───────────────────────────────────────────────────────────────
+# `docker compose ps --format json` emits either an array or one object per line
+# depending on the compose version; normalise both. Same normalisation as
+# scripts/prod/health-gate.sh, so the two gates read the same document.
+ps_json() { nexus_compose ps -a --format json 2>/dev/null | jq -s 'flatten' 2>/dev/null; }
+
+expected_services() {
+  if [ -n "$ONLY" ]; then printf '%s\n' $ONLY; return; fi
+  printf '%s\n' "$SERVICES"
+}
+
+# Restart counts come from docker, not from compose. compose ps reports the
+# current state, and a container that crashed twice and is healthy now looks
+# identical there to one that never crashed. The restart count is the evidence.
+container_facts() {
+  local ids
+  ids="$(nexus_compose ps -a -q 2>/dev/null)"
+  [ -n "$ids" ] || return 0
+  # shellcheck disable=SC2086
+  docker inspect $ids 2>/dev/null | jq -r '
+    .[] | "\(.Config.Labels["com.docker.compose.service"]) \(.RestartCount) \(.State.Status) \(.State.ExitCode)"' 2>/dev/null
+}
+
+START="$(date +%s)"
+DEADLINE=$((START + TIMEOUT))
+ATTEMPT=0
+CLEAN_POLLS=0
+PROBLEMS=""
+FATAL=0
+
+while :; do
+  ATTEMPT=$((ATTEMPT + 1))
+  SNAP="$(ps_json)"
+  FACTS="$(container_facts)"
+  if [ -z "$SNAP" ] || [ "$SNAP" = "null" ]; then
+    warn "no containers yet (poll $ATTEMPT)"
+    [ "$(date +%s)" -lt "$DEADLINE" ] || break
+    sleep "$POLL_INTERVAL"
+    continue
+  fi
+
+  PROBLEMS=""
+  FATAL=0
+  for svc in $(expected_services); do
+    read -r state health < <(printf '%s' "$SNAP" | jq -r --arg s "$svc" '
+      [.[] | select(.Service == $s)] | first
+      | if . == null then "missing missing" else "\(.State // "unknown") \(.Health // "")" end' 2>/dev/null)
+    read -r restarts exit_code < <(printf '%s\n' "$FACTS" | awk -v s="$svc" '$1 == s { print $2, $4; f = 1 } END { if (!f) print "0 0" }')
+
+    case "$state" in
+      running)
+        case "$health" in
+          healthy|"")
+            if [ "${restarts:-0}" -gt "$ALLOW_RESTARTS" ]; then
+              PROBLEMS="$PROBLEMS
+       $svc|crash|running but restarted ${restarts} time(s), last exit code ${exit_code:-?}"
+              FATAL=1
+            fi
+            ;;
+          unhealthy)
+            PROBLEMS="$PROBLEMS
+       $svc|healthcheck|running, and its healthcheck has failed for good"
+            FATAL=1
+            ;;
+          starting)
+            PROBLEMS="$PROBLEMS
+       $svc|starting|healthcheck still running (poll $ATTEMPT)"
+            ;;
+          *)
+            PROBLEMS="$PROBLEMS
+       $svc|healthcheck|health state '${health}'"
+            FATAL=1
+            ;;
+        esac
+        ;;
+      exited|restarting|dead)
+        PROBLEMS="$PROBLEMS
+       $svc|crash|$state, exit code ${exit_code:-?}, ${restarts:-0} restart(s)"
+        FATAL=1
+        ;;
+      *)
+        PROBLEMS="$PROBLEMS
+       $svc|missing|$state"
+        ;;
+    esac
+  done
+
+  if [ -z "$PROBLEMS" ]; then
+    CLEAN_POLLS=$((CLEAN_POLLS + 1))
+    if [ "$CLEAN_POLLS" -ge "$STABLE_POLLS" ]; then
+      ok "all $(expected_services | grep -c .) services running, every healthcheck healthy, no restarts (${ATTEMPT} polls, $(( $(date +%s) - START ))s)"
+      exit 0
+    fi
+  else
+    CLEAN_POLLS=0
+    if [ "$ATTEMPT" -eq 1 ] || [ $((ATTEMPT % 6)) -eq 0 ]; then
+      log "poll $ATTEMPT: $(printf '%s' "$PROBLEMS" | sed -e 's/^ *//' -e '/^$/d' | paste -sd ';' -)"
+    fi
+  fi
+
+  # A container that has crashed, or whose healthcheck has already failed for
+  # good, does not get better by waiting: docker does not restart an unhealthy
+  # container, and restart: always keeps bringing a crashing one back. Fail now
+  # with the diagnosis instead of burning the rest of the timeout.
+  [ "$FATAL" -eq 1 ] && break
+  [ "$(date +%s)" -ge "$DEADLINE" ] && break
+  sleep "$POLL_INTERVAL"
+done
+
+# ─── 9. verdict ─────────────────────────────────────────────────────────────
+ELAPSED=$(( $(date +%s) - START ))
+
+diagnose_service() { # <service> <kind> <detail>
+  local svc="$1" kind="$2" detail="$3"
+  local hc container cid status streak last_output
+  hc="$(healthcheck_of "$svc")"
+  container="$(printf '%s' "$SNAP" | jq -r --arg s "$svc" '[.[] | select(.Service == $s)] | first | .Name // ""' 2>/dev/null)"
+  cid="$(nexus_compose ps -a -q "$svc" 2>/dev/null | head -1)"
+  if [ -n "$cid" ]; then
+    status="$(docker inspect "$cid" 2>/dev/null | jq -r '.[0].State.Health.Status // "none"' 2>/dev/null)"
+    streak="$(docker inspect "$cid" 2>/dev/null | jq -r '.[0].State.Health.FailingStreak // 0' 2>/dev/null)"
+    last_output="$(docker inspect "$cid" 2>/dev/null | jq -r '.[0].State.Health.Log // [] | last | .Output // ""' 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
+  fi
+
+  printf '\n  container    %s (service %s)\n' "${container:-<not created>}" "$svc" >&2
+  if [ -n "$hc" ]; then
+    printf '  healthcheck  %s\n' "$hc" >&2
+  else
+    printf '  healthcheck  none declared in compose; the image healthcheck applies\n' >&2
+  fi
+  printf '  state        %s\n' "$detail" >&2
+  [ -n "${status:-}" ] && [ "$status" != "none" ] && printf '  health       %s, failing streak %s\n' "$status" "${streak:-0}" >&2
+  [ -n "${last_output:-}" ] && printf '  last output  %s\n' "$last_output" >&2
+  case "$kind" in
+    crash) printf '  verdict      the process did not stay up: this is the crash loop, not a slow start\n' >&2 ;;
+    healthcheck) printf '  verdict      the process is up but its healthcheck never passed\n' >&2 ;;
+    starting) printf '  verdict      the healthcheck was still running when the gate ran out of time\n' >&2 ;;
+    *) printf '  verdict      the container was never created, so a dependency it waits on never became healthy\n' >&2 ;;
+  esac
+  printf '  last logs:\n' >&2
+  nexus_compose logs --tail=25 "$svc" 2>&1 | sed 's/^/    /' >&2 || true
+}
+
+step "cold start FAILED after ${ELAPSED}s"
+printf 'not ready:%s\n\n' "$PROBLEMS" >&2
+printf '%s\n' "$PROBLEMS" | sed -n 's/^ *\([a-z0-9-]*\)|\([a-z]*\)|.*$/\1 \2/p' | head -5 | while read -r svc kind; do
+  detail="$(printf '%s\n' "$PROBLEMS" | sed -n "s/^ *$svc|$kind|//p" | head -1)"
+  printf '=== %s ===\n' "$svc" >&2
+  diagnose_service "$svc" "$kind" "$detail"
+  printf '\n' >&2
+done
+
+FIRST_SVC="$(printf '%s\n' "$PROBLEMS" | sed -n 's/^ *\([a-z0-9-]*\)|.*/\1/p' | head -1)"
+FIRST_HC="$(healthcheck_of "${FIRST_SVC:-}")"
+fail "cold start: ${FIRST_SVC:-?} never reached its healthcheck${FIRST_HC:+ ($FIRST_HC)}"
+
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  {
+    printf '## Cold start failed\n\n'
+    printf 'Project `%s`, tag `%s`: %s after %ss.\n\n' \
+      "$PROJECT" "$IMAGE_TAG" \
+      "$( [ "$FATAL" -eq 1 ] && echo 'failed fast' || echo 'timed out' )" "$ELAPSED"
+    printf '| service | why | healthcheck |\n| --- | --- | --- |\n'
+    printf '%s\n' "$PROBLEMS" \
+      | sed -n 's/^ *\([a-z0-9-]*\)|\([a-z]*\)|\(.*\)$/\1\t\3/p' \
+      | while IFS="$(printf '\t')" read -r s d; do
+          printf '| `%s` | %s | `%s` |\n' "$s" "$d" "$(healthcheck_of "$s")"
+        done
+  } >> "$GITHUB_STEP_SUMMARY"
+fi
+
+exit 1

@@ -1,0 +1,305 @@
+#!/usr/bin/env bash
+# Tests for scripts/ci/cold-start-gate.sh.
+#
+# The point of this file is not coverage. It is that a deliberately broken stack
+# is shown producing a red from the real gate, naming the container and the
+# healthcheck it never reached, so the gate cannot quietly become a step that
+# prints green whatever the stack did. The pre-image of this gate had no verdict
+# at all, so there is nothing to compare against: what is compared is the gate
+# against three states of the same stack.
+#
+# A fake `docker` stands in for the daemon, because the states that matter (a
+# container crash-looping, a healthcheck that never passes, a stack that settles)
+# are exactly the states a real daemon takes minutes to reach and cannot be made
+# to reach on demand. Everything else is the real script: the real argument
+# parsing, the real compose-config parse, the real watch loop, the real verdict.
+#
+#   bash scripts/ci/__tests__/cold-start-gate.test.sh
+#
+# Exit codes: 0 all cases behaved, 1 at least one did not.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/../../.." && pwd)"
+GATE="$REPO/scripts/ci/cold-start-gate.sh"
+[ -f "$GATE" ] || { echo "FAIL: no cold-start-gate.sh at $GATE" >&2; exit 1; }
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+fails=0
+
+# ─── the fake docker ────────────────────────────────────────────────────────
+# States are a file of one JSON object per poll:
+#   {"postgres":["running","healthy",0,0], "outbox-relay":["restarting","",3,1]}
+# The fourth poll onwards repeats the last entry, so a scenario is written as the
+# few states it actually goes through.
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/docker" <<'SHIM'
+#!/usr/bin/env bash
+# Stands in for the docker CLI. Reads the scenario the test wrote and reports the
+# state for the current poll. Nothing here talks to a daemon.
+set -uo pipefail
+DIR="${FAKE_DOCKER_DIR:?}"
+STATE="$DIR/states.jsonl"
+POLL_FILE="$DIR/poll"
+
+poll() {
+  local n=0
+  [ -f "$POLL_FILE" ] && n="$(cat "$POLL_FILE")"
+  printf '%s' "$n"
+}
+advance() { printf '%s' "$(( $(poll) + 1 ))" > "$POLL_FILE"; }
+
+# The state object for the current poll, clamped to the last line.
+current() {
+  local n; n="$(poll)"
+  sed -n "$((n + 1))p" "$STATE" | grep -q . || n=$(( $(wc -l < "$STATE") - 1 ))
+  sed -n "$((n + 1))p" "$STATE"
+}
+
+compose_ps_json() {
+  # One ps --format json is one poll, so this is where the scenario advances. It
+  # advances after the answer is built, so the first poll reports the first state.
+  local out
+  out="$(current | jq -r '
+    to_entries[] | {Name: ("nexus-coldstart-" + .key + "-1"), Service: .key,
+                    State: .value[0], Health: .value[1], ExitCode: .value[3]}' \
+    | jq -s '.')"
+  advance
+  printf '%s\n' "$out"
+}
+
+compose_ps_ids() {
+  local svc="${1:-}"
+  if [ -n "$svc" ]; then printf 'id-%s\n' "$svc"; return; fi
+  current | jq -r 'keys[] | "id-" + .'
+}
+
+inspect() {
+  local ids=("$@")
+  local out="[]"
+  for id in "${ids[@]}"; do
+    local svc="${id#id-}"
+    out="$(printf '%s' "$out" | jq --arg s "$svc" --argjson v "$(current | jq -c --arg s "$svc" '.[$s] // ["running","",0,0]')" '
+      . + [{Config:{Labels:{"com.docker.compose.service":$s}},
+            RestartCount:$v[2], State:{Status:$v[0], ExitCode:$v[3],
+              Health:{Status:(if $v[1] == "" then null else $v[1] end),
+                      FailingStreak:(if $v[1] == "unhealthy" then 3 else 0 end),
+                      Log:[{Output:("fake health output for " + $s)}]}}}]')"
+  done
+  printf '%s\n' "$out"
+}
+
+if [ "${1:-}" = "volume" ]; then
+  # No volumes: the gate's precondition. The test for a dirty project writes one.
+  [ -f "$DIR/volumes" ] && cat "$DIR/volumes"
+  exit 0
+fi
+
+if [ "${1:-}" = "inspect" ]; then
+  shift
+  inspect "$@"
+  exit 0
+fi
+
+[ "${1:-}" = "compose" ] || { echo "fake docker: unsupported: $*" >&2; exit 2; }
+shift
+
+# Skip the global compose options: -f FILE, --env-file FILE, --profile NAME.
+SUB=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -f|--env-file|--profile) shift 2 ;;
+    version|config|ps|up|pull|build|logs|down) SUB="$1"; shift; break ;;
+    *) shift ;;
+  esac
+done
+
+case "$SUB" in
+  version) echo "Docker Compose version v2.29.0" ;;
+  config)
+    case "${1:-}" in
+      --services)
+        if [ -f "$DIR/services" ]; then cat "$DIR/services"; else current | jq -r 'keys[]'; fi
+        ;;
+      --format)
+        # Only the healthcheck shape matters to the gate; every service gets one.
+        current | jq '{
+          services: (with_entries(.value = {
+            healthcheck: {test: ["CMD-SHELL", ("wget -qO- http://localhost:3000/health || exit 1 # " + .key)]}
+          }))
+        }'
+        ;;
+      *) echo "fake docker: config $*" >&2; exit 2 ;;
+    esac
+    ;;
+  ps)
+    case "$*" in
+      *--format*json*) compose_ps_json ;;
+      *-q*) compose_ps_ids "$(printf '%s' "$*" | sed 's/.*-q *//; s/^-q$//')" ;;
+      *) compose_ps_json ;;
+    esac
+    ;;
+  up)
+    # up -d --wait ... : report success, then the watch loop takes over. A
+    # scenario that wants the datastore phase to fail writes the marker file.
+    [ -f "$DIR/up_fails" ] && { echo "fake docker: dependency failed to start" >&2; exit 1; }
+    exit 0
+    ;;
+  pull|build|down) exit 0 ;;
+  logs)
+    printf 'fake log line for %s\n' "$*" ;;
+  *) echo "fake docker: unsupported subcommand $SUB" >&2; exit 2 ;;
+esac
+SHIM
+chmod +x "$TMP/bin/docker"
+
+# psql is only needed by the posture step, which --skip-setup skips. The gate
+# checks for it on PATH anyway, and a check that a tool exists is not a check
+# that it works.
+cat > "$TMP/bin/psql" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+chmod +x "$TMP/bin/psql"
+
+# ─── the runner ─────────────────────────────────────────────────────────────
+run_gate() { # <scenario-dir> [--with-setup] <extra args...>
+  local dir="$1"; shift
+  local -a args=(--poll-interval 0 --timeout 30 --tag test-sha)
+  if [ "${1:-}" = "--with-setup" ]; then shift; else args+=(--skip-setup); fi
+  local out rc=0
+  out="$(FAKE_DOCKER_DIR="$dir" PATH="$TMP/bin:$PATH" \
+    COLD_START_PROJECT="nexus-coldstart-test" \
+    bash "$GATE" "${args[@]}" "$@" 2>&1)" || rc=$?
+  # The verdict text is the deliverable, so keep it when asked for: a red that
+  # nobody read is how a gate stops meaning anything.
+  if [ -n "${COLD_START_TEST_LOGS:-}" ]; then
+    mkdir -p "$COLD_START_TEST_LOGS"
+    printf '%s\n' "$out" > "$COLD_START_TEST_LOGS/$(basename "$dir").log"
+  fi
+  printf '%s\n' "$out"
+  return "$rc"
+}
+
+scenario() { # <name> <states jsonl>
+  local dir="$TMP/$1"
+  mkdir -p "$dir"
+  printf '%s\n' "$2" > "$dir/states.jsonl"
+  printf '%s' "$dir"
+}
+
+# ─── case 1: a crash loop is named, with its healthcheck ────────────────────
+# The shape of the defect this gate exists for: the relay is up long enough to be
+# seen, then dies on a connect that throws before it ever listened, and
+# restart: always brings it back to die again.
+dir="$(scenario relay-crashloop '{"postgres":["running","healthy",0,0],"redis":["running","healthy",0,0],"kafka":["running","healthy",0,0],"outbox-relay":["restarting","",7,1],"web":["running","healthy",0,0]}
+{"postgres":["running","healthy",0,0],"redis":["running","healthy",0,0],"kafka":["running","healthy",0,0],"outbox-relay":["restarting","",8,1],"web":["running","healthy",0,0]}')"
+rc=0; out="$(run_gate "$dir")" || rc=$?
+if [ "$rc" -eq 1 ] \
+   && printf '%s' "$out" | grep -q 'container    nexus-coldstart-outbox-relay-1' \
+   && printf '%s' "$out" | grep -q 'healthcheck  wget -qO- http://localhost:3000/health || exit 1 # outbox-relay' \
+   && printf '%s' "$out" | grep -q 'cold start: outbox-relay never reached its healthcheck'; then
+  echo "ok   crash loop -> red naming nexus-coldstart-outbox-relay-1 and its healthcheck"
+else
+  echo "FAIL case 1: rc=$rc"
+  printf '%s\n' "$out" | sed 's/^/     /'
+  fails=$((fails + 1))
+fi
+
+# ─── case 2: a healthcheck that never passes is named ───────────────────────
+dir="$(scenario web-unhealthy '{"postgres":["running","healthy",0,0],"web":["running","unhealthy",0,0]}
+{"postgres":["running","healthy",0,0],"web":["running","unhealthy",0,0]}')"
+rc=0; out="$(run_gate "$dir")" || rc=$?
+if [ "$rc" -eq 1 ] \
+   && printf '%s' "$out" | grep -q 'container    nexus-coldstart-web-1' \
+   && printf '%s' "$out" | grep -q 'health       unhealthy, failing streak 3' \
+   && printf '%s' "$out" | grep -q 'cold start: web never reached its healthcheck'; then
+  echo "ok   unhealthy -> red naming nexus-coldstart-web-1, its healthcheck and its failing streak"
+else
+  echo "FAIL case 2: rc=$rc"
+  printf '%s\n' "$out" | sed 's/^/     /'
+  fails=$((fails + 1))
+fi
+
+# ─── case 3: a container that restarts and then goes healthy is still red ───
+# This is the case a state-only check would pass. The stack is healthy at the end;
+# it got there by crashing first, which is the "works by luck" shape the gate is
+# supposed to refuse.
+dir="$(scenario recovered-by-restart '{"postgres":["running","healthy",0,0],"crm-service":["running","healthy",2,1]}
+{"postgres":["running","healthy",0,0],"crm-service":["running","healthy",2,1]}')"
+rc=0; out="$(run_gate "$dir")" || rc=$?
+if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q 'running but restarted 2 time(s)'; then
+  echo "ok   healthy after a restart -> red, because a cold start that needed one is not clean"
+else
+  echo "FAIL case 3: rc=$rc"
+  printf '%s\n' "$out" | sed 's/^/     /'
+  fails=$((fails + 1))
+fi
+
+# ─── case 4: a clean stack goes green, and only after two clean polls ───────
+dir="$(scenario all-healthy '{"postgres":["running","healthy",0,0],"redis":["running","healthy",0,0],"kafka":["running","healthy",0,0],"outbox-relay":["running","healthy",0,0],"audit-consumer":["running","healthy",0,0],"web":["running","healthy",0,0]}')"
+rc=0; out="$(run_gate "$dir")" || rc=$?
+polls="$(cat "$dir/poll" 2>/dev/null || echo 0)"
+if [ "$rc" -eq 0 ] \
+   && printf '%s' "$out" | grep -q 'every healthcheck healthy, no restarts' \
+   && [ "${polls:-0}" -ge 2 ]; then
+  echo "ok   clean stack -> green after $polls polls (two clean polls required)"
+else
+  echo "FAIL case 4: rc=$rc polls=$polls"
+  printf '%s\n' "$out" | sed 's/^/     /'
+  fails=$((fails + 1))
+fi
+
+# ─── case 5: a project that already has volumes is refused, not judged ──────
+# "From empty volumes" is the whole claim. A gate that ran on a dirty project
+# would be reporting on a warm start and calling it a cold one.
+dir="$(scenario dirty-project '{"postgres":["running","healthy",0,0]}')"
+printf 'nexus-coldstart-test_postgres_data\n' > "$dir/volumes"
+rc=0; out="$(run_gate "$dir")" || rc=$?
+if [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q 'already has volumes'; then
+  echo "ok   pre-existing volumes -> exit 2, refused rather than reported on"
+else
+  echo "FAIL case 5: rc=$rc"
+  printf '%s\n' "$out" | sed 's/^/     /'
+  fails=$((fails + 1))
+fi
+
+# ─── case 6: the gate names the healthcheck it read, not one it invented ────
+# Guards against the diagnosis drifting from the compose project: the command in
+# the red has to be the one compose would run for that service.
+dir="$(scenario names-compose-healthcheck '{"postgres":["running","healthy",0,0],"outbox-relay":["restarting","",4,1]}')"
+rc=0; out="$(run_gate "$dir")" || rc=$?
+if printf '%s' "$out" | grep -q '# outbox-relay'; then
+  echo "ok   the named healthcheck is the one from the merged compose project for that service"
+else
+  echo "FAIL case 6: rc=$rc"
+  printf '%s\n' "$out" | sed 's/^/     /'
+  fails=$((fails + 1))
+fi
+
+# ─── case 7: a datastore that never gets healthy is named too ───────────────
+# The cold path can fail before any application container exists. That red has to
+# name the datastore and its healthcheck as well, or the operator is told
+# "datastores" and left to guess which one.
+dir="$(scenario postgres-never-healthy '{"postgres":["running","unhealthy",0,0],"pgbouncer":["created","",0,0],"redis":["running","healthy",0,0]}')"
+touch "$dir/up_fails"
+rc=0; out="$(run_gate "$dir" --with-setup --timeout 2)" || rc=$?
+if [ "$rc" -eq 1 ] \
+   && printf '%s' "$out" | grep -q 'the datastores did not become healthy' \
+   && printf '%s' "$out" | grep -q 'postgres): running unhealthy' \
+   && printf '%s' "$out" | grep -q -- '--- postgres healthcheck: wget'; then
+  echo "ok   datastore never healthy -> red naming the datastore and its healthcheck"
+else
+  echo "FAIL case 7: rc=$rc"
+  printf '%s\n' "$out" | sed 's/^/     /'
+  fails=$((fails + 1))
+fi
+
+echo
+if [ "$fails" -eq 0 ]; then
+  echo "all cold-start gate cases behaved"
+  exit 0
+fi
+echo "$fails cold-start gate case(s) did not behave"
+exit 1

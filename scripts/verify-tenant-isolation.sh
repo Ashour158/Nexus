@@ -129,6 +129,14 @@ say "database: the ticket API as the non-owner role (the per-service wiring gate
 (cd tests/tenant-isolation && $VITEST run)
 (cd services/ticket-service && $VITEST run src/__tests__/tenant-isolation.test.ts)
 
+say "post-condition: the SLA sweep actually reads rows and actually writes them"
+# A cross-tenant sweep that reads nothing returns 0, logs nothing and looks
+# exactly like a clean run. This asserts the sweep flags two seeded tenants'
+# overdue tickets and that both rows changed, with a control proving the harness
+# can tell one tenant's row from two. It is red on main before the fix, which is
+# the point: the sweep is inert there and every other gate passes.
+(cd services/ticket-service && $VITEST run src/__tests__/sla-sweep-postcondition.test.ts)
+
 say "database: the auth email lookups as the non-owner role"
 (cd services/auth-service && AUTH_TEST_ISOLATION_DATABASE_URL="$AUTH_DB_URL" \
   AUTH_TEST_ISOLATION_APP_DATABASE_URL="$AUTH_APP_URL" \

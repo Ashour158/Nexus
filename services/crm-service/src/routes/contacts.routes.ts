@@ -5,7 +5,6 @@ import {
   PERMISSIONS,
   requirePermission,
   ValidationError,
-  createHttpClient,
 } from '@nexus/service-utils';
 import type { NexusProducer } from '@nexus/kafka';
 import {
@@ -27,6 +26,7 @@ import { guardRecordWrite, partitionWritableRecords } from '../lib/record-write-
 import { canAccessRecord, filterReadableRecords, isSharingConfigured } from '../lib/sharing.js';
 import { withIdempotency } from '../lib/idempotency.js';
 import type { EngineContext } from '@nexus/domain-core';
+import { fileRecycleItem } from '../lib/internal-services.js';
 
 const ContactDealsPaginationQuery = PaginationSchema.pick({ page: true, limit: true });
 const MassIdsSchema = z.object({ ids: z.array(z.string().cuid()).min(1).max(200) });
@@ -60,9 +60,6 @@ const ExternalIdParamSchema = z.object({ id: z.string().min(1) });
 /**
  * Registers the `/api/v1/contacts/*` route family — Section 34.2 → "Contacts".
  */
-const dataServiceProxyClient = createHttpClient({
-  baseURL: process.env.DATA_SERVICE_URL ?? 'http://localhost:3015',
-});
 
 export async function registerContactsRoutes(
   app: FastifyInstance,
@@ -94,7 +91,10 @@ export async function registerContactsRoutes(
     },
     leadRepository: prisma.lead as never,
     recycle: async (input) => {
-      await dataServiceProxyClient.post('/api/v1/recycle', input, { Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}` });
+      // Internal route with the mesh credential; see fileRecycleItem. The user
+      // route this replaced requires a JWT, so the shared secret was 401'd on
+      // every archive and the caller's catch made the failure look like success.
+      await fileRecycleItem(input);
     },
   });
 

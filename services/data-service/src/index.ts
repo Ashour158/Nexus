@@ -6,6 +6,7 @@ import { getPrisma } from './prisma.js';
 import { registerImportRoutes } from './routes/import.routes.js';
 import { registerExportRoutes } from './routes/export.routes.js';
 import { registerRecycleRoutes } from './routes/recycle.routes.js';
+import { registerInternalDataRoutes } from './routes/internal.routes.js';
 import { registerAuditRoutes } from './routes/audit.routes.js';
 import { registerViewsRoutes } from './routes/views.routes.js';
 import { registerMappingTemplateRoutes } from './routes/mapping-template.routes.js';
@@ -55,6 +56,7 @@ await startService(app, port, async () => {
   await registerImportRoutes(app, prisma, producer);
   await registerExportRoutes(app, prisma);
   await registerRecycleRoutes(app, prisma);
+  await registerInternalDataRoutes(app, prisma);
   await registerAuditRoutes(app, prisma);
   await registerViewsRoutes(app, prisma);
   await registerMappingTemplateRoutes(app, prisma);

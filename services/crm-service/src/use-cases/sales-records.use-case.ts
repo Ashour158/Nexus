@@ -38,6 +38,7 @@ export type SalesRecordsUseCaseDeps = {
   deals: DealServiceAdapter;
   repositories: Record<SalesEntityType, SalesRepository>;
   recycle?: (input: {
+    tenantId: string;
     module: 'leads' | 'deals';
     recordId: string;
     recordSnapshot: SalesRecordSnapshot;
@@ -92,6 +93,7 @@ export function createSalesRecordsUseCase(deps: SalesRecordsUseCaseDeps) {
     await service(input.entityType).archive(actor(ctx).tenantId, input.id, actor(ctx).userId, actor(ctx).email);
     if (row) {
       await Promise.resolve(deps.recycle?.({
+        tenantId: actor(ctx).tenantId,
         module: moduleName(input.entityType),
         recordId: row.id,
         recordSnapshot: row,
@@ -129,6 +131,7 @@ export function createSalesRecordsUseCase(deps: SalesRecordsUseCaseDeps) {
       await service(input.entityType).archive(actor(ctx).tenantId, row.id, actor(ctx).userId, actor(ctx).email);
       count += 1;
       await Promise.resolve(deps.recycle?.({
+        tenantId: actor(ctx).tenantId,
         module: moduleName(input.entityType),
         recordId: row.id,
         recordSnapshot: row,

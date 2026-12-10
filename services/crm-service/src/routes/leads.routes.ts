@@ -6,7 +6,6 @@ import {
   PERMISSIONS,
   requirePermission,
   ValidationError,
-  createHttpClient,
 } from '@nexus/service-utils';
 import type { NexusProducer } from '@nexus/kafka';
 import {
@@ -28,6 +27,7 @@ import { guardRecordWrite, partitionWritableRecords } from '../lib/record-write-
 import { resolveAssignee } from '../lib/assignment.js';
 import { withIdempotency } from '../lib/idempotency.js';
 import type { EngineContext } from '@nexus/domain-core';
+import { fileRecycleItem } from '../lib/internal-services.js';
 
 const MassIdsSchema = z.object({ ids: z.array(z.string().cuid()).min(1).max(200) });
 const LeadMassUpdateSchema = z.object({
@@ -62,9 +62,6 @@ const LeadStatusBodySchema = z.object({ status: LeadStatusEnum });
 /**
  * Registers the `/api/v1/leads/*` route family — Section 34.2 → "Leads".
  */
-const dataServiceProxyClient = createHttpClient({
-  baseURL: process.env.DATA_SERVICE_URL ?? 'http://localhost:3015',
-});
 
 export async function registerLeadsRoutes(
   app: FastifyInstance,
@@ -98,7 +95,10 @@ export async function registerLeadsRoutes(
       deal: prisma.deal as never,
     },
     recycle: async (input) => {
-      await dataServiceProxyClient.post('/api/v1/recycle', input, { Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}` });
+      // Internal route with the mesh credential; see fileRecycleItem. The user
+      // route this replaced requires a JWT, so the shared secret was 401'd on
+      // every archive and the caller's catch made the failure look like success.
+      await fileRecycleItem(input);
     },
   });
 

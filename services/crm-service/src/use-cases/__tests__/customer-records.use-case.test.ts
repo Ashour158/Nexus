@@ -69,6 +69,8 @@ describe('customer records use-case', () => {
       undefined
     );
     expect(deps.recycle).toHaveBeenCalledWith({
+      // The bin row is filed under the actor's tenant, in the header, not a body.
+      tenantId: 'tenant_test',
       module: 'accounts',
       recordId: 'account_1',
       recordSnapshot: { id: 'account_1', name: 'Nova Retail' },

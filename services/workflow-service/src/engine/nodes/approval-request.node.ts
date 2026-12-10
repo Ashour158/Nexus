@@ -1,3 +1,4 @@
+import { callInternalService } from '@nexus/service-utils';
 import type { ExecutionContext, NodeResult, WorkflowNode } from '../types.js';
 
 /**
@@ -62,30 +63,30 @@ export async function handleApprovalRequestNode(
       reason: 'WORKFLOW_APPROVAL',
     },
   };
-  if (cfg.requesterId) payload.requestedBy = cfg.requesterId;
+  // The internal route requires an explicit requester: it has no end-user JWT to
+  // fall back to, and it must not guess an actor. A workflow that cannot name
+  // who is asking is a misconfiguration, not something to send anonymously.
+  if (!cfg.requesterId) {
+    throw new Error(
+      `APPROVAL_REQUEST node ${node.id} has no config.requesterId; an approval request must name the user it is raised for.`
+    );
+  }
+  payload.requestedBy = cfg.requesterId;
   if (cfg.policyId) payload.policyId = cfg.policyId;
 
   try {
-    const token = process.env.INTERNAL_SERVICE_TOKEN ?? '';
-    const res = await fetch(`${base}/api/v1/approval/requests`, {
+    // Internal route + x-service-token. The end-user route this used to call
+    // rejects a mesh token sent as a Bearer, so every APPROVAL_REQUEST node
+    // failed its run. requestedBy is an explicit field: the route never infers
+    // the requester from a header.
+    const json = await callInternalService<{ data?: { id?: string } }>({
+      service: 'approval-service',
+      baseUrl: base,
+      path: '/api/v1/internal/approval/requests',
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-tenant-id': context.tenantId,
-        Authorization: token ? `Bearer ${token}` : '',
-      },
-      body: JSON.stringify(payload),
+      tenantId: context.tenantId,
+      body: payload,
     });
-
-    if (!res.ok) {
-      const text = await res.text().catch(() => 'unknown error');
-      throw new Error(`Approval service returned ${res.status}: ${text}`);
-    }
-
-    const json = (await res.json().catch(() => ({}))) as {
-      success?: boolean;
-      data?: { id?: string };
-    };
     const approvalRequestId = json.data?.id;
 
     // Pause execution — will be resumed by Kafka event from approval-service.

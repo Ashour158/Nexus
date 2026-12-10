@@ -23,16 +23,61 @@ import { TOPICS } from '@nexus/kafka';
  */
 const REFUSAL_SQLSTATE = /^(42|23)[0-9A-Z]{3}$/;
 
-/** The database refused the outbox row. This is a bug, not a broker blip. */
+/**
+ * The database refused the outbox row. This is a bug, not a broker blip.
+ *
+ * The message starts with a stable marker and carries the context a reader needs
+ * without a stack: which service, which model and event, and the SQLSTATE. The
+ * code is on the error too, so a log line or a response body can be told apart
+ * from a generic 500 without reading the stack.
+ */
 export class OutboxWriteRefusedError extends Error {
+  readonly code = 'OUTBOX_REFUSED';
   readonly sqlState?: string;
+  readonly model?: string;
+  readonly eventType?: string;
 
-  constructor(message: string, options: { sqlState?: string; cause?: unknown } = {}) {
+  constructor(
+    message: string,
+    options: { sqlState?: string; model?: string; eventType?: string; cause?: unknown } = {}
+  ) {
     super(message);
     this.name = 'OutboxWriteRefusedError';
     this.sqlState = options.sqlState;
+    this.model = options.model;
+    this.eventType = options.eventType;
     if (options.cause !== undefined) (this as { cause?: unknown }).cause = options.cause;
   }
+}
+
+export interface OutboxRefusalContext {
+  service?: string;
+  model?: string;
+  eventType?: string;
+}
+
+/**
+ * Re-raises a refusal with the context of the caller, so the error says which
+ * service, model and event failed and with which SQLSTATE, in the message itself.
+ */
+export function withOutboxContext(err: unknown, context: OutboxRefusalContext): OutboxWriteRefusedError {
+  const refusal =
+    err instanceof OutboxWriteRefusedError
+      ? err
+      : new OutboxWriteRefusedError(String((err as Error)?.message ?? err), { cause: err });
+  const parts = [
+    'OUTBOX_REFUSED',
+    context.service ? `service=${context.service}` : '',
+    context.model ? `model=${context.model}` : '',
+    context.eventType ? `event=${context.eventType}` : '',
+    refusal.sqlState ? `sqlstate=${refusal.sqlState}` : '',
+  ].filter(Boolean);
+  return new OutboxWriteRefusedError(`${parts.join(' ')}: ${refusal.message}`, {
+    sqlState: refusal.sqlState,
+    model: context.model,
+    eventType: context.eventType,
+    cause: refusal,
+  });
 }
 
 function sqlStateOf(err: unknown): string | undefined {
@@ -214,7 +259,7 @@ export class OutboxPublisher {
     } catch (err) {
       if (isOutboxWriteRefusal(err)) {
         throw new OutboxWriteRefusedError(
-          `the database refused the outbox row for ${topic}: the row we write does not satisfy the policies, and it will be refused on every write until it is fixed`,
+          `OUTBOX_REFUSED topic=${topic} sqlstate=${sqlStateOf(err) ?? 'unknown'}: the row we write does not satisfy the policies, and it will be refused on every write until it is fixed`,
           { sqlState: sqlStateOf(err), cause: err }
         );
       }

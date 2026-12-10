@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { isOutboxWriteRefusal } from '@nexus/outbox';
+import { isOutboxWriteRefusal, withOutboxContext } from '@nexus/outbox';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import { TOPICS } from '@nexus/kafka';
@@ -70,7 +70,9 @@ async function emitPriceBookEvent(
     }).catch((err: unknown) => {
     // A refused row is a bug in what we wrote, not a broker blip: it must
     // not be logged and forgotten, because the event then never exists.
-    if (isOutboxWriteRefusal(err)) throw err;
+    if (isOutboxWriteRefusal(err)) {
+      throw withOutboxContext(err, { service: 'finance-service', model: 'PriceBookEntry', eventType: type });
+    }
     console.error('[pricebook.routes] outbox write failed', err);
   });
 }

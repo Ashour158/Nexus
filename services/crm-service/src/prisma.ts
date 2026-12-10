@@ -3,7 +3,7 @@ import { createPrismaClientWithReplicas } from '@nexus/service-utils/prisma-clie
 import { createTenantPrismaExtension } from '@nexus/service-utils/prisma-tenant';
 import { withFieldEncryption } from '@nexus/security';
 import { alsStore } from './request-context.js';
-import { OutboxPublisher, isOutboxWriteRefusal } from '@nexus/outbox';
+import { OutboxPublisher, isOutboxWriteRefusal, withOutboxContext } from '@nexus/outbox';
 import { TOPICS } from '@nexus/kafka';
 import { invalidateListCache, cachedEntityForModel } from './lib/read-cache.js';
 
@@ -105,7 +105,9 @@ export async function publishMutationEvent(
     // A refusal is the database rejecting the row we wrote, and it will
     // reject every write of that shape until it is fixed. Swallowing it here
     // is how the events stopped without anyone noticing.
-    if (isOutboxWriteRefusal(err)) throw err;
+    if (isOutboxWriteRefusal(err)) {
+      throw withOutboxContext(err, { service: 'crm-service', model, eventType });
+    }
     const requestId = alsStore.get('requestId') as string | undefined;
     console.error(`Failed to outbox ${eventType} event:`, err, { requestId, payload });
   }

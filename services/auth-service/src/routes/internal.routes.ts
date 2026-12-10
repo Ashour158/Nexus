@@ -15,17 +15,38 @@ import type { AuthPrisma } from '../prisma.js';
  */
 
 /**
- * Gate for the internal (docker-network-only) routes.
- *  - When `INTERNAL_SERVICE_TOKEN` IS configured → require an exact match (hardened).
- *  - When it is NOT configured (empty) → permit: these routes are not exposed
- *    through the public gateway, and requiring a token that no one is configured
- *    to send would 401 every internal caller (e.g. team-scope resolution),
- *    silently breaking cross-service features. Mirrors the "permissive when
- *    unconfigured" contract crm-service uses for its own internal routes.
+ * Gate for the internal (docker-network-only) routes: an exact match of the shared
+ * `x-service-token` against `INTERNAL_SERVICE_TOKEN`.
+ *
+ * FAILS CLOSED. An unset `INTERNAL_SERVICE_TOKEN` refuses every request to these routes.
+ * It used to `return true` in that case, on the reasoning that "these routes are not
+ * exposed through the public gateway, and requiring a token that no one is configured to
+ * send would 401 every internal caller". Both halves of that reasoning were wrong.
+ *
+ * What the permit branch exposed, exactly: packages/service-utils/src/server.ts only
+ * bypasses the global JWT preHandler for internal paths when the request carries a
+ * MATCHING service token, so with the token unset nothing is bypassed and the preHandler
+ * still demands a user JWT. This was therefore not unauthenticated access. It was worse in
+ * a quieter way: any authenticated tenant user's JWT satisfied the preHandler and then
+ * this helper returned true, so an ordinary user reached an internal surface designed to
+ * be service-only, with no service token at all. The reports route constrains its reads by
+ * the manager's own tenant, so this was not a raw cross-tenant read - say that plainly,
+ * because overstating it would be the same failure as the comment that understated it.
+ *
+ * When it bites: docker-compose.yml gives every service `${INTERNAL_SERVICE_TOKEN:-}`, so
+ * an environment file without that line yields an empty string and the branch is live.
+ * scripts/prod/secrets-init.sh writes the variable, so a host built that way was not
+ * exposed. A missing secret must look like a closed door, not an open one.
+ *
+ * The comment that used to sit here claimed this mirrored "the permissive when
+ * unconfigured contract crm-service uses for its own internal routes". crm-service's
+ * helper is `Boolean(expected && token === expected)`: it fails closed. A false claim of
+ * consistency with an existing pattern is what got this branch through review, which is
+ * why the claim is corrected here rather than deleted.
  */
-function verifyServiceToken(req: FastifyRequest): boolean {
+export function verifyServiceToken(req: FastifyRequest): boolean {
   const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  if (!expected) return true;
+  if (!expected) return false;
   return req.headers['x-service-token'] === expected;
 }
 

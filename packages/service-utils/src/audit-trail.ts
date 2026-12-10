@@ -29,9 +29,35 @@
  *
  * FAILURE MODE: publishing is asynchronous and bounded. An audit publish
  * failure NEVER fails the customer's request (losing a write because the audit
- * pipeline is down is worse than a gap in the trail), but it is logged loudly
- * and counted, and `dropped`/`failed` are exposed for a health check so the gap
- * is visible rather than silent.
+ * pipeline is down is worse than a gap in the trail), but it is logged and
+ * counted: `nexus_audit_events_total{outcome}` on /metrics carries published /
+ * failed / timed_out / dropped, and the `NexusAuditEventsLost` alert fires on
+ * any of the last three. That metric is the only trace of the gap, because the
+ * customer's request succeeded and the service still looks healthy.
+ *
+ * PAST `maxQueue` THE TRAIL IS LOSSY BY DESIGN. Once the queue holds maxQueue
+ * events, every further mutating request's audit event is DROPPED: counted as
+ * `outcome="dropped"`, logged at error, never retried and never backfilled into
+ * the trail later. That is the deliberate trade, not an oversight - memory stays
+ * bounded and the customer's write still succeeds, so a sustained broker outage
+ * leaves a hole in the audit record instead of taking the service down. Past that
+ * bound the only thing that limits the size of the hole is the outage itself.
+ *
+ * SHUTDOWN: `close()` flushes what is queued under the same per-publish
+ * deadline. Without it a deploy, a crash-loop restart or `docker stop` discards
+ * the queue silently - the same defect as a wedged drain, with a different
+ * trigger, on a path that fires on every deploy. Events that arrive after the
+ * flush starts cannot be published before the process exits; they are counted
+ * as dropped and logged at error rather than vanishing.
+ *
+ * KNOWN LIMIT: the wiring from the `onResponse` hook in server.ts to `record()`
+ * is untested, because `createService` builds its trail with no publisher
+ * injection point, so a hanging publisher cannot be stubbed through an HTTP
+ * test. Covering it means letting `createService` accept an `AuditPublisher`,
+ * which is a larger change than this path warrants. The class below is covered
+ * directly, and the shutdown hook is covered through
+ * `registerAuditTrailShutdown` - the same function `createService` calls - but
+ * the request-side hook remains pure delegation to `record()` with no test.
  */
 
 import { Kafka, logLevel, type Producer } from 'kafkajs';
@@ -183,6 +209,8 @@ export class AuditTrail {
   private readonly autoDrain: boolean;
   private readonly queue: AuditTrailEvent[] = [];
   private drainPromise: Promise<void> | null = null;
+  private closing = false;
+  private closingPromise: Promise<void> | null = null;
   private lastErrorLogAt = 0;
   private published = 0;
   private failed = 0;
@@ -202,6 +230,18 @@ export class AuditTrail {
   /** Enqueue an event. Never throws, never blocks the caller. */
   record(event: AuditTrailEvent): void {
     if (!this.enabled) return;
+    if (this.closing) {
+      // A shutdown flush is in progress or done: this event cannot reach the
+      // broker before the process exits, so it is a counted, logged loss rather
+      // than a silent one.
+      this.dropped += 1;
+      auditEventsTotal.inc({ outcome: 'dropped' });
+      this.logError('audit trail closed; dropping event', {
+        action: event.action,
+        dropped: this.dropped,
+      });
+      return;
+    }
     if (this.queue.length >= this.maxQueue) {
       this.dropped += 1;
       auditEventsTotal.inc({ outcome: 'dropped' });
@@ -230,6 +270,56 @@ export class AuditTrail {
       this.drainPromise = null;
     });
     return this.drainPromise;
+  }
+
+  /**
+   * Flush the queue and stop accepting new events.
+   *
+   * Registered on the service's `onClose` hook (see
+   * `registerAuditTrailShutdown`). Fastify awaits `onClose` hooks inside
+   * `close()`, and `startService` only reaches `process.exit(0)` after that
+   * resolves, so the flush is bounded by the per-publish deadline and not by
+   * the process exiting underneath it. The test suite pins that ordering: a
+   * fire-and-forget hook would leave the events queued and the counters at zero
+   * while the trail lost them.
+   *
+   * Events that arrive once the flush has started are counted as dropped and
+   * logged, because nothing can publish them before the process exits.
+   */
+  async close(): Promise<void> {
+    if (this.closingPromise) return this.closingPromise;
+    this.closing = true;
+    this.closingPromise = this.flushOnClose();
+    return this.closingPromise;
+  }
+
+  /** One shutdown flush: drain under the per-publish deadline, then account for the rest. */
+  private async flushOnClose(): Promise<void> {
+    const publishedBefore = this.published;
+    const failedBefore = this.failed;
+    await this.drain();
+
+    // A `record()` that landed between the drain's last queue check and the
+    // drain promise clearing is still in the queue and can no longer be
+    // published, so it is a drop like any other.
+    const leftover = this.queue.length;
+    if (leftover > 0) {
+      this.queue.length = 0;
+      this.dropped += leftover;
+      auditEventsTotal.inc({ outcome: 'dropped' }, leftover);
+    }
+
+    const flushed = this.published - publishedBefore;
+    const lost = this.failed - failedBefore + leftover;
+    if (lost > 0) {
+      // Deliberately not rate-limited: this is the last thing the process says
+      // about the trail, and a shutdown that lost audit events has to say so
+      // every time rather than fall inside the 30s log window.
+      this.logger.error?.(
+        { published: flushed, lost, dropped: this.dropped, timedOut: this.timedOut },
+        'audit trail shutdown flush: queued events could not be published'
+      );
+    }
   }
 
   private async runDrain(): Promise<void> {
@@ -314,6 +404,31 @@ export class AuditTrail {
 
 export function createAuditTrail(options: AuditTrailOptions = {}): AuditTrail {
   return new AuditTrail(options);
+}
+
+/**
+ * The slice of a Fastify instance this needs, so this module stays free of
+ * fastify types (it is imported by services that never touch Fastify directly).
+ */
+export interface CloseHookHost {
+  addHook(name: 'onClose', handler: () => Promise<void>): unknown;
+}
+
+/**
+ * Register the shutdown flush on a Fastify instance.
+ *
+ * A queue that is discarded at shutdown is the same defect as a wedged drain -
+ * the trail loses events with no count and no log - and this one fires on every
+ * deploy and every container restart. `createService` calls this once, next to
+ * the trail it creates.
+ */
+export function registerAuditTrailShutdown(
+  app: CloseHookHost,
+  trail: Pick<AuditTrail, 'close'>
+): void {
+  app.addHook('onClose', async () => {
+    await trail.close();
+  });
 }
 
 /** Audit publishing is on unless explicitly disabled. */

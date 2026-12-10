@@ -7,6 +7,18 @@
 #   NEXUS_VERIFY_ADMIN_DATABASE_URL=postgresql://user:pass@host:5432/postgres \
 #     scripts/verify-crm-isolation.sh
 #
+#   NEXUS_VERIFY_ADMIN_DATABASE_URL=... NEXUS_VERIFY_DROP_CHILD_POLICIES=1 \
+#     scripts/verify-crm-isolation.sh          # the negative control
+#
+# THE NEGATIVE CONTROL
+#   A green suite with the child-table policies installed does not show that the
+#   policies are what makes it green. NEXUS_VERIFY_DROP_CHILD_POLICIES=1 installs
+#   everything exactly as a normal run does, then drops the four policies the
+#   child-table slice adds, then runs the same suite and REQUIRES it to fail. A
+#   pass in that mode is the failure: it means the suite does not test the
+#   policies. The database is recreated at the start of every run, so there is
+#   nothing to restore afterwards - the next normal run is the restored state.
+#
 # The admin URL needs CREATE DATABASE and CREATE ROLE. Nothing here touches an
 # application database: it creates nexus_verify_isolation_crm and leaves it for
 # inspection.
@@ -45,6 +57,7 @@ cd "$ROOT"
 PRISMA="node ${ROOT}/node_modules/.pnpm/prisma@5.22.0/node_modules/prisma/build/index.js"
 VITEST="node ${ROOT}/node_modules/.pnpm/vitest@1.6.1_@types+node@20.19.39_jsdom@24.1.0_terser@5.46.2/node_modules/vitest/vitest.mjs"
 TSC="node ${ROOT}/node_modules/typescript/bin/tsc"
+CONTROL="${NEXUS_VERIFY_DROP_CHILD_POLICIES:-0}"
 DB=nexus_verify_isolation_crm
 APP_ROLE=nexus_isolation_probe
 APP_PASSWORD=probe-password
@@ -66,11 +79,29 @@ say "building the crm schema from the datamodel (see the header: the chain canno
 CRM_DATABASE_URL="$DB_URL" $PRISMA db push \
   --schema services/crm-service/prisma/schema.prisma --skip-generate --accept-data-loss >/dev/null
 
-say "installing the platform policies, then this slice's policy"
+say "installing the platform policies, then the crm policy migrations"
 psql "$DB_URL" -q -v ON_ERROR_STOP=1 \
   -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
-psql "$DB_URL" -q -v ON_ERROR_STOP=1 \
-  -f services/crm-service/prisma/migrations/20261211140000_deal_room_public_slug/migration.sql >/dev/null
+# In order: the deal-room link first (it is the earlier migration), then the
+# child tables that inherit their tenant through their parent.
+for migration in \
+  services/crm-service/prisma/migrations/20261211140000_deal_room_public_slug/migration.sql \
+  services/crm-service/prisma/migrations/20261211170000_child_tables_inherit_tenant/migration.sql; do
+  [ -f "$migration" ] || { printf 'missing migration: %s\n' "$migration" >&2; exit 1; }
+  psql "$DB_URL" -q -v ON_ERROR_STOP=1 -f "$migration" >/dev/null
+done
+
+if [ "$CONTROL" = "1" ]; then
+  say "CONTROL: dropping the four child-table policies the slice adds"
+  # By name, so a renamed policy fails this control loudly instead of silently
+  # leaving the thing it was supposed to remove in place.
+  psql "$DB_URL" -q -v ON_ERROR_STOP=1 <<'SQL'
+DROP POLICY IF EXISTS tenant_isolation_via_parent ON "ContactAddress";
+DROP POLICY IF EXISTS tenant_isolation_via_parent ON "ContactEmail";
+DROP POLICY IF EXISTS tenant_isolation_via_parent ON "EmailMessage";
+DROP POLICY IF EXISTS tenant_isolation_via_parent ON "DuplicateRecord";
+SQL
+fi
 
 say "creating the non-owner role and granting it"
 psql "$DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
@@ -92,6 +123,24 @@ CRM_DATABASE_URL="$DB_URL" $PRISMA generate \
   exit 1
 }
 
+say "checking this is a tree whose packages were not already built"
+# A run on a warm tree proves the policies but cannot prove the build, and the
+# difference matters: a shared harness that silently reused another tree's dist
+# made every proof of it look like it had checked something it had not. Fail
+# loudly instead, and let a deliberate policies-only run opt in.
+warm=0
+for pkg in shared-types service-utils kafka validation domain-core; do
+  [ -d "packages/$pkg/dist" ] && warm=1
+done
+if [ "$warm" = "1" ]; then
+  if [ "${NEXUS_VERIFY_ALLOW_WARM_TREE:-0}" != "1" ]; then
+    printf 'error: packages/*/dist already exists, so this run cannot prove a from-scratch build.\n' >&2
+    printf '       run this on a clean checkout, or set NEXUS_VERIFY_ALLOW_WARM_TREE=1 to verify policies only.\n' >&2
+    exit 1
+  fi
+  printf 'warning: packages were already built; this run proves the policies, not the build\n' >&2
+fi
+
 say "building the packages the suite imports"
 # Order matters: kafka imports @nexus/service-utils/request-context, so the
 # helper package has to be built before it. The loop reports the compiler's own
@@ -108,6 +157,28 @@ done
 say "database: contacts on the authenticated routes, and the public deal room"
 export CRM_TEST_ISOLATION_DATABASE_URL="$DB_URL"
 export CRM_TEST_ISOLATION_APP_DATABASE_URL="$APP_URL"
-(cd services/crm-service && $VITEST run src/__tests__/tenant-isolation.test.ts)
+suite_out=/tmp/crm-isolation-suite.out
+set +e
+(cd services/crm-service && $VITEST run src/__tests__/tenant-isolation.test.ts) >"$suite_out" 2>&1
+suite_status=$?
+set -e
+grep -vE 'ioredis|^\s+at ' "$suite_out" | tail -30
+
+if [ "$CONTROL" = "1" ]; then
+  if [ "$suite_status" -eq 0 ]; then
+    printf '\nCONTROL FAILED: the suite passed with the four child-table policies dropped.\n' >&2
+    printf 'That means it does not test them, and a green run in the normal mode proves nothing.\n' >&2
+    exit 1
+  fi
+  printf '\nCONTROL OK: the suite failed with the four policies dropped, as it must.\n'
+  printf 'The failures it reported:\n'
+  grep -E 'FAIL |AssertionError|×' "$suite_out" | head -12
+  exit 0
+fi
+
+[ "$suite_status" -eq 0 ] || {
+  printf '\ncrm isolation suite failed (exit %s)\n' "$suite_status" >&2
+  exit "$suite_status"
+}
 
 say "crm isolation suite passed"

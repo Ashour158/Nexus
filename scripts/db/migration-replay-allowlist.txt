@@ -32,19 +32,11 @@
 #   datamodel-drift       The chain builds, but the database and the datamodel
 #                         disagree. Fix: a new migration, never a deletion.
 #
-# allowlist-count: 11
+# allowlist-count: 3
 
 # ─── duplicate-baseline ─────────────────────────────────────────────────────
-activities-service|duplicate-baseline|0_init|in-stack|type ActivityType already exists; delete 0_init
-blueprint-service|duplicate-baseline|20260423160000_init_blueprint|in-stack|relation Playbook already exists; 00000000000000_init is canonical here too, so delete 20260423160000_init_blueprint
-deals-service|duplicate-baseline|0_init|not-in-stack|type DealStatus already exists; decommissioned, deal authority is crm-service, do not repair
 document-service|duplicate-baseline|0_init|in-stack|relation Document already exists; delete 0_init
 email-sync-service|duplicate-baseline|0_init|in-stack|relation EmailConnection already exists; delete 0_init
-incentive-service|duplicate-baseline|0_init|in-stack|type ContestMetric already exists; delete 0_init
-integration-service|duplicate-baseline|20260423150000_init_integration|in-stack|type DeliveryStatus already exists; delete 20260423150000_init_integration
-leads-service|duplicate-baseline|0_init|not-in-stack|type LeadSource already exists; decommissioned, lead authority is crm-service, do not repair
-notification-service|duplicate-baseline|0_init|in-stack|relation Notification already exists; delete 0_init
-quotes-service|duplicate-baseline|0_init|not-in-stack|type QuoteStatus already exists; decommissioned, quote authority is finance-service, do not repair
 storage-service|duplicate-baseline|0_init|in-stack|relation FileAttachment already exists; delete 0_init
 
 # ─── superseded-migration ───────────────────────────────────────────────────

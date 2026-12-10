@@ -76,8 +76,6 @@ const UNPOLICIED_ON_PURPOSE: Record<string, string> = {
   _prisma_migrations: 'migration bookkeeping, written by the migration runner as the owner',
   UserRole:
     'fifth table of the five-table pass; it follows with the rest of that pass (see the note in 20261211170000)',
-  outbox_messages:
-    'legacy snake_case outbox table from 20260428200000, superseded by "OutboxMessage"; nothing reads or writes it',
 };
 
 /**

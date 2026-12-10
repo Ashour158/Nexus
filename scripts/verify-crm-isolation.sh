@@ -66,11 +66,17 @@ say "building the crm schema from the datamodel (see the header: the chain canno
 CRM_DATABASE_URL="$DB_URL" $PRISMA db push \
   --schema services/crm-service/prisma/schema.prisma --skip-generate --accept-data-loss >/dev/null
 
-say "installing the platform policies, then this slice's policy"
+say "installing the platform policies, then the crm policy migrations"
 psql "$DB_URL" -q -v ON_ERROR_STOP=1 \
   -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
-psql "$DB_URL" -q -v ON_ERROR_STOP=1 \
-  -f services/crm-service/prisma/migrations/20261211140000_deal_room_public_slug/migration.sql >/dev/null
+# In order: the deal-room link first (it is the earlier migration), then the
+# child tables that inherit their tenant through their parent.
+for migration in \
+  services/crm-service/prisma/migrations/20261211140000_deal_room_public_slug/migration.sql \
+  services/crm-service/prisma/migrations/20261211170000_child_tables_inherit_tenant/migration.sql; do
+  [ -f "$migration" ] || { printf 'missing migration: %s\n' "$migration" >&2; exit 1; }
+  psql "$DB_URL" -q -v ON_ERROR_STOP=1 -f "$migration" >/dev/null
+done
 
 say "creating the non-owner role and granting it"
 psql "$DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
@@ -91,6 +97,24 @@ CRM_DATABASE_URL="$DB_URL" $PRISMA generate \
   printf 'no Prisma client at node_modules/.prisma/crm-client; run pnpm install && pnpm db:generate\n' >&2
   exit 1
 }
+
+say "checking this is a tree whose packages were not already built"
+# A run on a warm tree proves the policies but cannot prove the build, and the
+# difference matters: a shared harness that silently reused another tree's dist
+# made every proof of it look like it had checked something it had not. Fail
+# loudly instead, and let a deliberate policies-only run opt in.
+warm=0
+for pkg in shared-types service-utils kafka validation domain-core; do
+  [ -d "packages/$pkg/dist" ] && warm=1
+done
+if [ "$warm" = "1" ]; then
+  if [ "${NEXUS_VERIFY_ALLOW_WARM_TREE:-0}" != "1" ]; then
+    printf 'error: packages/*/dist already exists, so this run cannot prove a from-scratch build.\n' >&2
+    printf '       run this on a clean checkout, or set NEXUS_VERIFY_ALLOW_WARM_TREE=1 to verify policies only.\n' >&2
+    exit 1
+  fi
+  printf 'warning: packages were already built; this run proves the policies, not the build\n' >&2
+fi
 
 say "building the packages the suite imports"
 # Order matters: kafka imports @nexus/service-utils/request-context, so the

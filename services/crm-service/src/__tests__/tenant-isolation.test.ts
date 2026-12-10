@@ -256,6 +256,212 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
     expect(rows).toEqual([]);
   });
 
+  // ── the child tables, which carry no tenant of their own ─────────────────
+  // Four tables have no tenantId column: ContactAddress, ContactEmail (through
+  // contactId), EmailMessage (through threadId) and DuplicateRecord (through
+  // groupId). The catalog-derived loop only polices tables that HAVE a tenant
+  // column, so before 20261211170000 these four had no policy and no row level
+  // security at all, and the app role read every tenant's rows. Each case below
+  // seeds a row for both tenants as the owner, then reads as the non-owner role
+  // with tenant-a bound.
+
+  type ChildSpec = {
+    table: string;
+    /** Inserts one row for `tenantId` as the owner. */
+    seed: (tenantId: string) => Promise<void>;
+    /** A value only the seeded row for that tenant carries. */
+    marker: (tenantId: string) => string;
+    /** The column the marker lives in. */
+    column: string;
+  };
+
+  async function seedParentContact(tenantId: string, tag: string) {
+    const ownerId = `c${randomBytes(9).toString('hex')}`;
+    const account = await owner.account.create({
+      data: { tenantId, ownerId, name: `Account ${tag}` } as never,
+    });
+    return owner.contact.create({
+      data: {
+        tenantId,
+        ownerId,
+        accountId: account.id,
+        firstName: `First ${tag}`,
+        lastName: `Last ${tag}`,
+      } as never,
+    });
+  }
+
+  const childSpecs: ChildSpec[] = [
+    {
+      table: 'ContactEmail',
+      column: 'email',
+      marker: (t) => `${t}@address.example`,
+      seed: async (tenantId) => {
+        const contact = await seedParentContact(tenantId, `mail-${tenantId}`);
+        await owner.contactEmail.create({
+          data: { contactId: contact.id, email: `${tenantId}@address.example` } as never,
+        });
+      },
+    },
+    {
+      table: 'ContactAddress',
+      column: 'street',
+      marker: (t) => `Street of ${t}`,
+      seed: async (tenantId) => {
+        const contact = await seedParentContact(tenantId, `addr-${tenantId}`);
+        await owner.contactAddress.create({
+          data: { contactId: contact.id, street: `Street of ${tenantId}` } as never,
+        });
+      },
+    },
+    {
+      table: 'EmailMessage',
+      column: 'subject',
+      marker: (t) => `Subject ${t}`,
+      seed: async (tenantId) => {
+        const thread = await owner.emailThread.create({
+          data: {
+            tenantId,
+            externalId: `ext-${tenantId}-${randomBytes(4).toString('hex')}`,
+            subject: `Thread ${tenantId}`,
+            provider: 'gmail',
+          } as never,
+        });
+        await owner.emailMessage.create({
+          data: {
+            threadId: thread.id,
+            externalId: `msg-${tenantId}-${randomBytes(4).toString('hex')}`,
+            fromEmail: `from-${tenantId}@example.com`,
+            toEmails: [`to-${tenantId}@example.com`],
+            ccEmails: [],
+            subject: `Subject ${tenantId}`,
+            sentAt: new Date('2026-12-01T00:00:00Z'),
+            direction: 'inbound',
+          } as never,
+        });
+      },
+    },
+    {
+      table: 'DuplicateRecord',
+      column: 'recordId',
+      marker: (t) => `record-${t}`,
+      seed: async (tenantId) => {
+        const group = await owner.duplicateGroup.create({
+          data: { tenantId, entityType: 'contact' } as never,
+        });
+        await owner.duplicateRecord.create({
+          data: { groupId: group.id, recordId: `record-${tenantId}`, score: 0.9 } as never,
+        });
+      },
+    },
+  ];
+
+  for (const spec of childSpecs) {
+    it(`admits only the current tenant's rows in ${spec.table}, and nothing with no tenant bound`, async () => {
+      await spec.seed('tenant-a');
+      await spec.seed('tenant-b');
+
+      // No tenant bound: the parent's policy admits nothing, so the derived
+      // policy admits nothing. This is the control that fails if the policy is
+      // dropped, because the table then has no row level security at all.
+      // Columns are quoted: these tables use camelCase column names, and an
+      // unquoted identifier folds to lower case and does not exist.
+      const unbound = await appClient.$queryRawUnsafe<unknown[]>(
+        `SELECT "${spec.column}" AS value FROM "${spec.table}"`
+      );
+      expect(unbound).toEqual([]);
+
+      // tenant-a bound: exactly its own row, and not tenant-b's.
+      const bound = await appClient.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SELECT set_config('app.current_tenant_id', $1, true)`, 'tenant-a');
+        return tx.$queryRawUnsafe<{ value: string }[]>(
+          `SELECT "${spec.column}" AS value FROM "${spec.table}"`
+        );
+      });
+      const seen = bound.map((row) => row.value);
+      expect(seen).toEqual([spec.marker('tenant-a')]);
+      expect(seen).not.toContain(spec.marker('tenant-b'));
+    });
+  }
+
+  it('THE MEASURED CASE: a tenant-b ContactEmail row is invisible to tenant-a', async () => {
+    // The exact read that returned 1 before 20261211170000 and returns 0 after
+    // it: tenant-a bound, one tenant-b row seeded, count of the child table.
+    // Kept as its own case because it is the acceptance test.
+    await childSpecs[0].seed('tenant-b');
+    const rows = await appClient.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(`SELECT set_config('app.current_tenant_id', $1, true)`, 'tenant-a');
+      return tx.$queryRawUnsafe<{ n: bigint }[]>('SELECT count(*)::bigint AS n FROM "ContactEmail"');
+    });
+    expect(Number(rows[0].n)).toBe(0);
+  });
+
+  it('writes a child row for the current tenant and refuses one for another', async () => {
+    // Enabling RLS without a write policy would have denied every INSERT on
+    // these tables, so the policy is FOR ALL and this proves both halves: the
+    // insert under a bound tenant succeeds, and an insert pointing at another
+    // tenant's parent is refused by WITH CHECK.
+    const contactA = await seedParentContact('tenant-a', 'write-a');
+    const contactB = await seedParentContact('tenant-b', 'write-b');
+
+    const insert = (contactId: string, email: string) =>
+      appClient.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SELECT set_config('app.current_tenant_id', $1, true)`, 'tenant-a');
+        return tx.$executeRawUnsafe(
+          `INSERT INTO "ContactEmail" (id, "contactId", email, label, "isPrimary", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, 'work', false, now(), now())`,
+          `c${randomBytes(9).toString('hex')}`,
+          contactId,
+          email
+        );
+      });
+
+    expect(await insert(contactA.id, 'own@address.example')).toBe(1);
+    await expect(insert(contactB.id, 'other@address.example')).rejects.toThrow();
+  });
+
+  it('THE GUARD: every table carries its own tenant policy, derives one, or is named with a reason', async () => {
+    // Two defect shapes are checked, because both have shipped tonight:
+    //   1. a policy exists but row level security was never enabled on the
+    //      table, so the policy is never consulted and protects nothing;
+    //   2. a table has no tenantId column, so the catalog loop neither makes a
+    //      policy nor enables RLS - the four child tables were this shape.
+    // The allowlist is what makes the check useful: an entry is a decision
+    // someone wrote down, and a missing entry is an oversight.
+    const allowlist: Record<string, string> = {
+      // Intentionally empty: every table in this schema now either carries
+      // tenant_isolation or derives one through its parent. Add an entry only
+      // with the reason the table needs neither.
+    };
+
+    const rows = await owner.$queryRawUnsafe<
+      { name: string; rls: boolean; policies: bigint; has_tenant: boolean }[]
+    >(`
+      SELECT c.relname AS name,
+             c.relrowsecurity AS rls,
+             (SELECT count(*)::bigint FROM pg_policies p
+               WHERE p.schemaname = 'public' AND p.tablename = c.relname) AS policies,
+             EXISTS (SELECT 1 FROM information_schema.columns col
+                      WHERE col.table_schema = 'public' AND col.table_name = c.relname
+                        AND col.column_name = 'tenantId') AS has_tenant
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public' AND c.relkind = 'r'
+         AND c.relname <> '_prisma_migrations'
+       ORDER BY c.relname
+    `);
+
+    expect(rows.length).toBeGreaterThan(50);
+
+    const policyWithoutRls = rows.filter((r) => Number(r.policies) > 0 && !r.rls).map((r) => r.name);
+    expect(policyWithoutRls, 'tables with a policy but row level security off').toEqual([]);
+
+    const unexplained = rows
+      .filter((r) => Number(r.policies) === 0 && allowlist[r.name] === undefined)
+      .map((r) => r.name);
+    expect(unexplained, 'tables with no policy and no allowlist entry').toEqual([]);
+  });
+
   it("keeps tenant A's contact out of tenant B and tenant B's out of tenant A, through the routes", async () => {
     const accountA = await seedAccount('tenant-a', cuid());
     const accountB = await seedAccount('tenant-b', cuid());

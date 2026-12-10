@@ -1,0 +1,16 @@
+{
+  "name": "@nexus/api-contract",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OpenAPI contracts for the public service surfaces, checked against the routes each service actually registers.",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.5.3",
+    "vitest": "^1.6.0",
+    "@types/node": "^20.0.0"
+  }
+}

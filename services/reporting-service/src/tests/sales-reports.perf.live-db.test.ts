@@ -11,8 +11,9 @@ import type { SalesReportParams } from '../lib/crm-read/types.js';
 /**
  * Volume check for the report SQL.
  *
- * Skipped unless CRM_REPORTING_BENCH_URL points at a database it may write to
- * (it creates and drops its own tables). Seeds a tenant with 100k deals and
+ * Needs CRM_REPORTING_BENCH_URL pointing at a database it may write to (it
+ * creates and drops its own tables). Run it with `pnpm test:live`, not with
+ * the default suite - see the note in sales-reports.integration.live-db.test.ts. Seeds a tenant with 100k deals and
  * 300k activities, then times every report query before and after the indexes
  * in prisma/crm-read/indexes.sql, which also proves that file applies cleanly.
  */

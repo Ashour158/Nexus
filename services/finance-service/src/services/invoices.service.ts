@@ -452,7 +452,7 @@ export function createInvoicesService(
         );
       }
 
-      const { payment, updated, isNew } = await prisma.$transaction(async (tx) => {
+      const { payment } = await prisma.$transaction(async (tx) => {
         // Idempotency: a retried request carrying the same external payment
         // reference must not record a SECOND payment (transport retries, a
         // double-clicked "mark paid"). If a prior COMPLETED payment already

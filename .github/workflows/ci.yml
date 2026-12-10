@@ -276,6 +276,9 @@ jobs:
           NEXUS_COMPOSE_PROFILE="${NEXUS_COMPOSE_PROFILE:-prod}"
           docker compose "${NEXUS_TARGET_COMPOSE_FILES[@]}" --profile "$NEXUS_COMPOSE_PROFILE" config -q
 
+      - name: Render the cold-start gate configuration
+        run: bash scripts/ci/cold-start-gate.sh --tag "$GITHUB_SHA" --check-config
+
       # A literal fallback secret in a workflow file is a secret everyone can
       # read. Generate one per run instead, and still prefer a real repository
       # secret when one is configured.
@@ -955,6 +958,7 @@ jobs:
             "https://ghcr.io/token?service=ghcr.io&scope=repository:${{ steps.ns.outputs.owner }}/nexus-web:pull" | jq -r .token)
           HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
             -H "Authorization: Bearer $TOKEN" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
             "https://ghcr.io/v2/${{ steps.ns.outputs.owner }}/nexus-web/manifests/${{ github.sha }}")
           if [ "$HTTP_CODE" != "200" ]; then
             echo "❌ Image manifest check failed with HTTP $HTTP_CODE"

@@ -1,4 +1,4 @@
-import { NotFoundError } from '@nexus/service-utils';
+import { BusinessRuleError, NotFoundError } from '@nexus/service-utils';
 import { TOPICS } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
 import type { NotificationProducer } from '../engine/types.js';
@@ -11,6 +11,9 @@ import {
   type AutomationAction,
 } from '../engine/automation-actions.js';
 import { ActionHttpError } from '../engine/nodes/action.node.js';
+import { assertSameTenant, authorizeAction, type ExecutionActor } from '../engine/authorization.js';
+import { createRunLog, type RunLog } from './run-log.js';
+import { validateScheduledRule } from './rule-schedule.js';
 import {
   enqueueDelayedActions,
   scheduleDateTriggers,
@@ -321,6 +324,12 @@ export const TRIGGER_TYPES = [
     label: 'Scheduled / delayed',
     description: 'Fire follow-up actions a fixed delay after the trigger event.',
   },
+  {
+    value: 'schedule',
+    label: 'On a schedule',
+    description: 'Run on a recurring schedule (for example every weekday at 09:00), with no record needed.',
+    config: { schedule: { cron: 'minute hour day-of-month month day-of-week', timezone: 'IANA zone' } },
+  },
 ] as const;
 
 /**
@@ -484,7 +493,7 @@ export interface AutomationRuleInput {
   description?: string;
   module: string;
   triggerEvent: string;
-  triggerType?: 'record_action' | 'field_update' | 'date_time' | 'scheduled';
+  triggerType?: 'record_action' | 'field_update' | 'date_time' | 'scheduled' | 'schedule';
   triggerConfig?: Record<string, unknown>;
   conditions?: RuleCondition[];
   actions?: AutomationAction[];
@@ -522,8 +531,34 @@ function ruleSnapshot(rule: {
 
 export function createAutomationRulesService(
   prisma: WorkflowPrisma,
-  producer?: NotificationProducer
+  producer?: NotificationProducer,
+  opts?: { logger?: { warn: (obj: unknown, msg?: string) => void } }
 ) {
+  /** Readable per-run timeline (see services/run-log.ts). Best-effort, never throws. */
+  const runLog: RunLog = createRunLog(prisma as never, { logger: opts?.logger });
+
+  /** Append one entry to a rule run's readable log. */
+  function logRun(
+    tenantId: string,
+    runId: string,
+    level: 'INFO' | 'WARN' | 'ERROR',
+    step: string,
+    message: string,
+    extra?: { data?: unknown; durationMs?: number; error?: string }
+  ): Promise<void> {
+    return runLog.write({
+      tenantId,
+      runKind: 'automation_rule_run',
+      runId,
+      level,
+      step,
+      message,
+      data: extra?.data,
+      durationMs: extra?.durationMs,
+      error: extra?.error,
+    });
+  }
+
   /** Append a monotonic version snapshot of `rule` within a transaction. */
   async function writeVersion(
     tx: {
@@ -581,6 +616,18 @@ export function createAutomationRulesService(
     },
 
     async create(tenantId: string, createdBy: string, data: AutomationRuleInput) {
+      // A recurring-schedule rule is validated here, not only in the route, so the
+      // scheduler can never pick up a rule with an unusable cron expression.
+      const scheduleCheck = validateScheduledRule({
+        triggerType: data.triggerType,
+        triggerConfig: data.triggerConfig,
+        conditions: data.conditions,
+        actions: data.actions,
+      });
+      if (scheduleCheck.errors.length > 0) {
+        throw new BusinessRuleError(scheduleCheck.errors.join(' '), { errors: scheduleCheck.errors });
+      }
+
       // Rule + its first version (v1) written atomically so history always exists.
       const created = await prisma.$transaction(async (tx: any) => {
         const rule = await tx.automationRule.create({
@@ -597,6 +644,7 @@ export function createAutomationRulesService(
             actions: (data.actions ?? []) as object,
             scheduledActions: (data.scheduledActions ?? []) as object,
             isActive: data.isActive ?? true,
+            nextRunAt: scheduleCheck.nextRunAt ?? null,
           },
         });
         if (data.dateTriggers && data.dateTriggers.length > 0) {
@@ -625,7 +673,31 @@ export function createAutomationRulesService(
       data: Partial<AutomationRuleInput>,
       actor = 'system'
     ) {
-      await this.get(tenantId, id);
+      const existing = await this.get(tenantId, id);
+
+      // Validate the rule as it will exist AFTER this patch: a PATCH that only
+      // changes the cron still has to be checked against the stored triggerType,
+      // and switching a rule TO 'schedule' has to be checked against its stored
+      // conditions.
+      const nextTriggerType = data.triggerType ?? (existing.triggerType as string);
+      const scheduleCheck = validateScheduledRule({
+        triggerType: nextTriggerType,
+        triggerConfig: data.triggerConfig ?? existing.triggerConfig,
+        conditions: data.conditions ?? existing.conditions,
+        actions: data.actions ?? existing.actions,
+      });
+      if (scheduleCheck.errors.length > 0) {
+        throw new BusinessRuleError(scheduleCheck.errors.join(' '), { errors: scheduleCheck.errors });
+      }
+      // nextRunAt is recomputed whenever the schedule changes, and cleared when a
+      // rule stops being schedule-driven, so the scheduler never fires a stale one.
+      const nextRunAtUpdate =
+        nextTriggerType === 'schedule'
+          ? { nextRunAt: scheduleCheck.nextRunAt ?? null }
+          : data.triggerType !== undefined || data.triggerConfig !== undefined
+            ? { nextRunAt: null }
+            : {};
+
       // Update the rule and snapshot the resulting state (AU-3 versioning) so the
       // pre-edit state remains recoverable via rollback.
       const updated = await prisma.$transaction(async (tx: any) => {
@@ -642,6 +714,7 @@ export function createAutomationRulesService(
             ...(data.actions !== undefined ? { actions: data.actions as object } : {}),
             ...(data.scheduledActions !== undefined ? { scheduledActions: data.scheduledActions as object } : {}),
             ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
+            ...nextRunAtUpdate,
           },
         });
         // Date triggers are authored as part of the rule: replace the whole set
@@ -837,6 +910,8 @@ export function createAutomationRulesService(
       payload: Record<string, unknown>;
       causationDepth?: number;
       rootEventId?: string;
+      /** Who this run acts as. Omitted for a domain-event trigger (the platform). */
+      actor?: ExecutionActor;
     }): Promise<void> {
       const causationDepth = input.causationDepth ?? 0;
       const rootEventId = input.rootEventId ?? input.eventId;
@@ -860,7 +935,22 @@ export function createAutomationRulesService(
         );
         for (const rule of rules) {
           if (!evaluateConditions(rule.conditions, input.payload)) continue;
-          await this.recordSkip(input.tenantId, rule.id, input.eventId, `loop_guard: depth ${causationDepth} >= ${MAX_CAUSATION_DEPTH}`);
+          const skippedRunId = await this.recordSkip(
+            input.tenantId,
+            rule.id,
+            input.eventId,
+            `loop_guard: depth ${causationDepth} >= ${MAX_CAUSATION_DEPTH}`
+          );
+          if (skippedRunId) {
+            await logRun(
+              input.tenantId,
+              skippedRunId,
+              'WARN',
+              'loop_guard',
+              `Not run: this event is ${causationDepth} steps into a chain started by ${rootEventId}, and the limit is ${MAX_CAUSATION_DEPTH}. This is the guard that stops a rule from re-triggering itself.`,
+              { data: { triggerEvent: input.triggerEvent, causationDepth, rootEventId } }
+            );
+          }
         }
         await this.emitSignal(input.tenantId, 'automation.loop_guard.tripped', {
           triggerEvent: input.triggerEvent,
@@ -907,7 +997,17 @@ export function createAutomationRulesService(
           // AU-5 per-tenant rate cap. Over budget ⇒ skip (recorded), never DLQ.
           if (!tryAcquireTenantBudget(input.tenantId)) {
             console.warn(`[automation] tenant ${input.tenantId} rate cap hit — skipping rule ${rule.id}`);
-            await this.recordSkip(input.tenantId, rule.id, input.eventId, 'rate_cap');
+            const skippedRunId = await this.recordSkip(input.tenantId, rule.id, input.eventId, 'rate_cap');
+            if (skippedRunId) {
+              await logRun(
+                input.tenantId,
+                skippedRunId,
+                'WARN',
+                'rate_cap',
+                `Not run: this tenant has already run ${TENANT_RATE_MAX} rule actions in the last ${Math.round(TENANT_RATE_WINDOW_MS / 1000)} seconds.`,
+                { data: { triggerEvent: input.triggerEvent, limit: TENANT_RATE_MAX } }
+              );
+            }
             await this.emitSignal(input.tenantId, 'automation.rate_cap.tripped', {
               ruleId: rule.id,
               triggerEvent: input.triggerEvent,
@@ -944,6 +1044,28 @@ export function createAutomationRulesService(
             }
           }
 
+          // Record WHY this rule fired, condition by condition. This is the entry
+          // an operator reads to answer "why did my rule run on this record?".
+          const conditionList = Array.isArray(rule.conditions)
+            ? (rule.conditions as unknown as RuleCondition[])
+            : [];
+          const conditionDetail = conditionList.map((c) => ({
+            field: c?.field,
+            operator: c?.operator,
+            value: c?.value,
+            matched: evaluateCondition(c, input.payload),
+          }));
+          await logRun(
+            input.tenantId,
+            runId,
+            'INFO',
+            'conditions',
+            conditionList.length === 0
+              ? 'No conditions to check, so the rule applies to every matching event.'
+              : `Matched all ${conditionList.length} condition${conditionList.length === 1 ? '' : 's'}.`,
+            { data: { triggerEvent: input.triggerEvent, conditions: conditionDetail } }
+          );
+
           const outcome = await this.executeRule(
             rule.id,
             runId,
@@ -952,7 +1074,9 @@ export function createAutomationRulesService(
             rule.actions,
             input.payload,
             causationDepth,
-            rootEventId
+            rootEventId,
+            input.actor,
+            input.module
           );
           if (outcome.hadTransientFailure) {
             transientFailures.push(rule.id);
@@ -986,16 +1110,18 @@ export function createAutomationRulesService(
       }
     },
 
-    /** Record a non-executed outcome (loop guard / rate cap) for audit. Best-effort. */
-    async recordSkip(tenantId: string, ruleId: string, eventId: string, reason: string): Promise<void> {
+    /** Record a non-executed outcome (loop guard / rate cap) for audit. Best-effort. Returns the run row id. */
+    async recordSkip(tenantId: string, ruleId: string, eventId: string, reason: string): Promise<string | null> {
       try {
-        await prisma.automationRuleRun.upsert({
+        const row = await prisma.automationRuleRun.upsert({
           where: { ruleId_eventId: { ruleId, eventId } },
           create: { tenantId, ruleId, eventId, status: 'SKIPPED', error: reason },
           update: {}, // never override a real outcome for the same (rule,event)
         });
+        return row?.id ?? null;
       } catch (err) {
         console.error(`[automation] recordSkip failed for rule ${ruleId}:`, err);
+        return null;
       }
     },
 
@@ -1012,6 +1138,9 @@ export function createAutomationRulesService(
     /**
      * Execute a matched rule's actions sequentially and finalise its run row.
      * Returns whether any action failed *transiently* (→ event retained for DLQ).
+     *
+     * Every action is authorized before it runs (engine/authorization.ts) and every
+     * outcome — allowed, refused, failed — lands in the run's readable log.
      */
     async executeRule(
       ruleId: string,
@@ -1021,34 +1150,94 @@ export function createAutomationRulesService(
       actionsJson: unknown,
       payload: Record<string, unknown>,
       causationDepth = 0,
-      rootEventId?: string
+      rootEventId?: string,
+      actor?: ExecutionActor,
+      module?: string
     ): Promise<{ status: string; hadTransientFailure: boolean }> {
+      // Tenant boundary, checked before any effect: if the payload claims a
+      // different tenant than the run is bound to, refuse the whole run loudly
+      // rather than writing into the wrong tenant.
+      if (typeof payload.tenantId === 'string') {
+        assertSameTenant(tenantId, payload.tenantId);
+      }
+
       const actions = Array.isArray(actionsJson) ? (actionsJson as AutomationAction[]) : [];
       const ctx = buildRuleExecutionContext(tenantId, ruleId, eventId, payload, producer, {
         causationDepth,
         rootEventId: rootEventId ?? eventId,
+        actor,
       });
       const errors: string[] = [];
       let executed = 0;
       let hadTransientFailure = false;
 
+      await logRun(
+        tenantId,
+        runId,
+        'INFO',
+        'start',
+        `Run started with ${actions.length} action${actions.length === 1 ? '' : 's'}.`,
+        {
+          data: {
+            eventId,
+            module,
+            causationDepth,
+            actor: actor ? `${actor.kind}:${actor.userId ?? 'service'}` : 'service',
+          },
+        }
+      );
+
       for (let i = 0; i < actions.length; i++) {
         const action = actions[i];
+        const step = `action[${i}]:${action?.type ?? 'unknown'}`;
+
         if (!action || !isSupportedActionType(action.type)) {
+          const message = `Action ${i} has unsupported type "${action?.type}". It was not run.`;
           errors.push(`action[${i}]: unsupported type "${action?.type}"`); // permanent
+          await logRun(tenantId, runId, 'ERROR', step, message, { error: 'unsupported_action_type' });
           continue;
         }
+
+        // Role boundary: refuse before the effect, and say why in the log.
+        const decision = authorizeAction({ actionType: action.type, module, actor });
+        if (!decision.allowed) {
+          errors.push(`action[${i}] (${action.type}): ${decision.reason}`);
+          await logRun(tenantId, runId, 'WARN', step, decision.reason, {
+            data: { permission: decision.permission },
+          });
+          continue;
+        }
+
+        const startedAt = Date.now();
         try {
-          await executeAutomationAction(action, ctx, i);
+          const result = await executeAutomationAction(action, ctx, i);
           executed++;
+          await logRun(tenantId, runId, 'INFO', step, 'Action completed.', {
+            data: result.output,
+            durationMs: Date.now() - startedAt,
+          });
         } catch (err) {
-          errors.push(`action[${i}] (${action.type}): ${err instanceof Error ? err.message : String(err)}`);
+          const message = err instanceof Error ? err.message : String(err);
+          errors.push(`action[${i}] (${action.type}): ${message}`);
           if (isTransientError(err)) hadTransientFailure = true;
+          await logRun(tenantId, runId, 'ERROR', step, 'Action failed.', {
+            durationMs: Date.now() - startedAt,
+            error: message,
+          });
         }
       }
 
       const status =
         errors.length === 0 ? 'SUCCESS' : executed > 0 ? 'PARTIAL' : 'FAILED';
+
+      await logRun(
+        tenantId,
+        runId,
+        status === 'SUCCESS' ? 'INFO' : 'ERROR',
+        'finish',
+        `Run finished: ${status}. ${executed} of ${actions.length} actions ran${errors.length ? `; ${errors.length} problem(s)` : ''}.`,
+        { error: errors.length ? errors.join('; ') : undefined }
+      );
 
       await prisma.$transaction([
         prisma.automationRuleRun.update({
@@ -1062,6 +1251,108 @@ export function createAutomationRulesService(
       ]);
 
       return { status, hadTransientFailure };
+    },
+
+    /**
+     * Fire one occurrence of a recurring-schedule rule.
+     *
+     * Called by the scheduler (services/rule-scheduler.ts) for a rule whose
+     * `nextRunAt` is due. Idempotent per (rule, scheduled occurrence): the run's
+     * `eventId` is derived from the scheduled instant, so a restart or a second
+     * replica re-claiming the same occurrence cannot double-run it.
+     *
+     * A scheduled rule has no record behind it, so it carries no conditions — a
+     * rule that somehow has them is skipped with a logged reason rather than
+     * evaluated against an empty payload (which would silently never fire).
+     */
+    async runScheduledFiring(
+      tenantId: string,
+      ruleId: string,
+      scheduledAt: Date,
+      opts?: { actor?: ExecutionActor }
+    ): Promise<{ fired: boolean; status?: string; reason?: string }> {
+      const rule = await prisma.automationRule.findFirst({ where: { id: ruleId, tenantId } });
+      if (!rule) return { fired: false, reason: 'rule_not_found' };
+      if (!rule.isActive) return { fired: false, reason: 'rule_inactive' };
+      if (rule.triggerType !== 'schedule') return { fired: false, reason: 'not_a_schedule_rule' };
+
+      const eventId = `schedule:${rule.id}:${scheduledAt.toISOString()}`;
+      const existing = await prisma.automationRuleRun.findUnique({
+        where: { ruleId_eventId: { ruleId: rule.id, eventId } },
+      });
+      let runId: string;
+      if (existing) {
+        if (existing.status !== 'FAILED') return { fired: false, reason: 'already_ran' };
+        await prisma.automationRuleRun.update({
+          where: { id: existing.id },
+          data: { status: 'RUNNING', error: null },
+        });
+        runId = existing.id;
+      } else {
+        try {
+          const run = await prisma.automationRuleRun.create({
+            data: {
+              tenantId,
+              ruleId: rule.id,
+              eventId,
+              status: 'RUNNING',
+              triggerKind: 'schedule',
+            } as never,
+          });
+          runId = run.id;
+        } catch {
+          return { fired: false, reason: 'claim_lost' };
+        }
+      }
+
+      const conditions = Array.isArray(rule.conditions)
+        ? (rule.conditions as unknown as RuleCondition[])
+        : [];
+      if (conditions.length > 0) {
+        const reason =
+          'A scheduled rule cannot evaluate record conditions (there is no record). Nothing was run; remove the conditions or use a record trigger.';
+        await logRun(tenantId, runId, 'WARN', 'conditions', reason, {
+          data: { scheduledAt: scheduledAt.toISOString(), conditions: conditions.length },
+        });
+        await prisma.automationRuleRun.update({
+          where: { id: runId },
+          data: { status: 'SKIPPED', error: 'scheduled_rule_has_conditions' },
+        });
+        return { fired: false, status: 'SKIPPED', reason: 'scheduled_rule_has_conditions' };
+      }
+
+      const payload: Record<string, unknown> = {
+        tenantId,
+        ruleId: rule.id,
+        ruleName: rule.name,
+        module: rule.module,
+        triggerEvent: 'schedule',
+        scheduledAt: scheduledAt.toISOString(),
+      };
+
+      const outcome = await this.executeRule(
+        rule.id,
+        runId,
+        tenantId,
+        eventId,
+        rule.actions,
+        payload,
+        0,
+        eventId,
+        opts?.actor,
+        rule.module
+      );
+
+      // Delayed follow-ups are relative to this firing, same as an event trigger.
+      await enqueueDelayedActions(prisma, {
+        tenantId,
+        module: rule.module,
+        eventId,
+        rule: rule as never,
+        payload,
+      }).catch((err) => console.error(`[automation] enqueueDelayedActions failed for scheduled rule ${rule.id}:`, err));
+
+      return { fired: true, status: outcome.status };
     },
   };
 }

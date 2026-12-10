@@ -60,7 +60,7 @@ export async function registerPortalRoutes(
     const rc = reqCtx(request);
     const ctx = await portal.getPortalContext(token, rc);
     if (!ctx) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Portal link expired or invalid', requestId: request.id } });
-    await portal.recordAction(token, 'downloaded', undefined, undefined, undefined, rc);
+    await portal.recordDownload(token, rc);
     const documentUrl = process.env.DOCUMENT_SERVICE_URL ?? 'http://localhost:3016';
     const res = await fetch(`${documentUrl}/api/v1/documents/quotes/${ctx.entityId}/pdf`, {
       headers: { Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}` },

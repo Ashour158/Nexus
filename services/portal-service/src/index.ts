@@ -1,8 +1,15 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
-import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
+import {
+  createService,
+  startService,
+  globalErrorHandler,
+  registerHealthRoutes,
+  checkDatabase,
+  tenantScopeMiddleware,
+} from '@nexus/service-utils';
 import { NexusProducer } from '@nexus/kafka';
-import { getPrisma } from './prisma.js';
+import { getPrisma, getScopedPrisma } from './prisma.js';
 import { createPortalService } from './services/portal.service.js';
 import { createPortalAccountService } from './services/portal-account.service.js';
 import { createPortalSelfServiceService } from './services/portal-selfservice.service.js';
@@ -27,10 +34,24 @@ const app = await createService({
   // is validated (existence + expiry) inside the portal service. The admin/CRUD
   // routes live under `/api/v1/portal/...`, which does NOT match this prefix and
   // therefore remains JWT- + permission-protected.
+  //
+  // The token routes resolve their tenant from the row the token names (a
+  // read-only pin policy admits exactly that row) and bind it for everything
+  // after it. See prisma/migrations/20261210140000_public_surface_policies.
   publicPrefixes: ['/portal/'],
 });
 
+// Bind every authenticated request to its tenant. Registered after createService
+// so it runs after the JWT preHandler has populated request.user; it does nothing
+// for requests without a tenant (health, docs, and the public /portal/* routes,
+// which bind their own scope from the token or the portal session).
+app.addHook('preHandler', tenantScopeMiddleware());
+
 const prisma = getPrisma();
+// The client every route uses. With row-level policies on, the plain client is
+// NOT an escape from them: it is the same app role, so a query without a tenant
+// binding matches nothing. The scoped client binds one per transaction.
+const scopedPrisma = getScopedPrisma();
 
 // Best-effort event producer so portal engagement (view / accept / reject /
 // download) reaches the internal CRM timeline. Fail-open: if the broker is
@@ -53,9 +74,9 @@ app.addHook('onClose', async () => {
 app.setErrorHandler(globalErrorHandler);
 registerHealthRoutes(app, 'portal-service', [() => checkDatabase(prisma)]);
 
-const portalSvc = createPortalService(prisma, producer);
-const portalAccountSvc = createPortalAccountService(prisma);
-const portalSelfServiceSvc = createPortalSelfServiceService(prisma, producer);
+const portalSvc = createPortalService(scopedPrisma, producer);
+const portalAccountSvc = createPortalAccountService(scopedPrisma);
+const portalSelfServiceSvc = createPortalSelfServiceService(scopedPrisma, producer);
 
 await registerGraphQL(app, prisma);
 

@@ -1,9 +1,23 @@
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
+import { PERMISSIONS, requirePermission, runInTenantScope } from '@nexus/service-utils';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { CommPrisma } from '../prisma.js';
 import type { WhatsAppChannel } from '../channels/whatsapp.channel.js';
+import { findWhatsAppMessageByWamid } from '../lib/pinned-lookup.js';
+
+/**
+ * Meta signs every webhook body with the app secret; this is the same HMAC the
+ * chatbot-service inbound webhook verifies. Length-guarded because
+ * `timingSafeEqual` throws when the buffers differ in size.
+ */
+function verifyMetaSignature(appSecret: string, rawBody: Buffer, header: string): boolean {
+  const expected = Buffer.from(createHmac('sha256', appSecret).update(rawBody).digest('hex'));
+  const provided = Buffer.from(header.replace('sha256=', ''));
+  if (expected.length !== provided.length) return false;
+  return timingSafeEqual(provided, expected);
+}
 
 export async function registerWhatsAppOutboundRoutes(
   app: FastifyInstance,
@@ -125,7 +139,47 @@ export async function registerWhatsAppOutboundRoutes(
     }
   );
 
+  /**
+   * Meta delivery-status webhook. PUBLIC (no JWT; see isPublicRoute in
+   * @nexus/service-utils).
+   *
+   * BEHAVIOUR CHANGE: this route accepted unauthenticated POSTs. A wamid is not a
+   * secret -- it travels in payloads -- so the x-hub-signature-256 HMAC over the raw
+   * body is now required, and the route refuses with 503 when WHATSAPP_APP_SECRET is
+   * unset rather than accepting unverified writes.
+   *
+   * Tenant resolution: the wamid names exactly one row, so the row is read through a
+   * read-only pin and the tenant it carries is bound for the update. Before this the
+   * lookup ran with no tenant, matched nothing under row-level security, and every
+   * delivery status was silently dropped.
+   */
   app.post('/api/v1/whatsapp/webhook/status', async (req, reply) => {
+    const appSecret = process.env.WHATSAPP_APP_SECRET?.trim();
+    if (!appSecret) {
+      req.log.error(
+        '[whatsapp-status] WHATSAPP_APP_SECRET is not set; refusing delivery-status updates. ' +
+          'Set it to the Meta app secret so x-hub-signature-256 can be verified.'
+      );
+      return reply.code(503).send({
+        success: false,
+        error: {
+          code: 'NOT_CONFIGURED',
+          message:
+            'WHATSAPP_APP_SECRET is not set: Meta delivery-status webhooks cannot be verified, so none are applied',
+          requestId: req.id,
+        },
+      });
+    }
+
+    const signature = String(req.headers['x-hub-signature-256'] ?? '');
+    const rawBody = (req as unknown as { rawBody?: Buffer }).rawBody;
+    if (!rawBody || !signature || !verifyMetaSignature(appSecret, rawBody, signature)) {
+      return reply.code(403).send({
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'Invalid webhook signature', requestId: req.id },
+      });
+    }
+
     const body = req.body as {
       entry?: Array<{
         changes?: Array<{
@@ -138,19 +192,16 @@ export async function registerWhatsAppOutboundRoutes(
 
     const statuses = body.entry?.[0]?.changes?.[0]?.value?.statuses ?? [];
     for (const status of statuses) {
-      // This webhook runs without JWT/tenant context, so the tenant Prisma
-      // extension is a no-op here. Resolve the owning tenant from the globally
-      // unique externalId, then scope the update to it. Defensive: skip unknown
-      // ids rather than performing an unscoped, cross-tenant write.
-      const owner = await prisma.whatsAppMessage.findFirst({
-        where: { externalId: status.id },
-        select: { tenantId: true },
-      });
-      if (!owner) continue;
-      await prisma.whatsAppMessage.updateMany({
-        where: { externalId: status.id, tenantId: owner.tenantId },
-        data: { status: status.status.toUpperCase() },
-      });
+      // The wamid names the row; the pin admits exactly that row and nothing else.
+      const row = await findWhatsAppMessageByWamid(prisma, status.id);
+      // Defensive: skip unknown ids rather than performing an unscoped write.
+      if (!row) continue;
+      await runInTenantScope({ tenantId: row.tenantId }, () =>
+        prisma.whatsAppMessage.updateMany({
+          where: { externalId: status.id, tenantId: row.tenantId },
+          data: { status: status.status.toUpperCase() },
+        })
+      );
     }
     return reply.send({ success: true });
   });

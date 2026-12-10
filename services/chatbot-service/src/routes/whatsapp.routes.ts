@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { createHmac, timingSafeEqual } from 'crypto';
 import type { NexusProducer } from '@nexus/kafka';
 import type { Prisma } from '../../../../node_modules/.prisma/chatbot-client/index.js';
+import { runInTenantScope } from '@nexus/service-utils';
 import type { ChatbotPrisma } from '../prisma.js';
 import { processMessage } from '../services/conversation.service.js';
 import { sendWhatsAppMessage } from '../services/whatsapp.service.js';
@@ -80,45 +81,53 @@ export async function registerWhatsAppRoutes(
     const messages = body?.entry?.[0]?.changes?.[0]?.value?.messages;
     if (!messages?.length) return reply.send({ status: 'ok' });
 
-    for (const msg of messages) {
-      if (msg.type !== 'text') continue;
-      const from = msg.from;
-      const text = msg.text?.body ?? '';
+    // 3. Bind the bot's tenant for the whole batch.
+    //
+    // No JWT and no tenant in the payload: the tenant is the one this bot is
+    // configured for, and the payload was authenticated against Meta's signature
+    // above. Without this binding every conversation upsert below matches nothing
+    // under row-level security and inbound messages vanish.
+    return runInTenantScope({ tenantId }, async () => {
+      for (const msg of messages) {
+        if (msg.type !== 'text') continue;
+        const from = msg.from;
+        const text = msg.text?.body ?? '';
 
-      let conv = await prisma.conversation.findUnique({
-        where: {
-          tenantId_channel_externalId: { tenantId, channel: 'WHATSAPP', externalId: from },
-        },
-      });
-      if (!conv) {
-        conv = await prisma.conversation.create({
-          data: { tenantId, channel: 'WHATSAPP', externalId: from, state: 'IDLE' },
+        let conv = await prisma.conversation.findUnique({
+          where: {
+            tenantId_channel_externalId: { tenantId, channel: 'WHATSAPP', externalId: from },
+          },
         });
+        if (!conv) {
+          conv = await prisma.conversation.create({
+            data: { tenantId, channel: 'WHATSAPP', externalId: from, state: 'IDLE' },
+          });
+        }
+
+        await prisma.conversationMessage.create({
+          data: { conversationId: conv.id, direction: 'INBOUND', body: text },
+        });
+
+        const result = await processMessage(conv, text, prisma, producer);
+
+        await prisma.conversation.update({
+          where: { id: conv.id },
+          data: {
+            state: result.newState,
+            context: (result.updatedContext ??
+              (conv.context as Record<string, unknown>)) as Prisma.InputJsonValue,
+            lastMessageAt: new Date(),
+          },
+        });
+
+        await prisma.conversationMessage.create({
+          data: { conversationId: conv.id, direction: 'OUTBOUND', body: result.reply },
+        });
+
+        await sendWhatsAppMessage(from, result.reply);
       }
 
-      await prisma.conversationMessage.create({
-        data: { conversationId: conv.id, direction: 'INBOUND', body: text },
-      });
-
-      const result = await processMessage(conv, text, prisma, producer);
-
-      await prisma.conversation.update({
-        where: { id: conv.id },
-        data: {
-          state: result.newState,
-          context: (result.updatedContext ??
-            (conv.context as Record<string, unknown>)) as Prisma.InputJsonValue,
-          lastMessageAt: new Date(),
-        },
-      });
-
-      await prisma.conversationMessage.create({
-        data: { conversationId: conv.id, direction: 'OUTBOUND', body: result.reply },
-      });
-
-      await sendWhatsAppMessage(from, result.reply);
-    }
-
-    return reply.send({ status: 'ok' });
+      return reply.send({ status: 'ok' });
+    });
   });
 }

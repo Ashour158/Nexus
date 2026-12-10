@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { NotFoundError, PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
 import { alsStore } from '../request-context.js';
 import { API_SCOPES, validateScopes } from '../api-tokens/token.js';
 import type { ApiTokenStore } from '../api-tokens/store.js';
@@ -21,6 +21,14 @@ const CreateTokenSchema = z.object({
 });
 
 const IdParams = z.object({ id: z.string().min(1) });
+
+const RotateSchema = z.object({
+  /**
+   * How long the replaced secret keeps working. Long enough for a caller to
+   * deploy the new one, short enough that a leak does not live for a week.
+   */
+  graceSeconds: z.number().int().min(0).max(604800).optional(),
+});
 
 /**
  * Tenant + actor come from the request context the JWT preHandler populates, the
@@ -45,6 +53,37 @@ export async function registerApiTokenRoutes(
   store: ApiTokenStore
 ): Promise<void> {
   await app.register(async (r) => {
+    r.post(
+      '/integrations/api-tokens/:id/rotate',
+      { preHandler: requirePermission(PERMISSIONS.INTEGRATIONS.MANAGE) },
+      async (request, reply) => {
+        const params = IdParams.safeParse(request.params);
+        if (!params.success) throw new ValidationError('invalid token id');
+        const parsed = RotateSchema.safeParse(request.body ?? {});
+        if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
+
+        const result = await store.rotate(tenantId(), params.data.id, {
+          graceSeconds: parsed.data.graceSeconds ?? 3600,
+          rotatedBy: actorId(),
+        });
+        if (!result) throw new NotFoundError('ApiToken', params.data.id);
+
+        // The new plaintext is shown here and never again.
+        return reply.send({
+          success: true,
+          data: {
+            token: result.token,
+            record: result.record,
+            previous: {
+              id: result.previous.id,
+              rotatedAt: result.previous.rotatedAt ?? null,
+              expiresAt: result.previous.expiresAt ?? null,
+            },
+          },
+        });
+      }
+    );
+
     r.get(
       '/integrations/api-tokens',
       { preHandler: requirePermission(PERMISSIONS.INTEGRATIONS.READ) },

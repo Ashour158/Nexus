@@ -27,6 +27,16 @@ export interface ApiTokenStore {
   list(tenantId: string): Promise<ApiTokenRecord[]>;
   revoke(tenantId: string, id: string, revokedBy?: string | null): Promise<ApiTokenRecord | null>;
   markUsed(id: string, at?: Date): Promise<void>;
+  /**
+   * Issue a replacement for a token. The old secret keeps working for
+   * `graceSeconds` and then stops, so a caller can deploy the new one without a
+   * window where both are dead. The new plaintext is returned once.
+   */
+  rotate(
+    tenantId: string,
+    id: string,
+    options?: { graceSeconds?: number; rotatedBy?: string | null; now?: () => Date }
+  ): Promise<{ record: ApiTokenRecord; token: string; previous: ApiTokenRecord } | null>;
 }
 
 function publicRecord(row: StoredApiToken): ApiTokenRecord {
@@ -91,6 +101,35 @@ export function createInMemoryApiTokenStore(): ApiTokenStore & {
       const row = rows.find((candidate) => candidate.id === id);
       if (row) row.lastUsedAt = at;
     },
+
+    async rotate(tenantId, id, options = {}) {
+      const now = options.now ?? (() => new Date());
+      const row = rows.find((candidate) => candidate.id === id && candidate.tenantId === tenantId);
+      if (!row || row.revokedAt) return null;
+      const graceSeconds = Math.max(0, options.graceSeconds ?? 3600);
+      const retiredAt = new Date(now().getTime() + graceSeconds * 1000);
+      // The old secret stops at the end of the grace window.
+      row.rotatedAt = now();
+      row.expiresAt = row.expiresAt && row.expiresAt < retiredAt ? row.expiresAt : retiredAt;
+      counter += 1;
+      const minted = mintToken();
+      const replacement: StoredApiToken = {
+        id: 'tok_' + counter,
+        tenantId: row.tenantId,
+        name: row.name,
+        scopes: [...row.scopes],
+        tokenPrefix: minted.tokenPrefix,
+        tokenHash: minted.tokenHash,
+        expiresAt: row.expiresAt && row.expiresAt > retiredAt ? row.expiresAt : null,
+        revokedAt: null,
+        lastUsedAt: null,
+        rotatedAt: null,
+        rotatedFrom: row.id,
+        createdBy: options.rotatedBy ?? row.createdBy ?? null,
+      };
+      rows.push(replacement);
+      return { record: publicRecord(replacement), token: minted.token, previous: publicRecord(row) };
+    },
   };
 }
 
@@ -118,6 +157,8 @@ export function createPrismaApiTokenStore(raw: {
     expiresAt: (row.expiresAt as Date | null) ?? null,
     revokedAt: (row.revokedAt as Date | null) ?? null,
     lastUsedAt: (row.lastUsedAt as Date | null) ?? null,
+    rotatedAt: (row.rotatedAt as Date | null) ?? null,
+    rotatedFrom: (row.rotatedFrom as string | null) ?? null,
     createdBy: (row.createdBy as string | null) ?? null,
   });
 
@@ -167,6 +208,37 @@ export function createPrismaApiTokenStore(raw: {
     async markUsed(id: string, at = new Date()) {
       // Best-effort bookkeeping: a failed update must not fail the request.
       await raw.apiToken.updateMany({ where: { id }, data: { lastUsedAt: at } });
+    },
+
+    async rotate(tenantId, id, options = {}) {
+      const now = options.now ?? (() => new Date());
+      const existing = await raw.apiToken.findFirst({ where: { id, tenantId } });
+      if (!existing || existing.revokedAt) return null;
+      const graceSeconds = Math.max(0, options.graceSeconds ?? 3600);
+      const retiredAt = new Date(now().getTime() + graceSeconds * 1000);
+      const currentExpiry = (existing.expiresAt as Date | null) ?? null;
+      const previousExpiry = currentExpiry && currentExpiry < retiredAt ? currentExpiry : retiredAt;
+
+      const previous = await raw.apiToken.update({
+        where: { id },
+        data: { rotatedAt: now(), expiresAt: previousExpiry },
+      });
+
+      const minted = mintToken();
+      const created = await raw.apiToken.create({
+        data: {
+          tenantId,
+          name: String(existing.name),
+          scopes: Array.isArray(existing.scopes) ? (existing.scopes as string[]) : [],
+          tokenPrefix: minted.tokenPrefix,
+          tokenHash: minted.tokenHash,
+          expiresAt: currentExpiry && currentExpiry > retiredAt ? currentExpiry : null,
+          rotatedFrom: id,
+          createdBy: options.rotatedBy ?? (existing.createdBy as string | null) ?? null,
+        },
+      });
+
+      return { record: publicRecord(map(created)), token: minted.token, previous: publicRecord(map(previous)) };
     },
   };
 }

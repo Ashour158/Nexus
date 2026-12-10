@@ -33,6 +33,7 @@ import { registerGraphQL } from './graphql/index.js';
 import { createPrismaApiTokenStore } from './api-tokens/store.js';
 import { registerApiTokenRoutes } from './routes/api-tokens.routes.js';
 import { registerPublicApiRoutes } from './routes/public-api.routes.js';
+import { registerApiVersionPolicy } from './api-versioning.js';
 import { createHttpFinanceGateway } from './services/finance-gateway.js';
 import { startIntegrationEventsConsumer } from './consumers/events.consumer.js';
 import { startWebhookDeliveryPoller } from './workers/webhook-delivery.poller.js';
@@ -145,6 +146,8 @@ await startService(app, port, async (a) => {
   await registerOauthRoutes(a, oauth);
   await registerCalendarRoutes(a, prisma, calendar, crypto, microsoftCalendar);
   await registerEmailRoutes(a, gmail);
+  // Enforced before any external request reaches a handler or a token lookup.
+  await registerApiVersionPolicy(a);
   await registerApiTokenRoutes(a, apiTokenStore);
   await registerPublicApiRoutes(a, {
     auth: { store: apiTokenStore },

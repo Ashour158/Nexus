@@ -72,6 +72,9 @@ model ApiToken {
   expiresAt   DateTime?
   revokedAt   DateTime?
   lastUsedAt  DateTime?
+  /// Set when a rotation replaced this token; the replacement carries rotatedFrom.
+  rotatedAt   DateTime?
+  rotatedFrom String?
   createdAt   DateTime  @default(now())
 
   @@index([tenantId])

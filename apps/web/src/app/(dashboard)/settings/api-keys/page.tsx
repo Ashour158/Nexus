@@ -1,45 +1,63 @@
 'use client';
 
 import { useState } from 'react';
-import {
-  AlertTriangle,
-  Check,
-  Copy,
-  KeyRound,
-  Loader2,
-  Plus,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { AlertTriangle, KeyRound, Loader2, Plus, RotateCw, Trash2, X } from 'lucide-react';
 import { useConfirm } from '@/hooks/use-confirm';
 import { formatDate } from '@/lib/format';
 import {
-  useApiKeys,
-  useCreateApiKey,
-  useRevokeApiKey,
-  type ApiKey,
-  type CreatedApiKey,
+  tokenStatus,
+  useApiTokens,
+  useCreateApiToken,
+  useRevokeApiToken,
+  useRotateApiToken,
+  type ApiToken,
+  type CreatedApiToken,
 } from '@/hooks/use-api-keys';
+import { ApiKeySecretPanel } from './components/api-key-secret-panel';
+import { ApiKeyScopePicker } from './components/api-key-scope-picker';
+import { ApiKeyRotateDialog } from './components/api-key-rotate-dialog';
+
+/**
+ * API keys for the public API.
+ *
+ * These tokens are the credentials that open /api/v1/ext. The screen creates
+ * them, shows the secret once, rotates it with a grace window and revokes it,
+ * and shows when each was last used so an admin can retire the ones nothing
+ * calls.
+ */
 
 const inputClass =
   'w-full rounded-lg border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface placeholder-on-surface-variant/60 focus:border-primary focus:outline-none';
 
-const SCOPE_OPTIONS = ['read', 'write', 'admin'];
+const EXPIRY_CHOICES = [
+  { days: 30, label: '30 days' },
+  { days: 90, label: '90 days' },
+  { days: 365, label: '1 year' },
+];
+
+const STATUS_TONE: Record<string, string> = {
+  active: 'bg-success/15 text-success',
+  rotated: 'bg-warning/15 text-warning',
+  revoked: 'bg-error/15 text-error',
+  expired: 'bg-surface-container-highest text-outline',
+};
 
 export default function ApiKeysAdminPage() {
   const { confirm, ConfirmDialog } = useConfirm();
-  const keysQuery = useApiKeys();
-  const create = useCreateApiKey();
-  const revoke = useRevokeApiKey();
+  const { tokens, state, message, reload } = useApiTokens();
+  const createToken = useCreateApiToken();
+  const rotateToken = useRotateApiToken();
+  const revokeToken = useRevokeApiToken();
 
   const [showForm, setShowForm] = useState(false);
   const [name, setName] = useState('');
-  const [scopes, setScopes] = useState<string[]>(['read']);
-  const [expiresAt, setExpiresAt] = useState('');
-  const [createdKey, setCreatedKey] = useState<CreatedApiKey | null>(null);
-  const [copied, setCopied] = useState(false);
-
-  const keys = keysQuery.data?.data ?? [];
+  const [scopes, setScopes] = useState<string[]>(['quotes:read']);
+  const [expiresInDays, setExpiresInDays] = useState<number | undefined>(90);
+  const [created, setCreated] = useState<CreatedApiToken | null>(null);
+  const [createdNote, setCreatedNote] = useState<string | undefined>(undefined);
+  const [rotating, setRotating] = useState<ApiToken | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   function toggleScope(scope: string) {
     setScopes((prev) => (prev.includes(scope) ? prev.filter((s) => s !== scope) : [...prev, scope]));
@@ -48,47 +66,61 @@ export default function ApiKeysAdminPage() {
   function resetForm() {
     setShowForm(false);
     setName('');
-    setScopes(['read']);
-    setExpiresAt('');
+    setScopes(['quotes:read']);
+    setExpiresInDays(90);
+    setError(null);
   }
 
-  function submit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!name.trim()) return;
-    create.mutate(
-      {
-        name: name.trim(),
-        scopes,
-        expiresAt: expiresAt ? new Date(expiresAt).toISOString() : undefined,
-      },
-      {
-        onSuccess: (key) => {
-          setCreatedKey(key);
-          resetForm();
-        },
-      }
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!name.trim() || scopes.length === 0) return;
+    setBusy(true);
+    setError(null);
+    const result = await createToken({ name: name.trim(), scopes, expiresInDays });
+    setBusy(false);
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    setCreated(result.data);
+    setCreatedNote(undefined);
+    resetForm();
+    void reload();
+  }
+
+  async function handleRotate(graceSeconds: number) {
+    if (!rotating) return;
+    setBusy(true);
+    const result = await rotateToken(rotating.id, graceSeconds);
+    setBusy(false);
+    setRotating(null);
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    setCreated(result.data);
+    setCreatedNote(
+      graceSeconds === 0
+        ? 'The previous secret stopped working immediately.'
+        : 'The previous secret keeps working until the grace window ends.'
     );
+    void reload();
   }
 
-  async function handleRevoke(key: ApiKey) {
+  async function handleRevoke(token: ApiToken) {
     const ok = await confirm({
-      title: 'Revoke API key',
-      message: `Revoke “${key.name}” (${key.keyPrefix}…)? Any integration using it will immediately lose access.`,
+      title: 'Revoke API token',
+      message: `Revoke “${token.name}” (${token.tokenPrefix}…)? Any integration using it loses access immediately.`,
       confirmLabel: 'Revoke',
       danger: true,
     });
-    if (ok) revoke.mutate(key.id);
-  }
-
-  async function copyKey() {
-    if (!createdKey) return;
-    try {
-      await navigator.clipboard.writeText(createdKey.key);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      /* clipboard unavailable — user can select manually */
+    if (!ok) return;
+    const result = await revokeToken(token.id);
+    if (!result.ok) {
+      setError(result.error);
+      return;
     }
+    void reload();
   }
 
   return (
@@ -100,74 +132,70 @@ export default function ApiKeysAdminPage() {
           </p>
           <h1 className="mt-1 text-2xl font-bold text-on-surface">API Keys</h1>
           <p className="mt-1 text-sm text-on-surface-variant">
-            Issue scoped keys for programmatic access. The secret is shown only once at creation.
+            Scoped tokens for the public API. The secret is shown once, at creation or rotation.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowForm(true)}
-          className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-surface transition hover:bg-primary"
-        >
-          <Plus className="h-4 w-4" /> New key
-        </button>
+        {state === 'forbidden' ? null : (
+          <button
+            type="button"
+            onClick={() => setShowForm(true)}
+            className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-surface transition hover:bg-primary"
+          >
+            <Plus className="h-4 w-4" /> New token
+          </button>
+        )}
       </header>
 
-      {/* Show-once secret banner */}
-      {createdKey && (
-        <div className="rounded-2xl border border-success/40 bg-success/10 p-5">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="flex items-center gap-2 text-sm font-semibold text-success">
-                <Check className="h-4 w-4" /> Key “{createdKey.name}” created
-              </p>
-              <p className="mt-1 text-xs text-success/80">
-                Copy it now — you won&apos;t be able to see this secret again.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setCreatedKey(null)}
-              className="rounded-lg p-1.5 text-success hover:bg-success/20"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-          <div className="mt-3 flex items-center gap-2">
-            <code className="flex-1 overflow-x-auto rounded-lg border border-success/30 bg-surface px-3 py-2 font-mono text-sm text-success">
-              {createdKey.key}
-            </code>
-            <button
-              type="button"
-              onClick={copyKey}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-success/40 px-3 py-2 text-xs font-medium text-success hover:bg-success/20"
-            >
-              {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              {copied ? 'Copied' : 'Copy'}
-            </button>
-          </div>
+      {error ? (
+        <div className="flex items-start gap-2 rounded-2xl border border-error/40 bg-error/10 p-4 text-sm text-error">
+          <AlertTriangle className="mt-0.5 h-4 w-4" />
+          <span className="flex-1">{error}</span>
+          <button type="button" onClick={() => setError(null)} aria-label="Dismiss">
+            <X className="h-4 w-4" />
+          </button>
         </div>
-      )}
+      ) : null}
 
-      {/* List */}
+      {created ? (
+        <ApiKeySecretPanel
+          title={'Token “' + created.record.name + '” ready'}
+          token={created.token}
+          note={createdNote}
+          onDismiss={() => {
+            setCreated(null);
+            setCreatedNote(undefined);
+          }}
+        />
+      ) : null}
+
       <div className="overflow-hidden rounded-2xl border border-outline-variant bg-surface">
-        {keysQuery.isLoading ? (
+        {state === 'loading' ? (
           <div className="flex items-center justify-center gap-2 p-12 text-sm text-on-surface-variant">
-            <Loader2 className="h-4 w-4 animate-spin" /> Loading keys…
+            <Loader2 className="h-4 w-4 animate-spin" /> Loading tokens…
           </div>
-        ) : keysQuery.isError ? (
+        ) : state === 'forbidden' ? (
+          <div className="p-12 text-center" role="alert">
+            <AlertTriangle className="mx-auto h-8 w-8 text-error" />
+            <p className="mt-3 text-sm font-medium text-on-surface">You cannot manage API tokens</p>
+            <p className="mt-1 text-sm text-on-surface-variant">
+              {message ?? 'Your account is missing the integrations:manage permission.'} Ask an
+              administrator to grant it, or to create the token for you.
+            </p>
+          </div>
+        ) : state === 'error' ? (
           <div className="flex items-center justify-center gap-2 p-12 text-sm text-error">
-            <AlertTriangle className="h-4 w-4" /> Could not load API keys.
+            <AlertTriangle className="h-4 w-4" /> {message ?? 'Could not load API tokens.'}
           </div>
-        ) : keys.length === 0 ? (
+        ) : tokens.length === 0 ? (
           <div className="p-12 text-center">
             <KeyRound className="mx-auto h-8 w-8 text-on-surface-variant" />
-            <p className="mt-3 text-sm text-on-surface-variant">No API keys yet.</p>
+            <p className="mt-3 text-sm text-on-surface-variant">No API tokens yet.</p>
             <button
               type="button"
               onClick={() => setShowForm(true)}
               className="mt-4 inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-surface hover:bg-primary"
             >
-              <Plus className="h-4 w-4" /> Create your first key
+              <Plus className="h-4 w-4" /> Create your first token
             </button>
           </div>
         ) : (
@@ -177,118 +205,171 @@ export default function ApiKeysAdminPage() {
                 <th className="px-4 py-3">Name</th>
                 <th className="px-4 py-3">Prefix</th>
                 <th className="px-4 py-3">Scopes</th>
+                <th className="px-4 py-3">Last used</th>
                 <th className="px-4 py-3">Expires</th>
-                <th className="px-4 py-3">Created</th>
+                <th className="px-4 py-3">Status</th>
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-variant">
-              {keys.map((key) => (
-                <tr key={key.id} className="hover:bg-surface/40">
-                  <td className="px-4 py-3 font-medium text-on-surface">{key.name}</td>
-                  <td className="px-4 py-3 font-mono text-xs text-on-surface-variant">{key.keyPrefix}…</td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap gap-1">
-                      {key.scopes.length === 0 ? (
-                        <span className="text-xs text-on-surface-variant">—</span>
-                      ) : (
-                        key.scopes.map((s) => (
-                          <span key={s} className="rounded-full bg-surface-container-highest px-2 py-0.5 text-[11px] text-outline">
-                            {s}
-                          </span>
-                        ))
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-on-surface-variant">{key.expiresAt ? formatDate(key.expiresAt) : 'Never'}</td>
-                  <td className="px-4 py-3 text-on-surface-variant">{formatDate(key.createdAt)}</td>
-                  <td className="px-4 py-3 text-right">
-                    <button
-                      type="button"
-                      onClick={() => handleRevoke(key)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-outline-variant px-2.5 py-1.5 text-xs font-medium text-outline hover:bg-error/10 hover:text-error"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" /> Revoke
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {tokens.map((token) => {
+                const status = tokenStatus(token);
+                return (
+                  <tr key={token.id} className="hover:bg-surface/40">
+                    <td className="px-4 py-3 font-medium text-on-surface">{token.name}</td>
+                    <td className="px-4 py-3 font-mono text-xs text-on-surface-variant">
+                      {token.tokenPrefix}…
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap gap-1">
+                        {token.scopes.length === 0 ? (
+                          <span className="text-xs text-on-surface-variant">—</span>
+                        ) : (
+                          token.scopes.map((scope) => (
+                            <span
+                              key={scope}
+                              className="rounded-full bg-surface-container-highest px-2 py-0.5 font-mono text-[11px] text-outline"
+                            >
+                              {scope}
+                            </span>
+                          ))
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-on-surface-variant">
+                      {token.lastUsedAt ? formatDate(token.lastUsedAt) : 'Never'}
+                    </td>
+                    <td className="px-4 py-3 text-on-surface-variant">
+                      {token.expiresAt ? formatDate(token.expiresAt) : 'Never'}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={
+                          'rounded-full px-2 py-0.5 text-[11px] font-medium ' +
+                          (STATUS_TONE[status] ?? STATUS_TONE.expired)
+                        }
+                      >
+                        {status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setRotating(token)}
+                          disabled={status === 'revoked'}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-outline-variant px-2.5 py-1.5 text-xs font-medium text-outline hover:bg-surface-container-highest disabled:opacity-40"
+                        >
+                          <RotateCw className="h-3.5 w-3.5" /> Rotate
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRevoke(token)}
+                          disabled={status === 'revoked'}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-outline-variant px-2.5 py-1.5 text-xs font-medium text-outline hover:bg-error/10 hover:text-error disabled:opacity-40"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" /> Revoke
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
       </div>
 
-      {/* Create form drawer */}
-      {showForm && (
+      {showForm ? (
         <div className="fixed inset-0 z-50 flex justify-end bg-on-surface/50" onClick={resetForm}>
           <form
             onSubmit={submit}
-            onClick={(e) => e.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
             className="flex h-full w-full max-w-md flex-col overflow-y-auto border-l border-outline-variant bg-surface shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-outline-variant px-6 py-4">
-              <h2 className="text-lg font-semibold text-on-surface">New API key</h2>
-              <button type="button" onClick={resetForm} className="rounded-lg p-1.5 text-on-surface-variant hover:bg-surface-container-highest hover:text-on-surface">
+              <h2 className="text-lg font-semibold text-on-surface">New API token</h2>
+              <button
+                type="button"
+                onClick={resetForm}
+                aria-label="Close"
+                className="rounded-lg p-1.5 text-on-surface-variant hover:bg-surface-container-highest hover:text-on-surface"
+              >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
             <div className="flex-1 space-y-5 px-6 py-5">
               <div>
-                <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-on-surface-variant">Name</label>
+                <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-on-surface-variant">
+                  Name
+                </label>
                 <input
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Production integration"
+                  onChange={(event) => setName(event.target.value)}
+                  placeholder="ERP nightly sync"
                   className={inputClass}
-                  required
                 />
               </div>
 
               <div>
-                <label className="mb-2 block text-xs font-medium uppercase tracking-wide text-on-surface-variant">Scopes</label>
-                <div className="flex flex-wrap gap-2">
-                  {SCOPE_OPTIONS.map((scope) => (
-                    <button
-                      key={scope}
-                      type="button"
-                      onClick={() => toggleScope(scope)}
-                      className={`rounded-full px-3 py-1 text-xs font-medium transition ${
-                        scopes.includes(scope)
-                          ? 'bg-primary text-on-primary'
-                          : 'bg-surface-container-highest text-outline hover:bg-surface-container-high'
-                      }`}
-                    >
-                      {scope}
-                    </button>
-                  ))}
-                </div>
+                <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-on-surface-variant">
+                  Scopes
+                </label>
+                <ApiKeyScopePicker selected={scopes} onToggle={toggleScope} />
               </div>
 
               <div>
                 <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-on-surface-variant">
-                  Expires <span className="text-on-surface-variant">(optional)</span>
+                  Expires
                 </label>
-                <input type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} className={inputClass} />
+                <select
+                  value={expiresInDays ?? 0}
+                  onChange={(event) => {
+                    const days = Number(event.target.value);
+                    setExpiresInDays(days === 0 ? undefined : days);
+                  }}
+                  className={inputClass}
+                >
+                  {EXPIRY_CHOICES.map((choice) => (
+                    <option key={choice.days} value={choice.days}>
+                      {choice.label}
+                    </option>
+                  ))}
+                  <option value={0}>Never (discouraged)</option>
+                </select>
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-3 border-t border-outline-variant px-6 py-4">
-              <button type="button" onClick={resetForm} className="rounded-lg px-4 py-2 text-sm font-medium text-outline hover:bg-surface-container-highest">
+            <div className="flex justify-end gap-2 border-t border-outline-variant px-6 py-4">
+              <button
+                type="button"
+                onClick={resetForm}
+                className="rounded-lg border border-outline-variant px-3 py-2 text-sm text-on-surface-variant hover:bg-surface-container-highest"
+              >
                 Cancel
               </button>
               <button
                 type="submit"
-                disabled={create.isPending}
-                className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-surface hover:bg-primary disabled:opacity-60"
+                disabled={busy || !name.trim() || scopes.length === 0}
+                className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-surface disabled:opacity-60"
               >
-                {create.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-                Create key
+                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                Create token
               </button>
             </div>
           </form>
         </div>
-      )}
+      ) : null}
+
+      {rotating ? (
+        <ApiKeyRotateDialog
+          token={rotating}
+          busy={busy}
+          onCancel={() => setRotating(null)}
+          onConfirm={handleRotate}
+        />
+      ) : null}
 
       {ConfirmDialog}
     </div>

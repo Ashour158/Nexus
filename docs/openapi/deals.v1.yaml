@@ -1,0 +1,726 @@
+# Deals API v1
+#
+# Generated from the routes deals-service registers, then maintained by
+# hand. packages/api-contract fails the build when this document and that
+# service disagree in either direction: an operation here that no route
+# answers, or a route in scope that this document never mentions.
+#
+# Deals, pipelines and the quote projections the deal view reads.
+openapi: 3.0.3
+info:
+  title: Nexus Deals API
+  version: v1
+  description: |
+    Tenant-scoped, permission-guarded HTTP surface for deals, pipelines and the quote projections the deal view reads.
+    Every response carries `success`; errors carry `error.code`,
+    `error.message` and `error.requestId`.
+  x-nexus-api-version: v1
+x-nexus-service: deals-service
+x-nexus-prefixes:
+  - /api/v1/data/deals
+  - /api/v1/data/pipelines
+  - /api/v1/data/quotes
+  - /api/v1/data/quote-projections
+  - /api/v1/data/forecast
+x-nexus-undocumented: []
+paths:
+  /api/v1/data/deals:
+    get:
+      operationId: get_api_v1_data_deals
+      summary: List deals
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopeDeal"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      operationId: post_api_v1_data_deals
+      summary: Create a deal
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DealInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopeDeal"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /api/v1/data/deals/{id}:
+    get:
+      operationId: get_api_v1_data_deals_id
+      summary: Get a deal
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopeDeal"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      operationId: patch_api_v1_data_deals_id
+      summary: Update a deal
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DealInput"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopeDeal"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+    delete:
+      operationId: delete_api_v1_data_deals_id
+      summary: Delete a deal
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/data/deals/{id}/stage:
+    patch:
+      operationId: patch_api_v1_data_deals_id_stage
+      summary: Move a deal to another stage
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DealInput"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopeDeal"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /api/v1/data/forecast:
+    get:
+      operationId: get_api_v1_data_forecast
+      summary: Forecast for the caller pipeline
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopeForecast"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/data/pipelines:
+    get:
+      operationId: get_api_v1_data_pipelines
+      summary: List pipelines
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopePipeline"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      operationId: post_api_v1_data_pipelines
+      summary: Create a pipeline
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PipelineInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopePipeline"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /api/v1/data/pipelines/{id}:
+    get:
+      operationId: get_api_v1_data_pipelines_id
+      summary: Get a pipeline
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopePipeline"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      operationId: patch_api_v1_data_pipelines_id
+      summary: Update a pipeline
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PipelineInput"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopePipeline"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+    delete:
+      operationId: delete_api_v1_data_pipelines_id
+      summary: Delete a pipeline
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/data/pipelines/{id}/stages:
+    get:
+      operationId: get_api_v1_data_pipelines_id_stages
+      summary: List stages of a pipeline
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopePipeline"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      operationId: post_api_v1_data_pipelines_id_stages
+      summary: Add a stage
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PipelineInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopePipeline"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /api/v1/data/pipelines/{id}/stages/{stageId}:
+    patch:
+      operationId: patch_api_v1_data_pipelines_id_stages_stageId
+      summary: Update a stage
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: stageId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PipelineInput"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopePipeline"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+    delete:
+      operationId: delete_api_v1_data_pipelines_id_stages_stageId
+      summary: Delete a stage
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: stageId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/data/quote-projections/account/{accountId}:
+    get:
+      operationId: get_api_v1_data_quote_projections_account_accountId
+      summary: Quote projection for an account
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopeQuoteProjection"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/data/quote-projections/contact/{contactId}:
+    get:
+      operationId: get_api_v1_data_quote_projections_contact_contactId
+      summary: Quote projection for a contact
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: contactId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopeQuoteProjection"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/data/quote-projections/deal/{dealId}:
+    get:
+      operationId: get_api_v1_data_quote_projections_deal_dealId
+      summary: Quote projection for a deal
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: dealId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopeQuoteProjection"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/data/quotes:
+    get:
+      operationId: get_api_v1_data_quotes
+      summary: List quotes projected into the deal view
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopeQuoteProjection"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/data/quotes/{id}:
+    get:
+      operationId: get_api_v1_data_quotes_id
+      summary: Get a projected quote
+      tags: [deals]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+            schema:
+              $ref: "#/components/schemas/EnvelopeQuoteProjection"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+components:
+  schemas:
+    EnvelopeContact:
+      type: object
+      properties:
+        success: { type: boolean }
+        data: { $ref: "#/components/schemas/Contact" }
+    EnvelopeActivity:
+      type: object
+      properties:
+        success: { type: boolean }
+        data: { $ref: "#/components/schemas/Activity" }
+    EnvelopeTask:
+      type: object
+      properties:
+        success: { type: boolean }
+        data: { $ref: "#/components/schemas/Task" }
+    EnvelopeMeeting:
+      type: object
+      properties:
+        success: { type: boolean }
+        data: { $ref: "#/components/schemas/Meeting" }
+    EnvelopeDeal:
+      type: object
+      properties:
+        success: { type: boolean }
+        data: { $ref: "#/components/schemas/Deal" }
+    EnvelopePipeline:
+      type: object
+      properties:
+        success: { type: boolean }
+        data: { $ref: "#/components/schemas/Pipeline" }
+    EnvelopeQuoteProjection:
+      type: object
+      properties:
+        success: { type: boolean }
+        data: { $ref: "#/components/schemas/QuoteProjection" }
+    EnvelopeSearchResult:
+      type: object
+      properties:
+        success: { type: boolean }
+        data: { $ref: "#/components/schemas/SearchResult" }
+    EnvelopeRecordLock:
+      type: object
+      properties:
+        success: { type: boolean }
+        data: { $ref: "#/components/schemas/RecordLock" }
+    EnvelopeForecast:
+      type: object
+      properties:
+        success: { type: boolean }
+        data: { $ref: "#/components/schemas/Forecast" }
+    Envelopeobject:
+      type: object
+      properties:
+        success: { type: boolean }
+        data: { type: object }
+    Contact:
+      type: object
+      properties:
+        id: { type: string }
+        firstName: { type: string }
+        lastName: { type: string }
+        email: { type: string, nullable: true }
+        phone: { type: string, nullable: true }
+        accountId: { type: string, nullable: true }
+        ownerId: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ContactInput:
+      type: object
+      required: [lastName]
+      properties:
+        firstName: { type: string }
+        lastName: { type: string }
+        email: { type: string, nullable: true }
+        phone: { type: string, nullable: true }
+        accountId: { type: string, nullable: true }
+        ownerId: { type: string, nullable: true }
+    Activity:
+      type: object
+      properties:
+        id: { type: string }
+        type: { type: string, description: "CALL, EMAIL, MEETING, NOTE, TASK" }
+        subject: { type: string }
+        occurredAt: { type: string, format: date-time }
+        contactId: { type: string, nullable: true }
+        dealId: { type: string, nullable: true }
+        accountId: { type: string, nullable: true }
+        ownerId: { type: string, nullable: true }
+        status: { type: string }
+    ActivityInput:
+      type: object
+      required: [type, subject]
+      properties:
+        type: { type: string }
+        subject: { type: string }
+        occurredAt: { type: string, format: date-time }
+        contactId: { type: string }
+        dealId: { type: string }
+        accountId: { type: string }
+        notes: { type: string }
+    Task:
+      type: object
+      properties:
+        id: { type: string }
+        title: { type: string }
+        dueAt: { type: string, format: date-time, nullable: true }
+        status: { type: string }
+        assigneeId: { type: string, nullable: true }
+    TaskInput:
+      type: object
+      properties:
+        title: { type: string }
+        dueAt: { type: string, format: date-time }
+        assigneeId: { type: string }
+    Meeting:
+      type: object
+      properties:
+        id: { type: string }
+        title: { type: string }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        location: { type: string, nullable: true }
+        calendarEventId: { type: string, nullable: true }
+    MeetingInput:
+      type: object
+      properties:
+        title: { type: string }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+    Deal:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        amount: { type: number }
+        currency: { type: string }
+        stageId: { type: string, nullable: true }
+        pipelineId: { type: string, nullable: true }
+        accountId: { type: string, nullable: true }
+        ownerId: { type: string, nullable: true }
+        closedAt: { type: string, format: date-time, nullable: true }
+    DealInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        amount: { type: number }
+        currency: { type: string }
+        pipelineId: { type: string }
+        stageId: { type: string }
+        accountId: { type: string }
+    Pipeline:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        stages:
+          type: array
+          items: { $ref: "#/components/schemas/PipelineStage" }
+    PipelineInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+    PipelineStage:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        probability: { type: number }
+        order: { type: integer }
+    QuoteProjection:
+      type: object
+      properties:
+        dealId: { type: string }
+        quoteId: { type: string }
+        status: { type: string }
+        total: { type: number }
+        currency: { type: string }
+    SearchResult:
+      type: object
+      properties:
+        total: { type: integer }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              type: { type: string }
+              id: { type: string }
+              title: { type: string }
+              score: { type: number }
+    RecordLock:
+      type: object
+      properties:
+        module: { type: string }
+        recordId: { type: string }
+        lockedBy: { type: string, nullable: true }
+        lockedAt: { type: string, format: date-time, nullable: true }
+    Forecast:
+      type: object
+      properties:
+        period: { type: string }
+        committed: { type: number }
+        bestCase: { type: number }
+        pipeline: { type: number }
+  responses:
+    Unauthorized:
+      description: No session, or the session is not valid for this tenant.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: Authenticated but missing the permission this route requires.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: No such record in this tenant.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    ValidationError:
+      description: The body or query did not validate.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT

@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { NotFoundError, ValidationError } from '@nexus/service-utils';
 import { apiPrincipal, requireApiToken, type ApiAuthOptions } from '../api-tokens/plugin.js';
+import { publishedPolicy } from '../api-versioning.js';
 import { createIdempotencyStore, idempotencyKeyFrom, type IdempotencyStore } from '../lib/idempotency.js';
 import type { FinanceGateway } from '../services/finance-gateway.js';
 import type { createWebhooksService } from '../services/webhooks.service.js';
@@ -105,6 +106,13 @@ export async function registerPublicApiRoutes(app: FastifyInstance, deps: Public
   const now = deps.now ?? (() => new Date());
 
   await app.register(async (r) => {
+    // ── Versions ─────────────────────────────────────────────────────────────
+    // The same table the version hook enforces, published to callers, so an
+    // integration can discover what it may pin and when a version retires.
+    r.get('/ext/meta/versions', { preHandler: requireApiToken([], deps.auth) }, async (_request, reply) => {
+      return reply.send({ success: true, data: publishedPolicy() });
+    });
+
     // ── Identity ─────────────────────────────────────────────────────────────
     r.get(
       '/ext/whoami',

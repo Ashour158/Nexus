@@ -9,7 +9,6 @@ import { useUsers, useRoles } from '@/hooks/use-users';
 import { useProfile, useUpdateProfile } from '@/hooks/use-profile';
 import { useNotificationSettings, useUpdateNotificationSettings } from '@/hooks/use-notification-settings';
 import { useMfaStatus, useSetupMfa, useEnableMfa, useDisableMfa } from '@/hooks/use-security';
-import { useApiKeys, useCreateApiKey, useRevokeApiKey } from '@/hooks/use-api-keys';
 import { notify } from '@/lib/toast';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
@@ -685,138 +684,26 @@ function LocalizationTab() {
 }
 
 function ApiKeysTab() {
-  const { data: apiKeysData, isLoading } = useApiKeys();
-  const create = useCreateApiKey();
-  const revoke = useRevokeApiKey();
-  const [newKeyName, setNewKeyName] = useState('');
-  const [newKeyDialogOpen, setNewKeyDialogOpen] = useState(false);
-  const [createdKey, setCreatedKey] = useState('');
-  const apiKeys = apiKeysData?.data ?? [];
-
-  const handleCreate = async () => {
-    const name = newKeyName.trim();
-    if (!name) {
-      notify.error('Please enter a name for the API key');
-      return;
-    }
-    try {
-      const created = await create.mutateAsync({ name });
-      setNewKeyName('');
-      setCreatedKey(created.key ?? '');
-      setNewKeyDialogOpen(true);
-    } catch {
-      // error already toasted
-    }
-  };
-
+  // One screen owns API tokens: /settings/api-keys. This tab used to carry a
+  // second, independent copy of the same table against a different backend, so
+  // the two drifted. It now points at the real console.
   return (
     <div className="space-y-6">
-      <SectionCard title="API keys" description="Use these keys to authenticate requests to the NEXUS API.">
-        <div className="flex items-center gap-3">
-          <Input
-            placeholder="Key name (e.g. Production)"
-            value={newKeyName}
-            onChange={(e) => setNewKeyName(e.target.value)}
-            className="max-w-xs"
-          />
-          <button
-            onClick={handleCreate}
-            disabled={create.isPending}
-            className="rounded-lg bg-primary hover:bg-primary text-white text-sm font-medium px-4 py-2 transition disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
-          >
-            {create.isPending ? 'Creating…' : 'Generate key'}
-          </button>
-        </div>
-
-        {isLoading ? (
-          <div className="flex items-center gap-2 text-sm text-on-surface-variant py-4">
-            <Loader2 className="w-4 h-4 animate-spin" />
-            Loading API keys…
-          </div>
-        ) : apiKeys.length === 0 ? (
-          <div className="text-center py-6">
-            <p className="text-sm text-on-surface-variant">No API keys yet.</p>
-            <p className="mt-1 text-xs text-on-surface-variant">Generate a key above to get started.</p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-outline-variant">
-                  <th className="text-start font-medium text-on-surface-variant py-2 pe-4">Name</th>
-                  <th className="text-start font-medium text-on-surface-variant py-2 pe-4">Prefix</th>
-                  <th className="text-start font-medium text-on-surface-variant py-2 pe-4">Scopes</th>
-                  <th className="text-start font-medium text-on-surface-variant py-2 pe-4">Expires</th>
-                  <th className="text-start font-medium text-on-surface-variant py-2" />
-                </tr>
-              </thead>
-              <tbody>
-                {apiKeys.map((key) => (
-                  <tr key={key.id} className="border-b border-outline-variant last:border-0">
-                    <td className="py-3 pe-4 font-medium text-on-surface">{key.name}</td>
-                    <td className="py-3 pe-4 text-on-surface-variant font-mono text-xs">{key.keyPrefix}…</td>
-                    <td className="py-3 pe-4 text-on-surface-variant">{key.scopes.join(', ') || 'All'}</td>
-                    <td className="py-3 pe-4 text-on-surface-variant">
-                      {key.expiresAt ? new Date(key.expiresAt).toLocaleDateString() : 'Never'}
-                    </td>
-                    <td className="py-3">
-                      <button
-                        onClick={() => revoke.mutate(key.id)}
-                        disabled={revoke.isPending}
-                        className="text-xs text-error hover:text-error font-medium disabled:opacity-50"
-                      >
-                        Revoke
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </SectionCard>
-
-      <SectionCard title="Webhooks" description="Receive real-time event notifications to your endpoints.">
+      <SectionCard title="API keys" description="Keys that authenticate requests to the NEXUS public API.">
         <div className="flex items-center justify-between gap-4 rounded-xl border border-outline-variant bg-surface-container-low p-4">
           <p className="text-sm text-on-surface-variant">
-            Create subscriptions, manage signing secrets, and inspect delivery logs
-            in the webhook console.
+            Create, scope, rotate and revoke API keys, and see when each one was last used,
+            in the API keys console.
           </p>
           <Link
-            href="/settings/integrations/webhooks"
+            href="/settings/api-keys"
             className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white transition hover:bg-primary"
           >
-            Manage webhooks
+            Manage API keys
             <ArrowUpRight className="h-4 w-4" />
           </Link>
         </div>
       </SectionCard>
-
-      <Dialog open={newKeyDialogOpen} onOpenChange={setNewKeyDialogOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>API key created</DialogTitle>
-            <DialogDescription>
-              Copy this key now — it won&apos;t be shown again.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="py-2">
-            <div className="flex items-center gap-2 rounded-lg border border-outline-variant bg-surface-container-low px-3 py-2">
-              <code className="flex-1 font-mono text-sm break-all text-on-surface">{createdKey}</code>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => { void navigator.clipboard.writeText(createdKey); notify.success('Copied!'); }}
-              >
-                Copy
-              </Button>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button onClick={() => { setNewKeyDialogOpen(false); setCreatedKey(''); }}>Done</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

@@ -32,6 +32,10 @@ export interface ApiTokenRecord {
   expiresAt?: Date | null;
   revokedAt?: Date | null;
   lastUsedAt?: Date | null;
+  /** Set when this token was replaced by a rotation; the new token carries the id. */
+  rotatedAt?: Date | null;
+  /** The token this one replaced, when it was created by a rotation. */
+  rotatedFrom?: string | null;
   createdBy?: string | null;
 }
 

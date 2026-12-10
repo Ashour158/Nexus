@@ -116,6 +116,24 @@ Never hand-write DDL and never `db push` in prod. Instead:
 
 ---
 
+## 3a. The deploy path
+
+`scripts/prod/deploy.sh` runs migrations for every service with
+`scripts/prod/migrate.sh`, which needs only Docker:
+
+- it derives the database each service uses from its `schema.prisma`, and creates
+  any missing database first (`--create-missing-dbs`);
+- it runs `prisma migrate deploy` in a one-off container from the service's own
+  image, with `services/<svc>/prisma/migrations` bind-mounted read-only and
+  copied next to the generated client schema, which is where Prisma looks;
+- it stops the deploy, with the old version still serving, if any service fails;
+- if a database already has tables but no `_prisma_migrations` history (the state
+  `db push` left production in), it stops and prints the baseline command instead
+  of guessing.
+
+`scripts/db/migrate-deploy.sh <svc> <container> <client>` remains the manual
+equivalent for a single service against a running container.
+
 ## 4. Quick reference
 
 | Situation | Command |

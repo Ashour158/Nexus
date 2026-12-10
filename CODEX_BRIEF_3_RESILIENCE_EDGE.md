@@ -1,8 +1,8 @@
 # Codex task brief #3 — Resilience, backup/restore, and edge security
 
 Nexus monorepo (pnpm + Turborepo, ~39 Fastify services, Kafka, Prisma, ClickHouse,
-Meilisearch, Next.js 14 web). Deployed as Docker Compose on a **single DigitalOcean
-droplet** (`$NEXUS_HOST`) with a managed Postgres instance alongside.
+Meilisearch, Next.js 14 web). Deployed as Docker Compose on a **single the provider
+host** (`$NEXUS_HOST`) with a managed Postgres instance alongside.
 
 **Branch + worktree (the worktree worked well last round — keep doing it):**
 ```
@@ -11,7 +11,7 @@ git worktree add ../nexus-codex-3 chore/resilience-edge
 cd ../nexus-codex-3
 ```
 
-You have **no droplet access.** Everything here is config, scripts, and docs that a human
+You have **no host access.** Everything here is config, scripts, and docs that a human
 runs against the host. Write them to be run by someone else, and say exactly how.
 
 ---
@@ -23,11 +23,11 @@ event contracts are now largely closed (your two previous rounds plus parallel w
 two remaining infrastructure P0s are yours.
 
 The system currently concentrates web, gateway, databases, Kafka, Redis, search, identity
-and observability **on one host**. A previous droplet already died once and the estate was
+and observability **on one host**. A previous host already died once and the estate was
 rebuilt from scratch — so this is a materialised risk, not a hypothetical.
 
 Relevant known facts:
-- The droplet is **load-fragile**: building more than ~2 services concurrently times out
+- The host is **load-fragile**: building more than ~2 services concurrently times out
   SSH. Any script you write must not assume generous resources.
 - Prisma DDL must bypass pgbouncer (connect to the managed Postgres direct port, not the
   pooled one).
@@ -76,7 +76,7 @@ retention documented.
 landed (row counts / checksums, not "the command exited 0"), and **prints measured RPO and
 RTO**. This is the deliverable that turns "we have backups" into evidence.
 
-**B3. Disaster-recovery runbook.** Concrete, step-by-step, assuming the droplet is gone and
+**B3. Disaster-recovery runbook.** Concrete, step-by-step, assuming the host is gone and
 the operator is stressed. Include: what to provision, in what order, which secrets are
 needed, how to verify each layer, and how long each step took in your drill.
 

@@ -48,8 +48,14 @@ mode="${4:-deploy}"   # "deploy" (default) or "--baseline"
 
 schema_path="node_modules/.prisma/${client}/schema.prisma"
 
+# Prisma resolves migrations relative to the schema passed to --schema, and the
+# runtime images only ship the generated client schema
+# (node_modules/.prisma/<client>/schema.prisma). Copying to /app/prisma/migrations
+# puts them where Prisma never looks, and `migrate deploy` reports "No migration
+# found". scripts/db/baseline-cutover.sh already does it the right way.
 echo "→ [$svc] copying migrations into $container ..."
-docker compose cp "services/${svc}/prisma/migrations" "${container}:/app/prisma/migrations"
+docker compose exec -T --user root "$container" sh -c "rm -rf node_modules/.prisma/${client}/migrations" >/dev/null 2>&1 || true
+docker compose cp "services/${svc}/prisma/migrations" "${container}:/app/node_modules/.prisma/${client}/migrations"
 
 if [ "$mode" = "--baseline" ]; then
   echo "→ [$svc] BASELINE: marking 00000000000000_init as already-applied (no SQL run) ..."

@@ -3,21 +3,38 @@
 The one remaining Phase-1 hardening item that needs **your decision + credentials**. This documents
 the current state, the risk, and the concrete migration to an encrypted/vaulted model.
 
+## Two ways to get a deployable host
+
+1. **Generated dotenv (fastest, no extra tooling).**
+   `sudo scripts/prod/secrets-init.sh --domain crm.example.com` writes
+   `/etc/nexus/prod.env` with fresh `openssl rand` values, mode 0600, outside the
+   repository. Nothing secret is printed. This is the path to use when there is
+   no SOPS bundle yet.
+2. **SOPS + age (recoverable, recommended once you have five minutes).**
+   `scripts/sops-encrypt.sh` turns a filled `secrets/prod.env` into the committed
+   `secrets/prod.env.sops.env`; `scripts/sops-decrypt.sh` turns it back into
+   `/etc/nexus/prod.env` on a host that holds the age private key. This is what
+   lets you rebuild a lost host.
+
+Both end at the same place: a runtime dotenv outside the repo that
+`scripts/prod/deploy.sh` reads. What the host needs for each is in
+[runbooks/PRODUCTION_DEPLOY.md](./runbooks/PRODUCTION_DEPLOY.md) section 1.
+
 ## Current state (and why it's a risk)
-- Secrets live in a plaintext `.env` on the droplet (`/opt/nexus/.env`) plus a `secrets/` dir.
+- Secrets live in a plaintext `.env` on the host (`$NEXUS_DIR/.env`) plus a `secrets/` dir.
 - The deploy flow does `git fetch && git reset --hard`. A `.env` that is **tracked** would be
   clobbered by the reset; an **untracked** `.env` survives but is undocumented and un-versioned.
 - There is no rotation story and no audit of who can read them.
-- **Incident precedent:** a `git reset --hard` has clobbered droplet secrets before — that is exactly
+- **Incident precedent:** a `git reset --hard` has clobbered host secrets before — that is exactly
   the failure this fixes.
 
 ## Target: encrypted-at-rest secrets, decrypted only at deploy
-Pick one. **SOPS + age** is the lowest-friction for a git-based droplet deploy; a managed vault is
+Pick one. **SOPS + age** is the lowest-friction for a git-based host deploy; a managed vault is
 better if you're already on a cloud that offers one.
 
 ### Option A — SOPS + age (recommended for this setup)
-1. Install `sops` + `age` locally and on the droplet.
-2. Generate an age keypair; keep the **private** key off git (droplet `/root/.config/sops/age/keys.txt`,
+1. Install `sops` + `age` locally and on the host.
+2. Generate an age keypair; keep the **private** key off git (host `/root/.config/sops/age/keys.txt`,
    and as a GitHub secret `SOPS_AGE_KEY` for CI). Commit the **public** key.
 3. Create `secrets/prod.env.sops.yaml` (and `secrets/staging.env.sops.yaml`) — SOPS-encrypt the real
    values. These encrypted files ARE safe to commit; only holders of the age key can decrypt.

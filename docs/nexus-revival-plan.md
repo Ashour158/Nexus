@@ -9,7 +9,7 @@ Prepared 10 December 2026. Everything here is measured against the repo at main 
 
 ### The problem with the current shape
 
-38 live service directories, 33 Prisma schemas, roughly 30 databases, 49 compose services, 35 image builds, one droplet. Two of the directories are empty with a `DEPRECATED.md` inside. Three services are under 800 lines. The core entities are re-declared across services (`OutboxMessage` appears in 30 schemas, `Deal` in 3), which is why the same concept can drift between services.
+38 live service directories, 33 Prisma schemas, roughly 30 databases, 49 compose services, 35 image builds, one host. Two of the directories are empty with a `DEPRECATED.md` inside. Three services are under 800 lines. The core entities are re-declared across services (`OutboxMessage` appears in 30 schemas, `Deal` in 3), which is why the same concept can drift between services.
 
 For a team of this size and a customer of 50 seats, that shape costs more than it buys. The operational surface is the single biggest reason a technical buyer walks away, and it is also why the product feels incoherent even where the features exist.
 
@@ -69,7 +69,7 @@ Each phase is independently shippable. Nothing in phases 0 to 7 depends on the a
 
 | Phase | Outcome | Exit criteria | Effort |
 |---|---|---|---|
-| **0. Hygiene** | The repo stops embarrassing itself | CI green on main; the two unloadable workflows gone; droplet IPs removed from history and working tree; LICENSE added; SECURITY.md added; prompt files and Word docs moved to `docs/history/`; `.gitignore` covers the `~$` files | 2 to 3 days |
+| **0. Hygiene** | The repo stops embarrassing itself | CI green on main; the two unloadable workflows gone; host IPs removed from history and working tree; LICENSE added; SECURITY.md added; prompt files and Word docs moved to `docs/history/`; `.gitignore` covers the `~$` files | 2 to 3 days |
 | **1. Land the stranded work** | The 49 unmerged commits on `fix/local-boot` are on main | Event docs regenerated, the MSW unhandled error in `apps/web/src/lib/api-client.test.ts` fixed, branch merged, main green with the docker build passing | 2 days |
 | **2. Consolidate** | 10 contexts, 10 databases, one edge, one API surface | Every service merged into its context; one database per context; OpenAPI generated, committed and guarded in CI; no behaviour change in the 774 tests | 4 to 6 weeks |
 | **3. Environments** | Sandbox and promotion as a product feature | A tenant can be cloned to a sandbox, configuration diffed, promoted with a review, and rolled back; the admin console shows "what is different about my org" | 3 weeks |
@@ -109,7 +109,7 @@ That is better hygiene than most repos this size. The problems below are specifi
 
 | # | Issue | Where | Why it matters | Fix |
 |---|---|---|---|---|
-| 1 | Production droplet IPs committed | `GO_LIVE_CHECKLIST.md:4,76`, `PRODUCTION.md:27`, `docs/runbooks/DISASTER_RECOVERY.md:250`, `CODEX_BRIEF_3_RESILIENCE_EDGE.md:5` (`<prod-ip-1>`, <prod-ip-2>) | A live target, published. `GO_LIVE_CHECKLIST` also states the app is served HTTP-only at `http://<prod-ip-1>:3100`, so the target is not even behind TLS | Remove from the working tree, rewrite the history for those four files, rotate the host, put TLS in front, and put the hostnames in a secret or a private runbook |
+| 1 | Production host IPs committed | `GO_LIVE_CHECKLIST.md:4,76`, `PRODUCTION.md:27`, `docs/runbooks/DISASTER_RECOVERY.md:250`, `CODEX_BRIEF_3_RESILIENCE_EDGE.md:5` (two live addresses, redacted here) | A live target, published. `GO_LIVE_CHECKLIST` also states the app is served HTTP-only on the host's port 3100, so the target is not even behind TLS | Remove from the working tree, rewrite the history for those four files, rotate the host, put TLS in front, and put the hostnames in a secret or a private runbook |
 | 2 | No LICENSE file | repo root | Public with no licence means legally nobody can use, fork or contribute to it, which contradicts the open-source ambition in `NEXUS_BEYOND_SALESFORCE.md` | Choose one (AGPL-3.0 if the intent is open core, or a source-available licence if not) and add it |
 | 3 | No SECURITY.md | repo root | No way to report a vulnerability privately on a public repo | Add one with a contact and a response commitment |
 | 4 | Five accepted advisories, one of them critical | `docs/SECURITY-EXCEPTIONS.md` | The Next.js entry defers a fix for SSRF and middleware-bypass advisories to "before commercial launch". That is a launch blocker, not an exception | Do the Next 14 to 15 and Fastify 4 to 5 migrations inside phase 2, while the services are already being touched |

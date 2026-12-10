@@ -58,8 +58,6 @@ ticket-service:3029
 notes-service:3032
 activities-service:3043
 web:3100
-graphql-gateway:8088
-router-coprocessor:4001
 SERVICES
 
 echo ""

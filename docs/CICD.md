@@ -10,14 +10,29 @@ call `pnpm <script>`, which fans out through Turbo across every workspace
 | Workflow | File | Trigger | Purpose |
 | --- | --- | --- | --- |
 | **CI** | `ci.yml` | push to `main`/`develop`/`fix/local-boot`, PR to `main`/`develop` | Quality gates + build, plus image build & security/load scans on `main`. |
-| **CD — Build & Deploy** | `cd.yml` | `workflow_dispatch`, push to `production` | Build+push all images, then SSH deploy to the droplet. Registry-agnostic. |
-| **Deploy to Production** | `deploy.yml` | `workflow_dispatch` | Manual SSH deploy that **pulls** pre-built GHCR images (no build step). |
+| **Deploy to Production** | `deploy.yml` | `workflow_dispatch` | Thin wrapper: SSHes to the host and runs `scripts/prod/deploy.sh`, the same one-command deploy an operator runs by hand. |
 | **Deploy to Staging** | `deploy-staging.yml` | `workflow_run` after CI on `main` | Auto SSH deploy to staging once CI passes. |
 | **Deploy via ArgoCD** | `deploy-argocd.yml` | `workflow_dispatch` | GitOps path: bump image tags + `argocd app sync`. |
 
-`ci.yml` and `cd.yml` are the CI/CD foundation. `deploy*.yml` are the
-pre-existing deploy paths and are left intact — pick the one that matches your
-target topology (plain droplet vs. Kubernetes/ArgoCD).
+There is no `cd.yml`. It was described here for a while but never existed; the
+build-and-push work it described lives in `ci.yml`'s `docker` job (images are
+built and pushed on pushes to `main`), and the deploy step is `deploy.yml` or the
+operator command below.
+
+**The production deploy does not require GitHub Actions at all.** The primary
+path is one command on the host, documented in
+[runbooks/PRODUCTION_DEPLOY.md](./runbooks/PRODUCTION_DEPLOY.md):
+
+```sh
+cd $NEXUS_DIR && sudo scripts/prod/deploy.sh
+```
+
+That path needs no repository secrets. The `deploy.yml` workflow needs
+`SSH_HOST`/`SSH_USER`/`SSH_KEY` and is a green no-op without them.
+
+The image build matrix deliberately excludes `graphql-gateway` and
+`router-coprocessor`: their builds fail, no client code calls them, and they are
+profile-gated as `legacy` in `docker-compose.prod.yml`.
 
 ## CI (`ci.yml`)
 
@@ -53,7 +68,7 @@ A single self-contained pipeline: **preflight → build-push → deploy**.
 - **build-push** — matrix build of every service + web image, pushed as
   `${REGISTRY}/${GHCR_OWNER}/nexus-<name>:<tag>` (tag = input `image_tag` or the
   commit SHA, plus `latest`). Tags line up with `docker-compose.prod.yml`.
-- **deploy** — SSH to the droplet, optional registry login, `docker compose -f
+- **deploy** — SSH to the host, optional registry login, `docker compose -f
   docker-compose.prod.yml pull`, `prisma migrate deploy` (via
   `scripts/migrate-all.sh`, skippable), `up -d --wait`, prune, then a
   health-check smoke test with rollback via `scripts/rollback.sh`.
@@ -65,21 +80,23 @@ auto-deploy.
 
 ## Required GitHub secrets / vars
 
+Needed only by the Actions deploy path. The operator path needs none of them.
+
 Set these in **Settings → Secrets and variables → Actions**. Only the first
 three are required; the rest have defaults. `GHCR_OWNER` is a repo **variable**;
 everything else is a **secret**.
 
 | Name | Kind | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `SSH_HOST` | secret | ✅ | — | Droplet hostname/IP to deploy to. |
-| `SSH_USER` | secret | ✅ | — | SSH username on the droplet. |
+| `SSH_HOST` | secret | ✅ | — | Host hostname/IP to deploy to. |
+| `SSH_USER` | secret | ✅ | — | SSH username on the host. |
 | `SSH_KEY` | secret | ✅ | — | Private SSH key (PEM) for `SSH_USER`. |
 | `SSH_PORT` | secret | — | `22` | SSH port. |
 | `REGISTRY` | secret | — | `ghcr.io` | Container registry host. |
 | `REGISTRY_USER` | secret | — | `github.actor` | Registry username. |
 | `REGISTRY_TOKEN` | secret | — | `GITHUB_TOKEN` | Registry push token (GHCR works with the built-in `GITHUB_TOKEN`). |
 | `GHCR_OWNER` | var | — | `repository_owner` | Image namespace; must match `docker-compose.prod.yml`. |
-| `DEPLOY_PATH` | secret | — | `/opt/nexus` | Compose project path on the droplet. |
+| `DEPLOY_PATH` | secret | — | `$NEXUS_DIR` | Compose project path on the host. |
 | `APP_URL` | secret | — | (blank) | Public URL used for the deployment status link. |
 
 The pre-existing `deploy.yml` / `deploy-staging.yml` use their own secret names

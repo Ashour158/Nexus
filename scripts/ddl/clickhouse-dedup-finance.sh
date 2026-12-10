@@ -28,7 +28,7 @@
 # To roll back:  RENAME TABLE default.<t> TO default.<t>_bad,
 #                       default.<t>_predup_backup TO default.<t>;
 #
-# USAGE (on the droplet, from /opt/nexus):
+# USAGE (on the host, from the repository root):
 #   sh scripts/ddl/clickhouse-dedup-finance.sh          # dry run, prints only
 #   APPLY=1 sh scripts/ddl/clickhouse-dedup-finance.sh  # actually mutates
 set -eu

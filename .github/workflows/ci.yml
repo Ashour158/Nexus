@@ -8,9 +8,14 @@ on:
   pull_request:
     branches: [main, develop]
 
+# On main every commit must get a complete run of its own. Grouping main by ref
+# alone with cancel-in-progress: true means each merge kills the previous
+# commit's verification mid-flight, so a commit that was never built can look
+# fine because nothing finished disagreeing with it. Pull requests still cancel,
+# because a new push to a branch genuinely supersedes the old one.
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   # Node 22: @sparticuz/chromium needs >=22.17 and posthog-node >=22.22;
@@ -183,7 +188,7 @@ jobs:
           PGPASSWORD: postgres
         run: |
           set -euo pipefail
-          for db in nexus_crm nexus_knowledge nexus_ticket nexus_isolation; do
+          for db in nexus_crm nexus_knowledge nexus_ticket nexus_isolation nexus_auth; do
             psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db" || true
           done
           # tests/tenant-isolation connects twice: once as the owner and once as
@@ -215,6 +220,62 @@ jobs:
             pnpm --filter @nexus/knowledge-service exec prisma db push --skip-generate
           TICKET_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_ticket" \
             pnpm --filter @nexus/ticket-service exec prisma db push --skip-generate
+      - name: Apply the auth schema and its policies
+        env:
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: postgres
+        run: |
+          set -euo pipefail
+          # auth is applied with migrate deploy rather than db push, because its
+          # row level security policies live in the migration chain. db push
+          # would create the tables and silently leave the boundary untested.
+          AUTH_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_auth" \
+            pnpm --filter @nexus/auth-service exec prisma migrate deploy
+      - name: Apply tenant isolation to the auth database
+        env:
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: postgres
+        run: |
+          set -euo pipefail
+          # migrate deploy installs the policy; it does not enable row level
+          # security, and a policy on a table with RLS off enforces nothing.
+          # This is the same script deploy.sh runs, so the suite measures the
+          # posture a real deploy would have rather than one CI invented.
+          scripts/db/apply-rls.sh --skip-role \
+            --database "postgresql://postgres:postgres@127.0.0.1:5432/nexus_auth"
+          # Assert the catalog directly, before any test runs. A policy on a
+          # table with RLS off is decoration, and that is exactly what the auth
+          # email lookup migration shipped: the suite found it as five assertion
+          # failures. Here it fails by table name, in one line, before the suite.
+          offenders="$(psql -v ON_ERROR_STOP=1 -d nexus_auth -tAc "
+            SELECT coalesce(string_agg(c.relname, ', '), '') FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind = 'r' AND n.nspname = 'public' AND c.relrowsecurity = false
+              AND EXISTS (SELECT 1 FROM pg_policies p
+                          WHERE p.schemaname = 'public' AND p.tablename = c.relname)
+          ")"
+          if [ -n "$offenders" ]; then
+            echo "row level security is OFF on tables that carry a policy: $offenders" >&2
+            exit 1
+          fi
+          user_rls="$(psql -v ON_ERROR_STOP=1 -d nexus_auth -tAc "
+            SELECT relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relname = 'User'
+          ")"
+          if [ "$user_rls" != "t" ]; then
+            echo 'row level security is NOT enabled on "User" (relrowsecurity='"$user_rls"')' >&2
+            exit 1
+          fi
+          # The isolation suite connects a second time as this non-owner role,
+          # because RLS is invisible to the table owner. Without these grants the
+          # suite fails on permission denied rather than on the policy.
+          psql -v ON_ERROR_STOP=1 -d nexus_auth <<'SQL'
+          GRANT USAGE ON SCHEMA public TO nexus_isolation_probe;
+          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO nexus_isolation_probe;
+          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO nexus_isolation_probe;
+          SQL
       - name: Run tests
         run: pnpm test
         env:
@@ -226,6 +287,11 @@ jobs:
           NEXUS_TEST_ISOLATION_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_isolation
           NEXUS_TEST_ISOLATION_APP_DATABASE_URL: postgresql://nexus_isolation_probe:probe-password@127.0.0.1:5432/nexus_isolation
           NEXUS_TEST_ISOLATION_APP_PASSWORD: probe-password
+          # auth's isolation suite reads these two names, not the NEXUS_TEST_*
+          # ones above, so without them it skips itself and reports "no database
+          # configured" while a database is right there.
+          AUTH_TEST_ISOLATION_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_auth
+          AUTH_TEST_ISOLATION_APP_DATABASE_URL: postgresql://nexus_isolation_probe:probe-password@127.0.0.1:5432/nexus_auth
       - name: Upload coverage
         if: always()
         uses: actions/upload-artifact@v4

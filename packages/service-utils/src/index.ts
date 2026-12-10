@@ -54,3 +54,13 @@ export {
   internalServiceTokenCandidates,
   verifyInternalServiceToken,
 } from './internal-service-token.js';
+
+// A dependency a service cannot do without, and the deadline after which it
+// serves anyway. See startup-deadline.ts for the crash loop this prevents.
+export {
+  connectWithDeadline,
+  type ConnectWithDeadlineHandle,
+  type ConnectWithDeadlineOptions,
+  type StartupDeadlineLogger,
+  type StartupDeadlineState,
+} from './startup-deadline.js';

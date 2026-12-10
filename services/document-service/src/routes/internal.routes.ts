@@ -89,7 +89,7 @@ export async function registerInternalDocumentRoutes(app: FastifyInstance): Prom
         if (!params.success) throw new ValidationError('Invalid params', params.error.flatten());
         const financeBase = process.env.FINANCE_SERVICE_URL ?? 'http://localhost:3002';
         const res = await fetch(
-          `${financeBase}/internal/revenue/quotes/${encodeURIComponent(params.data.quoteId)}`,
+          `${financeBase}/api/v1/internal/revenue/quotes/${encodeURIComponent(params.data.quoteId)}`,
           {
             headers: {
               'x-service-token': process.env.INTERNAL_SERVICE_TOKEN ?? '',

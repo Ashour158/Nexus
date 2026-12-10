@@ -63,7 +63,7 @@ describe('GET /api/v1/internal/documents/quotes/:quoteId/pdf', () => {
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toContain('application/pdf');
     expect(calls).toHaveLength(1);
-    expect(calls[0].url).toBe('http://finance-service.test/internal/revenue/quotes/quote_1');
+    expect(calls[0].url).toBe('http://finance-service.test/api/v1/internal/revenue/quotes/quote_1');
     expect(calls[0].headers['x-tenant-id']).toBe('tenant_1');
   });
 

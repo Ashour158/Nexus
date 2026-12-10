@@ -21,6 +21,7 @@ import type { NexusProducer } from '@nexus/kafka';
 import type { CrmPrisma } from '../prisma.js';
 import { createContactsService } from '../services/contacts.service.js';
 import { createDealsService } from '../services/deals.service.js';
+import { createAccountsService } from '../services/accounts.service.js';
 
 const PLACEHOLDER_ACCOUNT_NAME = 'Imported contacts';
 
@@ -113,6 +114,7 @@ export async function registerCoreLoopRoutes(
 ): Promise<void> {
   const contacts = createContactsService(prisma, producer);
   const deals = createDealsService(prisma, producer);
+  const accounts = createAccountsService(prisma, producer);
 
   /**
    * Contacts imported without an account still have to land somewhere: the
@@ -212,6 +214,51 @@ export async function registerCoreLoopRoutes(
             }
           }
 
+          return reply.code(created > 0 ? 201 : 400).send({
+            success: created > 0,
+            count: created,
+            imported: created,
+            errors,
+          });
+        }
+      );
+
+      /** POST /accounts/bulk — the accounts CSV import path. */
+      r.post(
+        '/accounts/bulk',
+        { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.CREATE) },
+        async (request, reply) => {
+          const parsed = BulkContactsBodySchema.safeParse(request.body);
+          if (!parsed.success) {
+            throw new ValidationError('Invalid import body', parsed.error.flatten());
+          }
+          const jwt = request.user as JwtPayload;
+          const errors: RowError[] = [];
+          let created = 0;
+          for (const [index, row] of parsed.data.contacts.entries()) {
+            const rowNumber = index + 2;
+            try {
+              const name = str(row.name) ?? str(row.accountName) ?? str(row.company);
+              if (!name) {
+                errors.push({ row: rowNumber, error: 'name is required' });
+                continue;
+              }
+              const website = str(row.website);
+              await accounts.createAccount(jwt.tenantId, {
+                name,
+                ownerId: str(row.ownerId) ?? jwt.sub,
+                website: website && /^https?:\/\//.test(website) ? website : undefined,
+                phone: str(row.phone),
+                industry: str(row.industry),
+              } as never);
+              created += 1;
+            } catch (error) {
+              errors.push({
+                row: rowNumber,
+                error: error instanceof Error ? error.message : 'Unknown error',
+              });
+            }
+          }
           return reply.code(created > 0 ? 201 : 400).send({
             success: created > 0,
             count: created,

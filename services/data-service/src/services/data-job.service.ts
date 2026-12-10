@@ -3,7 +3,7 @@ import type { NexusProducer } from '@nexus/kafka';
 import type { DataPrisma } from '../prisma.js';
 import type { Prisma } from '../../../../node_modules/.prisma/data-client/index.js';
 import { createImportService } from './import.service.js';
-import { createExportService, type ExportFormat } from './export.service.js';
+import { createExportService, scheduledExportSupport, type ExportFormat } from './export.service.js';
 import { createMappingTemplateService, resolveMappings } from './mapping-template.service.js';
 import { computeNextRun } from '../lib/cron.js';
 
@@ -57,7 +57,7 @@ export function createDataJobService(prisma: DataPrisma, producer?: NexusProduce
       cron: string;
     },
     authToken?: string
-  ): Promise<{ status: 'SUCCESS' | 'FAILED'; rowCount: number; error?: string }> {
+  ): Promise<{ status: 'SUCCESS' | 'FAILED' | 'UNSUPPORTED'; rowCount: number; error?: string }> {
     const now = new Date();
     const cfg = (job.config ?? {}) as JobConfig;
 
@@ -70,13 +70,23 @@ export function createDataJobService(prisma: DataPrisma, producer?: NexusProduce
       },
     });
 
-    let status: 'SUCCESS' | 'FAILED' = 'SUCCESS';
+    let status: 'SUCCESS' | 'FAILED' | 'UNSUPPORTED' = 'SUCCESS';
     let rowCount = 0;
     let error: string | undefined;
     let outputLocation: string | undefined;
 
     try {
       if (job.kind === 'EXPORT') {
+        // A scheduled run has no user token. Refuse before reading anything when the
+        // module has no internal read route, rather than sending the mesh token to a
+        // user-JWT route and reporting the resulting 401 as a failed export: the
+        // operator needs to know the module is unsupported, and an unsupported module
+        // must not produce a file at all.
+        const support = authToken ? { supported: true, service: 'user token' } : scheduledExportSupport(job.module);
+        if (!support.supported) {
+          status = 'UNSUPPORTED';
+          error = `Scheduled export of module "${job.module}" is not supported: ${support.reason}. No rows were read and no output was written.`;
+        } else {
         const format: ExportFormat = cfg.format === 'json' ? 'json' : 'csv';
         const result = await exportService.exportData(
           job.tenantId,
@@ -95,6 +105,7 @@ export function createDataJobService(prisma: DataPrisma, producer?: NexusProduce
           // No blob store in this service — record the payload size so the run
           // history is meaningful without persisting the (potentially large) body.
           outputLocation = `inline:${Buffer.byteLength(result.payload)}b`;
+        }
         }
       } else {
         // IMPORT — resolve the CSV source.
@@ -162,7 +173,12 @@ export function createDataJobService(prisma: DataPrisma, producer?: NexusProduce
           finishedAt: new Date(),
         },
       })
-      .catch(() => undefined);
+      .catch((err: unknown) => {
+        // The run history is how an operator learns what happened; losing that write
+        // silently would leave a run that looks like it never happened.
+        // eslint-disable-next-line no-console
+        console.error(`[data-job] failed to record run ${run.id} for job ${job.id}:`, err);
+      });
 
     // ALWAYS advance the schedule — even on failure — so a broken job can never
     // hot-loop on every poller tick.

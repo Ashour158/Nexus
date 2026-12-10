@@ -150,6 +150,7 @@ jobs:
         with:
           name: playwright-a11y-report
           path: apps/web/playwright-report
+          if-no-files-found: error
           retention-days: 7
 
   test:
@@ -379,13 +380,13 @@ jobs:
         run: scripts/verify-tenant-isolation.sh
         env:
           NEXUS_VERIFY_ADMIN_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
-      - name: Upload coverage
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage-report
-          path: '**/coverage/**'
-          retention-days: 7
+      # The coverage upload that stood here is gone. Nothing produces it - `pnpm
+      # test` passes no --coverage, and only two of the workspace configs define
+      # coverage settings at all - and nothing downloads it. It was a step whose
+      # entire purpose was to hand on an artifact that did not exist, reporting
+      # success with a warning. Collecting coverage is a separate change (it
+      # slows the suite); when it lands, its upload comes back with
+      # if-no-files-found: error like the others.
 
   build:
     name: Build Packages
@@ -410,6 +411,9 @@ jobs:
         env:
           NODE_ENV: production
           NEXT_TELEMETRY_DISABLED: 1
+      # apps/web/.next/standalone is a hidden path too, so it was being dropped
+      # from this artifact without a warning: the step found the other two globs
+      # and reported success.
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -418,6 +422,8 @@ jobs:
             apps/web/.next/standalone
             services/*/dist
             packages/*/dist
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 3
 
   # The web build, on its own, for one reason: when it breaks, the failure must
@@ -454,11 +460,25 @@ jobs:
           # 173 routes need more than 2.5 GB of heap; below this the build dies
           # with a V8 mark-compact failure, an OOM kill, or SIGABRT.
           NODE_OPTIONS: --max-old-space-size=4096
+      # .next starts with a dot, and upload-artifact ignores hidden files unless
+      # include-hidden-files is set: with the default the artifact was empty and
+      # this step still passed, so the a11y job failed one job later on a
+      # download that could not have worked. Both keys are load-bearing - the
+      # first so there is something to upload, the second so an empty handoff
+      # fails here, in the job that owns the build, instead of downstream.
       - name: Upload the web build
         uses: actions/upload-artifact@v4
         with:
           name: web-next
-          path: apps/web/.next
+          # The a11y job runs `next start`, which needs the server build, not the
+          # standalone copy (uploaded separately as dist) and not the incremental
+          # cache. Excluding both keeps the handoff to what the next job uses.
+          path: |
+            apps/web/.next
+            !apps/web/.next/cache
+            !apps/web/.next/standalone
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 3
 
   docker:

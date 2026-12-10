@@ -1,10 +1,37 @@
 import { InvariantDomainError, NotFoundDomainError, PermissionDomainError, ValidationDomainError, type EngineContext } from '@nexus/domain-core';
 import type { NexusProducer } from '@nexus/kafka';
-import type { JwtPayload } from '@nexus/shared-types';
+import { topicsForEvent, type JwtPayload } from '@nexus/shared-types';
 import type { CrmPrisma } from '../prisma.js';
 import { partitionWritableRecords, type SkippedRecord } from '../lib/record-write-guard.js';
 
 export type BulkEntityType = 'contact' | 'deal' | 'lead' | 'account';
+
+/**
+ * The CRM domain topic each entity type's bulk-reassign event travels on.
+ *
+ * The event carries one entity type per publish and travels on that entity's
+ * own domain topic. Publishing it on a topic named after the event type is what
+ * the catalogue used to allow; nothing subscribes to such a topic, so the event
+ * was effectively dropped on the floor. Each entry is checked against the
+ * catalogue below, and the explicit switch at the publish site keeps the topic
+ * statically visible to scripts/check-event-contracts.mjs.
+ */
+const REASSIGN_TOPICS: Record<BulkEntityType, string> = {
+  contact: 'nexus.crm.contacts',
+  account: 'nexus.crm.accounts',
+  deal: 'nexus.crm.deals',
+  lead: 'nexus.crm.leads',
+};
+
+const DECLARED_REASSIGN_TOPICS = topicsForEvent('records.bulk.reassigned');
+for (const [entity, topic] of Object.entries(REASSIGN_TOPICS)) {
+  if (!DECLARED_REASSIGN_TOPICS.includes(topic)) {
+    throw new InvariantDomainError(
+      'NO_CATALOGUE_TOPIC',
+      `The event catalogue does not declare ${topic} for records.bulk.reassigned (${entity})`
+    );
+  }
+}
 export type BulkReassignEntityType = BulkEntityType | 'all';
 
 type ModuleService = {
@@ -203,17 +230,29 @@ export function createBulkRecordsUseCase(deps: BulkRecordsUseCaseDeps) {
       }
       results[`${entity}s`] = partition.allowed.length;
       skipped.push(...partition.skipped);
-    }
 
-    await deps.producer.publish('records.bulk.reassigned', {
-      type: 'records.bulk.reassigned',
-      tenantId: actor(ctx).tenantId,
-      userId: actor(ctx).userId,
-      toUserId: input.toUserId,
-      fromUserId: input.fromUserId,
-      entityType: input.entityType,
-      results,
-    });
+      const payload = {
+        tenantId: actor(ctx).tenantId,
+        userId: actor(ctx).userId,
+        toUserId: input.toUserId,
+        fromUserId: input.fromUserId,
+        results: { [`${entity}s`]: partition.allowed.length },
+      };
+      switch (entity) {
+        case 'contact':
+          await deps.producer.publish('nexus.crm.contacts', { type: 'records.bulk.reassigned', entityType: entity, ...payload });
+          break;
+        case 'account':
+          await deps.producer.publish('nexus.crm.accounts', { type: 'records.bulk.reassigned', entityType: entity, ...payload });
+          break;
+        case 'deal':
+          await deps.producer.publish('nexus.crm.deals', { type: 'records.bulk.reassigned', entityType: entity, ...payload });
+          break;
+        case 'lead':
+          await deps.producer.publish('nexus.crm.leads', { type: 'records.bulk.reassigned', entityType: entity, ...payload });
+          break;
+      }
+    }
 
     return { results, skipped };
   }

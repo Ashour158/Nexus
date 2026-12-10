@@ -28,6 +28,8 @@ import { createWhatsAppChannel } from './channels/whatsapp.channel.js';
 import { registerWhatsAppOutboundRoutes } from './routes/whatsapp-outbound.routes.js';
 import { createTelephonyChannel } from './channels/telephony.channel.js';
 import { registerTelephonyRoutes } from './routes/telephony.routes.js';
+import { registerCallIntelligenceRoutes } from './routes/call-intelligence.routes.js';
+import { createTranscriptionProvider } from './telephony/transcription.js';
 import { NexusProducer } from '@nexus/kafka';
 import { registerGraphQL } from './graphql/index.js';
 import { startTriggerConsumer } from './consumers/trigger.consumer.js';
@@ -176,4 +178,11 @@ await startService(app, port, async (a) => {
   await registerInternalOutboxRoutes(a, outbox);
   await registerWhatsAppOutboundRoutes(a, prisma, whatsapp, telephonyProducer);
   await registerTelephonyRoutes(a, prisma, telephony, telephonyProducer);
+
+  // Recording metadata, transcription and scoring for a logged call. The
+  // transcription provider defaults to the stub, so the path is exercisable
+  // without a vendor account.
+  await registerCallIntelligenceRoutes(app, prisma, {
+    transcription: createTranscriptionProvider(process.env),
+  });
 });

@@ -156,6 +156,25 @@ model CallLog {
   outcome         String?
   durationSec     Int?
   recordingUrl    String?
+  // Recording metadata. The audio lives in object storage; only the key is kept
+  // here, so customer voice never lands in a database backup.
+  recordingProvider    String?
+  recordingStoragePath String?
+  recordingFormat      String?
+  recordingDurationSec Int?
+  recordingSizeBytes   Int?
+  recordingStatus      String?
+  recordingCapturedAt  DateTime?
+  // Transcription and scoring of that recording.
+  transcriptStatus     String?
+  transcriptProvider   String?
+  transcriptLanguage   String?
+  transcriptText       String?
+  transcriptConfidence Float?
+  transcriptAt         DateTime?
+  score                Int?
+  scoreReasons         Json?
+  scoredAt             DateTime?
   startedAt       DateTime  @default(now())
   endedAt         DateTime?
   createdAt       DateTime  @default(now())

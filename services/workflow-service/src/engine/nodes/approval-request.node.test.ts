@@ -177,6 +177,23 @@ describe('APPROVAL_REQUEST node', () => {
     });
   });
 
+  it('creates nothing on a dry run, and says what it would have created', async () => {
+    // A simulated execution is what the automation-rule /test endpoint runs. Its
+    // whole purpose is to show what a rule would do without doing it, so a dry
+    // run that files a real approval request leaves an approver a decision that
+    // nobody actually asked for.
+    const result = await handleApprovalRequestNode(node, { ...context(), simulate: true });
+
+    expect(store, 'a dry run created a real approval request that an approver will be asked to decide').toEqual([]);
+    expect(seen.filter((call) => call.method === 'POST')).toEqual([]);
+    const output = result.output as { simulated?: boolean; wouldCreate?: { path?: string; body?: { module?: string; recordId?: string } } };
+    expect(output.simulated).toBe(true);
+    expect(output.wouldCreate?.path).toBe(INTERNAL);
+    expect(output.wouldCreate?.body).toMatchObject({ module: 'quote', recordId: 'quote-9' });
+    // A dry run must not pause the execution either.
+    expect(result.pauseUntil ?? null).toBeNull();
+  });
+
   it('fails the run with a cause and a status, not with the mesh topology', async () => {
     // Nothing listening: the transport error names a host and a port, and that
     // must not be what the failed run tells the person who started it.

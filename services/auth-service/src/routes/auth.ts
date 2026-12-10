@@ -9,6 +9,9 @@ import {
 } from '@nexus/validation';
 import { hashPassword, validatePasswordStrength, verifyPassword } from '@nexus/security';
 import type { AuthPrisma } from '../prisma.js';
+import { withAuthEmail } from '../lib/email-scope.js';
+import { rawLookupClientForRoutes } from '../lib/raw-lookup-client.js';
+import { runInTenantScope } from '@nexus/service-utils';
 import { issueSession, listWorkspacesForEmail, loginWithKeycloak, loginWithPassword, refreshTokens, registerWorkspace, revokeSession } from '../services/session-auth.js';
 import { z } from 'zod';
 import type { JwksKeyStore } from '../lib/jwt.js';
@@ -189,13 +192,18 @@ export async function registerAuthRoutes(
           throw new ValidationError('Invalid body', parsed.error.flatten());
         }
         const { email } = parsed.data;
-        const user = await prisma.user.findFirst({ where: { email: email.toLowerCase().trim() } });
+        // Email-keyed: no tenant is known until this row comes back.
+        const user = await withAuthEmail(rawLookupClientForRoutes(prisma), email, (tx) =>
+          tx.user.findFirst({ where: { email: email.toLowerCase().trim() } })
+        ) as { id: string; tenantId: string; email: string } | null;
         if (user) {
           const resetToken = crypto.randomUUID();
           const expiresAt = new Date(Date.now() + 1000 * 60 * 60); // 1 hour
-          await prisma.passwordReset.create({
-            data: { userId: user.id, token: resetToken, expiresAt },
-          });
+          await runInTenantScope({ tenantId: user.tenantId, userId: user.id }, () =>
+            prisma.passwordReset.create({
+              data: { userId: user.id, token: resetToken, expiresAt },
+            })
+          );
 
           const baseUrl = process.env.FRONTEND_URL ?? 'http://localhost:3000';
           const resetUrl = `${baseUrl}/reset-password?token=${resetToken}`;

@@ -266,6 +266,16 @@ services:
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-blueprint-service:${IMAGE_TAG:-release-tag-required}
     restart: always
     environment: *release-metadata
+    # Every deal stage move validates over HTTP against this service, so its
+    # health is a precondition for the release, not a nice-to-have: with it down
+    # a won/lost move is always refused and other moves are refused unless a 45s
+    # cache positively knows the transition needs no blueprint.
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://localhost:3013/health || exit 1']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
     deploy:
       resources:
         limits: { cpus: '0.5', memory: 512M }

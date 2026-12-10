@@ -268,7 +268,14 @@ jobs:
           # security, and a policy on a table with RLS off enforces nothing.
           # This is the same script deploy.sh runs, so the suite measures the
           # posture a real deploy would have rather than one CI invented.
-          scripts/db/apply-rls.sh --skip-role \
+          # The posture is named, not inherited. apply-rls.sh refuses a database
+          # whose posture nobody declared, because the point of per-database
+          # posture is that no database silently inherits the fleet default.
+          # `policies` is the state the services see: they connect as nexus_app,
+          # a non-owner, and so does the isolation probe below. `enforced` would
+          # add FORCE, which binds only the table owner, and no service is the
+          # owner.
+          scripts/db/apply-rls.sh --skip-role --posture policies \
             --database "postgresql://postgres:postgres@127.0.0.1:5432/nexus_auth"
           # Assert the catalog directly, before any test runs. A policy on a
           # table with RLS off is decoration, and that is exactly what the auth

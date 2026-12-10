@@ -46,6 +46,11 @@ jobs:
         run: pnpm typecheck
       - name: Event contract guard
         run: pnpm events:check
+      # scripts/check-event-contracts.test.mjs. The step above runs the checker;
+      # this runs the suite that tests the checker, so a broken guard fails CI
+      # instead of silently passing every event contract.
+      - name: Event contract suite
+        run: pnpm events:test
 
   a11y:
     name: Accessibility (jsx-a11y)
@@ -158,6 +163,35 @@ jobs:
         run: echo "secret=$(openssl rand -hex 32)" >> "$GITHUB_OUTPUT"
       - name: Run tests
         run: pnpm test
+        env:
+          NODE_ENV: test
+          JWT_SECRET: ${{ secrets.CI_JWT_SECRET || steps.jwt.outputs.secret }}
+      # The e2e project carries the route reachability checks, the permission
+      # checks, the CSV import read-back and the launch flow (register, sign in,
+      # organisation, account, contact, deal, activity timeline, pipeline board).
+      # `pnpm test` above already runs it. This step fails if the project
+      # collects fewer tests than it has today, so a rename, an exclude or a
+      # broken import cannot turn the gate off while the job stays green. Raise
+      # the number when you add a test; never lower it to get green.
+      - name: Route and launch-flow gate (e2e project)
+        run: |
+          set -o pipefail
+          npx vitest run --workspace vitest.workspace.ts --project e2e \
+            --reporter=json --outputFile=/tmp/e2e.json | tail -20
+          node -e '
+            const r = require("/tmp/e2e.json");
+            const total = r.numTotalTests || 0;
+            const failed = r.numFailedTests || 0;
+            if (failed) {
+              console.error(`e2e gate: ${failed} of ${total} tests failed`);
+              process.exit(1);
+            }
+            if (total < 33) {
+              console.error(`e2e gate: project collected ${total} tests, expected at least 33`);
+              process.exit(1);
+            }
+            console.log(`e2e gate: ${total} tests, 0 failed`);
+          '
         env:
           NODE_ENV: test
           JWT_SECRET: ${{ secrets.CI_JWT_SECRET || steps.jwt.outputs.secret }}

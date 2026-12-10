@@ -29,9 +29,20 @@
 -- FAIL CLOSED: current_setting(..., true) is NULL when unset and NULLIF turns an
 -- empty string into NULL, so unset, empty and non-matching all admit nothing.
 --
--- NOT IN THIS FILE, NAMED: UserRole. It is the fifth table of the pass and it
--- follows with the rest of it; until then it is on the catalog guard's named
--- exemption list with that reason.
+-- USERROLE IS IN THIS FILE, and it is the one table of the pass that needed a
+-- shape of its own. It has no tenantId column, like the four above, but unlike
+-- them its row names a user and a role rather than a person the row is about:
+-- the tenant lives on the parent User row. So its tenant arm is an EXISTS
+-- through "User" instead of an equality on its own column, and its login arm is
+-- keyed on userId with the same "no tenant bound" guard the lookup narrowing
+-- adds to User and Invitation.
+--
+-- It is folded into this file rather than following it in its own migration
+-- because this file has not run on the host yet. Two migrations that have never
+-- run, one deploy apart, against real data, is a worse risk than one that has
+-- never run; and until one of them runs, UserRole has no policy and no RLS, so
+-- it is the only auth table that is unprotected at every posture, not just at
+-- the ones where the other four are.
 --
 -- Idempotent: safe to re-run.
 -- ============================================================================
@@ -121,3 +132,33 @@ CREATE POLICY mfa_person_challenge ON "MfaConfiguration"
   FOR ALL
   USING ("userId" = NULLIF(current_setting('app.auth_user_id', true), ''))
   WITH CHECK ("userId" = NULLIF(current_setting('app.auth_user_id', true), ''));
+
+-- ------------------------------------------------------------- UserRole
+-- Scoped through its parent, because the tenant is not on this row. The EXISTS
+-- is the whole isolation: a row is visible only when the user it names belongs
+-- to the bound tenant, so the row set for a tenant-bound request is exactly the
+-- assignments of that tenant's users, and a write for another tenant's user is
+-- refused by the WITH CHECK.
+--
+-- No nexus_cross_tenant() arm: 20261211180000 removed that hatch and
+-- apply-rls.sh fails the run if any policy still reads it.
+ALTER TABLE "UserRole" ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS user_role_tenant ON "UserRole";
+CREATE POLICY user_role_tenant ON "UserRole"
+  FOR ALL
+  USING (EXISTS (SELECT 1 FROM "User" u WHERE u.id = "UserRole"."userId" AND u."tenantId" = nexus_current_tenant()))
+  WITH CHECK (EXISTS (SELECT 1 FROM "User" u WHERE u.id = "UserRole"."userId" AND u."tenantId" = nexus_current_tenant()));
+
+-- Login has to read a person's roles before any tenant is known, and the read
+-- happens with app.auth_user_id bound and nothing else (withAuthUserId, in the
+-- MFA verify and the refresh-token account read). SELECT only: every write to
+-- this table happens after a tenant is known - the default role on first login
+-- runs inside runInTenantScope, invitation acceptance binds the invitation's
+-- tenant before it creates the user, and assignRoles runs on the request-scoped
+-- client - so no path needs to write here with only a person bound, and this
+-- arm does not grant it.
+DROP POLICY IF EXISTS user_role_login_person ON "UserRole";
+CREATE POLICY user_role_login_person ON "UserRole"
+  FOR SELECT
+  USING ("userId" = NULLIF(current_setting('app.auth_user_id', true), '') AND nexus_current_tenant() IS NULL);

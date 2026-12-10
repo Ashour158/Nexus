@@ -171,6 +171,21 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 # ─── dump + verify ──────────────────────────────────────────────────────────
+# Cluster globals: roles and their passwords. A database dump carries the GRANTs
+# but not the roles those grants name, so an artifact without this cannot be
+# restored onto an empty server: every GRANT fails with `role "nexus_app" does
+# not exist`, and the data still lands, which is the worst possible outcome.
+log "dumping cluster globals (roles and their passwords)"
+if [ "$MODE" = "tcp" ]; then
+  PGDATABASE=postgres pg_dumpall --globals-only > "$OUT/globals.sql" || die "pg_dumpall --globals-only failed"
+else
+  nexus_compose exec -T postgres pg_dumpall -U nexus --globals-only > "$OUT/globals.sql" || die "pg_dumpall --globals-only failed"
+fi
+[ -s "$OUT/globals.sql" ] || die "globals dump is empty"
+grep -qE '^CREATE ROLE' "$OUT/globals.sql" \
+  || die "globals.sql carries no CREATE ROLE: the artifact would not restore the roles its grants name"
+ok "globals: $(grep -cE '^CREATE ROLE' "$OUT/globals.sql") roles"
+
 printf '[' > "$OUT/manifest.json"
 FIRST=1
 FAILED=0
@@ -242,8 +257,10 @@ jq -n \
   --arg started "$STEP_START" \
   --arg ended "$END" \
   --arg host "$(hostname 2>/dev/null || echo unknown)" \
+  --arg gsha "$(sha256sum "$OUT/globals.sql" | awk '{print $1}')" \
+  --arg vmode "$([ "$VERIFY" -eq 1 ] && echo same-cluster-integrity || echo none)" \
   --slurpfile dbs "$OUT/manifest.json" \
-  '{backup_id:$id,label:$lbl,mode:$mode,server_version:$server,host:$host,started_at_utc:$started,ended_at_utc:$ended,complete:true,databases:$dbs[0]}' \
+  '{backup_id:$id,label:$lbl,mode:$mode,server_version:$server,host:$host,started_at_utc:$started,ended_at_utc:$ended,complete:true,globals:{file:"globals.sql",sha256:$gsha},verify_mode:$vmode,databases:$dbs[0]}' \
   > "$OUT/manifest.full.json"
 mv "$OUT/manifest.full.json" "$OUT/manifest.json"
 
@@ -256,6 +273,12 @@ if [ "${KEEP:-0}" -gt 0 ]; then
     [ "$old" = "$OUT" ] && continue
     case "$old" in "$OUT_ROOT"/pg-*) rm -rf "$old" ;; esac
   done
+fi
+
+if [ "$VERIFY" -eq 1 ]; then
+  warn "restore-verify above ran on the SOURCE cluster with --no-owner --no-privileges:"
+  warn "it proves the dump is readable and complete, NOT that the roles and grants"
+  warn "restore. Only scripts/db/pg-restore-drill.sh proves that, into a scratch cluster."
 fi
 
 step "snapshot complete"

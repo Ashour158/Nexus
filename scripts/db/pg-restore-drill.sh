@@ -91,6 +91,76 @@ restore_db() {
   fi
 }
 
+# ─── the scratch CLUSTER the drill restores into ─────────────────────────────
+# A scratch database on the SOURCE server already has the roles the dump's
+# GRANTs name, and `--no-owner --no-privileges` skips the grants entirely, so
+# that shape of drill proves the bytes and calls it verified. It cannot fail for
+# the reason a real restore fails: `role "nexus_app" does not exist`. The drill
+# therefore restores into an empty cluster that has no roles and no grants until
+# the artifact supplies them.
+SCRATCH_PORT="${SCRATCH_PORT:-55499}"
+SCRATCH_UP=0
+SCRATCH_DATA=""
+SCRATCH_EXEC=()
+
+scratch_bin() {
+  if [ "${#SCRATCH_EXEC[@]}" -gt 0 ]; then
+    printf '%s' "${SCRATCH_EXEC[*]} $1"
+  else
+    if [ -n "${PG_BINDIR:-}" ]; then PATH="$PG_BINDIR:$PATH"; fi
+    command -v "$1" >/dev/null 2>&1 \
+      || { printf 'ERROR: %s not found on PATH: the drill needs a real Postgres to restore into (set PG_BINDIR, or run it where the postgres server binaries are)\n' "$1" >&2; exit 1; }
+    command -v "$1"
+  fi
+}
+
+scratch_provision() {
+  if [ "$MODE" = "container" ]; then
+    SCRATCH_EXEC=(nexus_compose exec -T postgres)
+    SCRATCH_DATA="/tmp/nexus-drill-$$"
+  else
+    SCRATCH_DATA="$WORK/scratch-cluster"
+  fi
+  SCRATCH_INITDB="$(scratch_bin initdb)" || die "no initdb available for the scratch cluster"
+  SCRATCH_PGCTL="$(scratch_bin pg_ctl)" || die "no pg_ctl available for the scratch cluster"
+  $SCRATCH_INITDB -D "$SCRATCH_DATA" -U nexus --auth=trust -E UTF8 >"$WORK/initdb.log" 2>&1 \
+    || { tail -n 5 "$WORK/initdb.log" >&2; die "initdb failed for the scratch cluster"; }
+  $SCRATCH_PGCTL -D "$SCRATCH_DATA" -o "-p $SCRATCH_PORT -c listen_addresses=127.0.0.1 -k /tmp" -l "$WORK/scratch.log" start >/dev/null 2>&1 \
+    || { tail -n 5 "$WORK/scratch.log" >&2; die "could not start the scratch cluster on port $SCRATCH_PORT"; }
+  SCRATCH_UP=1
+  ok "scratch cluster up on 127.0.0.1:$SCRATCH_PORT"
+}
+
+scratch_psql() {
+  local db="$1"; shift
+  if [ "${#SCRATCH_EXEC[@]}" -gt 0 ]; then
+    "${SCRATCH_EXEC[@]}" psql -X -q -A -t -U nexus -h 127.0.0.1 -p "$SCRATCH_PORT" -d "$db" "$@"
+  else
+    psql -X -q -A -t -h 127.0.0.1 -p "$SCRATCH_PORT" -U nexus -d "$db" "$@"
+  fi
+}
+
+scratch_restore() {
+  if [ "${#SCRATCH_EXEC[@]}" -gt 0 ]; then
+    "${SCRATCH_EXEC[@]}" pg_restore -U nexus -h 127.0.0.1 -p "$SCRATCH_PORT" -d "$2" \
+      --exit-on-error --single-transaction < "$1"
+  else
+    pg_restore -h 127.0.0.1 -p "$SCRATCH_PORT" -U nexus -d "$2" \
+      --exit-on-error --single-transaction "$1"
+  fi
+}
+
+scratch_teardown() {
+  [ "$SCRATCH_UP" -eq 1 ] || return 0
+  [ -n "${SCRATCH_PGCTL:-}" ] && $SCRATCH_PGCTL -D "$SCRATCH_DATA" -m immediate stop >/dev/null 2>&1 || true
+  SCRATCH_UP=0
+  if [ "${#SCRATCH_EXEC[@]}" -gt 0 ]; then
+    "${SCRATCH_EXEC[@]}" rm -rf "$SCRATCH_DATA" >/dev/null 2>&1 || true
+  else
+    rm -rf "$SCRATCH_DATA"
+  fi
+}
+
 table_rows_sql() {
   cat <<'SQL'
 with tables as (
@@ -134,14 +204,45 @@ fi
 WORK="${TMPDIR:-/tmp}/nexus-drill-$$"
 mkdir -p "$WORK"
 
+# The artifact must carry the cluster globals, or this drill cannot prove the
+# restore a real host performs. An artifact from before this step is refused
+# rather than quietly drilled the old way.
+GLOBALS_FILE="$(jq -r '.globals.file // empty' "$MANIFEST")"
+[ -n "$GLOBALS_FILE" ] \
+  || die "artifact has no globals.sql (manifest.globals): a database dump carries GRANTs but not the roles they name, so it cannot be proven to restore onto an empty server. Retake it with scripts/db/pg-backup.sh." 2
+[ -f "$DIR/$GLOBALS_FILE" ] || die "manifest names $GLOBALS_FILE but it is not in $DIR" 2
+GLOBALS_SHA="$(jq -r '.globals.sha256 // empty' "$MANIFEST")"
+if [ -n "$GLOBALS_SHA" ]; then
+  [ "$(sha256sum "$DIR/$GLOBALS_FILE" | awk '{print $1}')" = "$GLOBALS_SHA" ] \
+    || die "globals.sql does not match the manifest sha256; the artifact is corrupt" 2
+fi
+
+scratch_provision
+psql_globals() {
+  if [ "${#SCRATCH_EXEC[@]}" -gt 0 ]; then
+    "${SCRATCH_EXEC[@]}" psql -X -q -U nexus -h 127.0.0.1 -p "$SCRATCH_PORT" -d postgres -v ON_ERROR_STOP=0 -f - < "$DIR/$GLOBALS_FILE"
+  else
+    psql -X -q -h 127.0.0.1 -p "$SCRATCH_PORT" -U nexus -d postgres -v ON_ERROR_STOP=0 -f - < "$DIR/$GLOBALS_FILE"
+  fi
+}
+psql_globals >"$WORK/globals.log" 2>&1 || true
+if grep -qi 'ERROR' "$WORK/globals.log" && ! grep -qi 'already exists' "$WORK/globals.log"; then
+  cat "$WORK/globals.log" >&2
+  die "applying globals.sql to the scratch cluster failed"
+fi
+for role in $(sed -n 's/^CREATE ROLE \([A-Za-z0-9_]*\).*/\1/p' "$DIR/$GLOBALS_FILE"); do
+  [ "$(scratch_psql postgres -c "select 1 from pg_roles where rolname='$role'")" = "1" ] \
+    || die "role $role from globals.sql is missing after applying it"
+done
+ok "globals applied: $(sed -n 's/^CREATE ROLE \([A-Za-z0-9_]*\).*/\1/p' "$DIR/$GLOBALS_FILE" | tr '\n' ' ')"
+
 SCRATCH_DBS=""
 cleanup() {
   if [ "$KEEP" -eq 1 ]; then
     if [ -n "$SCRATCH_DBS" ]; then log "keeping scratch databases for inspection:$SCRATCH_DBS"; fi
+    log "keeping the scratch cluster at $SCRATCH_DATA (port $SCRATCH_PORT)"
   else
-    for db in $SCRATCH_DBS; do
-      run_psql postgres -c "drop database if exists \"$db\"" >/dev/null 2>&1 || true
-    done
+    scratch_teardown
   fi
   rm -rf "$WORK"
 }
@@ -178,11 +279,11 @@ for db in $DBS; do
 
   scratch="${SCRATCH_PREFIX}_${db}"
   case "$scratch" in *[!A-Za-z0-9_]*) die "unsafe scratch database name: $scratch" ;; esac
-  run_psql postgres -c "create database \"$scratch\"" >/dev/null || die "cannot create scratch database $scratch"
+  scratch_psql postgres -c "create database \"$scratch\"" >/dev/null || die "cannot create scratch database $scratch"
   SCRATCH_DBS="$SCRATCH_DBS $scratch"
 
   t0="$(date +%s)"
-  if ! restore_db "$dump" "$scratch" 2>"$WORK/$db.err"; then
+  if ! scratch_restore "$dump" "$scratch" 2>"$WORK/$db.err"; then
     fail "$db: restore into scratch database failed"
     sed -n '1,5p' "$WORK/$db.err" >&2
     rm -f "$WORK/$db.err"
@@ -192,7 +293,7 @@ for db in $DBS; do
   rm -f "$WORK/$db.err"
   restore_s=$(( $(date +%s) - t0 ))
 
-  got_rows="$(run_psql "$scratch" -c "$(table_rows_sql)")"
+  got_rows="$(scratch_psql "$scratch" -c "$(table_rows_sql)")"
   if [ -z "$got_rows" ]; then
     fail "$db: could not count rows in the restored copy"
     MISMATCH=1
@@ -253,6 +354,7 @@ jq -n \
   --arg run "$RUN_ID" \
   --arg artifact "$DIR" \
   --arg mode "$MODE" \
+  --arg verify "scratch-cluster" \
   --arg started "$START_ISO" \
   --arg ended "$END_ISO" \
   --arg host "$(hostname 2>/dev/null || echo unknown)" \
@@ -262,7 +364,7 @@ jq -n \
   --argjson rows "$ROWS_CHECKED" \
   --argjson ok "$([ "$MISMATCH" -eq 0 ] && echo true || echo false)" \
   --slurpfile results "$WORK/results.json" \
-  '{run_id:$run,artifact:$artifact,mode:$mode,host:$host,started_at_utc:$started,ended_at_utc:$ended,RPO_SECONDS:$rpo,RTO_SECONDS:$rto,tables_checked:$tables,rows_checked:$rows,ok:$ok,databases:$results[0]}' \
+  '{run_id:$run,artifact:$artifact,mode:$mode,verify_mode:$verify,host:$host,started_at_utc:$started,ended_at_utc:$ended,RPO_SECONDS:$rpo,RTO_SECONDS:$rto,tables_checked:$tables,rows_checked:$rows,ok:$ok,databases:$results[0]}' \
   > "$REPORT.tmp"
 mv "$REPORT.tmp" "$REPORT"
 rm -rf "$WORK"

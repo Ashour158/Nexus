@@ -1,0 +1,6 @@
+{
+  "file": "services/planning-service/src/lib/currency.ts",
+  "call": "Converts forecast and quota amounts using finance-service's currency list and exchange rates on its user-JWT routes.",
+  "notMigrated": "Same missing internal rates route on finance-service that blocks analytics and crm.",
+  "removedBy": "currency slice, with the analytics and crm call sites."
+}

@@ -1,0 +1,6 @@
+{
+  "file": "services/workflow-service/src/engine/nodes/sla-check.node.ts",
+  "call": "Checks SLA state by calling workflow-service's own user-JWT route with the mesh token as a Bearer.",
+  "notMigrated": "The node is in workflow-service and calls workflow-service over HTTP with a token that route rejects, so the check cannot succeed as written.",
+  "removedBy": "SLA slice: call the SLA service directly through the execution context instead of HTTP."
+}

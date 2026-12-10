@@ -1,0 +1,6 @@
+{
+  "file": "services/analytics-service/src/services/rates.service.ts",
+  "call": "Reads finance-service's currency list and exchange-rate table on its user-JWT routes so analytics can value revenue in the tenant's currency.",
+  "notMigrated": "finance-service exposes no internal route for currencies or exchange rates; the only /internal/* routes there are revenue, portal, operations and search-source.",
+  "removedBy": "currency slice: add the internal rates route on finance-service, then move analytics, crm and planning onto callInternalService together."
+}

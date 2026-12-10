@@ -1,0 +1,80 @@
+name: Internal-call gate
+
+# Runs the mesh-credential gate (scripts/check-internal-calls.mjs) on every pull
+# request and every push to a long-lived branch.
+#
+# The gate script existed before this workflow and nothing invoked it, so until
+# now it protected nothing: a pull request that reintroduced a
+# `Authorization: Bearer $INTERNAL_SERVICE_TOKEN` call site went green, because
+# CI ran lint, typecheck, the event contract suite and the accessibility checks
+# and never the gate. The first pull request through this job is the first one
+# actually gated.
+#
+# No `paths` filter, deliberately. The files this guards live under services/,
+# packages/, apps/ and scripts/ - exactly the paths a filter would be tempted to
+# list - and a gate that skips the change it exists to catch is worse than no
+# gate at all.
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+concurrency:
+  group: internal-call-gate-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  internal-call-gate:
+    name: Internal-call gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      # No pnpm install: the gate is plain Node with no dependencies, so this
+      # job is seconds long and cannot be blocked by a lockfile problem.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # Fail closed. A missing script means the gate cannot check anything,
+      # which must read as a failure and not as a clean tree. The allowlist is
+      # deliberately not checked for a shape here: the gate itself exits
+      # non-zero when it cannot load one, and hard-coding the layout would make
+      # this job depend on the allowlist refactor landing first.
+      - name: The gate must exist before it can pass
+        run: |
+          set -eu
+          if [ ! -f scripts/check-internal-calls.mjs ]; then
+            echo "::error file=scripts/check-internal-calls.mjs::internal-call gate script is missing; failing closed rather than reporting nothing to check"
+            exit 1
+          fi
+
+      - name: Run the internal-call gate
+        run: |
+          set -u
+          OUT="${RUNNER_TEMP:-/tmp}/internal-call-gate.out"
+          node scripts/check-internal-calls.mjs --check > "$OUT" 2>&1
+          status=$?
+          cat "$OUT"
+
+          entries=$(find scripts/internal-call-allowlist -name '*.json' 2>/dev/null | wc -l)
+          [ "$entries" -eq 0 ] && entries=$(node -e "try{console.log(JSON.parse(require('fs').readFileSync('scripts/internal-call-allowlist.json','utf8')).length)}catch{console.log(0)}")
+          allowlisted=$(sed -n 's/^  allowlisted: *//p' "$OUT" | head -1)
+          new=$(sed -n 's/^  new: *//p' "$OUT" | head -1)
+
+          # Printed on every run, pass or fail. A run that stopped checking has
+          # to be visible in the log, not only as an absent red.
+          {
+            echo "allowlist entries: $entries"
+            echo "gate allowlisted:   ${allowlisted:-MISSING}"
+            echo "new offenders:      ${new:-MISSING}"
+          } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          if [ -z "${allowlisted:-}" ] || [ -z "${new:-}" ]; then
+            echo "::error::the gate produced no counts; treating that as a failure rather than a pass"
+            exit 1
+          fi
+
+          exit "$status"

@@ -191,5 +191,5 @@ export async function registerInternalRevenueRoutes(
       });
       return reply.send({ success: true, data: rows });
     });
-  });
+  }, { prefix: '/api/v1' });
 }

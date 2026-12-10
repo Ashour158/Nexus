@@ -31,6 +31,7 @@ import { registerLeadsRoutes } from '../routes/leads.routes.js';
 import { registerActivitiesRoutes } from '../routes/activities.routes.js';
 import { registerNotesRoutes } from '../routes/notes.routes.js';
 import { OutboxPublisher, OutboxWriteRefusedError } from '@nexus/outbox';
+import { resetDatabase } from '@nexus/testing';
 import { TOPICS } from '@nexus/kafka';
 // Declared here rather than imported from the enrichment suite's harness: this
 // file must stand on its own, and a test helper is not a reason to depend on a
@@ -116,12 +117,12 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
     await owner?.$disconnect();
   });
 
+  // The reset is the shared one: it truncates in table-name order, holds a
+  // lock_timeout and retries a lost lock race out loud. It lives in
+  // @nexus/testing so this suite and the ticket one cannot drift apart on the
+  // thing that deadlocked them.
   beforeEach(async () => {
-    const [{ names }] = await owner.$queryRawUnsafe<{ names: string | null }[]>(
-      `SELECT string_agg(format('%I', tablename), ', ') AS names
-         FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'`
-    );
-    if (names) await owner.$executeRawUnsafe(`TRUNCATE TABLE ${names} RESTART IDENTITY CASCADE`);
+    await resetDatabase(owner);
   });
 
   async function seedRoom(tenantId: string, slug: string, isPublished: boolean) {

@@ -45,6 +45,7 @@
 # about the stack and says so.
 #
 #   scripts/ci/cold-start-gate.sh                 # pull the current tag's images
+#   scripts/ci/cold-start-gate.sh --check-config  # render only; do not pull or start anything
 #   scripts/ci/cold-start-gate.sh --images build  # build them on this host
 #   scripts/ci/cold-start-gate.sh --keep          # leave the stack up to look at
 #   scripts/ci/cold-start-gate.sh --skip-setup    # the stack is already migrated
@@ -63,6 +64,7 @@ ALLOW_RESTARTS=0
 IMAGES="pull"
 KEEP=0
 SKIP_SETUP=0
+CHECK_CONFIG=0
 ONLY=""
 PROJECT="${COLD_START_PROJECT:-nexus-coldstart}"
 ENV_FILE=""
@@ -84,6 +86,7 @@ while [ "$#" -gt 0 ]; do
     --env-file) ENV_FILE="${2:-}"; shift 2 ;;
     --keep) KEEP=1; shift ;;
     --skip-setup) SKIP_SETUP=1; shift ;;
+    --check-config) CHECK_CONFIG=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1 (try --help)" 2 ;;
   esac
@@ -140,38 +143,49 @@ if [ -n "$EXISTING_VOLUMES" ]; then
 fi
 ok "project $PROJECT has no volumes: this run starts from nothing"
 
-SERVICES="$(nexus_compose config --services 2>/dev/null | sort)"
-[ -n "$SERVICES" ] || die "compose returned no services for this project" 2
-ok "$(printf '%s\n' "$SERVICES" | grep -c .) services in the production project (${NEXUS_TARGET_COMPOSE_FILES[*]}, profile $NEXUS_COMPOSE_PROFILE)"
-
-# Every healthcheck command, resolved once from the merged project. This is what
-# makes a red name the healthcheck and not only the container: the command below
-# is the one compose will run, whether it came from the compose file or the image.
-CONFIG_JSON="$(nexus_compose config --format json 2>/dev/null)"
-[ -n "$CONFIG_JSON" ] || die "cannot read the merged compose configuration, so the gate could not name a healthcheck" 2
-
-healthcheck_of() {
-  printf '%s' "$CONFIG_JSON" | jq -r --arg s "$1" '
-    .services[$s].healthcheck.test // empty
-    | if type == "array" then .[1:] | join(" ") else . end' 2>/dev/null
-}
-
 # ─── 2. runtime env ─────────────────────────────────────────────────────────
 step "runtime env"
 if [ -z "$ENV_FILE" ]; then
-  ENV_FILE="${TMPDIR:-/tmp}/nexus-cold-start-$$.env"
+  ENV_FILE="$(mktemp "${TMPDIR:-/tmp}/nexus-cold-start.XXXXXXXX")" || die "could not allocate the runtime dotenv" 2
+  GENERATED_ENV=1
   if ! bash "$REPO_ROOT/scripts/prod/secrets-init.sh" \
         --domain coldstart.nexus.internal --target "$ENV_FILE" --force >&2; then
     fail "could not generate a runtime dotenv, so nothing can be started"
     exit 2
   fi
-  GENERATED_ENV=1
   ok "runtime dotenv generated at $ENV_FILE (mode 0600, outside the repository)"
 else
   [ -f "$ENV_FILE" ] || die "no runtime dotenv at $ENV_FILE" 2
   ok "runtime dotenv: $ENV_FILE"
 fi
 export NEXUS_ENV_FILE="$ENV_FILE"
+
+# Render with the same dotenv and profile the rest of the gate will use.
+# Capture stdout and withhold raw stderr: either can include runtime values.
+if SERVICES="$(nexus_compose config --services 2>/dev/null)"; then
+  [ -n "$SERVICES" ] || die "Compose listed zero services (profile $NEXUS_COMPOSE_PROFILE)" 2
+else
+  die "Compose config --services failed (exit $?, profile $NEXUS_COMPOSE_PROFILE); check the configured dotenv and production Compose files" 2
+fi
+SERVICES="$(sort <<< "$SERVICES")"
+ok "$(printf '%s\n' "$SERVICES" | grep -c .) services in the production project (${NEXUS_TARGET_COMPOSE_FILES[*]}, profile $NEXUS_COMPOSE_PROFILE)"
+
+# Resolve healthchecks now so a subsequent failure can name the actual check.
+if CONFIG_JSON="$(nexus_compose config --format json 2>/dev/null)"; then
+  [ -n "$CONFIG_JSON" ] || die "Compose returned empty healthcheck configuration" 2
+else
+  die "Compose config --format json failed (exit $?, profile $NEXUS_COMPOSE_PROFILE); check the configured dotenv and production Compose files" 2
+fi
+if [ "$CHECK_CONFIG" -eq 1 ]; then
+  ok "cold-start configuration rendered; no images pulled or containers started"
+  exit 0
+fi
+
+healthcheck_of() {
+  printf '%s' "$CONFIG_JSON" | jq -r --arg s "$1" '
+    .services[$s].healthcheck.test // empty
+    | if type == "array" then .[1:] | join(" ") else . end' 2>/dev/null
+}
 
 # ─── 3-5. the cold path a first deploy takes ────────────────────────────────
 if [ "$SKIP_SETUP" -eq 1 ]; then

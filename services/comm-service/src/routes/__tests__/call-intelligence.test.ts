@@ -58,7 +58,10 @@ function fakePrisma(initial: CallRow) {
 
 async function appWith(
   prisma: CallIntelligencePrisma,
-  options: { transcription?: StubTranscriptionProvider | UnconfiguredTranscriptionProvider } = {}
+  options: {
+    transcription?: StubTranscriptionProvider | UnconfiguredTranscriptionProvider;
+    publish?: (event: { tenantId: string; payload: Record<string, unknown> }) => Promise<void>;
+  } = {}
 ) {
   const app = Fastify();
   app.decorateRequest('user', null);
@@ -72,6 +75,7 @@ async function appWith(
   await registerCallIntelligenceRoutes(app, prisma, {
     transcription: options.transcription ?? new StubTranscriptionProvider(),
     now: NOW,
+    publish: options.publish,
   });
   return app;
 }
@@ -220,6 +224,57 @@ describe('transcript and score', () => {
     expect(res.json().data.recording).toBeNull();
     expect(res.json().data.transcript.status).toBe('NONE');
     expect(res.json().data.scoring.score).toBeNull();
+    await app.close();
+  });
+});
+
+
+/**
+ * The score has to leave this service.
+ *
+ * Storing it on the call log is not the same as a salesperson seeing it: the CRM
+ * timeline is what anyone actually looks at. The event carries the score, the
+ * reasons and the provider call id the timeline row is already keyed by.
+ */
+describe('the score reaches the timeline', () => {
+  const TRANSCRIPT =
+    'Hello, thank you for taking my call. What is your timeline? Next step: I will send you a proposal tomorrow.';
+
+  it('publishes call.scored with the score, the reasons and the join key', async () => {
+    const prisma = fakePrisma(baseCall({ transcriptText: TRANSCRIPT }));
+    const published: Array<{ tenantId: string; payload: Record<string, unknown> }> = [];
+    const app = await appWith(prisma, {
+      publish: async (event) => {
+        published.push(event);
+      },
+    });
+
+    const res = await app.inject({ method: 'POST', url: '/api/v1/telephony/calls/call_1/score' });
+    expect(res.statusCode).toBe(200);
+    expect(published).toHaveLength(1);
+
+    const event = published[0];
+    expect(event.tenantId).toBe(TENANT);
+    expect(event.payload.callLogId).toBe('call_1');
+    expect(event.payload.providerCallSid).toBe('CA123');
+    expect(event.payload.score).toBe(res.json().data.score);
+    expect(Array.isArray(event.payload.reasons)).toBe(true);
+    expect((event.payload.reasons as unknown[]).length).toBeGreaterThan(0);
+    expect(event.payload.scoredAt).toBe('2026-12-10T09:00:00.000Z');
+    await app.close();
+  });
+
+  it('keeps the stored score when the publish fails', async () => {
+    const prisma = fakePrisma(baseCall({ transcriptText: TRANSCRIPT }));
+    const app = await appWith(prisma, {
+      publish: async () => {
+        throw new Error('broker down');
+      },
+    });
+
+    const res = await app.inject({ method: 'POST', url: '/api/v1/telephony/calls/call_1/score' });
+    expect(res.statusCode).toBe(200);
+    expect(prisma.current().score).not.toBeNull();
     await app.close();
   });
 });

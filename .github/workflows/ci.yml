@@ -276,6 +276,9 @@ jobs:
           NEXUS_COMPOSE_PROFILE="${NEXUS_COMPOSE_PROFILE:-prod}"
           docker compose "${NEXUS_TARGET_COMPOSE_FILES[@]}" --profile "$NEXUS_COMPOSE_PROFILE" config -q
 
+      - name: Render the cold-start gate configuration
+        run: bash scripts/ci/cold-start-gate.sh --tag "$GITHUB_SHA" --check-config
+
       # A literal fallback secret in a workflow file is a secret everyone can
       # read. Generate one per run instead, and still prefer a real repository
       # secret when one is configured.
@@ -643,9 +646,9 @@ jobs:
         # image builds fail, no client code calls them, and they are
         # profile-gated as `legacy` in docker-compose.prod.yml. Building them
         # only fails the pipeline for services the product does not use.
+        # apps/web is absent for a different reason: it has its own job below,
+        # with its own budget, because its build does not fit in this one.
         include:
-          - context: apps/web
-            image: web
           - context: services/auth-service
             image: auth-service
           - context: services/crm-service
@@ -750,6 +753,142 @@ jobs:
       #   with:
       #     image: ghcr.io/${{ github.repository_owner }}/nexus-${{ matrix.image }}:${{ github.sha }}
 
+  # apps/web does not belong in the matrix above, and this is why the pipeline
+  # had never been green: a Next.js build run twice, amd64 and arm64 under qemu,
+  # on one runner, is not the same class of job as thirty small service images.
+  # Every main run that reached the matrix (n443 through n612) had that entry
+  # killed at the 30 minute cap, and GitHub reports a timed-out job as
+  # cancelled, which is why it read as a cancellation and not as a timeout. The
+  # other 32 images finish in about three minutes between them, so the budget is
+  # split instead of raised for everyone.
+  #
+  # The old multi-platform cache scope ("web") is still read, so the first run
+  # after this merge is not a cold build on top of everything else.
+  #
+  # It also answers what the timeout hid: how much of the build is the build and
+  # how much is qemu. Each platform is built and timed on its own, both numbers
+  # go to the job summary, and the two single-platform images are then published
+  # as one multi-arch tag, which is the artifact the cold-start gate pulls and
+  # the smoke test below checks.
+  web-image:
+    name: Build & Push Web Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    needs: [install, quality, test, build]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # The default is the behaviour this patch inherited: both legs. Set the
+      # repository variable WEB_IMAGE_PLATFORMS to "linux/amd64" or
+      # "linux/arm64" to build one leg, which answers the host-architecture
+      # question without another patch. Same pattern as COLD_START_RUNNER in
+      # cold-start-gate.yml.
+      WEB_PLATFORMS: ${{ vars.WEB_IMAGE_PLATFORMS || 'linux/amd64 linux/arm64' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve image namespace
+        id: ns
+        # Docker/OCI repository names must be lowercase. Same resolution as the
+        # matrix job above, or this pushes names the gate will not pull.
+        run: echo "owner=$(printf '%s' '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+      # arm64 is built by emulation; without binfmt registration every RUN step
+      # in the arm64 leg dies with "exec format error".
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build each platform, timed
+        run: |
+          set -uo pipefail
+          [ -n "${WEB_PLATFORMS:-}" ] || {
+            echo "WEB_PLATFORMS is empty, so this job would build nothing and report success" >&2
+            echo "unset the WEB_IMAGE_PLATFORMS repository variable to get the default" >&2
+            exit 1
+          }
+          repo="ghcr.io/${{ steps.ns.outputs.owner }}/nexus-web"
+          : > /tmp/web-legs.tsv
+          rc=0
+          for platform in $WEB_PLATFORMS; do
+            case "$platform" in
+              linux/amd64) suffix=amd64 ;;
+              linux/arm64) suffix=arm64 ;;
+              *) echo "unknown platform in WEB_IMAGE_PLATFORMS: $platform" >&2; exit 2 ;;
+            esac
+            started="$(date +%s)"
+            echo "::group::build $platform"
+            if docker buildx build \
+                 --platform "$platform" \
+                 --file ./apps/web/Dockerfile \
+                 --tag "$repo:${{ github.sha }}-$suffix" \
+                 --push \
+                 --cache-from "type=gha,scope=web" \
+                 --cache-from "type=gha,scope=web-$suffix" \
+                 --cache-to "type=gha,mode=max,scope=web-$suffix" \
+                 .; then
+              outcome=ok
+            else
+              outcome=failed
+              rc=1
+            fi
+            echo "::endgroup::"
+            took=$(( $(date +%s) - started ))
+            printf '%s\t%s\t%s\n' "$platform" "$outcome" "$took" >> /tmp/web-legs.tsv
+            echo "$platform: $outcome in $(( took / 60 ))m $(( took % 60 ))s"
+          done
+          {
+            echo "### Web image, per platform"
+            echo ""
+            echo "| platform | outcome | seconds |"
+            echo "| --- | --- | --- |"
+            while IFS="$(printf '\t')" read -r p o t; do
+              echo "| $p | $o | $t |"
+            done < /tmp/web-legs.tsv
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: Publish the multi-arch tag
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/${{ steps.ns.outputs.owner }}/nexus-web"
+          legs=""
+          built=""
+          while IFS="$(printf '\t')" read -r p o t; do
+            [ "$o" = ok ] || {
+              echo "$p did not build, so there is no tag to publish that matches what this job built" >&2
+              exit 1
+            }
+            case "$p" in
+              linux/amd64) legs="$legs $repo:${{ github.sha }}-amd64" ;;
+              linux/arm64) legs="$legs $repo:${{ github.sha }}-arm64" ;;
+              *) echo "unexpected platform in the build record: $p" >&2; exit 1 ;;
+            esac
+            built="$built $p"
+          done < /tmp/web-legs.tsv
+          [ -n "$legs" ] || { echo "no platform built, so there is nothing to publish" >&2; exit 1; }
+          # shellcheck disable=SC2086
+          docker buildx imagetools create \
+            --tag "$repo:${{ github.sha }}" \
+            --tag "$repo:latest" \
+            $legs
+          # The gate pulls :<sha> and starts it on one architecture, and the smoke
+          # test below only asks whether that tag exists. Neither asks what is
+          # inside it, so this does: the published tag must list every platform
+          # that was built.
+          docker buildx imagetools inspect "$repo:${{ github.sha }}" | tee /tmp/web-manifest.txt
+          for platform in $built; do
+            grep -q "Platform: *$platform" /tmp/web-manifest.txt || {
+              echo "published manifest does not list $platform" >&2
+              exit 1
+            }
+          done
+
   load-test:
     name: Load Testing
     runs-on: ubuntu-latest
@@ -801,7 +940,9 @@ jobs:
     name: Smoke Test Staging Images
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: docker
+    # It asks the registry whether nexus-web:<sha> exists, so it has to wait for
+    # the job that publishes it, not only for the matrix.
+    needs: [docker, web-image]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     permissions:
       contents: read
@@ -817,6 +958,7 @@ jobs:
             "https://ghcr.io/token?service=ghcr.io&scope=repository:${{ steps.ns.outputs.owner }}/nexus-web:pull" | jq -r .token)
           HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
             -H "Authorization: Bearer $TOKEN" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
             "https://ghcr.io/v2/${{ steps.ns.outputs.owner }}/nexus-web/manifests/${{ github.sha }}")
           if [ "$HTTP_CODE" != "200" ]; then
             echo "❌ Image manifest check failed with HTTP $HTTP_CODE"

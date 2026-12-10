@@ -32,9 +32,16 @@
  * one read that has to span tenants. There is no flag: `app.cross_tenant` and the
  * `nexus_cross_tenant()` policies that read it were removed, because a setting
  * any application connection can set protects nothing.
+ *
+ * The function is still CREATED by infrastructure/postgres/migrations/20261210120000
+ * and by ticket-service's 20261211090000, and DROPPED again by 20261211180000 and
+ * ticket-service's 20261211181000 in the same deploy. A migration that defines
+ * nexus_cross_tenant() is history, not state: do not restore it on the strength of
+ * finding it there.
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { runInAmbientTransaction } from '@nexus/shared-types';
 
 export interface TenantScope {
   tenantId: string;
@@ -220,7 +227,20 @@ export function createTenantScopedClient<T extends object>(
       for (const statement of buildTenantSessionSql(ctx)) {
         await tx.$executeRawUnsafe(statement);
       }
-      return run(tx, ctx);
+      // Publish the transaction to the ambient store so a writer that runs
+      // inside this operation - the outbox row a mutation announces - writes
+      // on THIS connection and commits with THIS commit, instead of taking a
+      // second connection from the pool and committing on its own.
+      // `await` inside the scope, not `return run(...)`: Prisma's delegate call
+      // returns a thenable whose query is executed when it is awaited, and the
+      // query hooks run at that point. Returning it directly lets the execution
+      // happen after this callback's async context has ended, and the hook then
+      // sees an empty store. Awaiting inside keeps the transaction visible to
+      // every hook the operation runs.
+      return runInAmbientTransaction(tx, async () => {
+        const result = await run(tx, ctx);
+        return result;
+      });
     }, txOptions);
   };
 
@@ -257,7 +277,7 @@ export function createTenantScopedClient<T extends object>(
       const callerOptions = (rest[0] ?? {}) as Record<string, unknown>;
       return raw.$transaction(async (tx: any) => {
         for (const statement of statements) await tx.$executeRawUnsafe(statement);
-        return (arg as (tx: any) => Promise<unknown>)(tx);
+        return runInAmbientTransaction(tx, () => (arg as (tx: any) => Promise<unknown>)(tx));
       }, { ...txOptions, ...callerOptions } as never);
     }
     if (Array.isArray(arg)) {

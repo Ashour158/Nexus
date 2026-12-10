@@ -1,6 +1,6 @@
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
-import { BusinessRuleError } from '@nexus/service-utils';
-import type { TicketPrisma } from '../prisma.js';
+import { BusinessRuleError, runInTenantScope } from '@nexus/service-utils';
+import { tenantAls, type TicketPrisma } from '../prisma.js';
 import { canTransition, isReopen, type TicketStatus } from '../lib/state-machine.js';
 import { computeDueDate } from '../lib/business-hours.js';
 import { resolveRoute, type RoutingDecision } from '../lib/routing.js';
@@ -15,6 +15,11 @@ type SupportLevel = 'BASIC' | 'STANDARD' | 'PREMIUM';
 
 /** Minutes-before-a-due-date a still-open ticket is flagged "at risk". */
 const AT_RISK_MINS = Math.max(1, parseInt(process.env.SLA_AT_RISK_MINS ?? '60', 10) || 60);
+
+/** Max tenants one sweep tick will examine; a tick costs at most this x PER_TENANT_LIMIT. */
+const MAX_TENANTS_PER_TICK = Math.max(1, parseInt(process.env.SLA_SWEEP_MAX_TENANTS ?? '200', 10) || 200);
+/** Max candidate tickets examined per tenant per tick. */
+const PER_TENANT_LIMIT = 500;
 
 export interface TicketListFilters {
   status?: TicketStatus;
@@ -787,70 +792,146 @@ export function createTicketsService(
      * (non-tenant-extended) client and pins every write with the row's own
      * `tenantId` — a tenant-scoped client would fail-closed here.
      */
+    /**
+     * Flag breached tickets, tenant by tenant.
+     *
+     * Before this, the scan carried no tenant predicate. Outside a bound request
+     * nexus_current_tenant() returns NULL, so every tenant_isolation policy
+     * matched nothing and the query returned 0 rows without raising anything: the
+     * poller reported success having examined no ticket. The tenant list now comes
+     * from nexus_active_tenants() (prisma/migrations/20261212090000), the one
+     * deliberate cross-tenant read in this path, and it returns ids only.
+     *
+     * The unit of work is one tenant per transaction under one binding: candidate
+     * read, the false->true claim and the ticketEvent row all run inside the same
+     * transaction with the same tenant set, so they commit or roll back together.
+     * Split apart, a claim could commit without its event and the event would be
+     * lost for good, because the scan filters slaBreached:false and the claim only
+     * proceeds on the flip.
+     *
+     * Scoping is set twice, deliberately. runInTenantScope issues the RLS setting
+     * (nexus_current_tenant()) for the connection; tenantAls binds the Prisma
+     * extension's tenant filter. RLS alone is not enough because a host can run
+     * the posture file with policies off, and the extension filter alone is not
+     * enough because it does not apply to raw SQL. RLS is what protects these
+     * rows; the extension filter is the second layer, not the load-bearing one.
+     *
+     * Cost per tick is bounded at MAX_TENANTS_PER_TICK x PER_TENANT_LIMIT, and the
+     * tenant list is ordered so a large fleet is walked across ticks instead of
+     * re-reading the same head. Timestamps compare as JS Dates through Prisma, so
+     * no raw now() comparison is involved here.
+     */
     async evaluateSlaBreaches(): Promise<number> {
-      const now = new Date();
-      const candidates = await rawPrisma.ticket.findMany({
-        where: {
-          deletedAt: null,
-          slaBreached: false,
-          status: { notIn: ['RESOLVED' as any, 'CLOSED' as any] },
-          OR: [
-            { firstRespondedAt: null, firstResponseDueAt: { lt: now } },
-            { resolvedAt: null, resolutionDueAt: { lt: now } },
-          ],
-        },
-        take: 500,
-        orderBy: { createdAt: 'asc' },
-      });
-      let flagged = 0;
-      for (const t of candidates) {
-        const firstResponseBreached =
-          !!t.firstResponseDueAt && !t.firstRespondedAt && t.firstResponseDueAt.getTime() < now.getTime();
-        const resolutionBreached =
-          !!t.resolutionDueAt && !t.resolvedAt && t.resolutionDueAt.getTime() < now.getTime();
-        try {
-          // Idempotent claim: only the update that flips slaBreached false→true
-          // proceeds, so overlapping sweeps can't double-escalate.
-          const claim = await rawPrisma.ticket.updateMany({
-            where: { id: t.id, tenantId: t.tenantId, slaBreached: false },
-            data: { slaBreached: true, firstResponseBreached, resolutionBreached },
-          });
-          if (claim.count === 0) continue;
+      const tenants = await rawPrisma.$queryRaw<Array<{ tenant_id: string }>>`
+        SELECT tenant_id FROM nexus_active_tenants() ORDER BY tenant_id LIMIT ${MAX_TENANTS_PER_TICK}
+      `;
 
-          const breachType = firstResponseBreached ? 'first_response' : 'resolution';
-          await rawPrisma.ticketEvent.create({
-            data: {
-              tenantId: t.tenantId,
+      let flagged = 0;
+      for (const row of tenants) {
+        const tenantId = row.tenant_id;
+        const now = new Date();
+        const flaggedHere: Array<{
+          id: string;
+          number: string;
+          priority: string;
+          assigneeId: string | null;
+          breachType: string;
+          firstResponseBreached: boolean;
+          resolutionBreached: boolean;
+          firstResponseDueAt: Date | null;
+          resolutionDueAt: Date | null;
+        }> = [];
+
+        await tenantAls.run({ tenantId }, () =>
+          runInTenantScope({ tenantId }, () =>
+            prisma.$transaction(async (tx) => {
+              const candidates = await tx.ticket.findMany({
+                where: {
+                  tenantId,
+                  deletedAt: null,
+                  slaBreached: false,
+                  status: { notIn: ['RESOLVED' as any, 'CLOSED' as any] },
+                  OR: [
+                    { firstRespondedAt: null, firstResponseDueAt: { lt: now } },
+                    { resolvedAt: null, resolutionDueAt: { lt: now } },
+                  ],
+                },
+                take: PER_TENANT_LIMIT,
+                orderBy: { createdAt: 'asc' },
+              });
+
+              for (const t of candidates) {
+                const firstResponseBreached =
+                  !!t.firstResponseDueAt && !t.firstRespondedAt && t.firstResponseDueAt.getTime() < now.getTime();
+                const resolutionBreached =
+                  !!t.resolutionDueAt && !t.resolvedAt && t.resolutionDueAt.getTime() < now.getTime();
+                if (!firstResponseBreached && !resolutionBreached) continue;
+
+                // Idempotent claim: only the update that flips slaBreached
+                // false->true proceeds, so overlapping sweeps can't double-escalate.
+                const claim = await tx.ticket.updateMany({
+                  where: { id: t.id, tenantId, slaBreached: false },
+                  data: { slaBreached: true, firstResponseBreached, resolutionBreached },
+                });
+                if (claim.count === 0) continue;
+
+                const breachType = firstResponseBreached ? 'first_response' : 'resolution';
+                await tx.ticketEvent.create({
+                  data: {
+                    tenantId,
+                    ticketId: t.id,
+                    type: 'sla_breached',
+                    actorId: null,
+                    data: { breachType, firstResponseBreached, resolutionBreached } as any,
+                  },
+                });
+
+                flaggedHere.push({
+                  id: t.id,
+                  number: t.number,
+                  priority: t.priority,
+                  assigneeId: t.assigneeId,
+                  breachType,
+                  firstResponseBreached,
+                  resolutionBreached,
+                  firstResponseDueAt: t.firstResponseDueAt,
+                  resolutionDueAt: t.resolutionDueAt,
+                });
+              }
+            })
+          )
+        );
+
+        // After commit: a failed publish must not roll back a flag that is
+        // already durable and idempotent.
+        for (const t of flaggedHere) {
+          try {
+            await emit(tenantId, 'ticket.sla.breached', {
               ticketId: t.id,
-              type: 'sla_breached',
-              actorId: null,
-              data: { breachType, firstResponseBreached, resolutionBreached } as any,
-            },
-          });
-          await emit(t.tenantId, 'ticket.sla.breached', {
-            ticketId: t.id,
-            number: t.number,
-            breachType,
-            firstResponseBreached,
-            resolutionBreached,
-            firstResponseDueAt: t.firstResponseDueAt,
-            resolutionDueAt: t.resolutionDueAt,
-            assigneeId: t.assigneeId,
-          });
-          // Escalation: nudge the assignee so the breach is actioned.
-          await requestNotification(
-            t.tenantId,
-            t.assigneeId ?? '',
-            'ticket.sla.breached',
-            `SLA breached: ${t.number}`,
-            `Ticket ${t.number} (${t.priority}) breached its ${breachType.replace('_', ' ')} SLA.`,
-            t.id,
-            { breachType, number: t.number, priority: t.priority }
-          );
-          flagged++;
-        } catch (err) {
-          console.warn('[tickets.sla] flag failed:', (err as Error)?.message);
+              number: t.number,
+              breachType: t.breachType,
+              firstResponseBreached: t.firstResponseBreached,
+              resolutionBreached: t.resolutionBreached,
+              firstResponseDueAt: t.firstResponseDueAt,
+              resolutionDueAt: t.resolutionDueAt,
+              assigneeId: t.assigneeId,
+            });
+            // Escalation: nudge the assignee so the breach is actioned.
+            await requestNotification(
+              tenantId,
+              t.assigneeId ?? '',
+              'ticket.sla.breached',
+              `SLA breached: ${t.number}`,
+              `Ticket ${t.number} (${t.priority}) breached its ${t.breachType.replace('_', ' ')} SLA.`,
+              t.id,
+              { breachType: t.breachType, number: t.number, priority: t.priority }
+            );
+          } catch (err) {
+            console.warn('[tickets.sla] post-commit side effect failed:', (err as Error)?.message);
+          }
         }
+
+        flagged += flaggedHere.length;
       }
       return flagged;
     },

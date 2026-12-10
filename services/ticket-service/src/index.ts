@@ -1,4 +1,3 @@
-import { runCrossTenant } from '@nexus/service-utils/prisma-tenant';
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
 import {
@@ -45,10 +44,12 @@ const prisma = getPrisma();
  * policies have something to match. Without this the service, connected as the
  * non-owner role, returns zero rows and fails every write (see
  * packages/service-utils/src/tenant-scope.ts). The raw client stays for the
- * cross-tenant SLA sweep below, which declares itself with runCrossTenant.
+ * SLA sweep's tenant enumeration, which is the one cross-tenant read in the
+ * service and goes through the SECURITY DEFINER nexus_active_tenants() function
+ * rather than through an unbound table scan.
  */
 const scopedPrisma = createTenantScopedClient(prisma);
-// Raw (non-tenant-extended) client for the cross-tenant SLA breach sweep.
+// Raw (non-tenant-extended) client: used only to call nexus_active_tenants().
 const rawPrisma = getRawPrisma() as unknown as typeof prisma;
 const producer = new NexusProducer('ticket-service');
 const tickets = createTicketsService(scopedPrisma, producer, rawPrisma);
@@ -104,7 +105,11 @@ const slaTimer = setInterval(async () => {
   if (slaRunning) return;
   slaRunning = true;
   try {
-    const flagged = await runCrossTenant('ticket SLA breach scan spans all tenants', () => tickets.evaluateSlaBreaches());
+    // No runCrossTenant wrapper: the sweep no longer reads across tenants. It
+    // enumerates tenant ids through nexus_active_tenants(), then binds each tenant
+    // and does its read, claim and history write inside that binding. The wrapper
+    // would only have silenced RLS for statements that no longer span tenants.
+    const flagged = await tickets.evaluateSlaBreaches();
     if (flagged > 0) app.log.info({ flagged }, 'SLA breach poller flagged tickets');
   } catch (err) {
     app.log.warn({ err }, 'SLA breach poller error');

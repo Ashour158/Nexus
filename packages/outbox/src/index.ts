@@ -11,6 +11,7 @@
  */
 
 import { TOPICS } from '@nexus/kafka';
+import { getAmbientTransaction } from '@nexus/shared-types';
 
 /**
  * A database refusal, not a transport problem.
@@ -173,17 +174,7 @@ export class OutboxWriter {
           'PENDING',
           NOW(),
           NOW()
-        ) VALUES (
-          gen_random_uuid(),
-          ${message.topic},
-          ${JSON.stringify(message.payload)}::jsonb,
-          ${message.aggregateId ?? null},
-          ${message.correlationId ?? null},
-          ${JSON.stringify(message.headers ?? {})}::jsonb,
-          'PENDING',
-          NOW(),
-          NOW()
-        )
+                )
       `;
     } catch (err) {
       if (isOutboxWriteRefusal(err)) {
@@ -221,6 +212,15 @@ export class OutboxPublisher {
     meta: { eventType: string; tenantId: string; correlationId?: string; aggregateId?: string }
   ): Promise<void> {
     validateTopic(topic);
+    // The row that announces a write has to commit with the write. When the
+    // caller is inside a transaction the scoped client opened, this uses that
+    // transaction instead of the client it was handed - which is the base
+    // client in every service's Prisma extension. Writing on the base client
+    // took a SECOND connection from the same pool, so a write inside a
+    // transaction at connectionLimit 3 could wait out poolTimeout behind its
+    // own outbox row, and a write that rolled back still left a committed row
+    // announcing an event for a row that does not exist.
+    const writer = getAmbientTransaction() ?? tx;
     // NOTE: "updatedAt" is NOT NULL with no DB default (Prisma manages @updatedAt
     // at the ORM layer, which this raw INSERT bypasses), so it is set here.
     //
@@ -247,7 +247,7 @@ export class OutboxPublisher {
       )
     `;
     try {
-      await tx.$executeRawUnsafe(
+      await writer.$executeRawUnsafe(
         sql,
         topic,
         meta.tenantId,

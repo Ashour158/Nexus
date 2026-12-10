@@ -157,8 +157,10 @@ services:
       postgres:
         condition: service_healthy
     restart: always
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nexus}
     healthcheck:
-      test: ['CMD-SHELL', 'psql postgresql://nexus:$${POSTGRES_PASSWORD}@localhost:6432/nexus -c "SELECT 1" || exit 1']
+      test: ['CMD-SHELL', 'PGPASSWORD="$${POSTGRES_PASSWORD:?PgBouncer SQL healthcheck requires POSTGRES_PASSWORD}" psql -w -h 127.0.0.1 -p 6432 -U nexus -d nexus -v ON_ERROR_STOP=1 -c "SELECT 1"']
       interval: 10s
       timeout: 5s
       retries: 5

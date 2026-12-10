@@ -1,8 +1,7 @@
 /// <reference types="@testing-library/jest-dom" />
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
-import { afterEach, beforeAll, afterAll, vi } from 'vitest';
-import { server } from './msw/server';
+import { afterEach, vi } from 'vitest';
 
 // Polyfill ResizeObserver for recharts / other libraries
 class ResizeObserverMock {
@@ -55,10 +54,11 @@ vi.mock('@/stores/auth.store', () => {
   return { useAuthStore };
 });
 
-// Start MSW before tests
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+// MSW is not started here. Starting it in the global setup patched node's http
+// client and loaded 400+ lines of handlers for every test file in the app,
+// including the twenty that never make a request: that was the largest single
+// cost in this project's setup time. A file that needs the shared server calls
+// useMsw() from './msw/use-msw'.
 afterEach(() => {
   cleanup();
-  server.resetHandlers();
 });
-afterAll(() => server.close());

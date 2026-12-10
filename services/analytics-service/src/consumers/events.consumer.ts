@@ -28,6 +28,48 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
   }
 
   /**
+   * The deal id a `deal.*` event carries.
+   *
+   * crm-service publishes the same fact in two shapes, and both reach this
+   * consumer:
+   *   - the typed envelope published directly by deals.service
+   *     (`dealId`, plus `id` for back-compat), and
+   *   - the raw Deal row written through the outbox and relayed by
+   *     outbox-relay, which has `id` and no `dealId` at all.
+   *
+   * Reading only `p.dealId` therefore wrote `deal_id = ''` for every outbox copy:
+   * a phantom row that matched no deal in any report, while the real deal looked
+   * like it had never been created. Both shapes carry the primary key, so read
+   * it from either.
+   */
+  function dealIdFrom(payload: Record<string, unknown>): string | null {
+    const candidate = payload.dealId ?? payload.id;
+    if (typeof candidate !== 'string') return null;
+    const id = candidate.trim();
+    return id.length > 0 ? id : null;
+  }
+
+  /**
+   * The deal id, or a refusal.
+   *
+   * Resolving the id from the payload shape is the fix; this is the backstop, so
+   * that no future producer shape can silently write an empty `deal_id` again.
+   * Throwing (rather than skipping quietly) is deliberate: the consumer retries a
+   * few times and then dead-letters the event, so an unreadable `deal.created`
+   * stays visible and replayable instead of being dropped — a lost creation event
+   * is unrecoverable revenue history.
+   */
+  function requireDealId(event: NexusKafkaEvent): string {
+    const dealId = dealIdFrom(asObj(event.payload));
+    if (dealId) return dealId;
+    throw new Error(
+      `analytics: refusing ${event.type} (event ${event.eventId ?? 'unknown'}) — payload carries no deal id ` +
+        '(`dealId` or `id`). Writing deal_events with an empty deal_id creates a phantom deal that no report can ' +
+        'attribute. Left unacknowledged so it retries and then dead-letters for inspection.'
+    );
+  }
+
+  /**
    * Convert an amount into the tenant base currency and stamp base_amount /
    * base_currency onto the event payload so downstream projections reuse the
    * exact same converted value. Fully guarded by ratesService (never throws).
@@ -52,12 +94,13 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
 
   consumer.on('deal.created', async (event) => {
     const p = asObj(event.payload);
+    const dealId = requireDealId(event);
     const { baseAmount, baseCurrency } = await attachBaseAmount(event, 'amount');
     await client.insert({
       table: 'deal_events',
       values: [{
         tenant_id: event.tenantId,
-        deal_id: String(p.dealId ?? ''),
+        deal_id: dealId,
         owner_id: String(p.ownerId ?? ''),
         account_id: String(p.accountId ?? ''),
         pipeline_id: String(p.pipelineId ?? ''),
@@ -78,11 +121,12 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
 
   consumer.on('deal.stage_changed', async (event) => {
     const p = asObj(event.payload);
+    const dealId = requireDealId(event);
     await client.insert({
       table: 'deal_events',
       values: [{
         tenant_id: event.tenantId,
-        deal_id: String(p.dealId ?? ''),
+        deal_id: dealId,
         owner_id: String(p.ownerId ?? ''),
         // Was hardcoded '' — presumably written to match a publisher that did not
         // send it. crm-service now includes accountId/currency on this event, and a
@@ -113,12 +157,13 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
 
   consumer.on('deal.won', async (event) => {
     const p = asObj(event.payload);
+    const dealId = requireDealId(event);
     const { baseAmount, baseCurrency } = await attachBaseAmount(event, 'amount');
     await client.insert({
       table: 'deal_events',
       values: [{
         tenant_id: event.tenantId,
-        deal_id: String(p.dealId ?? ''),
+        deal_id: dealId,
         owner_id: String(p.ownerId ?? ''),
         account_id: String(p.accountId ?? ''),
         pipeline_id: '',
@@ -138,12 +183,13 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
 
   consumer.on('deal.lost', async (event) => {
     const p = asObj(event.payload);
+    const dealId = requireDealId(event);
     const { baseAmount, baseCurrency } = await attachBaseAmount(event, 'amount');
     await client.insert({
       table: 'deal_events',
       values: [{
         tenant_id: event.tenantId,
-        deal_id: String(p.dealId ?? ''),
+        deal_id: dealId,
         owner_id: String(p.ownerId ?? ''),
         account_id: String(p.accountId ?? ''),
         pipeline_id: '',

@@ -1,7 +1,7 @@
 'use client';
 
 import { forwardRef, type ReactNode } from 'react';
-import { Inbox, Loader2, RefreshCw, TriangleAlert, type LucideIcon } from 'lucide-react';
+import { Inbox, Loader2, Lock, RefreshCw, TriangleAlert, type LucideIcon } from 'lucide-react';
 import type { ListState } from '@/lib/use-bff';
 
 /** Page header with icon, title, description and an optional refresh + actions. */
@@ -143,11 +143,69 @@ export function ToggleSwitch({
   );
 }
 
-/** Framed table container that renders loading / empty / error states. */
+/**
+ * The non-row states, each with its own copy.
+ *
+ * A switch with an exhaustive default: adding a state to `ListState` breaks the
+ * build here until it is given a rendering, so a new failure mode cannot fall
+ * through to "no records yet".
+ */
+function StateNotice({
+  state,
+  emptyIcon: EmptyIcon,
+  emptyTitle,
+  emptyHint,
+}: {
+  state: Exclude<ListState, 'ready'>;
+  emptyIcon: LucideIcon;
+  emptyTitle: string;
+  emptyHint?: string;
+}) {
+  switch (state) {
+    case 'loading':
+      return (
+        <div className="flex items-center justify-center gap-2 p-12 text-sm text-on-surface-variant">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading…
+        </div>
+      );
+    case 'forbidden':
+      return (
+        <div className="p-12 text-center">
+          <Lock className="mx-auto mb-3 h-10 w-10 text-outline" aria-hidden />
+          <p className="text-sm font-medium text-on-surface">You don&apos;t have permission to view this</p>
+          <p className="mt-1 text-xs text-on-surface-variant">
+            Your role doesn&apos;t include access to this area. Ask an administrator if you need it.
+          </p>
+        </div>
+      );
+    case 'error':
+      return (
+        <div className="p-12 text-center">
+          <TriangleAlert className="mx-auto mb-3 h-10 w-10 text-outline" aria-hidden />
+          <p className="text-sm font-medium text-on-surface-variant">Couldn&apos;t reach this service</p>
+          <p className="mt-1 text-xs text-on-surface-variant">It may be starting up. Try refreshing in a moment.</p>
+        </div>
+      );
+    case 'empty':
+      return (
+        <div className="p-12 text-center">
+          <EmptyIcon className="mx-auto mb-3 h-10 w-10 text-outline" aria-hidden />
+          <p className="text-sm font-medium text-on-surface-variant">{emptyTitle}</p>
+          {emptyHint ? <p className="mt-1 text-xs text-on-surface-variant">{emptyHint}</p> : null}
+        </div>
+      );
+    default: {
+      const unhandled: never = state;
+      throw new Error(`Unhandled list state: ${String(unhandled)}`);
+    }
+  }
+}
+
+/** Framed table container that renders loading / forbidden / error / empty / rows. */
 export function SetupTableCard({
   state,
   isEmpty,
-  emptyIcon: EmptyIcon = Inbox,
+  emptyIcon = Inbox,
   emptyTitle,
   emptyHint,
   children,
@@ -161,24 +219,19 @@ export function SetupTableCard({
 }) {
   return (
     <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface">
-      {state === 'loading' ? (
-        <div className="flex items-center justify-center gap-2 p-12 text-sm text-on-surface-variant">
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading…
-        </div>
-      ) : state === 'error' ? (
-        <div className="p-12 text-center">
-          <TriangleAlert className="mx-auto mb-3 h-10 w-10 text-outline" aria-hidden />
-          <p className="text-sm font-medium text-on-surface-variant">Couldn&apos;t reach this service</p>
-          <p className="mt-1 text-xs text-on-surface-variant">It may be starting up. Try refreshing in a moment.</p>
-        </div>
-      ) : isEmpty ? (
-        <div className="p-12 text-center">
-          <EmptyIcon className="mx-auto mb-3 h-10 w-10 text-outline" aria-hidden />
-          <p className="text-sm font-medium text-on-surface-variant">{emptyTitle}</p>
-          {emptyHint ? <p className="mt-1 text-xs text-on-surface-variant">{emptyHint}</p> : null}
-        </div>
+      {state === 'ready' ? (
+        isEmpty ? (
+          <StateNotice state="empty" emptyIcon={emptyIcon} emptyTitle={emptyTitle} emptyHint={emptyHint} />
+        ) : (
+          <div className="overflow-x-auto">{children}</div>
+        )
       ) : (
-        <div className="overflow-x-auto">{children}</div>
+        <StateNotice
+          state={state}
+          emptyIcon={emptyIcon}
+          emptyTitle={emptyTitle}
+          emptyHint={emptyHint}
+        />
       )}
     </div>
   );

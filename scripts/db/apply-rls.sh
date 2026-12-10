@@ -14,6 +14,11 @@
 # that role. There is no second mechanism and no flag to choose one: a code path
 # nobody uses is a code path nobody has tested.
 #
+# Its password is set from NEXUS_RELAY_DB_PASSWORD on every run, the way
+# nexus_app's comes from NEXUS_APP_DB_PASSWORD. A role created by a migration has
+# no password until something sets one, and a role with no password is a relay
+# that cannot log in.
+#
 # What it does, per database:
 #   1. runs infrastructure/postgres/migrations/2026121*_*.sql in order
 #      (--role-only runs 20261210120200_app_role.sql only)
@@ -126,6 +131,14 @@ if [ "$SKIP_ROLE" -eq 0 ] && [ -z "$APP_PASSWORD" ]; then
   info "put it in the secret store and point DATABASE_URL at nexus_app; do not commit it."
 fi
 
+# The relay role's password comes from the secret store too, and there is no
+# generated fallback: a password this script invented would not be the one the
+# relay sends, so the role would exist, be granted, and still fail to log in.
+RELAY_PASSWORD="${NEXUS_RELAY_DB_PASSWORD:-}"
+if [ "$SKIP_ROLE" -eq 0 ] && [ -z "$RELAY_PASSWORD" ]; then
+  die "NEXUS_RELAY_DB_PASSWORD is empty. nexus_relay would be created with no password, the relay could not log in, and every outbox event would stop. The deploy passes POSTGRES_RELAY_PASSWORD from the environment file; set the same value here."
+fi
+
 psql_run() {
   local url="$1"; shift
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -222,6 +235,9 @@ for db_url in "${DATABASES[@]}"; do
     escaped_password="${APP_PASSWORD//\'/\'\'}"
     psql_run "$db_url" -c "ALTER ROLE nexus_app PASSWORD '${escaped_password}'" >/dev/null
     info "nexus_app password set from the secret source"
+    escaped_relay_password="${RELAY_PASSWORD//\'/\'\'}"
+    psql_run "$db_url" -c "ALTER ROLE nexus_relay PASSWORD '${escaped_relay_password}'" >/dev/null
+    info "nexus_relay password set from the secret source"
   fi
 
   if [ "$DRY_RUN" -eq 0 ]; then

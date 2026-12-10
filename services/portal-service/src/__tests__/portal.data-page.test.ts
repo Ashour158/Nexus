@@ -1,0 +1,131 @@
+import type { FastifyInstance } from 'fastify';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createService, globalErrorHandler } from '@nexus/service-utils';
+import { createPortalService } from '../services/portal.service.js';
+import { registerPortalRoutes } from '../routes/portal.routes.js';
+
+/**
+ * The portal data page, driven through the route a customer's browser hits.
+ *
+ * A portal caller has no user JWT. The fetch stub mirrors the real surfaces: a mesh
+ * bearer on a user route is a 401, and finance's internal revenue routes take
+ * x-service-token plus x-tenant-id at their unprefixed /internal/... path. So the
+ * unpatched service gets the 401, turns it into `data: null`, and the page renders with
+ * nothing on it and nothing logged - the defect.
+ */
+
+vi.mock('../lib/pinned-lookup.js', () => ({
+  findPortalTokenByToken: vi.fn(async () => ({
+    id: 'pt_1',
+    tenantId: 'tenant_1',
+    token: 'tok-live',
+    entityType: 'QUOTE',
+    entityId: 'quote_1',
+    createdBy: 'usr_1',
+    expiresAt: new Date(Date.now() + 86_400_000),
+  })),
+}));
+
+const MESH_TOKEN = 'mesh-token-current';
+const calls: Array<{ url: string; headers: Record<string, string> }> = [];
+
+const fetchStub = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+  const target = String(url);
+  const headers = (init?.headers ?? {}) as Record<string, string>;
+  calls.push({ url: target, headers });
+
+  if (target.endsWith('/internal/revenue/quotes/quote_1')) {
+    if (headers['x-service-token'] !== MESH_TOKEN) {
+      return new Response(JSON.stringify({ success: false }), { status: 401 });
+    }
+    return new Response(
+      JSON.stringify({
+        success: true,
+        data: { id: 'quote_1', quoteNumber: 'Q-1', total: '1000', status: 'SENT' },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  }
+  return new Response(JSON.stringify({ success: false, error: { code: 'UNAUTHORIZED' } }), {
+    status: 401,
+    headers: { 'content-type': 'application/json' },
+  });
+});
+
+const prisma = {
+  portalToken: { update: vi.fn().mockResolvedValue({}) },
+  portalAuditLog: { create: vi.fn().mockResolvedValue({}) },
+  portalBranding: { findUnique: vi.fn().mockResolvedValue(null) },
+};
+
+let app: FastifyInstance;
+
+beforeAll(async () => {
+  vi.stubEnv('AUTH_JWKS_URL', '');
+  vi.stubEnv('REDIS_URL', '');
+  vi.stubEnv('INTERNAL_SERVICE_TOKEN', MESH_TOKEN);
+  vi.stubEnv('FINANCE_SERVICE_URL', 'http://finance-service.test');
+  vi.stubEnv('CRM_SERVICE_URL', 'http://crm-service.test');
+  vi.stubGlobal('fetch', fetchStub);
+
+  app = await createService({
+    name: 'portal-service',
+    port: 3015,
+    jwtSecret: '12345678901234567890123456789012',
+    corsOrigins: ['http://localhost:3000'],
+    publicPrefixes: ['/portal/'],
+  });
+  app.setErrorHandler(globalErrorHandler);
+  const portal = createPortalService(prisma as never, prisma as never, null);
+  await registerPortalRoutes(app, portal);
+  await app.ready();
+});
+
+afterAll(async () => {
+  await app.close();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+describe('GET /portal/:token', () => {
+  it('renders the quote the token names, read through finance internal', async () => {
+    calls.length = 0;
+
+    const res = await app.inject({ method: 'GET', url: '/portal/tok-live' });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.entityData).toMatchObject({ id: 'quote_1', quoteNumber: 'Q-1' });
+
+    const read = calls.find((c) => c.url.includes('/internal/revenue/quotes/quote_1'));
+    expect(read).toBeDefined();
+    expect(read?.url).toBe('http://finance-service.test/internal/revenue/quotes/quote_1');
+    expect(read?.headers['x-service-token']).toBe(MESH_TOKEN);
+    expect(read?.headers['x-tenant-id']).toBe('tenant_1');
+  });
+
+  it('says the page could not be loaded when the owning service is down, instead of rendering blank', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ success: false }), { status: 500 }))
+    );
+
+    const res = await app.inject({ method: 'GET', url: '/portal/tok-live' });
+
+    expect(res.statusCode).toBe(502);
+    expect(res.json().error.code).toBe('ENTITY_READ_FAILED');
+    vi.stubGlobal('fetch', fetchStub);
+  });
+
+  it('keeps the expired-link answer for an entity that no longer exists', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ success: false }), { status: 404 }))
+    );
+
+    const res = await app.inject({ method: 'GET', url: '/portal/tok-live' });
+
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error.message).toBe('Portal link expired or invalid');
+    vi.stubGlobal('fetch', fetchStub);
+  });
+});

@@ -270,6 +270,12 @@ export default defineWorkspace([
       name: 'reporting-service',
       root: './services/reporting-service',
       include: ['src/**/*.test.ts'],
+      // The two *.live-db.test.ts suites need a real Postgres they can write
+      // to (they create and drop tables). They never ran in CI, they only
+      // reported green while skipping. They now run from
+      // vitest.live.config.ts (`pnpm test:live`) against a database you point
+      // them at, and the in-process sql-schema suite covers schema drift.
+      exclude: ['**/node_modules/**', '**/dist/**', '**/*.live-db.test.ts'],
     },
   },
   {

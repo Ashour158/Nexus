@@ -44,6 +44,10 @@ type DiscountApprovalCheck = (
   actualDiscountPercent: number;
   thresholdPercent: number;
   approverTier?: string;
+  /** Set when the approval check could not be completed; the quote stays blocked. */
+  blockedReason?: string;
+  /** True when the tenant has no approval policy to route this discount to. */
+  noPolicyConfigured?: boolean;
 }>;
 
 export type CommercialRecordsUseCaseDeps = {
@@ -525,7 +529,17 @@ async function commitPromoRedemptions(
 }
 
 function quoteApprovalMessage(check: Awaited<ReturnType<DiscountApprovalCheck>>) {
-  return `Discount of ${check.actualDiscountPercent.toFixed(1)}% exceeds the ${check.thresholdPercent}% threshold. Approval request created.`;
+  const head = `Discount of ${check.actualDiscountPercent.toFixed(1)}% exceeds the ${check.thresholdPercent}% threshold.`;
+  // Say what actually happened. "Approval request created" was printed even when
+  // no request existed, which is how a permanently blocked quote looked like a
+  // normal pending approval.
+  if (check.blockedReason) {
+    return `${head} The approval request could not be created, so the quote was not updated: ${check.blockedReason}`;
+  }
+  if (check.requestId) {
+    return `${head} Approval request ${check.requestId} created and pending.`;
+  }
+  return `${head} An approval is required, but no approval request exists for this quote. The quote was not updated.`;
 }
 
 function escapeHtml(value: unknown) {

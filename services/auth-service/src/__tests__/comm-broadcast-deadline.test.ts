@@ -10,7 +10,8 @@
  * scripts/verify-fetch-deadlines-control.sh removes the signal and requires the
  * negative case to go red.
  */
-import { createServer, type Server, type Socket } from 'node:http';
+import { createServer, type Server } from 'node:http';
+import type { Socket } from 'node:net';
 import { afterAll, describe, expect, it } from 'vitest';
 import { EMAIL_BROADCAST_TIMEOUT_MS, postEmailBroadcast } from '../lib/comm-broadcast.js';
 

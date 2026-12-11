@@ -8,6 +8,7 @@ import { upsertActivityDoc, deleteActivityDoc } from '../indexes/activities.inde
 import { upsertQuoteDoc, deleteQuoteDoc } from '../indexes/quotes.index.js';
 import { upsertKbArticleDoc, deleteKbArticleDoc, KB_ARTICLES_TOPIC } from '../indexes/kb-articles.index.js';
 import { addSearchMeta } from '../indexes/doc-meta.js';
+import { runInTenantScope } from '@nexus/service-utils';
 
 type IndexEvent = { tenantId: string; payload: Record<string, unknown>; type: string };
 
@@ -28,9 +29,15 @@ export async function startIndexerConsumer(client: MeiliSearch): Promise<NexusCo
   // Guard every handler: a Meilisearch/network failure must be logged and
   // swallowed so it never crashes the consumer run loop or blocks offset
   // commits for other events. All indexing is best-effort and idempotent.
+  // The event carries the tenant, so bind it for the handler's whole duration.
+  // Today every handler below writes only to Meilisearch, where the tenant is a
+  // document field and no binding is needed; the binding is here so that the day
+  // one of them reaches Postgres it is already scoped, instead of failing on a
+  // missing tenant or, worse, running unscoped through a client that does not
+  // check. It also keeps the gate's consumer assertion true rather than exempted.
   const guard = (fn: (event: IndexEvent) => Promise<void>) => async (event: IndexEvent) => {
     try {
-      await fn(event);
+      await runInTenantScope({ tenantId: event.tenantId }, () => fn(event));
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn(

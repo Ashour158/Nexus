@@ -106,6 +106,60 @@ The alternative, adding data-stamping to the accessor, is a change to a shared p
 
 **Class E, cross-tenant by design (2 services).** `outbox-relay` already runs as `nexus_relay` with a permissive policy per outbox table, and that is the reference implementation, not a service to convert. `audit-consumer` needs the same role-bound path.
 
+### The sweeper mechanism, for every remaining cross-tenant site
+
+Eleven sites in the ordered list are sweeps or intervals, and every one of them is
+a place where "read across tenants" is the requirement rather than the bug. The
+mechanism is settled; what remains is declaring each sweep, not designing another
+one. `blueprint-service`'s SLA poller is the reference, and this is what a
+declaration consists of.
+
+**One accessor.** `createCrossTenantClient(createClient, { purpose, tables })` from
+`@nexus/service-utils/cross-tenant` connects as `nexus_sweeper` and resolves only
+after proving it can do the work it declares. It refuses, rather than warns, when:
+`SWEEPER_DATABASE_URL` is unset (it never falls back to `DATABASE_URL`); the purpose
+is empty; the table list is empty; a tenant is already bound in the ambient scope
+(so using it in a request path crashes instead of reading every tenant); the URL's
+username is not the role the connection actually authenticated as; a declared grant
+is missing; or a table-wide `UPDATE` is declared alongside `updateColumns`. Each
+refusal names what is missing.
+
+**One role, one database.** `nexus_sweeper` is a cluster-wide object, so the URL is
+per service and points at that service's own database. One URL shared between
+services gives the first service's sweep every other service's tables, which is the
+exact reach the per-database split exists to prevent. A second sweeper means a
+second URL, minted against that service's database, and a second migration that
+declares its grants.
+
+**The declaration is the grant.** `tables` names each table and its privileges, and
+`updateColumns` narrows an `UPDATE`. The migration grants exactly that and nothing
+more: `SELECT` table-wide (a `findMany` with no select list needs every column),
+`UPDATE` on the named columns only. `updatedAt` must be listed whenever the write
+goes through Prisma, because `@updatedAt` puts it in the SET clause and omitting it
+fails the claim with 42501 at run time, not at startup.
+
+**The role's inventory is checked by the migration that creates it**, copied from
+the relay pair (`20261210120300_relay_role.sql`, `20261210120310_relay_policy.sql`):
+no attribute beyond the declared set, owns nothing (an owner is not subject to its
+own policies), no role is a member of it (membership hands the reach to every
+member), and no policy on its tables is granted to PUBLIC. Each raises.
+
+**Construction is confined.** The gate's A7 check allows `createCrossTenantClient`
+only in the files listed in `CROSS_TENANT_CONSTRUCTION_SITES`, checked fleet-wide
+rather than only for unconverted services. A new sweep is a new line in that array,
+which is a diff a reviewer sees. The worker module constructs; `index.ts` passes the
+connection factory.
+
+**Each run says why.** One log line per sweep carrying the declared purpose, the
+scanned count and the result, emitted whether or not the sweep found anything. A
+sweep that reads across tenants and says nothing in the logs is indistinguishable
+from one that never ran.
+
+**What a declaration does not need.** A `tenantId` predicate in the query is still
+correct and stays: the role bypasses the policy, so the predicate is the only row
+filter left, and removing it because "the role covers it" is how a sweep starts
+returning another tenant's rows.
+
 ---
 
 ## 4. Why the conversion is 142 sites and not 698
@@ -217,9 +271,9 @@ Ordering principle: prove a new idiom on the cheapest service that needs it, the
 | 1 | notes | A | 2 | 2 | smallest possible swap; proves the accessor and the gate on a real service |
 | 2 | territory | A | 3 | 3 | adds the consumer idiom once |
 | 3 | campaign | A | 3 | 6 | second consumer, different shape |
-| 4 | blueprint | A | 4 | 11 | adds one sweep |
-| 5 | storage | C | 3 | 6 | first service with no mechanism: proves "add a binding where none exists" on something small |
-| 6 | search | C | 3 | 1 | smallest Class C; its own comment already says scoping is at the call site |
+| 4 | blueprint | A | 4 | 11 | adds one sweep; **done** (`nexus/cross-tenant-sweeper`), and it is the reference for every sweep below |
+| 5 | storage | C | 3 | 6 | first service with no mechanism: proves "add a binding where none exists" on something small; **done** (`nexus/tenant-binding-storage`) |
+| 6 | search | C | 3 | 1 | smallest Class C; its own comment already says scoping is at the call site; **done** (`nexus/tenant-binding-search`) |
 | 7 | finance | A | 7 | 41 | the money path: quotes, invoices, payments, products; 34 upstream references, 30 from web |
 | 8 | email-sync | C | 3 | 18 | raw OAuth tokens at rest (INT-01 open), so binding and encryption land together |
 | 9 | notification | A | 11 | 8 | 9 consumers, the most in one service outside workflow; proves the consumer idiom at scale |

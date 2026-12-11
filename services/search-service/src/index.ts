@@ -1,7 +1,14 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
 import rateLimit from '@fastify/rate-limit';
-import { createService, globalErrorHandler, registerHealthRoutes, startService, type HealthCheck } from '@nexus/service-utils';
+import {
+  createService,
+  enterTenantScope,
+  globalErrorHandler,
+  registerHealthRoutes,
+  startService,
+  type HealthCheck,
+} from '@nexus/service-utils';
 import { createMeilisearchClient } from './meilisearch.js';
 import { setupIndexes } from './indexes/setup.js';
 import { startIndexerConsumer } from './consumers/indexer.consumer.js';
@@ -37,6 +44,22 @@ await app.register(rateLimit, {
   }),
 });
 app.setErrorHandler(globalErrorHandler);
+
+/**
+ * Bind the request's tenant for the tenant-bound client. `createService` has
+ * already verified the JWT and put the claims on `request.user`, so this reads a
+ * verified tenant and never a header. Registered before the routes below: a
+ * Fastify hook does not reach routes registered before it, and a hook that runs
+ * after them is a binding that never happens.
+ *
+ * A request with no verified user binds no scope. That used to mean its queries
+ * ran unscoped; the client now refuses instead.
+ */
+app.addHook('preHandler', async (request) => {
+  const user = (request as unknown as { user?: { tenantId?: string; sub?: string } }).user;
+  if (user?.tenantId) enterTenantScope({ tenantId: user.tenantId, userId: user.sub });
+});
+
 const meili = createMeilisearchClient();
 // Backs saved searches (SRCH-08) + recent-search history (SRCH-09).
 const prisma = createSearchPrisma();

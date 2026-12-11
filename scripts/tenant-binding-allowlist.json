@@ -120,11 +120,6 @@
       "reason": "Constructs a bare PrismaClient with no tenant mechanism, has 6 sweeps, and 18 of its routes once shipped without any permission check, so it is the service where an unscoped read is most likely to be reachable from a screen.",
       "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and give each of the 6 sweeps an explicit per-tenant loop or a role-bound path. 11 files, 73 routes."
     },
-    "search-service": {
-      "class": "C",
-      "reason": "Builds its client from createPrismaClientWithReplicas with no tenant mechanism and says so in its own comment: scoping is tenantId and userId at the call site.",
-      "converting": "Swap the bare client for createTenantScopedClient and seed the preHandler. 1 file, 1 consumer. The cheapest Class C conversion, and the second one to land."
-    },
     "storage-service": {
       "class": "C",
       "reason": "Constructs a bare PrismaClient with no tenant mechanism, so object metadata is scoped only by hand-written filters, and an object key is the kind of identifier that gets pasted between tenants.",

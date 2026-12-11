@@ -42,6 +42,10 @@
 --
 -- ADDING A TABLE. Append it to the array below with exactly the privileges the
 -- sweep uses, and add it to that sweep's `tables` declaration in the same change.
+-- Two services are declared here already (blueprint's SLA scan and approval's
+-- escalation sweep). This file is applied to each database in turn and skips the
+-- tables that are not in that one, so one file serves both without granting either
+-- service anything in the other's database.
 -- A table added here without a declaration is reach the code does not record; a
 -- declaration without a grant is a sweep that will not start.
 --
@@ -85,13 +89,22 @@ DO $$
 DECLARE
   -- Table-wide SELECT only. A sweep's reads are `findMany` with no select list,
   -- so they need every column.
-  selects text[] := ARRAY['BlueprintRecordState', 'BlueprintTransition'];
+  selects text[] := ARRAY[
+    -- blueprint-service: the SLA breach scan
+    'BlueprintRecordState', 'BlueprintTransition',
+    -- approval-service: the escalation sweep
+    'ApprovalRequest', 'ApprovalStep'
+  ];
   -- Column-scoped UPDATE. The poller's only write is the claim in
   -- sla-poller.ts:58, `updateMany({ data: { slaBreached, slaBreachedAt } })`, and
   -- Prisma's @updatedAt adds updatedAt to that SET clause. Granting the table
   -- instead would let the sweeper rewrite a record's stage, playbook or tenant.
   updates text[][] := ARRAY[
-    ARRAY['BlueprintRecordState', 'slaBreached', 'slaBreachedAt', 'updatedAt']
+    -- blueprint's claim: flip the flag and stamp it
+    ARRAY['BlueprintRecordState', 'slaBreached', 'slaBreachedAt', 'updatedAt'],
+    -- approval's escalation: move the request and skip its pending steps
+    ARRAY['ApprovalRequest', 'status', 'updatedAt'],
+    ARRAY['ApprovalStep', 'status']
   ];
   name text;
   columns text[];
@@ -128,7 +141,7 @@ END $$;
 -- ----------------------------------------------------------------------------
 DO $$
 DECLARE
-  tables text[] := ARRAY['BlueprintRecordState', 'BlueprintTransition'];
+  tables text[] := ARRAY['BlueprintRecordState', 'BlueprintTransition', 'ApprovalRequest', 'ApprovalStep'];
   name text;
   policy_name text;
 BEGIN
@@ -201,7 +214,7 @@ BEGIN
   SELECT string_agg(tablename || '.' || policyname, ', ') INTO public_policy
   FROM pg_policies
   WHERE schemaname = 'public'
-    AND tablename IN ('BlueprintRecordState', 'BlueprintTransition')
+    AND tablename IN ('BlueprintRecordState', 'BlueprintTransition', 'ApprovalRequest', 'ApprovalStep')
     AND (roles IS NULL OR 'public' = ANY (roles));
   IF public_policy IS NOT NULL THEN
     RAISE EXCEPTION 'these policies are granted to PUBLIC: %. A PUBLIC policy applies to nexus_app too, which is the opposite of a role-bound grant', public_policy;

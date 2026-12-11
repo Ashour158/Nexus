@@ -1,4 +1,5 @@
 import { NexusConsumer } from '@nexus/kafka';
+import { runInTenantScope } from '@nexus/service-utils';
 import type { ApprovalPrisma } from '../prisma.js';
 
 /**
@@ -15,20 +16,26 @@ export async function startGdprConsumer(prisma: ApprovalPrisma): Promise<NexusCo
     if (!email) return;
 
     const redacted = '[REDACTED]';
+    if (!tenantId) return;
 
-    // Anonymize comments that may contain email
-    const requests = await prisma.approvalRequest.findMany({
-      where: { tenantId },
-      select: { id: true, comment: true },
-    });
-    for (const req of requests) {
-      if (req.comment && req.comment.includes(email)) {
-        await prisma.approvalRequest.update({
-          where: { id: req.id },
-          data: { comment: redacted },
-        });
+    // A consumer has no request scope, so the event's tenant is bound explicitly.
+    // Without it the bound client refuses on the first query, which is the
+    // behaviour we want, but it would read as a thrown handler.
+    await runInTenantScope({ tenantId }, async () => {
+      // Anonymize comments that may contain email
+      const requests = await prisma.approvalRequest.findMany({
+        where: { tenantId },
+        select: { id: true, comment: true },
+      });
+      for (const req of requests) {
+        if (req.comment && req.comment.includes(email)) {
+          await prisma.approvalRequest.update({
+            where: { id: req.id },
+            data: { comment: redacted },
+          });
+        }
       }
-    }
+    });
   });
 
   // auth-service publishes erasure to a topic literally named

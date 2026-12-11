@@ -10,11 +10,6 @@
       "reason": "No Prisma client at all: the analytics read model lives in ClickHouse, which has no row level security, so there is no session setting to bind and the accessor does not apply.",
       "converting": "Add a tenant_id column and a mandatory tenant predicate in the ClickHouse DDL and every query builder, then assert it in the read-model rebuild path. A different design from the Prisma services, and it needs its own reviewed change."
     },
-    "approval-service": {
-      "class": "C",
-      "reason": "Constructs a bare PrismaClient in src/prisma.ts with no tenant mechanism, so every query's scoping is a hand-written tenantId at the call site and a missing one returns every tenant's rows with no error.",
-      "converting": "Swap the bare client for createTenantScopedClient, seed the scope in the HTTP preHandler and its one consumer, and leave the existing hand-written filters in place. 5 files, 13 routes, 1 consumer, 1 sweep."
-    },
     "audit-consumer": {
       "class": "E",
       "reason": "Cross-tenant by design: it reads the audit log of every tenant as one process with no tenant in scope, so a tenant binding would make it read nothing.",

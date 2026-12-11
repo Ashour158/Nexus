@@ -1,4 +1,5 @@
 import type { CrmPrisma } from '../prisma.js';
+import { governanceFailClosed, GovernanceUnavailableError } from './governance-mode.js';
 import type { Prisma } from '../../../../node_modules/.prisma/crm-client/index.js';
 
 /**
@@ -15,7 +16,11 @@ import type { Prisma } from '../../../../node_modules/.prisma/crm-client/index.j
  * no behavior change:
  *  - No active config for the module          → returns null (write proceeds normally).
  *  - Config active but no gated field touched  → returns null (write proceeds).
- *  - Any error during lookup/creation          → returns null (write proceeds).
+ *  - Any error during lookup/creation          → returns null (write proceeds),
+ *    unless NEXUS_GOVERNANCE_FAIL_CLOSED is set, in which case it throws
+ *    {@link GovernanceUnavailableError} like every other governance guard. A
+ *    review step that silently does not happen is a control the customer
+ *    believes exists and does not.
  *
  * @param prisma  tenant-scoped CRM prisma client (auto-injects tenantId)
  * @param input   module + record + full change payload + submitter
@@ -62,7 +67,8 @@ export async function interceptForReview(
     });
     return { pendingChangeId: pending.id };
   } catch (err) {
-    // Review evaluation must NEVER block a save. Fail-open + log.
+    if (governanceFailClosed()) throw new GovernanceUnavailableError('review-process');
+    // Review evaluation must NEVER block a save in the default posture. Fail-open + log.
     // eslint-disable-next-line no-console
     console.warn(
       `[review-process] interception failed for ${module}/${recordId}; allowing write (fail-open)`,

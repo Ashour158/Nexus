@@ -209,8 +209,9 @@ Ports are the defaults each service binds and the ports `docker-compose.yml` pub
 | `router-coprocessor` | 4001 | Depth and complexity limits for GraphQL queries before they reach the router |
 | `web` | 3000 (3100 on the host) | The Next.js application and its BFF |
 
-`createService` registers `GET /health`, `GET /ready`, `GET /version` and `GET /metrics` on every
-HTTP service. Swagger is opt-in with `ENABLE_SWAGGER=true`.
+`registerHealthRoutes` in `@nexus/service-utils` adds `GET /health`, `GET /ready`, `GET /version` and
+`GET /metrics`; 31 of the 33 service entry points call it, and `createService` exempts those paths
+from rate limiting and auth. Swagger is opt-in with `ENABLE_SWAGGER=true`.
 
 ## 8. Shared packages
 

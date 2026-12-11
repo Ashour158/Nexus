@@ -1,4 +1,5 @@
 import { createCrossTenantClient } from '@nexus/service-utils/cross-tenant';
+import { SweepRun, type SweepOutcome } from '@nexus/service-utils/sweep-result';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
 import type { PrismaClient } from '../../../../node_modules/.prisma/blueprint-client/index.js';
 import {
@@ -36,29 +37,13 @@ interface LoggerLike {
  * transition's `escalationConfig`. Everything is guarded so a single bad row can
  * never stop the loop.
  */
-/**
- * What one sweep did, which has to distinguish three things a bare count cannot.
- *
- * A sweep that found nothing to do, a sweep that breached records, and a sweep
- * that could not check because its own writes were refused are three different
- * facts about the same night. Returning `breached` alone made the third
- * indistinguishable from the first, and this sweep runs once a minute against a
- * role whose grants are the whole control: a lost grant would have produced a
- * clean-looking zero forever.
- */
-export interface SlaSweepResult {
-  /** Rows the sweep read as due. */
-  scanned: number;
-  /** Rows it actually marked breached and emitted an event for. */
-  breached: number;
-  /** Rows it could not check or could not write. Non-zero means the sweep is broken. */
-  failed: number;
-}
+/** The shared sweep outcome. See packages/service-utils/src/sweep-result.ts. */
+export type SlaSweepResult = SweepOutcome;
 
 export interface SlaPoller {
   stop: () => void;
   /** Run one sweep immediately (also used by tests). */
-  runOnce: () => Promise<SlaSweepResult>;
+  runOnce: () => Promise<SweepOutcome>;
 }
 
 const SWEEP_PURPOSE =
@@ -143,51 +128,88 @@ export async function startSlaPoller(
     return true;
   }
 
-  async function runOnce(): Promise<SlaSweepResult> {
+  async function runOnce(): Promise<SweepOutcome> {
+    const run = SweepRun.begin(`cross-tenant:nexus_sweeper (${SWEEP_PURPOSE})`);
+
+    // Prove reach BEFORE reading. A sweep that cannot demonstrate it may write its
+    // own claim has not demonstrated that no record is overdue, and those two
+    // states are the whole reason this mechanism exists.
+    const capability = await sweeper.$queryRawUnsafe<Array<{ can_read: boolean; can_write: boolean }>>(
+      `SELECT has_table_privilege(current_user, format('%I', $1), 'SELECT') AS can_read,
+              has_column_privilege(current_user, format('%I', $1), $2, 'UPDATE') AS can_write`,
+      'BlueprintRecordState',
+      'slaBreached'
+    );
+    const caps = Array.isArray(capability) ? capability[0] : undefined;
+    run.require(
+      'SELECT on BlueprintRecordState',
+      caps?.can_read === true,
+      'the sweeper role cannot read the table it sweeps'
+    );
+    run.require(
+      'UPDATE on BlueprintRecordState.slaBreached',
+      caps?.can_write === true,
+      'the sweeper role cannot write the column its claim sets, so an overdue record would stay unmarked'
+    );
+
     const due = await sweeper.blueprintRecordState.findMany({
       where: { slaBreached: false, slaDueAt: { not: null, lte: new Date() } },
       take: batchSize,
       orderBy: { slaDueAt: 'asc' },
     });
-    let breached = 0;
-    let failed = 0;
+    run.read(due.length);
+
     for (const row of due) {
       try {
-        if (await processRow(row)) breached++;
+        if (await processRow(row)) run.finding();
       } catch (err) {
-        // Counted, not just logged. A row that could not be checked is the
-        // difference between "no breaches" and "I could not look", and the caller
-        // has to be able to tell them apart without reading the log.
-        failed += 1;
+        run.failure(1, `record ${row.id} could not be processed: ${err instanceof Error ? err.message : String(err)}`);
         log.error({ err, id: row.id }, 'blueprint SLA row could not be processed');
       }
     }
-    return { scanned: due.length, breached, failed };
+    return run.finish();
   }
 
   async function tick(): Promise<void> {
     if (running) return; // never overlap sweeps
     running = true;
     try {
-      const result = await runOnce();
-      // One line per sweep carrying the declared purpose, so a reader can tell
-      // which cross-tenant read happened and why. The level carries the meaning:
-      // a sweep that could not check its records is an error even though it
-      // completed, and a sweep that found nothing is not.
-      if (result.failed > 0) {
+      const outcome = await runOnce();
+      // The level follows the status the sweep derived, not a judgement made here.
+      // DEGRADED means it could not see, and "I could not see" is a finding: it is
+      // published the way a breach is, so it reaches a queue rather than a log file.
+      if (outcome.status === 'DEGRADED') {
         log.error(
-          { purpose: SWEEP_PURPOSE, ...result, intervalMs },
-          'blueprint SLA sweep could not check every record it read (cross-tenant read)'
+          { purpose: SWEEP_PURPOSE, outcome },
+          'blueprint SLA sweep is DEGRADED: it could not check what it read'
         );
+        try {
+          await producer.publish(TOPICS.BLUEPRINT, {
+            type: 'blueprint.sweep.degraded',
+            payload: {
+              sweep: 'blueprint.sla',
+              purpose: SWEEP_PURPOSE,
+              status: outcome.status,
+              read: outcome.read,
+              findings: outcome.findings,
+              failures: outcome.failures,
+              detail: outcome.detail ?? null,
+              failedCapabilities: outcome.capabilities.filter((c) => !c.ok).map((c) => c.name),
+              at: new Date().toISOString(),
+            },
+          });
+        } catch (err) {
+          log.error({ err }, 'blueprint SLA sweep could not publish its degraded event');
+        }
       } else {
         log.info(
-          { purpose: SWEEP_PURPOSE, ...result, intervalMs },
+          { purpose: SWEEP_PURPOSE, status: outcome.status, read: outcome.read, findings: outcome.findings, intervalMs },
           'blueprint SLA sweep completed (cross-tenant read)'
         );
       }
     } catch (err) {
-      // The sweep could not even read its records. That is louder than a failed
-      // row, because it means the role or the connection is gone.
+      // The sweep could not even run. Louder than a failed row: the role or the
+      // connection is gone rather than one record being bad.
       log.error({ err }, 'blueprint SLA poller could not run its sweep');
     } finally {
       running = false;

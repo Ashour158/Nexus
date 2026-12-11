@@ -338,8 +338,13 @@ SLA poller today) connects with a second, distinct role, `nexus_sweeper`, using
 - **One `SWEEPER_DATABASE_URL` per service, pointing at that service's own
   database.** The role is a cluster-wide object; a single URL shared between
   services would let one service's sweep read every other service's tables, which
-  is the exact reach the per-database split exists to prevent. Deploying a second
-  sweeper means minting a second URL against that service's database.
+  is the exact reach the per-database split exists to prevent. It is also silent:
+  both sweeps start, both pass their grant checks, and the only symptom is that a
+  service can read tables it never declared. The accessor cannot catch it, because
+  each service declares its own tables against the same role and the role genuinely
+  holds every grant that was ever made to it. The only control is that a second
+  sweeper mints a second URL against that service's own database, in a second
+  migration that declares its grants.
 - **It never falls back to `DATABASE_URL`.** `createCrossTenantClient` refuses to
   start without it, and asserts that the connection actually authenticated as the
   role named in the URL. A sweep that silently ran as `nexus_app` would read every

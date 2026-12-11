@@ -22,7 +22,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { notify } from '@/lib/toast';
-import { useBff } from '@/lib/use-bff';
+import { useBff, type ListState } from '@/lib/use-bff';
 import { SetupHeader } from '@/components/settings/setup-ui';
 
 // ─── Derived schema model ─────────────────────────────────────────────────────
@@ -430,7 +430,7 @@ function truncate(s: string, n: number): string {
 
 export default function SchemaBuilderPage() {
   const { get } = useBff();
-  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [state, setState] = useState<ListState>('loading');
   const [raw, setRaw] = useState<{
     modules: RawModule[];
     moduleFields: Record<string, RawModuleField[]>;
@@ -448,6 +448,12 @@ export default function SchemaBuilderPage() {
       ),
     ]);
 
+    // A refused read is not an empty schema: the diagram would render zero modules
+    // and look like a tenant with nothing configured.
+    if (modRes.forbidden || fieldResults.some((r) => r.forbidden) || stdResults.some((r) => r.forbidden)) {
+      setState('forbidden');
+      return;
+    }
     const networkDown =
       modRes.status === 0 &&
       fieldResults.every((r) => r.status === 0) &&
@@ -585,7 +591,15 @@ export default function SchemaBuilderPage() {
         </button>
       </SetupHeader>
 
-      {state === 'error' ? (
+      {state === 'forbidden' ? (
+        <div className="rounded-xl border border-outline-variant bg-surface p-12 text-center">
+          <TriangleAlert className="mx-auto mb-3 h-10 w-10 text-outline" aria-hidden />
+          <p className="text-sm font-medium text-on-surface">You don&apos;t have permission to view the schema</p>
+          <p className="mt-1 text-xs text-on-surface-variant">
+            Your role doesn&apos;t include reading custom modules and fields.
+          </p>
+        </div>
+      ) : state === 'error' ? (
         <div className="rounded-xl border border-outline-variant bg-surface p-12 text-center">
           <TriangleAlert className="mx-auto mb-3 h-10 w-10 text-outline" aria-hidden />
           <p className="text-sm font-medium text-on-surface-variant">Couldn&apos;t reach the metadata service</p>

@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Globe2, Plus, Trash2 } from 'lucide-react';
 import { notify } from '@/lib/toast';
-import { useBff, useBffList } from '@/lib/use-bff';
+import { useBff, useBffList, type ListState } from '@/lib/use-bff';
 import {
   Pill,
   PrimaryButton,
@@ -53,6 +53,7 @@ export default function TerritoriesPage() {
   const { rows, state, reload } = useBffList<Territory>('/bff/territory/territories');
 
   const [tree, setTree] = useState<TreeNode[]>([]);
+  const [treeState, setTreeState] = useState<ListState>('loading');
   const [name, setName] = useState('');
   const [type, setType] = useState('GEOGRAPHIC');
   const [priority, setPriority] = useState(0);
@@ -60,7 +61,19 @@ export default function TerritoriesPage() {
 
   const loadTree = async () => {
     const res = await get<TreeNode[]>('/bff/territory/territories/tree');
-    setTree(Array.isArray(res.data) ? res.data : []);
+    if (res.forbidden) {
+      setTree([]);
+      setTreeState('forbidden');
+      return;
+    }
+    if (!res.ok) {
+      setTree([]);
+      setTreeState('error');
+      return;
+    }
+    const nodes = Array.isArray(res.data) ? res.data : [];
+    setTree(nodes);
+    setTreeState(nodes.length === 0 ? 'empty' : 'ready');
   };
   useEffect(() => {
     void loadTree();
@@ -170,7 +183,15 @@ export default function TerritoriesPage() {
 
         <div className="rounded-xl border border-outline-variant bg-surface p-5">
           <h3 className="mb-3 text-sm font-semibold text-on-surface">Hierarchy</h3>
-          {tree.length === 0 ? (
+          {treeState === 'loading' ? (
+            <p className="text-sm text-on-surface-variant">Loading…</p>
+          ) : treeState === 'forbidden' ? (
+            <p className="text-sm text-on-surface-variant">
+              You don&apos;t have permission to view the territory hierarchy.
+            </p>
+          ) : treeState === 'error' ? (
+            <p className="text-sm text-on-surface-variant">Couldn&apos;t load the hierarchy. Refresh to try again.</p>
+          ) : tree.length === 0 ? (
             <p className="text-sm text-on-surface-variant">No hierarchy to show yet.</p>
           ) : (
             <TreeList nodes={tree} />

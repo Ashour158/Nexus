@@ -46,7 +46,7 @@ export function DealRoomPanel({ dealId }: { dealId: string }) {
   });
   const [showCopied, setShowCopied] = useState(false);
 
-  const { data: room, isLoading } = useQuery<DealRoom | null>({
+  const { data: room, isLoading, refetch: refetchRoom } = useQuery<DealRoom | null>({
     queryKey: ['deal-room', dealId, accessToken],
     queryFn: async () => {
       const r = await fetch(`/api/crm/deals/${dealId}/room`, { headers: authHeaders });
@@ -104,7 +104,26 @@ export function DealRoomPanel({ dealId }: { dealId: string }) {
 
   if (isLoading)
     return <div className="h-40 animate-pulse rounded-xl bg-surface-container-high dark:bg-surface-container-high" />;
-  if (!room) return null;
+  // Previously `return null`, so a failed room request (which is exactly what
+  // happened while the BFF route was missing) rendered nothing at all and looked
+  // like a deal with no mutual action plan rather than a broken one.
+  if (!room) {
+    return (
+      <div className="rounded-xl border border-outline-variant bg-surface p-4">
+        <p className="text-sm font-medium text-on-surface">Mutual action plan unavailable</p>
+        <p className="mt-1 text-xs text-on-surface-variant">
+          The deal room could not be loaded for this deal.
+        </p>
+        <button
+          type="button"
+          onClick={() => void refetchRoom()}
+          className="mt-3 rounded-lg border border-outline-variant px-3 py-1.5 text-xs font-medium text-on-surface hover:bg-surface-container-low"
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
 
   const repItems = room.items.filter((i) => i.owner === 'rep');
   const buyerItems = room.items.filter((i) => i.owner === 'buyer');
@@ -175,6 +194,9 @@ export function DealRoomPanel({ dealId }: { dealId: string }) {
                     completedAt: item.completedAt ? null : new Date().toISOString(),
                   })
                 }
+                aria-label={
+                  item.completedAt ? `Reopen ${item.title}` : `Mark ${item.title} complete`
+                }
                 className="mt-0.5 flex-shrink-0"
               >
                 {item.completedAt ? (
@@ -238,6 +260,7 @@ export function DealRoomPanel({ dealId }: { dealId: string }) {
             type="button"
             disabled={!newItem.title.trim() || addItem.isPending}
             onClick={() => addItem.mutate(newItem)}
+            aria-label="Add action item"
             className="flex items-center gap-1 rounded-lg bg-primary px-3 py-2 text-sm text-white hover:bg-primary disabled:opacity-60"
           >
             <Plus className="h-4 w-4" />

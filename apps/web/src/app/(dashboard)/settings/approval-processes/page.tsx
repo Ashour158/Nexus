@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, GitBranch, Loader2, Plus, Trash2, Users } from 'lucide-react';
 import { notify } from '@/lib/toast';
-import { useBff } from '@/lib/use-bff';
+import { useBff, type ListState } from '@/lib/use-bff';
 import { useConfirm } from '@/hooks/use-confirm';
 import { SetupHeader } from '@/components/settings/setup-ui';
 import {
@@ -182,7 +182,7 @@ export default function ApprovalProcessesPage() {
   const { confirm, ConfirmDialog } = useConfirm();
 
   const [policies, setPolicies] = useState<Policy[]>([]);
-  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [state, setState] = useState<ListState>('loading');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -193,8 +193,19 @@ export default function ApprovalProcessesPage() {
       setState('error');
       return;
     }
-    setPolicies(Array.isArray(res.data) ? res.data : []);
-    setState('ready');
+    if (res.forbidden) {
+      setPolicies([]);
+      setState('forbidden');
+      return;
+    }
+    if (!res.ok) {
+      setPolicies([]);
+      setState('error');
+      return;
+    }
+    const next = Array.isArray(res.data) ? res.data : [];
+    setPolicies(next);
+    setState(next.length === 0 ? 'empty' : 'ready');
   }, [get]);
 
   useEffect(() => {
@@ -313,7 +324,7 @@ function PolicyRail({
   onDelete,
 }: {
   policies: Policy[];
-  state: 'loading' | 'ready' | 'error';
+  state: ListState;
   activeId?: string;
   onSelect: (p: Policy) => void;
   onNew: () => void;
@@ -330,6 +341,10 @@ function PolicyRail({
         <div className="flex items-center justify-center gap-2 p-8 text-xs text-on-surface-variant">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading…
         </div>
+      ) : state === 'forbidden' ? (
+        <p className="p-6 text-center text-xs text-on-surface-variant">
+          You don&apos;t have permission to view approval processes.
+        </p>
       ) : state === 'error' ? (
         <p className="p-6 text-center text-xs text-on-surface-variant">Approval service unreachable.</p>
       ) : policies.length === 0 ? (

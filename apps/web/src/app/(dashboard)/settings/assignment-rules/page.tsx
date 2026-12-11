@@ -45,7 +45,7 @@ function userLabel(u: UserRef): string {
 export default function AssignmentRulesPage() {
   const { post, patch, del } = useBff();
   const { rows, state, reload } = useBffList<AssignmentRule>('/bff/crm/assignment-rules');
-  const { rows: users } = useBffList<UserRef>('/bff/auth/users');
+  const { rows: users, state: usersState } = useBffList<UserRef>('/bff/auth/users');
 
   const [module, setModule] = useState<string>('lead');
   const [name, setName] = useState('');
@@ -122,7 +122,17 @@ export default function AssignmentRulesPage() {
         <div>
           <span className="mb-1 block text-sm font-medium text-on-surface">Assignee pool</span>
           <div className="flex flex-wrap gap-2 rounded-lg border border-outline-variant bg-surface p-2">
-            {users.length === 0 ? (
+            {usersState === 'loading' ? (
+              <span className="px-1 text-xs text-on-surface-variant">Loading users…</span>
+            ) : usersState === 'forbidden' ? (
+              <span className="px-1 text-xs text-on-surface-variant">
+                You don&apos;t have permission to list users, so the assignee pool can&apos;t be edited.
+              </span>
+            ) : usersState === 'error' ? (
+              <span className="px-1 text-xs text-on-surface-variant">
+                Couldn&apos;t load the user list. Refresh to try again.
+              </span>
+            ) : users.length === 0 ? (
               <span className="px-1 text-xs text-on-surface-variant">No users available</span>
             ) : (
               users.map((u) => {

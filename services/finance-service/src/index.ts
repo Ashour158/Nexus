@@ -3,6 +3,7 @@ import { startTracing } from '@nexus/service-utils/tracing';
 import {
   checkDatabase,
   createService,
+  enterTenantScope,
   globalErrorHandler,
   optionalEnv,
   registerHealthRoutes,
@@ -45,6 +46,21 @@ const app = await createService({
 });
 
 registerHealthRoutes(app, 'finance-service', [() => checkDatabase(prismaHealth)]);
+
+/**
+ * Bind the request's tenant for the tenant-bound client. `createService` has
+ * already verified the JWT and put the claims on `request.user`, so this reads a
+ * verified tenant and never a header. Registered before every route and the
+ * GraphQL subgraph below: a Fastify hook does not reach handlers registered
+ * before it, so a hook added after them is a binding that never happens.
+ *
+ * A request with no verified user binds no scope, and its queries now refuse
+ * instead of running unscoped.
+ */
+app.addHook('preHandler', async (request) => {
+  const user = (request as unknown as { user?: { tenantId?: string; sub?: string } }).user;
+  if (user?.tenantId) enterTenantScope({ tenantId: user.tenantId, userId: user.sub });
+});
 
 // The RFQ/quote lifecycle transition routes (send/review/ready/convert/approve…)
 // are body-less POSTs whose handlers read only params + JWT. A client that sets

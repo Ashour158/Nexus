@@ -206,8 +206,28 @@ function a3Seeding(service) {
   return { skipped: false, ok, file: relative(ROOT, entry) };
 }
 
-/** A4: a consumer that does not bind a tenant reads and writes unscoped. */
+/**
+ * A4: a consumer that does not bind a tenant reads and writes unscoped.
+ *
+ * A consumer may bind directly with `runInTenantScope`, or call a helper exported
+ * from a file in the same service that does. The indirection is allowed because
+ * one helper used by every handler beats four copies of the same wrapper, and it
+ * is bounded to one level: the helper is resolved by reading two files, not by
+ * following a chain. The call has to be a CALL, so a file that defines a binder
+ * and never invokes it still fails, which is the "declared and nothing reads it"
+ * shape this gate exists to catch.
+ */
 function a4Consumers(files) {
+  const binders = new Set();
+  for (const file of files) {
+    const source = readFileSync(file, 'utf8');
+    if (!/runInTenantScope\s*\(/.test(source)) continue;
+    for (const match of source.matchAll(/export\s+(?:async\s+)?function\s+(\w+)/g)) binders.add(match[1]);
+    for (const match of source.matchAll(/export\s+const\s+(\w+)\s*=/g)) binders.add(match[1]);
+  }
+  const callsABinder = (source) =>
+    [...binders].some((name) => new RegExp(`(?<!function )\\b${name}\\s*\\(`).test(source));
+
   const offenders = [];
   for (const file of files) {
     const source = readFileSync(file, 'utf8');
@@ -216,7 +236,8 @@ function a4Consumers(files) {
         source
       );
     if (!isConsumer) continue;
-    if (/runInTenantScope|runCrossTenant/.test(source)) continue;
+    if (/runInTenantScope\s*\(|runCrossTenant/.test(source)) continue;
+    if (callsABinder(source)) continue;
     if (MARKER.test(source)) continue;
     offenders.push(relative(ROOT, file));
   }

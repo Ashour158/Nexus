@@ -263,6 +263,60 @@ say "database: the crm routes as the non-owner role, including rows written befo
   CRM_TEST_ISOLATION_APP_DATABASE_URL="$CRM_APP_URL" \
   $VITEST run src/__tests__/tenant-isolation.test.ts)
 
+say "the sweeper role: the migration runs here, and its inventory checks hold"
+# nexus_sweeper is the only role-bound cross-tenant policy in the system, and a
+# migration nobody executes is a document. This applies it against a database that
+# actually carries the blueprint tables it grants on, then asserts the outcome
+# rather than trusting that psql exited zero: the role's attributes, that it owns
+# nothing, that nothing is a member of it, that its policies exist and none is
+# granted to PUBLIC, and that it can read what it was granted and nothing else.
+SWEEPER_DB=nexus_verify_sweeper
+psql "$ADMIN_URL" -c "DROP DATABASE IF EXISTS \"${SWEEPER_DB}\" WITH (FORCE);" >/dev/null
+psql "$ADMIN_URL" -c "CREATE DATABASE \"${SWEEPER_DB}\";" >/dev/null
+SWEEPER_URL="${ADMIN_URL%/*}/${SWEEPER_DB}"
+BLUEPRINT_DATABASE_URL="$SWEEPER_URL" $PRISMA migrate deploy \
+  --schema services/blueprint-service/prisma/schema.prisma >/dev/null
+psql "$SWEEPER_URL" -q -v ON_ERROR_STOP=1 \
+  -f infrastructure/postgres/migrations/20261212000000_sweeper_role.sql >/dev/null
+
+assert_sql() {  # assert_sql <label> <expected> <sql>
+  local label="$1" expected="$2" sql="$3" got
+  got="$(psql "$SWEEPER_URL" -tAc "$sql" | tr -d '[:space:]')"
+  if [ "$got" != "$expected" ]; then
+    echo "FAIL  ${label}: expected ${expected}, got ${got}" >&2
+    exit 1
+  fi
+  printf '  ok  %s (%s)\n' "$label" "$got"
+}
+
+assert_sql "the role exists, LOGIN and nothing else" "falsefalsefalsefalsefalse" \
+  "SELECT rolsuper::text||rolbypassrls::text||rolcreatedb::text||rolcreaterole::text||rolinherit::text FROM pg_roles WHERE rolname='nexus_sweeper'"
+assert_sql "it owns nothing" "0" \
+  "SELECT count(*) FROM pg_class c JOIN pg_roles r ON r.oid=c.relowner WHERE r.rolname='nexus_sweeper'"
+assert_sql "nothing is a member of it" "0" \
+  "SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid WHERE r.rolname='nexus_sweeper'"
+assert_sql "both granted tables carry a sweeper policy" "2" \
+  "SELECT count(*) FROM pg_policies WHERE 'nexus_sweeper' = ANY(roles)"
+assert_sql "no policy in the database is granted to PUBLIC" "0" \
+  "SELECT count(*) FROM pg_policies WHERE 'public' = ANY(roles)"
+assert_sql "row level security is on for the granted tables" "2" \
+  "SELECT count(*) FROM pg_class WHERE relname IN ('BlueprintRecordState','BlueprintTransition') AND relrowsecurity"
+
+# The positive: it can read a table it was granted, through its own policy.
+if ! psql "$SWEEPER_URL" -q -tAc 'SET ROLE nexus_sweeper; SELECT count(*) FROM public."BlueprintRecordState";' >/dev/null 2>&1; then
+  echo "FAIL  the sweeper cannot read a table it was granted" >&2
+  exit 1
+fi
+printf '  ok  it reads a granted table through its own policy\n'
+
+# The negative: a table outside its grants is refused by the database, not
+# filtered. Playbook is in the same schema and deliberately not in the grants.
+if psql "$SWEEPER_URL" -q -tAc 'SET ROLE nexus_sweeper; SELECT count(*) FROM public."Playbook";' >/dev/null 2>&1; then
+  echo "FAIL  the sweeper read a table outside its grants (Playbook)" >&2
+  exit 1
+fi
+printf '  ok  it is refused a table outside its grants (Playbook)\n'
+
 say "tenant isolation suites passed"
 
 say "post-condition: the quote-expiry poller actually expires a due quote"

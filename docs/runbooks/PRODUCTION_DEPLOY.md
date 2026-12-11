@@ -330,7 +330,7 @@ that service's own directory, not a claim about how it queries.
 | `nexus_portal` | `portal-service` | yes |
 | `nexus_reporting` | `reporting-service` | **no** |
 | `nexus_search` | `search-service` | **no** |
-| `nexus_storage` | `storage-service` | **no** |
+| `nexus_storage` | `storage-service` | yes |
 | `nexus_territory` | `territory-service` | **no** |
 | `nexus_ticket` | `ticket-service` | yes |
 | `nexus_workflow` | `workflow-service` | **no** |

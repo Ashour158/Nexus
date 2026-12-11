@@ -10,6 +10,7 @@ import {
 } from '@nexus/service-utils';
 import { PrismaClient } from '../../../node_modules/.prisma/storage-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
+import { enterTenantScope } from '@nexus/service-utils';
 import { createStoragePrisma } from './prisma.js';
 import { createMinioClient, ensureBucket } from './minio.js';
 import { createFilesService } from './services/files.service.js';
@@ -61,6 +62,24 @@ await app.register(rateLimit, {
 
 registerHealthRoutes(app, 'storage-service', [() => checkDatabase(prismaHealth)]);
 app.setErrorHandler(globalErrorHandler);
+
+/**
+ * Bind the request's tenant for the scoped Prisma client.
+ *
+ * `createService` has already verified the JWT and put the claims on
+ * `request.user`, so this reads a verified tenant and never a header. It must be
+ * registered before the routes and the GraphQL subgraph below, because a Fastify
+ * hook does not reach routes registered before it.
+ *
+ * Requests with no verified user (the internal service-token upload, which names
+ * its tenant in `x-tenant-id`) bind no scope here and bind it at the call site
+ * instead; a query that runs without a scope now refuses rather than returning
+ * every tenant's rows.
+ */
+app.addHook('preHandler', async (request) => {
+  const user = (request as unknown as { user?: { tenantId?: string; sub?: string } }).user;
+  if (user?.tenantId) enterTenantScope({ tenantId: user.tenantId, userId: user.sub });
+});
 
 const files = createFilesService(prisma, minio, bucket);
 

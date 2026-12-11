@@ -13,14 +13,25 @@
 -- WHAT REPLACES IT. `nexus_sweeper`, a NOBYPASSRLS login role whose cross-tenant
 -- reach is a permissive policy on a NAMED LIST of tables. Role-bound, not
 -- flag-bound, for the same reason as `nexus_relay`: a role cannot be adopted by a
--- statement, so a careless or compromised query cannot grant itself this.
+-- statement, so a careless or compromised query cannot grant itself this. Note the
+-- pairing: the POLICY says which rows it may see, and the GRANT says which
+-- columns it may change. Both are needed; either alone is a wider surface than
+-- the sweep uses.
 --
--- WHY ONE ROLE FOR EVERY SWEEP, and it is a deliberate trade. Twelve roles would
--- be twelve places for the mechanism to drift, and each would need its own escape
--- recorded in the tenant-binding gate's marker baseline. One role is one grant
--- list, one policy set, one thing to review. The cost is that the grants are the
--- union of what every sweep needs, so a mistake here is fleet-wide rather than
--- contained to one sweep. That is accepted, not overlooked.
+-- ONE ROLE, ONE DATABASE. `nexus_sweeper` is a cluster-wide object, but its reach
+-- is not: every service that sweeps connects with its OWN `SWEEPER_DATABASE_URL`
+-- pointing at its own database, and the grants and policies below are made in the
+-- database this file runs against. So the union that matters is the union of the
+-- sweeps in THIS database, not every sweep in the fleet.
+--
+-- Reusing one sweeper URL across two services defeats that, and it fails silently:
+-- both sweeps start, both pass their grant checks, and the only symptom is a
+-- service reading tables it never declared. The accessor cannot catch it, because
+-- each service declares its own tables against the same role and the role
+-- genuinely holds every grant ever made to it. The control is a second URL, minted
+-- against the second service's database, and a second copy of this file declaring
+-- its grants there. Nothing else enforces it, so it is written down here and in
+-- the deploy runbook.
 --
 -- HOW A SWEEP DECLARES WHAT IT USES. `createCrossTenantClient` in
 -- @nexus/service-utils takes a required `purpose` and a required `tables` list

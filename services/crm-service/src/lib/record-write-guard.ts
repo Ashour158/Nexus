@@ -31,6 +31,24 @@ export type WriteGuardResult =
   | { ok: false; status: 423; code: 'LOCKED'; message: string; lock: unknown }
   | { ok: false; status: 403; code: 'FORBIDDEN'; message: string };
 
+/**
+ * The read permission each sharing module's record scope is resolved from.
+ *
+ * Written out rather than built as `${module}s:read`. That interpolation is
+ * right for account, contact, deal and lead and produces "activitys:read" for
+ * activity, which no token holds: the scope then resolved to null, the ownership
+ * branch was taken by every caller, and an admin could not edit a colleague's
+ * activity. A missing entry here is a compile error (the record is exhaustive
+ * over SharingModule), so a sixth module cannot arrive without one.
+ */
+const SCOPE_PERMISSION: Record<SharingModule, string> = {
+  account: 'accounts:read',
+  contact: 'contacts:read',
+  deal: 'deals:read',
+  lead: 'leads:read',
+  activity: 'activities:read',
+};
+
 export async function guardRecordWrite(
   prisma: CrmPrisma,
   jwt: JwtPayload,
@@ -67,7 +85,36 @@ export async function guardRecordWrite(
   //    own the record; `:team` allows the caller's reporting sub-tree. Fail-open
   //    on any resolution error so a legitimate write is never blocked by a fault.
   try {
-    const scope = resolveRecordScope(jwt.permissions ?? [], `${module}s:read`);
+    const scopePermission = SCOPE_PERMISSION[module];
+    if (!scopePermission) {
+      // Not a policy decision: there is no entry for this module, so the scope
+      // cannot be resolved and guessing one is how a permission check becomes
+      // decorative. The message says which module, because the fix is the map.
+      return {
+        ok: false,
+        status: 403,
+        code: 'FORBIDDEN',
+        message: `No record scope is defined for module '${module}', so this write was refused rather than guessed.`,
+      };
+    }
+    const scope = resolveRecordScope(jwt.permissions ?? [], scopePermission);
+    if (scope === null) {
+      // Null is "the caller's scope could not be resolved", which is neither
+      // 'all' nor 'own'. Reading it as 'all' is the fail-open shape this module
+      // exists to remove; reading it as 'own' silently locks people out, which is
+      // what a misspelled permission name did. It refuses, and it names the
+      // permission it looked for so the next reader can tell a missing grant or a
+      // missing map entry from a policy decision.
+      return {
+        ok: false,
+        status: 403,
+        code: 'FORBIDDEN',
+        message:
+          `Your record scope could not be resolved: no grant for '${scopePermission}' was found ` +
+          `(module '${module}'). The write was refused. If you believe you have access, this is a ` +
+          'missing permission or a missing scope entry, not a policy.',
+      };
+    }
     if (scope !== 'all') {
       const rec = await (prisma as unknown as Record<string, { findFirst: (a: unknown) => Promise<{ ownerId: string | null } | null> }>)[
         module

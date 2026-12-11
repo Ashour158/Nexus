@@ -751,9 +751,14 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
         data: { tenantId, ownerId: cuid(), firstName: 'Keep', lastName: 'Me' } as never,
       });
 
-    const seedActivityRow = (tenantId: string) =>
+    // The owner has to be the caller, for the same reason the note below sets its
+    // author to the caller: record-write scope compares the row's ownerId with the
+    // token's sub, so an activity owned by a cuid nobody holds is not a realistic
+    // record and the positive control would be asserting that a row no one owns
+    // can be edited by anyone.
+    const seedActivityRow = (tenantId: string, ownerId: string = `user-${tenantId}`) =>
       owner.activity.create({
-        data: { tenantId, ownerId: cuid(), type: 'CALL', subject: 'Keep me' } as never,
+        data: { tenantId, ownerId, type: 'CALL', subject: 'Keep me' } as never,
       });
 
     // The author has to be the caller: the route refuses an edit by anyone else
@@ -916,6 +921,68 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
       }, 60_000);
     }
 
+
+    /**
+     * The case the write guard exists for, which the cross-tenant tests do not
+     * cover: the caller and the record are in the SAME tenant, and the caller's
+     * scope is what decides.
+     *
+     * A narrow user (activities:*:own) may not edit a colleague's activity; the
+     * same write by a user holding the unscoped grant, which resolves to scope
+     * 'all', succeeds. Two assertions, and the second is the one that proves the
+     * guard is a scope check rather than a blanket refusal.
+     */
+    const tokenWith = (tenantId: string, permissions: string[]) =>
+      `Bearer ${jwt().sign({
+        sub: `user-${tenantId}`,
+        tenantId,
+        email: 'agent@example.com',
+        roles: ['SALES_REP'],
+        permissions,
+      })}`;
+
+    it('scopes an activity write by the caller\'s grant: own is refused on a colleague\'s record, all succeeds on the same row', async () => {
+      // Sharing has to admit the caller first, or the refusal would come from the
+      // sharing check and this would not be a scope test at all. One row makes the
+      // activity module readable and writable tenant-wide; the scope is what is
+      // left to decide.
+      await owner.orgWideDefault.create({
+        data: {
+          tenantId: 'tenant-a',
+          module: 'activity',
+          accessLevel: 'PUBLIC_READ_WRITE',
+          grantHierarchyAccess: false,
+        } as never,
+      });
+      const id = (await seedActivityRow('tenant-a', 'user-someone-else')).id;
+
+      const narrow = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/activities/${id}`,
+        headers: {
+          authorization: tokenWith('tenant-a', [
+            'activities:read:own',
+            'activities:create:own',
+            'activities:update:own',
+          ]),
+        },
+        payload: { subject: 'Hijacked by a colleague' },
+      });
+      expect(narrow.statusCode, `a narrow caller must be refused, got ${narrow.statusCode} ${narrow.payload.slice(0, 200)}`).toBe(403);
+      expect(narrow.payload).toContain('ownership scope');
+      const untouched = await owner.activity.findFirst({ where: { id }, select: { subject: true } });
+      expect(untouched?.subject, 'the refused write must not have landed').toBe('Keep me');
+
+      const wide = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/activities/${id}`,
+        headers: { authorization: tokenFor('tenant-a') },
+        payload: { subject: 'Edited by a full-scope colleague' },
+      });
+      expect(wide.statusCode, `a full-scope caller must succeed, got ${wide.statusCode} ${wide.payload.slice(0, 200)}`).toBeLessThan(400);
+      const edited = await owner.activity.findFirst({ where: { id }, select: { subject: true } });
+      expect(edited?.subject).toBe('Edited by a full-scope colleague');
+    }, 60_000);
 
     // ── the same routes as reads ────────────────────────────────────────────
     // A cross-tenant write is a refusal; a cross-tenant read is a leak, so the read

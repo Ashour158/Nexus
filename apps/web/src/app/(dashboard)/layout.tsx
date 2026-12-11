@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react';
 import { AnalyticsProvider } from '@/components/analytics-provider';
 import { ErrorBoundary } from '@/components/error-boundary';
-import { FeedbackWidget } from '@/components/feedback-widget';
 import { HydrationGate } from '@/components/hydration-gate';
 import { AppShell } from '@/components/layout/app-shell';
 import { MaintenanceBanner } from '@/components/maintenance-banner';
@@ -22,7 +21,6 @@ export default function DashboardLayout({
         <AnalyticsProvider>
           <ErrorBoundary>{children}</ErrorBoundary>
         </AnalyticsProvider>
-        <FeedbackWidget />
         <QuickCreateFab />
       </AppShell>
     </HydrationGate>

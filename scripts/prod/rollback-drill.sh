@@ -110,7 +110,9 @@ if [ "$EXECUTE" -eq 1 ]; then
   nexus_lock
   IMAGE_TAG="$TAG" NEXUS_DIR="$REPO_ROOT" NEXUS_STATE_FILE="$STATE_FILE" NEXUS_ENV_FILE="$NEXUS_ENV_FILE" \
     sh "$REPO_ROOT/scripts/rollback.sh" || die "rollback failed"
-  bash "$HERE/health-gate.sh" --env-file "$NEXUS_ENV_FILE" || die "rolled back, but the stack is still unhealthy"
+  # A drill host has no public name; ask for the loopback check explicitly so a
+  # successful rollback is not reported as unhealthy for want of a domain.
+  bash "$HERE/health-gate.sh" --env-file "$NEXUS_ENV_FILE" --local-edge || die "rolled back, but the stack is still unhealthy"
   ok "rollback executed and verified"
 fi
 exit 0

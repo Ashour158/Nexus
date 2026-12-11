@@ -1,9 +1,10 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/msw/server';
+import { setupMsw } from '@/test/msw/setup-msw';
 import NotificationsPage from './page';
 
 /**
@@ -13,6 +14,12 @@ import NotificationsPage from './page';
  * separately here, and the write half is asserted too, because "Mark all read"
  * used to do nothing visible when the server refused it.
  */
+// Without this the file imported `server` and never started it, so no request
+// was ever intercepted: the page's fetch failed, every case rendered the error
+// branch, and the 500 test passed for the wrong reason while the four that
+// needed a real response failed.
+setupMsw();
+
 function renderPage() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -47,8 +54,6 @@ function listReturns(status: number, items: unknown[] = []) {
 }
 
 describe('notifications screen', () => {
-  afterEach(() => server.resetHandlers());
-
   it('says the service is unreachable instead of showing an empty inbox', async () => {
     listReturns(500);
     renderPage();

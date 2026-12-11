@@ -459,6 +459,23 @@ function extractFile(root, file, source, topics, serviceConstants = new Map()) {
     recordPublisher(topicExpression, typeExpression, site.offset, 'publish');
   }
 
+  // The transactional writer. A service writes its outbox row through
+  // `outbox.schedule(tx, { topic, headers: { eventType } })`, where the topic and
+  // the event type do not sit in the same shape as a direct `.publish()` or an
+  // `.outboxMessage.create()`. Without this the guard reported a started handler
+  // with no publisher while the publisher was one call away, so the finding read
+  // as a missing event rather than as a blind spot here. Sites whose second
+  // argument has no topic and no headers.eventType are not outbox writes and are
+  // skipped silently, so a `.schedule(` elsewhere in a service adds no noise.
+  for (const site of callSites(clean, String.raw`(?:\?\.)?\.schedule\s*\(`)) {
+    const messageObject = site.args.length > 1 ? site.args[1] : null;
+    const topicExpression = messageObject ? propertyExpression(messageObject, 'topic') : null;
+    const headersExpression = messageObject ? propertyExpression(messageObject, 'headers') : null;
+    const typeExpression = headersExpression ? propertyExpression(headersExpression, 'eventType') : null;
+    if (!topicExpression || !typeExpression) continue;
+    recordPublisher(topicExpression, typeExpression, site.offset, 'transactional outbox schedule');
+  }
+
   for (const site of callSites(clean, String.raw`\.outboxMessage\.create\s*\(`)) {
     const createObject = site.args[0] ?? '';
     const dataObject = propertyExpression(createObject, 'data');

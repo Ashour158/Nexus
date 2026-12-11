@@ -67,7 +67,11 @@ try {
   app.log.warn({ err }, 'Kafka producer connect failed; continuing without handoff events');
 }
 
-registerHealthRoutes(app, 'chatbot-service', [() => checkDatabase(prisma)]);
+// The readiness probe runs on the UNscoped client. A probe arrives with no JWT,
+// so there is no tenant in scope, and on the bound client `SELECT 1` refuses:
+// the container then answers 503 and looks crashed while it is perfectly healthy.
+// This client is used for the probe and nothing else.
+registerHealthRoutes(app, 'chatbot-service', [() => checkDatabase(getPrisma())]);
 
 // The two bot webhooks and the public widget are the unauthenticated surfaces, so
 // they get the tenant-scoped client. The authenticated conversation routes keep the

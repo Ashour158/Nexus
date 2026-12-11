@@ -95,21 +95,25 @@ DECLARE
     -- approval-service: the escalation sweep
     'ApprovalRequest', 'ApprovalStep'
   ];
-  -- Column-scoped UPDATE. The poller's only write is the claim in
-  -- sla-poller.ts:58, `updateMany({ data: { slaBreached, slaBreachedAt } })`, and
+  -- Column-scoped UPDATE, as JSON rather than text[][] because the rows are not
+  -- the same length and Postgres rejects a ragged multidimensional array literal.
+  --
+  -- BlueprintRecordState: the poller's only write is the claim in
+  -- sla-poller.ts, `updateMany({ data: { slaBreached, slaBreachedAt } })`, and
   -- Prisma's @updatedAt adds updatedAt to that SET clause. Granting the table
   -- instead would let the sweeper rewrite a record's stage, playbook or tenant.
-  updates text[][] := ARRAY[
-    -- blueprint's claim: flip the flag and stamp it
-    ARRAY['BlueprintRecordState', 'slaBreached', 'slaBreachedAt', 'updatedAt'],
-    -- approval's escalation: move the request and skip its pending steps
-    ARRAY['ApprovalRequest', 'status', 'updatedAt'],
-    ARRAY['ApprovalStep', 'status']
-  ];
+  --
+  -- ApprovalRequest / ApprovalStep: the escalation sweep sets the request to
+  -- ESCALATED and skips its pending steps. updatedAt is there for the same
+  -- @updatedAt reason.
+  updates jsonb := '[
+    {"table": "BlueprintRecordState", "columns": ["slaBreached", "slaBreachedAt", "updatedAt"]},
+    {"table": "ApprovalRequest",     "columns": ["status", "updatedAt"]},
+    {"table": "ApprovalStep",        "columns": ["status"]}
+  ]'::jsonb;
   name text;
-  columns text[];
+  entry jsonb;
   col text;
-  i int;
   granted int := 0;
   skipped int := 0;
 BEGIN
@@ -120,12 +124,12 @@ BEGIN
     granted := granted + 1;
   END LOOP;
 
-  FOREACH columns SLICE 1 IN ARRAY updates
+  FOR entry IN SELECT value FROM jsonb_array_elements(updates)
   LOOP
-    IF to_regclass(format('public.%I', columns[1])) IS NULL THEN skipped := skipped + 1; CONTINUE; END IF;
-    FOR i IN 2 .. array_length(columns, 1) LOOP
-      col := columns[i];
-      EXECUTE format('GRANT UPDATE (%I) ON public.%I TO nexus_sweeper', col, columns[1]);
+    IF to_regclass(format('public.%I', entry->>'table')) IS NULL THEN skipped := skipped + 1; CONTINUE; END IF;
+    FOR col IN SELECT jsonb_array_elements_text(entry->'columns')
+    LOOP
+      EXECUTE format('GRANT UPDATE (%I) ON public.%I TO nexus_sweeper', col, entry->>'table');
       granted := granted + 1;
     END LOOP;
   END LOOP;

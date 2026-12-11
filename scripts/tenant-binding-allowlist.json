@@ -130,11 +130,6 @@
       "reason": "Builds its client from createPrismaClientWithReplicas with no tenant mechanism and says so in its own comment: scoping is tenantId and userId at the call site.",
       "converting": "Swap the bare client for createTenantScopedClient and seed the preHandler. 1 file, 1 consumer. The cheapest Class C conversion, and the second one to land."
     },
-    "storage-service": {
-      "class": "C",
-      "reason": "Constructs a bare PrismaClient with no tenant mechanism, so object metadata is scoped only by hand-written filters, and an object key is the kind of identifier that gets pasted between tenants.",
-      "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and bind its one sweep by deriving the tenant from the object key. Four files change, plus the runbook posture row."
-    },
     "territory-service": {
       "class": "A",
       "reason": "Uses createTenantPrismaExtension only, so territory assignment is filtered in the WHERE clause and not by the database.",

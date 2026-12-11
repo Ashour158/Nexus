@@ -1,4 +1,5 @@
 import type * as Minio from 'minio';
+import { runInTenantScope } from '@nexus/service-utils';
 import type { StoragePrisma } from '../prisma.js';
 
 /**
@@ -61,6 +62,7 @@ async function reconcile(
   bucket: string
 ): Promise<{ scanned: number; removed: number }> {
   const cutoff = Date.now() - GRACE_MS;
+  let unboundKeys = 0;
   const objects = await listObjects(minio, bucket, MAX_PER_TICK);
   let removed = 0;
 
@@ -70,10 +72,25 @@ async function reconcile(
       const lm = obj.lastModified ? obj.lastModified.getTime() : 0;
       if (lm > cutoff) continue;
 
-      const row = await prisma.fileAttachment.findFirst({
-        where: { storedKey: obj.name },
-        select: { id: true },
-      });
+      // The tenant is the first path segment of the stored key
+      // (`${tenantId}/${entityType}/${entityId}/${uuid}-${name}`, see
+      // files.service.ts uploadFile), so this sweep can bind a tenant per
+      // object instead of asking for a cross-tenant role. An object whose key
+      // has no tenant segment is NOT deleted: it cannot be proved to be an
+      // orphan, and deleting bytes is not reversible.
+      const slash = obj.name.indexOf('/');
+      const tenantId = slash > 0 ? obj.name.slice(0, slash) : '';
+      if (!tenantId) {
+        unboundKeys += 1;
+        continue;
+      }
+
+      const row = await runInTenantScope({ tenantId }, () =>
+        prisma.fileAttachment.findFirst({
+          where: { storedKey: obj.name },
+          select: { id: true },
+        })
+      );
       if (row) continue; // Has a DB record — not an orphan.
 
       await minio.removeObject(bucket, obj.name);
@@ -81,6 +98,12 @@ async function reconcile(
     } catch {
       // Never let a single object abort the scan.
     }
+  }
+  if (unboundKeys > 0) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[storage-orphan-cleanup] ${unboundKeys} object(s) had no tenant segment in the key and were skipped, not deleted`
+    );
   }
   return { scanned: objects.length, removed };
 }

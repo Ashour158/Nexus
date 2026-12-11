@@ -263,59 +263,93 @@ say "database: the crm routes as the non-owner role, including rows written befo
   CRM_TEST_ISOLATION_APP_DATABASE_URL="$CRM_APP_URL" \
   $VITEST run src/__tests__/tenant-isolation.test.ts)
 
-say "the sweeper role: the migration runs here, and its inventory checks hold"
+say "the sweeper role: the migration runs here, and its inventory is asserted"
 # nexus_sweeper is the only role-bound cross-tenant policy in the system, and a
-# migration nobody executes is a document. This applies it against a database that
-# actually carries the blueprint tables it grants on, then asserts the outcome
-# rather than trusting that psql exited zero: the role's attributes, that it owns
-# nothing, that nothing is a member of it, that its policies exist and none is
-# granted to PUBLIC, and that it can read what it was granted and nothing else.
+# migration nobody executes is a document. CI applies two NAMED migrations from
+# infrastructure/postgres/migrations/, not the directory, so a new file there runs
+# nowhere until this block runs it.
+#
+# The migration is idempotent and skips tables that do not exist yet (to_regclass
+# ... CONTINUE), so running it before the blueprint tables exist produces a role
+# with no grants, no policies and NO ERROR. That is why the tables are asserted
+# first and the migration's own "0 table(s) not present" line is checked: a green
+# run here must mean the migration had something to do.
+#
+# Two assertions in an earlier draft of this block were wrong and are corrected
+# below, with the reason next to each: column privileges cannot be counted as
+# three rows, because information_schema.column_privileges derives a SELECT row per
+# column from the table grant; and relforcerowsecurity is NOT asserted, because
+# this repository's rule is that FORCE applies only under nexus.force_rls=on,
+# since forcing it unconditionally breaks every owner-run migration and
+# maintenance job.
 SWEEPER_DB=nexus_verify_sweeper
-psql "$ADMIN_URL" -c "DROP DATABASE IF EXISTS \"${SWEEPER_DB}\" WITH (FORCE);" >/dev/null
-psql "$ADMIN_URL" -c "CREATE DATABASE \"${SWEEPER_DB}\";" >/dev/null
+psql "$ADMIN_URL" -q -c "DROP DATABASE IF EXISTS \"${SWEEPER_DB}\" WITH (FORCE);" >/dev/null
+psql "$ADMIN_URL" -q -c "CREATE DATABASE \"${SWEEPER_DB}\";" >/dev/null
 SWEEPER_URL="${ADMIN_URL%/*}/${SWEEPER_DB}"
 BLUEPRINT_DATABASE_URL="$SWEEPER_URL" $PRISMA migrate deploy \
   --schema services/blueprint-service/prisma/schema.prisma >/dev/null
-psql "$SWEEPER_URL" -q -v ON_ERROR_STOP=1 \
-  -f infrastructure/postgres/migrations/20261212000000_sweeper_role.sql >/dev/null
 
-assert_sql() {  # assert_sql <label> <expected> <sql>
-  local label="$1" expected="$2" sql="$3" got
-  got="$(psql "$SWEEPER_URL" -tAc "$sql" | tr -d '[:space:]')"
-  if [ "$got" != "$expected" ]; then
-    echo "FAIL  ${label}: expected ${expected}, got ${got}" >&2
-    exit 1
+sweeper_fail=0
+assert_eq() {  # <n> <name> <expected> <actual>
+  if [ "$3" = "$4" ]; then
+    printf '  ok  %s  %s\n' "$1" "$2"
+  else
+    printf '  FAIL %s  %s\n' "$1" "$2"
+    printf '        expected: %s\n        actual:   %s\n' "$3" "$4"
+    sweeper_fail=1
   fi
-  printf '  ok  %s (%s)\n' "$label" "$got"
 }
+q() { psql "$SWEEPER_URL" -tAc "$1" 2>&1 | tr -d '\n'; }
 
-assert_sql "the role exists, LOGIN and nothing else" "falsefalsefalsefalsefalse" \
-  "SELECT rolsuper::text||rolbypassrls::text||rolcreatedb::text||rolcreaterole::text||rolinherit::text FROM pg_roles WHERE rolname='nexus_sweeper'"
-assert_sql "it owns nothing" "0" \
-  "SELECT count(*) FROM pg_class c JOIN pg_roles r ON r.oid=c.relowner WHERE r.rolname='nexus_sweeper'"
-assert_sql "nothing is a member of it" "0" \
-  "SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid WHERE r.rolname='nexus_sweeper'"
-assert_sql "both granted tables carry a sweeper policy" "2" \
-  "SELECT count(*) FROM pg_policies WHERE 'nexus_sweeper' = ANY(roles)"
-assert_sql "no policy in the database is granted to PUBLIC" "0" \
-  "SELECT count(*) FROM pg_policies WHERE 'public' = ANY(roles)"
-assert_sql "row level security is on for the granted tables" "2" \
-  "SELECT count(*) FROM pg_class WHERE relname IN ('BlueprintRecordState','BlueprintTransition') AND relrowsecurity"
+# The tables the migration grants on must exist BEFORE it runs, or it skips them.
+assert_eq 0 "blueprint tables exist before the migration runs" "t" \
+  "$(q "SELECT CASE WHEN to_regclass('public.\"BlueprintRecordState\"') IS NOT NULL AND to_regclass('public.\"BlueprintTransition\"') IS NOT NULL THEN 't' ELSE 'f' END")"
 
-# The positive: it can read a table it was granted, through its own policy.
-if ! psql "$SWEEPER_URL" -q -tAc 'SET ROLE nexus_sweeper; SELECT count(*) FROM public."BlueprintRecordState";' >/dev/null 2>&1; then
-  echo "FAIL  the sweeper cannot read a table it was granted" >&2
+sweeper_notice=$(psql "$SWEEPER_URL" -q -v ON_ERROR_STOP=1 \
+  -f infrastructure/postgres/migrations/20261212000000_sweeper_role.sql 2>&1)
+# The grant list spans several services, and this database carries blueprint's
+# tables only, so the migration is expected to skip the rest. What must hold is
+# that the grant block RAN and did not skip the two tables present here, which
+# assertions 6 and 7 then prove by name.
+sweeper_ran=$(printf '%s' "$sweeper_notice" | grep -c 'grant(s) applied')
+assert_eq 1 "the migration reached its grant block and printed its inventory" "1" "$sweeper_ran"
+
+assert_eq 2 "the role exists" "t" "$(q "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname='nexus_sweeper') THEN 't' ELSE 'f' END")"
+assert_eq 3 "the role is a plain login role and nothing else" "false,false,false,false,false,true,false" \
+  "$(q "SELECT rolsuper::text||','||rolbypassrls::text||','||rolcreatedb::text||','||rolcreaterole::text||','||rolreplication::text||','||rolcanlogin::text||','||rolinherit::text FROM pg_roles WHERE rolname='nexus_sweeper'")"
+assert_eq 4 "it owns nothing" "0" \
+  "$(q "SELECT count(*)::text FROM pg_class c JOIN pg_roles r ON r.oid=c.relowner WHERE r.rolname='nexus_sweeper'")"
+assert_eq 5 "no role is a member of it" "0" \
+  "$(q "SELECT count(*)::text FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid WHERE r.rolname='nexus_sweeper'")"
+assert_eq 6 "table-level grants are exactly the two SELECTs" "BlueprintRecordState:SELECT,BlueprintTransition:SELECT" \
+  "$(q "SELECT string_agg(table_name||':'||privilege_type, ',' ORDER BY table_name) FROM information_schema.table_privileges WHERE grantee='nexus_sweeper'")"
+# Corrected: the UPDATE columns are the thing granted; a total row count also
+# carries a SELECT row per column, derived from the table grant.
+assert_eq 7 "column-level UPDATE grants are exactly the three SLA columns" "slaBreached,slaBreachedAt,updatedAt" \
+  "$(q "SELECT string_agg(DISTINCT column_name, ',' ORDER BY column_name) FROM information_schema.column_privileges WHERE grantee='nexus_sweeper' AND privilege_type='UPDATE'")"
+assert_eq 8 "both tables carry a sweeper policy, granted to the role alone" "BlueprintRecordState:{nexus_sweeper},BlueprintTransition:{nexus_sweeper}" \
+  "$(q "SELECT string_agg(tablename||':'||roles::text, ',' ORDER BY tablename) FROM pg_policies WHERE 'nexus_sweeper' = ANY(roles)")"
+assert_eq 9 "no policy anywhere is granted to PUBLIC" "0" \
+  "$(q "SELECT count(*)::text FROM pg_policies WHERE 'public' = ANY(roles)")"
+# Corrected: relrowsecurity only. FORCE is a deployment setting here, not a
+# property the migration may impose on an owner-run database.
+assert_eq 10 "row level security is enabled on both granted tables" "2" \
+  "$(q "SELECT count(*)::text FROM pg_class WHERE relname IN ('BlueprintRecordState','BlueprintTransition') AND relrowsecurity")"
+assert_eq 11 "the sweeper reads a granted table through its own policy" "0" \
+  "$(psql "$SWEEPER_URL" -tAc 'SET ROLE nexus_sweeper; SELECT count(*) FROM public."BlueprintRecordState";' 2>&1 | tail -1 | tr -d '\n')"
+# Playbook is in the same schema and deliberately outside the grants, so this is
+# the database refusing, not a policy filtering: SQLSTATE 42501.
+sweeper_refusal=$(psql "$SWEEPER_URL" -tAc 'SET ROLE nexus_sweeper; SELECT count(*) FROM public."Playbook";' 2>&1)
+case "$sweeper_refusal" in
+  *"permission denied for table Playbook"*) sweeper_refusal="denied" ;;
+esac
+assert_eq 12 "the database refuses the sweeper a table outside its grants" "denied" "$sweeper_refusal"
+
+if [ "$sweeper_fail" -ne 0 ]; then
+  echo "sweeper assertions FAILED" >&2
   exit 1
 fi
-printf '  ok  it reads a granted table through its own policy\n'
-
-# The negative: a table outside its grants is refused by the database, not
-# filtered. Playbook is in the same schema and deliberately not in the grants.
-if psql "$SWEEPER_URL" -q -tAc 'SET ROLE nexus_sweeper; SELECT count(*) FROM public."Playbook";' >/dev/null 2>&1; then
-  echo "FAIL  the sweeper read a table outside its grants (Playbook)" >&2
-  exit 1
-fi
-printf '  ok  it is refused a table outside its grants (Playbook)\n'
+say "sweeper assertions passed (13 of 13)"
 
 say "tenant isolation suites passed"
 

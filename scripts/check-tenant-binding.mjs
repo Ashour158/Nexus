@@ -1,0 +1,454 @@
+#!/usr/bin/env node
+/**
+ * Tenant-binding gate.
+ *
+ * Every service that owns a database must bind the tenant inside the
+ * transaction that does the work, through one accessor. Today four states
+ * exist: the Prisma extension (a WHERE-clause filter the database cannot
+ * enforce), the scoped client (binds `app.current_tenant_id`, the setting the
+ * policies read), both at once, and, in nine services, nothing at all.
+ *
+ * This gate makes the end state mechanical instead of a matter of review. It
+ * asserts, for every service that is NOT in the allowlist:
+ *
+ *   A1  src does not import `createTenantPrismaExtension`
+ *   A2  no service exports a raw or unscoped Prisma accessor
+ *   A3  the HTTP entry seeds the scope (`enterTenantScope` or `tenantScopeMiddleware`)
+ *   A4  every Kafka consumer file binds a tenant (`runInTenantScope`) or carries
+ *       the counted cross-tenant marker
+ *   A5  a file that uses a raw query does not construct its own PrismaClient
+ *   A6  the client is actually wrapped in createTenantScopedClient
+ *
+ * The allowlist is a debt register, not a permission. Every entry names the
+ * class the service was in and what converting it means, so the next person
+ * does not have to re-derive the census. It can only shrink: an entry whose
+ * service no longer exists fails the gate, and a service that is neither
+ * converted nor allowlisted fails the gate, so a new service cannot arrive
+ * unconverted and a stale entry cannot outlive its service.
+ *
+ * There is one escape from A4 and A5 and it is deliberately loud: a line
+ * `tenant-binding: cross-tenant <reason>` in the file. The gate counts those
+ * markers and prints the count on every run, so an escape that grows is visible
+ * in CI output rather than silent in a diff.
+ *
+ * Usage:
+ *   node scripts/check-tenant-binding.mjs            # human-readable report
+ *   node scripts/check-tenant-binding.mjs --check    # exit 1 on any violation
+ *   node scripts/check-tenant-binding.mjs --list     # print the allowlist
+ */
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+
+const ROOT = process.cwd();
+const ALLOWLIST = 'scripts/tenant-binding-allowlist.json';
+const MARKER = /tenant-binding:\s*cross-tenant\s+(.+)/;
+const SKIP_DIRS = new Set(['node_modules', 'dist', 'coverage', '.git', '.turbo', '.next']);
+const TEST_FILE = /(\.test\.|\.spec\.|__tests__|\/test\/|\/tests\/)/;
+
+const argv = new Set(process.argv.slice(2));
+const check = argv.has('--check');
+const list = argv.has('--list');
+
+function walk(dir, out = []) {
+  let entries;
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return out;
+  }
+  for (const entry of entries) {
+    if (SKIP_DIRS.has(entry)) continue;
+    const full = join(dir, entry);
+    const stat = statSync(full);
+    if (stat.isDirectory()) walk(full, out);
+    else if (entry.endsWith('.ts') || entry.endsWith('.mjs') || entry.endsWith('.tsx')) out.push(full);
+  }
+  return out;
+}
+
+function loadAllowlist() {
+  const path = join(ROOT, ALLOWLIST);
+  if (!existsSync(path)) return {};
+  const raw = readFileSync(path, 'utf8');
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    console.error(`Fail: ${ALLOWLIST} is not valid JSON: ${err.message}`);
+    process.exit(1);
+  }
+  const services = parsed.services ?? parsed;
+  const problems = [];
+  const markers = parsed.markers ?? { baseline: 0 };
+  if (!Number.isInteger(markers.baseline) || markers.baseline < 0) {
+    problems.push('markers.baseline must be a non-negative integer');
+  }
+  for (const [name, entry] of Object.entries(services)) {
+    if (!entry || typeof entry !== 'object') {
+      problems.push(`${name}: entry must be an object with class, reason and converting`);
+      continue;
+    }
+    if (!['A', 'B', 'C', 'D', 'E'].includes(entry.class)) {
+      problems.push(`${name}: class must be one of A, B, C, D, E (got ${JSON.stringify(entry.class)})`);
+    }
+    for (const field of ['reason', 'converting']) {
+      const value = entry[field];
+      if (typeof value !== 'string' || value.trim().length < 12 || /^todo/i.test(value.trim())) {
+        problems.push(`${name}: ${field} must be a real sentence, not a placeholder`);
+      }
+    }
+  }
+  if (problems.length > 0) {
+    console.error(`Fail: ${ALLOWLIST} has ${problems.length} malformed entr${problems.length === 1 ? 'y' : 'ies'}:`);
+    for (const problem of problems) console.error(`  ${problem}`);
+    console.error('An allowlist entry is a decision, so it has to say what the decision was.');
+    process.exit(1);
+  }
+  return { services, markers };
+}
+
+function serviceNames() {
+  const root = join(ROOT, 'services');
+  const names = [];
+  for (const entry of readdirSync(root)) {
+    const dir = join(root, entry);
+    if (!statSync(dir).isDirectory()) continue;
+    if (!existsSync(join(dir, 'package.json'))) continue;
+    names.push(entry);
+  }
+  return names.sort();
+}
+
+function sourceFiles(service) {
+  const dir = join(ROOT, 'services', service, 'src');
+  return walk(dir).filter((file) => !TEST_FILE.test(relative(ROOT, file)));
+}
+
+function markers(files) {
+  const found = [];
+  for (const file of files) {
+    const source = readFileSync(file, 'utf8');
+    for (const line of source.split('\n')) {
+      const match = MARKER.exec(line);
+      if (match) found.push({ file: relative(ROOT, file), reason: match[1].trim() });
+    }
+  }
+  return found;
+}
+
+/** A1: the ORM extension is the mechanism this gate exists to retire. */
+function a1Extension(files) {
+  return files
+    .filter((file) => readFileSync(file, 'utf8').includes('createTenantPrismaExtension'))
+    .map((file) => relative(ROOT, file));
+}
+
+/**
+ * A2: a raw accessor, exported or held locally.
+ *
+ * Exported was too narrow. `blueprint-service` does not export one: it holds
+ * `const rawPrisma` and hands it to its SLA poller, which is the same escape with
+ * a smaller blast radius and no name a reviewer would search for. In this
+ * codebase `rawPrisma` and `unscopedPrisma` mean exactly one thing, so both
+ * shapes are caught: an export named for it, and an identifier using it.
+ */
+function a2RawAccessor(files) {
+  const hits = [];
+  for (const file of files) {
+    const source = readFileSync(file, 'utf8');
+    if (!source.includes('PrismaClient')) continue;
+    const exported = /export\s+(?:async\s+)?(?:function|const)\s+(?:get)?(?:raw|unscoped)[A-Za-z]*\b/i;
+    const held = /\b(?:raw|unscoped)Prisma\b/;
+    if (exported.test(source) || held.test(source)) hits.push(relative(ROOT, file));
+  }
+  return hits;
+}
+
+/** A6: the client must actually be the scoped one, not merely free of the extension. */
+function a6Wrapped(files) {
+  const wrapped = files.some((file) => readFileSync(file, 'utf8').includes('createTenantScopedClient'));
+  return wrapped ? [] : ['no file under src calls createTenantScopedClient'];
+}
+
+/** A3: without seeding, the scoped client throws on every request. */
+function a3Seeding(service) {
+  const candidates = ['index.ts', 'server.ts', 'app.ts'].map((name) =>
+    join(ROOT, 'services', service, 'src', name)
+  );
+  const entry = candidates.find((file) => existsSync(file));
+  if (!entry) return { skipped: true, ok: true, file: null };
+  const source = readFileSync(entry, 'utf8');
+  const ok = /enterTenantScope|tenantScopeMiddleware/.test(source);
+  return { skipped: false, ok, file: relative(ROOT, entry) };
+}
+
+/** A4: a consumer that does not bind a tenant reads and writes unscoped. */
+function a4Consumers(files) {
+  const offenders = [];
+  for (const file of files) {
+    const source = readFileSync(file, 'utf8');
+    const isConsumer =
+      /\.consumer\s*\(|createConsumer|consumer\.subscribe\s*\(|EachMessage\s*Payload|EachMessageHandler/.test(
+        source
+      );
+    if (!isConsumer) continue;
+    if (/runInTenantScope|runCrossTenant/.test(source)) continue;
+    if (MARKER.test(source)) continue;
+    offenders.push(relative(ROOT, file));
+  }
+  return offenders;
+}
+
+/** A5: a raw query on a directly-constructed client escapes the binding. */
+function a5RawQueries(files) {
+  const offenders = [];
+  for (const file of files) {
+    const source = readFileSync(file, 'utf8');
+    if (!/\$queryRaw|\$executeRaw/.test(source)) continue;
+    if (!/new PrismaClient\s*\(/.test(source)) continue;
+    if (MARKER.test(source)) continue;
+    offenders.push(relative(ROOT, file));
+  }
+  return offenders;
+}
+
+function census(service) {
+  const files = sourceFiles(service);
+  const seeding = a3Seeding(service);
+  return {
+    service,
+    deprecated: existsSync(join(ROOT, 'services', service, 'DEPRECATED.md')),
+    hasPrisma: existsSync(join(ROOT, 'services', service, 'prisma', 'schema.prisma')),
+    a1: a1Extension(files),
+    a2: a2RawAccessor(files),
+    a3: seeding,
+    a4: a4Consumers(files),
+    a5: a5RawQueries(files),
+    a6: a6Wrapped(files),
+    markers: markers(files),
+  };
+}
+
+const { services: allowlist, markers: markerPolicy } = loadAllowlist();
+const services = serviceNames();
+const results = services.map(census);
+
+if (argv.has('--table')) {
+  // One command, one table. Every column is derived from the file text, so a
+  // disagreement is a row rather than a range. "hand-written" is a file that
+  // both mentions tenantId and issues a query: that is where a predicate is
+  // doing the scoping instead of the database.
+  const QUERY = /\.(findMany|findFirst|findUnique|findFirstOrThrow|findUniqueOrThrow|create|createMany|createManyAndReturn|update|updateMany|upsert|delete|deleteMany|count|aggregate|groupBy)\(|\$queryRaw|\$executeRaw/;
+  console.log(`${'SERVICE'.padEnd(26)}${'EXT'.padStart(4)}${'KEEPER'.padStart(7)}${'PRISMA'.padStart(7)}${'HANDWRITTEN'.padStart(12)}  CLASS`);
+  let totalHand = 0;
+  const keeperSet = new Set();
+  const rows = [];
+  for (const name of services) {
+    const files = sourceFiles(name);
+    const texts = files.map((file) => readFileSync(file, 'utf8'));
+    const ext = texts.filter((t) => t.includes('createTenantPrismaExtension')).length;
+    const keeper = texts.filter((t) => t.includes('createTenantScopedClient')).length;
+    const prisma = texts.filter((t) => /new PrismaClient|\.(findMany|findFirst|findUnique|create|update|upsert|delete|count|aggregate|groupBy)\(/.test(t)).length;
+    const hand = texts.filter((t) => t.includes('tenantId') && QUERY.test(t)).length;
+    totalHand += hand;
+    if (keeper > 0) keeperSet.add(name);
+    rows.push({ name, ext, keeper, prisma, hand });
+  }
+  for (const row of rows) {
+    const cls = allowlist[row.name]?.class ?? (row.ext > 0 ? 'A' : row.prisma > 0 ? 'C' : '-');
+    const label = allowlist[row.name] ? cls : row.prisma > 0 ? 'done' : cls;
+    console.log(`${row.name.padEnd(26)}${String(row.ext).padStart(4)}${String(row.keeper).padStart(7)}${String(row.prisma).padStart(7)}${String(row.hand).padStart(12)}  ${label}`);
+  }
+  const inKeeper = rows.filter((r) => keeperSet.has(r.name)).reduce((sum, r) => sum + r.hand, 0);
+  console.log('');
+  console.log(`files with a hand-written tenantId predicate and a query: ${totalHand}`);
+  console.log(`of those, inside a service that calls the keeper (${[...keeperSet].sort().join(', ')}): ${inKeeper}`);
+  console.log(`share of the fail-open surface inside keeper services: ${Math.round((inKeeper / totalHand) * 100)}%`);
+  console.log('');
+  console.log('Definitions: non-test .ts under services/<svc>/src; EXT = imports createTenantPrismaExtension;');
+  console.log('KEEPER = calls createTenantScopedClient; PRISMA = constructs or calls a Prisma client;');
+  console.log('HANDWRITTEN = mentions tenantId AND issues a model or raw query.');
+  process.exit(0);
+}
+
+if (argv.has('--census')) {
+  // The derivation, not the number. Every service in the repository lands in
+  // exactly one bucket and the buckets close: total = deprecated + noDatabase +
+  // converted + register. A headline count that cannot be re-derived from this
+  // output is a count of mentions, not a result.
+  const convertedNames = [];
+  const registerByClass = {};
+  for (const result of results) {
+    if (result.deprecated) continue;
+    if (!result.hasPrisma && !Object.prototype.hasOwnProperty.call(allowlist, result.service)) continue;
+    if (Object.prototype.hasOwnProperty.call(allowlist, result.service)) {
+      const cls = allowlist[result.service].class;
+      (registerByClass[cls] ??= []).push(result.service);
+      continue;
+    }
+    convertedNames.push(result.service);
+  }
+  const deprecated = results.filter((r) => r.deprecated).map((r) => r.service);
+  const noDb = results.filter((r) => !r.deprecated && !r.hasPrisma && !Object.prototype.hasOwnProperty.call(allowlist, r.service)).map((r) => r.service);
+  const total = results.length;
+  console.log(`Tenant-binding census. ${total} service(s) in services/.`);
+  console.log('');
+  console.log(`  decommissioned, excluded (${deprecated.length}): ${deprecated.join(', ')}`);
+  console.log(`  no database, excluded     (${noDb.length}): ${noDb.join(', ')}`);
+  console.log(`  already converted         (${convertedNames.length}): ${convertedNames.join(', ') || 'none'}`);
+  console.log('');
+  const classMeaning = {
+    A: 'extension only, client swap',
+    B: 'both mechanisms, delete one',
+    C: 'no mechanism, add the binding',
+    D: 'no Prisma (ClickHouse, Redis)',
+    E: 'cross-tenant by design, role path',
+  };
+  let registerTotal = 0;
+  for (const cls of Object.keys(registerByClass).sort()) {
+    const names = registerByClass[cls].sort();
+    registerTotal += names.length;
+    console.log(`  class ${cls} (${names.length}) ${classMeaning[cls]}:`);
+    console.log(`    ${names.join(', ')}`);
+  }
+  console.log('');
+  console.log(`  needs work: ${registerTotal}`);
+  console.log(
+    `  closes: ${total} = ${deprecated.length} decommissioned + ${noDb.length} no database + ${convertedNames.length} converted + ${registerTotal} needing work`
+  );
+  const prismaSwap = (registerByClass.A?.length ?? 0) + (registerByClass.B?.length ?? 0) + (registerByClass.C?.length ?? 0);
+  console.log(
+    `  of the ${registerTotal} needing work: ${prismaSwap} are a Prisma client swap (classes A, B, C), ` +
+      `${registerByClass.D?.length ?? 0} hold tenant data outside Prisma, ${registerByClass.E?.length ?? 0} are cross-tenant readers needing a role`
+  );
+  process.exit(0);
+}
+
+if (list) {
+  const entries = Object.entries(allowlist).sort(([a], [b]) => a.localeCompare(b));
+  console.log(`Tenant-binding allowlist: ${entries.length} service(s), none of them converted.`);
+  for (const [name, entry] of entries) {
+    console.log(`\n${name}  [class ${entry.class}]`);
+    console.log(`  why:       ${entry.reason}`);
+    console.log(`  converting: ${entry.converting}`);
+  }
+  process.exit(0);
+}
+
+const problems = [];
+const converted = [];
+const stillAllowlisted = [];
+
+const noDatabase = [];
+for (const result of results) {
+  // A service with a DEPRECATED.md is not deployed (its compose block is
+  // commented out), so it has no tenant boundary to bind. Counted, not hidden.
+  if (result.deprecated) continue;
+  const inAllowlist = Object.prototype.hasOwnProperty.call(allowlist, result.service);
+  // A service with no Prisma schema and no allowlist entry owns no database, so
+  // there is no session to bind. Counted out loud rather than skipped silently,
+  // because a service that gains a database must not arrive here unexamined.
+  if (!result.hasPrisma && !inAllowlist) {
+    noDatabase.push(result.service);
+    continue;
+  }
+  const violations = [
+    ...result.a1.map((f) => ['A1', `imports createTenantPrismaExtension`, f]),
+    ...result.a2.map((f) => ['A2', `exports a raw/unscoped Prisma accessor`, f]),
+    ...(result.a3.ok ? [] : [['A3', `HTTP entry does not seed the tenant scope`, result.a3.file]]),
+    ...result.a4.map((f) => ['A4', `Kafka consumer does not bind a tenant`, f]),
+    ...result.a5.map((f) => ['A5', `raw query on a directly-constructed client`, f]),
+    ...result.a6.map((f) => ['A6', `Prisma client is not wrapped in createTenantScopedClient (${f})`, null]),
+  ];
+  if (inAllowlist) {
+    stillAllowlisted.push({ service: result.service, violations: violations.length, class: allowlist[result.service].class });
+    // An allowlisted service that is already clean is a conversion waiting to
+    // be recorded. Fail so the list shrinks rather than lingering.
+    // Class D and E entries are converted by a different mechanism (a ClickHouse
+    // predicate, a Redis room key, a role-bound policy), so these five assertions
+    // do not measure them and a clean result here is not a finished conversion.
+    const measured = !['D', 'E'].includes(allowlist[result.service].class);
+    if (measured && violations.length === 0) {
+      problems.push(`${result.service} is allowlisted but already satisfies every assertion; delete its entry`);
+    }
+    continue;
+  }
+  if (violations.length === 0) {
+    converted.push(result.service);
+    continue;
+  }
+  for (const [id, description, file] of violations) {
+    problems.push(`${result.service}: ${id} ${description}${file ? ` (${file})` : ''}`);
+  }
+}
+
+// Anti-rot: an entry whose service is gone is a lie about the fleet.
+for (const name of Object.keys(allowlist)) {
+  if (!services.includes(name)) {
+    problems.push(`${name} is in the allowlist but services/${name} does not exist; delete its entry`);
+  }
+}
+
+const markerCount = results.reduce((sum, result) => sum + result.markers.length, 0);
+// The marker is the one self-declared escape in this gate. A printed count that
+// nothing bounds is a badge, not a gate: growth is visible but not blocked. So
+// the count is recorded and may only fall. Adding a marker without recording it
+// fails, and removing one without lowering the baseline fails too, so the gain
+// is recorded rather than quietly absorbed.
+if (markerCount > markerPolicy.baseline) {
+  problems.push(
+    `the cross-tenant marker count rose from ${markerPolicy.baseline} to ${markerCount}; ` +
+      `a new escape must be recorded in ${ALLOWLIST} under markers.baseline, or removed`
+  );
+}
+if (markerCount < markerPolicy.baseline) {
+  problems.push(
+    `the cross-tenant marker count fell from ${markerPolicy.baseline} to ${markerCount}; ` +
+      `lower markers.baseline so the reduction is recorded rather than absorbed`
+  );
+}
+const withPrisma = results.filter((result) => result.hasPrisma).length;
+
+const deprecatedCount = results.filter((result) => result.deprecated).length;
+console.log(
+  `Tenant-binding gate: ${services.length} service(s), ${withPrisma} with a Prisma schema, ` +
+    `${deprecatedCount} deprecated and excluded, ${noDatabase.length} with no database` +
+    `${noDatabase.length > 0 ? ` (${noDatabase.join(', ')})` : ''}.`
+);
+const protectedServices = results.filter((result) => !result.deprecated && (result.hasPrisma || Object.prototype.hasOwnProperty.call(allowlist, result.service))).length;
+console.log(`  protected:   ${protectedServices} (owns a database, live)`);
+console.log(`  converted:   ${converted.length}`);
+console.log(`  allowlisted: ${stillAllowlisted.length}`);
+console.log(`  violations:  ${problems.length}`);
+console.log(`  cross-tenant markers: ${markerCount} (baseline ${markerPolicy.baseline}, may only fall)`);
+
+const byAssertion = {};
+for (const result of results) {
+  if (Object.prototype.hasOwnProperty.call(allowlist, result.service)) continue;
+  if (result.deprecated) continue;
+  if (!result.hasPrisma) continue;
+  for (const id of ['a1', 'a2', 'a4', 'a5', 'a6']) {
+    if (result[id].length > 0) byAssertion[id.toUpperCase()] = (byAssertion[id.toUpperCase()] ?? 0) + result[id].length;
+  }
+  if (!result.a3.ok) byAssertion.A3 = (byAssertion.A3 ?? 0) + 1;
+}
+if (Object.keys(byAssertion).length > 0) {
+  console.log(`  by assertion: ${Object.entries(byAssertion).map(([id, n]) => `${id}=${n}`).join(' ')}`);
+}
+if (markerCount > 0) {
+  for (const result of results) {
+    for (const marker of result.markers) {
+      console.log(`  marker: ${result.service} ${marker.file} — ${marker.reason}`);
+    }
+  }
+}
+
+for (const problem of problems) console.log(`\nFAIL  ${problem}`);
+
+if (check && problems.length > 0) {
+  console.error(
+    '\nFail: bind the tenant with createTenantScopedClient from @nexus/service-utils/tenant-scope, seed it with enterTenantScope on the request path and runInTenantScope on consumers, and move the service\'s database from role-only to policies in the same change.'
+  );
+  process.exit(1);
+}
+process.exit(0);

@@ -1,0 +1,158 @@
+{
+  "services": {
+    "activities-service": {
+      "class": "A",
+      "reason": "Uses createTenantPrismaExtension only in production code and does not seed the request scope: the gate fails it on A1, A3, A4 and A6. Its only createTenantScopedClient reference is in a test, which is why an earlier census counted it as half-converted and this one does not.",
+      "converting": "Seed the preHandler with enterTenantScope, swap the extension for createTenantScopedClient, and bind its one sweep. 5 files. PR #128 is already on this service and adds its isolation test, so take its branch rather than opening a second."
+    },
+    "analytics-service": {
+      "class": "D",
+      "reason": "No Prisma client at all: the analytics read model lives in ClickHouse, which has no row level security, so there is no session setting to bind and the accessor does not apply.",
+      "converting": "Add a tenant_id column and a mandatory tenant predicate in the ClickHouse DDL and every query builder, then assert it in the read-model rebuild path. A different design from the Prisma services, and it needs its own reviewed change."
+    },
+    "approval-service": {
+      "class": "C",
+      "reason": "Constructs a bare PrismaClient in src/prisma.ts with no tenant mechanism, so every query's scoping is a hand-written tenantId at the call site and a missing one returns every tenant's rows with no error.",
+      "converting": "Swap the bare client for createTenantScopedClient, seed the scope in the HTTP preHandler and its one consumer, and leave the existing hand-written filters in place. 5 files, 13 routes, 1 consumer, 1 sweep."
+    },
+    "audit-consumer": {
+      "class": "E",
+      "reason": "Cross-tenant by design: it reads the audit log of every tenant as one process with no tenant in scope, so a tenant binding would make it read nothing.",
+      "converting": "Give it a dedicated NOBYPASSRLS role with a permissive policy per table it reads, the way outbox-relay already has nexus_relay, and document it as a second sanctioned cross-tenant reader."
+    },
+    "auth-service": {
+      "class": "B",
+      "reason": "Carries both mechanisms and 4 raw-query files. It does seed the request scope (A3 passes), so its gap is the extension and the raw paths rather than the seeding. Identity is the one service where an unscoped read is a session leak rather than a display bug.",
+      "converting": "Delete the extension and move the 4 raw-query files onto the scoped client. 28 files, no consumers. Highest care in the fleet: this service issues the token every other service trusts."
+    },
+    "billing-service": {
+      "class": "A",
+      "reason": "Uses createTenantPrismaExtension only, which filters in the WHERE clause and is invisible to the database, so the policies cannot enforce what the code intends.",
+      "converting": "Replace the extension with createTenantScopedClient in src/prisma.ts and add the preHandler seeding. Call sites do not change. 12 files, 1 consumer, 1 sweep."
+    },
+    "blueprint-service": {
+      "class": "A",
+      "reason": "Uses createTenantPrismaExtension only, so its tenant boundary is application-level and a raw query walks past it.",
+      "converting": "Swap the extension for createTenantScopedClient, seed the preHandler, and classify any skipModels entry. 11 files, 1 route, 1 consumer, 1 sweep."
+    },
+    "cadence-service": {
+      "class": "A",
+      "reason": "Uses createTenantPrismaExtension only, and it is the service whose emails once stopped silently because a refused internal call looked like no data, so its failure modes are already known to be quiet ones.",
+      "converting": "Swap the extension for createTenantScopedClient, seed the preHandler, bind the consumer and the sweep. 6 files, 13 routes, 1 consumer, 1 sweep."
+    },
+    "campaign-service": {
+      "class": "A",
+      "reason": "Uses createTenantPrismaExtension only, so its scoping is a WHERE clause the database cannot check.",
+      "converting": "Swap the extension for createTenantScopedClient and seed the preHandler. 6 files, 13 routes, 1 consumer."
+    },
+    "comm-service": {
+      "class": "B",
+      "reason": "Carries both mechanisms and does seed the request scope (A3 passes), but two consumer files bind no tenant, so inbound channel events are processed with no scope at all.",
+      "converting": "Delete the extension, keep the scoped client, and bind the gdpr and trigger consumers with runInTenantScope. 19 files, 2 consumers, 2 sweeps, 1 raw-query file."
+    },
+    "crm-service": {
+      "class": "B",
+      "reason": "Carries both mechanisms and does not seed the request scope: the gate fails it on A1, A3 and A4, with 4 consumers binding no tenant. It is the largest service at 87 files and holds accounts, contacts, deals and activities, so a wrong answer here is the most visible one.",
+      "converting": "Seed the preHandler, delete the extension, and bind the 4 consumers. 87 files, 5 consumers, 3 sweeps, 1 raw-query file. Last of the batch, once the idiom is proved on four smaller services."
+    },
+    "data-service": {
+      "class": "C",
+      "reason": "Constructs a bare PrismaClient with no tenant mechanism, and it is the import and export service, which is the one place a scan across every tenant is most likely to be written by accident.",
+      "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and give each of its 5 sweeps an explicit per-tenant loop or a role-bound path. 13 files, 29 routes, 5 sweeps."
+    },
+    "document-service": {
+      "class": "A",
+      "reason": "Uses createTenantPrismaExtension only, so a document row's tenant is decided by a WHERE clause rather than by the database.",
+      "converting": "Swap the extension for createTenantScopedClient and seed the preHandler. 5 files, 4 routes. The cheapest remaining conversion after notes."
+    },
+    "email-sync-service": {
+      "class": "C",
+      "reason": "Constructs its PrismaClient inline in src/index.ts with no tenant mechanism, and it persists raw OAuth tokens at rest, so it is the service where a tenant mistake and a secret mistake are the same row.",
+      "converting": "Move the client into src/prisma.ts behind createTenantScopedClient, seed the preHandler, and bind the sync sweep. 18 files, 35 routes, 1 sweep."
+    },
+    "finance-service": {
+      "class": "A",
+      "reason": "Uses createTenantPrismaExtension only, and it is the money path: quotes, invoices, payments and products, with 34 upstream references and 30 of them from the web app, so a tenant failure here is a customer seeing another customer's invoice or an empty billing screen.",
+      "converting": "Swap the extension for createTenantScopedClient, seed the preHandler, bind its 3 consumers, and move the 2 raw-query files onto the scoped client. 41 files. The highest value conversion in the fleet."
+    },
+    "incentive-service": {
+      "class": "C",
+      "reason": "Constructs a bare PrismaClient with no tenant mechanism, so commission data is scoped only by whatever each query happens to remember.",
+      "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler and its one consumer. 6 files, 15 routes."
+    },
+    "integration-service": {
+      "class": "A",
+      "reason": "Uses createTenantPrismaExtension only, and it holds third-party credentials and callback state, so an unscoped read is a credential disclosure rather than a display bug.",
+      "converting": "Swap the extension for createTenantScopedClient, seed the preHandler, bind the consumer and the sweep. 19 files, 15 routes."
+    },
+    "knowledge-service": {
+      "class": "C",
+      "reason": "Constructs a bare PrismaClient with no tenant mechanism and has one raw-query file, so the one place it reaches around Prisma is also the one place nothing checks.",
+      "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and bring the raw-query file onto the scoped client. 5 files, 16 routes."
+    },
+    "metadata-service": {
+      "class": "A",
+      "reason": "Uses createTenantPrismaExtension only, with a skipModels set that carries the judgement about which definitions are global, so the conversion is mostly a review of that set rather than of its 29 files.",
+      "converting": "Swap the extension for createTenantScopedClient and classify every skipModels entry as either a global table with no tenantId column or a genuine cross-tenant read. 29 files, no consumers, no sweeps."
+    },
+    "notes-service": {
+      "class": "A",
+      "reason": "Uses createTenantPrismaExtension only and is the smallest service in the fleet, which makes it the right place to prove the swap and the gate before anything expensive depends on them.",
+      "converting": "Swap the extension for createTenantScopedClient and seed the preHandler. Two files change: prisma.ts and index.ts. No consumers, no sweeps."
+    },
+    "notification-service": {
+      "class": "A",
+      "reason": "Uses createTenantPrismaExtension only and runs 9 consumers, the most in one service outside workflow, so it is where the consumer binding idiom has to hold at scale or the week's pattern is wrong.",
+      "converting": "Swap the extension for createTenantScopedClient, seed the preHandler, and bind all 9 consumers with runInTenantScope from the event envelope. 8 files."
+    },
+    "outbox-relay": {
+      "class": "E",
+      "reason": "Already the sanctioned cross-tenant reader: it runs as nexus_relay with a permissive policy per outbox table, which is the pattern the other cross-tenant readers should copy rather than a service to convert.",
+      "converting": "Do not convert it. Delete its stale OutboxMessage model so it cannot drift from the tables it drains, and document it in the rollout as the reference implementation for role-bound cross-tenant access."
+    },
+    "planning-service": {
+      "class": "A",
+      "reason": "Uses createTenantPrismaExtension only, so capacity and planning rows are scoped by a WHERE clause rather than by the database.",
+      "converting": "Swap the extension for createTenantScopedClient, seed the preHandler, bind the consumer and the sweep. 13 files, 36 routes."
+    },
+    "realtime-service": {
+      "class": "D",
+      "reason": "No Prisma client: its state is Redis and its tenancy is the socket room name, so there is no database session to bind and the accessor does not reach it.",
+      "converting": "Put the tenant in the Redis key prefix and the room name, assert the room is derived from the verified JWT and never from a client-supplied value, and test that a socket cannot join another tenant's room. 2 files."
+    },
+    "reporting-service": {
+      "class": "C",
+      "reason": "Constructs a bare PrismaClient with no tenant mechanism, has 6 sweeps, and 18 of its routes once shipped without any permission check, so it is the service where an unscoped read is most likely to be reachable from a screen.",
+      "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and give each of the 6 sweeps an explicit per-tenant loop or a role-bound path. 11 files, 73 routes."
+    },
+    "search-service": {
+      "class": "C",
+      "reason": "Builds its client from createPrismaClientWithReplicas with no tenant mechanism and says so in its own comment: scoping is tenantId and userId at the call site.",
+      "converting": "Swap the bare client for createTenantScopedClient and seed the preHandler. 1 file, 1 consumer. The cheapest Class C conversion, and the second one to land."
+    },
+    "storage-service": {
+      "class": "C",
+      "reason": "Constructs a bare PrismaClient with no tenant mechanism, so object metadata is scoped only by hand-written filters, and an object key is the kind of identifier that gets pasted between tenants.",
+      "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and bind its one sweep by deriving the tenant from the object key. Four files change, plus the runbook posture row."
+    },
+    "territory-service": {
+      "class": "A",
+      "reason": "Uses createTenantPrismaExtension only, so territory assignment is filtered in the WHERE clause and not by the database.",
+      "converting": "Swap the extension for createTenantScopedClient, seed the preHandler, and bind its one consumer. 3 files. Second cheapest in the fleet."
+    },
+    "ticket-service": {
+      "class": "B",
+      "reason": "Carries both mechanisms, seeds the request scope (A3 passes), and exports getRawPrisma() which three call sites use to escape the binding, so the SLA sweeps run unscoped by design rather than by accident.",
+      "converting": "Delete the extension and getRawPrisma(), move the 3 raw call sites and the 2 raw-query files onto the scoped client, and give the SLA sweep a role-bound path. 11 files. It already has the best isolation test in the repo, so the test bites here first."
+    },
+    "workflow-service": {
+      "class": "C",
+      "reason": "Constructs a bare client with no tenant mechanism and carries the largest hand-written tenant surface in the fleet at roughly 595 tenantId references, with 8 consumers and 11 sweeps that are cross-tenant by nature.",
+      "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, bind the 8 consumers from the event envelope, and give the 11 sweeps the role-bound path rather than a flag. 31 files. This is where the cross-tenant design is decided, so it must land before the other sweep-heavy services."
+    }
+  },
+  "markers": {
+    "baseline": 0,
+    "note": "Each `tenant-binding: cross-tenant <reason>` line in a service file is an escape from A4/A5. This number may only fall. Adding a marker without raising it fails the gate; removing one without lowering it also fails, so the reduction is recorded."
+  }
+}

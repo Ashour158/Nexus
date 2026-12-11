@@ -51,6 +51,13 @@ export {
   type CrossTenantPrisma,
   type CrossTenantTable,
 } from './cross-tenant.js';
+export {
+  SweepRun,
+  isClean,
+  type SweepStatus,
+  type SweepCapability,
+  type SweepOutcome,
+} from './sweep-result.js';
 
 // Service-to-service calls. These go to /api/v1/internal/* with x-service-token
 // rather than minting a user JWT, so they cannot launder permissions no human

@@ -107,6 +107,15 @@ async function main(): Promise<void> {
   const admin = new Client({ connectionString: ADMIN });
   await admin.connect();
 
+  // Restore the declared grants before anything else. The proof deliberately
+  // revokes them, so a run that dies halfway leaves the database in the state the
+  // next run would trip over: a harness that cannot be re-run after its own
+  // failure is a harness nobody re-runs.
+  await admin.query(`GRANT SELECT ON public."BlueprintRecordState", public."BlueprintTransition" TO nexus_sweeper`);
+  await admin.query(
+    `GRANT UPDATE ("slaBreached", "slaBreachedAt", "updatedAt") ON public."BlueprintRecordState" TO nexus_sweeper`
+  );
+
   // ── Case 1: a due record is breached, and the event is published ──────────
   {
     const recordId = 'proof-due-1';
@@ -122,9 +131,10 @@ async function main(): Promise<void> {
     );
     record(
       'a record past its SLA is breached and emits blueprint.sla.breached',
-      result.breached === 1 && result.failed === 0 && at !== null && event !== undefined,
-      'breached = 1, failed = 0, row marked breached with a timestamp, one blueprint.sla.breached event',
-      `breached = ${result.breached}, failed = ${result.failed}, row breached = ${at !== null}, event = ${event !== undefined}`
+      result.status === 'BREACHES' && result.findings === 1 && result.failures === 0 && at !== null && event !== undefined,
+      'status BREACHES, findings = 1, failures = 0, row marked breached, one blueprint.sla.breached event',
+      `status = ${result.status}, findings = ${result.findings}, failures = ${result.failures}, ` +
+        `row breached = ${at !== null}, event = ${event !== undefined}`
     );
   }
 
@@ -139,10 +149,10 @@ async function main(): Promise<void> {
     const result = await poller.runOnce();
     const at = await breachedAt(admin, recordId);
     record(
-      'a record whose SLA has not elapsed is not breached',
-      at === null && result.failed === 0,
-      'row left unbreached, and the sweep reports nothing failed',
-      `row breached = ${at !== null}, breached = ${result.breached}, failed = ${result.failed}`
+      'a record whose SLA has not elapsed is not breached, and the run is CLEAN',
+      at === null && result.status === 'CLEAN' && result.failures === 0,
+      'row left unbreached, status CLEAN with no failures',
+      `row breached = ${at !== null}, status = ${result.status}, read = ${result.read}, failures = ${result.failures}`
     );
   }
 
@@ -184,7 +194,7 @@ async function main(): Promise<void> {
     );
 
     let threw: unknown = null;
-    let result: { scanned: number; breached: number; failed: number } | null = null;
+    let result: { status: string; read: number; findings: number; failures: number; capabilities: Array<{ name: string; ok: boolean }>; detail?: string } | null = null;
     try {
       result = await poller.runOnce();
     } catch (err) {
@@ -196,17 +206,58 @@ async function main(): Promise<void> {
     const event = producer.events.find(
       (e) => (e.message as { type?: string })?.type === 'blueprint.sla.breached'
     );
+    const failedCaps = (result?.capabilities ?? []).filter((c) => !c.ok).map((c) => c.name);
 
-    // The finding this case was written for: a sweep that could not write must
-    // report that it could not write. `failed` is the value that carries it; a
-    // bare breach count made this case indistinguishable from a quiet night.
-    const visible = result !== null && result.failed > 0;
+    // The class fix, stated as an assertion about the value the caller receives: a
+    // sweep that could not write must not be able to report itself as a quiet night.
+    // The capability check catches it BEFORE the read, so DEGRADED arrives even if
+    // no row happens to fail.
     record(
-      'a grant lost after startup is visible to the caller, not only to the log',
-      visible,
-      'runOnce() reports failed > 0, so the caller can tell it apart from a night with no breaches',
-      `threw = ${threw === null ? 'no' : 'yes'}, runOnce() = ${result === null ? 'threw' : JSON.stringify(result)}, ` +
-        `row breached = ${at !== null}, error log lines = ${errors.length}, event published = ${event !== undefined}`
+      'a grant lost after startup comes back as DEGRADED, not as a zero',
+      result !== null && result.status === 'DEGRADED' && failedCaps.length > 0,
+      'status DEGRADED, naming the capability that did not answer',
+      `threw = ${threw === null ? 'no' : 'yes'}, status = ${result?.status ?? 'threw'}, ` +
+        `failed capabilities = [${failedCaps.join(', ')}], row breached = ${at !== null}, ` +
+        `event published = ${event !== undefined}, error log lines = ${errors.length}`
+    );
+
+    await admin.query(
+      `GRANT UPDATE ("slaBreached", "slaBreachedAt", "updatedAt") ON public."BlueprintRecordState" TO nexus_sweeper`
+    );
+  }
+
+  // ── Case 5: the interval acts on DEGRADED the way it acts on a breach ──────
+  //
+  // The scheduler cannot get this wrong by reading a log level: the run's status is
+  // the value, and a DEGRADED run publishes. Constructed with its grants intact so
+  // the startup check passes, then the grant is taken away underneath it.
+  {
+    const recordId = 'proof-degraded-tick-1';
+    const intervalProducer = recordingProducer();
+    const intervalLog = recordingLogger();
+    const poller2 = await startSlaPoller(prismaFactory, intervalProducer as never, intervalLog as never, {
+      intervalMs: 50,
+    });
+
+    await seedDueRecord(admin, recordId, 75);
+    await admin.query(
+      `REVOKE UPDATE ("slaBreached", "slaBreachedAt", "updatedAt") ON public."BlueprintRecordState" FROM nexus_sweeper`
+    );
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    poller2.stop();
+
+    const degraded = intervalProducer.events.find(
+      (e) => (e.message as { type?: string })?.type === 'blueprint.sweep.degraded'
+    );
+    record(
+      'a DEGRADED tick publishes an event, the way a breach does',
+      degraded !== undefined,
+      'the interval publishes blueprint.sweep.degraded when the sweep cannot check what it read',
+      degraded === undefined
+        ? 'no blueprint.sweep.degraded event was published'
+        : `published blueprint.sweep.degraded with status ${
+            (degraded.message as { payload?: { status?: string } }).payload?.status
+          }`
     );
 
     await admin.query(

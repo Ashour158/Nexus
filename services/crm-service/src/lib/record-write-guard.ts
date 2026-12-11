@@ -4,6 +4,7 @@ import { resolveRecordScope } from '@nexus/service-utils';
 import { lockBlockingWrite } from './record-lock.js';
 import { canAccessRecord, loadRecordForAccess, type SharingModule } from './sharing.js';
 import { resolveTeamMemberIds } from './team-resolver.js';
+import { governanceFailClosed, GovernanceUnavailableError } from './governance-mode.js';
 
 /**
  * Unified write-access guard for the accounts / contacts / deals PATCH paths.
@@ -19,9 +20,12 @@ import { resolveTeamMemberIds } from './team-resolver.js';
  *    used to be skipped when the module was unconfigured, which made every
  *    unconfigured tenant's records writable by every colleague.
  *  - A failed sharing check throws and the write fails; it never resolves to
- *    allow. The ownership-scope block below still fails open on a resolution
- *    fault, because that check only ever narrows a decision sharing already
- *    made.
+ *    allow. The ownership-scope block below follows the governance posture on a
+ *    resolution fault: with NEXUS_GOVERNANCE_FAIL_CLOSED on it refuses with the
+ *    same 503 the other write guards produce, because "we could not resolve the
+ *    scope" is not "the caller may write this"; with it off it allows the write
+ *    and logs a warning naming the module, the record and the tenant, because a
+ *    fault that silently allowed a cross-owner write used to leave no trace.
  *
  * Returns `{ ok: true }` to proceed, or a blocking result the route turns into
  * the given HTTP status.
@@ -131,8 +135,21 @@ export async function guardRecordWrite(
         }
       }
     }
-  } catch {
-    // fail-open: never block a legitimate write on a scope-resolution fault.
+  } catch (err) {
+    // The scope could not be resolved: a database fault on the ownership lookup,
+    // a token fault in team resolution, or anything else thrown inside the block.
+    // That is not a decision that the caller may write this record.
+    if (governanceFailClosed()) {
+      throw new GovernanceUnavailableError('record-write-scope');
+    }
+    // Fail-open only while the posture switch is off, and never silently: this
+    // path allows a write the scope check did not authorise, so it says which
+    // module, record and tenant it did that for.
+    console.warn(
+      '[record-write-guard] record scope could not be resolved; the write was ALLOWED because ' +
+        'NEXUS_GOVERNANCE_FAIL_CLOSED is off. Set it to refuse instead.',
+      { module, recordId, tenantId: jwt.tenantId, error: err instanceof Error ? err.message : String(err) }
+    );
   }
 
   return { ok: true };

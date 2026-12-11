@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { ValidationError, verifyInternalServiceToken } from '@nexus/service-utils';
 import { ValidateTransitionSchema } from '@nexus/validation';
 import type { createValidationService } from '../services/validation.service.js';
-import { alsStore } from '../request-context.js';
+import { enterTenantScope } from '../request-context.js';
 
 export async function registerBlueprintInternalRoutes(
   app: FastifyInstance,
@@ -31,13 +31,11 @@ export async function registerBlueprintInternalRoutes(
     if (!parsed.success) {
       throw new ValidationError('Invalid body', parsed.error.flatten());
     }
-    const prev = alsStore.get('tenantId');
-    alsStore.set('tenantId', tenantHeader);
-    try {
-      const data = await validation.validateTransition(parsed.data);
-      return reply.send({ success: true, data });
-    } finally {
-      alsStore.set('tenantId', prev ?? '');
-    }
+    // Bind the tenant through the shared helper, not by writing the ALS key by
+    // hand: `enterTenantScope` is the one place that knows the scope's shape, so a
+    // binding here cannot drift from what the scoped client reads.
+    enterTenantScope({ tenantId: tenantHeader });
+    const data = await validation.validateTransition(parsed.data);
+    return reply.send({ success: true, data });
   });
 }

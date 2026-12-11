@@ -4,6 +4,7 @@ import rateLimit from '@fastify/rate-limit';
 import {
   checkDatabase,
   createService,
+  enterTenantScope,
   globalErrorHandler,
   registerHealthRoutes,
   startService,
@@ -26,14 +27,17 @@ import { createTransitionsService } from './services/transitions.service.js';
 import { startSlaPoller } from './workers/sla-poller.js';
 
 startTracing({ serviceName: 'blueprint-service' });
-const rawPrisma = new PrismaClient({
+// The health probe's own client. A health check has no tenant, so it must not
+// go through the tenant-bound client; this is the only client in the service
+// that is deliberately unscoped, and it is used for nothing else.
+const prismaHealth = new PrismaClient({
   datasources: {
     db: {
       url: buildDatabaseUrl({ connectionLimit: 5, poolTimeout: 10 }),
     },
   },
 });
-const prisma = createBlueprintPrisma(rawPrisma);
+const prisma = createBlueprintPrisma(prismaHealth);
 const producer = new NexusProducer('blueprint-service');
 
 const port = Number(process.env.PORT ?? 3013);
@@ -61,8 +65,21 @@ await app.register(rateLimit, {
   }),
 });
 
-registerHealthRoutes(app, 'blueprint-service', [() => checkDatabase(rawPrisma)]);
+registerHealthRoutes(app, 'blueprint-service', [() => checkDatabase(prismaHealth)]);
 app.setErrorHandler(globalErrorHandler);
+
+/**
+ * Bind the request's tenant for the tenant-scoped client. `createService` has
+ * already verified the JWT and put the claims on `request.user`, so this reads a
+ * verified tenant and never a header. Registered before the routes and the
+ * GraphQL subgraph below: a Fastify hook does not reach routes registered before
+ * it. A request with no verified user binds no scope, and a query that runs
+ * without one now refuses rather than returning every tenant's rows.
+ */
+app.addHook('preHandler', async (request) => {
+  const user = (request as unknown as { user?: { tenantId?: string; sub?: string } }).user;
+  if (user?.tenantId) enterTenantScope({ tenantId: user.tenantId, userId: user.sub });
+});
 
 try {
   await producer.connect();
@@ -83,14 +100,33 @@ try {
 
 // SLA breach poller: scans BlueprintRecordState across all tenants for elapsed
 // SLA clocks, emits `blueprint.sla.breached`, and runs each transition's
-// escalation config. Uses the RAW prisma client (global sweep, no request tenant
-// context) and is fully guarded so it never affects HTTP serving.
-let slaPoller: ReturnType<typeof startSlaPoller> | null = null;
+// escalation config.
+//
+// It reads across tenants by design, so it connects as the sweeper role rather
+// than reaching through the tenant-bound client. The poller module builds that
+// client itself (see workers/sla-poller.ts) and receives only the factory for
+// turning a connection URL into a Prisma client, so the number of places a
+// cross-tenant client is constructed stays at one per sweep.
+//
+// The poller is optional: a service that cannot build its sweeper client still
+// serves HTTP. But the failure is logged at error level with the reason, because
+// "SLA escalation is not running" is not a warning-shaped fact.
+let slaPoller: Awaited<ReturnType<typeof startSlaPoller>> | null = null;
 try {
-  slaPoller = startSlaPoller(rawPrisma, producer, app.log);
-  app.log.info('Blueprint SLA poller started');
+  slaPoller = await startSlaPoller(
+    (url) =>
+      new PrismaClient({
+        datasources: { db: { url: buildDatabaseUrl({ connectionLimit: 2, poolTimeout: 10, databaseUrl: url }) } },
+      }),
+    producer,
+    app.log
+  );
+  app.log.info('Blueprint SLA poller started (sweeper role verified)');
 } catch (err) {
-  app.log.warn({ err }, 'Blueprint SLA poller failed to start; continuing without SLA escalation');
+  app.log.error(
+    { err },
+    'Blueprint SLA poller NOT started: no cross-tenant access. SLA breaches will not be detected or escalated until this is fixed.'
+  );
 }
 
 app.addHook('onClose', async () => {
@@ -109,7 +145,7 @@ app.addHook('onClose', async () => {
   } catch {
     /* ignore */
   }
-  await rawPrisma.$disconnect();
+  await prismaHealth.$disconnect();
 });
 
 const playbooks = createPlaybooksService(prisma, producer);

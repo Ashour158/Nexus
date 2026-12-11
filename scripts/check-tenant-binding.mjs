@@ -18,6 +18,7 @@
  *       the counted cross-tenant marker
  *   A5  a file that uses a raw query does not construct its own PrismaClient
  *   A6  the client is actually wrapped in createTenantScopedClient
+ *   A7  the cross-tenant client is constructed only in a declared file
  *
  * The allowlist is a debt register, not a permission. Every entry names the
  * class the service was in and what converting it means, so the next person
@@ -168,6 +169,29 @@ function a2RawAccessor(files) {
 function a6Wrapped(files) {
   const wrapped = files.some((file) => readFileSync(file, 'utf8').includes('createTenantScopedClient'));
   return wrapped ? [] : ['no file under src calls createTenantScopedClient'];
+}
+
+/**
+ * A7: the cross-tenant client is constructed in one named place per sweep, and
+ * the list is the thing a reviewer reads.
+ *
+ * A sweeper client carries no tenant, so every query through it succeeds
+ * unscoped. Confining construction to a list means a new escape is a new line in
+ * this array, visible in a diff, rather than a call site nobody noticed.
+ */
+const CROSS_TENANT_CONSTRUCTION_SITES = [
+  'services/blueprint-service/src/workers/sla-poller.ts',
+];
+
+function a7ConstructionSites(files) {
+  const offenders = [];
+  for (const file of files) {
+    const relativePath = relative(ROOT, file);
+    if (!readFileSync(file, 'utf8').includes('createCrossTenantClient')) continue;
+    if (CROSS_TENANT_CONSTRUCTION_SITES.includes(relativePath)) continue;
+    offenders.push(relativePath);
+  }
+  return offenders;
 }
 
 /** A3: without seeding, the scoped client throws on every request. */
@@ -379,6 +403,15 @@ for (const result of results) {
   }
   for (const [id, description, file] of violations) {
     problems.push(`${result.service}: ${id} ${description}${file ? ` (${file})` : ''}`);
+  }
+}
+
+// A7 is fleet-wide and independent of the allowlist: a cross-tenant client
+// constructed anywhere but a declared site is an escape that no allowlist entry
+// describes, so it is checked for every service, converted or not.
+for (const result of results) {
+  for (const file of a7ConstructionSites(sourceFiles(result.service))) {
+    problems.push(`${result.service}: A7 constructs a cross-tenant client outside the declared construction sites (${file})`);
   }
 }
 

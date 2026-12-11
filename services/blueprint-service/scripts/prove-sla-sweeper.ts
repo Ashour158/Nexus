@@ -76,12 +76,17 @@ function recordingLogger(): {
 
 const prismaFactory = (url: string) => new PrismaClient({ datasources: { db: { url } } });
 
+// Prisma maps DateTime to `timestamp(3)` WITHOUT a time zone and reads it back as
+// UTC, while `now()` returns the server's local wall clock. A fixture written as
+// `now() - interval` is therefore stored in local time and compared as if it were
+// UTC, which is two hours off here and makes a due row look like a future one.
+// The fixture writes UTC so it agrees with how the application writes the column.
 async function seedDueRecord(admin: Client, recordId: string, minutesAgo: number): Promise<void> {
   await admin.query(
     `INSERT INTO public."BlueprintRecordState"
        (id, "tenantId", module, "recordId", "playbookId", "currentStageId", history, "slaDueAt", "slaBreached", "createdAt", "updatedAt")
-     VALUES ($1, $2, $3, $4, $5, $6, '[]'::jsonb, now() - ($7 || ' minutes')::interval, false, now(), now())
-     ON CONFLICT (id) DO UPDATE SET "slaBreached" = false, "slaBreachedAt" = NULL, "slaDueAt" = now() - ($7 || ' minutes')::interval`,
+     VALUES ($1, $2, $3, $4, $5, $6, '[]'::jsonb, (now() AT TIME ZONE 'UTC') - ($7 || ' minutes')::interval, false, now(), now())
+     ON CONFLICT (id) DO UPDATE SET "slaBreached" = false, "slaBreachedAt" = NULL, "slaDueAt" = (now() AT TIME ZONE 'UTC') - ($7 || ' minutes')::interval`,
     [recordId, TENANT, MODULE, recordId, 'proof-playbook', 'proof-stage', String(minutesAgo)]
   );
 }

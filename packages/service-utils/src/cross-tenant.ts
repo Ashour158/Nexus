@@ -164,8 +164,12 @@ async function assertGrants(client: CrossTenantPrisma, options: CrossTenantOptio
   const problems: string[] = [];
   for (const entry of options.tables) {
     for (const privilege of entry.privileges) {
+      // format('%I') quotes the identifier. Without it Postgres lowercases the
+      // argument and looks for `blueprintrecordstate`, which does not exist, so
+      // every check against a Prisma table (all of them PascalCase) raised 42P01
+      // instead of answering. Found the first time this ran against a real schema.
       const rows = await client.$queryRawUnsafe<Array<{ ok: boolean; role: string }>>(
-        'SELECT has_table_privilege(current_user, $1, $2) AS ok, current_user AS role',
+        "SELECT has_table_privilege(current_user, format('%I', $1), $2) AS ok, current_user AS role",
         entry.table,
         privilege
       );
@@ -178,7 +182,7 @@ async function assertGrants(client: CrossTenantPrisma, options: CrossTenantOptio
   for (const entry of options.tables) {
     for (const column of entry.updateColumns ?? []) {
       const rows = await client.$queryRawUnsafe<Array<{ ok: boolean }>>(
-        'SELECT has_column_privilege(current_user, $1, $2, $3) AS ok',
+        "SELECT has_column_privilege(current_user, format('%I', $1), $2, $3) AS ok",
         entry.table,
         column,
         'UPDATE'

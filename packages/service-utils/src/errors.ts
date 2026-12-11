@@ -47,6 +47,32 @@ export class ConflictError extends NexusError {
   }
 }
 
+/**
+ * A write named a tenant other than the one the caller is bound to.
+ *
+ * The tenant-scoped client binds the RLS session variable but has never looked at
+ * the payload, so `data.tenantId` was whatever the caller sent: refused by the
+ * policy on a database with policies, and accepted on a role-only one. That made
+ * the protection an operator setting rather than the code. This is the code.
+ *
+ * 403 rather than a silent rewrite to the bound tenant: a caller naming a tenant
+ * it is not bound to is either a bug or an attack, and the two are
+ * indistinguishable from the accessor, so the loud answer is the only one that
+ * teaches either caller anything.
+ */
+export class TenantMismatchError extends NexusError {
+  constructor(model: string, operation: string, namedTenant: string, boundTenant: string) {
+    super(
+      'TENANT_MISMATCH',
+      `${model}.${operation} names tenant '${namedTenant}' but the request is bound to '${boundTenant}'. ` +
+        'A write may only carry the tenant it is bound to; the row was not written.',
+      403,
+      { model, operation, namedTenant, boundTenant }
+    );
+    this.name = 'TenantMismatchError';
+  }
+}
+
 export class ServiceUnavailableError extends NexusError {
   constructor(service: string) {
     super('SERVICE_UNAVAILABLE', `${service} is temporarily unavailable`, 503);

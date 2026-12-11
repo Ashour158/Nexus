@@ -48,6 +48,8 @@ import { CRM_DB_URL, JWT_SECRET, describeWithDb, tokenFor } from './support/harn
 const SERVICE_TOKEN = 'test-internal-service-token-value';
 const TENANT_A = '11111111-1111-4111-8111-111111111111';
 const TENANT_B = '22222222-2222-4222-8222-222222222222';
+const TENANT_C = '33333333-3333-4333-8333-333333333333';
+const TENANT_D = '44444444-4444-4444-8444-444444444444';
 
 interface ProvisionSpec {
   ownerId: string;
@@ -227,6 +229,76 @@ describeWithDb('internal workspace provisioning (real HTTP)', CRM_DB_URL, () => 
     const body = (await again.json()) as { data: { status: string } };
     expect(body.data.status).toBe('already-provisioned');
     expect(await counts(TENANT_A)).toEqual({ pipelines: 1, stages: 3, accounts: 2, contacts: 2, deals: 2 });
+  }, 60_000);
+
+  it('provisions the default workspace when the caller sends no spec', async () => {
+    // This is the signup path: auth-service names the tenant and the owner and
+    // sends nothing else. A new customer must land in a product, not a shell.
+    const res = await post(
+      '/api/v1/internal/workspace-provision',
+      { tenantId: TENANT_C, ownerId: 'owner-c' },
+      internalHeaders(TENANT_C)
+    );
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as { data: { status: string; accounts: number; contacts: number; deals: number } };
+    expect(body.data).toMatchObject({ status: 'provisioned', accounts: 2, contacts: 2, deals: 3 });
+
+    const asC = await fetch(`${base}/api/v1/pipelines`, {
+      headers: { authorization: `Bearer ${tokenFor(app, { tenantId: TENANT_C })}` },
+    });
+    expect(asC.status).toBe(200);
+    const pipelines = (await asC.json()) as {
+      data: Array<{ name: string; isDefault: boolean; stages: Array<{ name: string; order: number; requiredFields: string[] }> }>;
+    };
+    expect(pipelines.data).toHaveLength(1);
+    const pipeline = pipelines.data[0];
+    expect(pipeline.name).toBe('Sales Pipeline');
+    expect(pipeline.isDefault).toBe(true);
+    expect(pipeline.stages.map((s) => s.name)).toEqual([
+      'Qualification',
+      'Needs Analysis',
+      'Proposal',
+      'Negotiation',
+      'Closed Won',
+    ]);
+    // The stages are ordered and carry the fields a deal must have to enter them.
+    expect(pipeline.stages.map((s) => s.order)).toEqual([0, 1, 2, 3, 4]);
+    expect(pipeline.stages[0].requiredFields).toEqual(['amount', 'closeDate']);
+    expect(pipeline.stages[4].requiredFields).toEqual(['amount']);
+
+    expect(await counts(TENANT_C)).toEqual({ pipelines: 1, stages: 5, accounts: 2, contacts: 2, deals: 3 });
+  }, 60_000);
+
+  it('converges on a retry that arrives after the pipeline but before the samples', async () => {
+    // A first run that created the pipeline and died before the samples leaves a
+    // half-provisioned tenant. Against the old short-circuit every later call
+    // returned early on the existing pipeline and the samples never appeared.
+    const pipelineOnly = {
+      ownerId: 'owner-d',
+      pipeline: { name: 'Sales d', type: 'sales', currency: 'USD', stages: [{ name: 'New', order: 0 }, { name: 'Won', order: 1, isWon: true }] },
+    };
+    const first = await post('/api/v1/internal/workspace-provision', { tenantId: TENANT_D, spec: pipelineOnly }, internalHeaders(TENANT_D));
+    expect(first.status).toBe(201);
+    expect(await counts(TENANT_D)).toEqual({ pipelines: 1, stages: 2, accounts: 0, contacts: 0, deals: 0 });
+
+    const withSamples = {
+      ...pipelineOnly,
+      samples: {
+        accounts: [{ name: 'Retry Co' }],
+        contacts: [{ firstName: 'Sam', lastName: 'Retry', email: 'sam@retry.example', accountIndex: 0 }],
+        deals: [{ name: 'Retry deal', amount: 5000, accountIndex: 0, stageIndex: 0 }],
+      },
+    };
+    const second = await post('/api/v1/internal/workspace-provision', { tenantId: TENANT_D, spec: withSamples }, internalHeaders(TENANT_D));
+    expect(second.status).toBe(200);
+    const secondBody = (await second.json()) as { data: { status: string; accounts: number; contacts: number; deals: number } };
+    expect(secondBody.data).toMatchObject({ status: 'already-provisioned', accounts: 1, contacts: 1, deals: 1 });
+    expect(await counts(TENANT_D)).toEqual({ pipelines: 1, stages: 2, accounts: 1, contacts: 1, deals: 1 });
+
+    // And a third call is still idempotent: convergence, not accumulation.
+    const third = await post('/api/v1/internal/workspace-provision', { tenantId: TENANT_D, spec: withSamples }, internalHeaders(TENANT_D));
+    expect(third.status).toBe(200);
+    expect(await counts(TENANT_D)).toEqual({ pipelines: 1, stages: 2, accounts: 1, contacts: 1, deals: 1 });
   }, 60_000);
 
   it('marks every seeded record so samples can be told apart from real data', async () => {

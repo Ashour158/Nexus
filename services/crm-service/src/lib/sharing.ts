@@ -6,7 +6,9 @@ import type { JwtPayload } from '@nexus/shared-types';
  * Sharing (Zoho's "Data Sharing Settings").
  *
  * DESIGN: FAIL-CLOSED.
- *  - A (tenant, module) with NO OrgWideDefault row is PRIVATE, not public. The
+ *  - A (tenant, module) with NO OrgWideDefault row takes
+ *    {@link DEFAULT_ACCESS_LEVEL_WHEN_UNCONFIGURED}, which is PRIVATE, not
+ *    public. The
  *    owner, an admin, a caller with hierarchy access over the owner, a manual
  *    share, or a matching sharing rule still gets through; nobody else does.
  *    Absence of configuration is not permission, so a tenant that never opened
@@ -28,6 +30,32 @@ export type SharingModule = 'account' | 'contact' | 'deal' | 'lead' | 'activity'
 export type AccessMode = 'read' | 'write';
 
 const ADMIN_ROLES = new Set(['ADMIN', 'SUPER_ADMIN']);
+
+/**
+ * What an unconfigured (tenant, module) means: no OrgWideDefault row exists for it.
+ *
+ * PRIVATE is a deliberate product default, not a fallthrough. A new tenant starts
+ * closed: only the record's owner, an admin, a caller with hierarchy access over
+ * the owner, a manual share, or a matching sharing rule gets through. The
+ * asymmetry is the reason. A team that starts closed and opens a module in ten
+ * seconds loses nothing; a team that starts open and does not notice has already
+ * shown records to a colleague who should not have seen them, and no screen
+ * undoes that.
+ *
+ * WHERE IT IS CHANGED: an admin sets a default per module on Settings -> Data
+ * sharing (POST /api/v1/crm/sharing/org-defaults), which writes the row this
+ * constant stands in for. Existing tenants were not closed underneath themselves:
+ * migration 20261211200000_sharing_fail_closed_backfill wrote each of them an
+ * explicit PUBLIC_READ_WRITE row, so today's visibility is a row an admin can
+ * read and edit rather than an absence nobody can see.
+ *
+ * THE POST-LAUNCH ALTERNATIVE, deliberately not done this week: seed
+ * PUBLIC_READ_WRITE rows at tenant provisioning, so a new tenant starts open by
+ * an explicit row rather than by this default. That changes tenant creation,
+ * which the launch depends on, and this week has no room for it.
+ */
+export const DEFAULT_ACCESS_LEVEL_WHEN_UNCONFIGURED = 'PRIVATE';
+
 
 /** Minimal record shape the resolver needs. Extra fields are ignored. */
 export interface AccessibleRecord {
@@ -234,10 +262,10 @@ export function decideAccess(
     return true;
   }
 
-  // No OrgWideDefault row ⇒ the module is unconfigured ⇒ deny. This is the
-  // fail-closed line: it used to return true, which made every unconfigured
-  // tenant's records public to every colleague.
-  if (!context.owd) return false;
+  // No OrgWideDefault row ⇒ the module is unconfigured ⇒ DEFAULT_ACCESS_LEVEL_WHEN_UNCONFIGURED.
+  // This is the fail-closed line: it used to return true, which made every
+  // unconfigured tenant's records public to every colleague.
+  if (!context.owd) return levelGrants(DEFAULT_ACCESS_LEVEL_WHEN_UNCONFIGURED, mode);
   return levelGrants(context.owd.accessLevel, mode);
 }
 

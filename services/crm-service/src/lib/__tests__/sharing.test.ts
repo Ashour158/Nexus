@@ -26,6 +26,7 @@ import {
   filterReadableRecords,
   SharingCheckUnavailableError,
   type SharingContext,
+  DEFAULT_ACCESS_LEVEL_WHEN_UNCONFIGURED,
 } from '../sharing.js';
 
 const jwt = (o: Partial<JwtPayload> = {}): JwtPayload =>
@@ -149,5 +150,11 @@ describe('canAccessRecord and filterReadableRecords: no silent allow', () => {
     const visible = await filterReadableRecords(prisma as never, 'tenant-a', jwt(), 'account', rows);
     expect(visible.map((r) => r.id)).toEqual(['record-2']);
     expect(shareQueries).toBe(1);
+  });
+
+  it('pins the unconfigured default as a named decision, not a fallthrough', () => {
+    // If this ever changes, it is a product decision and the comment beside the
+    // constant is where the reasoning lives. A silent flip either way fails here.
+    expect(DEFAULT_ACCESS_LEVEL_WHEN_UNCONFIGURED).toBe('PRIVATE');
   });
 });

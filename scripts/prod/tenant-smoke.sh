@@ -312,6 +312,70 @@ if [ -n "$TOKEN_A" ]; then
   fi
 fi
 
+# ── claim 1b: an unconfigured module is private to a colleague ─────────────
+# The safe default is a DECISION, not an accident: no OrgWideDefault row for a
+# module means only the owner, admins and people the record is shared with can
+# see it (DEFAULT_ACCESS_LEVEL_WHEN_UNCONFIGURED in crm-service/lib/sharing.ts).
+# This case is the one that would have caught the original defect, where the
+# absence of a row meant every colleague could read every record. It asserts the
+# DENIAL, so a future change that flips the default fails here instead of
+# shipping.
+step "claim 1b: an unconfigured module denies a colleague (the safe default, pinned)"
+COLLEAGUE_EMAIL="${PREFIX}-colleague@smoke.invalid"
+COLLEAGUE_TOKEN=""
+if [ -n "$TOKEN_A" ] && [ -n "$CONTACT_ID" ]; then
+  OWD_STATUS="$(http GET /sharing/org-defaults "$TOKEN_A")"
+  OWD_CONTACT_ROWS="$(jq -r '(.data // []) | map(select(.module == "contact")) | length' "$BODY" 2>/dev/null)"
+  if [ "$OWD_STATUS" != "200" ]; then
+    nope1 "GET /sharing/org-defaults returned $OWD_STATUS; cannot establish whether contact sharing is configured"
+  elif [ "${OWD_CONTACT_ROWS:-x}" != "0" ]; then
+    pass "SKIPPED: contact sharing is configured for this tenant (${OWD_CONTACT_ROWS} row(s)); the unconfigured default is not under test"
+  else
+    INVITE_PAYLOAD="$(jq -nc --arg e "$COLLEAGUE_EMAIL" '{email:$e, firstName:"Smoke", lastName:"Colleague"}')"
+    INVITE_STATUS="$(http POST /invitations "$TOKEN_A" "$INVITE_PAYLOAD")"
+    INVITE_TOKEN="$(jq -r '.data.token // empty' "$BODY" 2>/dev/null)"
+    if [ "$INVITE_STATUS" = "201" ] && [ -n "$INVITE_TOKEN" ]; then
+      ACCEPT_PAYLOAD="$(jq -nc --arg t "$INVITE_TOKEN" --arg p "$PASSWORD" '{token:$t, password:$p, firstName:"Smoke", lastName:"Colleague"}')"
+      ACCEPT_STATUS="$(http POST /auth/invite/accept - "$ACCEPT_PAYLOAD")"
+      COLLEAGUE_TOKEN="$(jq -r '.data.accessToken // empty' "$BODY" 2>/dev/null)"
+      if [ "$ACCEPT_STATUS" = "201" ] && [ -n "$COLLEAGUE_TOKEN" ]; then
+        pass "invited and signed in a colleague in the same workspace ($COLLEAGUE_EMAIL, 201)"
+      else
+        nope1 "accepting the invitation returned $ACCEPT_STATUS: $(head -c 300 "$BODY" 2>/dev/null)"
+      fi
+    else
+      # Already a member from an earlier run: sign in with the same password.
+      SLUG="$(http GET "/auth/workspaces?email=$(printf '%s' "$COLLEAGUE_EMAIL" | sed 's/@/%40/')" - >/dev/null; jq -r '.data.workspaces[0].slug // empty' "$BODY" 2>/dev/null)"
+      LOGIN_PAYLOAD="$(jq -nc --arg e "$COLLEAGUE_EMAIL" --arg p "$PASSWORD" --arg s "$SLUG" '{email:$e,password:$p} + (if $s == "" then {} else {workspaceSlug:$s} end)')"
+      LOGIN_STATUS="$(http POST /auth/login - "$LOGIN_PAYLOAD")"
+      COLLEAGUE_TOKEN="$(jq -r '.data.accessToken // empty' "$BODY" 2>/dev/null)"
+      if [ "$LOGIN_STATUS" = "200" ] && [ -n "$COLLEAGUE_TOKEN" ]; then
+        pass "signed in the existing colleague fixture ($COLLEAGUE_EMAIL, 200)"
+      else
+        nope1 "invite returned $INVITE_STATUS and sign-in returned $LOGIN_STATUS for $COLLEAGUE_EMAIL"
+      fi
+    fi
+
+    if [ -n "$COLLEAGUE_TOKEN" ]; then
+      COLLEAGUE_STATUS="$(http GET "/contacts/${CONTACT_ID}" "$COLLEAGUE_TOKEN")"
+      COLLEAGUE_ID="$(jq -r '.data.id // empty' "$BODY" 2>/dev/null)"
+      case "$COLLEAGUE_STATUS" in
+        403|404)
+          pass "a colleague in the same workspace cannot read the owner's contact in an unconfigured module ($COLLEAGUE_STATUS)"
+          ;;
+        200)
+          nope1 "a colleague READ the owner's contact ($CONTACT_ID) in a module with no sharing row: $COLLEAGUE_STATUS"
+          ;;
+        *)
+          nope1 "colleague read returned $COLLEAGUE_STATUS with id '${COLLEAGUE_ID}'"
+          ;;
+      esac
+    fi
+  fi
+else
+  nope1 "claim 1b could not run: no owner token or no contact fixture"
+fi
+
 CLAIM1_BAD="$(count_bad "$WORK/bad1")"
 if [ "$CLAIM1_BAD" -eq 0 ]; then
   ok "CLAIM 1 HOLDS: the product works in the shipped configuration (non-owner app role, no policies installed by this deploy)"

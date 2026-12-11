@@ -439,3 +439,14 @@ The machine this was written on has node 22, no `node_modules`, no Postgres serv
 Layer 1 is the only proof that can bite before the 17th without a database, which is why it should land before the first conversion rather than after the third. Layer 3 needs a database, and it has one: the `Tests` job in CI, which is green on main tonight.
 
 One thing I could not check and would want checked: whether the `policies` posture has been exercised on any database other than `nexus_auth` in CI. The workflow applies it to `nexus_auth` only, so a service whose conversion is proved by Layer 3 is proved on a database CI creates fresh, not on the production one. That is the next thing to widen, and it is a workflow change, not a code change.
+
+## 10. What running it changed, and one deploy risk that is not about tenants
+
+Section 9 was written from a machine with no Postgres. On 12 December a PostgreSQL 16.2 server was stood up in the sandbox from a recipe (`/downloads/pg16-recipe-8df8381c.sh`, zonky binaries, no root, no docker), each service's own Prisma migrations were applied, and two sweeps were run for real. Four defects came out of that, and none of them was visible to a reader:
+
+- `has_table_privilege(current_user, $1, $2)` lowercases an unquoted identifier, so every check against a PascalCase Prisma table raised `42P01` instead of answering. The accessor could not have constructed against any real schema, in any service. This is the single strongest argument for the verify script and for running rather than reading.
+- A grant list declared as `text[][]` was valid with one row and invalid with three: rows of 4, 3 and 2 elements are a ragged multidimensional array and Postgres rejects the declaration before the block runs.
+- A subpath import (`@nexus/service-utils/cross-tenant`) that was never added to the package's `exports` map fails at load in every environment, while every text-based check stays green.
+- A sweep whose per-row failures are caught returned a bare breach count, so "no breaches" and "could not write" were the same value. It now returns `{ scanned, breached, failed }` and the interval logs at error when `failed > 0`.
+
+**The deploy risk.** `index.ts` in every service awaits a Kafka producer before it starts listening. With no broker, the process never serves HTTP, so no service in this repository can be started and probed without a broker. Two independent sessions hit this tonight: it is why no proof here exercises a container health probe or a live curl, and it is a real deploy risk, because a broker outage that is slow rather than refused turns into a service that never becomes ready. It is not a tenant issue and it is not on this week's critical path, but it belongs on the post-launch list and nobody will rediscover it from a green test.

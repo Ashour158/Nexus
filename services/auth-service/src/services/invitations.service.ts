@@ -366,6 +366,11 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
           where: { id: existing.id },
           data: { tokenHash: hashToken(token), lastSentAt: at, sendCount: { increment: 1 } },
         });
+        // Who rotated which invitation is the whole value of this entry: the
+        // route exists to be looked at afterwards, and "a token was rotated"
+        // without an actor is not evidence. userId is the actor, resourceId the
+        // invitation, and the invited address is copied in so the row can be read
+        // without joining the invitation table months later.
         await tx.auditLog.create({
           data: {
             tenantId,
@@ -373,7 +378,13 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
             action: 'INVITATION_TOKEN_ROTATED',
             resource: 'invitation',
             resourceId: existing.id,
-            newValue: { reason: 'test-token-route', at: at.toISOString() },
+            newValue: {
+              reason: 'test-token-route',
+              at: at.toISOString(),
+              invitedEmail: existing.email,
+              rotatedBy: actorUserId,
+              invitationId: existing.id,
+            },
           },
         });
       });

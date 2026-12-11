@@ -164,6 +164,14 @@ describe('invitation routes', () => {
       expect(prisma.invitation.update).toHaveBeenCalled();
       const updateArg = prisma.invitation.update.mock.calls[0][0];
       expect(updateArg.data.tokenHash).not.toBe(hash('a'.repeat(43)));
+      // The audit row must name the actor and the invitation, not just the fact.
+      const audit = prisma.auditLog.create.mock.calls[0][0].data;
+      expect(audit.action).toBe('INVITATION_TOKEN_ROTATED');
+      expect(audit.userId).toBe('usr_admin');
+      expect(audit.resourceId).toBe('inv_1');
+      expect(audit.newValue.invitationId).toBe('inv_1');
+      expect(audit.newValue.rotatedBy).toBe('usr_admin');
+      expect(audit.newValue.invitedEmail).toBe('new.person@example.com');
     } finally {
       delete process.env.NEXUS_EXPOSE_INVITATION_TOKEN;
     }

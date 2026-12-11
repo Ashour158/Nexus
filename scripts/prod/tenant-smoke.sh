@@ -333,7 +333,23 @@ if [ -n "$TOKEN_A" ] && [ -n "$CONTACT_ID" ]; then
   else
     INVITE_PAYLOAD="$(jq -nc --arg e "$COLLEAGUE_EMAIL" '{email:$e, firstName:"Smoke", lastName:"Colleague"}')"
     INVITE_STATUS="$(http POST /invitations "$TOKEN_A" "$INVITE_PAYLOAD")"
-    INVITE_TOKEN="$(jq -r '.data.token // empty' "$BODY" 2>/dev/null)"
+    # The create response no longer carries the token: it is the whole of the
+    # authentication at accept time, so it travels only in the email to the
+    # invited address. This deployment exposes it through a route that refuses
+    # unless NEXUS_EXPOSE_INVITATION_TOKEN is set server-side and this is not
+    # production, so the manifest for a smoke target must set it.
+    INVITE_ID="$(jq -r '.data.invitation.id // empty' "$BODY" 2>/dev/null)"
+    INVITE_TOKEN=""
+    if [ -n "$INVITE_ID" ]; then
+      TOKEN_STATUS="$(http POST "/invitations/${INVITE_ID}/dev-token" "$TOKEN_A")"
+      if [ "$TOKEN_STATUS" = "200" ]; then
+        INVITE_TOKEN="$(jq -r '.data.token // empty' "$BODY" 2>/dev/null)"
+      elif [ "$TOKEN_STATUS" = "404" ]; then
+        pass "SKIPPED: this deployment does not expose the invitation token route (NEXUS_EXPOSE_INVITATION_TOKEN unset, or NODE_ENV=production)"
+      else
+        nope1 "dev-token route returned $TOKEN_STATUS: $(head -c 300 "$BODY" 2>/dev/null)"
+      fi
+    fi
     if [ "$INVITE_STATUS" = "201" ] && [ -n "$INVITE_TOKEN" ]; then
       ACCEPT_PAYLOAD="$(jq -nc --arg t "$INVITE_TOKEN" --arg p "$PASSWORD" '{token:$t, password:$p, firstName:"Smoke", lastName:"Colleague"}')"
       ACCEPT_STATUS="$(http POST /auth/invite/accept - "$ACCEPT_PAYLOAD")"

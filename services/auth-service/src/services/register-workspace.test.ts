@@ -1,0 +1,112 @@
+/**
+ * Signup provisioning: does registerWorkspace actually ask crm-service to fill
+ * the new workspace, and does it do it only after the tenant and its admin exist?
+ *
+ * The provisioning client swallows its own failures (proved in
+ * lib/workspace-provisioning.test.ts), so what matters here is the wiring: the
+ * right tenant id, the right owner, and the order.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  process.env.JWT_SECRET ??= 'test-jwt-secret-0123456789abcdef0123456789';
+});
+
+vi.mock('./mfa.service.js', () => ({ isMfaEnabled: vi.fn(async () => false) }));
+vi.mock('../lib/keycloak.js', () => ({ verifyKeycloakAccessToken: vi.fn() }));
+vi.mock('../lib/email-scope.js', () => ({
+  withAuthEmail: (_p: unknown, _e: unknown, fn: (tx: unknown) => unknown) => fn(_p),
+  withAuthUserId: (_p: unknown, _u: unknown, fn: (tx: unknown) => unknown) => fn(_p),
+  withBoundSettings: (_p: unknown, _s: unknown, fn: (tx: unknown) => unknown) => fn(_p),
+  withSessionToken: (_p: unknown, _t: unknown, fn: (tx: unknown) => unknown) => fn(_p),
+  withWorkspaceSlug: (_p: unknown, _s: unknown, fn: (tx: unknown) => unknown) => fn(_p),
+}));
+vi.mock('../lib/workspace-provisioning.js', () => ({
+  provisionWorkspaceRecords: vi.fn(async () => ({ ok: true, status: 201 })),
+}));
+
+import { provisionWorkspaceRecords } from '../lib/workspace-provisioning.js';
+import { registerWorkspace } from './session-auth.js';
+
+function createPrisma() {
+  const prisma: any = {
+    tenant: {
+      findUnique: vi.fn(async () => null),
+      create: vi.fn(async ({ data }: any) => ({ id: data.id, slug: data.slug, name: data.name })),
+    },
+    role: {
+      createMany: vi.fn(async () => ({ count: 3 })),
+      findFirst: vi.fn(async () => ({ id: 'role_super' })),
+    },
+    user: {
+      create: vi.fn(async ({ data }: any) => ({
+        id: 'usr_new_admin',
+        tenantId: data.tenantId,
+        email: data.email,
+        mustChangePassword: false,
+      })),
+      findUnique: vi.fn(async () => ({
+        id: 'usr_new_admin',
+        tenantId: 'ignored',
+        email: 'owner@example.com',
+        isActive: true,
+        userRoles: [{ role: { name: 'SUPER_ADMIN', permissions: ['*'] } }],
+      })),
+      findFirst: vi.fn(async () => null),
+    },
+    userRole: { create: vi.fn(async () => ({})) },
+    session: { create: vi.fn(async () => ({ id: 'sess_1' })) },
+    $executeRawUnsafe: vi.fn(async () => 1),
+  };
+  return prisma;
+}
+
+const keyStore = { sign: vi.fn(async () => 'signed-token') } as any;
+const request = {
+  headers: {},
+  ip: '127.0.0.1',
+  requestContext: { set: vi.fn() },
+} as any;
+
+const INPUT = {
+  companyName: 'Acme Gulf',
+  email: 'owner@example.com',
+  password: 'Str0ng!Passw0rd9',
+  firstName: 'Nour',
+  lastName: 'Hassan',
+};
+
+describe('registerWorkspace provisioning', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('asks crm-service to fill the workspace it just created', async () => {
+    const prisma = createPrisma();
+    await registerWorkspace(keyStore, prisma, request, INPUT, {});
+
+    expect(provisionWorkspaceRecords).toHaveBeenCalledTimes(1);
+    const arg = (provisionWorkspaceRecords as any).mock.calls[0][0];
+    expect(arg.tenantId).toBe(prisma.tenant.create.mock.calls[0][0].data.id);
+    expect(arg.ownerId).toBe('usr_new_admin');
+  });
+
+  it('provisions only after the tenant and its first admin exist', async () => {
+    const prisma = createPrisma();
+    await registerWorkspace(keyStore, prisma, request, INPUT, {});
+
+    const order = (fn: any) => fn.mock.invocationCallOrder[0];
+    expect(order(provisionWorkspaceRecords)).toBeGreaterThan(order(prisma.tenant.create));
+    expect(order(provisionWorkspaceRecords)).toBeGreaterThan(order(prisma.user.create));
+  });
+
+  it('returns a session even when provisioning reports a failure', async () => {
+    (provisionWorkspaceRecords as any).mockResolvedValueOnce({ ok: false, error: 'CRM down' });
+    const prisma = createPrisma();
+
+    const result = await registerWorkspace(keyStore, prisma, request, INPUT, {});
+
+    expect(result).toMatchObject({ accessToken: expect.any(String) });
+    expect(prisma.user.create).toHaveBeenCalled();
+  });
+});

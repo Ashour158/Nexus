@@ -1,4 +1,5 @@
 import type { FastifyRequest } from 'fastify';
+import { provisionWorkspaceRecords } from '../lib/workspace-provisioning.js';
 import type { JwtPayload } from '@nexus/shared-types';
 import { NotFoundError, RLS_SETTINGS, ROLE_PERMISSIONS, UnauthorizedError, ValidationError } from '@nexus/service-utils';
 import type { AuthPrisma } from '../prisma.js';
@@ -342,6 +343,12 @@ export async function registerWorkspace(
     'tenantId',
     user.tenantId
   );
+
+  // Give the new workspace something to land in: a pipeline with its stages and
+  // required fields, plus tagged sample records. This never throws and never
+  // changes the signup outcome; a failure is logged with the tenant id and the
+  // tenant stays usable-but-empty, which is exactly the state it was in before.
+  await provisionWorkspaceRecords({ tenantId: user.tenantId, ownerId: user.id });
   // finalizeSession reads MFA configuration, roles and the session row, all of
   // which the person-keyed policies admit only with the scope entered. Setting
   // requestContext above does not enter it: the preHandler that does that has

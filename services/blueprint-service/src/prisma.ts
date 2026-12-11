@@ -1,16 +1,16 @@
 import { PrismaClient } from '../../../node_modules/.prisma/blueprint-client/index.js';
-import { createTenantPrismaExtension } from '@nexus/service-utils/prisma-tenant';
-import { alsStore } from './request-context.js';
-
-const skipTenantModels = new Set<string>();
-
+import { createTenantScopedClient } from '@nexus/service-utils';
+/**
+ * The tenant binding. Every query runs inside a transaction that has already set
+ * `app.current_tenant_id`, which is the setting the policies read, and a query
+ * with no tenant in scope refuses rather than running unscoped.
+ *
+ * `skipModels` is empty and stays empty: a model that needs to be read across
+ * tenants belongs to a sweep, and a sweep uses the cross-tenant client rather
+ * than an exemption here.
+ */
 export function createBlueprintPrisma(base: PrismaClient) {
-  return base.$extends(
-    createTenantPrismaExtension(base, {
-      getTenantId: () => alsStore.get('tenantId') as string | undefined,
-      skipModels: skipTenantModels,
-    })
-  );
+  return createTenantScopedClient(base, { onMissingTenant: 'throw' });
 }
 
 export type BlueprintPrisma = ReturnType<typeof createBlueprintPrisma>;

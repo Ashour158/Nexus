@@ -1,1 +1,1 @@
-export { alsStore } from '@nexus/service-utils/request-context';
+export { alsStore, enterTenantScope, runInTenantScope, currentTenantScope } from '@nexus/service-utils/request-context';

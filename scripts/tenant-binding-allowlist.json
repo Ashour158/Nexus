@@ -30,11 +30,6 @@
       "reason": "Uses createTenantPrismaExtension only, which filters in the WHERE clause and is invisible to the database, so the policies cannot enforce what the code intends.",
       "converting": "Replace the extension with createTenantScopedClient in src/prisma.ts and add the preHandler seeding. Call sites do not change. 12 files, 1 consumer, 1 sweep."
     },
-    "blueprint-service": {
-      "class": "A",
-      "reason": "Uses createTenantPrismaExtension only, so its tenant boundary is application-level and a raw query walks past it.",
-      "converting": "Swap the extension for createTenantScopedClient, seed the preHandler, and classify any skipModels entry. 11 files, 1 route, 1 consumer, 1 sweep."
-    },
     "cadence-service": {
       "class": "A",
       "reason": "Uses createTenantPrismaExtension only, and it is the service whose emails once stopped silently because a refused internal call looked like no data, so its failure modes are already known to be quiet ones.",

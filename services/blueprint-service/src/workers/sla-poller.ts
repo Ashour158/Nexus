@@ -1,4 +1,4 @@
-import { runCrossTenant } from '@nexus/service-utils/prisma-tenant';
+import { createCrossTenantClient } from '@nexus/service-utils/cross-tenant';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
 import type { PrismaClient } from '../../../../node_modules/.prisma/blueprint-client/index.js';
 import {
@@ -16,11 +16,20 @@ interface LoggerLike {
  * SLA breach poller.
  *
  * Every `intervalMs` it scans `BlueprintRecordState` for records whose SLA clock
- * (`slaDueAt`) has elapsed while still un-breached, ACROSS ALL TENANTS. It uses
- * the RAW (non-tenant-extended) Prisma client on purpose: this is a global
- * background sweep, not a request, so there is no tenant in AsyncLocalStorage —
- * every read/write is instead pinned with an explicit `tenantId` taken from the
- * row itself, so no cross-tenant write can occur.
+ * (`slaDueAt`) has elapsed while still un-breached, ACROSS ALL TENANTS. It builds
+ * its client with `createCrossTenantClient`: this is a global background sweep,
+ * not a request, so there is no tenant in AsyncLocalStorage, and the accessor is
+ * the one place in the codebase that says so out loud. Every read/write is still
+ * pinned with an explicit `tenantId` taken from the row itself.
+ *
+ * Construction happens HERE, not in `index.ts`, and the base client arrives as a
+ * parameter. That keeps the number of places a cross-tenant client is created at
+ * one per sweep, which the gate's A7 check enforces.
+ *
+ * The role behind `SWEEPER_DATABASE_URL` can read every tenant's rows in this
+ * database. That URL is per service, pointing at this service's own database: a
+ * single shared sweeper URL across services would turn one compromised sweep into
+ * a fleet-wide read.
  *
  * For each breach it: marks the row breached (idempotent via `updateMany` guarded
  * on `slaBreached: false`), emits `blueprint.sla.breached`, and runs the owning
@@ -33,15 +42,26 @@ export interface SlaPoller {
   runOnce: () => Promise<number>;
 }
 
-export function startSlaPoller(
-  rawPrisma: PrismaClient,
+const SWEEP_PURPOSE =
+  'blueprint SLA breach scan: find un-breached records whose slaDueAt has elapsed, across all tenants';
+
+export async function startSlaPoller(
+  createClient: (url: string) => PrismaClient,
   producer: NexusProducer,
   log: LoggerLike,
   opts: { intervalMs?: number; batchSize?: number } = {}
-): SlaPoller {
+): Promise<SlaPoller> {
   const intervalMs = opts.intervalMs ?? Number(process.env.BLUEPRINT_SLA_POLL_MS ?? 60_000);
   const batchSize = opts.batchSize ?? 100;
   let running = false;
+
+  const sweeper = await createCrossTenantClient(createClient, {
+    purpose: SWEEP_PURPOSE,
+    tables: [
+      { table: 'BlueprintRecordState', privileges: ['SELECT', 'UPDATE'], updateColumns: ['slaBreached', 'slaBreachedAt', 'updatedAt'] },
+      { table: 'BlueprintTransition', privileges: ['SELECT'] },
+    ],
+  });
 
   async function processRow(row: {
     id: string;
@@ -55,14 +75,14 @@ export function startSlaPoller(
   }): Promise<boolean> {
     // Claim the breach atomically: only the update that flips `slaBreached`
     // false→true proceeds, so concurrent sweeps can't double-fire escalations.
-    const claim = await rawPrisma.blueprintRecordState.updateMany({
+    const claim = await sweeper.blueprintRecordState.updateMany({
       where: { id: row.id, tenantId: row.tenantId, slaBreached: false },
       data: { slaBreached: true, slaBreachedAt: new Date() },
     });
     if (claim.count === 0) return false;
 
     const transition = row.slaTransitionId
-      ? await rawPrisma.blueprintTransition.findFirst({
+      ? await sweeper.blueprintTransition.findFirst({
           where: { id: row.slaTransitionId, tenantId: row.tenantId },
         })
       : null;
@@ -105,7 +125,7 @@ export function startSlaPoller(
   }
 
   async function runOnce(): Promise<number> {
-    const due = await rawPrisma.blueprintRecordState.findMany({
+    const due = await sweeper.blueprintRecordState.findMany({
       where: { slaBreached: false, slaDueAt: { not: null, lte: new Date() } },
       take: batchSize,
       orderBy: { slaDueAt: 'asc' },
@@ -118,7 +138,13 @@ export function startSlaPoller(
         log.error({ err, id: row.id }, 'blueprint SLA row processing error (suppressed)');
       }
     }
-    if (breached > 0) log.info({ breached }, 'blueprint SLA poller flagged breached records');
+    // One audit line per sweep, whether or not it found anything: the declared
+    // purpose travels with the result, so a reader of the logs can tell which
+    // sweep read across tenants and why.
+    log.info(
+      { purpose: SWEEP_PURPOSE, scanned: due.length, breached, intervalMs },
+      'blueprint SLA sweep completed (cross-tenant read)'
+    );
     return breached;
   }
 
@@ -135,7 +161,7 @@ export function startSlaPoller(
   }
 
   const timer = setInterval(() => {
-    void runCrossTenant('blueprint SLA breach scan spans all tenants', tick);
+    void tick();
   }, intervalMs);
   // Do not keep the event loop alive solely for the poller.
   if (typeof timer.unref === 'function') timer.unref();

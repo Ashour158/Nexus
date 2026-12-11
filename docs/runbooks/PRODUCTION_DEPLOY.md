@@ -309,7 +309,7 @@ that service's own directory, not a claim about how it queries.
 | `nexus_audit` | `audit-consumer` | **no** |
 | `nexus_auth` | `auth-service` | yes |
 | `nexus_billing` | `billing-service` | **no** |
-| `nexus_blueprint` | `blueprint-service` | **no** |
+| `nexus_blueprint` | `blueprint-service` | yes |
 | `nexus_cadence` | `cadence-service` | **no** |
 | `nexus_campaign` | `campaign-service` | **no** |
 | `nexus_chatbot` | `chatbot-service` | yes |
@@ -328,6 +328,32 @@ that service's own directory, not a claim about how it queries.
 | `nexus_notification` | `notification-service` | **no** |
 | `nexus_planning` | `planning-service` | **no** |
 | `nexus_portal` | `portal-service` | yes |
+
+### Sweeper credentials: one URL per database
+
+A service whose background work has to read across tenants (`blueprint-service`'s
+SLA poller today) connects with a second, distinct role, `nexus_sweeper`, using
+`SWEEPER_DATABASE_URL`. Three rules about it:
+
+- **One `SWEEPER_DATABASE_URL` per service, pointing at that service's own
+  database.** The role is a cluster-wide object; a single URL shared between
+  services would let one service's sweep read every other service's tables, which
+  is the exact reach the per-database split exists to prevent. Deploying a second
+  sweeper means minting a second URL against that service's database.
+- **It never falls back to `DATABASE_URL`.** `createCrossTenantClient` refuses to
+  start without it, and asserts that the connection actually authenticated as the
+  role named in the URL. A sweep that silently ran as `nexus_app` would read every
+  tenant with no policy in front of it.
+- **The role's grants are declared in code and verified at startup.** The sweep
+  names its tables and privileges; the client checks each against
+  `has_table_privilege` / `has_column_privilege` before returning, so a missing
+  grant stops the service instead of producing a sweep that breaches nothing and
+  reports nothing. `BlueprintRecordState` is granted `UPDATE` on three columns
+  only (`slaBreached`, `slaBreachedAt`, `updatedAt`); a table-wide grant would let
+  a sweep rewrite a record's stage, playbook or tenant.
+
+Each sweep logs one line per run carrying its declared purpose, so a reader of
+the logs can tell which cross-tenant read happened and why.
 | `nexus_reporting` | `reporting-service` | **no** |
 | `nexus_search` | `search-service` | **no** |
 | `nexus_storage` | `storage-service` | yes |

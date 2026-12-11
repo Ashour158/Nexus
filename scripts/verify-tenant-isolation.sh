@@ -41,10 +41,14 @@ say() { printf '\n=== %s\n' "$*"; }
 # Prisma's own error on stderr. This catches the deploy that does not fail at all.
 TICKET_TABLES="Ticket TicketComment TicketEvent SlaPolicy Entitlement SupportQueue RoutingRule CsatSurvey TicketArticle TicketCounter OutboxMessage"
 AUTH_TABLES="Tenant User Invitation GdprErasureRequest SsoConfiguration PasswordReset Role UserRole Session MfaConfiguration ApiKey IpRestriction AuditLog OutboxMessage UserProfile Company Department Level"
-# crm declares 57 models. The core ten are checked here because they are the ones the
-# isolation suite reads and writes; the remaining 47 are covered by the suite's own
+# crm declares 57 models. The core nine are checked here because they are the ones
+# the isolation suite reads and writes; the rest are covered by the suite's own
 # guard, which walks every model and requires each to carry a tenant policy.
-CRM_TABLES="Account Contact Deal Lead Activity Note Pipeline Stage Quote Invoice"
+#
+# Invoice used to be on this list and is not a crm table: no crm datamodel or
+# migration has ever created one (Invoice lives in finance-service), so the check
+# failed on a table the service does not own rather than on anything missing.
+CRM_TABLES="Account Contact Deal Lead Activity Note Pipeline Stage Quote"
 
 require_tables() {
   local url="$1" label="$2" want="$3" have t n=0 missing="" total=0

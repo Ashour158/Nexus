@@ -1,5 +1,6 @@
 import type { CrmPrisma } from '../prisma.js';
 import type { JwtPayload } from '@nexus/shared-types';
+import { NexusError } from '@nexus/service-utils';
 
 /**
  * Record-level access control — Org-Wide Defaults + Sharing Rules + Manual
@@ -103,9 +104,14 @@ export interface SharingContext {
  *
  * Callers MUST NOT treat this as a reason to skip the check: the request fails.
  */
-export class SharingCheckUnavailableError extends Error {
+export class SharingCheckUnavailableError extends NexusError {
   constructor(module: string, cause: unknown) {
-    super(`Could not determine sharing access for ${module}`);
+    // A NexusError, so the status it declares actually reaches the client: the
+    // global handler builds its structured envelope only for NexusError and only
+    // honours a statusCode in the 4xx range otherwise, so a plain Error carrying
+    // 503 was rendered as 500 INTERNAL_ERROR - the refusal existed in the code
+    // and read as an unexplained server fault over HTTP.
+    super('GOVERNANCE_UNAVAILABLE', `Could not determine sharing access for ${module}`, 503);
     this.name = 'SharingCheckUnavailableError';
     this.cause = cause;
   }

@@ -13,19 +13,29 @@
  * tenant => allow" opt-in contract is unchanged in both modes — a tenant that
  * has configured nothing is never blocked.
  */
+import { NexusError } from '@nexus/service-utils';
+
 export function governanceFailClosed(): boolean {
   const v = String(process.env.NEXUS_GOVERNANCE_FAIL_CLOSED ?? '').trim().toLowerCase();
   return v === 'true' || v === '1' || v === 'yes' || v === 'on';
 }
 
-/** Thrown on the error path when governance is configured fail-closed. Maps to HTTP 503. */
-export class GovernanceUnavailableError extends Error {
-  readonly statusCode = 503;
-  readonly code = 'GOVERNANCE_UNAVAILABLE';
+/**
+ * Thrown on the error path when governance is configured fail-closed. Maps to
+ * HTTP 503.
+ *
+ * Extends NexusError rather than Error: the global handler builds its structured
+ * envelope only for NexusError, and for anything else it honours a statusCode
+ * only in the 4xx range - so a plain Error declaring 503 was rendered as 500
+ * INTERNAL_ERROR. The 503 was in the class and never reached the client.
+ */
+export class GovernanceUnavailableError extends NexusError {
   constructor(check: string) {
     super(
+      'GOVERNANCE_UNAVAILABLE',
       `Governance check "${check}" could not be evaluated and the system is configured ` +
-        `fail-closed (NEXUS_GOVERNANCE_FAIL_CLOSED); the operation was denied.`
+        `fail-closed (NEXUS_GOVERNANCE_FAIL_CLOSED); the operation was denied.`,
+      503
     );
     this.name = 'GovernanceUnavailableError';
   }

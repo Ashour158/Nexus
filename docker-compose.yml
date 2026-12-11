@@ -237,9 +237,12 @@ services:
       NEXUS_TENANT_ENFORCEMENT: ${NEXUS_TENANT_ENFORCEMENT:-on}
       # Governance posture: when true, a field-security / validation / sharing
       # evaluation ERROR denies the operation (503) instead of silently allowing
-      # it. Safe default for production; unconfigured tenants (no rules) still
-      # allow in both modes, so this only bites on a real eval fault.
-      NEXUS_GOVERNANCE_FAIL_CLOSED: ${NEXUS_GOVERNANCE_FAIL_CLOSED:-false}
+      # it. The default is true: an evaluation fault denies rather than discloses,
+      # and an unconfigured tenant (no rules) still allows in both modes, so this
+      # only bites on a real eval fault. Set it to false only to restore the old
+      # fail-open behaviour deliberately, and know that a sharing fault then shows
+      # every record to every caller.
+      NEXUS_GOVERNANCE_FAIL_CLOSED: ${NEXUS_GOVERNANCE_FAIL_CLOSED:-true}
       ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_crm
       # Needed by team-resolver to resolve manager→reports for team-scoped

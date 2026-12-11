@@ -74,6 +74,26 @@ export default function DataSharingPage() {
     void owd.reload();
   };
 
+  /**
+   * Modules with no OrgWideDefault row. The server treats those as PRIVATE (see
+   * DEFAULT_ACCESS_LEVEL_WHEN_UNCONFIGURED in crm-service/lib/sharing.ts), so an
+   * admin who never opened this screen sees none of their colleagues' records and
+   * has no way to tell that from a broken screen. Say it here, in words, and put
+   * the one click that changes it beside the sentence.
+   */
+  const unconfigured = MODULES.filter((m) => !owd.rows.some((d) => d.module === m));
+
+  const openToEveryone = async (module: string) => {
+    const res = await post('/bff/crm/sharing/org-defaults', {
+      module,
+      accessLevel: 'PUBLIC_READ_WRITE',
+      grantHierarchyAccess: true,
+    });
+    if (!res.ok) return notify.error(`Failed to open ${module}`, res.error);
+    notify.success(`${module} is now visible to everyone in the company`);
+    void owd.reload();
+  };
+
   const saveRule = async () => {
     if (!rName.trim() || !rSourceValue.trim() || !rTargetValue.trim())
       return notify.error('Name, source and target are required');
@@ -150,12 +170,39 @@ export default function DataSharingPage() {
           </div>
         </SetupPanel>
 
+        {unconfigured.length > 0 && (
+          <div
+            role="status"
+            className="rounded-lg border border-warning/40 bg-warning-container px-4 py-3 text-sm text-on-warning-container"
+          >
+            <p className="font-medium">
+              Not configured: {unconfigured.join(', ')}
+            </p>
+            <p className="mt-1">
+              For these modules only the owner, admins and the people a record has been shared with can see
+              it. Everyone else in the company sees nothing. That is the safe default, not a broken screen,
+              and it stays that way until a default is set here.
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {unconfigured.map((m) => (
+                <button
+                  key={m}
+                  onClick={() => openToEveryone(m)}
+                  className="rounded border border-warning/60 px-2 py-1 text-xs font-medium hover:bg-warning/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  Open {m} to everyone in the company
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <SetupTableCard
           state={owd.state}
           isEmpty={owd.rows.length === 0}
           emptyIcon={Share2}
           emptyTitle="No org-wide defaults set"
-          emptyHint="Without a default, records in a module are visible per the base RBAC rules."
+          emptyHint="Every module is currently private: only owners, admins and people a record has been shared with can see it."
         >
           <table className="w-full text-sm">
             <thead>

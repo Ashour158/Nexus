@@ -22,6 +22,11 @@ import Fastify, { type FastifyInstance } from 'fastify';
 // looked exactly like a product serialiser defect, so it is spelled out.
 vi.mock('../../services/crm-service/src/lib/access-context.js', () => ({
   buildReadAccessContext: async () => ({ unrestricted: true }),
+  // The list path resolves the caller's reporting sub-tree for sharing's
+  // hierarchy branch. Without this the mock hands the route `undefined` where a
+  // function belongs, and the failure reads as a 500 from the list endpoint
+  // rather than as a mock that fell behind the module it stands in for.
+  resolveSubordinateIds: async () => new Set<string>(),
 }));
 vi.mock('../../services/crm-service/src/lib/sharing.js', () => ({
   canAccessRecord: async () => true,

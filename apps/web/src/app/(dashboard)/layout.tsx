@@ -5,6 +5,7 @@ import { FeedbackWidget } from '@/components/feedback-widget';
 import { HydrationGate } from '@/components/hydration-gate';
 import { AppShell } from '@/components/layout/app-shell';
 import { MaintenanceBanner } from '@/components/maintenance-banner';
+import { UnconfiguredSharingBanner } from '@/components/unconfigured-sharing-banner';
 import { QuickCreateFab } from '@/components/quick-create-fab';
 
 export default function DashboardLayout({
@@ -19,6 +20,7 @@ export default function DashboardLayout({
     <HydrationGate>
       <AppShell>
         <MaintenanceBanner />
+        <UnconfiguredSharingBanner />
         <AnalyticsProvider>
           <ErrorBoundary>{children}</ErrorBoundary>
         </AnalyticsProvider>

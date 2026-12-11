@@ -12,6 +12,7 @@ function mockPrisma() {
     contact: { count: vi.fn().mockResolvedValue(2), findMany: vi.fn().mockResolvedValue(CONTACT_ROWS), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     orgWideDefault: { findFirst: vi.fn().mockResolvedValue(null) },
     sharingRule: { findMany: vi.fn().mockResolvedValue([]) },
+    manualShare: { findMany: vi.fn().mockResolvedValue([]) },
     fieldPermission: { findMany: vi.fn().mockResolvedValue([]) },
     sharingConfig: { findFirst: vi.fn().mockResolvedValue(null) },
     $queryRaw: vi.fn().mockResolvedValue([]),

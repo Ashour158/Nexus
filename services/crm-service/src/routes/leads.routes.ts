@@ -22,7 +22,8 @@ import { createAttachmentsService } from '../services/attachments.service.js';
 import { getFieldHistory } from '../lib/field-history.js';
 import { uploadToStorage } from '../lib/storage.js';
 import { createSalesRecordsUseCase } from '../use-cases/sales-records.use-case.js';
-import { buildReadAccessContext } from '../lib/access-context.js';
+import { buildReadAccessContext, resolveSubordinateIds } from '../lib/access-context.js';
+import { canAccessRecord, filterReadableRecords } from '../lib/sharing.js';
 import { guardRecordWrite, partitionWritableRecords } from '../lib/record-write-guard.js';
 import { resolveAssignee } from '../lib/assignment.js';
 import { withIdempotency } from '../lib/idempotency.js';
@@ -145,7 +146,18 @@ export async function registerLeadsRoutes(
             { page: q.page, limit: q.limit, sortBy: q.sortBy, sortDir: q.sortDir },
             access
           );
-          return reply.send({ success: true, data: result });
+          // Record-level sharing (fail-closed): a lead OWD of PRIVATE restricts
+          // reads, not only writes. Writes were already guarded; reads were not,
+          // so an admin who tightened leads saw the setting do nothing.
+          const filtered = await filterReadableRecords(
+            prisma,
+            jwt.tenantId,
+            jwt,
+            'lead',
+            result.data as unknown as Record<string, unknown>[],
+            await resolveSubordinateIds(jwt, request.headers.authorization)
+          );
+          return reply.send({ success: true, data: { ...result, data: filtered } });
         }
       );
 
@@ -506,6 +518,17 @@ export async function registerLeadsRoutes(
           const jwt = request.user as JwtPayload;
           const access = await buildReadAccessContext(jwt, 'lead', request.headers.authorization);
           const lead = await leads.getLeadById(jwt.tenantId, id, access);
+          // Record-level sharing (fail-closed): deny read if not accessible.
+          if (lead) {
+            const allowed = await canAccessRecord(
+              prisma, jwt.tenantId, jwt, 'lead',
+              lead as unknown as Record<string, unknown>, 'read',
+              await resolveSubordinateIds(jwt, request.headers.authorization)
+            );
+            if (!allowed) {
+              return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'You do not have read access to this record', requestId: request.id } });
+            }
+          }
           return reply.send({ success: true, data: lead });
         }
       );

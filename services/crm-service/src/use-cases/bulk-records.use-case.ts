@@ -88,7 +88,18 @@ function actor(ctx: EngineContext) {
  */
 function jwtFromCtx(ctx: EngineContext): JwtPayload {
   const a = actor(ctx);
-  return { sub: a.userId, tenantId: a.tenantId, email: a.email ?? '', roles: a.roles ?? [] };
+  // Permissions travel with the actor and MUST travel with this payload too. The
+  // record-write guard resolves the caller's record scope from them; without them
+  // every record looked unscopable, which used to degrade silently to an
+  // owner-only check and now refuses the write outright. A bulk edit that drops
+  // every row is the same defect seen from the other side.
+  return {
+    sub: a.userId,
+    tenantId: a.tenantId,
+    email: a.email ?? '',
+    roles: a.roles ?? [],
+    permissions: a.permissions ?? [],
+  };
 }
 
 function requireManagerOrAdmin(ctx: EngineContext): void {

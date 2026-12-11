@@ -20,10 +20,10 @@ import { createAttachmentsService } from '../services/attachments.service.js';
 import { getFieldHistory } from '../lib/field-history.js';
 import { uploadToStorage } from '../lib/storage.js';
 import { createCustomerRecordsUseCase } from '../use-cases/customer-records.use-case.js';
-import { buildReadAccessContext } from '../lib/access-context.js';
+import { buildReadAccessContext, resolveSubordinateIds } from '../lib/access-context.js';
 import { interceptForReview } from '../lib/review-process.js';
 import { guardRecordWrite, partitionWritableRecords } from '../lib/record-write-guard.js';
-import { canAccessRecord, filterReadableRecords, isSharingConfigured } from '../lib/sharing.js';
+import { canAccessRecord, filterReadableRecords } from '../lib/sharing.js';
 import { withIdempotency } from '../lib/idempotency.js';
 import type { EngineContext } from '@nexus/domain-core';
 import { fileRecycleItem } from '../lib/internal-services.js';
@@ -140,13 +140,14 @@ export async function registerContactsRoutes(
             sortBy: q.sortBy,
             sortDir: q.sortDir,
           }, access);
-          // Record-level sharing (opt-in): drop rows the caller cannot read.
+          // Record-level sharing (fail-closed): drop rows the caller cannot read.
           const filtered = await filterReadableRecords(
             prisma,
             jwt.tenantId,
             jwt,
             'contact',
-            result.data as unknown as Record<string, unknown>[]
+            result.data as unknown as Record<string, unknown>[],
+            await resolveSubordinateIds(jwt, request.headers.authorization)
           );
           return reply.send({ success: true, data: { ...result, data: filtered } });
         }
@@ -465,9 +466,13 @@ export async function registerContactsRoutes(
           const jwt = request.user as JwtPayload;
           const access = await buildReadAccessContext(jwt, 'contact', request.headers.authorization);
           const contact = await contacts.getContactById(jwt.tenantId, id, access);
-          // Record-level sharing (opt-in): deny read if not accessible.
-          if (contact && (await isSharingConfigured(prisma, jwt.tenantId, 'contact'))) {
-            const allowed = await canAccessRecord(prisma, jwt.tenantId, jwt, 'contact', contact as unknown as Record<string, unknown>, 'read');
+          // Record-level sharing (fail-closed): deny read if not accessible.
+          if (contact) {
+            const allowed = await canAccessRecord(
+              prisma, jwt.tenantId, jwt, 'contact',
+              contact as unknown as Record<string, unknown>, 'read',
+              await resolveSubordinateIds(jwt, request.headers.authorization)
+            );
             if (!allowed) {
               return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'You do not have read access to this record', requestId: request.id } });
             }

@@ -65,11 +65,6 @@
       "reason": "Constructs its PrismaClient inline in src/index.ts with no tenant mechanism, and it persists raw OAuth tokens at rest, so it is the service where a tenant mistake and a secret mistake are the same row.",
       "converting": "Move the client into src/prisma.ts behind createTenantScopedClient, seed the preHandler, and bind the sync sweep. 18 files, 35 routes, 1 sweep."
     },
-    "finance-service": {
-      "class": "A",
-      "reason": "Uses createTenantPrismaExtension only, and it is the money path: quotes, invoices, payments and products, with 34 upstream references and 30 of them from the web app, so a tenant failure here is a customer seeing another customer's invoice or an empty billing screen.",
-      "converting": "Swap the extension for createTenantScopedClient, seed the preHandler, bind its 3 consumers, and move the 2 raw-query files onto the scoped client. 41 files. The highest value conversion in the fleet."
-    },
     "incentive-service": {
       "class": "C",
       "reason": "Constructs a bare PrismaClient with no tenant mechanism, so commission data is scoped only by whatever each query happens to remember.",

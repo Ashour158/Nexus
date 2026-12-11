@@ -292,7 +292,7 @@ jobs:
           PGPASSWORD: postgres
         run: |
           set -euo pipefail
-          for db in nexus_crm nexus_knowledge nexus_ticket nexus_isolation nexus_auth nexus_reporting; do
+          for db in nexus_crm nexus_knowledge nexus_ticket nexus_isolation nexus_auth nexus_reporting nexus_finance; do
             psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db" || true
           done
           # tests/tenant-isolation connects twice: once as the owner and once as
@@ -324,6 +324,12 @@ jobs:
             pnpm --filter @nexus/knowledge-service exec prisma db push --skip-generate
           TICKET_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_ticket" \
             pnpm --filter @nexus/ticket-service exec prisma db push --skip-generate
+          # The transactional-outbox suites write real Invoice, Payment and
+          # OutboxMessage rows inside a real transaction; a stub cannot fail the
+          # way a rollback does. Without a database they threw "FINANCE_TEST_
+          # DATABASE_URL is not set" and the whole job failed at that line.
+          FINANCE_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_finance" \
+            pnpm --filter @nexus/finance-service exec prisma db push --skip-generate
       - name: Apply the auth schema and its policies
         env:
           PGHOST: 127.0.0.1
@@ -405,9 +411,10 @@ jobs:
             [nexus_knowledge]="${NEXUS_TEST_KNOWLEDGE_DATABASE_URL:-}"
             [nexus_ticket]="${NEXUS_TEST_TICKET_DATABASE_URL:-}"
             [nexus_isolation]="${NEXUS_TEST_ISOLATION_DATABASE_URL:-}"
+            [nexus_finance]="${FINANCE_TEST_DATABASE_URL:-}"
           )
           missing=""
-          for db in nexus_auth nexus_crm nexus_knowledge nexus_ticket nexus_isolation; do
+          for db in nexus_auth nexus_crm nexus_knowledge nexus_ticket nexus_isolation nexus_finance; do
             url="${TEST_DB[$db]:-}"
             if [ -z "$url" ]; then
               missing="$missing $db(no URL for it)"
@@ -426,7 +433,9 @@ jobs:
           for var in NEXUS_TEST_ISOLATION_APP_DATABASE_URL \
                      AUTH_TEST_ISOLATION_APP_DATABASE_URL \
                      NEXUS_TEST_ISOLATION_APP_PASSWORD \
-                     CRM_REPORTING_TEST_URL; do
+                     CRM_REPORTING_TEST_URL \
+                     OUTBOX_TEST_DATABASE_URL \
+                     CRM_DATABASE_URL; do
             if [ -z "${!var:-}" ]; then
               missing="$missing $var(empty)"
             fi
@@ -435,7 +444,7 @@ jobs:
             echo "::error::the Tests job cannot see databases its suites need:$missing. Those suites skip themselves when a URL is missing, so this job would pass having tested less than it claims." >&2
             exit 1
           fi
-          echo "five databases configured and present: nexus_auth nexus_crm nexus_knowledge nexus_ticket nexus_isolation"
+          echo "six databases configured and present: nexus_auth nexus_crm nexus_knowledge nexus_ticket nexus_isolation nexus_finance"
           pnpm test
         env:
           NODE_ENV: test
@@ -455,6 +464,13 @@ jobs:
           # skips itself unless it is given a database it may write to, so this
           # is the whole fix: a database and the variable it reads.
           CRM_REPORTING_TEST_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_reporting
+          # The transactional-outbox suites landed in #176 and read names this
+          # job never set, so they threw instead of running and main has been red
+          # on them since. Same server, same credentials, three more names.
+          FINANCE_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_finance
+          FINANCE_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_finance
+          OUTBOX_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_crm
+          CRM_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_crm
       # The verification script is a gate only if something runs it. Its output
       # had only ever come from a machine where the packages were already built;
       # the build step above is what makes this a real step.

@@ -177,7 +177,10 @@ echo "=== Verifying health ==="
 sleep 8
 if [ -x scripts/prod/health-gate.sh ]; then
   # Same gate the deploy uses: container health + the public edge answering.
-  NEXUS_ENV_FILE="$ENV_FILE" bash scripts/prod/health-gate.sh --timeout 300 --env-file "$ENV_FILE"
+  # A rollback must not be reported as failed because this host has no domain, so
+  # the loopback check is asked for by name here and health-gate prints that it
+  # is loopback.
+  NEXUS_ENV_FILE="$ENV_FILE" bash scripts/prod/health-gate.sh --timeout 300 --env-file "$ENV_FILE" --local-edge
 elif [ -x scripts/health-check.sh ]; then
   sh scripts/health-check.sh
 else

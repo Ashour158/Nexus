@@ -8,6 +8,7 @@
 #   scripts/prod/health-gate.sh                  # wait up to 600s
 #   scripts/prod/health-gate.sh --timeout 300
 #   scripts/prod/health-gate.sh --services "auth-service web"
+#   scripts/prod/health-gate.sh --local-edge   # a drill: loopback only, and it says so
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,6 +18,11 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TIMEOUT=600
 ONLY=""
 EDGE_URL=""
+# Loopback is opt-in. It used to happen by itself whenever DOMAIN was empty,
+# which meant a host with no public name could report "the edge responds 200"
+# from a request that never left the box. The deploy's launch gate must not be
+# satisfiable that way; a drill asks for it and the output says which one ran.
+LOCAL_EDGE="${NEXUS_EDGE_LOCAL:-0}"
 
 usage() { sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
@@ -25,6 +31,7 @@ while [ "$#" -gt 0 ]; do
     --timeout) TIMEOUT="${2:-600}"; shift 2 ;;
     --services) ONLY="${2:-}"; shift 2 ;;
     --edge-url) EDGE_URL="${2:-}"; shift 2 ;;
+    --local-edge) LOCAL_EDGE=1; shift ;;
     --env-file) NEXUS_ENV_FILE="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1 (try --help)" ;;
@@ -133,13 +140,41 @@ fi
 
 # The container healthcheck proves each service answers /health on its own
 # loopback. This proves a real request gets through the public edge.
-if [ -z "$EDGE_URL" ]; then
-  DOMAIN_VALUE="$(dotenv_value DOMAIN "$NEXUS_ENV_FILE")"
-  case "$DOMAIN_VALUE" in
-    ""|CHANGE_ME*) EDGE_URL="http://127.0.0.1:3100/health" ;;
-    *) EDGE_URL="https://${DOMAIN_VALUE}/health" ;;
+#
+# resolve_edge_target prints the URL to request, or fails with why. It never
+# degrades to loopback on its own: with no domain configured there is no public
+# path to test, and reporting a pass from 127.0.0.1 would be a green line on the
+# one thing the launch is about.
+resolve_edge_target() {
+  if [ -n "$EDGE_URL" ]; then
+    printf '%s' "$EDGE_URL"
+    return 0
+  fi
+  local domain
+  domain="$(dotenv_value DOMAIN "$NEXUS_ENV_FILE")"
+  case "$domain" in
+    ""|CHANGE_ME*)
+      if [ "${LOCAL_EDGE:-0}" = "1" ]; then
+        printf '%s' "http://127.0.0.1:3100/health"
+        return 0
+      fi
+      printf 'DOMAIN is not configured in %s, so there is no public edge to test.\n' "$NEXUS_ENV_FILE" >&2
+      printf 'Refusing to call a loopback request a public-edge check. Set DOMAIN, pass --edge-url, or pass --local-edge (or NEXUS_EDGE_LOCAL=1) if this is a drill.\n' >&2
+      return 1
+      ;;
+    *) printf '%s' "https://${domain}/health"; return 0 ;;
   esac
+}
+
+if ! EDGE_URL="$(resolve_edge_target)"; then
+  fail "the public edge was NOT tested: no domain is configured for this host"
+  fail "the containers may be healthy, but nothing here proves a request reaches the edge"
+  exit 1
 fi
+case "$EDGE_URL" in
+  http://127.0.0.1:*|http://localhost:*)
+    warn "testing LOOPBACK ONLY at $EDGE_URL (local drill, not a public-edge result)" ;;
+esac
 
 edge_ok=0
 for i in 1 2 3 4 5 6 7 8 9 10; do

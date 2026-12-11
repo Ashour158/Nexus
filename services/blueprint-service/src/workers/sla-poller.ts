@@ -58,7 +58,7 @@ export async function startSlaPoller(
   const sweeper = await createCrossTenantClient(createClient, {
     purpose: SWEEP_PURPOSE,
     tables: [
-      { table: 'BlueprintRecordState', privileges: ['SELECT', 'UPDATE'], updateColumns: ['slaBreached', 'slaBreachedAt', 'updatedAt'] },
+      { table: 'BlueprintRecordState', privileges: ['SELECT'], updateColumns: ['slaBreached', 'slaBreachedAt', 'updatedAt'] },
       { table: 'BlueprintTransition', privileges: ['SELECT'] },
     ],
   });

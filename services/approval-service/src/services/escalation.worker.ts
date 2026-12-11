@@ -48,8 +48,8 @@ export async function startEscalationWorker(
   const sweeper = await createCrossTenantClient(createClient, {
     purpose: SWEEP_PURPOSE,
     tables: [
-      { table: 'ApprovalRequest', privileges: ['SELECT', 'UPDATE'], updateColumns: ['status', 'updatedAt'] },
-      { table: 'ApprovalStep', privileges: ['SELECT', 'UPDATE'], updateColumns: ['status'] },
+      { table: 'ApprovalRequest', privileges: ['SELECT'], updateColumns: ['status', 'updatedAt'] },
+      { table: 'ApprovalStep', privileges: ['SELECT'], updateColumns: ['status'] },
     ],
     log,
   });

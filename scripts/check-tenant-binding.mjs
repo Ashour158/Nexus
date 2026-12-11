@@ -139,8 +139,12 @@ function markers(files) {
 
 /** A1: the ORM extension is the mechanism this gate exists to retire. */
 function a1Extension(files) {
+  // Match the import, not the name. A file that mentions the old extension in a
+  // comment explaining what it replaced is not using it, and a check that fires on
+  // prose teaches the next person to delete the explanation.
+  const IMPORTS_EXTENSION = /import[^;]*\bcreateTenantPrismaExtension\b[^;]*from/;
   return files
-    .filter((file) => readFileSync(file, 'utf8').includes('createTenantPrismaExtension'))
+    .filter((file) => IMPORTS_EXTENSION.test(readFileSync(file, 'utf8')))
     .map((file) => relative(ROOT, file));
 }
 
@@ -181,13 +185,17 @@ function a6Wrapped(files) {
  */
 const CROSS_TENANT_CONSTRUCTION_SITES = [
   'services/blueprint-service/src/workers/sla-poller.ts',
+  'services/approval-service/src/services/escalation.worker.ts',
 ];
 
 function a7ConstructionSites(files) {
+  // Match the call, not the name, for the same reason A1 matches the import: a
+  // comment that names the accessor is documentation, not a construction site.
+  const CONSTRUCTS = /\bcreateCrossTenantClient\s*\(/;
   const offenders = [];
   for (const file of files) {
     const relativePath = relative(ROOT, file);
-    if (!readFileSync(file, 'utf8').includes('createCrossTenantClient')) continue;
+    if (!CONSTRUCTS.test(readFileSync(file, 'utf8'))) continue;
     if (CROSS_TENANT_CONSTRUCTION_SITES.includes(relativePath)) continue;
     offenders.push(relativePath);
   }

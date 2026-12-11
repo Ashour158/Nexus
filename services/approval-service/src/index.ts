@@ -3,7 +3,8 @@ import { startTracing } from '@nexus/service-utils/tracing';
 import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
 import { NexusProducer } from '@nexus/kafka';
-import { getPrisma } from './prisma.js';
+import { enterTenantScope } from '@nexus/service-utils';
+import { createApprovalClient, getHealthPrisma, getPrisma } from './prisma.js';
 import { registerPoliciesRoutes } from './routes/policies.routes.js';
 import { registerRequestsRoutes } from './routes/requests.routes.js';
 import { registerInternalApprovalRoutes } from './routes/internal.routes.js';
@@ -38,7 +39,21 @@ await app.register(rateLimit, {
     message: `Too many requests. Retry after ${context.after}.`,
   }),
 });
-registerHealthRoutes(app, 'approval-service', [() => checkDatabase(prisma)]);
+registerHealthRoutes(app, 'approval-service', [() => checkDatabase(getHealthPrisma())]);
+
+/**
+ * Bind the request's tenant for the tenant-bound client. `createService` has
+ * already verified the JWT and put the claims on `request.user`, so this reads a
+ * verified tenant and never a header. Registered before every route below: a
+ * Fastify hook does not reach handlers registered before it.
+ *
+ * A request with no verified user binds no scope, and its queries now refuse
+ * rather than running unscoped.
+ */
+app.addHook('preHandler', async (request) => {
+  const user = (request as unknown as { user?: { tenantId?: string; sub?: string } }).user;
+  if (user?.tenantId) enterTenantScope({ tenantId: user.tenantId, userId: user.sub });
+});
 app.setErrorHandler(globalErrorHandler);
 
 const gdprConsumer = await startGdprConsumer(prisma).catch((err) => {
@@ -48,11 +63,18 @@ const gdprConsumer = await startGdprConsumer(prisma).catch((err) => {
 
 await producer.connect().catch(() => undefined);
 
+// The escalation sweep reads across tenants, so it builds its own client from
+// SWEEPER_DATABASE_URL inside the worker. A service that cannot build it still
+// serves HTTP, but the failure is logged at error level with the reason: "nothing
+// escalates" is not a warning-shaped fact.
 let escalationWorker: { stop: () => void } | null = null;
 try {
-  escalationWorker = startEscalationWorker(prisma, producer);
+  escalationWorker = await startEscalationWorker(createApprovalClient, producer, app.log);
 } catch (err) {
-  console.warn('Escalation worker failed to start;', err);
+  app.log.error(
+    { err },
+    'Escalation worker NOT started: no cross-tenant access. Stale approvals will not be escalated until this is fixed.'
+  );
 }
 
 app.addHook('onClose', async () => {

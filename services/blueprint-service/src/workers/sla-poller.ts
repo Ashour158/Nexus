@@ -36,10 +36,29 @@ interface LoggerLike {
  * transition's `escalationConfig`. Everything is guarded so a single bad row can
  * never stop the loop.
  */
+/**
+ * What one sweep did, which has to distinguish three things a bare count cannot.
+ *
+ * A sweep that found nothing to do, a sweep that breached records, and a sweep
+ * that could not check because its own writes were refused are three different
+ * facts about the same night. Returning `breached` alone made the third
+ * indistinguishable from the first, and this sweep runs once a minute against a
+ * role whose grants are the whole control: a lost grant would have produced a
+ * clean-looking zero forever.
+ */
+export interface SlaSweepResult {
+  /** Rows the sweep read as due. */
+  scanned: number;
+  /** Rows it actually marked breached and emitted an event for. */
+  breached: number;
+  /** Rows it could not check or could not write. Non-zero means the sweep is broken. */
+  failed: number;
+}
+
 export interface SlaPoller {
   stop: () => void;
-  /** Run one sweep immediately (also used by tests). Returns rows breached. */
-  runOnce: () => Promise<number>;
+  /** Run one sweep immediately (also used by tests). */
+  runOnce: () => Promise<SlaSweepResult>;
 }
 
 const SWEEP_PURPOSE =
@@ -124,37 +143,52 @@ export async function startSlaPoller(
     return true;
   }
 
-  async function runOnce(): Promise<number> {
+  async function runOnce(): Promise<SlaSweepResult> {
     const due = await sweeper.blueprintRecordState.findMany({
       where: { slaBreached: false, slaDueAt: { not: null, lte: new Date() } },
       take: batchSize,
       orderBy: { slaDueAt: 'asc' },
     });
     let breached = 0;
+    let failed = 0;
     for (const row of due) {
       try {
         if (await processRow(row)) breached++;
       } catch (err) {
-        log.error({ err, id: row.id }, 'blueprint SLA row processing error (suppressed)');
+        // Counted, not just logged. A row that could not be checked is the
+        // difference between "no breaches" and "I could not look", and the caller
+        // has to be able to tell them apart without reading the log.
+        failed += 1;
+        log.error({ err, id: row.id }, 'blueprint SLA row could not be processed');
       }
     }
-    // One audit line per sweep, whether or not it found anything: the declared
-    // purpose travels with the result, so a reader of the logs can tell which
-    // sweep read across tenants and why.
-    log.info(
-      { purpose: SWEEP_PURPOSE, scanned: due.length, breached, intervalMs },
-      'blueprint SLA sweep completed (cross-tenant read)'
-    );
-    return breached;
+    return { scanned: due.length, breached, failed };
   }
 
   async function tick(): Promise<void> {
     if (running) return; // never overlap sweeps
     running = true;
     try {
-      await runOnce();
+      const result = await runOnce();
+      // One line per sweep carrying the declared purpose, so a reader can tell
+      // which cross-tenant read happened and why. The level carries the meaning:
+      // a sweep that could not check its records is an error even though it
+      // completed, and a sweep that found nothing is not.
+      if (result.failed > 0) {
+        log.error(
+          { purpose: SWEEP_PURPOSE, ...result, intervalMs },
+          'blueprint SLA sweep could not check every record it read (cross-tenant read)'
+        );
+      } else {
+        log.info(
+          { purpose: SWEEP_PURPOSE, ...result, intervalMs },
+          'blueprint SLA sweep completed (cross-tenant read)'
+        );
+      }
     } catch (err) {
-      log.error({ err }, 'blueprint SLA poller sweep error (suppressed)');
+      // The sweep could not even read its records. That is louder than a failed
+      // row, because it means the role or the connection is gone.
+      log.error({ err }, 'blueprint SLA poller could not run its sweep');
     } finally {
       running = false;
     }

@@ -42,8 +42,12 @@ interface Result {
 const results: Result[] = [];
 function record(name: string, ok: boolean, expected: string, actual: string): void {
   results.push({ name, ok, expected, actual });
+  // A pass prints what it saw, not only that it passed: a green with no values is
+  // a green nobody can audit.
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`);
-  if (!ok) {
+  if (ok) {
+    console.log(`       ${actual}`);
+  } else {
     console.log(`       expected: ${expected}`);
     console.log(`       actual:   ${actual}`);
   }
@@ -111,16 +115,16 @@ async function main(): Promise<void> {
     const log = recordingLogger();
     const poller = await startSlaPoller(prismaFactory, producer as never, log as never);
     poller.stop();
-    const count = await poller.runOnce();
+    const result = await poller.runOnce();
     const at = await breachedAt(admin, recordId);
     const event = producer.events.find(
       (e) => (e.message as { type?: string })?.type === 'blueprint.sla.breached'
     );
     record(
       'a record past its SLA is breached and emits blueprint.sla.breached',
-      count === 1 && at !== null && event !== undefined,
-      'runOnce() = 1, row marked breached with a timestamp, one blueprint.sla.breached event',
-      `runOnce() = ${count}, row breached = ${at !== null}, event = ${event !== undefined}`
+      result.breached === 1 && result.failed === 0 && at !== null && event !== undefined,
+      'breached = 1, failed = 0, row marked breached with a timestamp, one blueprint.sla.breached event',
+      `breached = ${result.breached}, failed = ${result.failed}, row breached = ${at !== null}, event = ${event !== undefined}`
     );
   }
 
@@ -132,13 +136,13 @@ async function main(): Promise<void> {
     const log = recordingLogger();
     const poller = await startSlaPoller(prismaFactory, producer as never, log as never);
     poller.stop();
-    const count = await poller.runOnce();
+    const result = await poller.runOnce();
     const at = await breachedAt(admin, recordId);
     record(
       'a record whose SLA has not elapsed is not breached',
-      at === null,
-      'row left unbreached',
-      `row breached = ${at !== null}, runOnce() = ${count}`
+      at === null && result.failed === 0,
+      'row left unbreached, and the sweep reports nothing failed',
+      `row breached = ${at !== null}, breached = ${result.breached}, failed = ${result.failed}`
     );
   }
 
@@ -180,9 +184,9 @@ async function main(): Promise<void> {
     );
 
     let threw: unknown = null;
-    let count = -1;
+    let result: { scanned: number; breached: number; failed: number } | null = null;
     try {
-      count = await poller.runOnce();
+      result = await poller.runOnce();
     } catch (err) {
       threw = err;
     }
@@ -193,16 +197,16 @@ async function main(): Promise<void> {
       (e) => (e.message as { type?: string })?.type === 'blueprint.sla.breached'
     );
 
-    // The finding, stated as an assertion about observable behaviour: the sweep
-    // must not report a clean run when it wrote nothing. If it does, this case
-    // fails and the reason is in the actual column.
-    const loud = threw !== null || count !== 0 || at !== null;
+    // The finding this case was written for: a sweep that could not write must
+    // report that it could not write. `failed` is the value that carries it; a
+    // bare breach count made this case indistinguishable from a quiet night.
+    const visible = result !== null && result.failed > 0;
     record(
       'a grant lost after startup is visible to the caller, not only to the log',
-      loud,
-      'runOnce throws, or reports a non-zero count, or the row is actually breached',
-      `threw = ${threw === null ? 'no' : 'yes'}, runOnce() = ${count}, row breached = ${at !== null}, ` +
-        `error log lines = ${errors.length}, event published = ${event !== undefined}`
+      visible,
+      'runOnce() reports failed > 0, so the caller can tell it apart from a night with no breaches',
+      `threw = ${threw === null ? 'no' : 'yes'}, runOnce() = ${result === null ? 'threw' : JSON.stringify(result)}, ` +
+        `row breached = ${at !== null}, error log lines = ${errors.length}, event published = ${event !== undefined}`
     );
 
     await admin.query(

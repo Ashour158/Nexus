@@ -33,6 +33,19 @@
  * `nexus_cross_tenant()` policies that read it were removed, because a setting
  * any application connection can set protects nothing.
  *
+ * WHAT THIS GUARD DOES NOT COVER, largest first
+ *   1. THE $transaction PATH, and it is bigger than the two gaps below together.
+ *      runTransaction hands the callback the real transaction client on purpose,
+ *      so `tx.<model>.write(...)` inside it never passes through this proxy. Counted
+ *      in this repository: 68 caller-managed transactions issuing 170 writes
+ *      through `tx.<model>` across 16 services - finance 8, crm 6, auth 3, ticket 3.
+ *      Those writes are protected by the RLS binding and the policy, which is real
+ *      at the `policies` posture and nothing at `role-only`. So the guard's coverage
+ *      is every write issued through the client's own delegates, NOT every write.
+ *   2. Deletes by id: a `delete` carries no payload to compare, so a foreign id
+ *      reaches the database and the policy is what refuses it.
+ *   3. Nested relation writes: see tenantIdsNamedIn above.
+ *
  * The function is still CREATED by infrastructure/postgres/migrations/20261210120000
  * and by ticket-service's 20261211090000, and DROPPED again by 20261211180000 and
  * ticket-service's 20261211181000 in the same deploy. A migration that defines
@@ -42,6 +55,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { runInAmbientTransaction } from '@nexus/shared-types';
+import { TenantMismatchError } from './errors.js';
 
 export interface TenantScope {
   tenantId: string;
@@ -139,6 +153,76 @@ const MODEL_OPERATIONS = new Set([
 
 /** Raw SQL entry points: wrapped as well, so raw queries cannot escape the session. */
 const RAW_OPERATIONS = new Set(['$queryRaw', '$queryRawUnsafe', '$executeRaw', '$executeRawUnsafe']);
+
+/**
+ * `updateMany` refuses a foreign tenant in `data` and never inspects `where`, and
+ * that asymmetry is deliberate: `data` is code's business, `where` is the policy's
+ * business. At the `role-only` posture an `updateMany` with a foreign `where`
+ * therefore still writes, because nothing in this process inspects it - the policy
+ * is what refuses it at `policies`.
+ *
+ * Operations whose arguments carry the row being written. A tenant named in one
+ * of these must be the bound tenant; see assertNoForeignTenant.
+ */
+const WRITE_OPERATIONS = new Set([
+  'create', 'createMany', 'createManyAndReturn', 'update', 'updateMany', 'upsert',
+]);
+
+/**
+ * Collect every `tenantId` a write payload names, one level deep.
+ *
+ * WHAT IS COVERED: `data` as an object (create/update/upsert) and as an array
+ * (createMany, createManyAndReturn) - the scalar fields at the top of `data`.
+ *
+ * WHAT IS NOT: every relation write. Prisma nests a relation write at least two
+ * levels below `data`, so `data: { contacts: { create: [{ tenantId }] } }` stops
+ * at `depth > 1` before the nested tenantId is ever read. An earlier version of
+ * this comment claimed one level covered "every shape the services use today" and
+ * offered that exact shape as the covered case; it was wrong, and a comment that
+ * overstates coverage is read by the next seat as a specification.
+ */
+function tenantIdsNamedIn(payload: unknown, out: string[] = [], depth = 0): string[] {
+  if (depth > 1 || payload === null || typeof payload !== 'object') return out;
+  if (Array.isArray(payload)) {
+    for (const item of payload) tenantIdsNamedIn(item, out, depth + 1);
+    return out;
+  }
+  const record = payload as Record<string, unknown>;
+  const named = record.tenantId;
+  if (typeof named === 'string' && named.length > 0) out.push(named);
+  for (const [key, value] of Object.entries(record)) {
+    if (key === 'tenantId') continue;
+    if (value !== null && typeof value === 'object') tenantIdsNamedIn(value, out, depth + 1);
+  }
+  return out;
+}
+
+/**
+ * Refuse a write whose payload names a tenant other than the bound one.
+ *
+ * The bound tenant is what the RLS session was set to; a payload naming anything
+ * else is a caller trying to write into another tenant's data. Correct writes -
+ * the payload naming the bound tenant, or naming none at all - are untouched.
+ */
+function assertNoForeignTenant(
+  modelName: string,
+  operation: string,
+  args: unknown[],
+  boundTenant: string
+): void {
+  const first = args[0];
+  if (!first || typeof first !== 'object') return;
+  const payload = first as Record<string, unknown>;
+  const candidates: unknown[] = [payload.data];
+  if (operation === 'upsert') candidates.push(payload.create, payload.update);
+  for (const candidate of candidates) {
+    for (const named of tenantIdsNamedIn(candidate)) {
+      if (named !== boundTenant) {
+        throw new TenantMismatchError(modelName, operation, named, boundTenant);
+      }
+    }
+  }
+}
 
 /** Everything else is passed straight through (`$connect`, `$disconnect`, `$extends`, ...). */
 export interface TenantScopedClientOptions {
@@ -249,7 +333,18 @@ export function createTenantScopedClient<T extends object>(
       get(target, prop, receiver) {
         const value = Reflect.get(target, prop, receiver);
         if (typeof prop === 'string' && typeof value === 'function' && MODEL_OPERATIONS.has(prop)) {
-          return (...args: unknown[]) => scoped(`${modelName}.${prop}`, (tx) => tx[modelName][prop](...args));
+          return (...args: unknown[]) => {
+            // A write that names a tenant other than the bound one is refused
+            // before the transaction opens. Binding the session variable does
+            // not stop it: the policy refuses such a row only on a database that
+            // has policies, so on a role-only database the row landed in
+            // whichever tenant the caller typed. See TenantMismatchError.
+            const ctx = storage.getStore();
+            if (ctx?.tenantId && WRITE_OPERATIONS.has(prop)) {
+              assertNoForeignTenant(modelName, prop, args, ctx.tenantId);
+            }
+            return scoped(`${modelName}.${prop}`, (tx) => tx[modelName][prop](...args));
+          };
         }
         return typeof value === 'function' ? value.bind(target) : value;
       },

@@ -51,6 +51,67 @@ function tenantUpdateWhere(id: string, ctx: GraphQLContext) {
   return { id };
 }
 
+/**
+ * The verified tenant, or a refusal.
+ *
+ * CadenceStep and StepExecution carry no tenantId column and are the two entries in
+ * this service's `skipModels`, so the Prisma tenant extension returns their calls
+ * untouched: no WHERE, no tenant, no throw. A top-level `findMany` on them returned
+ * every tenant's rows and `findUnique({ where: { id } })` returned any tenant's row
+ * by id. Until the service is converted to the tenant-scoped client (which binds
+ * app.current_tenant_id so the new derived policies actually fire), the read has to
+ * be filtered through the parent, and a request with no verified tenant has to be
+ * refused rather than filtered with nothing.
+ */
+function requireTenant(ctx: GraphQLContext): string {
+  if (typeof ctx.tenantId !== 'string' || ctx.tenantId.length === 0) {
+    throw new Error(
+      'refused: CadenceStep and StepExecution are only readable through their parent ' +
+        'and this request has no verified tenant to read through.'
+    );
+  }
+  return ctx.tenantId;
+}
+
+/** A CadenceStep filter that goes through the owning template's tenant. */
+function cadenceStepWhere(ctx: GraphQLContext, extra: Record<string, unknown> = {}) {
+  return { ...extra, cadence: { tenantId: requireTenant(ctx) } };
+}
+
+/** A StepExecution filter that goes through the owning enrollment's tenant. */
+function stepExecutionWhere(ctx: GraphQLContext, extra: Record<string, unknown> = {}) {
+  return { ...extra, enrollment: { tenantId: requireTenant(ctx) } };
+}
+
+/** Refuse a mutation on a child row the verified tenant cannot see. */
+async function requireVisibleCadenceStep(ctx: GraphQLContext, id: string) {
+  const row = await ctx.prisma.cadenceStep.findFirst({ where: cadenceStepWhere(ctx, { id }) });
+  if (!row) throw new Error('refused: no cadence step with that id in the verified tenant');
+  return row;
+}
+
+async function requireVisibleStepExecution(ctx: GraphQLContext, id: string) {
+  const row = await ctx.prisma.stepExecution.findFirst({ where: stepExecutionWhere(ctx, { id }) });
+  if (!row) throw new Error('refused: no step execution with that id in the verified tenant');
+  return row;
+}
+
+async function requireVisibleCadence(ctx: GraphQLContext, cadenceId: string) {
+  const parent = await ctx.prisma.cadenceTemplate.findFirst({
+    where: { id: cadenceId, tenantId: requireTenant(ctx) },
+  });
+  if (!parent) throw new Error('refused: no cadence template with that id in the verified tenant');
+  return parent;
+}
+
+async function requireVisibleEnrollment(ctx: GraphQLContext, enrollmentId: string) {
+  const parent = await ctx.prisma.cadenceEnrollment.findFirst({
+    where: { id: enrollmentId, tenantId: requireTenant(ctx) },
+  });
+  if (!parent) throw new Error('refused: no cadence enrollment with that id in the verified tenant');
+  return parent;
+}
+
 export const resolvers = {
   DateTime: DateTimeScalar,
   JSON: JSONScalar,
@@ -62,10 +123,10 @@ export const resolvers = {
       return ctx.prisma.cadenceTemplate.findFirst({ where: tenantFirstWhere(id, ctx) });
     },
     async cadenceSteps(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
-      return ctx.prisma.cadenceStep.findMany({ take: Math.min(limit, 100), skip: offset });
+      return ctx.prisma.cadenceStep.findMany({ where: cadenceStepWhere(ctx), take: Math.min(limit, 100), skip: offset });
     },
     async cadenceStep(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      return ctx.prisma.cadenceStep.findUnique({ where: { id } });
+      return ctx.prisma.cadenceStep.findFirst({ where: cadenceStepWhere(ctx, { id }) });
     },
     async cadenceEnrollments(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
       return ctx.prisma.cadenceEnrollment.findMany({ where: tenantListWhere(ctx), take: Math.min(limit, 100), skip: offset });
@@ -74,10 +135,10 @@ export const resolvers = {
       return ctx.prisma.cadenceEnrollment.findFirst({ where: tenantFirstWhere(id, ctx) });
     },
     async stepExecutions(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
-      return ctx.prisma.stepExecution.findMany({ take: Math.min(limit, 100), skip: offset });
+      return ctx.prisma.stepExecution.findMany({ where: stepExecutionWhere(ctx), take: Math.min(limit, 100), skip: offset });
     },
     async stepExecution(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      return ctx.prisma.stepExecution.findUnique({ where: { id } });
+      return ctx.prisma.stepExecution.findFirst({ where: stepExecutionWhere(ctx, { id }) });
     },
   },
   Mutation: {
@@ -92,12 +153,15 @@ export const resolvers = {
       return true;
     },
     async createCadenceStep(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
+      await requireVisibleCadence(ctx, String(input?.cadenceId ?? ''));
       return ctx.prisma.cadenceStep.create({ data: input });
     },
     async updateCadenceStep(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
+      await requireVisibleCadenceStep(ctx, id);
       return ctx.prisma.cadenceStep.update({ where: { id }, data: input });
     },
     async deleteCadenceStep(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
+      await requireVisibleCadenceStep(ctx, id);
       await ctx.prisma.cadenceStep.delete({ where: { id } });
       return true;
     },
@@ -112,12 +176,15 @@ export const resolvers = {
       return true;
     },
     async createStepExecution(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
+      await requireVisibleEnrollment(ctx, String(input?.enrollmentId ?? ''));
       return ctx.prisma.stepExecution.create({ data: input });
     },
     async updateStepExecution(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
+      await requireVisibleStepExecution(ctx, id);
       return ctx.prisma.stepExecution.update({ where: { id }, data: input });
     },
     async deleteStepExecution(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
+      await requireVisibleStepExecution(ctx, id);
       await ctx.prisma.stepExecution.delete({ where: { id } });
       return true;
     },

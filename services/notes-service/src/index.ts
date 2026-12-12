@@ -9,7 +9,7 @@ import {
 } from '@nexus/service-utils';
 import { startTracing } from '@nexus/service-utils/tracing';
 import { NexusProducer } from '@nexus/kafka';
-import { createNotesPrisma } from './prisma.js';
+import { createNotesPrisma, getPingClient } from './prisma.js';
 import { registerRoutes } from './routes/index.js';
 
 const env = requireEnv(['NOTES_DATABASE_URL', 'JWT_SECRET']);
@@ -49,7 +49,7 @@ app.addHook('preHandler', async (request) => {
   }
 });
 
-registerHealthRoutes(app, 'notes-service', [() => checkDatabase(prisma as any)]);
+registerHealthRoutes(app, 'notes-service', [() => checkDatabase(getPingClient())]);
 
 // Kafka producer for @mention notifications on NOTIFICATIONS topic. Best-effort:
 // if Kafka is unavailable the service still boots and note writes still work —

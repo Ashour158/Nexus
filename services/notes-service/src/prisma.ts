@@ -110,3 +110,19 @@ export function createNotesPrisma(createBase: () => any = defaultCreateBase) {
 }
 
 export type NotesPrisma = ReturnType<typeof createNotesPrisma>;
+
+/**
+ * A plain client for the health probe.
+ *
+ * `checkDatabase` runs `SELECT 1` with no tenant, which the scoped client refuses by
+ * design; handing the probe the scoped client reports the database down on a healthy
+ * service. The probe reads nothing, so it needs no tenant.
+ */
+let pingClient: any = null;
+
+export function getPingClient() {
+  if (!pingClient) {
+    pingClient = defaultCreateBase();
+  }
+  return pingClient;
+}

@@ -17,7 +17,6 @@ export const envSchema = z.object({
   AUTH_DATABASE_URL: z.string().url().optional(),
   CRM_DATABASE_URL: z.string().url().optional(),
   APPROVAL_DATABASE_URL: z.string().url().optional(),
-  ANALYTICS_DATABASE_URL: z.string().url().optional(),
   INTEGRATION_DATABASE_URL: z.string().url().optional(),
   REPORTING_DATABASE_URL: z.string().url().optional(),
   TERRITORY_DATABASE_URL: z.string().url().optional(),
@@ -55,15 +54,23 @@ export interface ServiceConfig {
  * failing on a database that has no outbox table at all. `leads` is likewise not
  * a separate database - leads are crm-service rows on `nexus_crm`.
  *
+ * `analytics` is not here either, and it was: `nexus_analytics` names the
+ * ClickHouse database (`CLICKHOUSE_DB` in docker-compose.yml, and
+ * analytics-service queries `nexus_analytics.revenue` there), not a Postgres one.
+ * Postgres happens to have an empty database of the same name from init.sql, so
+ * the relay polled it for an `OutboxMessage` table that nothing ever created and
+ * reported 503 forever. analytics-service has no Prisma schema and no database
+ * client at all; it consumes events and writes to ClickHouse.
+ *
  * Adding a service here is a promise that its database exists and has the outbox
- * table; `config.test.ts` checks each name against `services/` so a deleted
- * service cannot linger as a phantom entry again.
+ * table; `config.test.ts` now checks each name against that service's
+ * `prisma/schema.prisma` for `model OutboxMessage`, not just for a directory, so a
+ * service that exists but has no outbox table cannot linger here again.
  */
 const serviceDbKeys: Array<{ name: string; envKey: keyof Env }> = [
   { name: 'auth', envKey: 'AUTH_DATABASE_URL' },
   { name: 'crm', envKey: 'CRM_DATABASE_URL' },
   { name: 'approval', envKey: 'APPROVAL_DATABASE_URL' },
-  { name: 'analytics', envKey: 'ANALYTICS_DATABASE_URL' },
   { name: 'integration', envKey: 'INTEGRATION_DATABASE_URL' },
   { name: 'reporting', envKey: 'REPORTING_DATABASE_URL' },
   { name: 'territory', envKey: 'TERRITORY_DATABASE_URL' },

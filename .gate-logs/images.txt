@@ -1,0 +1,4 @@
+service	image	digest	image_id
+analytics-service	-	-	-
+keycloak	-	-	-
+opensearch	-	-	-

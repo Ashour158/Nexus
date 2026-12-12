@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getServiceConfigs, type Env } from '../config.js';
@@ -45,7 +45,6 @@ describe('getServiceConfigs', () => {
       AUTH_DATABASE_URL: url('nexus_auth'),
       CRM_DATABASE_URL: url('nexus_crm'),
       APPROVAL_DATABASE_URL: url('nexus_approval'),
-      ANALYTICS_DATABASE_URL: url('nexus_analytics'),
       INTEGRATION_DATABASE_URL: url('nexus_integration'),
       REPORTING_DATABASE_URL: url('nexus_reporting'),
       TERRITORY_DATABASE_URL: url('nexus_territory'),
@@ -63,11 +62,24 @@ describe('getServiceConfigs', () => {
     });
 
     const configs = getServiceConfigs(everything);
-    expect(configs.length).toBe(18);
+    expect(configs.length).toBe(17);
 
     const phantom = configs
       .map((c) => c.name)
       .filter((name) => !existsSync(resolve(SERVICES_DIR, `${name}-service`)));
     expect(phantom).toEqual([]);
+
+    // A directory is not a table. `analytics` passed the check above for months
+    // while pointing at a ClickHouse database name that Postgres also happened to
+    // have, empty: the relay polled a database with no outbox table and reported
+    // 503 forever. The promise in config.ts is that the service has the outbox
+    // table, so the check is on the model.
+    const noOutboxModel = configs
+      .map((c) => c.name)
+      .filter((name) => {
+        const schema = resolve(SERVICES_DIR, `${name}-service`, 'prisma/schema.prisma');
+        return !existsSync(schema) || !/^model OutboxMessage\b/m.test(readFileSync(schema, 'utf8'));
+      });
+    expect(noOutboxModel).toEqual([]);
   });
 });

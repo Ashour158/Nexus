@@ -162,6 +162,12 @@ RELAY_MIGRATIONS=("$MIGRATIONS_DIR"/20261210120300_relay_role.sql "$MIGRATIONS_D
 # INSTALL_ROLE would mean a deployment on the policies posture never creates the
 # role the sweep needs, which is precisely the failure this guard exists to stop.
 # If you are here because the name says role, read this paragraph first.
+# The session functions, first and alone. They carry no table dependency, so they
+# can run on a schema with no tables - which is what a fresh host has when its
+# service migrations run. A service migration that writes its own policy references
+# these two functions (approval-service's ApprovalStep policy is the first), so they
+# must exist before `prisma migrate deploy`, not after it.
+INSTALL_FUNCTIONS=("$MIGRATIONS_DIR"/20261210110000_tenant_functions.sql)
 INSTALL_COMMON=("$MIGRATIONS_DIR"/20261210120000_tenant_isolation_rls.sql \
                 "$MIGRATIONS_DIR"/20261210120100_audit_log_immutability.sql \
                 "$MIGRATIONS_DIR"/20261212000000_sweeper_role.sql)
@@ -177,7 +183,7 @@ if [ "${#TIGHTEN[@]}" -gt 1 ]; then
   mapfile -t TIGHTEN < <(printf '%s\n' "${TIGHTEN[@]}" | sort)
 fi
 
-KNOWN=("${INSTALL_COMMON[@]}" "${INSTALL_ROLE[@]}" "${RELAY_MIGRATIONS[@]}")
+KNOWN=("${INSTALL_FUNCTIONS[@]}" "${INSTALL_COMMON[@]}" "${INSTALL_ROLE[@]}" "${RELAY_MIGRATIONS[@]}")
 [ "${#TIGHTEN[@]}" -gt 0 ] && KNOWN+=("${TIGHTEN[@]}")
 for candidate in "$MIGRATIONS_DIR"/*.sql; do
   [ -f "$candidate" ] || continue
@@ -215,14 +221,14 @@ migrations_for() {
         # The role and its grants, and nothing else. No policies, and no audit
         # trigger: the point of this mode is a working application role with no
         # database-level isolation installed by this run.
-        list=("${INSTALL_ROLE[@]}" "${RELAY_MIGRATIONS[@]}")
+        list=("${INSTALL_FUNCTIONS[@]}" "${INSTALL_ROLE[@]}" "${RELAY_MIGRATIONS[@]}")
         ;;
       *)
-        list=("${INSTALL_COMMON[@]}" "${INSTALL_ROLE[@]}" "${RELAY_MIGRATIONS[@]}")
+        list=("${INSTALL_FUNCTIONS[@]}" "${INSTALL_COMMON[@]}" "${INSTALL_ROLE[@]}" "${RELAY_MIGRATIONS[@]}")
         ;;
     esac
   else
-    list=("${INSTALL_COMMON[@]}")
+    list=("${INSTALL_FUNCTIONS[@]}" "${INSTALL_COMMON[@]}")
   fi
   # TIGHTEN runs last in every posture that runs anything, --skip-role included:
   # a tightening skipped in the mode you actually use is a tightening that did not

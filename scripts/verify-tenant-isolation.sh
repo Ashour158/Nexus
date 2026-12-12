@@ -91,6 +91,11 @@ AUTH_APP_URL="$(printf '%s' "$APP_URL" | sed -E 's#/[^/]+$##')/${AUTH_DB}"
 say "loading the ticket schema into ${DB} and installing the platform policies"
 TICKET_DATABASE_URL="$DB_URL" $PRISMA migrate deploy --schema services/ticket-service/prisma/schema.prisma >/dev/null
 require_tables "$DB_URL" "ticket schema" "$TICKET_TABLES"
+# The session functions first: the isolation migration asserts they exist rather
+# than creating them, because it refuses to run on a schema with no tables and so
+# can never be the thing that provides them. Same file and same order as
+# apply-rls.sh and migrate-all.sh.
+psql "$DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210110000_tenant_functions.sql >/dev/null
 psql "$DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
 # The removal migration follows immediately, because the line above installs the
 # cross-tenant disjunct into every policy it creates and this one takes it out.
@@ -103,6 +108,11 @@ say "loading the auth schema into ${AUTH_DB} and installing the platform policie
 # the chain now applies from empty, which is also what the harness proves.
 AUTH_DATABASE_URL="$AUTH_DB_URL" $PRISMA migrate deploy --schema services/auth-service/prisma/schema.prisma >/dev/null
 require_tables "$AUTH_DB_URL" "auth schema" "$AUTH_TABLES"
+# The session functions first: the isolation migration asserts they exist rather
+# than creating them, because it refuses to run on a schema with no tables and so
+# can never be the thing that provides them. Same file and same order as
+# apply-rls.sh and migrate-all.sh.
+psql "$AUTH_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210110000_tenant_functions.sql >/dev/null
 psql "$AUTH_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
 # The removal migration follows immediately, because the line above installs the
 # cross-tenant disjunct into every policy it creates and this one takes it out.
@@ -174,6 +184,11 @@ CRM_DB_URL="${ADMIN_URL%/*}/${CRM_DB}"
 CRM_APP_URL="$(printf '%s' "$APP_URL" | sed -E 's#/[^/]+$##')/${CRM_DB}"
 CRM_DATABASE_URL="$CRM_DB_URL" $PRISMA migrate deploy --schema services/crm-service/prisma/schema.prisma >/dev/null
 require_tables "$CRM_DB_URL" "crm schema" "$CRM_TABLES"
+# The session functions first: the isolation migration asserts they exist rather
+# than creating them, because it refuses to run on a schema with no tables and so
+# can never be the thing that provides them. Same file and same order as
+# apply-rls.sh and migrate-all.sh.
+psql "$CRM_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210110000_tenant_functions.sql >/dev/null
 psql "$CRM_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
 psql "$CRM_DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
 GRANT USAGE ON SCHEMA public TO ${APP_ROLE};
@@ -192,6 +207,11 @@ QUOTES_APP_URL="$(printf '%s' "$APP_URL" | sed -E 's#/[^/]+$##')/${QUOTES_DB}"
 # and a deploy against a fresh database picks a fight about which one is history.
 psql "$QUOTES_DB_URL" -q -v ON_ERROR_STOP=1 -f services/quotes-service/prisma/migrations/00000000000000_init/migration.sql >/dev/null
 psql "$QUOTES_DB_URL" -q -v ON_ERROR_STOP=1 -f services/quotes-service/prisma/migrations/20261212091000_nexus_active_tenants/migration.sql >/dev/null
+# The session functions first: the isolation migration asserts they exist rather
+# than creating them, because it refuses to run on a schema with no tables and so
+# can never be the thing that provides them. Same file and same order as
+# apply-rls.sh and migrate-all.sh.
+psql "$QUOTES_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210110000_tenant_functions.sql >/dev/null
 psql "$QUOTES_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
 psql "$QUOTES_DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
 GRANT USAGE ON SCHEMA public TO ${APP_ROLE};

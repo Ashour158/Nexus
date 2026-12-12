@@ -361,6 +361,13 @@ jobs:
           # auth is applied with migrate deploy rather than db push, because its
           # row level security policies live in the migration chain. db push
           # would create the tables and silently leave the boundary untested.
+          #
+          # The session functions go in first. Two of auth's own migrations write
+          # policies that name nexus_current_tenant(), and those run inside migrate
+          # deploy - which on a fresh database is before any posture. Same file and
+          # order as scripts/migrate-all.sh.
+          psql -v ON_ERROR_STOP=1 -d nexus_auth \
+            -f infrastructure/postgres/migrations/20261210110000_tenant_functions.sql >/dev/null
           AUTH_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_auth" \
             pnpm --filter @nexus/auth-service exec prisma migrate deploy
       - name: Apply tenant isolation to the auth database
@@ -524,6 +531,14 @@ jobs:
           set -euo pipefail
           for db in nexus_e2e_crm nexus_e2e_finance nexus_e2e_approval; do
             psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db" || true
+          done
+          # The tenant session functions go in before any service migration, the
+          # same file and the same order scripts/migrate-all.sh uses. approval's
+          # migration chain writes a policy that names both of them, so without this
+          # the walk dies at 42883 on a fresh database - which is exactly what it did.
+          for db in nexus_e2e_crm nexus_e2e_finance nexus_e2e_approval; do
+            psql -v ON_ERROR_STOP=1 -d "$db" \
+              -f infrastructure/postgres/migrations/20261210110000_tenant_functions.sql >/dev/null
           done
           # Each service's own migration chain, not db push: the walk should run
           # the schema a deploy would create, policies and all.

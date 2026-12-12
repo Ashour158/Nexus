@@ -30,6 +30,61 @@ interface LevelStep {
 type LevelOutcome = 'PENDING' | 'SATISFIED' | 'FAILED';
 
 /**
+ * The escalation sweep's body, taking its client as a parameter.
+ *
+ * It runs on a different client from everything else in this service: the sweep
+ * reads across tenants, so the worker hands it a cross-tenant client while the
+ * request path hands it the bound one. Extracted rather than duplicated so the two
+ * cannot drift apart in what they escalate.
+ */
+export type EscalationClient = Pick<ApprovalPrisma, 'approvalRequest' | 'approvalStep' | '$transaction'>;
+
+export async function escalatePendingRequests(
+  client: EscalationClient,
+  producer: NexusProducer,
+  olderThan: Date
+): Promise<number> {
+  const stale = await client.approvalRequest.findMany({
+    where: { status: 'PENDING', createdAt: { lt: olderThan } },
+    include: { steps: true },
+    take: 100,
+  });
+  let escalated = 0;
+  for (const req of stale) {
+    try {
+      await client.$transaction([
+        client.approvalStep.updateMany({
+          where: { requestId: req.id, status: 'PENDING' },
+          data: { status: 'SKIPPED' },
+        }),
+        client.approvalRequest.update({
+          where: { id: req.id },
+          data: { status: 'ESCALATED' },
+        }),
+      ]);
+      escalated += 1;
+      try {
+        await producer.publish(TOPICS.WORKFLOWS, {
+          type: 'approval.request.escalated',
+          tenantId: req.tenantId,
+          payload: {
+            requestId: req.id,
+            module: req.module,
+            recordId: req.recordId,
+            currentStep: req.currentStep,
+          },
+        });
+      } catch {
+        /* Kafka hiccup — status already persisted, ignore */
+      }
+    } catch {
+      /* DB hiccup on one request — continue with the rest */
+    }
+  }
+  return escalated;
+}
+
+/**
  * Normalize a level's quorum config from its steps. All steps at an order share
  * the same config; we read it from the first step and coerce to safe values.
  * ALL   => every step must be APPROVED.
@@ -526,44 +581,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
      * swallowed. Returns the number of requests escalated.
      */
     async escalatePending(olderThan: Date): Promise<number> {
-      const stale = await prisma.approvalRequest.findMany({
-        where: { status: 'PENDING', createdAt: { lt: olderThan } },
-        include: { steps: true },
-        take: 100,
-      });
-      let escalated = 0;
-      for (const req of stale) {
-        try {
-          await prisma.$transaction([
-            prisma.approvalStep.updateMany({
-              where: { requestId: req.id, status: 'PENDING' },
-              data: { status: 'SKIPPED' },
-            }),
-            prisma.approvalRequest.update({
-              where: { id: req.id },
-              data: { status: 'ESCALATED' },
-            }),
-          ]);
-          escalated += 1;
-          try {
-            await producer.publish(TOPICS.WORKFLOWS, {
-              type: 'approval.request.escalated',
-              tenantId: req.tenantId,
-              payload: {
-                requestId: req.id,
-                module: req.module,
-                recordId: req.recordId,
-                currentStep: req.currentStep,
-              },
-            });
-          } catch {
-            /* Kafka hiccup — status already persisted, ignore */
-          }
-        } catch {
-          /* DB hiccup on one request — continue with the rest */
-        }
-      }
-      return escalated;
+      return escalatePendingRequests(prisma, producer, olderThan);
     },
 
     async cancel(

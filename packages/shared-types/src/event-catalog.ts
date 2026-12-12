@@ -74,6 +74,12 @@ export const EVENT_CONTRACTS = {
   'blueprint.sla.breached': { type: 'blueprint.sla.breached', topics: ['nexus.blueprint.events'], version: 1, payload: 'envelope' },
   'blueprint.stage.notification': { type: 'blueprint.stage.notification', topics: ['nexus.platform.notifications'], version: 1, payload: 'envelope' },
   'blueprint.stage.upserted': { type: 'blueprint.stage.upserted', topics: ['nexus.blueprint.events'], version: 1, payload: 'typed' },
+  // Envelope, not typed: the payload is emitted per tenant and carries the tenant and
+  // the reason the sweep could not check it, but its fields are not frozen yet. Listed
+  // here rather than only in docs/EVENTS.md because the catalogue is what the repo
+  // treats as "this event type exists" - a published type missing from it makes
+  // isKnownEventType() answer no for an event this service really sends.
+  'blueprint.sweep.degraded': { type: 'blueprint.sweep.degraded', topics: ['nexus.blueprint.events'], version: 1, payload: 'envelope' },
   'blueprint.transition.completed': { type: 'blueprint.transition.completed', topics: ['nexus.blueprint.events'], version: 1, payload: 'envelope' },
   'blueprint.transition.created': { type: 'blueprint.transition.created', topics: ['nexus.blueprint.events'], version: 1, payload: 'envelope' },
   'blueprint.transition.function': { type: 'blueprint.transition.function', topics: ['nexus.blueprint.events'], version: 1, payload: 'envelope' },

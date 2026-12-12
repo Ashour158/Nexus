@@ -2,6 +2,7 @@ import { NexusConsumer, NexusProducer, TOPICS } from '@nexus/kafka';
 import type { EngineContext } from '@nexus/domain-core';
 import { BusinessRuleError, ValidationError } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
+import { withEventTenant } from './tenant-binding.js';
 import { CpqPricingEngine } from '../cpq/pricing-engine.js';
 import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
 import { createQuotesService } from '../services/quotes.service.js';
@@ -461,17 +462,32 @@ export async function startAutoQuoteConsumer(
     payload: event.payload as Record<string, unknown>,
   });
 
+  // Each handler runs with the event's tenant bound to the session. `toEvent` is
+  // called once per event, outside the binding, because it only reshapes the
+  // message; everything that touches the database happens inside.
   consumer.on('deal.stage_changed', async (event) => {
-    await handleAutoQuoteDealStageChanged(prisma, log, toEvent(event), authority, options);
+    const evt = toEvent(event);
+    await withEventTenant(evt.tenantId, 'deal.stage_changed', log, () =>
+      handleAutoQuoteDealStageChanged(prisma, log, evt, authority, options)
+    );
   });
   consumer.on('deal.created', async (event) => {
-    await handleAutoQuoteDealCreated(prisma, log, toEvent(event), authority, options);
+    const evt = toEvent(event);
+    await withEventTenant(evt.tenantId, 'deal.created', log, () =>
+      handleAutoQuoteDealCreated(prisma, log, evt, authority, options)
+    );
   });
   consumer.on('rfq.created', async (event) => {
-    await handleAutoQuoteRfqReceived(prisma, log, toEvent(event), authority, options);
+    const evt = toEvent(event);
+    await withEventTenant(evt.tenantId, 'rfq.created', log, () =>
+      handleAutoQuoteRfqReceived(prisma, log, evt, authority, options)
+    );
   });
   consumer.on('quote.discount_request.created', async (event) => {
-    await handleAutoQuoteDiscountRequested(prisma, log, toEvent(event), authority, options);
+    const evt = toEvent(event);
+    await withEventTenant(evt.tenantId, 'quote.discount_request.created', log, () =>
+      handleAutoQuoteDiscountRequested(prisma, log, evt, authority, options)
+    );
   });
 
   // NOTE: the `quote_expiring` trigger is intentionally not wired here — it is a

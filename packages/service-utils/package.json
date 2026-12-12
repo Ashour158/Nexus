@@ -26,6 +26,14 @@
       "import": "./dist/prisma-tenant.js",
       "types": "./dist/prisma-tenant.d.ts"
     },
+    "./cross-tenant": {
+      "import": "./dist/cross-tenant.js",
+      "types": "./dist/cross-tenant.d.ts"
+    },
+    "./sweep-result": {
+      "import": "./dist/sweep-result.js",
+      "types": "./dist/sweep-result.d.ts"
+    },
     "./testing": {
       "import": "./dist/testing/pinned-lookup-contract.js",
       "types": "./dist/testing/pinned-lookup-contract.d.ts"

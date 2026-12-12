@@ -40,6 +40,25 @@ export {
   rawClientOf,
 } from './tenant-scope.js';
 
+// The one way a sweep reads across tenants: a role-bound client with a required
+// purpose and a startup grant check. Branded, so it cannot be passed where a
+// tenant-scoped client is expected.
+export {
+  CrossTenantConfigError,
+  createCrossTenantClient,
+  type CrossTenantClient,
+  type CrossTenantOptions,
+  type CrossTenantPrisma,
+  type CrossTenantTable,
+} from './cross-tenant.js';
+export {
+  SweepRun,
+  isClean,
+  type SweepStatus,
+  type SweepCapability,
+  type SweepOutcome,
+} from './sweep-result.js';
+
 // Service-to-service calls. These go to /api/v1/internal/* with x-service-token
 // rather than minting a user JWT, so they cannot launder permissions no human
 // granted; see internal-client.ts.

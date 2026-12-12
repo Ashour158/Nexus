@@ -2,6 +2,7 @@ import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { NexusProducer } from '@nexus/kafka';
 import type { EngineContext } from '@nexus/domain-core';
 import type { FinancePrisma } from '../prisma.js';
+import { withEventTenant } from './tenant-binding.js';
 import { CpqPricingEngine } from '../cpq/pricing-engine.js';
 import { checkDiscountApproval } from '../lib/discount-approval.js';
 import { createDiscountRequestsService } from '../services/discount-requests.service.js';
@@ -165,15 +166,27 @@ export async function startApprovalConsumer(
 ): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('finance-service.approval');
 
-  consumer.on('approval.request.approved', async (event) => handleApprovalApproved(prisma, log, {
-    tenantId: event.tenantId,
-    payload: event.payload as Record<string, unknown>,
-  }, producer));
+  consumer.on('approval.request.approved', async (event) =>
+    withEventTenant(event.tenantId, 'approval.request.approved', log, () =>
+      handleApprovalApproved(
+        prisma,
+        log,
+        { tenantId: event.tenantId, payload: event.payload as Record<string, unknown> },
+        producer
+      )
+    )
+  );
 
-  consumer.on('approval.request.rejected', async (event) => handleApprovalRejected(prisma, log, {
-    tenantId: event.tenantId,
-    payload: event.payload as Record<string, unknown>,
-  }, producer));
+  consumer.on('approval.request.rejected', async (event) =>
+    withEventTenant(event.tenantId, 'approval.request.rejected', log, () =>
+      handleApprovalRejected(
+        prisma,
+        log,
+        { tenantId: event.tenantId, payload: event.payload as Record<string, unknown> },
+        producer
+      )
+    )
+  );
 
   await consumer.subscribe([TOPICS.WORKFLOWS]);
   await consumer.start();

@@ -1,6 +1,7 @@
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { NexusProducer } from '@nexus/kafka';
 import type { BlueprintPrisma } from '../prisma.js';
+import { runInTenantScope } from '../request-context.js';
 import { executeEntryActions, type StageEntryContext } from '../services/stage-actions.service.js';
 
 interface LoggerLike {
@@ -54,39 +55,46 @@ export async function handleDealStageChanged(
       return;
     }
 
-    // The event carries no pipelineId today, so resolve the stage by
-    // (tenant, stageId). If a pipelineId is present we narrow via the parent
-    // playbook. Explicit tenantId in the where clause guards against the
-    // consumer running outside a request-scoped tenant context.
-    const stages = await prisma.playbookStage.findMany({
-      where: {
+    // A Kafka consumer has no request scope, so the tenant comes from the event
+    // and is bound explicitly. `runInTenantScope` is what makes the scoped client
+    // usable here at all: without it the client throws rather than reading across
+    // tenants, which is the behaviour we want if this binding is ever dropped.
+    // The where clauses keep their explicit `tenantId` as well, so the row filter
+    // and the policy agree.
+    await runInTenantScope({ tenantId }, async () => {
+      // The event carries no pipelineId today, so resolve the stage by
+      // (tenant, stageId). If a pipelineId is present we narrow via the parent
+      // playbook.
+      const stages = await prisma.playbookStage.findMany({
+        where: {
+          tenantId,
+          stageId: newStageId,
+          ...(pipelineId ? { playbook: { pipelineId, isActive: true } } : {}),
+        },
+      });
+
+      if (stages.length === 0) {
+        log.info({ tenantId, dealId, newStageId }, 'blueprint stage-entry: no matching playbook stage');
+        return;
+      }
+
+      const ctx: StageEntryContext = {
         tenantId,
-        stageId: newStageId,
-        ...(pipelineId ? { playbook: { pipelineId, isActive: true } } : {}),
-      },
+        dealId,
+        newStageId,
+        ownerId: str(payload.ownerId),
+        amount: num(payload.amount),
+        correlationId: event.correlationId,
+      };
+
+      for (const stage of stages) {
+        const count = await executeEntryActions(stage.entryActions, ctx, producer, log);
+        log.info(
+          { tenantId, dealId, stageId: stage.id, actions: count },
+          'blueprint executed stage entry actions'
+        );
+      }
     });
-
-    if (stages.length === 0) {
-      log.info({ tenantId, dealId, newStageId }, 'blueprint stage-entry: no matching playbook stage');
-      return;
-    }
-
-    const ctx: StageEntryContext = {
-      tenantId,
-      dealId,
-      newStageId,
-      ownerId: str(payload.ownerId),
-      amount: num(payload.amount),
-      correlationId: event.correlationId,
-    };
-
-    for (const stage of stages) {
-      const count = await executeEntryActions(stage.entryActions, ctx, producer, log);
-      log.info(
-        { tenantId, dealId, stageId: stage.id, actions: count },
-        'blueprint executed stage entry actions'
-      );
-    }
   } catch (err) {
     // Belt-and-suspenders: nothing in this handler should throw, but if it
     // does we swallow it so the Kafka consumer loop keeps running.

@@ -18,6 +18,7 @@
  *       the counted cross-tenant marker
  *   A5  a file that uses a raw query does not construct its own PrismaClient
  *   A6  the client is actually wrapped in createTenantScopedClient
+ *   A7  the cross-tenant client is constructed only in a declared file
  *
  * The allowlist is a debt register, not a permission. Every entry names the
  * class the service was in and what converting it means, so the next person
@@ -138,8 +139,12 @@ function markers(files) {
 
 /** A1: the ORM extension is the mechanism this gate exists to retire. */
 function a1Extension(files) {
+  // Match the import, not the name. A file that mentions the old extension in a
+  // comment explaining what it replaced is not using it, and a check that fires on
+  // prose teaches the next person to delete the explanation.
+  const IMPORTS_EXTENSION = /import[^;]*\bcreateTenantPrismaExtension\b[^;]*from/;
   return files
-    .filter((file) => readFileSync(file, 'utf8').includes('createTenantPrismaExtension'))
+    .filter((file) => IMPORTS_EXTENSION.test(readFileSync(file, 'utf8')))
     .map((file) => relative(ROOT, file));
 }
 
@@ -170,6 +175,33 @@ function a6Wrapped(files) {
   return wrapped ? [] : ['no file under src calls createTenantScopedClient'];
 }
 
+/**
+ * A7: the cross-tenant client is constructed in one named place per sweep, and
+ * the list is the thing a reviewer reads.
+ *
+ * A sweeper client carries no tenant, so every query through it succeeds
+ * unscoped. Confining construction to a list means a new escape is a new line in
+ * this array, visible in a diff, rather than a call site nobody noticed.
+ */
+const CROSS_TENANT_CONSTRUCTION_SITES = [
+  'services/blueprint-service/src/workers/sla-poller.ts',
+  'services/approval-service/src/services/escalation.worker.ts',
+];
+
+function a7ConstructionSites(files) {
+  // Match the call, not the name, for the same reason A1 matches the import: a
+  // comment that names the accessor is documentation, not a construction site.
+  const CONSTRUCTS = /\bcreateCrossTenantClient\s*\(/;
+  const offenders = [];
+  for (const file of files) {
+    const relativePath = relative(ROOT, file);
+    if (!CONSTRUCTS.test(readFileSync(file, 'utf8'))) continue;
+    if (CROSS_TENANT_CONSTRUCTION_SITES.includes(relativePath)) continue;
+    offenders.push(relativePath);
+  }
+  return offenders;
+}
+
 /** A3: without seeding, the scoped client throws on every request. */
 function a3Seeding(service) {
   const candidates = ['index.ts', 'server.ts', 'app.ts'].map((name) =>
@@ -182,8 +214,28 @@ function a3Seeding(service) {
   return { skipped: false, ok, file: relative(ROOT, entry) };
 }
 
-/** A4: a consumer that does not bind a tenant reads and writes unscoped. */
+/**
+ * A4: a consumer that does not bind a tenant reads and writes unscoped.
+ *
+ * A consumer may bind directly with `runInTenantScope`, or call a helper exported
+ * from a file in the same service that does. The indirection is allowed because
+ * one helper used by every handler beats four copies of the same wrapper, and it
+ * is bounded to one level: the helper is resolved by reading two files, not by
+ * following a chain. The call has to be a CALL, so a file that defines a binder
+ * and never invokes it still fails, which is the "declared and nothing reads it"
+ * shape this gate exists to catch.
+ */
 function a4Consumers(files) {
+  const binders = new Set();
+  for (const file of files) {
+    const source = readFileSync(file, 'utf8');
+    if (!/runInTenantScope\s*\(/.test(source)) continue;
+    for (const match of source.matchAll(/export\s+(?:async\s+)?function\s+(\w+)/g)) binders.add(match[1]);
+    for (const match of source.matchAll(/export\s+const\s+(\w+)\s*=/g)) binders.add(match[1]);
+  }
+  const callsABinder = (source) =>
+    [...binders].some((name) => new RegExp(`(?<!function )\\b${name}\\s*\\(`).test(source));
+
   const offenders = [];
   for (const file of files) {
     const source = readFileSync(file, 'utf8');
@@ -192,7 +244,8 @@ function a4Consumers(files) {
         source
       );
     if (!isConsumer) continue;
-    if (/runInTenantScope|runCrossTenant/.test(source)) continue;
+    if (/runInTenantScope\s*\(|runCrossTenant/.test(source)) continue;
+    if (callsABinder(source)) continue;
     if (MARKER.test(source)) continue;
     offenders.push(relative(ROOT, file));
   }
@@ -379,6 +432,15 @@ for (const result of results) {
   }
   for (const [id, description, file] of violations) {
     problems.push(`${result.service}: ${id} ${description}${file ? ` (${file})` : ''}`);
+  }
+}
+
+// A7 is fleet-wide and independent of the allowlist: a cross-tenant client
+// constructed anywhere but a declared site is an escape that no allowlist entry
+// describes, so it is checked for every service, converted or not.
+for (const result of results) {
+  for (const file of a7ConstructionSites(sourceFiles(result.service))) {
+    problems.push(`${result.service}: A7 constructs a cross-tenant client outside the declared construction sites (${file})`);
   }
 }
 

@@ -10,11 +10,6 @@
       "reason": "No Prisma client at all: the analytics read model lives in ClickHouse, which has no row level security, so there is no session setting to bind and the accessor does not apply.",
       "converting": "Add a tenant_id column and a mandatory tenant predicate in the ClickHouse DDL and every query builder, then assert it in the read-model rebuild path. A different design from the Prisma services, and it needs its own reviewed change."
     },
-    "approval-service": {
-      "class": "C",
-      "reason": "Constructs a bare PrismaClient in src/prisma.ts with no tenant mechanism, so every query's scoping is a hand-written tenantId at the call site and a missing one returns every tenant's rows with no error.",
-      "converting": "Swap the bare client for createTenantScopedClient, seed the scope in the HTTP preHandler and its one consumer, and leave the existing hand-written filters in place. 5 files, 13 routes, 1 consumer, 1 sweep."
-    },
     "audit-consumer": {
       "class": "E",
       "reason": "Cross-tenant by design: it reads the audit log of every tenant as one process with no tenant in scope, so a tenant binding would make it read nothing.",
@@ -29,11 +24,6 @@
       "class": "A",
       "reason": "Uses createTenantPrismaExtension only, which filters in the WHERE clause and is invisible to the database, so the policies cannot enforce what the code intends.",
       "converting": "Replace the extension with createTenantScopedClient in src/prisma.ts and add the preHandler seeding. Call sites do not change. 12 files, 1 consumer, 1 sweep."
-    },
-    "blueprint-service": {
-      "class": "A",
-      "reason": "Uses createTenantPrismaExtension only, so its tenant boundary is application-level and a raw query walks past it.",
-      "converting": "Swap the extension for createTenantScopedClient, seed the preHandler, and classify any skipModels entry. 11 files, 1 route, 1 consumer, 1 sweep."
     },
     "cadence-service": {
       "class": "A",
@@ -69,11 +59,6 @@
       "class": "C",
       "reason": "Constructs its PrismaClient inline in src/index.ts with no tenant mechanism, and it persists raw OAuth tokens at rest, so it is the service where a tenant mistake and a secret mistake are the same row.",
       "converting": "Move the client into src/prisma.ts behind createTenantScopedClient, seed the preHandler, and bind the sync sweep. 18 files, 35 routes, 1 sweep."
-    },
-    "finance-service": {
-      "class": "A",
-      "reason": "Uses createTenantPrismaExtension only, and it is the money path: quotes, invoices, payments and products, with 34 upstream references and 30 of them from the web app, so a tenant failure here is a customer seeing another customer's invoice or an empty billing screen.",
-      "converting": "Swap the extension for createTenantScopedClient, seed the preHandler, bind its 3 consumers, and move the 2 raw-query files onto the scoped client. 41 files. The highest value conversion in the fleet."
     },
     "incentive-service": {
       "class": "C",
@@ -125,10 +110,10 @@
       "reason": "Constructs a bare PrismaClient with no tenant mechanism, has 6 sweeps, and 18 of its routes once shipped without any permission check, so it is the service where an unscoped read is most likely to be reachable from a screen.",
       "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and give each of the 6 sweeps an explicit per-tenant loop or a role-bound path. 11 files, 73 routes."
     },
-    "search-service": {
+    "storage-service": {
       "class": "C",
-      "reason": "Builds its client from createPrismaClientWithReplicas with no tenant mechanism and says so in its own comment: scoping is tenantId and userId at the call site.",
-      "converting": "Swap the bare client for createTenantScopedClient and seed the preHandler. 1 file, 1 consumer. The cheapest Class C conversion, and the second one to land."
+      "reason": "Constructs a bare PrismaClient with no tenant mechanism, so object metadata is scoped only by hand-written filters, and an object key is the kind of identifier that gets pasted between tenants.",
+      "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and bind its one sweep by deriving the tenant from the object key. Four files change, plus the runbook posture row."
     },
     "territory-service": {
       "class": "A",

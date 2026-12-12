@@ -1168,6 +1168,13 @@
       "event": "records.bulk.reassigned",
       "topic": "nexus.crm.leads",
       "reason": "Bulk reassignment is published on the record domain topic so a consumer can subscribe per domain; no consumer exists yet."
+    },
+    {
+      "category": "unconsumed",
+      "service": "blueprint-service",
+      "event": "blueprint.sweep.degraded",
+      "topic": "nexus.blueprint.events",
+      "reason": "Publish-only, deliberately, and not informational. The event exists so that a tenant whose data the SLA sweep could not check is told; it is emitted per tenant for that reason. No consumer exists yet: notification-service does subscribe to nexus.blueprint.events and handles blueprint.sla.breached, but it has no way to turn a tenant-wide event into a recipient, because nothing in it resolves a tenant's administrators, and inventing a recipient would be the same lie as inventing a tenant. Until a consumer exists, a tenant administrator is NOT told their data was left unchecked - only the operator log is. Tracked as 'a consumer for blueprint.sweep.degraded'; this allowlist entry must be removed when it lands, not renewed."
     }
   ]
 }

@@ -417,7 +417,13 @@ function cpqTransitionLedger(prisma: FinancePrisma): CpqTransitionLedgerClient |
   return (prisma as unknown as { cpqTransitionLedger?: CpqTransitionLedgerClient }).cpqTransitionLedger;
 }
 
-function jsonSafe(value: unknown): Prisma.InputJsonValue {
+/**
+ * Exported because the routes hit the same boundary: a zod-parsed record is
+ * Record<string, unknown>, and a Prisma Json column accepts InputJsonValue.
+ * JSON round-tripping is the conversion the column itself performs, so doing it
+ * here means the cast below is earned rather than used to silence the compiler.
+ */
+export function jsonSafe(value: unknown): Prisma.InputJsonValue {
   return JSON.parse(JSON.stringify(value ?? null)) as Prisma.InputJsonValue;
 }
 
@@ -3304,7 +3310,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           status: data.status ?? (data.isActive === false ? 'ARCHIVED' : 'ACTIVE'),
           contentType: data.contentType ?? 'text/html',
           body: data.body ?? null,
-          variables: data.variables ?? [],
+          variables: jsonSafe(data.variables ?? []),
           isDefault: data.isDefault ?? false,
           isActive: data.isActive ?? true,
           language: data.language ?? 'en',
@@ -3339,7 +3345,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           status: data.status,
           contentType: data.contentType,
           body: data.body,
-          variables: data.variables,
+          variables: jsonSafe(data.variables),
           isDefault: data.isDefault,
           isActive: data.isActive,
         },

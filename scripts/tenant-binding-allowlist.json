@@ -75,11 +75,6 @@
       "reason": "Constructs a bare PrismaClient with no tenant mechanism and has one raw-query file, so the one place it reaches around Prisma is also the one place nothing checks.",
       "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and bring the raw-query file onto the scoped client. 5 files, 16 routes."
     },
-    "metadata-service": {
-      "class": "A",
-      "reason": "Uses createTenantPrismaExtension only, with a skipModels set that carries the judgement about which definitions are global, so the conversion is mostly a review of that set rather than of its 29 files.",
-      "converting": "Swap the extension for createTenantScopedClient and classify every skipModels entry as either a global table with no tenantId column or a genuine cross-tenant read. 29 files, no consumers, no sweeps."
-    },
     "notes-service": {
       "class": "A",
       "reason": "Uses createTenantPrismaExtension only and is the smallest service in the fleet, which makes it the right place to prove the swap and the gate before anything expensive depends on them.",

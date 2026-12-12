@@ -11,6 +11,7 @@
     "lint": "turbo lint",
     "typecheck": "turbo typecheck",
     "events:check": "node scripts/check-event-contracts.mjs --check",
+    "tenant:check": "node scripts/check-tenant-binding.mjs --check",
     "events:test": "node --test scripts/check-event-contracts.test.mjs",
     "db:generate": "turbo db:generate",
     "db:migrate": "turbo db:migrate",

@@ -493,6 +493,46 @@ jobs:
           FINANCE_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_finance
           OUTBOX_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_crm
           CRM_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_crm
+      # The core loop, walked end to end: lead -> deal -> quote -> discount
+      # approval -> order -> invoice -> payment, against three real services on
+      # three real databases.
+      #
+      # The suite has existed since #170 and has run nowhere. It is not in
+      # vitest.workspace.ts (that `e2e` project collects csv-import and
+      # launch-flow, which mount a fake store), and no workflow referenced it, so
+      # `pnpm test` never touched it. It went red on main when the tenant-scoped
+      # client started refusing unscoped queries, and nothing said so. A walk that
+      # nobody runs is not a proof of anything, which is the whole reason this
+      # step exists.
+      - name: Core loop walk (lead to payment, real services)
+        env:
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: postgres
+        run: |
+          set -euo pipefail
+          for db in nexus_e2e_crm nexus_e2e_finance nexus_e2e_approval; do
+            psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db" || true
+          done
+          # Each service's own migration chain, not db push: the walk should run
+          # the schema a deploy would create, policies and all.
+          CRM_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_e2e_crm" \
+            pnpm --filter @nexus/crm-service exec prisma migrate deploy
+          FINANCE_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_e2e_finance" \
+            pnpm --filter @nexus/finance-service exec prisma migrate deploy
+          APPROVAL_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_e2e_approval" \
+            pnpm --filter @nexus/approval-service exec prisma migrate deploy
+          # Every name the three services read is set explicitly for the walk.
+          # CRM_DATABASE_URL in particular is already set for this whole job to
+          # nexus_crm, and crm-service prefers it over DATABASE_URL: inheriting it
+          # would point the walk at another suite's database and then truncate
+          # rows it never wrote.
+          NEXUS_E2E_ADMIN_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/postgres" \
+          CRM_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_e2e_crm" \
+          FINANCE_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_e2e_finance" \
+          APPROVAL_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_e2e_approval" \
+          DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_e2e_crm" \
+            pnpm test:core-loop
       # The verification script is a gate only if something runs it. Its output
       # had only ever come from a machine where the packages were already built;
       # the build step above is what makes this a real step.

@@ -11,10 +11,11 @@ name: Cold start gate
 # from what ships. So it runs once CI has succeeded on main, against that
 # commit's images, and it can also be run by hand for any tag that exists.
 #
-# It is red until the connect deadline is wired through the services that await
-# their broker before they listen. That red is the point: it names the container
-# and the healthcheck it never reached, which is the sentence the crash loop
-# could never say.
+# The failure this gate was built for is a service that awaits its broker before
+# it listens. Compose ordering now healthcheck-gates the broker, so the gate no
+# longer depends on the connect deadline to pass; that item is post-launch. A red
+# here names the container and the healthcheck it never reached, which is the
+# sentence the crash loop could never say.
 #
 # It fails rather than warns. There is no continue-on-error here and the job is
 # meant to be required: a cold start that only works by luck is not a release.

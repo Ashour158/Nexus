@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { NexusError, verifyInternalServiceToken } from '@nexus/service-utils';
+import { NexusError, runInTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 import type { NexusProducer } from '@nexus/kafka';
 import type { ApprovalPrisma } from '../prisma.js';
 import { createPoliciesService } from '../services/policies.service.js';
@@ -21,6 +21,19 @@ import { createRequestsService } from '../services/requests.service.js';
  * comes from `x-tenant-id` and is required, and there is no `requirePermission`
  * here because a service caller has no user. The permission checks on the user
  * routes stay exactly where they are.
+ *
+ * WHY EVERY HANDLER BELOW BINDS THE TENANT BY HAND. approval-service's Prisma
+ * client is tenant-scoped and refuses a query with no tenant in scope
+ * (src/prisma.ts, createTenantScopedClient with onMissingTenant 'throw'). The
+ * bootstrap's end-user preHandler binds from `request.user`, which a
+ * service-token caller does not have, and the internal branch of that hook
+ * (packages/service-utils/src/server.ts:429-446) writes the tenant into
+ * `request.requestContext` - a different AsyncLocalStorage from the one the
+ * scoped client reads. So a service caller arrives with no tenant bound and
+ * every query here answered 500. `runInTenantScope` binds the scope the client
+ * actually reads, once the service token and the tenant header have both been
+ * checked, which is the same shape comm-service and portal-service use for the
+ * paths where the tenant comes from the request rather than from a JWT.
  */
 
 const ListSchema = z.object({
@@ -63,7 +76,9 @@ export async function registerInternalApprovalRoutes(
         const tenantId = tenantIdFromHeader(request);
         if (!tenantId) throw new NexusError('BAD_REQUEST', 'x-tenant-id is required', 400);
         const q = ListSchema.parse(request.query);
-        const data = await requests.listRequests(tenantId, q.module, q.recordId, q.status, q.page, q.limit);
+        const data = await runInTenantScope({ tenantId }, () =>
+          requests.listRequests(tenantId, q.module, q.recordId, q.status, q.page, q.limit)
+        );
         return reply.send({ success: true, data });
       });
 
@@ -72,29 +87,33 @@ export async function registerInternalApprovalRoutes(
         const tenantId = tenantIdFromHeader(request);
         if (!tenantId) throw new NexusError('BAD_REQUEST', 'x-tenant-id is required', 400);
         const body = CreateSchema.parse(request.body ?? {});
-        const policyId =
-          body.policyId ?? (await policies.findMatchingPolicy(tenantId, body.module, body.data))?.id;
-        if (!policyId) {
+        // A service caller has no user id of its own, so the requester is
+        // whatever the caller named and nothing is invented when it names none.
+        const outcome = await runInTenantScope({ tenantId }, async () => {
+          const policyId =
+            body.policyId ?? (await policies.findMatchingPolicy(tenantId, body.module, body.data))?.id;
+          if (!policyId) return { kind: 'no-matching-policy' as const };
+          const data = await requests.createRequest(
+            tenantId,
+            policyId,
+            body.module,
+            body.recordId,
+            body.requestedBy ?? 'system',
+            body.data
+          );
+          return data ? { kind: 'created' as const, data } : { kind: 'no-policy' as const };
+        });
+        if (outcome.kind === 'no-matching-policy') {
           return reply
             .code(404)
             .send({ success: false, error: { code: 'NOT_FOUND', message: 'No matching policy', requestId: request.id } });
         }
-        // A service caller has no user id of its own, so the requester is
-        // whatever the caller named and nothing is invented when it names none.
-        const data = await requests.createRequest(
-          tenantId,
-          policyId,
-          body.module,
-          body.recordId,
-          body.requestedBy ?? 'system',
-          body.data
-        );
-        if (!data) {
+        if (outcome.kind === 'no-policy') {
           return reply
             .code(404)
             .send({ success: false, error: { code: 'NOT_FOUND', message: 'Policy not found', requestId: request.id } });
         }
-        return reply.code(201).send({ success: true, data });
+        return reply.code(201).send({ success: true, data: outcome.data });
       });
     },
     { prefix: '/api/v1' }

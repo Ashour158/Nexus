@@ -1,8 +1,15 @@
 import 'dotenv/config';
-import { createService, registerHealthRoutes, startService, checkDatabase, requireEnv } from '@nexus/service-utils';
+import {
+  createService,
+  enterTenantScope,
+  registerHealthRoutes,
+  startService,
+  checkDatabase,
+  requireEnv,
+} from '@nexus/service-utils';
 import { startTracing } from '@nexus/service-utils/tracing';
 import { NexusProducer } from '@nexus/kafka';
-import { createNotesPrisma, tenantAls } from './prisma.js';
+import { createNotesPrisma } from './prisma.js';
 import { registerRoutes } from './routes/index.js';
 
 const env = requireEnv(['NOTES_DATABASE_URL', 'JWT_SECRET']);
@@ -19,10 +26,27 @@ const app = await createService({
   corsOrigins: (process.env.CORS_ORIGINS ?? 'http://localhost:3000').split(',').map((s) => s.trim()),
 });
 
-// Bridge Fastify request-context tenantId into Prisma tenant ALS
+/**
+ * Bind the request's tenant for the tenant-bound client.
+ *
+ * This replaces a service-local AsyncLocalStorage that only the removed Prisma
+ * extension read. Two sources, in this order, because notes-service serves both
+ * and the order is what it did before:
+ *   1. `requestContext.tenantId`, which `createService` sets from the verified
+ *      JWT on an ordinary route, and from `x-tenant-id` on an internal service
+ *      route that presented the service token (server.ts, isInternalServiceRoute);
+ *   2. `request.user.tenantId`, the verified claim, as a fallback.
+ * A request with neither binds nothing, and the client then refuses the query
+ * instead of running it unscoped.
+ */
 app.addHook('preHandler', async (request) => {
-  const tenantId = (request as any).requestContext?.get('tenantId');
-  if (tenantId) tenantAls.enterWith({ tenantId });
+  const ctx = (request as any).requestContext;
+  const fromContext = ctx?.get?.('tenantId');
+  const user = (request as any).user;
+  const tenantId = typeof fromContext === 'string' && fromContext ? fromContext : user?.tenantId;
+  if (typeof tenantId === 'string' && tenantId) {
+    enterTenantScope({ tenantId, userId: user?.sub ?? ctx?.get?.('userId') });
+  }
 });
 
 registerHealthRoutes(app, 'notes-service', [() => checkDatabase(prisma as any)]);

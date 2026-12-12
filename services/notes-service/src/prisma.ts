@@ -1,13 +1,9 @@
-import { getTenantId as getSharedTenantId } from '@nexus/service-utils/request-context';
 import { PrismaClient } from '../../../node_modules/.prisma/notes-client/index.js';
 import { createPrismaClientWithReplicas } from '@nexus/service-utils/prisma-client';
-import { createTenantPrismaExtension } from '@nexus/service-utils/prisma-tenant';
+import { createTenantScopedClient, currentTenantScope } from '@nexus/service-utils';
 import { withFieldEncryption } from '@nexus/security';
 import { OutboxPublisher, isOutboxWriteRefusal, withOutboxContext } from '@nexus/outbox';
 import { TOPICS } from '@nexus/kafka';
-import { AsyncLocalStorage } from 'node:async_hooks';
-
-export const tenantAls = new AsyncLocalStorage<{ tenantId: string }>();
 
 const outbox = new OutboxPublisher('notes-service');
 
@@ -50,16 +46,44 @@ export async function publishEvent(
     if (isOutboxWriteRefusal(err)) {
       throw withOutboxContext(err, { service: 'notes-service', model, eventType });
     }
-    const store = tenantAls.getStore();
-    console.error(`Failed to outbox ${eventType}:`, err, { tenantId: store?.tenantId, payload });
+    console.error(`Failed to outbox ${eventType}:`, err, {
+      tenantId: currentTenantScope()?.tenantId,
+      payload,
+    });
   }
 }
 
-export function createNotesPrisma() {
-  const base = createPrismaClientWithReplicas(
+/** The production base client: primary plus replicas, write URL from the env. */
+function defaultCreateBase(): any {
+  return createPrismaClientWithReplicas(
     (url: string) => new PrismaClient({ datasources: { db: { url } } }),
     { connectionLimit: 3, poolTimeout: 10, writeUrl: process.env.NOTES_DATABASE_URL }
   );
+}
+
+/**
+ * Prisma client for notes-service, tenant-bound.
+ *
+ * Until this change the tenant was a WHERE clause injected by
+ * `createTenantPrismaExtension`, which the database cannot see: a raw SQL
+ * query, a new delegate nobody extended, or a script holding the client read
+ * across tenants and returned rows. The client below opens a transaction, binds
+ * `app.current_tenant_id` in it, and runs the operation there, so the policy is
+ * what decides. With no tenant in scope it refuses instead of running unscoped.
+ *
+ * The outbox hook is kept, and kept INSIDE the binding: `base.$extends` is
+ * applied first and the scoped client wraps the extended client, which is the
+ * shape services/crm-service proves against a real database in
+ * `__tests__/outbox-transaction.test.ts`. The consequence that matters is that
+ * the outbox row a write announces is written on the same transaction as the
+ * write (see `getAmbientTransaction` in @nexus/outbox), so a rolled-back note
+ * leaves no event behind.
+ *
+ * `createBase` exists so the binding can be tested without a database; nothing
+ * in production passes it.
+ */
+export function createNotesPrisma(createBase: () => any = defaultCreateBase) {
+  const base = createBase();
 
   const encryptionKey = process.env.ENCRYPTION_MASTER_KEY;
   if (encryptionKey && encryptionKey.length >= 32) {
@@ -68,11 +92,7 @@ export function createNotesPrisma() {
     ]);
   }
 
-  const tenantExt = createTenantPrismaExtension(base, {
-    getTenantId: () => tenantAls.getStore()?.tenantId ?? getSharedTenantId(),
-  });
-
-  return base.$extends(tenantExt).$extends({
+  const withOutbox = base.$extends({
     query: {
       $allModels: {
         async $allOperations({ model, operation, args, query }: any) {
@@ -85,6 +105,8 @@ export function createNotesPrisma() {
       },
     },
   });
+
+  return createTenantScopedClient(withOutbox, { onMissingTenant: 'throw' });
 }
 
 export type NotesPrisma = ReturnType<typeof createNotesPrisma>;

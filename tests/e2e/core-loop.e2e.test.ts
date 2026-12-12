@@ -206,7 +206,8 @@ it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> paym
   const approvalRequestId: string = gated.body.meta?.approvalRequestId ?? gated.body.data?.requestId;
   expect(
     approvalRequestId,
-    'LINK quote->approval: the gate blocked the discount but named no approval request, so no approver can act'
+    `LINK quote->approval: the gate blocked the discount but named no approval request, so no approver can act ` +
+      `(the gate answered ${gated.status}: ${JSON.stringify(gated.body)})`
   ).toBeTruthy();
 
   const approvalRow = await services.clients.approval.approvalRequest.findFirst({
@@ -357,16 +358,19 @@ it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> paym
 
   // The money event that downstream readers key off must exist too: a paid
   // invoice that publishes nothing is a silent break for reporting and dunning.
-  // The money event goes out on nexus.finance.payments (invoices.service.ts:552,
-  // inside recordPayment), not on the invoices topic, and it is published
-  // straight through the producer rather than the outbox - so it is asserted
-  // here, not by draining the outbox.
+  // Since #176 that event is written to finance-service's outbox INSIDE the
+  // transaction that marks the invoice paid (invoices.service.ts:566-580), not
+  // published straight through the producer after the commit, so the walk drains
+  // the outbox exactly as outbox-relay does and then reads the broker. That also
+  // makes the assertion cover the transactional-outbox link itself: the row and
+  // the event commit together or neither does.
+  await drainFinanceOutbox();
   const paymentEvents = inProcessBroker
     .published('nexus.finance.payments')
     .map((event) => event.type);
   expect(
     paymentEvents,
-    'LINK invoice->payment: the invoice reached PAID but no invoice.paid event was published'
+    'LINK invoice->payment: the invoice reached PAID but no invoice.paid event was published after the outbox was drained'
   ).toContain('invoice.paid');
 });
 
@@ -413,7 +417,10 @@ it('refuses a discount the approver rejected, and leaves the quote unchanged', a
     `/api/v1/approval/requests/${requestId}/reject`,
     { body: { comment: 'Margin too thin' }, sub: APPROVER }
   );
-  expect(rejected.status).toBe(200);
+  expect(
+    rejected.status,
+    `the approver's rejection was refused (${rejected.status}): ${JSON.stringify(rejected.body)}`
+  ).toBe(200);
   expect(rejected.body.data.status).toBe('REJECTED');
 
   const afterRejection = await call(services.finance, 'PATCH', `/api/v1/quotes/${quoteId}`, {

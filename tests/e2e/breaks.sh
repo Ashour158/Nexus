@@ -97,13 +97,15 @@ run_break \
   "if (true) {"
 
 # ── Break 3: the paid invoice publishes nothing ──────────────────────────────
-# invoices.service.ts:552 publishes invoice.paid after a payment. Dropping the
-# event leaves the invoice PAID and every downstream reader blind.
+# invoices.service.ts:564 writes the invoice.paid outbox row inside the
+# transaction that marks the invoice paid (#176). Dropping the write leaves the
+# invoice PAID and every downstream reader blind, because the relay has nothing
+# to publish.
 run_break \
   "drop-invoice-paid" \
   "LINK invoice->payment" \
   "services/finance-service/src/services/invoices.service.ts" \
-  's|if (isNew \&\& updated.status === .PAID.) {|if (false) {|' \
+  "s|if (u.status === 'PAID') {|if (false) {|" \
   "if (false) {"
 
 printf '\n%-24s %-38s %s\n' "BREAK" "EXPECTED FAILURE NAMES" "RESULT"

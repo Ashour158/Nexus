@@ -28,9 +28,11 @@
  */
 
 import type { FastifyInstance } from 'fastify';
+import pg from 'pg';
 import { startRedisStub, type RedisStub } from './redis-stub.js';
 import { PrismaClient as CrmClient } from '#prisma/crm';
 import { PrismaClient as FinanceClient } from '#prisma/finance';
+import { PrismaClient as ApprovalClient } from '../../../node_modules/.prisma/approval-client/index.js';
 
 export const JWT_SECRET = 'test-secret-value-that-is-long-enough-32';
 export const INTERNAL_SERVICE_TOKEN = 'e2e-internal-service-token';
@@ -113,25 +115,63 @@ export async function call(
   return { status: res.statusCode, body };
 }
 
-/** Every table in the public schema except Prisma's own bookkeeping. */
-async function truncateAll(prisma: any): Promise<void> {
-  const rows: Array<{ tablename: string }> = await prisma.$queryRawUnsafe(
-    `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'`
-  );
-  if (rows.length === 0) return;
-  const list = rows.map((r) => `"public"."${r.tablename}"`).join(', ');
-  await prisma.$executeRawUnsafe(`TRUNCATE TABLE ${list} RESTART IDENTITY CASCADE`);
+/**
+ * Every table in the public schema except Prisma's own bookkeeping.
+ *
+ * This runs on a plain pg connection, not on a service's Prisma client. The
+ * clients the services hand out are tenant-scoped now: a raw statement with no
+ * tenant in scope is refused outright (packages/service-utils/src/tenant-scope.ts,
+ * "$queryRawUnsafe ran with no tenant in scope"), and truncating the database
+ * between tests is admin work that has no tenant to bind. Using the admin
+ * connection keeps the refusal intact where it belongs - every request path -
+ * instead of teaching the harness to reach around it.
+ */
+async function truncateAll(databaseUrl: string): Promise<void> {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  try {
+    const { rows } = await client.query<{ tablename: string }>(
+      `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'`
+    );
+    if (rows.length === 0) return;
+    const list = rows.map((r) => `"public"."${r.tablename}"`).join(', ');
+    await client.query(`TRUNCATE TABLE ${list} RESTART IDENTITY CASCADE`);
+  } finally {
+    await client.end();
+  }
 }
 
-export async function resetDatabases(services: BootedServices): Promise<void> {
-  await truncateAll(services.clients.crm);
-  await truncateAll(services.clients.finance);
-  await truncateAll(services.clients.approval);
+export async function resetDatabases(_services?: BootedServices): Promise<void> {
+  await truncateAll(DATABASES.crm);
+  await truncateAll(DATABASES.finance);
+  await truncateAll(DATABASES.approval);
+}
+
+/**
+ * The tenant binding each service's index.ts installs before its routes.
+ *
+ * finance-service/src/index.ts:57 and approval-service/src/index.ts:53 add this
+ * hook, and a Fastify hook only reaches handlers registered after it, which is
+ * why both files add it above their route registrations. The harness boots the
+ * same createService and the same route modules, so it has to install the same
+ * hook in the same place: without it every tenant-scoped query in these two
+ * services refuses with "ran with no tenant in scope" and the route answers 500.
+ * crm-service needs none here because the harness boots it through its own
+ * buildServer(), which already includes the hook.
+ */
+function bindRequestTenant(
+  app: FastifyInstance,
+  enterTenantScope: (ctx: { tenantId: string; userId?: string }) => void
+): void {
+  app.addHook('preHandler', async (request) => {
+    const user = (request as unknown as { user?: { tenantId?: string; sub?: string } }).user;
+    if (user?.tenantId) enterTenantScope({ tenantId: user.tenantId, userId: user.sub });
+  });
 }
 
 async function bootApproval(): Promise<ServiceUnderTest> {
   process.env.APPROVAL_DATABASE_URL = DATABASES.approval;
-  const { createService, globalErrorHandler } = await import(
+  const { createService, enterTenantScope, globalErrorHandler } = await import(
     '../../../packages/service-utils/dist/index.js'
   );
   const { NexusProducer } = await import('../../../packages/kafka/dist/index.js');
@@ -153,6 +193,7 @@ async function bootApproval(): Promise<ServiceUnderTest> {
     corsOrigins: ['http://localhost:3000'],
   });
   app.setErrorHandler(globalErrorHandler);
+  bindRequestTenant(app, enterTenantScope);
   const prisma = getPrisma();
   const producer = new NexusProducer('approval-service');
   await registerPoliciesRoutes(app, prisma);
@@ -178,7 +219,7 @@ async function bootApproval(): Promise<ServiceUnderTest> {
 
 async function bootFinance(): Promise<ServiceUnderTest> {
   process.env.DATABASE_URL = DATABASES.finance;
-  const { createService, globalErrorHandler } = await import(
+  const { createService, enterTenantScope, globalErrorHandler } = await import(
     '../../../packages/service-utils/dist/index.js'
   );
   const { NexusProducer } = await import('../../../packages/kafka/dist/index.js');
@@ -192,6 +233,7 @@ async function bootFinance(): Promise<ServiceUnderTest> {
     corsOrigins: ['http://localhost:3000'],
   });
   app.setErrorHandler(globalErrorHandler);
+  bindRequestTenant(app, enterTenantScope);
   const prisma = createFinancePrisma();
   const producer = new NexusProducer('finance-service');
   await registerAllRoutes(app, prisma as any, producer as any);
@@ -236,10 +278,14 @@ export async function bootAll(): Promise<BootedServices> {
   const clients = {
     crm: new CrmClient({ datasources: { db: { url: DATABASES.crm } }, log: ['error'] }),
     finance: new FinanceClient({ datasources: { db: { url: DATABASES.finance } }, log: ['error'] }),
-    approval: null as any,
+    // The assertion client for approval-service, deliberately NOT the service's
+    // own client: that one is tenant-scoped and refuses a query with no tenant
+    // in scope, which is the behaviour under test and not something the
+    // assertions should have to work around. These clients exist so a read in a
+    // test proves the row is in the database, independently of the service.
+    approval: new ApprovalClient({ datasources: { db: { url: DATABASES.approval } }, log: ['error'] }),
   };
   const approval = await bootApproval();
-  clients.approval = approval.prisma;
   const finance = await bootFinance();
   const crm = await bootCrm();
   return { approval, finance, crm, clients, redis };
@@ -252,5 +298,6 @@ export async function closeAll(services: BootedServices | undefined): Promise<vo
   await services.approval.close();
   await services.clients.crm.$disconnect();
   await services.clients.finance.$disconnect();
+  await services.clients.approval.$disconnect();
   await services.redis.close();
 }

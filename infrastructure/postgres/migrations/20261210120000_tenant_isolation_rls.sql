@@ -102,8 +102,15 @@ BEGIN
   LOOP
     EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', target.relation);
     EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %s', target.relation);
+    -- TO nexus_app, not the default TO PUBLIC. A policy with no TO clause is granted
+    -- to every role, including nexus_sweeper, which is a wider grant than anyone wrote
+    -- on purpose: the sweeper is supposed to reach these tables through its own
+    -- role-bound policy, and 20261212000000_sweeper_role.sql refuses to run at all
+    -- while a PUBLIC policy sits on one of its declared tables. It failed on
+    -- ApprovalRequest for exactly that reason. Naming the application role is what the
+    -- check is asking for, and it is the narrower grant.
     EXECUTE format(
-      'CREATE POLICY tenant_isolation ON %s '
+      'CREATE POLICY tenant_isolation ON %s TO nexus_app '
       'USING (nexus_cross_tenant() OR "tenantId" = nexus_current_tenant()) '
       'WITH CHECK (nexus_cross_tenant() OR "tenantId" = nexus_current_tenant())',
       target.relation

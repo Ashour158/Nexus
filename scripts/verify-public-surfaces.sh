@@ -67,7 +67,10 @@ prepare_database() {
 
   # The platform's tenant policies and the non-owner role, exactly as production
   # applies them (scripts/db/apply-rls.sh runs the infrastructure migrations).
-  NEXUS_APP_PASSWORD_FILE="$(mktemp)" bash -c "printf '%s' '${APP_PASSWORD}' > \"\$NEXUS_APP_PASSWORD_FILE\"; scripts/db/apply-rls.sh --database '${db_url}'" >/dev/null
+  # Both role passwords, because apply-rls.sh creates both roles on a fresh database
+  # and refuses either one empty: nexus_app is the application identity and nexus_relay
+  # is the only cross-tenant reader. This database is disposable.
+  NEXUS_APP_PASSWORD_FILE="$(mktemp)" NEXUS_RELAY_DB_PASSWORD="verify-public-surfaces-relay" bash -c "printf '%s' '${APP_PASSWORD}' > \"\$NEXUS_APP_PASSWORD_FILE\"; scripts/db/apply-rls.sh --database '${db_url}'" >/dev/null
 
   printf '%s' "$db_url"
 }

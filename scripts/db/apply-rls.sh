@@ -124,6 +124,18 @@ if [ "$SKIP_ROLE" -eq 1 ] && [ "$DEFAULT_POSTURE" = "role-only" ]; then
   die "--role-only installs the application role and --skip-role says not to touch roles; pick one"
 fi
 
+# A posture that binds a policy to a role requires that role to exist.
+#
+# Every tenant_isolation policy this script installs is bound TO nexus_app, so
+# --posture policies on a database without that role cannot succeed: the CREATE
+# POLICY fails at 'role "nexus_app" does not exist'. --skip-role says not to create
+# it. These are not two settings that happen to conflict, they are one setting that
+# no longer exists, and a flag called skip-role that quietly created a role would be
+# a lie in the shape of a flag - the next person would trust the name.
+if [ "$SKIP_ROLE" -eq 1 ] && [ "$DEFAULT_POSTURE" != "off" ]; then
+  die "--skip-role with --posture ${DEFAULT_POSTURE}: a posture that binds a policy to nexus_app requires that role to exist, and --skip-role says not to create it. Drop --skip-role, or use --posture off."
+fi
+
 command -v psql >/dev/null 2>&1 || die "psql not found"
 [ -d "$MIGRATIONS_DIR" ] || die "migrations directory not found: $MIGRATIONS_DIR"
 # The relay role is created wherever nexus_app is: the relay connects to this
@@ -224,7 +236,15 @@ migrations_for() {
         list=("${INSTALL_FUNCTIONS[@]}" "${INSTALL_ROLE[@]}" "${RELAY_MIGRATIONS[@]}")
         ;;
       *)
-        list=("${INSTALL_FUNCTIONS[@]}" "${INSTALL_COMMON[@]}" "${INSTALL_ROLE[@]}" "${RELAY_MIGRATIONS[@]}")
+        # Three orderings are load-bearing here, and they are compatible:
+        # FUNCTIONS first, because the isolation migration in COMMON calls
+        # nexus_current_tenant() and refuses to run without it (#266);
+        # ROLE before COMMON, because that same migration binds every
+        # tenant_isolation policy TO nexus_app, so a host that has never been
+        # deployed to fails at 'role "nexus_app" does not exist' if the role is
+        # installed afterwards; and RELAY last, whose grants only cover tables
+        # prisma migrate has already created.
+        list=("${INSTALL_FUNCTIONS[@]}" "${INSTALL_ROLE[@]}" "${INSTALL_COMMON[@]}" "${RELAY_MIGRATIONS[@]}")
         ;;
     esac
   else
@@ -291,7 +311,7 @@ verify_database() {
   local report
   report="$(PGOPTIONS="-c nexus.force_rls=${FORCE_FLAG}" psql "$url" -v ON_ERROR_STOP=1 -tAq -F'|' -c "
     WITH tenant_tables AS (
-      SELECT c.oid, c.relrowsecurity, c.relforcerowsecurity
+      SELECT c.oid, c.relname, c.relrowsecurity, c.relforcerowsecurity
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE c.relkind = 'r' AND n.nspname = 'public'
         AND EXISTS (SELECT 1 FROM information_schema.columns col
@@ -307,19 +327,52 @@ verify_database() {
       coalesce((SELECT (rolsuper OR rolbypassrls)::text FROM pg_roles WHERE rolname = 'nexus_app'), 'missing'),
       (SELECT count(*) FROM pg_policies
         WHERE coalesce(qual, '') || coalesce(with_check, '') LIKE '%nexus_cross_tenant%'),
-      (SELECT count(*) FROM pg_proc WHERE proname = 'nexus_cross_tenant')
+      (SELECT count(*) FROM pg_proc WHERE proname = 'nexus_cross_tenant'),
+      -- The end state, not the intermediate one. A tightening migration runs last
+      -- and can undo a binding: 20261211180000 recreated every tenant_isolation
+      -- policy without a TO clause, so every deploy ended with them granted to
+      -- PUBLIC while the guard, which ran earlier, saw nexus_app. These two counts
+      -- are read after everything has run, which is the only read that would have
+      -- caught it.
+      (SELECT count(*) FROM pg_policies
+        WHERE schemaname = 'public' AND policyname = 'tenant_isolation'
+          AND NOT ('nexus_app' = ANY(roles))),
+      (SELECT count(*) FROM pg_policies
+        WHERE schemaname = 'public' AND policyname = 'tenant_isolation'
+          AND 'public' = ANY(roles)),
+      -- Coverage is a set question, not a count question. Child tables (cadence's
+      -- CadenceStep, document's DocumentVersion, planning's ForecastReview) carry a
+      -- tenant_isolation policy and no tenantId column, because they match through
+      -- their parent. Comparing the policy count to the tenantId-table count called
+      -- those an excess; what actually matters is that no tenant-scoped table is
+      -- without a policy.
+      (SELECT count(*) FROM tenant_tables tt
+        WHERE NOT EXISTS (
+          SELECT 1 FROM pg_policies p
+           WHERE p.schemaname = 'public' AND p.tablename = tt.relname
+             AND p.policyname = 'tenant_isolation'))
   ")" || die "verification query failed on $url"
 
-  local tenant_tables enabled forced policies triggers app_unsafe hatches functions
-  IFS='|' read -r tenant_tables enabled forced policies triggers app_unsafe hatches functions <<<"$report"
+  local tenant_tables enabled forced policies triggers app_unsafe hatches functions unbound public_bound uncovered
+  IFS='|' read -r tenant_tables enabled forced policies triggers app_unsafe hatches functions unbound public_bound uncovered <<<"$report"
   info "posture ${posture}: tenant-scoped tables: ${tenant_tables}, policies: ${policies}, RLS enabled: ${enabled}, forced: ${forced}"
   info "audit append-only triggers: ${triggers}, nexus_app privileged: ${app_unsafe}"
   info "policies reading the cross-tenant flag: ${hatches}, nexus_cross_tenant() definitions: ${functions}"
+  info "tenant_isolation policies: ${policies} for ${tenant_tables} tenant-scoped tables (${uncovered} uncovered)"
+  info "tenant_isolation bound to nexus_app: $((policies - unbound))/${policies}, granted to PUBLIC: ${public_bound}"
 
   # Asserted in every posture this run installs anything for, including
   # role-only and --skip-role: this run ends with no policy reading the
   # cross-tenant flag and no function for it to read.
   [ "${hatches}" -eq 0 ] || die "${hatches} policy/policies still read nexus_cross_tenant(); the escape hatch was not removed"
+
+  # The end state of the binding, read after the tightening migrations have run.
+  # A policy granted to PUBLIC applies to every role in the database, including the
+  # sweeper, so it is the opposite of the role-bound grant the sweeper migration
+  # insists on - and it is what the last migration in the order used to leave
+  # behind while every intermediate check passed.
+  [ "${unbound}" -eq 0 ] || die "${unbound} tenant_isolation polic(ies) are not granted to nexus_app; the role binding was undone"
+  [ "${public_bound}" -eq 0 ] || die "${public_bound} tenant_isolation polic(ies) are granted to PUBLIC; that reaches every role in the database, not just the application"
   [ "${functions}" -eq 0 ] || die "nexus_cross_tenant() still exists in this database; the escape hatch was not removed"
 
   if [ "$SKIP_ROLE" -eq 0 ] && [ "$app_unsafe" != "false" ]; then
@@ -364,7 +417,10 @@ verify_database() {
       ;;
     policies|enforced)
       [ "${tenant_tables}" -gt 0 ] || die "no tenant-scoped tables found in public schema (wrong database?)"
-      [ "${policies}" -eq "${tenant_tables}" ] || die "policy coverage mismatch: ${policies} policies for ${tenant_tables} tenant tables"
+      # Every tenant-scoped table has a policy. Extra policies on child tables are
+      # expected and are not a mismatch: they cover rows that inherit their tenant
+      # through a parent, which is a different question with a different predicate.
+      [ "${uncovered}" -eq 0 ] || die "${uncovered} tenant-scoped table(s) carry no tenant_isolation policy"
       [ "${enabled}" -eq "${tenant_tables}" ] || die "RLS not enabled on all ${tenant_tables} tenant tables"
       if [ "$posture" = "enforced" ]; then
         [ "${forced}" -eq "${tenant_tables}" ] || die "posture enforced says FORCE on every tenant table, but only ${forced}/${tenant_tables} are forced"

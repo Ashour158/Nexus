@@ -73,30 +73,111 @@
 DO $$
 DECLARE
   target record;
+  new_qual text;
+  new_check text;
   recreated int := 0;
+  statement text;
 BEGIN
+  -- Rewrite the policies whose DEFINITION reads the flag, and only those.
+  --
+  -- This used to select every policy named tenant_isolation and rebuild it as
+  -- `"tenantId" = nexus_current_tenant()`. That assumed every table with such a
+  -- policy carries a tenantId column, and CadenceStep does not: #238 gave it a
+  -- policy that matches through its parent request, and the rewrite died with
+  -- 'column "tenantId" does not exist'. A child-table policy that already matches
+  -- through its parent has nothing to tighten, so the selection is the thing that
+  -- was wrong, not the tables it found.
+  --
+  -- Two symptoms, one defect, and this is the filter that names it: the policy's own
+  -- expression is the only evidence that it ever had a hatch to remove.
   FOR target IN
-    SELECT c.oid::regclass AS relation
-      FROM pg_class c
-      JOIN pg_namespace n ON n.oid = c.relnamespace
-      JOIN pg_policies p
-        ON p.schemaname = n.nspname AND p.tablename = c.relname
-     WHERE c.relkind = 'r'
-       AND n.nspname = current_schema()
-       AND p.policyname = 'tenant_isolation'
-     GROUP BY 1
+    SELECT p.schemaname, p.tablename, p.policyname, p.cmd, p.permissive, p.qual, p.with_check
+      FROM pg_policies p
+     WHERE p.schemaname = current_schema()
+       AND (coalesce(p.qual, '') || coalesce(p.with_check, '')) LIKE '%nexus_cross_tenant%'
   LOOP
-    EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %s', target.relation);
-    EXECUTE format(
-      'CREATE POLICY tenant_isolation ON %s '
-      'USING ("tenantId" = nexus_current_tenant()) '
-      'WITH CHECK ("tenantId" = nexus_current_tenant())',
-      target.relation
-    );
+    -- Remove the disjunct and keep whatever else the policy said. Both orders are
+    -- possible in a catalog expression: `nexus_cross_tenant() OR <rest>` and
+    -- `<rest> OR nexus_cross_tenant()`. The parentheses the planner added are
+    -- harmless once the call is gone.
+    new_qual := regexp_replace(coalesce(target.qual, ''), 'nexus_cross_tenant\(\)\s+OR\s+', '', 'g');
+    new_check := regexp_replace(coalesce(target.with_check, ''), 'nexus_cross_tenant\(\)\s+OR\s+', '', 'g');
+    new_qual := regexp_replace(new_qual, '\s+OR\s+nexus_cross_tenant\(\)', '', 'g');
+    new_check := regexp_replace(new_check, '\s+OR\s+nexus_cross_tenant\(\)', '', 'g');
+
+    EXECUTE format('DROP POLICY IF EXISTS %I ON %I.%I', target.policyname, target.schemaname, target.tablename);
+
+    -- TO nexus_app, and that clause is load-bearing in a way this migration learned
+    -- the hard way: without it the policy is granted to PUBLIC, which includes
+    -- nexus_sweeper and every other role in the database - the opposite of the
+    -- role-bound grant the sweeper's own migration insists on, and it silently undid
+    -- 20261210120000's binding on every deploy because this migration runs last.
+    statement := format('CREATE POLICY %I ON %I.%I AS %s FOR %s TO nexus_app',
+      target.policyname, target.schemaname, target.tablename, target.permissive, target.cmd);
+    IF new_qual <> '' THEN
+      statement := statement || format(' USING (%s)', new_qual);
+    END IF;
+    -- A SELECT policy cannot carry WITH CHECK; a policy that had none keeps none.
+    IF new_check <> '' AND target.cmd <> 'SELECT' THEN
+      statement := statement || format(' WITH CHECK (%s)', new_check);
+    END IF;
+    EXECUTE statement;
+
+    -- Every policy this loop rewrites is bound to nexus_app, checked here rather than
+    -- assumed from the statement it just ran.
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_policies
+       WHERE schemaname = target.schemaname AND tablename = target.tablename
+         AND policyname = target.policyname AND 'nexus_app' = ANY(roles)
+    ) OR EXISTS (
+      SELECT 1 FROM pg_policies
+       WHERE schemaname = target.schemaname AND tablename = target.tablename
+         AND policyname = target.policyname AND 'public' = ANY(roles)
+    ) THEN
+      RAISE EXCEPTION 'rewritten policy %.%.% is not bound to nexus_app alone',
+        target.schemaname, target.tablename, target.policyname;
+    END IF;
     recreated := recreated + 1;
   END LOOP;
 
-  RAISE NOTICE 'cross-tenant escape hatch: % tenant_isolation policies recreated without the disjunct', recreated;
+  RAISE NOTICE 'cross-tenant escape hatch: % polic(ies) rewritten without the disjunct, bound TO nexus_app', recreated;
+END $$;
+
+-- The child-table policies, which this migration does not rewrite and must not.
+--
+-- Five tables across three databases carry a policy NAMED tenant_isolation that was
+-- written by a service migration and granted to PUBLIC because it had no TO clause:
+-- cadence's CadenceStep and StepExecution, document's DocumentPermission and
+-- DocumentVersion, planning's ForecastReview. None of them reads the flag, so the
+-- loop above correctly leaves them alone - and they are still granted to every role
+-- in the database, which is the same defect one table over.
+--
+-- ALTER POLICY, not DROP/CREATE: it changes the roles and leaves the predicate
+-- exactly as the service wrote it. Those predicates are parent-subquery form, for
+-- example CadenceStep:
+--
+--   EXISTS (SELECT 1 FROM "CadenceTemplate" p WHERE p.id = "CadenceStep"."cadenceId"
+--             AND p."tenantId" = NULLIF(current_setting('app.current_tenant_id', true), ''))
+--
+-- and rewriting them into a flat tenantId comparison would fail on a table that has
+-- no tenantId column - which is what started this.
+DO $$
+DECLARE
+  target record;
+  rebound int := 0;
+BEGIN
+  FOR target IN
+    SELECT p.schemaname, p.tablename, p.policyname
+      FROM pg_policies p
+     WHERE p.schemaname = current_schema()
+       AND p.policyname = 'tenant_isolation'
+       AND ('public' = ANY(p.roles) OR NOT ('nexus_app' = ANY(p.roles)))
+  LOOP
+    EXECUTE format('ALTER POLICY %I ON %I.%I TO nexus_app',
+      target.policyname, target.schemaname, target.tablename);
+    rebound := rebound + 1;
+  END LOOP;
+  RAISE NOTICE 'cross-tenant escape hatch: % child-table polic(ies) rebound TO nexus_app, predicate untouched', rebound;
 END $$;
 
 -- Anything left that still reads the flag aborts this migration, by name.
@@ -111,6 +192,40 @@ BEGIN
 
   IF leftover IS NOT NULL THEN
     RAISE EXCEPTION 'policies still read nexus_cross_tenant(): %', leftover;
+  END IF;
+END $$;
+
+-- The end state, asserted after everything above rather than trusted to it. Two
+-- things can go wrong here and both did, on separate days: a rewrite that leaves the
+-- flag in place, and a rewrite that drops the role binding. This is the read that
+-- catches either, and it runs last.
+DO $$
+DECLARE
+  unbound text;
+  public_bound text;
+BEGIN
+  SELECT string_agg(format('%I.%I:%I', schemaname, tablename, policyname), ', ' ORDER BY 1)
+    INTO unbound
+    FROM pg_policies
+   WHERE schemaname = current_schema()
+     AND policyname = 'tenant_isolation'
+     AND NOT ('nexus_app' = ANY(roles));
+  IF unbound IS NOT NULL THEN
+    RAISE EXCEPTION 'tenant_isolation policies not granted to nexus_app: %', unbound;
+  END IF;
+
+  -- Scoped to tenant_isolation, which is the policy this migration owns. auth-service
+  -- grants several policies to PUBLIC on purpose - the login, slug and reset-token
+  -- lookups have to work before a tenant is known - and a schema-wide PUBLIC check
+  -- would fail the auth database for being correct.
+  SELECT string_agg(format('%I.%I:%I', schemaname, tablename, policyname), ', ' ORDER BY 1)
+    INTO public_bound
+    FROM pg_policies
+   WHERE schemaname = current_schema()
+     AND policyname = 'tenant_isolation'
+     AND 'public' = ANY(roles);
+  IF public_bound IS NOT NULL THEN
+    RAISE EXCEPTION 'policies granted to PUBLIC, which reaches every role in the database: %', public_bound;
   END IF;
 END $$;
 

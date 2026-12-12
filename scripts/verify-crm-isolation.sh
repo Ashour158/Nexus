@@ -81,6 +81,11 @@ CRM_DATABASE_URL="$DB_URL" $PRISMA migrate deploy \
   --schema services/crm-service/prisma/schema.prisma >/dev/null
 
 say "installing the platform policies"
+# The session functions first: the isolation migration asserts they exist rather than
+# creating them, because it refuses to run on an empty schema. Same file and order as
+# apply-rls.sh.
+psql "$DB_URL" -q -v ON_ERROR_STOP=1 \
+  -f infrastructure/postgres/migrations/20261210110000_tenant_functions.sql >/dev/null
 psql "$DB_URL" -q -v ON_ERROR_STOP=1 \
   -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
 # The crm policy migrations are in the chain - 20261211140000_deal_room_public_slug

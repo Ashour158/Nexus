@@ -32,7 +32,11 @@ export PATH="$TMP/bin:$PATH" NEXUS_ENV_FILE="$TMP/env"
 export NEXUS_TARGET_COMPOSE_FILES=(-f "$TMP/none.yml") NEXUS_COMPOSE_PROFILE=prod
 
 fails=0
-run() { STUB_MODE="$1" STUB_JSON="${2:-/dev/null}" bash -c 'source "$0" >/dev/null 2>&1; nexus_owner_db_urls' "$LIB"; }
+# pipefail is on inside the subshell because the callers that matter run under
+# it: the cold start gate sets `set -uo pipefail` and sources this library. A
+# harness without pipefail cannot see a matching check that reports failure
+# because the writer got EPIPE.
+run() { STUB_MODE="$1" STUB_JSON="${2:-/dev/null}" bash -c 'set -o pipefail; source "$0" >/dev/null 2>&1; nexus_owner_db_urls' "$LIB"; }
 
 # -- Case 1: three databases, two of them invisible to the old filter --------
 cat > "$TMP/c1.json" <<'JSON'
@@ -100,6 +104,29 @@ out="$(run ok "$TMP/c6.json")"; rc=$?
 if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
   echo "ok   a URL with no path refuses instead of contributing an empty name"
 else echo "FAIL case 6: rc=$rc out='$out' (want non-zero and no output)"; fails=$((fails+1)); fi
+
+# -- Case 7: a document larger than a pipe buffer still agrees --------------
+# The reverse cross-check used to be `printf ... | grep -q`. grep -q exits at the
+# first match, the writer gets EPIPE, and under pipefail a MATCHING check reports
+# failure - but only once the document is bigger than the pipe buffer, which is
+# why it passed every small case and failed in the cold start gate on a real
+# compose document. This case builds one far larger than 64 KiB.
+python3 - "$TMP/c7.json" <<'PYBIG'
+import json, sys
+pad = "x" * 2048
+svcs = {}
+for i in range(60):
+    svcs["svc%02d" % i] = {"environment": {"PAD": pad, "U": "postgresql://nexus_app:secret@pgbouncer:6432/nexus_crm"}}
+svcs["kc"] = {"environment": {"KC_DB_URL": "jdbc:postgresql://pgbouncer:6432/nexus"}}
+# Pretty-printed, because that is what `docker compose config --format json`
+# emits: one line per value. grep -q matches early in that shape and exits while
+# the writer still has the rest of the document to push.
+json.dump({"services": svcs}, open(sys.argv[1], "w"), indent=2)
+PYBIG
+out="$(run ok "$TMP/c7.json")"; rc=$?
+if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q '/nexus_crm$' && printf '%s\n' "$out" | grep -q '/nexus$'; then
+  echo "ok   a document larger than a pipe buffer still agrees and returns both databases"
+else echo "FAIL case 7: rc=$rc lines=$(printf '%s\n' "$out" | grep -c .)"; fails=$((fails+1)); fi
 
 [ "$fails" -eq 0 ] || { echo "$fails case(s) failed" >&2; exit 1; }
 echo "all cases passed"

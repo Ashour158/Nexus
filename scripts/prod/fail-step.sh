@@ -91,7 +91,7 @@ fail_step_pairing_check() {
   fail_step_calls="$(sed -n 's/^[[:space:]]*fail_step "\([^"]*\)".*/\1/p' "$file" | sort -u)"
   local IFS='|'
   for s in $FAIL_STEP_ROLLBACK_STAGES; do
-    if ! printf '%s\n' "$fail_step_calls" | grep -qxF "$s"; then
+    if ! grep -qxF -- "$s" <<< "$fail_step_calls"; then
       printf 'fail-step: "%s" is listed as a rollback stage but %s never routes it through fail_step\n' "$s" "$file" >&2
       rc=1
     fi

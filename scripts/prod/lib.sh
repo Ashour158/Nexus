@@ -177,7 +177,10 @@ nexus_owner_db_urls() {
     | sed -E -e 's#^[A-Za-z0-9+.-]*://##' -e 's#^.*@##' -e 's#^[^/]*/##' -e 's#[/?].*##' | sort -u)"
   while IFS= read -r db; do
     [ -n "$db" ] || continue
-    printf '%s\n' "$names" | grep -Fxq -- "$db" || {
+    # Here-strings, not pipes: grep -q exits at the first match, the writer gets
+    # EPIPE, and with pipefail that makes a MATCHING check look like a failure on
+    # any document larger than the pipe buffer.
+    grep -Fxq -- "$db" <<< "$names" || {
       fail "the compose configuration mentions database '$db' but the parse did not return it"
       fail "refusing to install on a partial list: this deploy would report success on an estate it did not cover"
       return 1
@@ -188,7 +191,7 @@ nexus_owner_db_urls() {
     [ -n "$db" ] || continue
     # And the other direction: a name this script produced that appears nowhere
     # in the configuration is a name it invented, which is worse than a missing one.
-    printf '%s' "$config_json" | grep -Fq -- "$db" || {
+    grep -Fq -- "$db" <<< "$config_json" || {
       fail "parsed database '$db' does not appear in the compose configuration"
       return 1
     }

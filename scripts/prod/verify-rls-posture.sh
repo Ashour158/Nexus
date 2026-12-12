@@ -305,7 +305,7 @@ for i in "${!DB_URLS[@]}"; do
             bad "${RELAY_USER} read \"${deny_table}\", which it was never granted: the GRANT in 20261210120300_relay_role.sql has been widened"
             bad "  a role that reads more than the outbox is a cross-tenant boundary nobody designed; narrow the grant, then re-run apply-rls.sh"
             FAILURES=$((FAILURES + 1))
-          elif printf '%s' "$deny_err" | grep -q 'permission denied'; then
+          elif grep -q 'permission denied' <<< "$deny_err"; then
             info "relay denial on \"${deny_table}\": SELECT refused with permission denied, as its grant requires"
           else
             bad "cannot prove ${RELAY_USER} is refused on \"${deny_table}\": the query failed for another reason: $(printf '%s' "$deny_err" | head -1)"
@@ -320,7 +320,7 @@ for i in "${!DB_URLS[@]}"; do
           bad "${RELAY_USER} was allowed to DELETE from \"OutboxMessage\"; its grant is SELECT and UPDATE only"
           bad "  fix: narrow the grant in 20261210120300_relay_role.sql, then re-run scripts/db/apply-rls.sh"
           FAILURES=$((FAILURES + 1))
-        elif printf '%s' "$del_err" | grep -q 'permission denied'; then
+        elif grep -q 'permission denied' <<< "$del_err"; then
           info "relay denial on \"OutboxMessage\": DELETE refused with permission denied, as its SELECT, UPDATE grant requires"
         else
           bad "cannot prove ${RELAY_USER} is refused DELETE on \"OutboxMessage\": the statement failed for another reason: $(printf '%s' "$del_err" | head -1)"

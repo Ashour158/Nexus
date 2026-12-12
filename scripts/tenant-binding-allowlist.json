@@ -49,14 +49,6 @@
       "added_in": "16cab94e",
       "reason": "No Prisma client: its state is Redis and its tenancy is the socket room name, so there is no database session to bind and the accessor does not reach it.",
       "converting": "Put the tenant in the Redis key prefix and the room name, assert the room is derived from the verified JWT and never from a client-supplied value, and test that a socket cannot join another tenant's room. 2 files."
-    },
-    "ticket-service": {
-      "class": "B",
-      "owner": "unassigned",
-      "added": "2026-12-11",
-      "added_in": "16cab94e",
-      "reason": "Carries both mechanisms, seeds the request scope (A3 passes), and exports getRawPrisma() which three call sites use to escape the binding, so the SLA sweeps run unscoped by design rather than by accident.",
-      "converting": "Delete the extension and getRawPrisma(), move the 3 raw call sites and the 2 raw-query files onto the scoped client, and give the SLA sweep a role-bound path. 11 files. It already has the best isolation test in the repo, so the test bites here first."
     }
   },
   "markers": {

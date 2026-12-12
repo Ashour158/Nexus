@@ -9,7 +9,7 @@ import {
 } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
 import { NexusProducer } from '@nexus/kafka';
-import { getPrisma, getRawPrisma, tenantAls } from './prisma.js';
+import { getPrisma, getPinClient, tenantAls } from './prisma.js';
 import { createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
 import { createTicketsService } from './services/tickets.service.js';
 import { registerTicketRoutes } from './routes/tickets.routes.js';
@@ -50,9 +50,9 @@ const prisma = getPrisma();
  */
 const scopedPrisma = createTenantScopedClient(prisma);
 // Raw (non-tenant-extended) client: used only to call nexus_active_tenants().
-const rawPrisma = getRawPrisma() as unknown as typeof prisma;
+const pinClient = getPinClient() as unknown as typeof prisma;
 const producer = new NexusProducer('ticket-service');
-const tickets = createTicketsService(scopedPrisma, producer, rawPrisma);
+const tickets = createTicketsService(scopedPrisma, producer, pinClient);
 
 // Bridge Fastify request-context tenantId into Prisma tenant ALS (defense-in-depth).
 app.addHook('preHandler', async (request) => {
@@ -85,7 +85,7 @@ await registerInternalPortalRoutes(app, prisma, tickets);
 // Service depth: CSAT capture + report, omnichannel queues/routing, and the
 // knowledge-base links on a ticket. CSAT's public respond route is authorised by
 // its unguessable token (see isPublicRoute in @nexus/service-utils).
-await registerCsatRoutes(app, tickets, createCsatService(scopedPrisma, rawPrisma));
+await registerCsatRoutes(app, tickets, createCsatService(scopedPrisma, pinClient));
 await registerQueueRoutes(app, createQueuesService(scopedPrisma));
 await registerArticleLinkRoutes(app, createArticleLinksService(scopedPrisma));
 
@@ -111,7 +111,7 @@ let slaRunning = false;
 // nine green gates. The probe is one row; it runs once, here, not per tick.
 let slaTenantEnumerationVerified = false;
 try {
-  await rawPrisma.$queryRaw`SELECT tenant_id FROM nexus_active_tenants('Ticket') LIMIT 1`;
+  await pinClient.$queryRaw`SELECT tenant_id FROM nexus_active_tenants('Ticket') LIMIT 1`;
   slaTenantEnumerationVerified = true;
   app.log.info('SLA breach poller started (tenant enumeration verified)');
 } catch (err) {

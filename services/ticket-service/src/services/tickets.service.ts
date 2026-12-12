@@ -63,16 +63,16 @@ export interface EntitlementInput {
 /**
  * @param prisma    tenant-extended client (all request-scoped work).
  * @param producer  Kafka producer for domain + notification events.
- * @param rawPrisma non-tenant-extended client used ONLY by the cross-tenant SLA
+ * @param pinClient non-tenant-extended client used ONLY by the cross-tenant SLA
  *                  breach sweep; defaults to `prisma` so tests can pass one arg.
  */
 export function createTicketsService(
   prisma: TicketPrisma,
   producer: NexusProducer,
-  rawPrisma: TicketPrisma = prisma
+  pinClient: TicketPrisma = prisma
 ) {
   // CSAT capture needs the raw client for the public, token-keyed respond path.
-  const csat = createCsatService(prisma, rawPrisma);
+  const csat = createCsatService(prisma, pinClient);
 
   /** Fire-and-forget domain event. Never throws into the caller. */
   async function emit(tenantId: string, type: string, payload: Record<string, unknown>) {
@@ -825,7 +825,9 @@ export function createTicketsService(
      * no raw now() comparison is involved here.
      */
     async evaluateSlaBreaches(): Promise<number> {
-      const tenants = await rawPrisma.$queryRaw<Array<{ tenant_id: string }>>`
+      // The pin client, because this read happens before any tenant is known: it calls
+      // the SECURITY DEFINER function rather than scanning a table unbound.
+      const tenants = await pinClient.$queryRaw<Array<{ tenant_id: string }>>`
         SELECT tenant_id FROM nexus_active_tenants('Ticket') ORDER BY tenant_id LIMIT ${MAX_TENANTS_PER_TICK}
       `;
 

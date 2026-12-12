@@ -68,7 +68,7 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-export function createCsatService(prisma: TicketPrisma, rawPrisma: TicketPrisma = prisma) {
+export function createCsatService(prisma: TicketPrisma, pinClient: TicketPrisma = prisma) {
   return {
     /**
      * Create the survey for a ticket that just resolved. Runs inside the
@@ -130,7 +130,7 @@ export function createCsatService(prisma: TicketPrisma, rawPrisma: TicketPrisma 
       // token equals it, and nothing else on the table. Read, expiry marking and
       // the conditional claim all happen in that one transaction, so the token
       // setting never escapes it.
-      const outcome = await rawPrisma.$transaction(async (tx) => {
+      const outcome = await pinClient.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(`SELECT set_config('app.csat_token', $1, true)`, token);
 
         const survey = await tx.csatSurvey.findUnique({ where: { token } });

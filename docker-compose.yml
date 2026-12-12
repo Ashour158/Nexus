@@ -183,6 +183,11 @@ services:
       KC_DB_URL: jdbc:postgresql://pgbouncer:6432/nexus
       KC_DB_USERNAME: nexus
       KC_DB_PASSWORD: ${POSTGRES_PASSWORD:-nexus}
+      # `start-dev` serves HTTP anyway; the prod file runs `start` (production
+      # mode), which refuses to boot without TLS unless it is told plain HTTP is
+      # expected. Set in both files so the two environments do not differ on the
+      # one setting that decides whether the container starts at all.
+      KC_HTTP_ENABLED: 'true'
     depends_on:
       postgres:
         condition: service_healthy

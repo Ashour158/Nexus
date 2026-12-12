@@ -14,7 +14,8 @@
  * database still passes instead of pretending to have tested this.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { createMetadataPrisma, tenantAls } from '../prisma.js';
+import { createMetadataPrisma } from '../prisma.js';
+import { runInTenantScope } from '@nexus/service-utils';
 import {
   applyPromotion,
   approvePromotion,
@@ -45,7 +46,7 @@ beforeAll(() => {
 afterAll(async () => {
   if (!hasDb) return;
   // Leave nothing behind in the test database.
-  await tenantAls.run({ tenantId }, async () => {
+  await runInTenantScope({ tenantId }, async () => {
     await prisma.metadataChange.deleteMany({ where: { tenantId } });
     await prisma.metadataPromotion.deleteMany({ where: { tenantId } });
     await prisma.customFieldDefinition.deleteMany({ where: { tenantId } });
@@ -59,7 +60,7 @@ afterAll(async () => {
 // The Prisma client carries a tenant extension: every model call needs the
 // request's tenant in AsyncLocalStorage, exactly as a route would have it.
 const itTenant = (name: string, fn: () => Promise<void>) =>
-  it(name, () => tenantAls.run({ tenantId }, fn));
+  it(name, () => runInTenantScope({ tenantId }, fn));
 
 const field = (over: Record<string, unknown> = {}) => ({
   entityType: 'contact',

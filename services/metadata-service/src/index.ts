@@ -1,8 +1,8 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
-import { createService, startService } from '@nexus/service-utils';
+import { createService, enterTenantScope, startService } from '@nexus/service-utils';
 import { NexusProducer } from '@nexus/kafka';
-import { createMetadataPrisma, tenantAls } from './prisma.js';
+import { createMetadataPrisma } from './prisma.js';
 import { registerMetadataHealthRoutes } from './routes/health.routes.js';
 import { registerCustomFieldsRoutes } from './routes/custom-fields.routes.js';
 import { registerTagsRoutes } from './routes/tags.routes.js';
@@ -35,10 +35,25 @@ const app = await createService({ name: 'metadata-service', port, jwtSecret, cor
 const prisma = createMetadataPrisma();
 const producer = new NexusProducer('metadata-service');
 
-// Bridge Fastify request-context tenantId into Prisma tenant ALS (defense-in-depth)
+/**
+ * Bind the request's tenant for the tenant-bound client.
+ *
+ * This replaces the service-local AsyncLocalStorage that only the removed Prisma
+ * extension read. Two sources, in this order, because metadata-service serves
+ * both and the order is what it did before: `requestContext.tenantId`, which
+ * `createService` sets from the verified JWT on an ordinary route and from
+ * `x-tenant-id` under the service token on an internal route, and
+ * `request.user.tenantId` as a fallback. A request with neither binds nothing,
+ * and the client then refuses the query instead of running it unscoped.
+ */
 app.addHook('preHandler', async (request) => {
-  const tenantId = (request as any).requestContext?.get('tenantId');
-  if (tenantId) tenantAls.enterWith({ tenantId });
+  const ctx = (request as any).requestContext;
+  const fromContext = ctx?.get?.('tenantId');
+  const user = (request as any).user;
+  const tenantId = typeof fromContext === 'string' && fromContext ? fromContext : user?.tenantId;
+  if (typeof tenantId === 'string' && tenantId) {
+    enterTenantScope({ tenantId, userId: user?.sub ?? ctx?.get?.('userId') });
+  }
 });
 
 // registerMetadataHealthRoutes already registers GET /health (with DB checks)

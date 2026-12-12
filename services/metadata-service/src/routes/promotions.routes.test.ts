@@ -12,7 +12,8 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import Fastify, { type FastifyInstance, type LightMyRequestResponse } from 'fastify';
-import { createMetadataPrisma, tenantAls } from '../prisma.js';
+import { createMetadataPrisma } from '../prisma.js';
+import { enterTenantScope, runInTenantScope } from '@nexus/service-utils';
 import { registerEnvironmentsRoutes } from './environments.routes.js';
 import { registerPromotionsRoutes } from './promotions.routes.js';
 import type { PromotionPrisma } from '../services/promotion.service.js';
@@ -30,7 +31,7 @@ const WRITE = 'settings:read,settings:update';
 // Prisma queries execute when awaited, not when built, so the await has to
 // happen inside the tenant scope: every callback here is async for that reason.
 function asTenant<T>(fn: () => Promise<T>): Promise<T> {
-  return tenantAls.run({ tenantId }, fn);
+  return runInTenantScope({ tenantId }, fn);
 }
 
 async function buildApp(db: unknown): Promise<FastifyInstance> {
@@ -47,9 +48,9 @@ async function buildApp(db: unknown): Promise<FastifyInstance> {
         .filter(Boolean),
     };
     // Production seeds the Prisma tenant context from the request (index.ts
-    // bridges requestContext into tenantAls in a preHandler hook). This stands in
+    // bridges requestContext into the tenant scope in a preHandler hook). This stands in
     // for that, so the routes hit a client that behaves like the deployed one.
-    tenantAls.enterWith({ tenantId });
+    enterTenantScope({ tenantId });
   });
   await registerEnvironmentsRoutes(instance, db as never);
   await registerPromotionsRoutes(instance, db as never);

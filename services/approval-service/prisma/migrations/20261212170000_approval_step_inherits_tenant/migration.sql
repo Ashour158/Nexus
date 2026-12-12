@@ -17,6 +17,23 @@
 -- services/requests.service.ts). On a policies-enforced database the approval flow's
 -- steps read empty and every create or update on them is refused.
 --
+-- TWO RULES THIS POLICY FOLLOWS, both learned the hard way in this repository.
+--
+-- 1. NO FUNCTION CALL. auth's 20261211170400 documents why: the helper comes from
+--    infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql, which
+--    apply-rls.sh runs AFTER the prisma migrations, so a prisma migration that calls
+--    nexus_current_tenant() fails on a clean database with 42883. The inline form
+--    below is what crm, cadence, document, planning, metadata and auth all use, and it
+--    is the same expression the helper evaluates.
+--
+-- 2. NO ESCAPE HATCH. The first version of this policy read
+--    `nexus_cross_tenant() OR p."tenantId" = nexus_current_tenant()`, copied from the
+--    shape the fleet used before 20261211180000_remove_cross_tenant_escape_hatch
+--    removed it. That migration exists because app.cross_tenant is settable by any
+--    statement. A database built with the production order refuses this migration
+--    outright ("policies still read nexus_cross_tenant()"), which is how the
+--    reintroduction was caught.
+--
 -- HOW: the same derived shape as the child tables in crm, cadence, document and
 -- planning. A step is visible when its parent request is visible, and the parent's own
 -- policy decides that (tenant match, or nexus_cross_tenant() for a declared
@@ -53,14 +70,14 @@ BEGIN
       EXISTS (
         SELECT 1 FROM "ApprovalRequest" p
          WHERE p.id = "ApprovalStep"."requestId"
-           AND (nexus_cross_tenant() OR p."tenantId" = nexus_current_tenant())
+           AND p."tenantId" = NULLIF(current_setting('app.current_tenant_id', true), '')
       )
     )
     WITH CHECK (
       EXISTS (
         SELECT 1 FROM "ApprovalRequest" p
          WHERE p.id = "ApprovalStep"."requestId"
-           AND (nexus_cross_tenant() OR p."tenantId" = nexus_current_tenant())
+           AND p."tenantId" = NULLIF(current_setting('app.current_tenant_id', true), '')
       )
     );
 END $$;

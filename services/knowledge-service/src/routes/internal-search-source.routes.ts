@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { KnowledgePrisma } from '../prisma.js';
-import { verifyInternalServiceToken } from '@nexus/service-utils';
+import { runInTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 
 /**
  * Search reindex source for KB articles — the counterpart to the modules in
@@ -71,7 +71,7 @@ export async function registerInternalSearchSourceRoutes(
 
         // Keyset paging on `id` — unique, immutable and totally ordered, so a
         // long backfill cannot skip or repeat a row as articles are written.
-        const items = await prisma.kbArticle.findMany({
+        const items = await runInTenantScope({ tenantId }, () => prisma.kbArticle.findMany({
           where: { tenantId },
           select: {
             id: true,
@@ -92,7 +92,7 @@ export async function registerInternalSearchSourceRoutes(
           take: limit,
           orderBy: { id: 'asc' },
           ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-        });
+        }));
 
         return reply.send({
           success: true,

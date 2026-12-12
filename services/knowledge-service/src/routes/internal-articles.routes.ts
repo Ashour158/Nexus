@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { createKnowledgeService } from '../services/knowledge.service.js';
-import { verifyInternalServiceToken } from '@nexus/service-utils';
+import { runInTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 
 /**
  * Batch article lookup for other services (ticket-service hydrates the article
@@ -40,7 +40,9 @@ export async function registerInternalArticleRoutes(
           return reply.send({ success: true, data: { items: [] } });
         }
 
-        const items = await knowledge.getArticleSummaries(tenantId, ids);
+        const items = await runInTenantScope({ tenantId }, () =>
+          knowledge.getArticleSummaries(tenantId, ids)
+        );
         return reply.send({ success: true, data: { items } });
       });
     },

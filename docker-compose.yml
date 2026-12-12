@@ -143,7 +143,12 @@ services:
     # and MINIO_ROOT_PASSWORD, the `server /data --console-address :9001` command
     # and ports 9000/9001, so only the image changes. The object-store replacement
     # is a post-launch decision, not a launch-week one.
-    image: pgsty/silo:RELEASE.2026-12-07T07-00-00Z
+    # Pinned by digest, not tag. The tag below resolves to an OCI index covering
+    # amd64 and arm64; the digest is what ships, so a repointed tag cannot change
+    # what we deploy five days before launch. Keep the tag in this comment so the
+    # reference stays readable:
+    #   pgsty/silo:RELEASE.2026-12-07T07-00-00Z
+    image: pgsty/silo@sha256:03a0c8c46c8d171499b7a7765aaea4e868b1efa6c2706b792f863ceffcf3a293
     container_name: nexus-minio
     restart: unless-stopped
     command: ['server', '/data', '--console-address', ':9001']

@@ -105,6 +105,15 @@ else
       *"/nexus_auth"*) pass "the role URL keeps the service's database name" ;;
       *) bad "the role URL lost the database name: $role_url" ;;
     esac
+    # And the install must use that URL. A host-reachable URL that nobody passes
+    # to psql fixes nothing: the first version of this fix had the right shape
+    # and the wrong argument.
+    install_url="$(awk -v start="$role_line" 'NR > start && /psql /{ for (i=1;i<=NF;i++) { v=$i; gsub(/"/,"",v); if (v ~ /^\$/) { print v; exit } } }' "$REPO/scripts/prod/migrate.sh")"
+    case "$install_url" in
+      '$role_url') pass "the install passes the role URL to psql, not the service's" ;;
+      '') bad "no psql invocation found after the role URL is built" ;;
+      *) bad "the install passes $install_url to psql, not the host-reachable role URL" ;;
+    esac
   fi
 fi
 

@@ -93,7 +93,12 @@ DECLARE
     -- blueprint-service: the SLA breach scan
     'BlueprintRecordState', 'BlueprintTransition',
     -- approval-service: the escalation sweep
-    'ApprovalRequest', 'ApprovalStep'
+    'ApprovalRequest', 'ApprovalStep',
+    -- comm-service: the outbox drain and the sequence-step advance. Both read
+    -- only to find WHICH tenants have work (`groupBy tenantId`); every row they
+    -- then touch is written tenant by tenant through the scoped client, so
+    -- SELECT is the whole of their reach.
+    'CommOutbox', 'SequenceEnrollment'
   ];
   -- Column-scoped UPDATE, as JSON rather than text[][] because the rows are not
   -- the same length and Postgres rejects a ragged multidimensional array literal.
@@ -145,7 +150,14 @@ END $$;
 -- ----------------------------------------------------------------------------
 DO $$
 DECLARE
-  tables text[] := ARRAY['BlueprintRecordState', 'BlueprintTransition', 'ApprovalRequest', 'ApprovalStep'];
+  -- Every table a sweep reads needs a permissive policy bound to nexus_sweeper as well
+  -- as its grant: RLS is on for all of them and no tenant setting is bound in a
+  -- worker, so a granted table with no sweeper policy reads as empty. comm's two were
+  -- granted above and missing here, which made the outbox drain and the sequence-step
+  -- advance return nothing - measured, not inferred: with the grant and no policy,
+  -- `set role nexus_sweeper; select count(*) from "CommOutbox"` returned 0 with two
+  -- rows present.
+  tables text[] := ARRAY['BlueprintRecordState', 'BlueprintTransition', 'ApprovalRequest', 'ApprovalStep', 'CommOutbox', 'SequenceEnrollment'];
   name text;
   policy_name text;
 BEGIN
@@ -165,6 +177,23 @@ BEGIN
     ELSE
       EXECUTE format('CREATE POLICY %I ON public.%I FOR ALL TO nexus_sweeper USING (true) WITH CHECK (true)', policy_name, name);
       RAISE NOTICE 'created sweeper policy on "%" (nexus_sweeper only)', name;
+    END IF;
+
+    -- Enabling RLS with only a sweeper policy is a blackout, not a protection: the
+    -- application role then sees nothing at all. That is what happened to
+    -- ApprovalStep, whose only policy was this one, and it is the mirror of the comm
+    -- finding (a grant with no policy, which read as empty for the sweeper). So the
+    -- migration now refuses to leave a table in that state: every table it enables
+    -- RLS on must also carry a policy the application role can use.
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_policies p
+       WHERE p.schemaname = 'public'
+         AND p.tablename = name
+         AND ('nexus_app'::name = ANY(p.roles) OR 'public'::name = ANY(p.roles))
+    ) THEN
+      RAISE EXCEPTION
+        'enabling RLS on % with only a sweeper policy blacks out the application role; give it an application-side policy (derived through its parent) in the same change',
+        name;
     END IF;
   END LOOP;
 END $$;

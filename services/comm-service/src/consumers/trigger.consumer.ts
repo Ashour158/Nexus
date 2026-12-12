@@ -8,6 +8,7 @@ import type { createTemplatesService } from '../services/templates.service.js';
 import type { EmailChannel } from '../channels/smtp.channel.js';
 import type { CommPrisma } from '../prisma.js';
 import type { EmailTemplate } from '../../../../node_modules/.prisma/comm-client/index.js';
+import { onTenantEvent } from './tenant-bound.js';
 
 export interface TriggerConsumerDeps {
   prisma: CommPrisma;
@@ -34,7 +35,7 @@ function renderSafe(
 export async function startTriggerConsumer(deps: TriggerConsumerDeps): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('comm-service-triggers');
 
-  consumer.on('quote.sent', async (event) => {
+  onTenantEvent(consumer, 'quote.sent', async (event) => {
     const { tenantId } = event;
     const payload = event.payload as QuoteSentEvent['payload'];
     const to =
@@ -68,7 +69,7 @@ export async function startTriggerConsumer(deps: TriggerConsumerDeps): Promise<N
     await deps.outbox.processQueue(tenantId);
   });
 
-  consumer.on('deal.won', async (event) => {
+  onTenantEvent(consumer, 'deal.won', async (event) => {
     const { tenantId } = event;
     const payload = event.payload as DealWonEvent['payload'];
     const ownerEmail = await fetchUserEmail(tenantId, payload.ownerId);
@@ -99,7 +100,7 @@ export async function startTriggerConsumer(deps: TriggerConsumerDeps): Promise<N
     await deps.outbox.processQueue(tenantId);
   });
 
-  consumer.on('activity.created', async (event) => {
+  onTenantEvent(consumer, 'activity.created', async (event) => {
     const payload = event.payload as ActivityCreatedEvent['payload'];
     if (payload.type !== 'MEETING') return;
     const { tenantId } = event;
@@ -169,7 +170,7 @@ export async function startTriggerConsumer(deps: TriggerConsumerDeps): Promise<N
   // Direct send requests (e.g. auth password-reset fallback outbox). Queue
   // through the durable comm outbox so the send survives restarts and shows
   // up in the operator-visible outbox state.
-  consumer.on('email.send.requested', async (event) => {
+  onTenantEvent(consumer, 'email.send.requested', async (event) => {
     const { tenantId } = event;
     const payload = event.payload as { to?: string; subject?: string; htmlBody?: string };
     if (!payload.to || !payload.subject || !payload.htmlBody) {

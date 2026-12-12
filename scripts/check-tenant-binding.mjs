@@ -186,6 +186,11 @@ function a6Wrapped(files) {
 const CROSS_TENANT_CONSTRUCTION_SITES = [
   'services/blueprint-service/src/workers/sla-poller.ts',
   'services/approval-service/src/services/escalation.worker.ts',
+  // comm-service's two sweeps: the outbox drain and the sequence-step advance.
+  // Each declares SELECT on one table (CommOutbox, SequenceEnrollment) and reads
+  // only to find which tenants have work.
+  'services/comm-service/src/lib/outbox.poller.ts',
+  'services/comm-service/src/lib/sequence.poller.ts',
 ];
 
 function a7ConstructionSites(files) {

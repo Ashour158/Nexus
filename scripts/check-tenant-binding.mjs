@@ -202,16 +202,33 @@ function a7ConstructionSites(files) {
   return offenders;
 }
 
-/** A3: without seeding, the scoped client throws on every request. */
+/**
+ * A3: without seeding, the scoped client throws on every request.
+ *
+ * Every entry candidate is read, not the first one that exists. `index.ts` is
+ * often a bootstrap that calls `buildServer()` in `server.ts`, and that is where
+ * the hook lives: crm-service seeds at src/server.ts:148-155 and its index.ts is
+ * thirteen lines that start the process. Reading only the first file reported
+ * "does not seed the tenant scope" for a service that does, which is a false
+ * positive on the check that decides whether the fleet is allowed to leave the
+ * register at all.
+ *
+ * A service with no entry file at all is still skipped rather than failed: it is
+ * not a service that forgot to seed, it is a service shaped differently, and
+ * that shape is A6's business.
+ */
 function a3Seeding(service) {
-  const candidates = ['index.ts', 'server.ts', 'app.ts'].map((name) =>
-    join(ROOT, 'services', service, 'src', name)
-  );
-  const entry = candidates.find((file) => existsSync(file));
-  if (!entry) return { skipped: true, ok: true, file: null };
-  const source = readFileSync(entry, 'utf8');
-  const ok = /enterTenantScope|tenantScopeMiddleware/.test(source);
-  return { skipped: false, ok, file: relative(ROOT, entry) };
+  const candidates = ['index.ts', 'server.ts', 'app.ts']
+    .map((name) => join(ROOT, 'services', service, 'src', name))
+    .filter((file) => existsSync(file));
+  if (candidates.length === 0) return { skipped: true, ok: true, file: null };
+  for (const file of candidates) {
+    if (/enterTenantScope|tenantScopeMiddleware/.test(readFileSync(file, 'utf8'))) {
+      return { skipped: false, ok: true, file: relative(ROOT, file) };
+    }
+  }
+  // Name every entry that was read, so the failure says where the check looked.
+  return { skipped: false, ok: false, file: candidates.map((f) => relative(ROOT, f)).join(', ') };
 }
 
 /**

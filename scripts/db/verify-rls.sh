@@ -149,6 +149,7 @@ printf 'applying migrations\n'
 # that applied only the first would still assert the escape hatch works, and would
 # report PASS for a mechanism this repository has removed.
 for migration in \
+  "$MIGRATIONS_DIR/20261210110000_tenant_functions.sql" \
   "$MIGRATIONS_DIR/20261210120000_tenant_isolation_rls.sql" \
   "$MIGRATIONS_DIR/20261210120100_audit_log_immutability.sql" \
   "$MIGRATIONS_DIR/20261211180000_remove_cross_tenant_escape_hatch.sql"; do

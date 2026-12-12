@@ -375,6 +375,12 @@ jobs:
           PGHOST: 127.0.0.1
           PGUSER: postgres
           PGPASSWORD: postgres
+          # The step no longer passes --skip-role, so apply-rls.sh creates both roles,
+          # and it refuses to create nexus_relay without a password: a relay that
+          # cannot log in stops every outbox event. The deploy passes
+          # POSTGRES_RELAY_PASSWORD from the environment file; this is the same value
+          # for this disposable database.
+          NEXUS_RELAY_DB_PASSWORD: ci-relay-password
         run: |
           set -euo pipefail
           # migrate deploy installs the policy; it does not enable row level

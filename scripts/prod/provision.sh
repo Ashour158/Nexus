@@ -132,7 +132,8 @@ fi
 
 step "time sync"
 if command -v timedatectl >/dev/null 2>&1; then
-  if timedatectl show -p NTPSynchronized --value 2>/dev/null | grep -qx yes; then
+  ntp_state="$(timedatectl show -p NTPSynchronized --value 2>/dev/null)"
+  if grep -qx yes <<< "$ntp_state"; then
     note "clock is synchronised"
   else
     miss "clock is not NTP-synchronised; TLS and JWT expiry depend on it"

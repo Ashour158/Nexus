@@ -260,7 +260,8 @@ else
   # Postgres has to be up for the snapshot and the migrations.
   INFRA=""
   for s in $NEXUS_TARGET_DATASTORE_SERVICES; do
-    nexus_compose config --services 2>/dev/null | grep -qx "$s" && INFRA="$INFRA $s"
+    svc_list="$(nexus_compose config --services 2>/dev/null)"
+    grep -qx -- "$s" <<< "$svc_list" && INFRA="$INFRA $s"
   done
   if ! nexus_compose up -d --wait --wait-timeout 180 $INFRA >/dev/null 2>&1; then
     on_failure "start datastores for snapshot"

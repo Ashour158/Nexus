@@ -438,16 +438,37 @@ diagnose_service() { # <service> <kind> <detail>
   nexus_compose logs --tail=25 "$svc" 2>&1 | sed 's/^/    /' >&2 || true
 }
 
+# The not-ready list arrives in compose service order, which is alphabetical.
+# Alphabetical is not the order an operator should read it in: a service whose
+# healthcheck is still running is a wait, and a service that crashed or whose
+# healthcheck failed for good is the reason this run is red. Fatal kinds print
+# first, then the rest, each group keeping the order it arrived in. Nothing about
+# the pass/fail rule changes; this decides which sentence the red leads with.
+ordered_problems() {
+  printf '%s\n' "$PROBLEMS" | sed 's/^ *//' | awk -F'|' '
+    NF < 2 { next }
+    $2 == "crash" || $2 == "healthcheck" { fatal[++nf] = $0; next }
+    { slow[++ns] = $0 }
+    END { for (i = 1; i <= nf; i++) print fatal[i]
+          for (i = 1; i <= ns; i++) print slow[i] }'
+}
+
+ORDERED="$(ordered_problems)"
 step "cold start FAILED after ${ELAPSED}s"
-printf 'not ready:%s\n\n' "$PROBLEMS" >&2
-printf '%s\n' "$PROBLEMS" | sed -n 's/^ *\([a-z0-9-]*\)|\([a-z]*\)|.*$/\1 \2/p' | head -5 | while read -r svc kind; do
-  detail="$(printf '%s\n' "$PROBLEMS" | sed -n "s/^ *$svc|$kind|//p" | head -1)"
+printf 'not ready:\n' >&2
+printf '%s\n' "$ORDERED" | sed 's/^/       /' >&2
+printf '\n' >&2
+printf '%s\n' "$ORDERED" | sed -n 's/^\([a-z0-9-]*\)|\([a-z]*\)|.*$/\1 \2/p' | head -5 | while read -r svc kind; do
+  detail="$(printf '%s\n' "$ORDERED" | sed -n "s/^$svc|$kind|//p" | head -1)"
   printf '=== %s ===\n' "$svc" >&2
   diagnose_service "$svc" "$kind" "$detail"
   printf '\n' >&2
 done
 
-FIRST_SVC="$(printf '%s\n' "$PROBLEMS" | sed -n 's/^ *\([a-z0-9-]*\)|.*/\1/p' | head -1)"
+# The headline names a fatal entry when there is one: that container is why this
+# run is red, and naming one that was merely slow sends the reader to the wrong
+# log. With nothing fatal, the first entry is the honest answer.
+FIRST_SVC="$(printf '%s\n' "$ORDERED" | sed -n 's/^\([a-z0-9-]*\)|.*/\1/p' | head -1)"
 FIRST_HC="$(healthcheck_of "${FIRST_SVC:-}")"
 fail "cold start: ${FIRST_SVC:-?} never reached its healthcheck${FIRST_HC:+ ($FIRST_HC)}"
 
@@ -458,8 +479,8 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
       "$PROJECT" "$IMAGE_TAG" \
       "$( [ "$FATAL" -eq 1 ] && echo 'failed fast' || echo 'timed out' )" "$ELAPSED"
     printf '| service | why | healthcheck |\n| --- | --- | --- |\n'
-    printf '%s\n' "$PROBLEMS" \
-      | sed -n 's/^ *\([a-z0-9-]*\)|\([a-z]*\)|\(.*\)$/\1\t\3/p' \
+    printf '%s\n' "$ORDERED" \
+      | sed -n 's/^\([a-z0-9-]*\)|\([a-z]*\)|\(.*\)$/\1\t\3/p' \
       | while IFS="$(printf '\t')" read -r s d; do
           printf '| `%s` | %s | `%s` |\n' "$s" "$d" "$(healthcheck_of "$s")"
         done

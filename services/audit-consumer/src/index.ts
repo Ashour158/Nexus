@@ -9,6 +9,7 @@ import {
   startService,
 } from '@nexus/service-utils';
 import { PrismaClient } from '../../../node_modules/.prisma/audit-consumer-client/index.js';
+import { createTenantScopedClient } from '@nexus/service-utils';
 import { startConsumerUnderDeadline } from './broker-startup.js';
 import { AuditConsumer } from './consumer.js';
 import { registerInternalOperationAuditRoutes } from './internal-operation-audit.routes.js';
@@ -37,6 +38,18 @@ const prismaHealth = new PrismaClient({
   log: ['error'],
 });
 
+/**
+ * The client the routes read through.
+ *
+ * AuditLog carries a tenantId and a tenant_isolation policy, so read as the
+ * application role with no tenant bound every query matches nothing and returns 0
+ * rows without raising: the audit trail would look empty rather than unreachable.
+ * The routes bind the caller's tenant around each read; the health probe keeps the
+ * bare client, because it asks the database a question about the connection rather
+ * than about a tenant.
+ */
+const prismaRoutes = createTenantScopedClient(prismaHealth as any) as unknown as PrismaClient;
+
 const auditConsumer = new AuditConsumer('audit-consumer-group');
 
 // The broker connect and the subscription both live in broker-startup.ts, where
@@ -60,5 +73,5 @@ app.addHook('onClose', async () => {
 });
 
 await startService(app, port, async () => {
-  registerInternalOperationAuditRoutes(app, prismaHealth);
+  registerInternalOperationAuditRoutes(app, prismaRoutes);
 });

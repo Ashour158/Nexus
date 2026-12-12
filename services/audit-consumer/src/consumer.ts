@@ -1,4 +1,5 @@
 import { getKafkaClient, TOPICS } from '@nexus/kafka';
+import { createTenantScopedClient, runInTenantScope } from '@nexus/service-utils';
 import type { AuditEvent } from '@nexus/audit';
 import { PrismaClient } from '../../../node_modules/.prisma/audit-consumer-client/index.js';
 import type { Consumer, EachMessagePayload } from 'kafkajs';
@@ -16,9 +17,12 @@ export class AuditConsumer {
       sessionTimeout: 30_000,
       heartbeatInterval: 3_000,
     });
-    this.prisma = new PrismaClient({
-      log: ['error'],
-    });
+    // AuditLog carries a tenantId and a tenant_isolation policy, so every read and
+    // write below happens inside the audited event's own tenant. Read as the
+    // application role with no tenant bound, the idempotency check would match
+    // nothing (every event would look new) and the append-only write would be
+    // rejected; both fail silently in the first case and loudly in the second.
+    this.prisma = createTenantScopedClient(new PrismaClient({ log: ['error'] }) as any) as unknown as PrismaClient;
   }
 
   /**
@@ -91,6 +95,10 @@ export class AuditConsumer {
       return;
     }
 
+    // One binding for the whole unit of work: the idempotency read and the
+    // append-only write must see the same tenant, or a duplicate could pass the
+    // check in one scope and land in another.
+    return runInTenantScope({ tenantId: event.tenantId }, async () => {
     // Idempotency: skip if already exists
     const existing = await this.prisma.auditLog.findUnique({
       where: { id: event.id },
@@ -124,6 +132,7 @@ export class AuditConsumer {
         timestamp: event.timestamp ? new Date(event.timestamp) : new Date(),
         correlationId: message.headers?.correlationId?.toString() ?? null,
       },
+    });
     });
   }
 

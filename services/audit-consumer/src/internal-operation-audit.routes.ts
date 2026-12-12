@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { verifyInternalServiceToken } from '@nexus/service-utils';
+import { runInTenantScope } from '@nexus/service-utils';
 
 const MAX_LIMIT = 500;
 const DEFAULT_LIMIT = 100;
@@ -221,12 +222,15 @@ export function registerInternalOperationAuditRoutes(app: FastifyInstance, prism
     }
 
     const limit = Math.min(parsed.data.limit ?? DEFAULT_LIMIT, MAX_LIMIT);
-    const rows = await prisma.auditLog.findMany({
+    // The tenant comes from the caller under the internal service token, and the read
+    // is bound to it: AuditLog carries a tenant_isolation policy, so an unbound read
+    // matches nothing and returns an empty trail rather than an error.
+    const rows = await runInTenantScope({ tenantId }, () => prisma.auditLog.findMany({
       where: buildWhere(parsed.data, tenantId),
       orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
       take: limit,
       ...(parsed.data.cursor ? { cursor: { id: parsed.data.cursor }, skip: 1 } : {}),
-    });
+    }));
 
     const records = rows.map(sanitizeAuditLog);
     return {

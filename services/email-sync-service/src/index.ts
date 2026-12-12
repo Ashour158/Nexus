@@ -4,7 +4,7 @@ import { startService } from '@nexus/service-utils';
 import { google } from 'googleapis';
 import { getPrisma } from './prisma.js';
 import { createEmailSyncSweeper } from './lib/tenant-sweep.js';
-import { runWithTenant } from '@nexus/service-utils/request-context';
+import { runMailSyncPass, runCalendarSyncPass } from './lib/sync-passes.js';
 import { NexusProducer } from '@nexus/kafka';
 import { buildApp } from './app.js';
 import { createFieldCrypto } from './lib/crypto.js';
@@ -14,8 +14,6 @@ import { GoogleCalendarProvider } from './providers/gcal.provider.js';
 import { StubMailProvider } from './providers/mail.provider.js';
 import { StubCalendarProvider } from './providers/calendar.provider.js';
 import type { ServiceDeps } from './routes/types.js';
-import { syncMailbox } from './services/mail-sync.service.js';
-import { pullCalendar } from './services/calendar.service.js';
 
 startTracing({ serviceName: 'email-sync-service' });
 const port = parseInt(process.env.PORT ?? '3026', 10);
@@ -120,21 +118,8 @@ if (mailPollMs > 0 && sweep) {
     if (running) return;
     running = true;
     try {
-      const candidates = await (sweep as any).emailConnection.findMany({
-        where: { syncEnabled: true },
-        select: { id: true, tenantId: true },
-        take: 500,
-      });
-      for (const candidate of candidates) {
-        await runWithTenant(candidate.tenantId, async () => {
-          const c = await (prisma as any).emailConnection.findUnique({ where: { id: candidate.id } });
-          if (!c) return;
-          await syncMailbox(
-            { prisma: prisma as any, provider: deps.mailProviderFor(c as any), log: app.log, resolveRecord: deps.resolveRecord, producer: deps.producer },
-            c as any
-          );
-        }).catch((err: any) => app.log.warn({ err: err?.message, connectionId: candidate.id }, 'poller: mail sync failed'));
-      }
+      const synced = await runMailSyncPass(prisma, sweep as any, deps, app.log as any);
+      if (synced > 0) app.log.info({ synced }, 'poller: mailboxes synced');
     } finally {
       running = false;
     }
@@ -148,22 +133,8 @@ if (calPollMs > 0 && sweep) {
     if (running) return;
     running = true;
     try {
-      const candidates = await (sweep as any).calendarConnection.findMany({
-        where: { syncEnabled: true },
-        select: { id: true, tenantId: true },
-        take: 500,
-      });
-      const from = new Date(Date.now() - 7 * 86_400_000);
-      const to = new Date(Date.now() + 30 * 86_400_000);
-      for (const candidate of candidates) {
-        await runWithTenant(candidate.tenantId, async () => {
-          const c = await (prisma as any).calendarConnection.findUnique({ where: { id: candidate.id } });
-          if (!c) return;
-          await pullCalendar(prisma as any, deps.calendarProviderFor(c as any), c as any, { from, to }, deps.resolveRecord, deps.resolveActivity, app.log);
-        }).catch((err: any) =>
-          app.log.warn({ err: err?.message, connectionId: candidate.id }, 'poller: calendar sync failed')
-        );
-      }
+      const synced = await runCalendarSyncPass(prisma, sweep as any, deps, app.log as any);
+      if (synced > 0) app.log.info({ synced }, 'poller: calendars synced');
     } finally {
       running = false;
     }

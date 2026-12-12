@@ -208,9 +208,11 @@ else
 fi
 
 # ─── case 2: a healthcheck that never passes is named ───────────────────────
+# --unhealthy-grace 0 asks for the pre-grace behaviour: an unhealthy container is
+# fatal on the poll that sees it. The grace is covered by its own case below.
 dir="$(scenario web-unhealthy '{"postgres":["running","healthy",0,0],"web":["running","unhealthy",0,0]}
 {"postgres":["running","healthy",0,0],"web":["running","unhealthy",0,0]}')"
-rc=0; out="$(run_gate "$dir")" || rc=$?
+rc=0; out="$(run_gate "$dir" --unhealthy-grace 0)" || rc=$?
 if [ "$rc" -eq 1 ] \
    && printf '%s' "$out" | grep -q 'container    nexus-coldstart-web-1' \
    && printf '%s' "$out" | grep -q 'health       unhealthy, failing streak 3' \
@@ -218,6 +220,24 @@ if [ "$rc" -eq 1 ] \
   echo "ok   unhealthy -> red naming nexus-coldstart-web-1, its healthcheck and its failing streak"
 else
   echo "FAIL case 2: rc=$rc"
+  printf '%s\n' "$out" | sed 's/^/     /'
+  fails=$((fails + 1))
+fi
+
+# ─── case 2b: unhealthy inside the grace, then healthy, is not a red ────────
+# A fifty-container cold start can outlast three healthcheck retries on a loaded
+# runner with nothing actually wrong. The grace buys that time; it does not
+# forgive a container that stays unhealthy, which case 2 covers with grace 0.
+dir="$(scenario slow-but-fine '{"postgres":["running","healthy",0,0],"web":["running","unhealthy",0,0]}
+{"postgres":["running","healthy",0,0],"web":["running","healthy",0,0]}
+{"postgres":["running","healthy",0,0],"web":["running","healthy",0,0]}')"
+rc=0; out="$(run_gate "$dir" --unhealthy-grace 180)" || rc=$?
+if [ "$rc" -eq 0 ] \
+   && printf '%s' "$out" | grep -q 'unhealthy for 0s, inside the 180s grace' \
+   && printf '%s' "$out" | grep -q 'every healthcheck healthy, no restarts'; then
+  echo "ok   unhealthy then healthy inside the grace -> green, and the poll still named the container"
+else
+  echo "FAIL case 2b: rc=$rc"
   printf '%s\n' "$out" | sed 's/^/     /'
   fails=$((fails + 1))
 fi

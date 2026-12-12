@@ -525,6 +525,14 @@ jobs:
           for db in nexus_e2e_crm nexus_e2e_finance nexus_e2e_approval; do
             psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db" || true
           done
+          # The tenant session functions go in before any service migration, the
+          # same file and the same order scripts/migrate-all.sh uses. approval's
+          # migration chain writes a policy that names both of them, so without this
+          # the walk dies at 42883 on a fresh database - which is exactly what it did.
+          for db in nexus_e2e_crm nexus_e2e_finance nexus_e2e_approval; do
+            psql -v ON_ERROR_STOP=1 -d "$db" \
+              -f infrastructure/postgres/migrations/20261210110000_tenant_functions.sql >/dev/null
+          done
           # Each service's own migration chain, not db push: the walk should run
           # the schema a deploy would create, policies and all.
           CRM_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_e2e_crm" \

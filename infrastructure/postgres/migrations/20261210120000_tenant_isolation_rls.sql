@@ -39,24 +39,18 @@
 --     session setting wired would empty every list in the product.
 -- ============================================================================
 
--- Current tenant for this transaction. NULL when unset → policies match nothing.
-CREATE OR REPLACE FUNCTION nexus_current_tenant() RETURNS text
-LANGUAGE sql STABLE AS $$
-  SELECT NULLIF(current_setting('app.current_tenant_id', true), '')
-$$;
+-- The session functions themselves live in 20261210110000_tenant_functions.sql,
+-- which has no table dependency and therefore runs before any service migration that
+-- writes a policy. They are asserted here, not created here: this migration refuses to
+-- run on an empty schema, so it can never be the thing that provides them.
+DO $$
+BEGIN
+  IF to_regprocedure('public.nexus_current_tenant()') IS NULL
+     OR to_regprocedure('public.nexus_cross_tenant()') IS NULL THEN
+    RAISE EXCEPTION 'nexus_current_tenant()/nexus_cross_tenant() are missing; apply 20261210110000_tenant_functions.sql first';
+  END IF;
+END $$;
 
--- Explicit cross-tenant opt-out, set only inside declared cross-tenant work.
-CREATE OR REPLACE FUNCTION nexus_cross_tenant() RETURNS boolean
-LANGUAGE sql STABLE AS $$
-  SELECT coalesce(current_setting('app.cross_tenant', true), 'off') IN ('on', 'true', '1')
-$$;
-
--- Keep the legacy name working (older policies reference it), but make it read
--- the setting the application actually sets.
-CREATE OR REPLACE FUNCTION current_tenant_id() RETURNS text
-LANGUAGE sql STABLE AS $$
-  SELECT nexus_current_tenant()
-$$;
 
 DO $$
 DECLARE

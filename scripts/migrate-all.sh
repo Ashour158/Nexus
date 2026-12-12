@@ -69,6 +69,30 @@ for svc in $SERVICES; do
   echo ""
   echo "→ Migrating $svc..."
 
+  # The tenant session functions go in FIRST, before any service migration. A
+  # service migration that writes its own policy references them (approval-service's
+  # ApprovalStep policy is the first), and on a fresh host this loop is what runs
+  # before any posture is applied, so without this line the deploy fails at
+  # 'function nexus_cross_tenant() does not exist'. Same file as apply-rls.sh uses:
+  # one source of truth, no second copy in a second path.
+  if [ "$MIGRATE_MODE" = "deploy" ]; then
+    SVC_ENV="$(printf '%s' "$svc" | tr '[:lower:]-' '[:upper:]_')_DATABASE_URL"
+    eval "SVC_URL=\${$SVC_ENV:-\${DATABASE_URL:-}}"
+    if [ -z "$SVC_URL" ]; then
+      echo "  ✗ $svc has no $SVC_ENV and no DATABASE_URL; refusing to migrate without the tenant functions"
+      FAILED="$FAILED $svc"
+      continue
+    fi
+    if psql "$SVC_URL" -v ON_ERROR_STOP=1 -q \
+         -f infrastructure/postgres/migrations/20261210110000_tenant_functions.sql >/dev/null; then
+      echo "  ✓ $svc tenant functions in place"
+    else
+      echo "  ✗ $svc FAILED to install the tenant functions"
+      FAILED="$FAILED $svc"
+      continue
+    fi
+  fi
+
   if [ "$MIGRATE_MODE" = "deploy" ]; then
     if (cd "services/$svc" && pnpm prisma migrate deploy 2>&1); then
       echo "  ✓ $svc migrated"

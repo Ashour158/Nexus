@@ -8,6 +8,7 @@ import {
   PreviewCodingRuleSchema,
   AllocateCodeSchema,
 } from '@nexus/validation';
+import { runInTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 import type { MetadataPrisma } from '../prisma.js';
 import { createCodingService, type AllocationContext } from '../services/coding.service.js';
 
@@ -97,16 +98,37 @@ export async function registerCodingRoutes(
         }
       );
 
-      // Internal allocation endpoint (service-to-service, no user auth required)
+      // Internal allocation endpoint (service-to-service, no end-user JWT).
+      //
+      // Two things this route did not do, and the second was hiding the first:
+      //
+      //   1. It did not check the internal service token. /api/v1/internal/codes is
+      //      listed in isPublicRoute (packages/service-utils/src/server.ts), so the
+      //      JWT is skipped, and isInternalServiceRoute only sets the tenant header
+      //      when the token matches - a caller without one fell through to the
+      //      public branch and was served. Any client that could reach the service
+      //      could allocate a code inside any tenant it named in the body.
+      //   2. It did not bind the tenant scope, so once the client became the
+      //      tenant-scoped one every call threw "ran with no tenant in scope". That
+      //      throw was masking the missing auth check rather than protecting
+      //      anything: it is a 500 on a route that should have been a 401.
       r.post(
         '/internal/codes/:entityType/allocate',
         async (request, reply) => {
+          if (!verifyInternalServiceToken(request.headers['x-service-token'])) {
+            return reply.code(401).send({
+              success: false,
+              error: { code: 'UNAUTHORIZED', message: 'Internal service token required' },
+            });
+          }
           const { entityType } = request.params as { entityType: string };
           const parsed = AllocateCodeSchema.safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
 
           try {
-            const result = await service.allocateCode(parsed.data.tenantId, entityType, parsed.data);
+            const result = await runInTenantScope({ tenantId: parsed.data.tenantId }, () =>
+              service.allocateCode(parsed.data.tenantId, entityType, parsed.data)
+            );
             return reply.send({ success: true, data: result });
           } catch (err: unknown) {
             const message = err instanceof Error ? err.message : 'Allocation failed';

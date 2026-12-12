@@ -1,0 +1,6 @@
+{
+  "workers": {},
+  "queues": {
+    "services/comm-service/src/queues/email.queue.ts (emailQueue)": "No producer: nothing in comm-service calls emailQueue.addJob, and the worker that processes it (src/workers/email.worker.ts, launched by the side-effect import at src/index.ts:40) therefore never receives a message. Email is delivered inline by the outbox path instead. Found 2026-12-12 by this guard on its first run. Candidate for deletion together with the three unwired workers, not deferred permanently: delete it or wire a real producer, do not leave it here."
+  }
+}

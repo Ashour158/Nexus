@@ -19,7 +19,14 @@ const PROBES: ProbeDef[] = [
   { id: 'users', label: 'Invite your first user', href: '/settings/users', endpoint: '/bff/auth/users' },
   { id: 'roles', label: 'Define a role', href: '/settings/roles', endpoint: '/bff/auth/roles' },
   { id: 'pipeline', label: 'Set up a pipeline', href: '/settings/pipelines', endpoint: '/bff/crm/pipelines' },
-  { id: 'custom-field', label: 'Add a custom field', href: '/settings/custom-fields', endpoint: '/bff/metadata/custom-fields' },
+  // Custom fields are served by crm-service, and this is the proxy the settings
+  // page itself reads. Pointing the probe at /bff/metadata/custom-fields made it
+  // read metadata-service's own copy of the table, which nothing renders: the
+  // field a new user created from this step never appeared, so the step either
+  // never completed or completed and looked broken. The entity type is explicit
+  // because the proxy defaults to contact, and a probe that omits it would go
+  // green off whatever that default happens to be.
+  { id: 'custom-field', label: 'Add a custom field', href: '/settings/custom-fields', endpoint: '/api/custom-fields?entityType=contact' },
   { id: 'workflow', label: 'Create a workflow', href: '/settings/workflows', endpoint: '/bff/workflow/workflows' },
 ];
 

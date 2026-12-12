@@ -26,14 +26,6 @@
       "reason": "Cross-tenant by design: it reads the audit log of every tenant as one process with no tenant in scope, so a tenant binding would make it read nothing.",
       "converting": "Give it a dedicated NOBYPASSRLS role with a permissive policy per table it reads, the way outbox-relay already has nexus_relay, and document it as a second sanctioned cross-tenant reader."
     },
-    "campaign-service": {
-      "class": "A",
-      "owner": "unassigned",
-      "added": "2026-12-11",
-      "added_in": "16cab94e",
-      "reason": "Uses createTenantPrismaExtension only, so its scoping is a WHERE clause the database cannot check.",
-      "converting": "Swap the extension for createTenantScopedClient and seed the preHandler. 6 files, 13 routes, 1 consumer."
-    },
     "crm-service": {
       "class": "B",
       "owner": "unassigned",

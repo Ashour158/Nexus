@@ -1,9 +1,10 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
-import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase, createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
+import { createService, enterTenantScope, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
 import { NexusConsumer, NexusProducer, TOPICS } from '@nexus/kafka';
-import { getPrisma, tenantAls } from './prisma.js';
+import { getPrisma, getPingClient } from './prisma.js';
+import { onTenantEvent } from './consumers-tenant-bound.js';
 import { createCampaignsService } from './services/campaigns.service.js';
 import { createMembersService } from './services/members.service.js';
 import { createMetricsService } from './services/metrics.service.js';
@@ -29,14 +30,13 @@ const app = await createService({
 const prisma = getPrisma();
 // The client the request path uses: every query runs in a transaction that binds
 // app.current_tenant_id, so the policy on each tenant-scoped table admits the row.
-const scopedPrisma = createTenantScopedClient(prisma);
 const producer = new NexusProducer('campaign-service');
 const consumer = new NexusConsumer('campaign-service-events');
 
-const campaigns = createCampaignsService(scopedPrisma, producer);
-const members = createMembersService(scopedPrisma, producer);
-const metrics = createMetricsService(scopedPrisma);
-const engagement = createEngagementService(scopedPrisma);
+const campaigns = createCampaignsService(prisma, producer);
+const members = createMembersService(prisma, producer);
+const metrics = createMetricsService(prisma);
+const engagement = createEngagementService(prisma);
 
 await app.register(rateLimit, {
   global: true,
@@ -49,18 +49,26 @@ await app.register(rateLimit, {
   }),
 });
 
-// Bind the request to its tenant, both ways: the ALS the extension reads, and the
-// scope the scoped client reads. Only the first was set here, so every route read
-// zero rows under the policies. Proven against a policied database on 2026-12-15.
+/**
+ * Bind the request's tenant for the tenant-bound client.
+ *
+ * This replaces the service-local AsyncLocalStorage that only the removed Prisma
+ * extension read. `requestContext.tenantId` is set from the verified JWT on an
+ * ordinary route and from `x-tenant-id` under the service token on an internal
+ * one; `request.user.tenantId` is the fallback. A request with neither binds
+ * nothing and the client refuses rather than running unscoped.
+ */
 app.addHook('preHandler', async (request) => {
-  const tenantId = (request as any).requestContext?.get('tenantId');
-  if (tenantId) {
-    tenantAls.enterWith({ tenantId });
-    enterTenantScope({ tenantId, userId: (request as any).user?.sub });
+  const ctx = (request as any).requestContext;
+  const fromContext = ctx?.get?.('tenantId');
+  const user = (request as any).user;
+  const tenantId = typeof fromContext === 'string' && fromContext ? fromContext : user?.tenantId;
+  if (typeof tenantId === 'string' && tenantId) {
+    enterTenantScope({ tenantId, userId: user?.sub ?? ctx?.get?.('userId') });
   }
 });
 
-registerHealthRoutes(app, 'campaign-service', [() => checkDatabase(prisma as any)]);
+registerHealthRoutes(app, 'campaign-service', [() => checkDatabase(getPingClient() as any)]);
 app.setErrorHandler(globalErrorHandler);
 
 await producer.connect().catch(() => undefined);
@@ -68,11 +76,11 @@ await consumer.subscribe([TOPICS.EMAILS, TOPICS.DEALS]).catch(() => undefined);
 
 // Inbound email engagement → CampaignMember status + timestamps.
 for (const t of ['email.sent', 'email.opened', 'email.clicked', 'email.bounced', 'email.unsubscribed'] as const) {
-  consumer.on(t, (event) => engagement.handleEmailEvent(t, event as any));
+  onTenantEvent(consumer, t, (event) => engagement.handleEmailEvent(t, event as any));
 }
 // Deal attribution → mark member CONVERTED + stamp convertedDealId.
 for (const t of ['deal.created', 'deal.won', 'deal.updated'] as const) {
-  consumer.on(t, (event) => engagement.handleDealEvent(t, event as any));
+  onTenantEvent(consumer, t, (event) => engagement.handleDealEvent(t, event as any));
 }
 await consumer.start().catch(() => undefined);
 

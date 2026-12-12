@@ -83,6 +83,19 @@ for svc in $SERVICES; do
       FAILED="$FAILED $svc"
       continue
     fi
+    # The role before the functions: a migration that writes a policy TO
+    # nexus_app needs the role to exist, and a policy that calls
+    # nexus_current_tenant() needs the function. Same order as a deploy, and the
+    # role file carries no password, so this creates the role and asserts its
+    # attributes without touching the credential apply-rls.sh sets.
+    if psql "$SVC_URL" -v ON_ERROR_STOP=1 -q \
+         -f infrastructure/postgres/migrations/20261210120200_app_role.sql >/dev/null; then
+      echo "  ✓ $svc application role in place"
+    else
+      echo "  ✗ $svc FAILED to install the application role"
+      FAILED="$FAILED $svc"
+      continue
+    fi
     if psql "$SVC_URL" -v ON_ERROR_STOP=1 -q \
          -f infrastructure/postgres/migrations/20261210110000_tenant_functions.sql >/dev/null; then
       echo "  ✓ $svc tenant functions in place"

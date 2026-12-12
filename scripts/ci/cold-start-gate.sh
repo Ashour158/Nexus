@@ -453,6 +453,62 @@ ordered_problems() {
           for (i = 1; i <= ns; i++) print slow[i] }'
 }
 
+# ─── 9a. state for the record, while the stack still exists ─────────────────
+# These dumps belong here rather than in a workflow step. The EXIT trap removes
+# the project, so a later step finds no containers and compose answers "service
+# kafka is not running"; and they must go through nexus_compose, which carries
+# the generated env file, because a bare `docker compose` re-renders the project
+# without it and emits a wall of "variable is not set" warnings where the log
+# should be. Both mistakes were made once, on 2026-12-12, and produced an
+# artifact that uploaded successfully and contained nothing.
+dump_state() {
+  local dir="$REPO_ROOT/.gate-logs"
+  mkdir -p "$dir"
+  {
+    printf 'service\tcontainer\trestarts\tcreated\tstate\thealth\texit\n'
+    local ids
+    ids="$(nexus_compose ps -a -q 2>/dev/null)"
+    if [ -n "$ids" ]; then
+      # shellcheck disable=SC2086
+      docker inspect $ids 2>/dev/null | jq -r '.[] | [
+          (.Config.Labels["com.docker.compose.service"] // "?"),
+          .Name,
+          (.RestartCount // 0),
+          (.Created // "?"),
+          (.State.Status // "?"),
+          (.State.Health.Status // "-"),
+          (.State.ExitCode // 0)
+        ] | @tsv' 2>/dev/null || true
+    fi
+  } > "$dir/restarts.txt" 2>&1 || true
+
+  {
+    echo "== broker log, tail 200 =="
+    nexus_compose logs --tail=200 kafka 2>&1 || true
+    echo
+    echo "== topics: partitions, leaders, replicas =="
+    nexus_compose exec -T kafka kafka-topics --bootstrap-server localhost:9092 --describe 2>&1 || true
+    echo
+    echo "== consumer offsets topic =="
+    nexus_compose exec -T kafka kafka-topics --bootstrap-server localhost:9092 --describe --topic __consumer_offsets 2>&1 || true
+    echo
+    echo "== effective broker config, entity-type brokers =="
+    nexus_compose exec -T kafka kafka-configs --bootstrap-server localhost:9092 \
+      --entity-type brokers --entity-name 1 --describe --all 2>&1 || true
+    echo
+    echo "== zookeeper: registered brokers =="
+    nexus_compose exec -T zookeeper zookeeper-shell localhost:2181 ls /brokers/ids 2>&1 || true
+    echo
+    echo "== zookeeper: controller =="
+    nexus_compose exec -T zookeeper zookeeper-shell localhost:2181 get /controller 2>&1 || true
+    echo
+    echo "== kafka environment as configured =="
+    nexus_compose exec -T kafka printenv 2>/dev/null \
+      | grep -E 'KAFKA_(BROKER_ID|OFFSETS_TOPIC|TRANSACTION_STATE|DEFAULT_REPLICATION|NUM_PARTITIONS|MIN_INSYNC|AUTO_CREATE|UNCLEAN)' 2>&1 || true
+  } > "$dir/kafka.txt" 2>&1 || true
+}
+dump_state
+
 ORDERED="$(ordered_problems)"
 step "cold start FAILED after ${ELAPSED}s"
 printf 'not ready:\n' >&2

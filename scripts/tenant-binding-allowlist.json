@@ -18,14 +18,6 @@
       "reason": "Cross-tenant by design: it reads the audit log of every tenant as one process with no tenant in scope, so a tenant binding would make it read nothing.",
       "converting": "Give it a dedicated NOBYPASSRLS role with a permissive policy per table it reads, the way outbox-relay already has nexus_relay, and document it as a second sanctioned cross-tenant reader."
     },
-    "crm-service": {
-      "class": "B",
-      "owner": "unassigned",
-      "added": "2026-12-11",
-      "added_in": "16cab94e",
-      "reason": "Carries both mechanisms and does not seed the request scope: the gate fails it on A1, A3 and A4, with 4 consumers binding no tenant. It is the largest service at 87 files and holds accounts, contacts, deals and activities, so a wrong answer here is the most visible one.",
-      "converting": "Seed the preHandler, delete the extension, and bind the 4 consumers. 87 files, 5 consumers, 3 sweeps, 1 raw-query file. Last of the batch, once the idiom is proved on four smaller services."
-    },
     "outbox-relay": {
       "class": "E",
       "owner": "unassigned",

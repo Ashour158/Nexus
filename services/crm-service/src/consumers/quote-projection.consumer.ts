@@ -1,5 +1,6 @@
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { CrmPrisma } from '../prisma.js';
+import { tenantBound } from './tenant-bound.js';
 
 /**
  * Quote-projection read-model consumer (migrated from deals-service).
@@ -215,7 +216,7 @@ export async function startQuoteProjectionConsumer(prisma: CrmPrisma): Promise<N
   await consumer.subscribe([TOPICS.QUOTES]);
 
   for (const type of FINANCE_QUOTE_EVENTS) {
-    consumer.on(type, async (event) => {
+    consumer.on(type, tenantBound(async (event) => {
       await projectFinanceQuoteEvent(prisma, {
         id:
           typeof event.payload === 'object' && event.payload
@@ -225,7 +226,7 @@ export async function startQuoteProjectionConsumer(prisma: CrmPrisma): Promise<N
         tenantId: event.tenantId,
         payload: (event.payload ?? {}) as Record<string, unknown>,
       });
-    });
+    }));
   }
 
   await consumer.start();

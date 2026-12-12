@@ -5,6 +5,7 @@ import {
 } from '../lib/lead-scoring.engine.js';
 import { DeterministicScoringEngine } from '../lib/deterministic-scoring.engine.js';
 import { scoreDeal, scoreLead } from '../lib/ai/scoring.service.js';
+import { tenantBound } from './tenant-bound.js';
 
 type EventWithPayload = {
   tenantId?: string;
@@ -19,7 +20,7 @@ export async function startScoringConsumer(prisma: CrmPrisma): Promise<NexusCons
   const consumer = new NexusConsumer('crm-scoring-group');
   await consumer.subscribe([TOPICS.ACTIVITIES, TOPICS.LEADS, TOPICS.DEALS]);
 
-  consumer.on('activity.created', async (event) => {
+  consumer.on('activity.created', tenantBound(async (event) => {
     const e = event as unknown as EventWithPayload;
     const tenantId = getTenantId(e);
     const leadId = (e.payload?.leadId as string | undefined) ?? (e.payload?.entityId as string | undefined);
@@ -35,9 +36,9 @@ export async function startScoringConsumer(prisma: CrmPrisma): Promise<NexusCons
     if (accountId) {
       await recalculateAccountHealth(prisma, tenantId, accountId);
     }
-  });
+  }));
 
-  consumer.on('lead.created', async (event) => {
+  consumer.on('lead.created', tenantBound(async (event) => {
     const e = event as unknown as EventWithPayload;
     const tenantId = getTenantId(e);
     const leadId = (e.payload?.leadId as string | undefined) ?? (e.payload?.id as string | undefined);
@@ -48,9 +49,9 @@ export async function startScoringConsumer(prisma: CrmPrisma): Promise<NexusCons
     await scoringEngine.recalculateScoreRealTime(leadId);
     // Explainable AI conversion prediction (fail-open, idempotent).
     await scoreLead(prisma, tenantId, leadId);
-  });
+  }));
 
-  consumer.on('lead.updated', async (event) => {
+  consumer.on('lead.updated', tenantBound(async (event) => {
     const e = event as unknown as EventWithPayload;
     const tenantId = getTenantId(e);
     const leadId = (e.payload?.leadId as string | undefined) ?? (e.payload?.id as string | undefined);
@@ -60,7 +61,7 @@ export async function startScoringConsumer(prisma: CrmPrisma): Promise<NexusCons
     const scoringEngine = new DeterministicScoringEngine(prisma, tenantId);
     await scoringEngine.recalculateScoreRealTime(leadId);
     await scoreLead(prisma, tenantId, leadId);
-  });
+  }));
 
   const scoreDealFromEvent = async (event: unknown): Promise<void> => {
     const e = event as EventWithPayload;
@@ -73,15 +74,15 @@ export async function startScoringConsumer(prisma: CrmPrisma): Promise<NexusCons
     }
   };
 
-  consumer.on('deal.created', async (event) => {
+  consumer.on('deal.created', tenantBound(async (event) => {
     await scoreDealFromEvent(event);
-  });
+  }));
 
-  consumer.on('deal.stage_changed', async (event) => {
+  consumer.on('deal.stage_changed', tenantBound(async (event) => {
     await scoreDealFromEvent(event);
-  });
+  }));
 
-  consumer.on('deal.updated', async (event) => {
+  consumer.on('deal.updated', tenantBound(async (event) => {
     const e = event as unknown as EventWithPayload;
     const tenantId = getTenantId(e);
     const accountId = e.payload?.accountId as string | undefined;
@@ -89,10 +90,10 @@ export async function startScoringConsumer(prisma: CrmPrisma): Promise<NexusCons
       await recalculateAccountHealth(prisma, tenantId, accountId);
     }
     await scoreDealFromEvent(event);
-  });
+  }));
 
   // New event handlers for enhanced scoring triggers
-  consumer.on('email.opened', async (event) => {
+  consumer.on('email.opened', tenantBound(async (event) => {
     const e = event as unknown as EventWithPayload;
     const tenantId = getTenantId(e);
     const leadId = e.payload?.leadId as string;
@@ -100,9 +101,9 @@ export async function startScoringConsumer(prisma: CrmPrisma): Promise<NexusCons
 
     const scoringEngine = new DeterministicScoringEngine(prisma, tenantId);
     await scoringEngine.recalculateScoreRealTime(leadId);
-  });
+  }));
 
-  consumer.on('page.viewed', async (event) => {
+  consumer.on('page.viewed', tenantBound(async (event) => {
     const e = event as unknown as EventWithPayload;
     const tenantId = getTenantId(e);
     const leadId = e.payload?.leadId as string;
@@ -110,9 +111,9 @@ export async function startScoringConsumer(prisma: CrmPrisma): Promise<NexusCons
 
     const scoringEngine = new DeterministicScoringEngine(prisma, tenantId);
     await scoringEngine.recalculateScoreRealTime(leadId);
-  });
+  }));
 
-  consumer.on('content.downloaded', async (event) => {
+  consumer.on('content.downloaded', tenantBound(async (event) => {
     const e = event as unknown as EventWithPayload;
     const tenantId = getTenantId(e);
     const leadId = e.payload?.leadId as string;
@@ -120,7 +121,7 @@ export async function startScoringConsumer(prisma: CrmPrisma): Promise<NexusCons
 
     const scoringEngine = new DeterministicScoringEngine(prisma, tenantId);
     await scoringEngine.recalculateScoreRealTime(leadId);
-  });
+  }));
 
   await consumer.start();
   return consumer;

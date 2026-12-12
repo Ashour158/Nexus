@@ -1,20 +1,21 @@
 import { PrismaClient } from '../../../node_modules/.prisma/crm-client/index.js';
 import { createPrismaClientWithReplicas } from '@nexus/service-utils/prisma-client';
-import { createTenantPrismaExtension } from '@nexus/service-utils/prisma-tenant';
-import { withAmbientTransaction } from '@nexus/service-utils/ambient-transaction';
+import { createTenantScopedClient } from '@nexus/service-utils';
 import { withFieldEncryption } from '@nexus/security';
 import { alsStore } from './request-context.js';
 import { OutboxPublisher, isOutboxWriteRefusal, withOutboxContext } from '@nexus/outbox';
 import { TOPICS } from '@nexus/kafka';
 import { invalidateListCache, cachedEntityForModel } from './lib/read-cache.js';
 
-// DealRoom is exempt from tenant auto-scoping: the PUBLIC customer link
-// (`GET /deal-rooms/:slug/public`, no JWT) looks a room up by its globally-unique
-// random slug BEFORE any tenant is known, which otherwise throws TenantContextError
-// under fail-closed enforcement. Safe because every AUTHENTICATED deal-room query
-// already filters by an explicit `tenantId: jwt.tenantId`, and the slug is
-// unguessable — so this is never the sole isolation boundary.
-const skipTenantModels = new Set<string>(['DealRoom']);
+// DealRoom used to be the one model exempt from tenant scoping, because the PUBLIC
+// customer link (`GET /deal-rooms/:slug/public`, no JWT) looks a room up by its
+// globally-unique random slug before any tenant is known. With the tenant-scoped client
+// that exemption is impossible - there is nothing to inject into and no skip list - so
+// the public lookup runs through a read-only pin instead
+// (lib/deal-room-pin.ts and prisma/migrations/20261212210000_public_surface_policies):
+// one transaction binds the slug, a policy admits exactly that row, and the row names
+// the tenant every later query runs in.
+
 
 const softDeleteModels = new Set([
   'Lead', 'Contact', 'Deal', 'Account', 'Activity', 'Note', 'Quote',
@@ -143,11 +144,6 @@ export function createCrmPrisma() {
     ]);
   }
 
-  const tenantExt = createTenantPrismaExtension(base, {
-    getTenantId: () => alsStore.get('tenantId') as string | undefined,
-    skipModels: skipTenantModels,
-  });
-
   const softDeleteExt = {
     query: {
       $allModels: {
@@ -171,7 +167,7 @@ export function createCrmPrisma() {
     },
   };
 
-  const extended = base.$extends(tenantExt).$extends(softDeleteExt).$extends({
+  const withExtensions = base.$extends(softDeleteExt).$extends({
     query: {
       $allModels: {
         async $allOperations({
@@ -209,7 +205,12 @@ export function createCrmPrisma() {
     },
   });
 
-  return withAmbientTransaction(extended);
+  // The runtime object is the tenant-scoped proxy; the TYPE stays the extension
+  // client so every call site keeps its model types (the proxy forwards
+  // everything, including $transaction and $queryRaw).
+  return createTenantScopedClient(withExtensions as any, {
+    onMissingTenant: 'throw',
+  }) as unknown as typeof withExtensions;
 }
 
 export type CrmPrisma = ReturnType<typeof createCrmPrisma>;

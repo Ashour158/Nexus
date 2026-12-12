@@ -99,7 +99,7 @@ describe('billing-service tenant binding', () => {
       prisma,
       { publish: async () => undefined } as any,
       async () => ['tenant-a', 'tenant-b'],
-      { intervalMs: 60_000, log: { info: () => {}, warn: () => {} } }
+      { intervalMs: 60_000, log: { info: () => {}, warn: () => {}, error: () => {} } }
     );
 
     await poller.runOnce();

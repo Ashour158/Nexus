@@ -271,6 +271,11 @@ jobs:
           KEYCLOAK_ADMIN_PASSWORD: ci-not-a-secret
           APOLLO_KEY: ci-not-a-secret
           ENCRYPTION_MASTER_KEY: ci-not-a-secret
+          # Required by the prod compose with no default, so the render needs a
+          # value here or the step reports a missing variable instead of a real
+          # interpolation mistake. Nothing starts in this job.
+          OPENSEARCH_INITIAL_ADMIN_PASSWORD: ci-not-a-secret
+          KEYCLOAK_HOSTNAME: ci-not-a-secret.example
         run: |
           set -euo pipefail
           # The three secret files docker-compose.prod.yml points at. They are

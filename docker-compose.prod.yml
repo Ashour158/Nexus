@@ -262,7 +262,10 @@ services:
     restart: always
     environment: *release-metadata
     healthcheck:
-      test: ['CMD-SHELL', 'wget -qO- http://localhost:3000/health || exit 1']
+      # 127.0.0.1, not localhost: in these images localhost resolves to ::1 first and
+      # the service binds 0.0.0.0, which is IPv4 only, so the probe is refused by a
+      # process that is listening. Same shape as the healthchecks in docker-compose.yml.
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3000/health || exit 1']
       interval: 30s
       timeout: 10s
       retries: 3
@@ -284,7 +287,10 @@ services:
     restart: always
     environment: *release-metadata
     healthcheck:
-      test: ['CMD-SHELL', 'wget -qO- http://localhost:3001/health || exit 1']
+      # 127.0.0.1, not localhost: in these images localhost resolves to ::1 first and
+      # the service binds 0.0.0.0, which is IPv4 only, so the probe is refused by a
+      # process that is listening. Same shape as the healthchecks in docker-compose.yml.
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3001/health || exit 1']
       interval: 30s
       timeout: 10s
       retries: 3
@@ -488,7 +494,10 @@ services:
     # a won/lost move is always refused and other moves are refused unless a 45s
     # cache positively knows the transition needs no blueprint.
     healthcheck:
-      test: ['CMD-SHELL', 'wget -qO- http://localhost:3013/health || exit 1']
+      # 127.0.0.1, not localhost: in these images localhost resolves to ::1 first and
+      # the service binds 0.0.0.0, which is IPv4 only, so the probe is refused by a
+      # process that is listening. Same shape as the healthchecks in docker-compose.yml.
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3013/health || exit 1']
       interval: 30s
       timeout: 10s
       retries: 3
@@ -751,7 +760,10 @@ services:
     restart: always
     environment: *release-metadata
     healthcheck:
-      test: ['CMD-SHELL', 'wget -qO- http://localhost:3000/health || exit 1']
+      # 127.0.0.1, not localhost: in these images localhost resolves to ::1 first and
+      # the service binds 0.0.0.0, which is IPv4 only, so the probe is refused by a
+      # process that is listening. Same shape as the healthchecks in docker-compose.yml.
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3000/health || exit 1']
       interval: 30s
       timeout: 10s
       retries: 3
@@ -788,7 +800,10 @@ services:
       TERRITORY_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_territory
       FINANCE_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_finance
     healthcheck:
-      test: ['CMD-SHELL', 'wget -qO- http://localhost:3027/health || exit 1']
+      # 127.0.0.1, not localhost: in these images localhost resolves to ::1 first and
+      # the service binds 0.0.0.0, which is IPv4 only, so the probe is refused by a
+      # process that is listening. Same shape as the healthchecks in docker-compose.yml.
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3027/health || exit 1']
       interval: 30s
       timeout: 10s
       retries: 3

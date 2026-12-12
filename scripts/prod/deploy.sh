@@ -218,7 +218,9 @@ write_evidence() {
     --arg operator "$(id -un 2>/dev/null || echo unknown)" \
     --arg snapshot "${LAST_SNAPSHOT:-}" \
     --argjson images "$images_json" \
-    '{deploy_id:$id,status:$status,failed_stage:(if $stage=="" then null else $stage end),image_tag:$tag,git_sha:$sha,git_branch:$branch,images_mode:$images_mode,env_file:$env_file,host:$host,operator:$operator,started_at_utc:$started,ended_at_utc:$ended,pre_deploy_snapshot:(if $snapshot=="" then null else $snapshot end),images:$images}' \
+    --argjson skip_backup "$( [ "${SKIP_BACKUP:-0}" -eq 1 ] && echo true || echo false )" \
+    --argjson skip_migrations "$( [ "${SKIP_MIGRATIONS:-0}" -eq 1 ] && echo true || echo false )" \
+    '{deploy_id:$id,status:$status,failed_stage:(if $stage=="" then null else $stage end),image_tag:$tag,git_sha:$sha,git_branch:$branch,images_mode:$images_mode,env_file:$env_file,host:$host,operator:$operator,started_at_utc:$started,ended_at_utc:$ended,pre_deploy_snapshot:(if $snapshot=="" then null else $snapshot end),skip_backup:$skip_backup,skip_migrations:$skip_migrations,images:$images}' \
     > "$EVIDENCE_DIR/$DEPLOY_ID.json" 2>/dev/null \
     || { fail "could not write $EVIDENCE_DIR/$DEPLOY_ID.json - this deploy will not be recorded"; return 1; }
   ok "evidence written to $EVIDENCE_DIR/$DEPLOY_ID.json"
@@ -476,7 +478,12 @@ fail_step "tenant smoke test" tenant_smoke
 
 # ── 8. record ───────────────────────────────────────────────────────────────
 step "recording the release as known-good"
+# The skip flags go into the record on purpose. A release recorded after
+# --skip-migrations used to be identical, in the state file rollback reads, to a
+# fully migrated one, so the next operator had no way to know the schema under a
+# known-good release had not been brought forward by the deploy that recorded it.
 if ! IMAGE_TAG="$TAG" GIT_SHA="$GIT_SHA" BUILT_AT="$DEPLOY_STARTED" \
+     SKIP_MIGRATIONS="$SKIP_MIGRATIONS" SKIP_BACKUP="$SKIP_BACKUP" \
      NEXUS_DIR="$REPO_ROOT" NEXUS_STATE_FILE="$STATE_FILE" \
      REGISTRY="$(dotenv_value REGISTRY "$NEXUS_ENV_FILE" || true)" \
      GHCR_OWNER="$(dotenv_value GHCR_OWNER "$NEXUS_ENV_FILE" || true)" \

@@ -10,6 +10,12 @@ set -uo pipefail
 EXEC_CONTAINER="${EXEC_CONTAINER:-nexus-crm}"
 
 RESULT="$(docker exec "$EXEC_CONTAINER" node -e '
+// Every application service in the production stack (docker-compose.yml +
+// docker-compose.prod.yml, profile prod). A service that is missing from this
+// map is never polled, and the ratio printed below still reads as full coverage
+// because the denominator is this map. Six were missing: billing, campaign,
+// outbox-relay, audit-consumer, ticket and web. When a service is added to the
+// stack it has to be added here in the same commit.
 const svc = {
   "auth-service":3000,"crm-service":3001,"finance-service":3002,"notification-service":3003,
   "metadata-service":3004,"realtime-service":3005,"search-service":3006,"workflow-service":3007,
@@ -18,7 +24,9 @@ const svc = {
   "chatbot-service":3017,"cadence-service":3018,"territory-service":3019,"planning-service":3020,
   "reporting-service":3021,"portal-service":3022,"knowledge-service":3023,"incentive-service":3024,
   "email-sync-service":3026,"notes-service":3032,
-  "activities-service":3043
+  "activities-service":3043,
+  "billing-service":3011,"campaign-service":3025,"outbox-relay":3027,
+  "audit-consumer":3028,"ticket-service":3029,"web":3000
 };
 (async () => {
   const down = [];

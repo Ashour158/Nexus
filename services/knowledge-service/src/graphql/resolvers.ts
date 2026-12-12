@@ -1,4 +1,5 @@
 import type { GraphQLContext } from './context.js';
+import { requireTenantId } from './context.js';
 
 export const resolvers = {
   Query: {
@@ -31,7 +32,7 @@ export const resolvers = {
   },
   Mutation: {
     async createKbCategory(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: ctx.tenantId ?? 'default' };
+      const data = { ...input, tenantId: requireTenantId(ctx.tenantId, 'Mutation.createKbCategory') };
       const item = await ctx.prisma.kbCategory.create({ data });
       ctx.loaders.categoryLoader.prime(item.id, item);
       return item;
@@ -47,7 +48,7 @@ export const resolvers = {
       return true;
     },
     async createKbArticle(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: ctx.tenantId ?? 'default' };
+      const data = { ...input, tenantId: requireTenantId(ctx.tenantId, 'Mutation.createKbArticle') };
       const item = await ctx.prisma.kbArticle.create({ data });
       ctx.loaders.articleLoader.prime(item.id, item);
       return mapArticle(item);

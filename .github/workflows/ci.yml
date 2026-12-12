@@ -910,23 +910,6 @@ jobs:
             }
           done
 
-  load-test:
-    name: Load Testing
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    needs: docker
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    steps:
-      - uses: actions/checkout@v4
-      - name: Run K6 load tests
-        uses: grafana/k6-action@v0.3.0
-        with:
-          filename: tests/load/api-load-test.js
-        env:
-          K6_PROMETHEUS_RW_SERVER_URL: ${{ secrets.PROMETHEUS_REMOTE_WRITE_URL }}
-          K6_PROMETHEUS_RW_USERNAME: ${{ secrets.PROMETHEUS_USERNAME }}
-          K6_PROMETHEUS_RW_PASSWORD: ${{ secrets.PROMETHEUS_PASSWORD }}
-
   security-scan:
     name: Security Scan
     runs-on: ubuntu-latest

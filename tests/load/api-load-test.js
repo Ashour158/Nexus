@@ -51,6 +51,23 @@ export function setup() {
   }
 
   console.log(`Authenticated ${authTokens.length} test users`);
+
+  // Fail here rather than measure the connection error for fifty minutes.
+  // Without a token every request goes out as "Bearer undefined" and is
+  // refused, so the thresholds below report on the network, not on the
+  // service. This job ran for months against http://localhost:8000 with no
+  // stack listening and never reported it, because it was killed by its own
+  // timeout before it could print a threshold.
+  if (authTokens.length === 0) {
+    throw new Error(
+      `load test cannot run: none of ${testUsers.length} test users authenticated ` +
+        `against ${BASE_URL}. Every request would be sent with an undefined bearer ` +
+        'token and refused, so the thresholds would measure the connection error ' +
+        'instead of the service. Point BASE_URL at a running stack and set ' +
+        'LOAD_TEST_EMAILS / LOAD_TEST_PASSWORD to accounts that exist there.'
+    );
+  }
+
   return { authTokens };
 }
 

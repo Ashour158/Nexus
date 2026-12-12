@@ -48,8 +48,20 @@ Real gate commands (do not rename — these are the repo's actual scripts):
 | `build` | `pnpm build` | `turbo build` (packages → services → web) |
 
 Extra `main`-only jobs already present: `docker` (build+push images to GHCR),
-`security-scan` (Trivy → GitHub Security tab), `load-test` (k6),
-`smoke-test-staging` (registry manifest check). Any failing job fails the run.
+`security-scan` (Trivy → GitHub Security tab), `smoke-test-staging` (registry
+manifest check). Any failing job fails the run.
+
+**There is no load test in CI.** There was a `load-test` job running
+`tests/load/api-load-test.js` on every push to `main`. It never tested anything:
+the script's `BASE_URL` defaults to `http://localhost:8000` and no step in the job
+started a stack there, so `setup()` authenticated zero users, every request went
+out with an undefined bearer token, every request was refused, and the job was
+killed by its own fifteen-minute cap before it could report a threshold. The
+script's stages are fifty minutes, so the cap also meant it could never finish.
+The job is removed rather than re-capped; the script stays in the repository for
+a real load test to reuse. A real one needs a target (a `BASE_URL` pointing at a
+deployed stack), a runner that can generate the load, and a schedule rather than
+every push.
 
 **Database service:** `test` starts Postgres/Redis/Kafka service containers and
 runs `pnpm db:migrate` first. The current unit tests mock Prisma or test pure

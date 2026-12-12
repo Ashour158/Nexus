@@ -299,6 +299,35 @@ else
   ok "images pulled"
 fi
 
+# ─── 6b. what the gate is actually about to start ───────────────────────────
+# The tag is what was asked for; the digest is what runs. A verdict that names
+# only a tag cannot be checked against the thing it started, and reading a sha
+# off the run object instead of the gate's own output is how a run gets
+# attributed to a commit it never touched. So the images are recorded twice: into
+# the artifact, and on stdout where a reader of the run log will see them.
+record_images() {
+  local dir="$REPO_ROOT/.gate-logs"
+  mkdir -p "$dir"
+  {
+    printf 'service\timage\tdigest\timage_id\n'
+    nexus_compose config --format json 2>/dev/null \
+      | jq -r '.services | to_entries[] | "\(.key)\t\(.value.image // "-")"' 2>/dev/null \
+      | while IFS="$(printf '\t')" read -r svc image; do
+          [ -n "$svc" ] || continue
+          local digest image_id
+          digest="$(docker image inspect --format '{{join .RepoDigests ","}}' "$image" 2>/dev/null || true)"
+          image_id="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)"
+          printf '%s\t%s\t%s\t%s\n' "$svc" "$image" "${digest:--}" "${image_id:--}"
+        done
+  } > "$dir/images.txt" 2>&1 || true
+
+  log "images this run starts (tag $IMAGE_TAG), as resolved on this host:"
+  sed -n '2,$p' "$dir/images.txt" 2>/dev/null \
+    | awk -F'\t' '{ printf "       %-28s %s %s\n", $1, $2, ($3 != "-" && $3 != "" ? $3 : $4) }' >&2 || true
+}
+
+record_images
+
 # ─── 7. start ───────────────────────────────────────────────────────────────
 step "starting the stack"
 TOUCHED=1

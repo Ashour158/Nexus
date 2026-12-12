@@ -649,7 +649,7 @@ jobs:
   docker:
     name: Build & Push Docker Images
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     needs: [install, quality, test, build]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     permissions:

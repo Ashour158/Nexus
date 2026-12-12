@@ -9,7 +9,7 @@ import type { FinancePrisma } from '../prisma.js';
 import { createDiscountRequestsService } from '../services/discount-requests.service.js';
 import { createQuotesService } from '../services/quotes.service.js';
 import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
-import { verifyInternalServiceToken } from '@nexus/service-utils';
+import { enterTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 
 const ReconcileTransitionsSchema = z.object({
   tenantId: z.string().min(1).optional(),
@@ -103,6 +103,25 @@ export async function registerInternalOperationsRoutes(
 
   await app.register(
     async (r) => {
+      // Bind the tenant for the whole request, once the caller is authenticated.
+      //
+      // The handlers below each verify the internal service token themselves and
+      // answer 401 - that stays where it is. What none of them did was put a tenant
+      // in scope, and finance-service's client is the tenant-scoped one, so every
+      // internal call that touched a tenant row answered 500 'ran with no tenant in
+      // scope'. The token authenticates the CALLER; it says nothing about which
+      // tenant the work belongs to, and that is what this reads.
+      //
+      // `enterTenantScope` is the request-path seeder: it enters the scope for the
+      // rest of this request's async context, so the handler and everything it
+      // awaits run bound. A hook that runs for an unauthenticated caller binds
+      // nothing, and the handler still answers 401 before it touches a row.
+      r.addHook('preHandler', async (request) => {
+        if (!verifyInternalServiceToken(request.headers['x-service-token'])) return;
+        const q = (request.query ?? {}) as Record<string, unknown>; const b = (request.body ?? {}) as Record<string, unknown>; const tenantId = (typeof b.tenantId === 'string' && b.tenantId) || (typeof q.tenantId === 'string' && q.tenantId) || headerValue(request, 'x-tenant-id');
+        if (tenantId) enterTenantScope({ tenantId });
+      });
+
       r.post('/internal/cpq/reconcile-transitions', async (req, reply) => {
         if (!verifyServiceToken(req)) {
           return reply.code(401).send({

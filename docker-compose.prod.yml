@@ -151,6 +151,31 @@ services:
       # from rewriting the issuer. CI turns it off explicitly, because CI has no
       # public hostname and the issuer there is request-derived.
       KC_HOSTNAME_STRICT: ${KC_HOSTNAME_STRICT:-true}
+      # Production mode also refuses to boot without TLS:
+      #   ERROR: Key material not provided to setup HTTPS. Please configure your
+      #   keys/certificates or start the server in development mode.
+      # which is the error that replaced the hostname one once the hostname was
+      # set. Keycloak is reached over the internal docker network on 8080 and
+      # nothing terminates TLS in front of it today - infrastructure/caddy/Caddyfile
+      # proxies only to web:3000 - so it serves HTTP. If keycloak is ever exposed
+      # publicly, this is the line that has to change with the edge, together with
+      # KC_HOSTNAME's scheme, because the issuer is built from it.
+      KC_HTTP_ENABLED: 'true'
+    # The base file publishes 127.0.0.1:8080 so a developer can reach the console.
+    # In production that publish must not survive: nothing fronts keycloak (see
+    # below), so the only thing a host port buys is a path to the container that
+    # bypasses the docker network, and anything on the host could then claim any
+    # address in a forwarded header. !reset removes the inherited list rather than
+    # appending to it, which is what an empty list would do.
+    ports: !reset []
+    # No KC_PROXY_HEADERS on purpose. infrastructure/caddy/Caddyfile terminates TLS
+    # for the public domain and reverse-proxies only to web:3000; there is no route
+    # to keycloak, so nothing forwards a protocol or an address to it and keycloak
+    # must not be told to trust either. Setting xforwarded here would make it trust
+    # X-Forwarded-* from whatever connects to 8080 - the same defect as a spoofable
+    # address in the service rate limiter, one layer over. If keycloak is ever put
+    # behind the edge, this is where the proxy headers and the KC_HOSTNAME scheme
+    # change together.
     command: ['start'] # production mode (not start-dev)
 
   kong:

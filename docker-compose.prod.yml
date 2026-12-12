@@ -151,6 +151,16 @@ services:
       # from rewriting the issuer. CI turns it off explicitly, because CI has no
       # public hostname and the issuer there is request-derived.
       KC_HOSTNAME_STRICT: ${KC_HOSTNAME_STRICT:-true}
+      # Production mode also refuses to boot without TLS:
+      #   ERROR: Key material not provided to setup HTTPS. Please configure your
+      #   keys/certificates or start the server in development mode.
+      # which is the error that replaced the hostname one once the hostname was
+      # set. Keycloak is reached over the internal docker network on 8080 and
+      # nothing terminates TLS in front of it today - infrastructure/caddy/Caddyfile
+      # proxies only to web:3000 - so it serves HTTP. If keycloak is ever exposed
+      # publicly, this is the line that has to change with the edge, together with
+      # KC_HOSTNAME's scheme, because the issuer is built from it.
+      KC_HTTP_ENABLED: 'true'
     command: ['start'] # production mode (not start-dev)
 
   kong:

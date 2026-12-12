@@ -74,5 +74,15 @@ query GetDeal($id: ID!) {
 
 ## Rate Limits
 
-- Authenticated: 1000 requests/minute
-- Unauthenticated: 100 requests/minute
+Every service runs one limiter, and what it counts depends on whether the request
+carries a token:
+
+- Authenticated requests are counted per user, keyed on the tenant and user in the
+  JWT. Two users never share an allowance, and one user's abuse does not slow
+  another's.
+- Unauthenticated requests, including the public quote portal, CSAT links and deal
+  rooms, are counted per client address.
+- The ceiling is 600 requests per minute per bucket by default (`RATE_LIMIT_MAX`),
+  and a throttled request answers `429` with `Retry-After`.
+- The public edge adds its own ceiling of 100 requests per minute per address at
+  the gateway.

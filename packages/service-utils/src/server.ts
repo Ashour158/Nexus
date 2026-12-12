@@ -175,11 +175,30 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
         : undefined,
   });
 
+  // trustProxy is a hop count, not `true`. `true` trusts every X-Forwarded-For
+  // entry, so the left-most one - the value the client sent - becomes req.ip and
+  // a caller picks its own rate-limit bucket by inventing an address. Measured on
+  // this Fastify version: with `true` a request carrying
+  // "X-Forwarded-For: 1.2.3.4, 203.0.113.9" resolves req.ip to 1.2.3.4; with 1 it
+  // resolves to 203.0.113.9, the address the single trusted hop (Caddy) appended.
+  // One hop is the deployment: Caddy is the only proxy, and it sets the header
+  // itself rather than appending to a client-supplied one. TRUST_PROXY_HOPS
+  // exists for a topology with more hops, and 0 means "no proxy, use the socket".
+  const trustProxyHops = (() => {
+    const raw = process.env.TRUST_PROXY_HOPS;
+    if (raw === undefined || raw === '') return 1;
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      throw new Error(`TRUST_PROXY_HOPS must be a non-negative integer, got ${JSON.stringify(raw)}`);
+    }
+    return parsed;
+  })();
+
   const app = Fastify({
     logger,
     requestIdHeader: 'x-request-id',
     requestIdLogLabel: 'requestId',
-    trustProxy: true,
+    trustProxy: trustProxyHops,
     genReqId: () => crypto.randomUUID(),
   });
 

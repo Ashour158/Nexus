@@ -46,5 +46,13 @@
 	@internal_bare path_regexp internal_bare (?i)^/internal(/|$)
 	respond @internal_bare 404
 
-	reverse_proxy web:3000
+	# The client address the services read comes from here and nowhere else.
+	# header_up REPLACES any X-Forwarded-For the client sent, so a caller cannot
+	# choose its own rate-limit bucket by inventing an address. Caddy already
+	# ignores an incoming X-Forwarded-For from an untrusted peer, but that is a
+	# default, and the services' trustProxy hop count depends on it: written here,
+	# the dependency is visible to whoever changes the topology.
+	reverse_proxy web:3000 {
+		header_up X-Forwarded-For {remote_host}
+	}
 }

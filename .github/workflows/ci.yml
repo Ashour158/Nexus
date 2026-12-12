@@ -381,6 +381,10 @@ jobs:
           # POSTGRES_RELAY_PASSWORD from the environment file; this is the same value
           # for this disposable database.
           NEXUS_RELAY_DB_PASSWORD: ci-relay-password
+          # nexus_app is the connection the auth isolation suite makes below, so its
+          # password is fixed here rather than generated into a file the next step
+          # cannot read. Same disposable-database reasoning as the relay password.
+          NEXUS_APP_DB_PASSWORD: ci-app-password
         run: |
           set -euo pipefail
           # migrate deploy installs the policy; it does not enable row level
@@ -422,13 +426,18 @@ jobs:
             echo 'row level security is NOT enabled on "User" (relrowsecurity='"$user_rls"')' >&2
             exit 1
           fi
-          # The isolation suite connects a second time as this non-owner role,
-          # because RLS is invisible to the table owner. Without these grants the
-          # suite fails on permission denied rather than on the policy.
+          # The isolation suite connects a second time as nexus_app, because RLS is
+          # invisible to the table owner. nexus_app and not a probe role: every
+          # tenant_isolation policy in this database is bound TO nexus_app, and a
+          # role outside that binding matches no policy at all, so Postgres denies
+          # every row and the suite fails as if the owning tenant had lost its own
+          # record. The grants below are the same ones 20261210120200 gives the
+          # deployed role; repeated here because this step runs before the suite and
+          # should not depend on the order inside apply-rls.sh.
           psql -v ON_ERROR_STOP=1 -d nexus_auth <<'SQL'
-          GRANT USAGE ON SCHEMA public TO nexus_isolation_probe;
-          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO nexus_isolation_probe;
-          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO nexus_isolation_probe;
+          GRANT USAGE ON SCHEMA public TO nexus_app;
+          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO nexus_app;
+          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO nexus_app;
           SQL
       - name: Run tests
         run: |
@@ -508,7 +517,10 @@ jobs:
           # ones above, so without them it skips itself and reports "no database
           # configured" while a database is right there.
           AUTH_TEST_ISOLATION_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_auth
-          AUTH_TEST_ISOLATION_APP_DATABASE_URL: postgresql://nexus_isolation_probe:probe-password@127.0.0.1:5432/nexus_auth
+          # nexus_app, not the probe role: the tenant_isolation policies in this
+          # database are bound TO nexus_app, and a role outside that binding matches
+          # no policy, so RLS denies every row. Same connection the deploy makes.
+          AUTH_TEST_ISOLATION_APP_DATABASE_URL: postgresql://nexus_app:ci-app-password@127.0.0.1:5432/nexus_auth
           # The sales-reports integration suite provisions its own tables and
           # skips itself unless it is given a database it may write to, so this
           # is the whole fix: a database and the variable it reads.

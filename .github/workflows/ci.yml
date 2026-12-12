@@ -760,7 +760,7 @@ jobs:
             ghcr.io/${{ steps.ns.outputs.owner }}/nexus-${{ matrix.image }}:${{ github.sha }}
             ghcr.io/${{ steps.ns.outputs.owner }}/nexus-${{ matrix.image }}:latest
           cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=min,scope=${{ matrix.image }}
       # TODO: Sign images with cosign for supply-chain security
       # - uses: sigstore/cosign-installer@v3
       # - run: cosign sign --yes ghcr.io/${{ github.repository_owner }}/nexus-${{ matrix.image }}:${{ github.sha }}

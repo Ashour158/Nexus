@@ -4,13 +4,14 @@ import rateLimit from '@fastify/rate-limit';
 import {
   checkDatabase,
   createService,
+  enterTenantScope,
   globalErrorHandler,
   registerHealthRoutes,
   startService,
 } from '@nexus/service-utils';
 import { PrismaClient } from '../../../node_modules/.prisma/notification-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
-import { createNotificationPrisma, tenantAls } from './prisma.js';
+import { createNotificationPrisma } from './prisma.js';
 import { createEmailChannel } from './channels/email.channel.js';
 import { createInAppChannel } from './channels/in-app.channel.js';
 import { createSmsChannel } from './channels/sms.channel.js';
@@ -82,10 +83,24 @@ app.addHook('preParsing', async (request, _reply, payload) => {
   return Readable.from(Buffer.concat(chunks));
 });
 
-// Bridge Fastify request-context tenantId into Prisma tenant ALS
+/**
+ * Bind the request's tenant for the tenant-bound client.
+ *
+ * This replaces the service-local AsyncLocalStorage that only the removed Prisma
+ * extension read. Two sources, in this order, as before: `requestContext.tenantId`
+ * (the verified JWT on an ordinary route, `x-tenant-id` under the service token on
+ * an internal one) and `request.user.tenantId` as a fallback. A request with
+ * neither binds nothing and the client refuses the query rather than running it
+ * unscoped.
+ */
 app.addHook('preHandler', async (request) => {
-  const tenantId = (request as any).requestContext?.get('tenantId');
-  if (tenantId) tenantAls.enterWith({ tenantId });
+  const ctx = (request as any).requestContext;
+  const fromContext = ctx?.get?.('tenantId');
+  const user = (request as any).user;
+  const tenantId = typeof fromContext === 'string' && fromContext ? fromContext : user?.tenantId;
+  if (typeof tenantId === 'string' && tenantId) {
+    enterTenantScope({ tenantId, userId: user?.sub ?? ctx?.get?.('userId') });
+  }
 });
 
 registerHealthRoutes(app, 'notification-service', [

@@ -85,11 +85,6 @@
       "reason": "Uses createTenantPrismaExtension only and is the smallest service in the fleet, which makes it the right place to prove the swap and the gate before anything expensive depends on them.",
       "converting": "Swap the extension for createTenantScopedClient and seed the preHandler. Two files change: prisma.ts and index.ts. No consumers, no sweeps."
     },
-    "notification-service": {
-      "class": "A",
-      "reason": "Uses createTenantPrismaExtension only and runs 9 consumers, the most in one service outside workflow, so it is where the consumer binding idiom has to hold at scale or the week's pattern is wrong.",
-      "converting": "Swap the extension for createTenantScopedClient, seed the preHandler, and bind all 9 consumers with runInTenantScope from the event envelope. 8 files."
-    },
     "outbox-relay": {
       "class": "E",
       "reason": "Already the sanctioned cross-tenant reader: it runs as nexus_relay with a permissive policy per outbox table, which is the pattern the other cross-tenant readers should copy rather than a service to convert.",

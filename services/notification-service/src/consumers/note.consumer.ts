@@ -1,5 +1,6 @@
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { InAppChannel } from '../channels/in-app.channel.js';
+import { onTenantEvent } from './tenant-bound.js';
 
 interface NoteConsumerDeps {
   inApp: InAppChannel;
@@ -45,7 +46,7 @@ interface NoteMentionedPayload {
 export async function startNoteConsumer(deps: NoteConsumerDeps): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('notification-service.notes');
 
-  consumer.on('note.mentioned', async (event) => {
+  onTenantEvent(consumer, 'note.mentioned', async (event) => {
     const evt = event as { tenantId: string; eventId?: string; payload?: unknown };
     const payload = (evt.payload ?? {}) as NoteMentionedPayload;
     if (!payload.userId) return;

@@ -6,6 +6,7 @@ import type { PushChannel } from '../channels/push.channel.js';
 import type { WhatsAppChannel } from '../channels/whatsapp.channel.js';
 import { renderActionEmail } from '../channels/email.channel.js';
 import type { PreferencesService } from '../services/preferences.service.js';
+import { onTenantEvent } from './tenant-bound.js';
 
 interface OwnerLookup {
   (
@@ -93,7 +94,7 @@ async function fanOutSmsPush(
 export async function startLeadConsumer(deps: LeadConsumerDeps): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('notification-service.leads');
 
-  consumer.on('lead.assigned', async (event) => {
+  onTenantEvent(consumer, 'lead.assigned', async (event) => {
     // `lead.assigned` is not in the shared NexusKafkaEvent union, so we read the
     // event shape generically. The handler is only dispatched for this type.
     const evt = event as { tenantId: string; eventId?: string; payload?: unknown };

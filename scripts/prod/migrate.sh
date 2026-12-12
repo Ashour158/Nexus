@@ -196,6 +196,23 @@ run_one() {
     return 1
   }
 
+  # The application role must exist before any migration that writes a policy
+  # naming it.
+  #
+  # 20261212170000 in approval-service creates a policy TO nexus_app, and this
+  # loop runs before the posture step that creates the role, so on a fresh host
+  # the migration died with 'role "nexus_app" does not exist' and the cold start
+  # stopped in the migration phase (gate run 49011967135). The file is
+  # idempotent and carries no password: it creates the role when it is absent and
+  # re-asserts its attributes when it is not, so running it once per service
+  # rotates nothing. apply-rls.sh still owns the credential, later, from
+  # NEXUS_APP_DB_PASSWORD.
+  if ! psql "$owner_url" -v ON_ERROR_STOP=1 -q \
+       -f "$HERE/../../infrastructure/postgres/migrations/20261210120200_app_role.sql" >&2; then
+    fail "$svc: could not install the application role before migrating, so this service was not migrated"
+    return 1
+  fi
+
   set +e
   out="$(nexus_compose run --rm --no-deps -T \
       -e "$var=$owner_url" \

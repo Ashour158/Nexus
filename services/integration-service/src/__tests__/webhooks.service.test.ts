@@ -51,7 +51,7 @@ describe('integration webhooks', () => {
     };
 
     const prisma = {} as never;
-    const webhooks = createWebhooksService({ prisma, raw: raw as never, crypto });
+    const webhooks = createWebhooksService({ prisma, sweep: raw as never, crypto });
 
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,

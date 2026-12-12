@@ -41,7 +41,7 @@ import { startIntegrationEventsConsumer } from './consumers/events.consumer.js';
 import { startWebhookDeliveryPoller } from './workers/webhook-delivery.poller.js';
 
 startTracing({ serviceName: 'integration-service' });
-const rawPrisma = new PrismaClient({
+const pinClient = new PrismaClient({
   datasources: {
     db: {
       url: buildDatabaseUrl({ connectionLimit: 5, poolTimeout: 10, databaseUrl: process.env.INTEGRATION_DATABASE_URL }),
@@ -51,7 +51,7 @@ const rawPrisma = new PrismaClient({
 const prisma = createIntegrationPrisma();
 // The client the request path uses: every query runs in a transaction that binds
 // app.current_tenant_id, so the policy on each tenant-scoped table admits the row.
-// `rawPrisma` stays for the work that has no tenant yet: the health probe and the
+// `pinClient` stays for the work that has no tenant yet: the health probe and the
 // API-token lookup, which is what tells a public request which tenant it is for.
 const scopedPrisma = createTenantScopedClient(prisma);
 const producer = new NexusProducer('integration-service');
@@ -91,7 +91,7 @@ await app.register(rateLimit, {
   }),
 });
 
-registerHealthRoutes(app, 'integration-service', [() => checkDatabase(rawPrisma)]);
+registerHealthRoutes(app, 'integration-service', [() => checkDatabase(pinClient)]);
 app.setErrorHandler(globalErrorHandler);
 
 // Bind the request to its tenant: the scope the scoped client reads, so the policy
@@ -103,9 +103,9 @@ app.addHook('preHandler', async (request) => {
   if (tenantId) enterTenantScope({ tenantId, userId: (request as any).user?.sub });
 });
 
-const webhooks = createWebhooksService({ prisma: scopedPrisma, raw: rawPrisma, crypto });
+const webhooks = createWebhooksService({ prisma: scopedPrisma, raw: pinClient, crypto });
 const apiTokenStore = createPrismaApiTokenStore(
-  rawPrisma as unknown as Parameters<typeof createPrismaApiTokenStore>[0]
+  pinClient as unknown as Parameters<typeof createPrismaApiTokenStore>[0]
 );
 const financeGateway = createHttpFinanceGateway();
 const connections = createConnectionsService(scopedPrisma, crypto);
@@ -147,7 +147,7 @@ app.addHook('onClose', async () => {
   try { webhookDeliveryPoller?.stop(); } catch { /* ignore */ }
   try { await eventsConsumer?.disconnect(); } catch { /* ignore */ }
   try { await producer.disconnect(); } catch { /* ignore */ }
-  await rawPrisma.$disconnect();
+  await pinClient.$disconnect();
 });
 
 await registerGraphQL(app, scopedPrisma);

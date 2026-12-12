@@ -112,7 +112,7 @@ function makeDb(subs: Sub[]) {
 
   const db = {
     deliveries,
-    raw: {
+    sweep: {
       webhookSubscription: {
         findMany: vi.fn(async ({ where }: { where: Where }) =>
           subs.filter((sub) => matches(sub as unknown as Record<string, unknown>, where))
@@ -230,7 +230,7 @@ afterEach(() => {
 function serviceWith(db: ReturnType<typeof makeDb>, workerId = 'worker-a') {
   return createWebhooksService({
     prisma: {} as never,
-    raw: db.raw as never,
+    sweep: db.sweep as never,
     crypto,
     now: () => clock,
     random: () => 0,
@@ -490,10 +490,10 @@ describe('replay', () => {
 });
 
 function subs_deactivate(db: ReturnType<typeof makeDb>) {
-  db.raw.webhookSubscription.findMany.mockResolvedValue([]);
+  db.sweep.webhookSubscription.findMany.mockResolvedValue([]);
   // The replay path reads the delivery with its subscription included.
   const row = db.deliveries[0]!;
-  db.raw.webhookDelivery.findFirst.mockResolvedValue({
+  db.sweep.webhookDelivery.findFirst.mockResolvedValue({
     ...row,
     subscription: {
       id: row.subscriptionId,

@@ -13,7 +13,7 @@
 import { render, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-const get = vi.fn(async () => ({ ok: true, data: [] }));
+const get = vi.fn(async (_endpoint: string) => ({ ok: true, data: [] }));
 
 vi.mock('@/lib/use-bff', () => ({
   useBff: () => ({ get }),

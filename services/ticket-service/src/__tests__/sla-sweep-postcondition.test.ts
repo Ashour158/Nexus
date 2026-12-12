@@ -23,13 +23,24 @@
  * internals of any particular fix, so it holds whether the sweep ends up reading
  * through a SECURITY DEFINER function, a role-bound policy or a per-row bind.
  * On main before the fix it fails at (1) with 0, which is the point of it.
+ *
+ * HOW THE SWEEP IS CROSS-TENANT, and the sentence to keep in mind before changing
+ * anything here: the ONLY cross-tenant step is the enumeration, a single call to
+ * nexus_active_tenants() that returns tenant ids and nothing else. Everything
+ * after it - the candidate read, the claim, the ticketEvent write - runs inside
+ * one tenant's scope, one tenant per transaction. So a test must not hand the
+ * sweep a client with no tenant bound and expect it to read rows: that is the
+ * fail-closed refusal working, not a bug. It must drive the same entrypoint the
+ * poller drives, which is what this file does, and the sweep binds each tenant
+ * itself.
+ *
+ * That distinction is also why reaching for a sweeper client here would be the
+ * wrong move: a sweeper exists to read rows across tenants, and this sweep reads
+ * exactly one tenant's rows at a time.
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createTenantScopedClient, runInTenantScope } from '@nexus/service-utils';
-import { createTenantPrismaExtension } from '@nexus/service-utils/prisma-tenant';
-import { getTenantId as getSharedTenantId } from '@nexus/service-utils/request-context';
-import { tenantAls } from '../prisma.js';
 import { PrismaClient } from '../../../../node_modules/.prisma/ticket-client/index.js';
 import { createTicketsService } from '../services/tickets.service.js';
 
@@ -60,11 +71,11 @@ function describeWithDb(name: string, enabled: unknown, fn: () => void): void {
 describeWithDb('SLA sweep post-condition', OWNER_URL && APP_URL, () => {
   let owner: PrismaClient;
   let rawApp: PrismaClient;
-  // Deliberately the production shape, not a bare client: the app-role client is
-  // wrapped in the tenant extension AND the scoped wrapper. The extension
-  // fail-closes (TenantContextError) when no tenant is in AsyncLocalStorage, which
-  // is a failure mode this guard has to be able to see - a bare client would hide
-  // it, and the sweep would then look correct in test and throw in production.
+  // Deliberately the production shape: the app-role client wrapped in the
+  // tenant-scoped client, and nothing else. The wrapper refuses a query with no
+  // tenant in scope, which is a failure mode this guard has to be able to see - a
+  // bare client would hide it, and the sweep would then look correct in test and
+  // throw in production.
   let scoped: any;
 
   beforeAll(() => {
@@ -72,13 +83,7 @@ describeWithDb('SLA sweep post-condition', OWNER_URL && APP_URL, () => {
     process.env.LOG_LEVEL = 'silent';
     owner = new PrismaClient({ datasources: { db: { url: OWNER_URL } }, log: ['error'] });
     rawApp = new PrismaClient({ datasources: { db: { url: APP_URL } }, log: ['error'] });
-    const extended = (rawApp as any).$extends(
-      createTenantPrismaExtension(rawApp as any, {
-        getTenantId: () => tenantAls.getStore()?.tenantId ?? getSharedTenantId(),
-        skipModels: new Set(['OutboxMessage']),
-      })
-    );
-    scoped = createTenantScopedClient(extended as unknown as Record<string, unknown>);
+    scoped = createTenantScopedClient(rawApp as unknown as Record<string, unknown>);
   });
 
   afterAll(async () => {
@@ -162,13 +167,10 @@ describeWithDb('SLA sweep post-condition', OWNER_URL && APP_URL, () => {
 
   it('control: one tenant at a time sees exactly one of those rows, so 2 is not a blind count', async () => {
     await seedOverdue();
-    // Both bindings, as the sweep sets them: the extension's fail-closed check
-    // fires before the RLS setting matters, so this control has to bind both or it
-    // measures the wrapper's error rather than the policy.
-    const seen = await tenantAls.run({ tenantId: TENANT_A }, () =>
-      runInTenantScope({ tenantId: TENANT_A }, () =>
-        scoped.ticket.count({ where: { deletedAt: null, slaBreached: false } })
-      )
+    // One binding, as the sweep sets it: the scoped client issues the RLS setting
+    // for the connection, and the policy does the rest.
+    const seen = await runInTenantScope({ tenantId: TENANT_A }, () =>
+      scoped.ticket.count({ where: { deletedAt: null, slaBreached: false } })
     );
     expect(
       seen,

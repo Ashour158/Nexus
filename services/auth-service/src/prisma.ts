@@ -1,9 +1,8 @@
 import { PrismaClient } from '../../../node_modules/.prisma/auth-client/index.js';
 import { createPrismaClientWithReplicas } from '@nexus/service-utils/prisma-client';
-import { createTenantPrismaExtension } from '@nexus/service-utils/prisma-tenant';
+import { createTenantScopedClient } from '@nexus/service-utils';
 import { withFieldEncryption } from '@nexus/security';
 import { attachSlowQueryLog } from '@nexus/service-utils/db';
-import { alsStore } from './request-context.js';
 
 /**
  * Tenant isolation — Section 35.1 semantics via Prisma 5 `$extends`.
@@ -25,15 +24,11 @@ import { alsStore } from './request-context.js';
 // tenant is known, so an auto-injected tenant filter would make the link
 // unusable. Every authenticated invitation query in the admin surface passes an
 // explicit `tenantId`, which is the real isolation boundary there.
-const skipTenantModels = new Set([
-  'Tenant',
-  'Session',
-  'UserRole',
-  'MfaConfiguration',
-  'PasswordReset',
-  'User',
-  'Invitation',
-]);
+// Models read before a tenant is known - Tenant, Session, UserRole, MfaConfiguration,
+// PasswordReset, User, Invitation - are not exemptions any more: the tenant-scoped
+// client has no skip list. Each is read through a pin in src/lib/email-scope.ts,
+// which binds the credential the caller presented (email, user id, invite/reset/
+// session token, workspace slug) and lets a policy admit exactly the row it names.
 
 export function createAuthPrisma() {
   const base = createPrismaClientWithReplicas(
@@ -66,12 +61,17 @@ export function createAuthPrisma() {
     ]);
   }
 
-  return base.$extends(
-    createTenantPrismaExtension(base, {
-      getTenantId: () => alsStore.get('tenantId') as string | undefined,
-      skipModels: skipTenantModels,
-    })
-  );
+  // Every query runs inside a transaction that binds `app.current_tenant_id`, so the
+  // policies have something to match. The pre-tenant reads above go through the pins
+  // in src/lib/email-scope.ts on a raw lookup client, never through this one.
+  return createTenantScopedClient(base as any, { onMissingTenant: 'throw' }) as unknown as ReturnType<
+    typeof buildExtendedAuthClient
+  >;
+}
+
+/** The extension surface's type, kept so every call site keeps its model types. */
+function buildExtendedAuthClient(base: any) {
+  return base as PrismaClient;
 }
 
 export type AuthPrisma = ReturnType<typeof createAuthPrisma>;

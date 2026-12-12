@@ -15,11 +15,6 @@
       "reason": "Cross-tenant by design: it reads the audit log of every tenant as one process with no tenant in scope, so a tenant binding would make it read nothing.",
       "converting": "Give it a dedicated NOBYPASSRLS role with a permissive policy per table it reads, the way outbox-relay already has nexus_relay, and document it as a second sanctioned cross-tenant reader."
     },
-    "auth-service": {
-      "class": "B",
-      "reason": "Carries both mechanisms and 4 raw-query files. It does seed the request scope (A3 passes), so its gap is the extension and the raw paths rather than the seeding. Identity is the one service where an unscoped read is a session leak rather than a display bug.",
-      "converting": "Delete the extension and move the 4 raw-query files onto the scoped client. 28 files, no consumers. Highest care in the fleet: this service issues the token every other service trusts."
-    },
     "billing-service": {
       "class": "A",
       "reason": "Uses createTenantPrismaExtension only, which filters in the WHERE clause and is invisible to the database, so the policies cannot enforce what the code intends.",

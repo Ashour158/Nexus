@@ -59,14 +59,14 @@ export type AuthResult = LoginResult | MfaChallengeResult;
  * once at startup (src/index.ts). Every use below wraps it in withAuthEmail, so
  * the policy admits only the rows for the email being resolved.
  */
-let rawPrismaRef: AuthPrisma | null = null;
+let pinClientRef: AuthPrisma | null = null;
 
 export function useRawPrismaForAuthLookups(client: AuthPrisma): void {
-  rawPrismaRef = client;
+  pinClientRef = client;
 }
 
 function rawLookupClient(fallback: AuthPrisma): AuthPrisma {
-  return rawPrismaRef ?? fallback;
+  return pinClientRef ?? fallback;
 }
 
 export async function loginWithKeycloak(

@@ -226,5 +226,12 @@ jobs:
         with:
           name: cold-start-gate-${{ steps.rel.outputs.tag }}
           path: .gate-logs/
+          # .gate-logs starts with a dot, and upload-artifact v4 skips hidden
+          # files unless told otherwise. Without this the step reports success,
+          # prints "No files were found with the provided path" as a warning,
+          # and every diagnostic written below is thrown away - which is what
+          # happened on every gate run up to 2026-12-12, including the container
+          # state that had been written there since the gate was created.
+          include-hidden-files: true
           if-no-files-found: warn
           retention-days: 14

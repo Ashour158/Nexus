@@ -28,7 +28,6 @@
  * the client is constructed in one file, that file carries the gate's
  * `tenant-binding: cross-tenant` marker, and the marker count may only fall.
  */
-import type { Logger } from 'pino';
 import { currentTenantScope } from './tenant-scope.js';
 
 declare const crossTenantBrand: unique symbol;
@@ -71,6 +70,21 @@ export interface CrossTenantTable {
   readonly updateColumns?: ReadonlyArray<string>;
 }
 
+/**
+ * What a sweeper needs from a logger, and no more.
+ *
+ * This option used to demand pino's full `Logger`, so every caller had to hand
+ * one over even though the sweeper logs exactly one line. approval-service's
+ * escalation worker passes its own `LoggerLike`, and that mismatch compiled
+ * nowhere until the isolation stack was compiled as a whole. The over-constraint
+ * was here, so it is narrowed here rather than widened at every caller.
+ */
+export interface CrossTenantLogger {
+  info: (...args: any[]) => void;
+  warn?: (...args: any[]) => void;
+  error?: (...args: any[]) => void;
+}
+
 export interface CrossTenantOptions {
   /**
    * Why this sweep must see every tenant's rows. Required, and it is the audit
@@ -82,7 +96,7 @@ export interface CrossTenantOptions {
   /** Every table it may touch. Required, non-empty, checked against the grants. */
   readonly tables: ReadonlyArray<CrossTenantTable>;
   /** Optional, for the startup line that records what was verified. */
-  readonly log?: Logger;
+  readonly log?: CrossTenantLogger;
 }
 
 /**

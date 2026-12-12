@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
+import { jsonSafe } from '../use-cases/commercial-records.use-case.js';
 
 const RuleSchema = z.object({
   name: z.string().trim().min(3),
@@ -43,10 +44,10 @@ export async function registerQuoteAutomationRoutes(
             name: parsed.name,
             isActive: parsed.isActive ?? true,
             trigger: parsed.trigger,
-            conditions: parsed.conditions,
+            conditions: jsonSafe(parsed.conditions),
             templateId: parsed.templateId ?? null,
             priceBookId: parsed.priceBookId ?? null,
-            actions: parsed.actions,
+            actions: jsonSafe(parsed.actions),
           },
         });
         return reply.code(201).send({ success: true, data: row });
@@ -55,9 +56,17 @@ export async function registerQuoteAutomationRoutes(
       r.patch('/quote-automation-rules/:id', { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.UPDATE) }, async (request, reply) => {
         const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
         const parsed = RuleSchema.partial().parse(request.body);
+        // The two Json columns have to cross the boundary through the same
+        // conversion as everywhere else; spreading `parsed` whole would hand
+        // Prisma a Record<string, unknown> for them.
+        const { conditions, actions, ...rest } = parsed;
         const row = await prisma.quoteAutomationRule.update({
           where: { id },
-          data: parsed,
+          data: {
+            ...rest,
+            ...(conditions === undefined ? {} : { conditions: jsonSafe(conditions) }),
+            ...(actions === undefined ? {} : { actions: jsonSafe(actions) }),
+          },
         });
         return reply.send({ success: true, data: row });
       });

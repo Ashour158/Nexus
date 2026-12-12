@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
+import { jsonSafe } from '../use-cases/commercial-records.use-case.js';
 
 const VendorSchema = z.object({
   name: z.string().min(1),
@@ -58,13 +59,13 @@ export async function registerVendorRoutes(
             email: parsed.email,
             phone: parsed.phone,
             website: parsed.website,
-            address: parsed.address ?? {},
+            address: jsonSafe(parsed.address ?? {}),
             taxRegistration: parsed.taxRegistration,
             paymentTerms: parsed.paymentTerms,
             currency: parsed.currency ?? 'USD',
             isActive: parsed.isActive ?? true,
             notes: parsed.notes,
-            customFields: parsed.customFields ?? {},
+            customFields: jsonSafe(parsed.customFields ?? {}),
           },
         });
         return reply.code(201).send({ success: true, data: row });

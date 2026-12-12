@@ -296,6 +296,28 @@ else
   fails=$((fails + 1))
 fi
 
+# ─── case 8: the headline names a fatal container, not the first by name ────
+# The ebca88e run reported "cold start: analytics-service never reached its
+# healthcheck" while keycloak and opensearch were crash-looping. analytics-service
+# was simply first in an alphabetical list and still starting: the verdict
+# diagnosed the list from the top, so the two containers that made the run red got
+# no diagnosis block at all. Ordering is not severity, and this case holds the red
+# to naming something that is actually why it is red.
+dir="$(scenario fatal-sorts-late '{"analytics-service":["running","starting",0,0],"keycloak":["running","",5,0],"opensearch":["running","",7,0]}
+{"analytics-service":["running","starting",0,0],"keycloak":["running","",5,0],"opensearch":["running","",7,0]}')"
+rc=0; out="$(run_gate "$dir")" || rc=$?
+if [ "$rc" -eq 1 ] \
+   && printf '%s' "$out" | grep -q 'cold start: keycloak never reached its healthcheck' \
+   && printf '%s' "$out" | grep -q '=== keycloak ===' \
+   && printf '%s' "$out" | grep -q '=== opensearch ===' \
+   && ! printf '%s' "$out" | grep -q 'cold start: analytics-service'; then
+  echo "ok   fatal sorts after a starting service -> red names keycloak, and both fatal containers get a diagnosis"
+else
+  echo "FAIL case 8: rc=$rc"
+  printf '%s\n' "$out" | sed 's/^/     /'
+  fails=$((fails + 1))
+fi
+
 echo
 if [ "$fails" -eq 0 ]; then
   echo "all cold-start gate cases behaved"

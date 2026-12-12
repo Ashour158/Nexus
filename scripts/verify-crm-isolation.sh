@@ -178,3 +178,27 @@ fi
 }
 
 say "crm isolation suite passed"
+
+# The verdict this run supports, in the gate's own output rather than only in a PR
+# body. One sentence per service, and it is the client sentence: that is the layer
+# that would stop a request in production. The policy evidence is a separate claim
+# and it is named, not merged into this one.
+#
+# This script is where the crm verdict belongs, because since #81 the crm suite has
+# its own harness and scripts/verify-tenant-isolation.sh does not run it. A crm
+# number quoted from the main gate is a number nobody measured there.
+say "verdict for crm-service"
+cat <<'VERDICT'
+crm-service: its tenant-scoped client refuses cross-tenant by-id reads and writes,
+on its HTTP routes and in its consumers. The routes are proven one at a time, with a
+control that fails when the route is not registered. The consumers get the same
+client, and the consumer case asks for another tenant's rows by id and gets none -
+so there the policy is what refuses, not the where clause.
+
+That sentence is about the client, and it is not a claim about the policy. Measured:
+with ROW LEVEL SECURITY disabled on Account, Contact, Deal, Lead, Activity and Note,
+all sixteen per-route cases in this suite still passed. The policy's own refusal is
+proven elsewhere in the same suite, by THE GUARD and by the no-tenant-bound controls,
+which talk to the app role directly instead of through a route. Do not read this
+verdict as "RLS enforces this".
+VERDICT

@@ -27,7 +27,14 @@
 #                      exit code from compose.
 #   8. watch           every service running, every healthcheck healthy, and no
 #                      container restarted, for two consecutive polls. A stack
-#                      that is healthy for one instant does not pass.
+#                      that is healthy for one instant does not pass. A container
+#                      docker has marked unhealthy is given --unhealthy-grace
+#                      seconds from the moment it was first seen unhealthy before
+#                      that becomes fatal: a cold start of fifty containers can
+#                      outlast three healthcheck retries without anything being
+#                      wrong. The grace only moves when the red is decided. It
+#                      never removes the red, and every poll and the verdict still
+#                      name the container and its healthcheck.
 #   9. verdict         green, or a diagnosis naming the container, the healthcheck
 #                      command, its last output, and the container's last logs
 #
@@ -50,6 +57,7 @@
 #   scripts/ci/cold-start-gate.sh --keep          # leave the stack up to look at
 #   scripts/ci/cold-start-gate.sh --skip-setup    # the stack is already migrated
 #   scripts/ci/cold-start-gate.sh --timeout 900 --poll-interval 5
+#   scripts/ci/cold-start-gate.sh --unhealthy-grace 0   # no grace: unhealthy is fatal at once
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -60,6 +68,7 @@ TIMEOUT=900
 UP_TIMEOUT=600
 POLL_INTERVAL=5
 STABLE_POLLS=2
+UNHEALTHY_GRACE=180
 ALLOW_RESTARTS=0
 IMAGES="pull"
 KEEP=0
@@ -78,6 +87,7 @@ while [ "$#" -gt 0 ]; do
     --up-timeout) UP_TIMEOUT="${2:-600}"; shift 2 ;;
     --poll-interval) POLL_INTERVAL="${2:-5}"; shift 2 ;;
     --stable-polls) STABLE_POLLS="${2:-2}"; shift 2 ;;
+    --unhealthy-grace) UNHEALTHY_GRACE="${2:-180}"; shift 2 ;;
     --allow-restarts) ALLOW_RESTARTS="${2:-0}"; shift 2 ;;
     --images) IMAGES="${2:-pull}"; shift 2 ;;
     --tag) TAG="${2:-}"; shift 2 ;;
@@ -328,6 +338,18 @@ container_facts() {
     .[] | "\(.Config.Labels["com.docker.compose.service"]) \(.RestartCount) \(.State.Status) \(.State.ExitCode)"' 2>/dev/null
 }
 
+# When each service was first seen unhealthy, so the grace is measured from the
+# first sighting rather than from the start of the run: a service that is fine for
+# ten minutes and then goes unhealthy gets the full grace, not what is left of it.
+GRACE_DIR="$(mktemp -d)"
+trap 'rm -rf "$GRACE_DIR"' EXIT
+unhealthy_since() { # <service> -> epoch of the first poll that saw it unhealthy
+  local f="$GRACE_DIR/$1"
+  [ -f "$f" ] || date +%s > "$f"
+  cat "$f"
+}
+unhealthy_clear() { rm -f "$GRACE_DIR/$1"; }
+
 START="$(date +%s)"
 DEADLINE=$((START + TIMEOUT))
 ATTEMPT=0
@@ -358,6 +380,7 @@ while :; do
       running)
         case "$health" in
           healthy|"")
+            unhealthy_clear "$svc"
             if [ "${restarts:-0}" -gt "$ALLOW_RESTARTS" ]; then
               PROBLEMS="$PROBLEMS
        $svc|crash|running but restarted ${restarts} time(s), last exit code ${exit_code:-?}"
@@ -365,9 +388,18 @@ while :; do
             fi
             ;;
           unhealthy)
-            PROBLEMS="$PROBLEMS
+            since="$(unhealthy_since "$svc")"
+            age=$(( $(date +%s) - since ))
+            if [ "$age" -lt "$UNHEALTHY_GRACE" ]; then
+              # Inside the grace this is still named on every poll and in the
+              # verdict, it just does not decide the run yet.
+              PROBLEMS="$PROBLEMS
+       $svc|starting|unhealthy for ${age}s, inside the ${UNHEALTHY_GRACE}s grace (poll $ATTEMPT)"
+            else
+              PROBLEMS="$PROBLEMS
        $svc|healthcheck|running, and its healthcheck has failed for good"
-            FATAL=1
+              FATAL=1
+            fi
             ;;
           starting)
             PROBLEMS="$PROBLEMS

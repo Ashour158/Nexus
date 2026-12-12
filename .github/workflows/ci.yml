@@ -1,6 +1,16 @@
 name: CI
 
 on:
+  # A manual dispatch exists for one purpose: attributing a process abort. When
+  # the whole suite runs in one vitest process, a native crash takes all 33
+  # projects with it and the log names no file. single_fork runs the suites
+  # without file parallelism so the abort lands on one test file instead.
+  workflow_dispatch:
+    inputs:
+      single_fork:
+        description: 'Run the suites without file parallelism, to attribute a process abort'
+        type: boolean
+        default: false
   push:
     # `fix/local-boot` is the current working branch — CI runs on pushes to it
     # in addition to the long-lived branches. Add/remove working branches here.
@@ -445,8 +455,20 @@ jobs:
             exit 1
           fi
           echo "six databases configured and present: nexus_auth nexus_crm nexus_knowledge nexus_ticket nexus_isolation nexus_finance"
-          pnpm test
+          # A native abort in one worker kills the whole run and the log names no
+          # file. The dispatch input exists so the same job can be run serially
+          # and attribute it, without changing what pull requests execute.
+          if [ "${SINGLE_FORK:-}" = "1" ]; then
+            echo "single fork: file parallelism disabled for this run"
+            # The `--` matters: without it pnpm reads --no-file-parallelism as
+            # one of its own options and exits 1 before vitest ever starts,
+            # which looks like a failing run and tested nothing.
+            pnpm test -- --no-file-parallelism
+          else
+            pnpm test
+          fi
         env:
+          SINGLE_FORK: ${{ inputs.single_fork && '1' || '' }}
           NODE_ENV: test
           JWT_SECRET: ${{ secrets.CI_JWT_SECRET || steps.jwt.outputs.secret }}
           NEXUS_TEST_CRM_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_crm

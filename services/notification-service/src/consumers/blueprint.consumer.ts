@@ -1,6 +1,6 @@
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { InAppChannel } from '../channels/in-app.channel.js';
-import { onTenantEvent } from './tenant-bound.js';
+import { tenantBound } from './tenant-bound.js';
 
 interface BlueprintConsumerDeps {
   inApp: InAppChannel;
@@ -91,7 +91,7 @@ export async function startBlueprintConsumer(
 
   // Playbook stage entry → notify the target user (owner by default). Published
   // on TOPICS.NOTIFICATIONS by stage-actions.service.ts `runSendNotification`.
-  onTenantEvent(consumer, 'blueprint.stage.notification', async (event) => {
+  consumer.on('blueprint.stage.notification', tenantBound('blueprint.stage.notification', async (event) => {
     const evt = event as { tenantId: string; eventId?: string; payload?: unknown };
     const payload = (evt.payload ?? {}) as StageNotificationPayload;
     if (!payload.userId) return;
@@ -109,13 +109,13 @@ export async function startBlueprintConsumer(
       actionUrl: payload.dealId ? `/deals/${payload.dealId}` : undefined,
       metadata: { stageId: payload.stageId },
     });
-  });
+  }));
 
   // Transition alert action → notify the target user. Published on
   // TOPICS.NOTIFICATIONS by transition-actions.service.ts `runAlert`. Role-only
   // alerts (no concrete `userId`) are delivered by other means; without a user
   // id there is no inbox to write to, so skip cleanly.
-  onTenantEvent(consumer, 'blueprint.transition.notification', async (event) => {
+  consumer.on('blueprint.transition.notification', tenantBound('blueprint.transition.notification', async (event) => {
     const evt = event as { tenantId: string; eventId?: string; payload?: unknown };
     const payload = (evt.payload ?? {}) as TransitionNotificationPayload;
     if (!payload.userId) return;
@@ -134,7 +134,7 @@ export async function startBlueprintConsumer(
       actionUrl: payload.recordId ? `/${modulePath(module)}/${payload.recordId}` : undefined,
       metadata: { stageId: payload.stageId, transitionId: payload.transitionId },
     });
-  });
+  }));
 
   // SLA breach on a blueprint stage/transition → alert the record's owner(s).
   // Published on TOPICS.BLUEPRINT by workers/sla-poller.ts. Note: the per-user
@@ -146,7 +146,7 @@ export async function startBlueprintConsumer(
   // recipient (a user we can key the row to). The current poller payload has
   // none, so this is a clean no-op today, but it is future-proof — and, unlike
   // an empty-userId write, it never persists an unreadable row.
-  onTenantEvent(consumer, 'blueprint.sla.breached', async (event) => {
+  consumer.on('blueprint.sla.breached', tenantBound('blueprint.sla.breached', async (event) => {
     const evt = event as { tenantId: string; eventId?: string; payload?: unknown };
     const payload = (evt.payload ?? {}) as SlaBreachedPayload;
     if (!payload.recordId) return;
@@ -181,7 +181,7 @@ export async function startBlueprintConsumer(
         },
       });
     }
-  });
+  }));
 
   await consumer.subscribe([TOPICS.BLUEPRINT, TOPICS.NOTIFICATIONS]);
   await consumer.start();

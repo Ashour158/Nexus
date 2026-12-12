@@ -1,6 +1,6 @@
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { InAppChannel } from '../channels/in-app.channel.js';
-import { onTenantEvent } from './tenant-bound.js';
+import { tenantBound } from './tenant-bound.js';
 
 interface ApprovalConsumerDeps {
   inApp: InAppChannel;
@@ -49,7 +49,7 @@ interface ApprovalDecisionPayload {
 export async function startApprovalConsumer(deps: ApprovalConsumerDeps): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('notification-service.approvals');
 
-  onTenantEvent(consumer, 'approval.request.created', async (event) => {
+  consumer.on('approval.request.created', tenantBound('approval.request.created', async (event) => {
     const evt = event as { tenantId: string; eventId?: string; payload?: unknown };
     const payload = (evt.payload ?? {}) as ApprovalCreatedPayload;
     const approvers = Array.from(new Set((payload.approverIds ?? []).filter(Boolean)));
@@ -71,9 +71,9 @@ export async function startApprovalConsumer(deps: ApprovalConsumerDeps): Promise
         metadata: { requestId: payload.requestId, module, recordId: payload.recordId },
       });
     }
-  });
+  }));
 
-  onTenantEvent(consumer, 'approval.request.escalated', async (event) => {
+  consumer.on('approval.request.escalated', tenantBound('approval.request.escalated', async (event) => {
     const evt = event as { tenantId: string; eventId?: string; payload?: unknown };
     const payload = (evt.payload ?? {}) as ApprovalEscalatedPayload;
     const target = payload.escalatedTo ?? payload.approverId;
@@ -90,7 +90,7 @@ export async function startApprovalConsumer(deps: ApprovalConsumerDeps): Promise
       actionUrl: '/approvals',
       metadata: { requestId: payload.requestId, escalated: true },
     });
-  });
+  }));
 
   // A decision (approved / rejected) → notify the requester (NOT-01). Before this,
   // approval-service published `approval.request.approved` / `.rejected` but nothing
@@ -128,8 +128,8 @@ export async function startApprovalConsumer(deps: ApprovalConsumerDeps): Promise
     });
   };
 
-  onTenantEvent(consumer, 'approval.request.approved', (event) => notifyRequester(event, 'approved'));
-  onTenantEvent(consumer, 'approval.request.rejected', (event) => notifyRequester(event, 'rejected'));
+  consumer.on('approval.request.approved', tenantBound('approval.request.approved', (event) => notifyRequester(event, 'approved')));
+  consumer.on('approval.request.rejected', tenantBound('approval.request.rejected', (event) => notifyRequester(event, 'rejected')));
 
   await consumer.subscribe([TOPICS.WORKFLOWS]);
   await consumer.start();

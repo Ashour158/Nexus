@@ -1,6 +1,6 @@
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { InAppChannel } from '../channels/in-app.channel.js';
-import { onTenantEvent } from './tenant-bound.js';
+import { tenantBound } from './tenant-bound.js';
 
 interface ActivityConsumerDeps {
   inApp: InAppChannel;
@@ -21,7 +21,7 @@ export async function startActivityConsumer(
 ): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('notification-service.activities');
 
-  onTenantEvent(consumer, 'activity.created', async (event) => {
+  consumer.on('activity.created', tenantBound('activity.created', async (event) => {
     if (event.type !== 'activity.created') return;
     const { payload } = event;
     const dueMs = payload.dueDate ? new Date(payload.dueDate).getTime() : null;
@@ -45,9 +45,9 @@ export async function startActivityConsumer(
       actionUrl: payload.dealId ? `/deals/${payload.dealId}` : '/activities',
       metadata: { type: payload.type, dueDate: payload.dueDate },
     });
-  });
+  }));
 
-  onTenantEvent(consumer, 'activity.completed', async (event) => {
+  consumer.on('activity.completed', tenantBound('activity.completed', async (event) => {
     if (event.type !== 'activity.completed') return;
     const { payload } = event;
     await deps.inApp.send({
@@ -63,7 +63,7 @@ export async function startActivityConsumer(
       entityId: payload.activityId,
       actionUrl: payload.dealId ? `/deals/${payload.dealId}` : '/activities',
     });
-  });
+  }));
 
   await consumer.subscribe([TOPICS.ACTIVITIES]);
   await consumer.start();

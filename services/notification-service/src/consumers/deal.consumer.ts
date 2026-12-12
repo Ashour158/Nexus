@@ -6,7 +6,7 @@ import type { PushChannel } from '../channels/push.channel.js';
 import type { WhatsAppChannel } from '../channels/whatsapp.channel.js';
 import { renderActionEmail } from '../channels/email.channel.js';
 import type { PreferencesService } from '../services/preferences.service.js';
-import { onTenantEvent } from './tenant-bound.js';
+import { tenantBound } from './tenant-bound.js';
 
 interface OwnerLookup {
   (
@@ -228,7 +228,7 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
   // twice — the differing eventIds are exactly what made the two copies look
   // distinct. `deal.created:<dealId>:<recipient>` collapses both copies, and any
   // redelivery of either, into the one inbox row the user should see.
-  onTenantEvent(consumer, 'deal.created', async (event) => {
+  consumer.on('deal.created', tenantBound('deal.created', async (event) => {
     if (event.type !== 'deal.created') return;
     const evt = event as { tenantId: string; eventId?: string; payload?: unknown };
     const payload = (evt.payload ?? {}) as DealCreatedPayload;
@@ -275,12 +275,12 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
       { tenantId: evt.tenantId, userId: payload.ownerId, ...owner },
       { title, body, actionUrl }
     );
-  });
+  }));
 
   // `deal.assigned` → notify the NEW owner they now own the deal (NOT-02). Guard on
   // required fields so a malformed event can never throw and stall the loop. The
   // NexusConsumer dedupes by eventId so a reassignment is announced once.
-  onTenantEvent(consumer, 'deal.assigned', async (event) => {
+  consumer.on('deal.assigned', tenantBound('deal.assigned', async (event) => {
     const evt = event as { tenantId: string; eventId?: string; payload?: unknown };
     const payload = (evt.payload ?? {}) as DealAssignedPayload;
     if (!payload.dealId || !payload.newOwnerId) return;
@@ -314,9 +314,9 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
       { tenantId: evt.tenantId, userId: payload.newOwnerId, ...owner },
       { title, body, actionUrl }
     );
-  });
+  }));
 
-  onTenantEvent(consumer, 'deal.won', async (event) => {
+  consumer.on('deal.won', tenantBound('deal.won', async (event) => {
     if (event.type !== 'deal.won') return;
     const { payload } = event;
     const owner = await deps.lookupOwner(event.tenantId, payload.ownerId);
@@ -344,9 +344,9 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
       { tenantId: event.tenantId, userId: payload.ownerId, ...owner },
       { title, body, actionUrl: `/deals/${payload.dealId}` }
     );
-  });
+  }));
 
-  onTenantEvent(consumer, 'deal.lost', async (event) => {
+  consumer.on('deal.lost', tenantBound('deal.lost', async (event) => {
     if (event.type !== 'deal.lost') return;
     const { payload } = event;
     const title = 'Deal lost';
@@ -373,9 +373,9 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
       { tenantId: event.tenantId, userId: payload.ownerId, ...owner },
       { title, body, actionUrl: `/deals/${payload.dealId}` }
     );
-  });
+  }));
 
-  onTenantEvent(consumer, 'deal.stage_changed', async (event) => {
+  consumer.on('deal.stage_changed', tenantBound('deal.stage_changed', async (event) => {
     if (event.type !== 'deal.stage_changed') return;
     const { payload } = event;
     // Architectural fix: rotten-deal data must travel in the event payload.
@@ -412,13 +412,13 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
         );
       }
     }
-  });
+  }));
 
   // `deal.rotten` is published once per rotten-crossing by the crm-service
   // rotten-deals poller. The NexusConsumer already dedupes by eventId, so this
   // won't spam on every poll; we additionally guard on required fields so a
   // malformed event can never throw and stall the loop.
-  onTenantEvent(consumer, 'deal.rotten', async (event) => {
+  consumer.on('deal.rotten', tenantBound('deal.rotten', async (event) => {
     // `deal.rotten` is not in the shared NexusKafkaEvent union, so we read the
     // event shape generically. The handler is only dispatched for this type.
     const evt = event as { tenantId: string; eventId?: string; payload?: unknown };
@@ -463,14 +463,14 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
       { tenantId: evt.tenantId, userId: payload.ownerId, ...owner },
       { title, body, actionUrl: `/deals/${payload.dealId}` }
     );
-  });
+  }));
 
   // `deal.at_risk` is published by the crm-service AI at-risk detector
   // (scoring.service.ts `detectAtRiskDeal`) whenever a deal trips a threshold
   // rule or a cohort anomaly. Without this handler the whole AI at-risk feature
   // is a silent no-op. The NexusConsumer dedupes by eventId, and we guard on
   // required fields so a malformed event can never throw and stall the loop.
-  onTenantEvent(consumer, 'deal.at_risk', async (event) => {
+  consumer.on('deal.at_risk', tenantBound('deal.at_risk', async (event) => {
     // `deal.at_risk` is not in the shared NexusKafkaEvent union, so we read the
     // event shape generically. The handler is only dispatched for this type.
     const evt = event as { tenantId: string; eventId?: string; payload?: unknown };
@@ -520,7 +520,7 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
       { tenantId: evt.tenantId, userId: payload.ownerId, ...owner },
       { title, body, actionUrl: `/deals/${payload.dealId}` }
     );
-  });
+  }));
 
   await consumer.subscribe([TOPICS.DEALS]);
   await consumer.start();

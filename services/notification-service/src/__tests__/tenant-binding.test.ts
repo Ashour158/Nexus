@@ -6,7 +6,7 @@
  *   1. a model operation runs inside a transaction that sets
  *      app.current_tenant_id before the operation;
  *   2. a query with no tenant in scope is refused instead of run unscoped;
- *   3. a handler registered through onTenantEvent runs with the envelope's
+ *   3. a handler wrapped by tenantBound runs with the envelope's
  *      tenant in scope, so the preference lookups and the email/SMS/push sends
  *      are covered and not only the in-app write.
  *
@@ -16,7 +16,7 @@
 import { describe, expect, it } from 'vitest';
 import { currentTenantScope, runInTenantScope } from '@nexus/service-utils';
 import { createNotificationPrisma } from '../prisma.js';
-import { onTenantEvent } from '../consumers/tenant-bound.js';
+import { tenantBound } from '../consumers/tenant-bound.js';
 
 interface Recorded {
   statements: string[];
@@ -92,9 +92,9 @@ describe('notification-service tenant binding', () => {
     } as any;
 
     let seen: string | undefined;
-    onTenantEvent(consumer, 'deal.created', async () => {
+    consumer.on('deal.created', tenantBound('deal.created', async () => {
       seen = currentTenantScope()?.tenantId;
-    });
+    }));
 
     await handler!({ tenantId: 'tenant-a', payload: {} });
     expect(seen).toBe('tenant-a');

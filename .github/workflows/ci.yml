@@ -87,6 +87,12 @@ jobs:
         run: pnpm events:test
       - name: Event contract guard
         run: pnpm events:check
+      # The tenant-binding gate. It needs no database and no services: it reads
+      # each service's source and Prisma schema and refuses a service that is
+      # outside the allowlist and not converted. It exits 0 on main today, which
+      # is the first day that has been true, so wiring it cannot turn main red.
+      - name: Tenant binding gate
+        run: pnpm tenant:check
 
   a11y:
     name: Accessibility (jsx-a11y)

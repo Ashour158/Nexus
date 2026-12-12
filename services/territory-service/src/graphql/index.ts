@@ -53,6 +53,17 @@ export function registerGraphQL(fastify: FastifyInstance, prisma: any) {
     url: '/graphql',
     method: ['POST', 'GET', 'OPTIONS'],
     handler: async (req, reply) => {
+      // The resolvers filter on the tenant they are handed, so hand them the one
+      // the server verified rather than the one the caller wrote: the global
+      // preHandler has already put the verified tenant in requestContext (from the
+      // JWT on this route, x-tenant-id under a service token otherwise). A caller
+      // that sends its own x-tenant-id does not get to choose whose rows it reads.
+      const verifiedTenant = (req as any).requestContext?.get?.('tenantId') ?? (req as any).user?.tenantId;
+      if (typeof verifiedTenant === 'string' && verifiedTenant) {
+        (req.raw.headers as Record<string, unknown>)['x-tenant-id'] = verifiedTenant;
+      } else {
+        delete (req.raw.headers as Record<string, unknown>)['x-tenant-id'];
+      }
       // Hand yoga the body the tee captured. Falls through to the node adapter for
       // GET and for any request that carries no body.
       const rawBody = (req as unknown as { rawBody?: Buffer }).rawBody;

@@ -1,9 +1,10 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
-import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase, createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
+import { createService, enterTenantScope, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
 import { NexusConsumer, NexusProducer, TOPICS } from '@nexus/kafka';
-import { getPrisma, tenantAls } from './prisma.js';
+import { getPrisma, getPingClient } from './prisma.js';
+import { onTenantEvent } from './consumers-tenant-bound.js';
 import { createTerritoriesService } from './services/territories.service.js';
 import { registerTerritoriesRoutes } from './routes/territories.routes.js';
 import { registerTerritoryInternalRoutes } from './routes/internal.routes.js';
@@ -27,20 +28,26 @@ const prisma = getPrisma();
 // The client the request path uses: every query in a transaction that binds
 // app.current_tenant_id, so the policy on each tenant-scoped table admits the row.
 // The extension client above cannot do that on its own; it only narrows a WHERE.
-const scopedPrisma = createTenantScopedClient(prisma);
 const producer = new NexusProducer('territory-service');
 const consumer = new NexusConsumer('territory-service-routing');
-const territories = createTerritoriesService(scopedPrisma, producer);
+const territories = createTerritoriesService(prisma, producer);
 
-// Bind the request to its tenant, both ways: the ALS the extension reads, and the
-// scope the scoped client reads. Only the first was set here, so every route read
-// zero rows under the policies (200 with an empty list, 404 for a row that exists,
-// 42501 on a write). Proven against a policied database on 2026-12-15.
+/**
+ * Bind the request's tenant for the tenant-bound client.
+ *
+ * This replaces the service-local AsyncLocalStorage that only the removed Prisma
+ * extension read. `requestContext.tenantId` is set from the verified JWT on an
+ * ordinary route and from `x-tenant-id` under the service token on an internal
+ * one; `request.user.tenantId` is the fallback. A request with neither binds
+ * nothing and the client refuses rather than running unscoped.
+ */
 app.addHook('preHandler', async (request) => {
-  const tenantId = (request as any).requestContext?.get('tenantId');
-  if (tenantId) {
-    tenantAls.enterWith({ tenantId });
-    enterTenantScope({ tenantId, userId: (request as any).user?.sub });
+  const ctx = (request as any).requestContext;
+  const fromContext = ctx?.get?.('tenantId');
+  const user = (request as any).user;
+  const tenantId = typeof fromContext === 'string' && fromContext ? fromContext : user?.tenantId;
+  if (typeof tenantId === 'string' && tenantId) {
+    enterTenantScope({ tenantId, userId: user?.sub ?? ctx?.get?.('userId') });
   }
 });
 
@@ -54,7 +61,7 @@ await app.register(rateLimit, {
     message: `Too many requests. Retry after ${context.after}.`,
   }),
 });
-registerHealthRoutes(app, 'territory-service', [() => checkDatabase(prisma as any)]);
+registerHealthRoutes(app, 'territory-service', [() => checkDatabase(getPingClient() as any)]);
 app.setErrorHandler(globalErrorHandler);
 
 await registerTerritoriesRoutes(app, territories);
@@ -64,7 +71,7 @@ await consumer.subscribe([TOPICS.LEADS, TOPICS.ACCOUNTS]).catch(() => undefined)
 
 // lead.created → evaluate territory rules, assign owner, call CRM back.
 // Fail-open: any error is logged, never rethrown, so the consumer loop survives.
-consumer.on('lead.created', async (event) => {
+onTenantEvent(consumer, 'lead.created', async (event) => {
   try {
     const lead = event.payload as Record<string, unknown>;
     // leads-service emits `leadId`; internal route passes `id`. Support both.
@@ -94,7 +101,7 @@ consumer.on('lead.created', async (event) => {
 // Mirrors the lead path: the routing ledger + account.routed event still fire
 // inside assignRecord, and now the chosen owner is also written to the account
 // via crm-service's internal account-owner endpoint. Fail-open.
-consumer.on('account.created', async (event) => {
+onTenantEvent(consumer, 'account.created', async (event) => {
   try {
     const account = event.payload as Record<string, unknown>;
     const accountId = String(account.accountId ?? account.id ?? '');
@@ -126,6 +133,6 @@ app.addHook('onClose', async () => {
   try { await consumer.disconnect(); } catch { /* ignore */ }
 });
 
-await registerGraphQL(app, scopedPrisma);
+await registerGraphQL(app, prisma);
 
 await startService(app, port, async () => {});

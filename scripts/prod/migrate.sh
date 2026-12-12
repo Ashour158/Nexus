@@ -207,7 +207,19 @@ run_one() {
   # re-asserts its attributes when it is not, so running it once per service
   # rotates nothing. apply-rls.sh still owns the credential, later, from
   # NEXUS_APP_DB_PASSWORD.
-  if ! psql "$owner_url" -v ON_ERROR_STOP=1 -q \
+  #
+  # The URL the service uses names the compose host (postgres), which resolves
+  # inside the migration container and not on the host this loop runs on. The
+  # role install is a host psql call, so it goes through the loopback publish the
+  # compose file exposes for exactly this purpose - the same address
+  # nexus_owner_db_urls builds the deploy's tenant-isolation URLs from, with
+  # NEXUS_TARGET_DB_HOST/PORT honoured for a managed target. Getting this wrong
+  # made the first version of this fix fail on every service with
+  # 'could not translate host name "postgres"'.
+  local role_db role_url
+  role_db="${app_url##*/}"; role_db="${role_db%%\?*}"
+  role_url="$(nexus_owner_url "postgresql://placeholder@${NEXUS_TARGET_DB_HOST:-127.0.0.1}:${NEXUS_TARGET_DB_PORT:-$(dotenv_value NEXUS_PG_HOST_PORT "$NEXUS_ENV_FILE")}/${role_db}")"
+  if ! psql "$role_url" -v ON_ERROR_STOP=1 -q \
        -f "$HERE/../../infrastructure/postgres/migrations/20261210120200_app_role.sql" >&2; then
     fail "$svc: could not install the application role before migrating, so this service was not migrated"
     return 1

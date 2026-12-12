@@ -1,5 +1,6 @@
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { InAppChannel } from '../channels/in-app.channel.js';
+import { onTenantEvent } from './tenant-bound.js';
 
 interface ActivityConsumerDeps {
   inApp: InAppChannel;
@@ -20,7 +21,7 @@ export async function startActivityConsumer(
 ): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('notification-service.activities');
 
-  consumer.on('activity.created', async (event) => {
+  onTenantEvent(consumer, 'activity.created', async (event) => {
     if (event.type !== 'activity.created') return;
     const { payload } = event;
     const dueMs = payload.dueDate ? new Date(payload.dueDate).getTime() : null;
@@ -46,7 +47,7 @@ export async function startActivityConsumer(
     });
   });
 
-  consumer.on('activity.completed', async (event) => {
+  onTenantEvent(consumer, 'activity.completed', async (event) => {
     if (event.type !== 'activity.completed') return;
     const { payload } = event;
     await deps.inApp.send({

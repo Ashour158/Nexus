@@ -6,6 +6,7 @@ import type { PushChannel } from '../channels/push.channel.js';
 import type { WhatsAppChannel } from '../channels/whatsapp.channel.js';
 import { renderActionEmail } from '../channels/email.channel.js';
 import type { PreferencesService } from '../services/preferences.service.js';
+import { onTenantEvent } from './tenant-bound.js';
 
 interface OwnerLookup {
   (
@@ -227,7 +228,7 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
   // twice — the differing eventIds are exactly what made the two copies look
   // distinct. `deal.created:<dealId>:<recipient>` collapses both copies, and any
   // redelivery of either, into the one inbox row the user should see.
-  consumer.on('deal.created', async (event) => {
+  onTenantEvent(consumer, 'deal.created', async (event) => {
     if (event.type !== 'deal.created') return;
     const evt = event as { tenantId: string; eventId?: string; payload?: unknown };
     const payload = (evt.payload ?? {}) as DealCreatedPayload;
@@ -279,7 +280,7 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
   // `deal.assigned` → notify the NEW owner they now own the deal (NOT-02). Guard on
   // required fields so a malformed event can never throw and stall the loop. The
   // NexusConsumer dedupes by eventId so a reassignment is announced once.
-  consumer.on('deal.assigned', async (event) => {
+  onTenantEvent(consumer, 'deal.assigned', async (event) => {
     const evt = event as { tenantId: string; eventId?: string; payload?: unknown };
     const payload = (evt.payload ?? {}) as DealAssignedPayload;
     if (!payload.dealId || !payload.newOwnerId) return;
@@ -315,7 +316,7 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
     );
   });
 
-  consumer.on('deal.won', async (event) => {
+  onTenantEvent(consumer, 'deal.won', async (event) => {
     if (event.type !== 'deal.won') return;
     const { payload } = event;
     const owner = await deps.lookupOwner(event.tenantId, payload.ownerId);
@@ -345,7 +346,7 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
     );
   });
 
-  consumer.on('deal.lost', async (event) => {
+  onTenantEvent(consumer, 'deal.lost', async (event) => {
     if (event.type !== 'deal.lost') return;
     const { payload } = event;
     const title = 'Deal lost';
@@ -374,7 +375,7 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
     );
   });
 
-  consumer.on('deal.stage_changed', async (event) => {
+  onTenantEvent(consumer, 'deal.stage_changed', async (event) => {
     if (event.type !== 'deal.stage_changed') return;
     const { payload } = event;
     // Architectural fix: rotten-deal data must travel in the event payload.
@@ -417,7 +418,7 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
   // rotten-deals poller. The NexusConsumer already dedupes by eventId, so this
   // won't spam on every poll; we additionally guard on required fields so a
   // malformed event can never throw and stall the loop.
-  consumer.on('deal.rotten', async (event) => {
+  onTenantEvent(consumer, 'deal.rotten', async (event) => {
     // `deal.rotten` is not in the shared NexusKafkaEvent union, so we read the
     // event shape generically. The handler is only dispatched for this type.
     const evt = event as { tenantId: string; eventId?: string; payload?: unknown };
@@ -469,7 +470,7 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
   // rule or a cohort anomaly. Without this handler the whole AI at-risk feature
   // is a silent no-op. The NexusConsumer dedupes by eventId, and we guard on
   // required fields so a malformed event can never throw and stall the loop.
-  consumer.on('deal.at_risk', async (event) => {
+  onTenantEvent(consumer, 'deal.at_risk', async (event) => {
     // `deal.at_risk` is not in the shared NexusKafkaEvent union, so we read the
     // event shape generically. The handler is only dispatched for this type.
     const evt = event as { tenantId: string; eventId?: string; payload?: unknown };

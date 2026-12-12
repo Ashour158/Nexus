@@ -6,6 +6,7 @@ import type { PushChannel } from '../channels/push.channel.js';
 import type { WhatsAppChannel } from '../channels/whatsapp.channel.js';
 import { renderActionEmail } from '../channels/email.channel.js';
 import type { PreferencesService } from '../services/preferences.service.js';
+import { onTenantEvent } from './tenant-bound.js';
 
 interface QuoteConsumerDeps {
   inApp: InAppChannel;
@@ -110,7 +111,7 @@ export async function startQuoteConsumer(
 ): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('notification-service.quotes');
 
-  consumer.on('quote.sent', async (event) => {
+  onTenantEvent(consumer, 'quote.sent', async (event) => {
     if (event.type !== 'quote.sent') return;
     const info = await resolveDealOwner(event.tenantId, event.payload.dealId);
     if (!info?.ownerId) return;
@@ -129,7 +130,7 @@ export async function startQuoteConsumer(
     });
   });
 
-  consumer.on('quote.accepted', async (event) => {
+  onTenantEvent(consumer, 'quote.accepted', async (event) => {
     if (event.type !== 'quote.accepted') return;
     const info = await resolveDealOwner(event.tenantId, event.payload.dealId);
     if (!info?.ownerId) return;
@@ -168,7 +169,7 @@ export async function startQuoteConsumer(
     );
   });
 
-  consumer.on('quote.rejected', async (event) => {
+  onTenantEvent(consumer, 'quote.rejected', async (event) => {
     if (event.type !== 'quote.rejected') return;
     const info = await resolveDealOwner(event.tenantId, event.payload.dealId);
     if (!info?.ownerId) return;

@@ -1,12 +1,19 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import Stripe from 'stripe';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
+import { runInTenantScope } from '@nexus/service-utils';
 import type { BillingPrisma } from '../prisma.js';
+import {
+  findInvoiceByStripeId,
+  findSubscriptionByStripeId,
+  type PinClient,
+} from '../lib/pinned-lookup.js';
 
 export async function registerWebhooksRoutes(
   app: FastifyInstance,
   prisma: BillingPrisma,
-  producer: NexusProducer
+  producer: NexusProducer,
+  pinClient: PinClient
 ): Promise<void> {
   await app.register(
     async (r) => {
@@ -49,14 +56,16 @@ export async function registerWebhooksRoutes(
               case 'invoice.payment_succeeded': {
                 const stripeInvoice = event.data.object as Stripe.Invoice;
                 if (stripeInvoice.id) {
-                  const invoice = await prisma.invoice.findFirst({
-                    where: { stripeInvoiceId: stripeInvoice.id, deletedAt: null },
-                  });
+                  // No tenant on this request: the pin names the row, the row names the
+                  // tenant, and the write runs inside it.
+                  const invoice = await findInvoiceByStripeId(pinClient, stripeInvoice.id);
                   if (invoice && invoice.status !== 'PAID') {
-                    await prisma.invoice.update({
-                      where: { id: invoice.id },
-                      data: { status: 'PAID', paidAt: new Date() },
-                    });
+                    await runInTenantScope({ tenantId: invoice.tenantId }, () =>
+                      prisma.invoice.update({
+                        where: { id: invoice.id },
+                        data: { status: 'PAID', paidAt: new Date() },
+                      })
+                    );
                     try {
                       await producer.publish(TOPICS.PAYMENTS, {
                         type: 'payment.received',
@@ -77,14 +86,14 @@ export async function registerWebhooksRoutes(
               case 'invoice.payment_failed': {
                 const stripeInvoice = event.data.object as Stripe.Invoice;
                 if (stripeInvoice.id) {
-                  const invoice = await prisma.invoice.findFirst({
-                    where: { stripeInvoiceId: stripeInvoice.id, deletedAt: null },
-                  });
+                  const invoice = await findInvoiceByStripeId(pinClient, stripeInvoice.id);
                   if (invoice && invoice.status === 'OPEN') {
-                    await prisma.invoice.update({
-                      where: { id: invoice.id },
-                      data: { status: 'PAST_DUE' },
-                    });
+                    await runInTenantScope({ tenantId: invoice.tenantId }, () =>
+                      prisma.invoice.update({
+                        where: { id: invoice.id },
+                        data: { status: 'PAST_DUE' },
+                      })
+                    );
                   }
                 }
                 break;
@@ -93,17 +102,17 @@ export async function registerWebhooksRoutes(
               case 'customer.subscription.deleted': {
                 const stripeSub = event.data.object as Stripe.Subscription;
                 if (stripeSub.id) {
-                  const sub = await prisma.subscription.findFirst({
-                    where: { stripeSubId: stripeSub.id, deletedAt: null },
-                  });
+                  const sub = await findSubscriptionByStripeId(pinClient, stripeSub.id);
                   if (sub && sub.status !== 'CANCELLED') {
-                    await prisma.subscription.update({
-                      where: { id: sub.id },
-                      data: {
-                        status: 'CANCELLED',
-                        cancelledAt: new Date(),
-                      },
-                    });
+                    await runInTenantScope({ tenantId: sub.tenantId }, () =>
+                      prisma.subscription.update({
+                        where: { id: sub.id },
+                        data: {
+                          status: 'CANCELLED',
+                          cancelledAt: new Date(),
+                        },
+                      })
+                    );
                     try {
                       await producer.publish(TOPICS.PAYMENTS, {
                         type: 'subscription.cancelled',

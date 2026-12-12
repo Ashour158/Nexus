@@ -71,7 +71,8 @@ export async function registerUsageRoutes(
               quantity: parsed.data.quantity,
               unitPrice: parsed.data.unitPrice,
               ts: parsed.data.ts ? new Date(parsed.data.ts) : new Date(),
-              metadata: parsed.data.metadata,
+              // Tightened client type: a Zod record is not Prisma's InputJsonValue.
+              metadata: parsed.data.metadata as never,
             },
           });
           return reply.code(201).send({ success: true, data: rec });

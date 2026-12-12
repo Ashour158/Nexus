@@ -90,7 +90,9 @@ export async function registerCreditNotesRoutes(
               amount: requested.toFixed(2),
               currency: parsed.data.currency ?? invoice.currency,
               reason: parsed.data.reason,
-              metadata: parsed.data.metadata,
+              // The tightened client type surfaced this: a Zod record is not Prisma's
+              // InputJsonValue. The value is JSON the caller sent and is stored as-is.
+              metadata: parsed.data.metadata as never,
             },
           });
 

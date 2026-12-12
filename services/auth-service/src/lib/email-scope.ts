@@ -72,12 +72,12 @@ export interface LookupSettingClient<Tx> {
  * asserting on a different session.
  */
 export async function withLookupSetting<Tx, T>(
-  rawPrisma: LookupSettingClient<Tx>,
+  pinClient: LookupSettingClient<Tx>,
   setting: string,
   value: string,
   fn: (tx: Tx & LookupSettingStatement) => Promise<T>
 ): Promise<T> {
-  return (await rawPrisma.$transaction(async (tx) => {
+  return (await pinClient.$transaction(async (tx) => {
     const statement = tx as unknown as LookupSettingStatement;
     await statement.$executeRawUnsafe(`SELECT set_config($1, $2, true)`, setting, value);
     return fn(tx as Tx & LookupSettingStatement);
@@ -85,11 +85,11 @@ export async function withLookupSetting<Tx, T>(
 }
 
 export async function withAuthEmail<Tx, T>(
-  rawPrisma: LookupSettingClient<Tx>,
+  pinClient: LookupSettingClient<Tx>,
   email: string,
   fn: (tx: Tx & LookupSettingStatement) => Promise<T>
 ): Promise<T> {
-  return withLookupSetting(rawPrisma, AUTH_EMAIL_SETTING, email.toLowerCase().trim(), fn);
+  return withLookupSetting(pinClient, AUTH_EMAIL_SETTING, email.toLowerCase().trim(), fn);
 }
 
 /**
@@ -99,47 +99,47 @@ export async function withAuthEmail<Tx, T>(
  * admits exactly that one user id, and nothing else.
  */
 export async function withAuthUserId<Tx, T>(
-  rawPrisma: LookupSettingClient<Tx>,
+  pinClient: LookupSettingClient<Tx>,
   userId: string,
   fn: (tx: Tx & LookupSettingStatement) => Promise<T>
 ): Promise<T> {
-  return withLookupSetting(rawPrisma, AUTH_USER_ID_SETTING, userId, fn);
+  return withLookupSetting(pinClient, AUTH_USER_ID_SETTING, userId, fn);
 }
 
 /** The invitation link. The value is the token hash the column stores. */
 export async function withInviteToken<Tx, T>(
-  rawPrisma: LookupSettingClient<Tx>,
+  pinClient: LookupSettingClient<Tx>,
   tokenHash: string,
   fn: (tx: Tx & LookupSettingStatement) => Promise<T>
 ): Promise<T> {
-  return withLookupSetting(rawPrisma, INVITE_TOKEN_SETTING, tokenHash, fn);
+  return withLookupSetting(pinClient, INVITE_TOKEN_SETTING, tokenHash, fn);
 }
 
 /** The password-reset link. The value is the token hash the column stores. */
 export async function withResetToken<Tx, T>(
-  rawPrisma: LookupSettingClient<Tx>,
+  pinClient: LookupSettingClient<Tx>,
   tokenHash: string,
   fn: (tx: Tx & LookupSettingStatement) => Promise<T>
 ): Promise<T> {
-  return withLookupSetting(rawPrisma, RLS_SETTINGS.resetToken, tokenHash, fn);
+  return withLookupSetting(pinClient, RLS_SETTINGS.resetToken, tokenHash, fn);
 }
 
 /** A refresh token. The value is the hash the Session column stores. */
 export async function withSessionToken<Tx, T>(
-  rawPrisma: LookupSettingClient<Tx>,
+  pinClient: LookupSettingClient<Tx>,
   tokenHash: string,
   fn: (tx: Tx & LookupSettingStatement) => Promise<T>
 ): Promise<T> {
-  return withLookupSetting(rawPrisma, RLS_SETTINGS.sessionToken, tokenHash, fn);
+  return withLookupSetting(pinClient, RLS_SETTINGS.sessionToken, tokenHash, fn);
 }
 
 /** A workspace slug, for the read that tells login which tenant an email is in. */
 export async function withWorkspaceSlug<Tx, T>(
-  rawPrisma: LookupSettingClient<Tx>,
+  pinClient: LookupSettingClient<Tx>,
   slug: string,
   fn: (tx: Tx & LookupSettingStatement) => Promise<T>
 ): Promise<T> {
-  return withLookupSetting(rawPrisma, RLS_SETTINGS.workspaceSlug, slug.toLowerCase().trim(), fn);
+  return withLookupSetting(pinClient, RLS_SETTINGS.workspaceSlug, slug.toLowerCase().trim(), fn);
 }
 
 /**
@@ -149,11 +149,11 @@ export async function withWorkspaceSlug<Tx, T>(
  * configuration under the person it just identified.
  */
 export async function withBoundSettings<Tx, T>(
-  rawPrisma: LookupSettingClient<Tx>,
+  pinClient: LookupSettingClient<Tx>,
   settings: Record<string, string>,
   fn: (tx: Tx & LookupSettingStatement) => Promise<T>
 ): Promise<T> {
-  return (await rawPrisma.$transaction(async (tx) => {
+  return (await pinClient.$transaction(async (tx) => {
     const statement = tx as unknown as LookupSettingStatement;
     for (const [name, value] of Object.entries(settings)) {
       await statement.$executeRawUnsafe(`SELECT set_config($1, $2, true)`, name, value);
@@ -169,12 +169,12 @@ export async function withBoundSettings<Tx, T>(
  * that the tenant-scoped policies admit.
  */
 export async function withPersonContext<Tx, T>(
-  rawPrisma: LookupSettingClient<Tx>,
+  pinClient: LookupSettingClient<Tx>,
   ctx: { userId: string; tenantId?: string },
   fn: (tx: Tx & LookupSettingStatement) => Promise<T>
 ): Promise<T> {
   return withBoundSettings(
-    rawPrisma,
+    pinClient,
     {
       [RLS_SETTINGS.authUserId]: ctx.userId,
       [RLS_SETTINGS.user]: ctx.userId,

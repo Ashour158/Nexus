@@ -35,7 +35,9 @@ export async function registerTenantsRoutes(
           const jwt = request.user as JwtPayload;
           const data = {
             ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
-            ...(parsed.data.settings !== undefined ? { settings: parsed.data.settings } : {}),
+            // The schema types settings as Record<string, unknown>; Prisma wants its
+            // own JSON input type for the same value.
+            ...(parsed.data.settings !== undefined ? { settings: parsed.data.settings as never } : {}),
           };
           const tenant = await prisma.tenant.update({
             where: { id: jwt.tenantId },

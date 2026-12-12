@@ -522,21 +522,15 @@ function IntegrationsTab() {
     staleTime: 30_000,
   });
 
-  const { data: esignConn } = useQuery({
-    queryKey: ['esign-connection'],
-    queryFn: async () => {
-      const res = await fetch('/api/esign/connection', {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
-      if (!res.ok) return { connected: false };
-      return res.json() as Promise<{ connected: boolean }>;
-    },
-    enabled: !!accessToken,
-    staleTime: 30_000,
-  });
-
   const emailConnected = emailConn?.connected ?? false;
-  const esignConnected = esignConn?.connected ?? false;
+  // No esign connection state exists to read. There is no /api/esign/connection
+  // route and no connection store behind it: document-service serves esign/send
+  // and nothing else, and the DocuSign callback at
+  // apps/web/src/app/api/esign/docusign/callback/route.ts ignores the OAuth code
+  // and redirects with ?connected=docusign, so it reports success without
+  // connecting anything. Rather than ask a route that is not there, the row says
+  // not connected, which is the truth until someone builds the real flow.
+  const esignConnected = false;
 
   // Still handle the OAuth callback redirect param.
   useEffect(() => {

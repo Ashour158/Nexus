@@ -1,7 +1,7 @@
 ﻿'use client';
 
 import Image from 'next/image';
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth.store';
 import { notify } from '@/lib/toast';
@@ -13,7 +13,6 @@ import {
   Plus,
   Save,
   Shield,
-  Upload,
   User,
   X,
 } from 'lucide-react';
@@ -26,38 +25,17 @@ const TABS = [
   { id: 'security' as Tab, label: 'Account & Security', icon: Shield },
 ];
 
-function AvatarUpload({ avatarUrl, onUpload }: { avatarUrl?: string | null; onUpload: (url: string) => void }) {
-  const token = useAuthStore((s) => s.accessToken);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const [uploading, setUploading] = useState(false);
-
-  async function handleFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploading(true);
-    try {
-      const form = new FormData();
-      form.append('file', file);
-      form.append('module', 'avatars');
-      const res = await fetch('/api/storage/upload', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: form,
-      });
-      const json = await res.json();
-      if (json.success) {
-        onUpload(json.data.url);
-        notify.success('Photo updated');
-      } else {
-        notify.error('Upload failed', json.error);
-      }
-    } catch {
-      notify.error('Upload failed');
-    } finally {
-      setUploading(false);
-    }
-  }
-
+/**
+ * The avatar is displayed, not uploaded.
+ *
+ * There was an upload control here that POSTed to /api/storage/upload. No such
+ * route exists, and the storage service cannot take one: its upload endpoint
+ * accepts only DEAL, CONTACT, ACCOUNT, LEAD and QUOTE entity types, so a proxy
+ * would have nothing to attach an avatar to. Making it work needs a USER entity
+ * in storage-service, which is a service change and not a route. Until then the
+ * page shows the avatar the user record already carries, or initials.
+ */
+function AvatarDisplay({ avatarUrl }: { avatarUrl?: string | null }) {
   return (
     <div className="flex flex-col items-center gap-3">
       <div className="relative">
@@ -77,20 +55,7 @@ function AvatarUpload({ avatarUrl, onUpload }: { avatarUrl?: string | null; onUp
             </div>
           )}
         </div>
-        <button
-          onClick={() => fileRef.current?.click()}
-          disabled={uploading}
-          className="absolute bottom-0 end-0 flex h-8 w-8 items-center justify-center rounded-full bg-primary text-white shadow hover:bg-primary"
-        >
-          {uploading ? (
-            <div className="h-4 w-4 animate-spin rounded-full border-2 border-surface border-t-transparent" />
-          ) : (
-            <Upload className="h-4 w-4" />
-          )}
-        </button>
       </div>
-      <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handleFile} />
-      <p className="text-xs text-on-surface-variant">Click photo to change. JPG, PNG up to 5MB.</p>
     </div>
   );
 }
@@ -193,6 +158,89 @@ function ProfessionalTab({ profile, onSave }: { profile: Record<string, unknown>
   );
 }
 
+/**
+ * Self-service password change.
+ *
+ * This used to be an anchor pointing at /api/auth/change-password, which no route
+ * served: clicking it 404'd. auth-service does have POST /api/v1/auth/change-password
+ * (it is the second half of the invite flow, where a temp password must be
+ * changed on first login), so the affordance is real and only the route and the
+ * form were missing. The label no longer claims SSO: passwords are local.
+ */
+function ChangePasswordForm() {
+  const token = useAuthStore((s) => s.accessToken);
+  const [currentPassword, setCurrent] = useState('');
+  const [newPassword, setNew] = useState('');
+  const [confirmPassword, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!currentPassword || !newPassword) return;
+    if (newPassword !== confirmPassword) {
+      notify.error('The new passwords do not match');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { success?: boolean; error?: { message?: string } };
+      if (res.ok && json.success !== false) {
+        notify.success('Password changed');
+        setCurrent('');
+        setNew('');
+        setConfirm('');
+      } else {
+        notify.error(json.error?.message ?? 'Could not change the password');
+      }
+    } catch {
+      notify.error('Could not change the password');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-3">
+      <input
+        type="password"
+        value={currentPassword}
+        onChange={(e) => setCurrent(e.target.value)}
+        placeholder="Current password"
+        autoComplete="current-password"
+        className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm"
+      />
+      <input
+        type="password"
+        value={newPassword}
+        onChange={(e) => setNew(e.target.value)}
+        placeholder="New password"
+        autoComplete="new-password"
+        className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm"
+      />
+      <input
+        type="password"
+        value={confirmPassword}
+        onChange={(e) => setConfirm(e.target.value)}
+        placeholder="Confirm new password"
+        autoComplete="new-password"
+        className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm"
+      />
+      <button
+        type="submit"
+        disabled={busy || !currentPassword || !newPassword}
+        className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary disabled:opacity-60"
+      >
+        {busy ? 'Changing…' : 'Change password'}
+      </button>
+    </form>
+  );
+}
+
 function SecurityTab({ user }: { user: Record<string, unknown> }) {
   return (
     <div className="space-y-6">
@@ -202,7 +250,7 @@ function SecurityTab({ user }: { user: Record<string, unknown> }) {
       </div>
       <div className="rounded-xl border border-outline-variant bg-surface-container-low p-4">
         <h3 className="mb-2 text-sm font-semibold text-on-surface">Password</h3>
-        <a href="/api/auth/change-password" className="inline-flex rounded-lg bg-surface-container-highest px-4 py-2 text-sm font-medium text-white hover:bg-inverse-surface">Change Password via SSO</a>
+        <ChangePasswordForm />
       </div>
       <div className="rounded-xl border border-outline-variant bg-surface-container-low p-4">
         <p className="text-xs text-on-surface-variant">Last login: {user.lastLoginAt ? new Date(user.lastLoginAt as string).toLocaleString() : 'Never'}</p>
@@ -237,16 +285,6 @@ export default function ProfileSettingsPage() {
     onError: () => notify.error('Save failed'),
   });
 
-  const uploadAvatar = useMutation({
-    mutationFn: (avatarUrl: string) =>
-      fetch('/api/auth/profile/me/avatar', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ avatarUrl }),
-      }).then((r) => r.json()),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['profile', 'me'] }),
-  });
-
   if (isLoading) return <div className="flex h-64 items-center justify-center"><div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" /></div>;
 
   const user = data?.data || {};
@@ -263,7 +301,7 @@ export default function ProfileSettingsPage() {
       <h1 className="text-2xl font-bold text-on-surface">My Profile</h1>
       <div className="mt-6 overflow-hidden rounded-2xl border border-outline-variant bg-surface shadow-sm">
         <div className="flex items-center gap-6 bg-gradient-to-r from-primary to-primary px-8 py-6">
-          <AvatarUpload avatarUrl={user.avatarUrl as string | undefined} onUpload={(url) => uploadAvatar.mutate(url)} />
+          <AvatarDisplay avatarUrl={user.avatarUrl as string | undefined} />
           <div className="text-white">
             <h2 className="text-xl font-bold">{user.firstName as string} {user.lastName as string}</h2>
             <p className="mt-1 text-xs text-primary">{user.email as string}</p>

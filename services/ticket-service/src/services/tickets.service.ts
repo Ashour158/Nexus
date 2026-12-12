@@ -1,6 +1,6 @@
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
 import { BusinessRuleError, runInTenantScope } from '@nexus/service-utils';
-import { tenantAls, type TicketPrisma } from '../prisma.js';
+import type { TicketPrisma } from '../prisma.js';
 import { canTransition, isReopen, type TicketStatus } from '../lib/state-machine.js';
 import { computeDueDate } from '../lib/business-hours.js';
 import { resolveRoute, type RoutingDecision } from '../lib/routing.js';
@@ -812,12 +812,12 @@ export function createTicketsService(
      * lost for good, because the scan filters slaBreached:false and the claim only
      * proceeds on the flip.
      *
-     * Scoping is set twice, deliberately. runInTenantScope issues the RLS setting
-     * (nexus_current_tenant()) for the connection; tenantAls binds the Prisma
-     * extension's tenant filter. RLS alone is not enough because a host can run
-     * the posture file with policies off, and the extension filter alone is not
-     * enough because it does not apply to raw SQL. RLS is what protects these
-     * rows; the extension filter is the second layer, not the load-bearing one.
+     * Scoping is set once: runInTenantScope issues the RLS setting
+     * (nexus_current_tenant()) for the connection, and every read and write below
+     * runs inside that binding on the tenant-scoped client. This used to be set
+     * twice, the second time through a service-local ALS that only the Prisma
+     * extension read; the extension is gone, so that layer went with it rather than
+     * staying as a comment claiming a filter that no longer runs.
      *
      * Cost per tick is bounded at MAX_TENANTS_PER_TICK x PER_TENANT_LIMIT, and the
      * tenant list is ordered so a large fleet is walked across ticks instead of
@@ -847,8 +847,7 @@ export function createTicketsService(
           resolutionDueAt: Date | null;
         }> = [];
 
-        await tenantAls.run({ tenantId }, () =>
-          runInTenantScope({ tenantId }, () =>
+        await runInTenantScope({ tenantId }, () =>
             prisma.$transaction(async (tx) => {
               const candidates = await tx.ticket.findMany({
                 where: {
@@ -904,7 +903,6 @@ export function createTicketsService(
                 });
               }
             })
-          )
         );
 
         // After commit: a failed publish must not roll back a flag that is

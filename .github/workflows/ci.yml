@@ -381,10 +381,13 @@ jobs:
           # POSTGRES_RELAY_PASSWORD from the environment file; this is the same value
           # for this disposable database.
           NEXUS_RELAY_DB_PASSWORD: ci-relay-password
-          # nexus_app is the connection the auth isolation suite makes below, so its
-          # password is fixed here rather than generated into a file the next step
-          # cannot read. Same disposable-database reasoning as the relay password.
-          NEXUS_APP_DB_PASSWORD: ci-app-password
+          # nexus_app is a cluster object, so this job gives it one password that every
+          # step agrees on: the value scripts/verify-tenant-isolation.sh assumes
+          # (APP_PASSWORD). Without it apply-rls.sh generates a random password into a
+          # file the next step cannot read, and the isolation harness fails to
+          # authenticate rather than on a policy. Same disposable-database reasoning as
+          # the relay password.
+          NEXUS_APP_DB_PASSWORD: probe-password
         run: |
           set -euo pipefail
           # migrate deploy installs the policy; it does not enable row level
@@ -520,7 +523,7 @@ jobs:
           # nexus_app, not the probe role: the tenant_isolation policies in this
           # database are bound TO nexus_app, and a role outside that binding matches
           # no policy, so RLS denies every row. Same connection the deploy makes.
-          AUTH_TEST_ISOLATION_APP_DATABASE_URL: postgresql://nexus_app:ci-app-password@127.0.0.1:5432/nexus_auth
+          AUTH_TEST_ISOLATION_APP_DATABASE_URL: postgresql://nexus_app:probe-password@127.0.0.1:5432/nexus_auth
           # The sales-reports integration suite provisions its own tables and
           # skips itself unless it is given a database it may write to, so this
           # is the whole fix: a database and the variable it reads.

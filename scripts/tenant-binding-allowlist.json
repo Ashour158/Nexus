@@ -105,11 +105,6 @@
       "reason": "Constructs a bare PrismaClient with no tenant mechanism, has 6 sweeps, and 18 of its routes once shipped without any permission check, so it is the service where an unscoped read is most likely to be reachable from a screen.",
       "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and give each of the 6 sweeps an explicit per-tenant loop or a role-bound path. 11 files, 73 routes."
     },
-    "storage-service": {
-      "class": "C",
-      "reason": "Constructs a bare PrismaClient with no tenant mechanism, so object metadata is scoped only by hand-written filters, and an object key is the kind of identifier that gets pasted between tenants.",
-      "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and bind its one sweep by deriving the tenant from the object key. Four files change, plus the runbook posture row."
-    },
     "territory-service": {
       "class": "A",
       "reason": "Uses createTenantPrismaExtension only, so territory assignment is filtered in the WHERE clause and not by the database.",

@@ -154,8 +154,17 @@ RELAY_MIGRATIONS=("$MIGRATIONS_DIR"/20261210120300_relay_role.sql "$MIGRATIONS_D
 #
 # The guard is at this level on purpose: migrations_for runs inside a process
 # substitution, where an exit would end the subshell and let the run continue.
+# 20261212000000_sweeper_role is COMMON rather than ROLE, and the filename is
+# misleading on purpose being read that way: the sweeper role is what makes the
+# cross-tenant read happen on a SELECT-only role, and the sweep runs in BOTH
+# postures. Under policies it still needs a role that can read across tenants
+# without write grants; under role-only that role IS the mechanism. Putting it in
+# INSTALL_ROLE would mean a deployment on the policies posture never creates the
+# role the sweep needs, which is precisely the failure this guard exists to stop.
+# If you are here because the name says role, read this paragraph first.
 INSTALL_COMMON=("$MIGRATIONS_DIR"/20261210120000_tenant_isolation_rls.sql \
-                "$MIGRATIONS_DIR"/20261210120100_audit_log_immutability.sql)
+                "$MIGRATIONS_DIR"/20261210120100_audit_log_immutability.sql \
+                "$MIGRATIONS_DIR"/20261212000000_sweeper_role.sql)
 INSTALL_ROLE=("$MIGRATIONS_DIR"/20261210120200_app_role.sql)
 
 TIGHTEN=()

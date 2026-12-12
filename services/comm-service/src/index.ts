@@ -11,7 +11,7 @@ import {
 } from '@nexus/service-utils';
 import { PrismaClient } from '../../../node_modules/.prisma/comm-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
-import { createCommPrisma, getScopedPrisma, tenantAls } from './prisma.js';
+import { createCommPrisma, getScopedPrisma } from './prisma.js';
 import { createSmtpChannel } from './channels/smtp.channel.js';
 import { createSmsChannel } from './channels/sms.channel.js';
 import { createTemplatesService } from './services/templates.service.js';
@@ -77,15 +77,12 @@ await app.register(rateLimit, {
   }),
 });
 
-// Bridge Fastify request-context tenantId into Prisma tenant ALS
-app.addHook('preHandler', async (request) => {
-  const tenantId = (request as any).requestContext?.get('tenantId');
-  if (tenantId) tenantAls.enterWith({ tenantId });
-});
-
-// Bind every authenticated request to its tenant for the DB session too (the hook
-// above only feeds the app-level extension). Without this every JWT route in this
-// service reads zero rows once policies are forced.
+// Bind every authenticated request to its tenant for the DB session.
+//
+// This was one of two hooks: the other fed the app-level Prisma extension's
+// AsyncLocalStorage, and it is gone with the extension. `tenantScopeMiddleware`
+// is the seeder the scoped client reads, and it was already here, so a second
+// mechanism was never doing anything the first did not.
 app.addHook('preHandler', tenantScopeMiddleware());
 
 // Raw body for the Meta delivery-status webhook: x-hub-signature-256 is an HMAC over
@@ -148,9 +145,23 @@ const gdprConsumer = await startGdprConsumer(prisma).catch((err) => {
 
 // Sequence-step poller: advances enrolled contacts through due steps on schedule.
 // Fail-open — a start failure must never break the service.
-let sequencePoller: ReturnType<typeof startSequencePoller> | null = null;
+// The sweep reads across tenants through nexus_sweeper, so it gets its own
+// connection factory and its own URL. SWEEPER_DATABASE_URL must point at THIS
+// service's database: one URL shared between services gives the first service's
+// sweep every other service's tables, which is the reach the per-database split
+// exists to prevent.
+const sweeperClient = () =>
+  new PrismaClient({
+    datasources: {
+      db: {
+        url: buildDatabaseUrl({ connectionLimit: 2, poolTimeout: 10, databaseUrl: process.env.SWEEPER_DATABASE_URL }),
+      },
+    },
+  });
+
+let sequencePoller: Awaited<ReturnType<typeof startSequencePoller>> | null = null;
 try {
-  sequencePoller = startSequencePoller(prisma, sequences, app.log);
+  sequencePoller = await startSequencePoller(sweeperClient, sequences, app.log);
   app.log.info('comm-service sequence poller running');
 } catch (err) {
   app.log.warn({ err }, 'Sequence poller start failed; continuing');
@@ -159,9 +170,9 @@ try {
 // Outbox processor poller: flushes QUEUED CommOutbox rows via SMTP/SMS on
 // schedule so queued emails send without a manual trigger. Fail-open — a start
 // failure must never break the service.
-let outboxPoller: ReturnType<typeof startOutboxPoller> | null = null;
+let outboxPoller: Awaited<ReturnType<typeof startOutboxPoller>> | null = null;
 try {
-  outboxPoller = startOutboxPoller(prisma, outbox, app.log);
+  outboxPoller = await startOutboxPoller(sweeperClient, outbox, app.log);
   app.log.info('comm-service outbox poller running');
 } catch (err) {
   app.log.warn({ err }, 'Outbox poller start failed; continuing');

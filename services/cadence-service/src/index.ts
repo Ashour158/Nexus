@@ -4,7 +4,7 @@ import { createService, enterTenantScope, startService, globalErrorHandler, regi
 import rateLimit from '@fastify/rate-limit';
 import { NexusConsumer, NexusProducer, TOPICS } from '@nexus/kafka';
 import { getPrisma, getPingClient } from './prisma.js';
-import { onTenantEvent } from './consumers-tenant-bound.js';
+import { tenantBound } from './consumers-tenant-bound.js';
 import { createCadencesService } from './services/cadences.service.js';
 import { createEnrollmentsService } from './services/enrollments.service.js';
 import { startStepRunner } from './workers/step-runner.js';
@@ -70,7 +70,7 @@ app.setErrorHandler(globalErrorHandler);
 
 await producer.connect().catch(() => undefined);
 await consumer.subscribe([TOPICS.ACTIVITIES, TOPICS.EMAILS]).catch(() => undefined);
-onTenantEvent(consumer, 'activity.completed', async (event) => {
+consumer.on('activity.completed', tenantBound('activity.completed', async (event) => {
   const payload = event.payload as { type?: string; contactId?: string };
   if (payload.type !== 'MEETING' || !payload.contactId) return;
   const rows = await prisma.cadenceEnrollment.findMany({
@@ -79,7 +79,7 @@ onTenantEvent(consumer, 'activity.completed', async (event) => {
   await Promise.all(
     rows.map((r) => enrollments.exitEnrollment(event.tenantId, r.id, 'meeting_booked'))
   );
-});
+}));
 
 // exitOnReply: when a prospect replies to an email, exit their active
 // enrollments whose cadence template has exitOnReply=true. This mirrors the
@@ -100,8 +100,8 @@ const handleReplySignal = async (event: {
     /* never let a reply signal crash the consumer */
   }
 };
-onTenantEvent(consumer, 'email.replied', handleReplySignal);
-onTenantEvent(consumer, 'email.received', handleReplySignal);
+consumer.on('email.replied', tenantBound('email.replied', handleReplySignal));
+consumer.on('email.received', tenantBound('email.received', handleReplySignal));
 await consumer.start().catch(() => undefined);
 
 app.addHook('onClose', async () => {

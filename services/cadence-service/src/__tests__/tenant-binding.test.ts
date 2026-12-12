@@ -6,7 +6,7 @@
  *   1. a model operation runs inside a transaction that sets app.current_tenant_id
  *      before the operation;
  *   2. a query with no tenant in scope is refused instead of run unscoped;
- *   3. a consumer handler registered through onTenantEvent runs with the envelope's
+ *   3. a consumer handler wrapped by tenantBound runs with the envelope's
  *      tenant in scope, and an envelope without one is refused;
  *   4. the step runner processes a swept execution inside that execution's tenant
  *      scope - the sweep reports the tenant, and every query after it runs bound;
@@ -18,7 +18,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { currentTenantScope, runInTenantScope } from '@nexus/service-utils';
 import { createCadencePrisma } from '../prisma.js';
-import { onTenantEvent } from '../consumers-tenant-bound.js';
+import { tenantBound } from '../consumers-tenant-bound.js';
 import { createQueueService } from '../services/queue.service.js';
 
 interface Recorded {
@@ -90,9 +90,9 @@ describe('cadence-service tenant binding', () => {
     } as any;
 
     let seen: string | undefined;
-    onTenantEvent(consumer, 'activity.completed', async () => {
+    consumer.on('activity.completed', tenantBound('activity.completed', async () => {
       seen = currentTenantScope()?.tenantId;
-    });
+    }));
 
     await handler!({ tenantId: 'tenant-a', payload: {} }, {});
     expect(seen).toBe('tenant-a');

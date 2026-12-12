@@ -64,7 +64,34 @@ DECLARE
   force_rls boolean := coalesce(current_setting('nexus.force_rls', true), 'off') IN ('on', 'true', '1');
   covered int := 0;
   forced int := 0;
+  base_tables int := 0;
 BEGIN
+  -- A schema that is not there yet is not a database with nothing to protect.
+  --
+  -- Found by executing this migration on a fresh database before its service's
+  -- schema had been applied: the loop below matched no table, the migration
+  -- printed "tenant isolation: 0 tables have a policy" and exited zero, and the
+  -- database ended up with no policies at all while every check reported
+  -- success. A deploy that applies posture before migrations on a fresh host
+  -- would have produced exactly that: a silent isolation gap that reads as a
+  -- green step in the log.
+  --
+  -- scripts/prod/deploy.sh already migrates before it applies the posture, so
+  -- the ordering there is right. This guard is what makes a manual apply, a
+  -- re-run against a database whose migrations failed, or a future caller that
+  -- gets the order wrong fail loudly instead of quietly doing nothing.
+  SELECT count(*) INTO base_tables
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE c.relkind = 'r'
+     AND n.nspname = current_schema()
+     AND c.relname <> '_prisma_migrations';
+
+  IF base_tables = 0 THEN
+    RAISE EXCEPTION
+      'tenant isolation: schema % has no tables, so this migration would create no policy. Apply the service''s migrations before the posture; refusing rather than reporting success for nothing.',
+      current_schema();
+  END IF;
   FOR target IN
     SELECT c.oid::regclass AS relation
     FROM pg_class c
@@ -95,6 +122,11 @@ BEGIN
     END IF;
   END LOOP;
 
-  RAISE NOTICE 'tenant isolation: % tables have a policy, % are forced (nexus.force_rls=%)',
-    covered, forced, coalesce(current_setting('nexus.force_rls', true), 'off');
+  IF covered = 0 THEN
+    RAISE NOTICE 'tenant isolation: 0 of % table(s) in % carry a tenantId column, so no policy was created. If this database is expected to hold tenant data, the schema is not the one this posture was written for.',
+      base_tables, current_schema();
+  ELSE
+    RAISE NOTICE 'tenant isolation: % tables have a policy, % are forced (nexus.force_rls=%)',
+      covered, forced, coalesce(current_setting('nexus.force_rls', true), 'off');
+  END IF;
 END $$;

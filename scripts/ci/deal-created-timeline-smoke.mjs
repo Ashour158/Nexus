@@ -7,8 +7,19 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 const auth = process.env.NEXUS_DEAL_SMOKE_AUTH_URL ?? 'http://127.0.0.1:3000';
 const crm = process.env.NEXUS_DEAL_SMOKE_CRM_URL ?? 'http://127.0.0.1:3001';
-const timeoutMs = Number(process.env.NEXUS_DEAL_SMOKE_TIMEOUT_MS ?? 60_000);
-const pollMs = Number(process.env.NEXUS_DEAL_SMOKE_POLL_MS ?? 1000);
+// A provisional smoke budget, not a measured cold-stack latency target. The
+// gate starts this probe after the full stack is healthy. On that stack the
+// relay defaults to a 5 s poll and 100 rows per batch (outbox-relay/src/config.ts).
+// KafkaJS uses a 30 s consumer session timeout (packages/kafka/src/index.ts),
+// but that does not bound joining, rebalancing, or time spent behind backlog.
+// 60 s gives 12 nominal relay intervals plus time for a confirming read, while
+// still making a missing projection fail promptly. Revisit using a live run's
+// measured delivery time, not the loopback fixture. CRM health alone does not
+// prove this consumer is receiving events (crm-service/src/server.ts).
+const DEFAULT_PROJECTION_TIMEOUT_MS = 60_000;
+const DEFAULT_POLL_INTERVAL_MS = 1_000;
+const timeoutMs = Number(process.env.NEXUS_DEAL_SMOKE_TIMEOUT_MS ?? DEFAULT_PROJECTION_TIMEOUT_MS);
+const pollMs = Number(process.env.NEXUS_DEAL_SMOKE_POLL_MS ?? DEFAULT_POLL_INTERVAL_MS);
 let token;
 
 async function call(base, method, path, expected, payload, requestMs = 10_000) {
@@ -88,10 +99,12 @@ async function smoke() {
   const dealId = id(deal.id, 'deal create');
   const expectedSubject = `Deal created: ${name}`;
   const path = `/timeline?entityType=DEAL&entityId=${dealId}&limit=100`;
-  const deadline = performance.now() + timeoutMs;
+  const started = performance.now();
+  const deadline = started + timeoutMs;
   let polls = 0;
   let last = 'no timeline response';
   let seenOnce = false;
+  let firstSeenMs;
   for (let left = deadline - performance.now(); left > 0; left = deadline - performance.now()) {
     polls += 1;
     let timeline;
@@ -116,8 +129,9 @@ async function smoke() {
     }
     // Require a second read so a late duplicate has a chance to appear. This
     // does not claim that every possible later redelivery has been tested.
+    if (entry) firstSeenMs ??= Math.round(performance.now() - started);
     if (entry && seenOnce && performance.now() <= deadline) {
-      console.log(`Deal timeline smoke passed: ${dealId} has exactly one "Deal created" entry on two consecutive reads (${polls} polls)`);
+      console.log(`Deal timeline smoke passed: ${dealId} has exactly one "Deal created" entry on two consecutive reads (${polls} polls; first seen after ${firstSeenMs}ms, confirmed after ${Math.round(performance.now() - started)}ms)`);
       return;
     }
     seenOnce = Boolean(entry);

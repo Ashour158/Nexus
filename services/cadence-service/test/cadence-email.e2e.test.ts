@@ -210,9 +210,26 @@ describe('cadence email step end to end', () => {
     process.env.CRM_SERVICE_URL = rig.crmUrl;
   });
 
+  /**
+   * The runner's sweep, faked against the rig: the real one asks nexus_sweeper which
+   * executions are due and which tenant owns each; this asks the fake Prisma the same
+   * question, so processQueue exercises the same scope-then-work path.
+   */
+  function sweepDue() {
+    const rows = rig.cadencePrisma.stepExecution.rows
+      .filter((row: any) => row.status === 'PENDING' && new Date(row.scheduledAt) <= new Date())
+      .map((row: any) => {
+        const enrollment = rig.cadencePrisma.cadenceEnrollment.rows.find(
+          (e: any) => e.id === row.enrollmentId
+        );
+        return { executionId: row.id, tenantId: enrollment?.tenantId ?? 'tenant-a' };
+      });
+    return Promise.resolve(rows);
+  }
+
   function queue() {
     const producer = { publish: async () => undefined };
-    return createQueueService(rig.cadencePrisma as any, producer as any);
+    return createQueueService(rig.cadencePrisma as any, producer as any, sweepDue);
   }
 
   it('resolves the contact through CRM and sends the email through the mail channel', async () => {

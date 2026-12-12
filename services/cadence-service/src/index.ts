@@ -1,12 +1,13 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
-import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
+import { createService, enterTenantScope, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
 import { NexusConsumer, NexusProducer, TOPICS } from '@nexus/kafka';
-import { getPrisma, tenantAls } from './prisma.js';
+import { getPrisma, getPingClient } from './prisma.js';
+import { onTenantEvent } from './consumers-tenant-bound.js';
 import { createCadencesService } from './services/cadences.service.js';
 import { createEnrollmentsService } from './services/enrollments.service.js';
-import { createQueueService } from './services/queue.service.js';
+import { startStepRunner } from './workers/step-runner.js';
 import { registerCadencesRoutes } from './routes/cadences.routes.js';
 import { registerEnrollmentsRoutes } from './routes/enrollments.routes.js';
 import { registerInternalRoutes } from './routes/internal.routes.js';
@@ -32,8 +33,8 @@ const consumer = new NexusConsumer('cadence-service-events');
 
 const cadences = createCadencesService(prisma);
 const enrollments = createEnrollmentsService(prisma, producer);
-const queue = createQueueService(prisma, producer);
-const stopQueueWorker = queue.startQueueWorker();
+const { stop: stopQueueWorker } = await startStepRunner(prisma, producer, app.log);
+
 
 await app.register(rateLimit, {
   global: true,
@@ -45,18 +46,31 @@ await app.register(rateLimit, {
     message: `Too many requests. Retry after ${context.after}.`,
   }),
 });
-// Bridge Fastify request-context tenantId into Prisma tenant ALS
+/**
+ * Bind the request's tenant for the tenant-bound client.
+ *
+ * This replaces the service-local AsyncLocalStorage that only the removed Prisma
+ * extension read. `requestContext.tenantId` is set from the verified JWT on an
+ * ordinary route and from `x-tenant-id` under the service token on an internal one;
+ * `request.user.tenantId` is the fallback. A request with neither binds nothing and
+ * the client refuses rather than running unscoped.
+ */
 app.addHook('preHandler', async (request) => {
-  const tenantId = (request as any).requestContext?.get('tenantId');
-  if (tenantId) tenantAls.enterWith({ tenantId });
+  const ctx = (request as any).requestContext;
+  const fromContext = ctx?.get?.('tenantId');
+  const user = (request as any).user;
+  const tenantId = typeof fromContext === 'string' && fromContext ? fromContext : user?.tenantId;
+  if (typeof tenantId === 'string' && tenantId) {
+    enterTenantScope({ tenantId, userId: user?.sub ?? ctx?.get?.('userId') });
+  }
 });
 
-registerHealthRoutes(app, 'cadence-service', [() => checkDatabase(prisma as any)]);
+registerHealthRoutes(app, 'cadence-service', [() => checkDatabase(getPingClient() as any)]);
 app.setErrorHandler(globalErrorHandler);
 
 await producer.connect().catch(() => undefined);
 await consumer.subscribe([TOPICS.ACTIVITIES, TOPICS.EMAILS]).catch(() => undefined);
-consumer.on('activity.completed', async (event) => {
+onTenantEvent(consumer, 'activity.completed', async (event) => {
   const payload = event.payload as { type?: string; contactId?: string };
   if (payload.type !== 'MEETING' || !payload.contactId) return;
   const rows = await prisma.cadenceEnrollment.findMany({
@@ -86,8 +100,8 @@ const handleReplySignal = async (event: {
     /* never let a reply signal crash the consumer */
   }
 };
-consumer.on('email.replied', handleReplySignal);
-consumer.on('email.received', handleReplySignal);
+onTenantEvent(consumer, 'email.replied', handleReplySignal);
+onTenantEvent(consumer, 'email.received', handleReplySignal);
 await consumer.start().catch(() => undefined);
 
 app.addHook('onClose', async () => {

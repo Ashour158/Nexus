@@ -70,7 +70,7 @@ ensure_databases() {
   existing="$(psql_nexus postgres -A -t -c "select datname from pg_database" 2>/dev/null || true)"
   [ -n "$existing" ] || die "cannot reach Postgres to check databases; is the postgres service up?"
   for db in $(wanted_databases); do
-    printf '%s\n' "$existing" | grep -qx "$db" || missing="$missing $db"
+    grep -qx -- "$db" <<< "$existing" || missing="$missing $db"
   done
   [ -n "$missing" ] || { ok "all databases compose needs already exist"; return 0; }
 
@@ -205,7 +205,7 @@ run_one() {
   set -e
 
   if [ "$rc" -eq 0 ]; then
-    printf '%s\n' "$out" | grep -qE 'No pending migrations|Already in sync' \
+    grep -qE 'No pending migrations|Already in sync' <<< "$out" \
       && ok "$svc: already up to date" \
       || ok "$svc: migrations applied"
     return 0

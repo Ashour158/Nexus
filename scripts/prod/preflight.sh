@@ -345,7 +345,7 @@ $(printf '%s' "$out" | head -20)"
   local critical="POSTGRES_PASSWORD REDIS_PASSWORD MINIO_ROOT_PASSWORD JWT_SECRET INTERNAL_SERVICE_TOKEN ENCRYPTION_MASTER_KEY KEYCLOAK_ADMIN_PASSWORD MEILI_MASTER_KEY IMAGE_TAG"
   local var unset_list=""
   for var in $critical; do
-    if printf '%s' "$out" | grep -q "The \"${var}\" variable is not set"; then
+    if grep -q "The \"${var}\" variable is not set" <<< "$out"; then
       unset_list="$unset_list $var"
     fi
   done
@@ -389,7 +389,7 @@ check_images() {
   # the registry login while the mistake is the eight characters they typed.
   # CI tags every image with the full 40-character commit sha; nothing else is
   # in the registry under that tag.
-  if ! printf '%s' "$TAG" | grep -qE '^[0-9a-f]{40}$'; then
+  if ! grep -qE '^[0-9a-f]{40}$' <<< "$TAG"; then
     mark_fail "image tag '$TAG' is not a full 40-character lowercase commit sha (it is ${#TAG} characters). CI tags every image with the full commit sha, so a short sha or a branch name 404s on every image, and that pull failure reads as 'CI has not built this commit' when the mistake is the tag. Pass the full sha: --tag \$(git rev-parse HEAD)"
     return
   fi
@@ -462,7 +462,7 @@ check_database() {
     | grep -E '^nexus' | sort -u)"
   local db
   for db in $wanted; do
-    printf '%s\n' "$dbs" | grep -qx "$db" || missing="$missing $db"
+    grep -qx -- "$db" <<< "$dbs" || missing="$missing $db"
   done
   if [ -n "$missing" ]; then
     mark_fail "databases referenced by compose do not exist on the server:$missing

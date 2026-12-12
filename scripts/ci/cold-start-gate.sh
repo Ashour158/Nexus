@@ -204,7 +204,7 @@ else
   step "datastores"
   DATASTORES=""
   for s in $NEXUS_TARGET_DATASTORE_SERVICES; do
-    printf '%s\n' "$SERVICES" | grep -qx "$s" && DATASTORES="$DATASTORES $s"
+    grep -qx -- "$s" <<< "$SERVICES" && DATASTORES="$DATASTORES $s"
   done
   TOUCHED=1
   # --wait-timeout bounds this; the containers it leaves behind are the evidence

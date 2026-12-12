@@ -4,7 +4,7 @@ import { createService, enterTenantScope, startService, globalErrorHandler, regi
 import rateLimit from '@fastify/rate-limit';
 import { NexusConsumer, NexusProducer, TOPICS } from '@nexus/kafka';
 import { getPrisma, getPingClient } from './prisma.js';
-import { onTenantEvent } from './consumers-tenant-bound.js';
+import { tenantBound } from './consumers-tenant-bound.js';
 import { createCampaignsService } from './services/campaigns.service.js';
 import { createMembersService } from './services/members.service.js';
 import { createMetricsService } from './services/metrics.service.js';
@@ -76,11 +76,11 @@ await consumer.subscribe([TOPICS.EMAILS, TOPICS.DEALS]).catch(() => undefined);
 
 // Inbound email engagement → CampaignMember status + timestamps.
 for (const t of ['email.sent', 'email.opened', 'email.clicked', 'email.bounced', 'email.unsubscribed'] as const) {
-  onTenantEvent(consumer, t, (event) => engagement.handleEmailEvent(t, event as any));
+  consumer.on(t, tenantBound(t, (event) => engagement.handleEmailEvent(t, event as any)));
 }
 // Deal attribution → mark member CONVERTED + stamp convertedDealId.
 for (const t of ['deal.created', 'deal.won', 'deal.updated'] as const) {
-  onTenantEvent(consumer, t, (event) => engagement.handleDealEvent(t, event as any));
+  consumer.on(t, tenantBound(t, (event) => engagement.handleDealEvent(t, event as any)));
 }
 await consumer.start().catch(() => undefined);
 

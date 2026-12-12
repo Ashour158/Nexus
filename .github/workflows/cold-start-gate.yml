@@ -49,6 +49,10 @@ on:
         options:
           - role-only
           - policies
+      deal_timeline_smoke:
+        description: 'Also prove deal creation reaches the timeline through the live broker'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -145,12 +149,19 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Set up Node for the optional deal timeline smoke
+        if: ${{ inputs.deal_timeline_smoke }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Cold start
         id: gate
         env:
           IMAGE_TAG: ${{ steps.rel.outputs.tag }}
           GHCR_OWNER: ${{ steps.rel.outputs.owner }}
           REGISTRY: ghcr.io
+          DEAL_TIMELINE_SMOKE: ${{ inputs.deal_timeline_smoke }}
           GIT_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           # role-only is the posture in which the product works and every service
           # can authenticate as nexus_app. It is not a claim about row-level
@@ -171,7 +182,9 @@ jobs:
           set -uo pipefail
           mkdir -p .gate-logs
           timeout_arg="${{ steps.rel.outputs.timeout }}"
-          bash scripts/ci/cold-start-gate.sh \
+          smoke_args=()
+          if [ "$DEAL_TIMELINE_SMOKE" = true ]; then smoke_args+=(--deal-timeline-smoke); fi
+          bash scripts/ci/cold-start-gate.sh "${smoke_args[@]}" \
             --tag "$IMAGE_TAG" \
             --timeout "${timeout_arg:-900}" \
             2>&1 | tee .gate-logs/cold-start.log

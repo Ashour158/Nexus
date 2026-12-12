@@ -22,7 +22,7 @@ export async function startActivityConsumer(io: Server): Promise<NexusConsumer> 
       emitContactActivity(io, contactEvent, envelope);
       const dealId = typeof payload.dealId === 'string' ? payload.dealId : '';
       if (dealId) {
-        io.to(dealRoom(dealId)).emit('activity:updated', envelope);
+        io.to(dealRoom(envelope.tenantId, dealId)).emit('activity:updated', envelope);
       }
     };
 

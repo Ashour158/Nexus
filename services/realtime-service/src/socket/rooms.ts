@@ -6,8 +6,8 @@ export function userRoom(userId: string): string {
   return `user:${userId}`;
 }
 
-export function dealRoom(dealId: string): string {
-  return `deal:${dealId}`;
+export function dealRoom(tenantId: string, dealId: string): string {
+  return `tenant:${tenantId}:deal:${dealId}`;
 }
 
 /**

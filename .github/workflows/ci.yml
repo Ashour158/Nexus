@@ -361,6 +361,13 @@ jobs:
           # auth is applied with migrate deploy rather than db push, because its
           # row level security policies live in the migration chain. db push
           # would create the tables and silently leave the boundary untested.
+          #
+          # The session functions go in first. Two of auth's own migrations write
+          # policies that name nexus_current_tenant(), and those run inside migrate
+          # deploy - which on a fresh database is before any posture. Same file and
+          # order as scripts/migrate-all.sh.
+          psql -v ON_ERROR_STOP=1 -d nexus_auth \
+            -f infrastructure/postgres/migrations/20261210110000_tenant_functions.sql >/dev/null
           AUTH_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_auth" \
             pnpm --filter @nexus/auth-service exec prisma migrate deploy
       - name: Apply tenant isolation to the auth database

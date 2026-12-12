@@ -6,7 +6,7 @@ import { createYoga } from 'graphql-yoga';
 import { buildSubgraphSchema } from '@apollo/subgraph';
 import { parse } from 'graphql';
 import { resolvers } from './resolvers.js';
-import { buildContext } from './context.js';
+import { buildContext, VERIFIED_TENANT_HEADER } from './context.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const typeDefs = readFileSync(join(__dirname, 'schema.graphql'), 'utf-8');
@@ -53,6 +53,16 @@ export function registerGraphQL(fastify: FastifyInstance) {
     url: '/graphql',
     method: ['POST', 'GET', 'OPTIONS'],
     handler: async (req, reply) => {
+      // The tenant a resolver filters on is the one the server verified, never the
+      // one the caller wrote: requestContext.tenantId is filled by the global auth
+      // hook after the JWT is verified. Overwrite the header both branches read, so
+      // a caller that sends its own cannot choose whose rows it sees.
+      const verifiedTenant = (req as any).requestContext?.get?.('tenantId') ?? (req as any).user?.tenantId;
+      if (typeof verifiedTenant === 'string' && verifiedTenant) {
+        (req.raw.headers as Record<string, unknown>)[VERIFIED_TENANT_HEADER] = verifiedTenant;
+      } else {
+        delete (req.raw.headers as Record<string, unknown>)[VERIFIED_TENANT_HEADER];
+      }
       // Hand yoga the body the tee captured. Falls through to the node adapter for
       // GET and for any request that carries no body.
       const rawBody = (req as unknown as { rawBody?: Buffer }).rawBody;

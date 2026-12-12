@@ -39,13 +39,15 @@ function createLoaders(prisma: PrismaClient) {
 
 export function buildContext(prisma: PrismaClient) {
   return async function createContext({ request }: { request: Request }): Promise<GraphQLContext> {
-    let tenantId: string | null = request.headers.get('x-tenant-id');
+    // The tenant the server verified, not the one the caller wrote: the resolvers
+    // filter on this value, and this service no longer has an extension to override it.
+    const tenantId: string | null = requireVerifiedTenant(request);
     let userId: string | null = null;
     const authHeader = request.headers.get('authorization');
     if (authHeader?.startsWith('Bearer ')) {
       try {
         const payload = JSON.parse(Buffer.from(authHeader.split('.')[1], 'base64').toString());
-        tenantId = payload.tenantId ?? tenantId;
+        // No tenant from the token: an unverified claim is not a verified tenant.
         userId = payload.sub ?? null;
       } catch { /* ignore */ }
     }
@@ -70,6 +72,20 @@ export function requireTenantId(tenantId: string | null | undefined, site: strin
     throw new Error(
       `${site} refused: no verified tenant in the request context. ` +
         'A write is not allowed to choose a placeholder tenant.'
+    );
+  }
+  return tenantId;
+}
+
+/** The header the server sets from the authenticated session, never the caller. */
+export const VERIFIED_TENANT_HEADER = 'x-nexus-verified-tenant';
+
+export function requireVerifiedTenant(request: Request): string {
+  const tenantId = request.headers.get(VERIFIED_TENANT_HEADER);
+  if (typeof tenantId !== 'string' || tenantId.length === 0) {
+    throw new Error(
+      'GraphQL refused: no verified tenant on the request. The tenant is set by the ' +
+        'server from the authenticated session, never by the caller.'
     );
   }
   return tenantId;

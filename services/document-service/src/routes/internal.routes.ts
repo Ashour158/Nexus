@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { NexusError, ValidationError, verifyInternalServiceToken } from '@nexus/service-utils';
+import { NexusError, ValidationError, runInTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 import { htmlToPdf } from '../services/pdf.service.js';
 import { renderQuoteHtml } from '../services/templates/quote.template.js';
 import { quoteToTemplateData } from './documents.routes.js';
@@ -87,6 +87,9 @@ export async function registerInternalDocumentRoutes(app: FastifyInstance): Prom
         }
         const params = QuotePdfParams.safeParse(request.params);
         if (!params.success) throw new ValidationError('Invalid params', params.error.flatten());
+        // Bind the tenant this route resolved before any work runs, so the service's
+        // own tenant-bound client is in scope for the duration of the handler.
+        return runInTenantScope({ tenantId }, async () => {
         const financeBase = process.env.FINANCE_SERVICE_URL ?? 'http://localhost:3002';
         const res = await fetch(
           `${financeBase}/api/v1/internal/revenue/quotes/${encodeURIComponent(params.data.quoteId)}`,
@@ -114,6 +117,7 @@ export async function registerInternalDocumentRoutes(app: FastifyInstance): Prom
         const body = (await res.json()) as { data?: Record<string, unknown> };
         const pdf = await htmlToPdf(renderQuoteHtml(quoteToTemplateData(body.data ?? {})));
         return reply.header('content-type', 'application/pdf').send(pdf);
+        });
       });
     },
     { prefix: '/api/v1' }

@@ -529,6 +529,12 @@ jobs:
             exit 1
           fi
           bash "$f"
+      # Every role that connects through pgbouncer has to be in the auth file
+      # the entrypoint generates. #137 dropped the relay's variable pair and the
+      # failure was silent: a relay that cannot authenticate retries instead of
+      # crashing, so no healthcheck fails and no event arrives.
+      - name: Prod script tests (pgbouncer roles)
+        run: bash scripts/prod/__tests__/pgbouncer-roles.test.sh
       # The internal-call gate lives here rather than in its own workflow. A
       # separate job cannot be added to main's required checks without repo-owner
       # admin the connected account does not have, so as a job of its own it was

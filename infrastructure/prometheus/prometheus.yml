@@ -47,6 +47,20 @@ scrape_configs:
           - 'email-sync-service:3026'
           - 'activities-service:3043'
           - 'notes-service:3032'
+          # These six application services were in the prod stack and absent from
+          # this list, so they had no `up` series and therefore no alert: an
+          # absent target is not a down target. They all serve /metrics through
+          # registerHealthRoutes (@nexus/service-utils), the same route the other
+          # services are scraped on.
+          - 'billing-service:3011'
+          - 'campaign-service:3025'
+          - 'outbox-relay:3027'
+          - 'audit-consumer:3028'
+          - 'ticket-service:3029'
+          # web is the sixth: apps/web serves /health only and has no /metrics
+          # endpoint, so it is deliberately not a target. It would be scraped as
+          # permanently down and mean nothing. Add it here when the Next.js app
+          # exports Prometheus metrics.
           # graphql-gateway is profile-gated as legacy and is not started by the
           # prod stack; scraping it only produces a permanently-down target.
     metrics_path: /metrics

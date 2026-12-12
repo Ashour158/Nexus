@@ -74,8 +74,15 @@ What you must supply yourself:
 |---|---|---|
 | public hostname | `--domain` | the edge certificate and the health check |
 | DNS A record for that hostname | your DNS provider | Caddy cannot get a certificate without it |
+| `NEXUS_RLS_POSTURE` | edit `/etc/nexus/prod.env` | left empty on purpose: it decides whether the database enforces tenant isolation. The launch posture is `policies` (every table with a `tenantId` column gets a tenant policy); `enforced` also binds the table owner. `role-only` and `off` install no policies, and `scripts/prod/preflight.sh` fails while the value is empty |
 | `ALERT_WEBHOOK_URL` | edit `/etc/nexus/prod.env` | otherwise alerts are generated and delivered nowhere |
 | `BACKUP_AGE_RECIPIENT`, `BACKUP_RCLONE_DEST`, `BACKUP_PG*` | same file | the nightly encrypted backup refuses to run without an off-host target |
+
+The same file carries one `<SERVICE>_DATABASE_URL` for every service in the stack
+that has migrations, all pointing at `postgres:5432` and naming the application
+role. That is deliberate: `scripts/prod/migrate.sh` rewrites the credential to the
+owning role inside the one-off migration container, so DDL never runs as the
+application role and never goes through pgbouncer.
 
 Optionally, to keep a recovery copy in git (recommended, needs an age key):
 

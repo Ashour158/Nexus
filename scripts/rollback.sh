@@ -1,4 +1,10 @@
-#!/bin/sh
+#!/usr/bin/env bash
+# Re-exec under bash before anything else. This script sources
+# scripts/prod/target.sh, which builds the compose file list as a bash array, and
+# `sh scripts/rollback.sh` is how scripts/prod/deploy.sh invokes it.
+if [ -z "${BASH_VERSION:-}" ]; then
+  exec bash "$0" "$@"
+fi
 set -eu
 
 # Nexus CRM — rollback the production compose stack to the last release that
@@ -25,11 +31,22 @@ PROFILE="${NEXUS_COMPOSE_PROFILE:-prod}"
 
 cd "$COMPOSE_DIR"
 
+# The compose file set comes from scripts/prod/target.sh, the one place that
+# decides what the stack looks like. Hardcoding the two files here meant a
+# rollback on a `managed` target started the local Postgres, Redis, Kafka and
+# ClickHouse that the deploy deliberately parks, which is a rollback that makes
+# the outage worse instead of undoing it.
+if [ ! -f "$COMPOSE_DIR/scripts/prod/target.sh" ]; then
+  echo "❌ scripts/prod/target.sh is missing; refusing to guess which compose files this target runs." >&2
+  exit 1
+fi
+# shellcheck source=scripts/prod/target.sh
+. "$COMPOSE_DIR/scripts/prod/target.sh"
+
 compose() {
   # shellcheck disable=SC2086
   docker compose \
-    -f "$COMPOSE_DIR/docker-compose.yml" \
-    -f "$COMPOSE_DIR/docker-compose.prod.yml" \
+    "${NEXUS_TARGET_COMPOSE_FILES[@]}" \
     $ENV_ARG \
     --profile "$PROFILE" \
     "$@"
@@ -42,6 +59,13 @@ record_good() {
   registry="${REGISTRY:-ghcr.io}"
   owner="${GHCR_OWNER:-nexus-crm}"
   recorded_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  # What the deploy that produced this release actually did. Without these, a
+  # release recorded after --skip-migrations was byte-identical, in the file
+  # rollback reads, to one whose schema the deploy had brought forward.
+  migrations="applied"
+  snapshot="taken"
+  if [ "${SKIP_MIGRATIONS:-0}" = "1" ]; then migrations="skipped"; fi
+  if [ "${SKIP_BACKUP:-0}" = "1" ]; then snapshot="skipped"; fi
 
   if [ -z "$tag" ] && [ -z "$commit" ]; then
     echo "❌ Refusing to record a release without IMAGE_TAG or GIT_SHA." >&2
@@ -81,14 +105,16 @@ record_good() {
     printf 'BUILT_AT=%s\n' "$built_at"
     printf 'REGISTRY=%s\n' "$registry"
     printf 'GHCR_OWNER=%s\n' "$owner"
+    printf 'MIGRATIONS=%s\n' "$migrations"
+    printf 'SNAPSHOT=%s\n' "$snapshot"
     printf 'RECORDED_AT=%s\n' "$recorded_at"
   } > "$tmp_state"
   mv "$tmp_state" "$STATE_FILE"
   trap - 0 1 2 15
 
-  printf '%s\t%s/%s\t%s\t%s\t%s\n' \
-    "$recorded_at" "$registry" "$owner" "$tag" "$commit" "$built_at" >> "$RELEASES_FILE"
-  echo "✅ Recorded known-good deploy $registry/$owner:$tag at $recorded_at"
+  printf '%s\t%s/%s\t%s\t%s\t%s\tmigrations=%s\tsnapshot=%s\n' \
+    "$recorded_at" "$registry" "$owner" "$tag" "$commit" "$built_at" "$migrations" "$snapshot" >> "$RELEASES_FILE"
+  echo "✅ Recorded known-good deploy $registry/$owner:$tag at $recorded_at (migrations $migrations, snapshot $snapshot)"
 }
 
 if [ "${1:-}" = "record" ]; then

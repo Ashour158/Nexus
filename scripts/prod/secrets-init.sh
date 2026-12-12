@@ -94,6 +94,37 @@ esac
 command -v openssl >/dev/null 2>&1 || die "openssl is required to generate secrets"
 rand() { openssl rand -base64 48 | tr -d '\n=' | tr '+/' '-_'; }
 
+# ─── registry namespace ─────────────────────────────────────────────────────
+# Every image reference in docker-compose.prod.yml is built from GHCR_OWNER, and
+# CI pushes to ghcr.io/<lowercased repository owner>. Deriving it from the git
+# remote is what keeps the two equal; a mismatch 404s on every image and reads as
+# "CI has not built this commit yet".
+owner_from_remote() {
+  local url owner
+  url="$(git config --get remote.origin.url 2>/dev/null || true)"
+  case "$url" in
+    *github.com[:/]*) ;;
+    *) return 1 ;;
+  esac
+  owner="${url#*github.com}"
+  owner="${owner#:}"
+  owner="${owner#/}"
+  owner="${owner%%/*}"
+  [ -n "$owner" ] || return 1
+  printf '%s' "$owner" | tr '[:upper:]' '[:lower:]'
+}
+GHCR_OWNER_VALUE="${GHCR_OWNER:-}"
+[ -n "$GHCR_OWNER_VALUE" ] || GHCR_OWNER_VALUE="$(owner_from_remote || true)"
+if [ -z "$GHCR_OWNER_VALUE" ]; then
+  die "cannot determine the registry namespace: no GHCR_OWNER was given and this clone has no GitHub remote.
+       CI pushes images to ghcr.io/<lowercased repository owner> and docker-compose.prod.yml
+       builds every image reference from GHCR_OWNER, so a wrong value 404s on every image.
+       Re-run with the owner named: sudo env GHCR_OWNER=<owner> scripts/prod/secrets-init.sh --domain <hostname>"
+fi
+case "$GHCR_OWNER_VALUE" in
+  *[!A-Za-z0-9._-]*) die "GHCR_OWNER='$GHCR_OWNER_VALUE' is not a valid registry namespace (lowercase letters, digits, dot, dash, underscore)" ;;
+esac
+
 umask 077
 mkdir -p "$(dirname "$TARGET")"
 tmp="$(mktemp "${TARGET}.XXXXXX")"
@@ -107,6 +138,13 @@ cat > "$tmp" <<EOF
 
 DOMAIN=${DOMAIN}
 PUBLIC_IP=${PUBLIC_IP}
+
+# Registry namespace the release images live under. CI pushes to
+# ghcr.io/<lowercased repository owner>; every image reference in
+# docker-compose.prod.yml is built from this value, so it has to match or the
+# deploy pulls repositories that do not exist. Derived from this clone's git
+# remote by the script, and overridable by exporting GHCR_OWNER before it runs.
+GHCR_OWNER=${GHCR_OWNER_VALUE}
 
 POSTGRES_PASSWORD=$(rand)
 # The application connects as this non-owner role, so row-level security
@@ -127,6 +165,25 @@ ENCRYPTION_MASTER_KEY=$(openssl rand -base64 32 | tr -d '\n')
 KEYCLOAK_ADMIN_PASSWORD=$(rand)
 GRAFANA_ADMIN_PASSWORD=$(rand)
 MEILI_MASTER_KEY=$(rand)
+
+# Credential the tenant smoke test signs in to its two fixed fixture workspaces
+# with (scripts/prod/tenant-smoke.sh). It has to be stable across deploys, which
+# is why it is generated once here and must survive: the deploy stops rather
+# than skipping the smoke test when it is missing.
+NEXUS_SMOKE_PASSWORD=$(rand)
+
+# Tenant-isolation posture this host installs (scripts/prod/deploy.sh). Left
+# empty on purpose: it is a product decision, not a value a generator can pick.
+#   policies   every table with a tenantId column gets a tenant policy and the
+#              non-owner application role is bound by it. Launch posture.
+#   enforced   the same, plus FORCE ROW LEVEL SECURITY, which extends the
+#              policies to the table owner as well.
+#   role-only  creates the application role and installs no policies: the
+#              database enforces nothing and isolation rests on application code.
+#   off        installs nothing and creates no application role, so the deploy's
+#              posture gate stops it and nothing can serve.
+# scripts/prod/preflight.sh fails while this is empty. Set it before deploying.
+NEXUS_RLS_POSTURE=
 
 # Provider keys are optional; leave blank to keep those integrations off.
 APOLLO_KEY=
@@ -160,9 +217,55 @@ SLACK_WEBHOOK_URL=
 EOF
 
 chmod 600 "$tmp"
+
+# ─── per-service datasource URLs ─────────────────────────────────────────────
+# Every service in the stack that has committed migrations needs its datasource
+# variable in this file: scripts/prod/migrate.sh refuses to migrate a service
+# whose URL is missing, and scripts/prod/preflight.sh fails the deploy on the
+# same condition before anything on the host is touched.
+#
+# The list is derived, not written out here. nexus_migration_service_vars walks
+# the services in the stack that carry migrations, and nexus_db_name_for_var
+# reads the database each one connects to out of the compose files. A hardcoded
+# list would drift the first time a service is added, and the drift would surface
+# as a deploy that stops on a host nobody changed.
+#
+# The URL names the application role, because that is what this file says the
+# application connects as. migrate.sh rewrites the credential to the owning role
+# inside the one-off migration container; DDL never runs as the application role
+# and never goes through pgbouncer.
+APP_USER_VALUE="$(dotenv_value POSTGRES_APP_USER "$tmp")"
+APP_PW_VALUE="$(dotenv_value POSTGRES_APP_PASSWORD "$tmp")"
+if [ -z "$APP_USER_VALUE" ] || [ -z "$APP_PW_VALUE" ]; then
+  die "the generated file has no application role credential, so the datasource URLs cannot be built"
+fi
+
+{
+  printf '\n# Per-service datasource URLs, read by scripts/prod/migrate.sh.\n'
+  printf '# Derived from the migration manifest and the compose files.\n'
+} >> "$tmp"
+
+DS_MISSING=""
+DS_COUNT=0
+while read -r svc var; do
+  [ -n "$svc" ] || continue
+  if ! db="$(nexus_db_name_for_var "$var" "$svc")"; then
+    DS_MISSING="$DS_MISSING $svc:$var"
+    continue
+  fi
+  printf '%s=postgresql://%s:%s@postgres:5432/%s\n' "$var" "$APP_USER_VALUE" "$APP_PW_VALUE" "$db" >> "$tmp"
+  DS_COUNT=$((DS_COUNT + 1))
+done < <(nexus_migration_service_vars "$REPO_ROOT")
+if [ -n "$DS_MISSING" ]; then
+  die "could not find the database these services connect to in the compose files:$DS_MISSING
+       add the missing <SERVICE>_DATABASE_URL line to docker-compose.yml, or this host would be
+       built without a URL the migration step requires"
+fi
+[ "$DS_COUNT" -gt 0 ] || die "resolved no migration services, so no datasource URLs were written; refusing to write a file the deploy will reject"
+
 # Sanity: every critical value is present and not a placeholder.
 missing=""
-for name in DOMAIN POSTGRES_PASSWORD POSTGRES_APP_PASSWORD POSTGRES_RELAY_PASSWORD REDIS_PASSWORD MINIO_ROOT_PASSWORD JWT_SECRET INTERNAL_SERVICE_TOKEN ENCRYPTION_MASTER_KEY KEYCLOAK_ADMIN_PASSWORD GRAFANA_ADMIN_PASSWORD MEILI_MASTER_KEY; do
+for name in DOMAIN POSTGRES_PASSWORD POSTGRES_APP_PASSWORD POSTGRES_RELAY_PASSWORD REDIS_PASSWORD MINIO_ROOT_PASSWORD JWT_SECRET INTERNAL_SERVICE_TOKEN ENCRYPTION_MASTER_KEY KEYCLOAK_ADMIN_PASSWORD GRAFANA_ADMIN_PASSWORD MEILI_MASTER_KEY GHCR_OWNER NEXUS_SMOKE_PASSWORD; do
   is_placeholder "$(dotenv_value "$name" "$tmp")" && missing="$missing $name"
 done
 [ -z "$missing" ] || die "generated file is missing values for:$missing"
@@ -173,6 +276,8 @@ trap - EXIT
 
 step "runtime dotenv written"
 printf '  path: %s\n' "$TARGET" >&2
+printf '  datasource URLs: %s (one per service in the stack that has migrations)\n' "$DS_COUNT" >&2
+printf '  posture: not set; choose one in the file before deploying (preflight fails while it is empty)\n' >&2
 printf '  mode: %s\n' "$(stat -c '%a' "$TARGET")" >&2
 printf '  keys: %s\n' "$(grep -cE '^[A-Za-z_][A-Za-z0-9_]*=' "$TARGET")" >&2
 cat >&2 <<'NEXT'

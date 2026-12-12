@@ -109,7 +109,17 @@ if [ -n "$TAG" ]; then export IMAGE_TAG="$TAG"; fi
 [ -n "${IMAGE_TAG:-}" ] || die "set --tag or IMAGE_TAG: the production compose renders the tag as 'release-tag-required' otherwise" 2
 export IMAGE_TAG
 export REGISTRY="${REGISTRY:-ghcr.io}"
-export GHCR_OWNER="${GHCR_OWNER:-nexus-crm}"
+# Derive the owner from the clone's own remote rather than defaulting to a
+# literal. Compose gives the shell environment precedence over --env-file, so an
+# export here overrides the GHCR_OWNER the generated dotenv carries, and a
+# default of nexus-crm made the gate pull ghcr.io/nexus-crm while CI pushes
+# ghcr.io/<repository owner>.
+if [ -z "${GHCR_OWNER:-}" ]; then
+  GHCR_OWNER="$(git -C "$REPO_ROOT" config --get remote.origin.url 2>/dev/null \
+    | sed -E 's#^.*[:/]([^/]+)/[^/]+$#\1#; s#\.git$##' | tr '[:upper:]' '[:lower:]')"
+fi
+[ -n "${GHCR_OWNER:-}" ] || die "could not determine GHCR_OWNER from the clone's remote; set GHCR_OWNER" 2
+export GHCR_OWNER
 export GIT_SHA="${GIT_SHA:-$IMAGE_TAG}"
 export BUILT_AT="${BUILT_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 

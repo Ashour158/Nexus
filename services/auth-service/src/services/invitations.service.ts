@@ -210,14 +210,17 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
     /**
      * Invite someone into the organisation, or re-issue a pending invitation.
      *
-     * Returns the raw token exactly once, for the caller to put in the email and
-     * (optionally) show the inviter so they can share the link directly.
+     * The raw token is NOT returned. It goes into the notification email and
+     * nowhere else, because the token is the whole of the authentication at
+     * accept time: whoever holds it becomes the account, with the invited
+     * address. Handing it back to the inviter would let them accept on the
+     * invitee's behalf and end up signed in as a colleague.
      */
     async createInvitation(
       tenantId: string,
       actorUserId: string,
       input: CreateInvitationInput
-    ): Promise<{ invitation: InvitationSummary; token: string; invitationUrl: string; resent: boolean }> {
+    ): Promise<{ invitation: InvitationSummary; resent: boolean }> {
       const email = normaliseEmail(input.email);
       const ttlDays = input.expiresInDays ?? DEFAULT_INVITE_TTL_DAYS;
       if (!Number.isFinite(ttlDays) || ttlDays <= 0 || ttlDays > MAX_INVITE_TTL_DAYS) {
@@ -324,10 +327,69 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
 
       return {
         invitation: toSummary(row, issuedAt),
-        token,
-        invitationUrl: acceptUrl(token),
         resent,
       };
+    },
+
+    /**
+     * Rotate an invitation's token and hand the new one back.
+     *
+     * TEST-ONLY. The token is delivered only by the email that proves the invitee
+     * controls the address, so no ordinary API caller can read it. A deployment
+     * that has to drive the invite flow end to end (the production smoke test)
+     * exposes this behind a route that refuses unless
+     * NEXUS_EXPOSE_INVITATION_TOKEN is set and NODE_ENV is not production.
+     *
+     * Rotating invalidates the emailed link on purpose: a token that can be read
+     * out of a response is a token the inviter could use to accept as the
+     * invitee, so the old one must stop working the moment this runs.
+     */
+    async rotateInvitationToken(
+      tenantId: string,
+      actorUserId: string,
+      invitationId: string
+    ): Promise<{ invitation: InvitationSummary; token: string }> {
+      const at = now();
+      const existing = (await deps.prisma.invitation.findFirst({
+        where: { id: invitationId, tenantId },
+      })) as unknown as InvitationRow | null;
+      if (!existing) throw new NotFoundError('Invitation', invitationId);
+
+      const status = invitationStatus(existing, at);
+      if (status !== 'PENDING') {
+        throw new BusinessRuleError(`This invitation is ${status.toLowerCase()} and cannot be re-issued.`);
+      }
+
+      const token = newToken();
+      await deps.prisma.$transaction(async (tx) => {
+        await tx.invitation.update({
+          where: { id: existing.id },
+          data: { tokenHash: hashToken(token), lastSentAt: at, sendCount: { increment: 1 } },
+        });
+        // Who rotated which invitation is the whole value of this entry: the
+        // route exists to be looked at afterwards, and "a token was rotated"
+        // without an actor is not evidence. userId is the actor, resourceId the
+        // invitation, and the invited address is copied in so the row can be read
+        // without joining the invitation table months later.
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            userId: actorUserId,
+            action: 'INVITATION_TOKEN_ROTATED',
+            resource: 'invitation',
+            resourceId: existing.id,
+            newValue: {
+              reason: 'test-token-route',
+              at: at.toISOString(),
+              invitedEmail: existing.email,
+              rotatedBy: actorUserId,
+              invitationId: existing.id,
+            },
+          },
+        });
+      });
+
+      return { invitation: toSummary(existing, at), token };
     },
 
     /** Invitations for this organisation, newest first, optionally filtered. */

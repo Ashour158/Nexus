@@ -120,26 +120,34 @@ describe('createInvitation', () => {
     const result = await service.createInvitation(TENANT, ACTOR, { email: '  New.Person@Example.com ' });
 
     expect(result.resent).toBe(false);
-    expect(result.token.length).toBeGreaterThan(20);
-    expect(result.invitationUrl).toBe(`https://app.nexus.test/accept-invitation?token=${encodeURIComponent(result.token)}`);
     expect(result.invitation.email).toBe('new.person@example.com');
     expect(result.invitation.status).toBe('PENDING');
 
+    // The token is NOT in the response. It is the whole of the authentication at
+    // accept time, so it travels only in the email to the invited address.
+    const asRecord = result as unknown as Record<string, unknown>;
+    expect(asRecord.token).toBeUndefined();
+    expect(asRecord.invitationUrl).toBeUndefined();
+
+    const outbox = prisma.outboxMessage.create.mock.calls[0][0].data;
+    const actionUrl: string = outbox.payload.actionUrl;
+    const token = decodeURIComponent(actionUrl.split('token=')[1] ?? '');
+    expect(token.length).toBeGreaterThan(20);
+
     // The raw token is never stored: only its hash.
     const created = prisma.invitation.create.mock.calls[0][0].data;
-    expect(created.tokenHash).toBe(hash(result.token));
-    expect(JSON.stringify(created)).not.toContain(result.token);
+    expect(created.tokenHash).toBe(hash(token));
+    expect(JSON.stringify(created)).not.toContain(token);
     expect(created.pendingEmail).toBe('new.person@example.com');
 
     expect(prisma.auditLog.create).toHaveBeenCalledTimes(1);
     expect(prisma.auditLog.create.mock.calls[0][0].data.action).toBe('INVITATION_CREATED');
 
-    const outbox = prisma.outboxMessage.create.mock.calls[0][0].data;
     expect(outbox.topic).toBe('nexus.platform.notifications');
     expect(outbox.eventType).toBe('notification.requested');
     expect(outbox.headers).toMatchObject({ eventType: 'notification.requested', tenantId: TENANT, source: 'auth-service' });
     expect(outbox.payload.to).toBe('new.person@example.com');
-    expect(outbox.payload.actionUrl).toContain(result.token);
+    expect(outbox.payload.actionUrl).toContain(token);
   });
 
   it('falls back to the default role when the inviter does not choose one', async () => {
@@ -174,7 +182,9 @@ describe('createInvitation', () => {
     expect(prisma.invitation.create).not.toHaveBeenCalled();
     const update = prisma.invitation.update.mock.calls[0][0].data;
     expect(update.sendCount).toEqual({ increment: 1 });
-    expect(update.tokenHash).toBe(hash(result.token));
+    const resentUrl: string = prisma.outboxMessage.create.mock.calls[0][0].data.payload.actionUrl;
+    const resentToken = decodeURIComponent(resentUrl.split('token=')[1] ?? '');
+    expect(update.tokenHash).toBe(hash(resentToken));
     expect(prisma.auditLog.create.mock.calls[0][0].data.action).toBe('INVITATION_RESENT');
   });
 

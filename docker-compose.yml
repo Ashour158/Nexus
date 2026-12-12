@@ -218,6 +218,11 @@ services:
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       NEXUS_TENANT_ENFORCEMENT: ${NEXUS_TENANT_ENFORCEMENT:-on}
+      # Test-only surface: lets the smoke target read an invitation token back so
+      # it can drive the invite flow end to end. Refused in production regardless
+      # (see services/auth-service/src/lib/invitation-token-echo.ts), and off here
+      # so a copy of this file does not expose it by accident.
+      NEXUS_EXPOSE_INVITATION_TOKEN: ${NEXUS_EXPOSE_INVITATION_TOKEN:-false}
       ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
       PORT: '3000'
       APP_URL: http://localhost:3000

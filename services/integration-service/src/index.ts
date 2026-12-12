@@ -37,7 +37,6 @@ import { registerApiVersionPolicy } from './api-versioning.js';
 import { createHttpFinanceGateway } from './services/finance-gateway.js';
 import { startIntegrationEventsConsumer } from './consumers/events.consumer.js';
 import { startWebhookDeliveryPoller } from './workers/webhook-delivery.poller.js';
-import { webhookQueue } from './queues/webhook.queue.js';
 
 startTracing({ serviceName: 'integration-service' });
 const rawPrisma = new PrismaClient({
@@ -132,7 +131,6 @@ app.addHook('onClose', async () => {
   try { webhookDeliveryPoller?.stop(); } catch { /* ignore */ }
   try { await eventsConsumer?.disconnect(); } catch { /* ignore */ }
   try { await producer.disconnect(); } catch { /* ignore */ }
-  try { await webhookQueue.close(); } catch { /* ignore */ }
   await rawPrisma.$disconnect();
 });
 

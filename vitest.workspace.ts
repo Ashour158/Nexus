@@ -564,6 +564,18 @@ export default defineWorkspace([
   },
   {
     test: {
+      // Static wiring guards: they read the tree and need no database, so they
+      // run in the ordinary test job. A test in tests/wiring that no project
+      // collects never runs anywhere, which is the failure mode the
+      // tenant-isolation entry below was added to fix.
+      name: 'wiring',
+      root: './tests/wiring',
+      include: ['**/*.test.ts'],
+      environment: 'node',
+    },
+  },
+  {
+    test: {
       // tests/tenant-isolation/isolation.test.ts was collected by no project,
       // so it never ran anywhere, not even as a skip. It needs the Postgres
       // service container the test job provides.

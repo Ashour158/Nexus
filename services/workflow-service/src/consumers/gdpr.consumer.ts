@@ -1,5 +1,6 @@
 import { NexusConsumer } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
+import { tenantBound } from '../lib/tenant-bound.js';
 
 /**
  * GDPR erasure consumer for workflow-service.
@@ -8,7 +9,7 @@ import type { WorkflowPrisma } from '../prisma.js';
 export async function startGdprConsumer(prisma: WorkflowPrisma): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('workflow-service.gdpr');
 
-  consumer.on('gdpr.erasure.requested', async (event) => {
+  consumer.on('gdpr.erasure.requested', tenantBound('gdpr.erasure.requested', async (event) => {
     const payload = event.payload as Record<string, unknown>;
     const tenantId = event.tenantId;
     const email = String(payload.email ?? '');
@@ -33,7 +34,7 @@ export async function startGdprConsumer(prisma: WorkflowPrisma): Promise<NexusCo
     }
 
     // Acknowledge completion implicitly by not throwing
-  });
+  }));
 
   // auth-service publishes erasure to a topic literally named
   // 'gdpr.erasure.requested' (routes/gdpr.routes.ts), NOT to the audit topic —

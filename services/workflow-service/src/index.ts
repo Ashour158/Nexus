@@ -14,6 +14,7 @@ import { NexusProducer } from '@nexus/kafka';
 import { PrismaClient } from '../../../node_modules/.prisma/workflow-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
 import { createWorkflowPrisma } from './prisma.js';
+import { createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
 import { registerRoutes } from './routes/index.js';
 import { startTriggerConsumer } from './consumers/trigger.consumer.js';
 import { startAutomationConsumer } from './consumers/automation.consumer.js';
@@ -41,6 +42,20 @@ const prismaHealth = new (PrismaClient as any)({
   },
 });
 const prisma = createWorkflowPrisma();
+/**
+ * The client every request, consumer and engine path uses.
+ *
+ * This service had no tenant mechanism at all: a bare client, the tenant passed
+ * as an argument, and roughly six hundred `tenantId` references that nothing
+ * enforced at the database. Wrapping the client here is what makes the policies
+ * bite on the paths that already filter, and refuse the ones that do not.
+ *
+ * The pollers below still take the unwrapped `prisma`: their scans are
+ * cross-tenant by nature and converting them to the role-bound sweeper path is the
+ * next stage of this branch, not something to fake by leaving them on a client
+ * that would silently read nothing.
+ */
+const scopedPrisma = createTenantScopedClient(prisma as any);
 const producer = new NexusProducer('workflow-service');
 
 const env = requireEnv(['DATABASE_URL', 'JWT_SECRET']);
@@ -89,6 +104,21 @@ await app.register(rateLimit, {
   }),
 });
 
+// Bind the request's tenant for the RLS session, after the JWT hook has run.
+// `requestContext.tenantId` is set from the verified JWT on an ordinary route and
+// from `x-tenant-id` under the service token on an internal one;
+// `request.user.tenantId` is the fallback. A request with neither binds nothing and
+// the client refuses rather than running unscoped.
+app.addHook('preHandler', async (request) => {
+  const ctx = (request as any).requestContext;
+  const fromContext = ctx?.get?.('tenantId');
+  const user = (request as any).user;
+  const tenantId = typeof fromContext === 'string' && fromContext ? fromContext : user?.tenantId;
+  if (typeof tenantId === 'string' && tenantId) {
+    enterTenantScope({ tenantId, userId: user?.sub ?? ctx?.get?.('userId') });
+  }
+});
+
 registerHealthRoutes(app, 'workflow-service', [() => checkDatabase(prismaHealth)]);
 app.setErrorHandler(globalErrorHandler);
 
@@ -101,10 +131,10 @@ let automationDlqReplayConsumer: Awaited<ReturnType<typeof startAutomationDlqRep
 let recordScoringConsumer: Awaited<ReturnType<typeof startRecordScoringConsumer>> | null = null;
 try {
   await producer.connect();
-  await startTriggerConsumer(prisma, producer, app.log);
+  await startTriggerConsumer(scopedPrisma, producer, app.log);
   // Cross-module automation-rules consumer — fail-open, isolated from the others.
   try {
-    automationConsumer = await startAutomationConsumer(prisma, producer);
+    automationConsumer = await startAutomationConsumer(scopedPrisma, producer);
   } catch (err) {
     app.log.warn({ err }, 'Automation-rules consumer failed to start');
   }
@@ -114,24 +144,24 @@ try {
   // the consumer. Set AUTOMATION_DLQ_PERSIST_ENABLED=false to disable intake.
   if (process.env.AUTOMATION_DLQ_PERSIST_ENABLED !== 'false') {
     try {
-      automationDlqReplayConsumer = await startAutomationDlqReplayConsumer(prisma, producer);
+      automationDlqReplayConsumer = await startAutomationDlqReplayConsumer(scopedPrisma, producer);
       app.log.info('Automation DLQ intake/replay consumer started');
     } catch (err) {
       app.log.warn({ err }, 'Automation DLQ intake/replay consumer failed to start');
     }
   }
-  branchConsumer = await startBranchConsumer(prisma, producer);
-  approvalConsumer = await startApprovalConsumer(prisma, producer, app.log);
-  gdprConsumer = await startGdprConsumer(prisma);
+  branchConsumer = await startBranchConsumer(scopedPrisma, producer);
+  approvalConsumer = await startApprovalConsumer(scopedPrisma, producer, app.log);
+  gdprConsumer = await startGdprConsumer(scopedPrisma);
   // WF-DEPTH scoring + threshold-alert consumer — fail-open, never blocks the rest.
   try {
-    recordScoringConsumer = await startRecordScoringConsumer(prisma, producer, app.log);
+    recordScoringConsumer = await startRecordScoringConsumer(scopedPrisma, producer, app.log);
   } catch (err) {
     app.log.warn({ err }, 'Record-scoring consumer failed to start');
   }
   // CommandCenter auto-enrollment — fail-open, never blocks the other consumers.
   try {
-    journeyEnrollmentConsumer = await startJourneyEnrollmentConsumer(prisma, producer, app.log);
+    journeyEnrollmentConsumer = await startJourneyEnrollmentConsumer(scopedPrisma, producer, app.log);
   } catch (err) {
     app.log.warn({ err }, 'Journey enrollment consumer failed to start');
   }
@@ -151,7 +181,7 @@ app.addHook('onClose', async () => {
   try { await producer.disconnect(); } catch (err) { app.log.warn({ err }, 'Producer disconnect failed'); }
 });
 
-const executions = createExecutionsService(prisma, producer);
+const executions = createExecutionsService(scopedPrisma as any, producer);
 
 // Resume any PAUSED executions whose resumeAt has passed (poll every 30 s)
 setInterval(async () => {
@@ -203,8 +233,8 @@ startScheduledActionPoller(prisma, producer, app.log);
 // via ESCALATION_TICK_MS (default 60 s).
 startEscalationPoller(prisma, producer, app.log);
 
-await registerGraphQL(app, prisma);
+await registerGraphQL(app, scopedPrisma as any);
 
 await startService(app, port, async (a) => {
-  await registerRoutes(a, prisma, producer);
+  await registerRoutes(a, scopedPrisma as any, producer);
 });

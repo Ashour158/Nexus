@@ -14,6 +14,7 @@ import type { NexusProducer } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
 import { createCommandJourneysService } from '../services/command-journeys.service.js';
 import { evaluateRuleSet } from '../engine/journey-steps.js';
+import { tenantBound } from '../lib/tenant-bound.js';
 
 type Logger = { warn: (obj: unknown, msg?: string) => void };
 
@@ -107,7 +108,7 @@ export async function startJourneyEnrollmentConsumer(
     'contact.created',
     'account.created',
   ]) {
-    consumer.on(t, onEvent);
+    consumer.on(t, tenantBound(t, onEvent));
   }
 
   await consumer.subscribe([TOPICS.LEADS, TOPICS.DEALS, TOPICS.CONTACTS, TOPICS.ACCOUNTS]);

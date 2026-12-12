@@ -2,6 +2,7 @@ import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
 import { createExecutionsService } from '../services/executions.service.js';
 import type { NexusProducer } from '@nexus/kafka';
+import { tenantBound } from '../lib/tenant-bound.js';
 
 interface TriggerCondition {
   field?: string;
@@ -110,29 +111,29 @@ export async function startTriggerConsumer(
     }
   };
 
-  consumer.on('deal.created', onEvent);
-  consumer.on('deal.stage_changed', onEvent);
-  consumer.on('deal.won', onEvent);
-  consumer.on('deal.lost', onEvent);
-  consumer.on('lead.created', onEvent);
-  consumer.on('activity.created', onEvent);
-  consumer.on('activity.completed', onEvent);
-  consumer.on('quote.created', onEvent);
-  consumer.on('quote.sent', onEvent);
-  consumer.on('quote.accepted', onEvent);
-  consumer.on('quote.rejected', onEvent);
-  consumer.on('contact.created', onEvent);
-  consumer.on('contact.updated', onEvent);
-  consumer.on('contact.archived', onEvent);
-  consumer.on('contact.merged', onEvent);
-  consumer.on('contact.restored', onEvent);
-  consumer.on('account.created', onEvent);
-  consumer.on('account.updated', onEvent);
-  consumer.on('account.archived', onEvent);
-  consumer.on('account.merged', onEvent);
-  consumer.on('account.restored', onEvent);
-  consumer.on('approval.request.approved', onEvent);
-  consumer.on('approval.request.rejected', onEvent);
+  consumer.on('deal.created', tenantBound('deal.created', onEvent));
+  consumer.on('deal.stage_changed', tenantBound('deal.stage_changed', onEvent));
+  consumer.on('deal.won', tenantBound('deal.won', onEvent));
+  consumer.on('deal.lost', tenantBound('deal.lost', onEvent));
+  consumer.on('lead.created', tenantBound('lead.created', onEvent));
+  consumer.on('activity.created', tenantBound('activity.created', onEvent));
+  consumer.on('activity.completed', tenantBound('activity.completed', onEvent));
+  consumer.on('quote.created', tenantBound('quote.created', onEvent));
+  consumer.on('quote.sent', tenantBound('quote.sent', onEvent));
+  consumer.on('quote.accepted', tenantBound('quote.accepted', onEvent));
+  consumer.on('quote.rejected', tenantBound('quote.rejected', onEvent));
+  consumer.on('contact.created', tenantBound('contact.created', onEvent));
+  consumer.on('contact.updated', tenantBound('contact.updated', onEvent));
+  consumer.on('contact.archived', tenantBound('contact.archived', onEvent));
+  consumer.on('contact.merged', tenantBound('contact.merged', onEvent));
+  consumer.on('contact.restored', tenantBound('contact.restored', onEvent));
+  consumer.on('account.created', tenantBound('account.created', onEvent));
+  consumer.on('account.updated', tenantBound('account.updated', onEvent));
+  consumer.on('account.archived', tenantBound('account.archived', onEvent));
+  consumer.on('account.merged', tenantBound('account.merged', onEvent));
+  consumer.on('account.restored', tenantBound('account.restored', onEvent));
+  consumer.on('approval.request.approved', tenantBound('approval.request.approved', onEvent));
+  consumer.on('approval.request.rejected', tenantBound('approval.request.rejected', onEvent));
 
   // Custom-button RUN_WORKFLOW action: metadata-service emits
   // `custom_button.workflow.trigger` on the workflows topic when a CustomButton
@@ -167,7 +168,7 @@ export async function startTriggerConsumer(
     if (!execution) return;
     await executions.runExecution(execution.id);
   };
-  consumer.on('custom_button.workflow.trigger', onCustomButtonWorkflowTrigger);
+  consumer.on('custom_button.workflow.trigger', tenantBound('custom_button.workflow.trigger', onCustomButtonWorkflowTrigger));
 
   await consumer.subscribe([
     TOPICS.DEALS,

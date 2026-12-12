@@ -6,7 +6,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { createTerritoriesService } from '../services/territories.service.js';
-import { verifyInternalServiceToken } from '@nexus/service-utils';
+import { verifyInternalServiceToken, runInTenantScope } from '@nexus/service-utils';
 
 function verifyServiceToken(req: FastifyRequest): boolean {
   return verifyInternalServiceToken(req.headers['x-service-token']);
@@ -42,7 +42,9 @@ export async function registerTerritoryInternalRoutes(
         if (!parsed.success) {
           return reply.code(400).send({ success: false, error: { code: 'BAD_REQUEST', message: 'Invalid body', details: parsed.error.flatten() } });
         }
-        const result = await territories.assignLead(tenantId, { ...parsed.data.leadData, id: parsed.data.leadId });
+        const result = await runInTenantScope({ tenantId }, () =>
+          territories.assignLead(tenantId, { ...parsed.data.leadData, id: parsed.data.leadId })
+        );
         return reply.send({ success: true, data: result });
       });
 
@@ -64,7 +66,9 @@ export async function registerTerritoryInternalRoutes(
         if (!tenantId) {
           return reply.code(400).send({ success: false, error: { code: 'MISSING_TENANT', message: 'tenantId (body) or X-Tenant-Id header required', requestId: req.id } });
         }
-        const result = await territories.assign(tenantId, parsed.data.entityType, parsed.data.fields);
+        const result = await runInTenantScope({ tenantId }, () =>
+          territories.assign(tenantId, parsed.data.entityType, parsed.data.fields)
+        );
         return reply.send({ success: true, data: result });
       });
     },

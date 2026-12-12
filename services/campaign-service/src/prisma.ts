@@ -1,14 +1,11 @@
-import { getTenantId as getSharedTenantId } from '@nexus/service-utils/request-context';
 import { PrismaClient } from '../../../node_modules/.prisma/campaign-client/index.js';
 import { attachSlowQueryLog, buildDatabaseUrl } from '@nexus/service-utils/db';
-import { createTenantPrismaExtension } from '@nexus/service-utils/prisma-tenant';
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { createTenantScopedClient } from '@nexus/service-utils';
 
-export const tenantAls = new AsyncLocalStorage<{ tenantId: string }>();
+export type CampaignPrisma = PrismaClient;
 
-export type CampaignPrisma = ReturnType<typeof buildPrisma>;
-
-function buildPrisma() {
+/** The production base client: one pool per process, URL from the environment. */
+function defaultCreateBase(): PrismaClient {
   const base = new PrismaClient({
     datasources: {
       db: {
@@ -18,19 +15,33 @@ function buildPrisma() {
     log: ['error', { emit: 'event', level: 'query' }],
   });
   attachSlowQueryLog(base as any, 'campaign-service');
-  return base.$extends(
-    createTenantPrismaExtension(base as any, {
-      getTenantId: () => tenantAls.getStore()?.tenantId ?? getSharedTenantId(),
-      skipModels: new Set(['OutboxMessage']),
-    })
-  );
+  return base;
+}
+
+/**
+ * Prisma client for campaign-service, tenant-bound.
+ *
+ * The tenant used to be a WHERE clause injected by `createTenantPrismaExtension`,
+ * which the database cannot see. The scoped client opens a transaction, binds
+ * `app.current_tenant_id` in it and runs the operation there, so the policy is
+ * what decides; with no tenant in scope it refuses rather than running unscoped.
+ *
+ * `skipModels: ['OutboxMessage']` went with the extension. The outbox writer
+ * issues raw SQL through the ambient transaction rather than a delegate, so
+ * nothing needed to skip it, and a skip list on a client that injects nothing
+ * has no meaning.
+ *
+ * `createBase` exists so the binding can be tested without a database.
+ */
+export function createCampaignPrisma(createBase: () => PrismaClient = defaultCreateBase): CampaignPrisma {
+  return createTenantScopedClient(createBase(), { onMissingTenant: 'throw' });
 }
 
 let prisma: CampaignPrisma | null = null;
 
 export function getPrisma(): CampaignPrisma {
   if (!prisma) {
-    prisma = buildPrisma();
+    prisma = createCampaignPrisma();
   }
   return prisma;
 }

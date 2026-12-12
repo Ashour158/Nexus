@@ -30,11 +30,6 @@
       "reason": "Uses createTenantPrismaExtension only, and it is the service whose emails once stopped silently because a refused internal call looked like no data, so its failure modes are already known to be quiet ones.",
       "converting": "Swap the extension for createTenantScopedClient, seed the preHandler, bind the consumer and the sweep. 6 files, 13 routes, 1 consumer, 1 sweep."
     },
-    "campaign-service": {
-      "class": "A",
-      "reason": "Uses createTenantPrismaExtension only, so its scoping is a WHERE clause the database cannot check.",
-      "converting": "Swap the extension for createTenantScopedClient and seed the preHandler. 6 files, 13 routes, 1 consumer."
-    },
     "comm-service": {
       "class": "B",
       "reason": "Carries both mechanisms and does seed the request scope (A3 passes), but two consumer files bind no tenant, so inbound channel events are processed with no scope at all.",
@@ -114,11 +109,6 @@
       "class": "C",
       "reason": "Constructs a bare PrismaClient with no tenant mechanism, so object metadata is scoped only by hand-written filters, and an object key is the kind of identifier that gets pasted between tenants.",
       "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and bind its one sweep by deriving the tenant from the object key. Four files change, plus the runbook posture row."
-    },
-    "territory-service": {
-      "class": "A",
-      "reason": "Uses createTenantPrismaExtension only, so territory assignment is filtered in the WHERE clause and not by the database.",
-      "converting": "Swap the extension for createTenantScopedClient, seed the preHandler, and bind its one consumer. 3 files. Second cheapest in the fleet."
     },
     "ticket-service": {
       "class": "B",

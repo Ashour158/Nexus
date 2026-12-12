@@ -1,4 +1,5 @@
 import type { NexusConsumer } from '@nexus/kafka';
+import { tenantBound } from './lib/tenant-bound.js';
 import { TOPICS } from '@nexus/kafka';
 import type { createContestsService } from './services/contests.service.js';
 import type { createBadgesService } from './services/badges.service.js';
@@ -58,7 +59,7 @@ export function registerIncentiveConsumers(
   const { contests, badges, metrics, commission } = deps;
 
   // ── deal.won: keep legacy badge path AND drive contests + NEW_LOGOS ────────
-  consumer.on('deal.won', async (event) => {
+  consumer.on('deal.won', tenantBound('deal.won', async (event) => {
     const e = event as unknown as IncentiveEvent;
     const payload = (e.payload ?? {}) as {
       ownerId?: string;
@@ -128,17 +129,17 @@ export function registerIncentiveConsumers(
           })),
       });
     });
-  });
+  }));
 
   // ── deal.created: wired for completeness. There is no ContestMetric for
   // "deals created" today, so this is an intentional no-op placeholder; when
   // such a metric is added, incrementing it here is a one-line change.
-  consumer.on('deal.created', async () => {
+  consumer.on('deal.created', tenantBound('deal.created', async () => {
     /* no-op: no matching contest metric yet */
-  });
+  }));
 
   // ── lead.created: cumulative counter → LEADS_CREATED badges ────────────────
-  consumer.on('lead.created', async (event) => {
+  consumer.on('lead.created', tenantBound('lead.created', async (event) => {
     const e = event as unknown as IncentiveEvent;
     const payload = (e.payload ?? {}) as { ownerId?: string };
     if (!e.tenantId || !payload.ownerId) return;
@@ -146,10 +147,10 @@ export function registerIncentiveConsumers(
       const total = await metrics.increment(e.tenantId, payload.ownerId!, 'LEADS_CREATED', 1);
       await badges.checkAndAward(e.tenantId, payload.ownerId!, 'LEADS_CREATED', total);
     });
-  });
+  }));
 
   // ── lead.converted: contest metric + cumulative counter → LEADS_CONVERTED ──
-  consumer.on('lead.converted', async (event) => {
+  consumer.on('lead.converted', tenantBound('lead.converted', async (event) => {
     const e = event as unknown as IncentiveEvent;
     const payload = (e.payload ?? {}) as { ownerId?: string };
     if (!e.tenantId || !payload.ownerId) return;
@@ -160,10 +161,10 @@ export function registerIncentiveConsumers(
       const total = await metrics.increment(e.tenantId, payload.ownerId!, 'LEADS_CONVERTED', 1);
       await badges.checkAndAward(e.tenantId, payload.ownerId!, 'LEADS_CONVERTED', total);
     });
-  });
+  }));
 
   // ── activity.created: consecutive-day streak → ACTIVITY_STREAK badges ──────
-  consumer.on('activity.created', async (event) => {
+  consumer.on('activity.created', tenantBound('activity.created', async (event) => {
     const e = event as unknown as IncentiveEvent;
     const payload = (e.payload ?? {}) as { ownerId?: string };
     if (!e.tenantId || !payload.ownerId) return;
@@ -171,10 +172,10 @@ export function registerIncentiveConsumers(
       const streak = await metrics.recordStreak(e.tenantId, payload.ownerId!, eventDay(e));
       await badges.checkAndAward(e.tenantId, payload.ownerId!, 'ACTIVITY_STREAK', streak);
     });
-  });
+  }));
 
   // ── activity.completed: contest metric + cumulative counter → badges ───────
-  consumer.on('activity.completed', async (event) => {
+  consumer.on('activity.completed', tenantBound('activity.completed', async (event) => {
     const e = event as unknown as IncentiveEvent;
     const payload = (e.payload ?? {}) as { ownerId?: string };
     if (!e.tenantId || !payload.ownerId) return;
@@ -185,7 +186,7 @@ export function registerIncentiveConsumers(
       const total = await metrics.increment(e.tenantId, payload.ownerId!, 'ACTIVITIES_COMPLETED', 1);
       await badges.checkAndAward(e.tenantId, payload.ownerId!, 'ACTIVITIES_COMPLETED', total);
     });
-  });
+  }));
 }
 
 /** Topics the incentive service must subscribe to for event-driven metrics. */

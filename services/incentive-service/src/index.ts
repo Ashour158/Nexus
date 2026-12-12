@@ -1,8 +1,9 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
-import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
+import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase, createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
 import { NexusConsumer } from '@nexus/kafka';
 import { getPrisma } from './prisma.js';
+import { createIncentiveSweeper } from './lib/tenant-sweep.js';
 import { createContestsService } from './services/contests.service.js';
 import { createBadgesService } from './services/badges.service.js';
 import { createMetricsService } from './services/metrics.service.js';
@@ -28,11 +29,41 @@ const app = await createService({
 });
 
 const prisma = getPrisma();
-const contests = createContestsService(prisma);
-const badges = createBadgesService(prisma);
-const metrics = createMetricsService(prisma);
-const commission = createCommissionService(prisma);
+// Every read and write on the request, consumer and worker paths goes through the
+// tenant-bound client. This service had no tenant extension at all: the tenant
+// travelled as a function argument and nothing checked it, so a query with no
+// tenantId read across tenants.
+const scopedPrisma = createTenantScopedClient(prisma);
+
+// The leaderboard worker asks a cross-tenant question ("which contests are
+// running"), so it reads its candidates as nexus_sweeper. If the sweeper cannot be
+// built the worker does not start: a sweep that runs and reads nothing is worse
+// than one that is visibly not running.
+const sweep = await createIncentiveSweeper(app.log as any).catch((err) => {
+  app.log.error({ err }, 'incentive-service: cross-tenant sweeper unavailable (SWEEPER_DATABASE_URL or its grants); leaderboards will NOT refresh');
+  return null;
+});
+
+const contests = createContestsService(scopedPrisma as any, sweep as any);
+const badges = createBadgesService(scopedPrisma as any);
+const metrics = createMetricsService(scopedPrisma as any);
+const commission = createCommissionService(scopedPrisma as any);
 const consumer = new NexusConsumer('incentive-service');
+
+// Bind the request's tenant for the RLS session, after the JWT hook has run.
+// `requestContext.tenantId` is set from the verified JWT on an ordinary route and
+// from `x-tenant-id` under the service token on an internal one;
+// `request.user.tenantId` is the fallback. A request with neither binds nothing
+// and the client refuses rather than running unscoped.
+app.addHook('preHandler', async (request) => {
+  const ctx = (request as any).requestContext;
+  const fromContext = ctx?.get?.('tenantId');
+  const user = (request as any).user;
+  const tenantId = typeof fromContext === 'string' && fromContext ? fromContext : user?.tenantId;
+  if (typeof tenantId === 'string' && tenantId) {
+    enterTenantScope({ tenantId, userId: user?.sub ?? ctx?.get?.('userId') });
+  }
+});
 
 app.setErrorHandler(globalErrorHandler);
 registerHealthRoutes(app, 'incentive-service', [() => checkDatabase(prisma)]);
@@ -55,10 +86,12 @@ await consumer.start().catch((err) => {
 // Fallback: periodic leaderboard rank refresh in case events were missed
 // (Kafka downtime, replayed offsets, etc.). Event-driven updates remain primary.
 let stopContestWorker: (() => void) | undefined;
-try {
-  stopContestWorker = contests.startContestWorker();
-} catch (err) {
-  app.log.warn({ err }, 'periodic contest worker failed to start');
+if (sweep) {
+  try {
+    stopContestWorker = contests.startContestWorker();
+  } catch (err) {
+    app.log.warn({ err }, 'periodic contest worker failed to start');
+  }
 }
 
 app.addHook('onClose', async () => {
@@ -66,7 +99,7 @@ app.addHook('onClose', async () => {
   try { await consumer.disconnect(); } catch { /* ignore */ }
 });
 
-await registerGraphQL(app, prisma);
+await registerGraphQL(app, scopedPrisma);
 
 await startService(app, port, async () => {
   await registerContestsRoutes(app, contests);

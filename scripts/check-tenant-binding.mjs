@@ -186,6 +186,9 @@ function a6Wrapped(files) {
 const CROSS_TENANT_CONSTRUCTION_SITES = [
   'services/blueprint-service/src/workers/sla-poller.ts',
   'services/approval-service/src/services/escalation.worker.ts',
+  // incentive-service's leaderboard worker: SELECT on "Contest" only, and every
+  // recompute happens inside the contest's own tenant on the scoped client.
+  'services/incentive-service/src/lib/tenant-sweep.ts',
 ];
 
 function a7ConstructionSites(files) {

@@ -4,7 +4,7 @@ import { createService, enterTenantScope, startService, globalErrorHandler, regi
 import rateLimit from '@fastify/rate-limit';
 import { NexusConsumer, NexusProducer, TOPICS } from '@nexus/kafka';
 import { getPrisma, getPingClient } from './prisma.js';
-import { onTenantEvent } from './consumers-tenant-bound.js';
+import { tenantBound } from './consumers-tenant-bound.js';
 import { createTerritoriesService } from './services/territories.service.js';
 import { registerTerritoriesRoutes } from './routes/territories.routes.js';
 import { registerTerritoryInternalRoutes } from './routes/internal.routes.js';
@@ -71,7 +71,7 @@ await consumer.subscribe([TOPICS.LEADS, TOPICS.ACCOUNTS]).catch(() => undefined)
 
 // lead.created → evaluate territory rules, assign owner, call CRM back.
 // Fail-open: any error is logged, never rethrown, so the consumer loop survives.
-onTenantEvent(consumer, 'lead.created', async (event) => {
+consumer.on('lead.created', tenantBound('lead.created', async (event) => {
   try {
     const lead = event.payload as Record<string, unknown>;
     // leads-service emits `leadId`; internal route passes `id`. Support both.
@@ -95,13 +95,13 @@ onTenantEvent(consumer, 'lead.created', async (event) => {
   } catch (err: any) {
     console.warn('[TerritoryConsumer] lead.created handler error:', err?.message);
   }
-});
+}));
 
 // account.created → evaluate territory rules, assign owner, call CRM back.
 // Mirrors the lead path: the routing ledger + account.routed event still fire
 // inside assignRecord, and now the chosen owner is also written to the account
 // via crm-service's internal account-owner endpoint. Fail-open.
-onTenantEvent(consumer, 'account.created', async (event) => {
+consumer.on('account.created', tenantBound('account.created', async (event) => {
   try {
     const account = event.payload as Record<string, unknown>;
     const accountId = String(account.accountId ?? account.id ?? '');
@@ -124,7 +124,7 @@ onTenantEvent(consumer, 'account.created', async (event) => {
   } catch (err: any) {
     console.warn('[TerritoryConsumer] account.created handler error:', err?.message);
   }
-});
+}));
 
 await consumer.start().catch(() => undefined);
 

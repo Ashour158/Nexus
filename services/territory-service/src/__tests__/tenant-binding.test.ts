@@ -6,7 +6,7 @@
  *   1. a model operation runs inside a transaction that sets
  *      app.current_tenant_id before the operation;
  *   2. a query with no tenant in scope is refused instead of run unscoped;
- *   3. a handler registered through onTenantEvent runs with the envelope's
+ *   3. a handler wrapped by tenantBound runs with the envelope's
  *      tenant in scope, and an envelope without one is refused.
  *
  * What it does not cover: the policies themselves (including the derived
@@ -17,7 +17,7 @@
 import { describe, expect, it } from 'vitest';
 import { currentTenantScope, runInTenantScope } from '@nexus/service-utils';
 import { createTerritoryPrisma } from '../prisma.js';
-import { onTenantEvent } from '../consumers-tenant-bound.js';
+import { tenantBound } from '../consumers-tenant-bound.js';
 
 interface Recorded {
   statements: string[];
@@ -88,9 +88,9 @@ describe('territory-service tenant binding', () => {
     } as any;
 
     let seen: string | undefined;
-    onTenantEvent(consumer, 'lead.created', async () => {
+    consumer.on('lead.created', tenantBound('lead.created', async () => {
       seen = currentTenantScope()?.tenantId;
-    });
+    }));
 
     await handler!({ tenantId: 'tenant-a', payload: {} }, {});
     expect(seen).toBe('tenant-a');

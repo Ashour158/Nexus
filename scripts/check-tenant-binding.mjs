@@ -252,14 +252,71 @@ function a4Consumers(files) {
   return offenders;
 }
 
+/**
+ * Strip comments and string literals, so a check reads code rather than prose.
+ *
+ * A5 used to test the raw file text, so a doc comment that names the raw-query
+ * API failed a file that issues no raw query at all - and the cheapest way out
+ * of that red is to delete the explanation, which is the opposite of what a gate
+ * should teach. A1's own comment already says a check that fires on prose
+ * teaches the next person to delete the explanation; this makes A5 obey it.
+ *
+ * Strings go too, not only comments: a query is not assembled in a literal that
+ * A5 is looking for, and leaving string contents in place would let a
+ * comment-shaped string re-enable the false positive. What survives is code,
+ * which is what both halves of A5 are about.
+ */
+function codeOnly(source) {
+  let out = '';
+  let i = 0;
+  const n = source.length;
+  while (i < n) {
+    const c = source[i];
+    const next = source[i + 1];
+    if (c === '/' && next === '*') {
+      const end = source.indexOf('*/', i + 2);
+      i = end === -1 ? n : end + 2;
+      continue;
+    }
+    if (c === '/' && next === '/') {
+      const end = source.indexOf('\n', i);
+      i = end === -1 ? n : end;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') {
+      const quote = c;
+      i += 1;
+      while (i < n) {
+        if (source[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (source[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += '""';
+      continue;
+    }
+    out += c;
+    i += 1;
+  }
+  return out;
+}
+
 /** A5: a raw query on a directly-constructed client escapes the binding. */
 function a5RawQueries(files) {
   const offenders = [];
   for (const file of files) {
-    const source = readFileSync(file, 'utf8');
+    const raw = readFileSync(file, 'utf8');
+    // The marker is a comment, so it is matched on the raw text; the two
+    // patterns below are matched on code, because that is what they are about.
+    if (MARKER.test(raw)) continue;
+    const source = codeOnly(raw);
     if (!/\$queryRaw|\$executeRaw/.test(source)) continue;
     if (!/new PrismaClient\s*\(/.test(source)) continue;
-    if (MARKER.test(source)) continue;
     offenders.push(relative(ROOT, file));
   }
   return offenders;

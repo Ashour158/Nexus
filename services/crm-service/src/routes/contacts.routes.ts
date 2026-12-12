@@ -153,23 +153,6 @@ export async function registerContactsRoutes(
         }
       );
 
-      r.get('/duplicates/check', async (request, reply) => {
-        const jwt = request.user as JwtPayload;
-        const {
-          email,
-          phone,
-          firstName,
-          lastName,
-          type = 'contact',
-        } = request.query as Record<string, string>;
-
-        const results = type === 'contact' || type === 'lead'
-          ? await customerRecords.checkPersonDuplicates(engineContextFromJwt(request.id, jwt), { type, email, phone, firstName, lastName })
-          : [];
-
-        return reply.send({ success: true, data: { duplicates: results } });
-      });
-
       r.post(
         '/contacts',
         { preHandler: requirePermission(PERMISSIONS.CONTACTS.CREATE) },

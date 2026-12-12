@@ -3,6 +3,8 @@ import { startTracing } from '@nexus/service-utils/tracing';
 import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
 import { getPrisma } from './prisma.js';
+import { createReportingSweeper } from './lib/tenant-sweep.js';
+import { enterTenantScope } from '@nexus/service-utils';
 import { createReportsService } from './services/reports.service.js';
 import { registerReportsRoutes } from './routes/reports.routes.js';
 import { registerSavedReportsRoutes } from './routes/saved-reports.routes.js';
@@ -31,7 +33,28 @@ const app = await createService({
 });
 
 const prisma = getPrisma();
-const reports = createReportsService(prisma);
+// The three scheduled-report sweeps ask "which schedules are due", which no tenant
+// can answer, so they read their candidates as nexus_sweeper and run each report
+// inside its own tenant. Without it the application role reads nothing under RLS
+// and every subscription silently stops arriving.
+const sweep = await createReportingSweeper(app.log as any).catch((err) => {
+  app.log.error(
+    { err },
+    'reporting-service: cross-tenant sweeper unavailable (SWEEPER_DATABASE_URL or its grants); scheduled reports will NOT run'
+  );
+  return null;
+});
+const reports = createReportsService(prisma, sweep ?? prisma);
+
+// Bind the request's tenant for the RLS session, after the JWT hook has run.
+app.addHook('preHandler', async (request) => {
+  const ctx = (request as any).requestContext;
+  const tenantId = ctx?.get?.('tenantId') ?? (request as any).user?.tenantId;
+  const userId = (request as any).user?.sub;
+  if (typeof tenantId === 'string' && tenantId) {
+    enterTenantScope({ tenantId, userId });
+  }
+});
 
 app.setErrorHandler(globalErrorHandler);
 
@@ -75,7 +98,7 @@ await startService(app, port, async (a) => {
     // self-serve ReportSchedule and the legacy DefinitionReportSchedule models
     // through the comm outbox email path (RR-H20 — previously the definition
     // schedules never executed).
-    startScheduleRunner(prisma);
+    startScheduleRunner(prisma, sweep as any);
   } catch (err) {
     a.log.warn({ err }, 'Schedule runner failed to start');
   }

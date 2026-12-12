@@ -1,5 +1,6 @@
 import cronParser from 'cron-parser';
 import type { ReportingPrisma } from '../prisma.js';
+import { runWithTenant } from '@nexus/service-utils/request-context';
 import { executeReport, exportToCsv, type ReportObjectType } from './report-engine.js';
 import { toCsv } from './bi-export.js';
 import { executeReport as executeDefinitionReport, type QuerySpec } from '../services/executor.service.js';
@@ -131,17 +132,29 @@ async function deliverReportEmail(
 /** Process due ReportSchedule rows (self-serve builder / SavedReport). */
 async function processSavedReportSchedules(
   prisma: ReportingPrisma,
+  sweep: ReportingPrisma,
   now: Date,
   comm: string,
   svc: string
 ): Promise<number> {
-  const due = await prisma.reportSchedule.findMany({
+  // Which schedules are due is a cross-tenant question: a cron worker has no
+  // tenant bound, so the application role reads nothing here. The ids come from
+  // the sweeper (SELECT on the schedule tables only); each run then happens
+  // inside its own tenant, on the scoped client, where the row can be read and
+  // advanced.
+  const due = await sweep.reportSchedule.findMany({
     where: { isActive: true, nextRunAt: { lte: now } },
-    include: { report: true },
+    select: { id: true, tenantId: true },
     take: BATCH,
   });
 
-  for (const schedule of due) {
+  for (const candidate of due) {
+    await runWithTenant(candidate.tenantId, async () => {
+      const schedule = await prisma.reportSchedule.findUnique({
+        where: { id: candidate.id },
+        include: { report: true },
+      });
+      if (!schedule) return;
     try {
       // Run the saved report of ANY dataset (was hard-cast to 'deals'). Datasets
       // the background path can't source degrade to an empty result rather than
@@ -186,6 +199,7 @@ async function processSavedReportSchedules(
         console.error(`ReportSchedule ${schedule.id} nextRunAt advance failed:`, err);
       }
     }
+    });
   }
   return due.length;
 }
@@ -199,17 +213,29 @@ async function processSavedReportSchedules(
  */
 async function processDefinitionSchedules(
   prisma: ReportingPrisma,
+  sweep: ReportingPrisma,
   now: Date,
   comm: string,
   svc: string
 ): Promise<number> {
-  const due = await prisma.definitionReportSchedule.findMany({
+  // Which schedules are due is a cross-tenant question: a cron worker has no
+  // tenant bound, so the application role reads nothing here. The ids come from
+  // the sweeper (SELECT on the schedule tables only); each run then happens
+  // inside its own tenant, on the scoped client, where the row can be read and
+  // advanced.
+  const due = await sweep.definitionReportSchedule.findMany({
     where: { isActive: true, nextRunAt: { lte: now } },
-    include: { report: true },
+    select: { id: true, tenantId: true },
     take: BATCH,
   });
 
-  for (const schedule of due) {
+  for (const candidate of due) {
+    await runWithTenant(candidate.tenantId, async () => {
+      const schedule = await prisma.definitionReportSchedule.findUnique({
+        where: { id: candidate.id },
+        include: { report: true },
+      });
+      if (!schedule) return;
     try {
       const spec = (schedule.report.querySpec ?? {}) as QuerySpec;
       const result = await executeDefinitionReport(schedule.tenantId, schedule.report.datasource, spec, {});
@@ -235,6 +261,7 @@ async function processDefinitionSchedules(
         console.error(`DefinitionReportSchedule ${schedule.id} nextRunAt advance failed:`, err);
       }
     }
+    });
   }
   return due.length;
 }
@@ -252,17 +279,29 @@ async function processDefinitionSchedules(
  */
 async function processBiReportSchedules(
   prisma: ReportingPrisma,
+  sweep: ReportingPrisma,
   now: Date,
   comm: string,
   svc: string
 ): Promise<number> {
-  const due = await prisma.biReportSchedule.findMany({
+  // Which schedules are due is a cross-tenant question: a cron worker has no
+  // tenant bound, so the application role reads nothing here. The ids come from
+  // the sweeper (SELECT on the schedule tables only); each run then happens
+  // inside its own tenant, on the scoped client, where the row can be read and
+  // advanced.
+  const due = await sweep.biReportSchedule.findMany({
     where: { isActive: true, nextRunAt: { lte: now } },
-    include: { report: true },
+    select: { id: true, tenantId: true },
     take: BATCH,
   });
 
-  for (const schedule of due) {
+  for (const candidate of due) {
+    await runWithTenant(candidate.tenantId, async () => {
+      const schedule = await prisma.biReportSchedule.findUnique({
+        where: { id: candidate.id },
+        include: { report: true },
+      });
+      if (!schedule) return;
     let failure: string | null = null;
     try {
       const result = await runSpecInternally(schedule.tenantId, schedule.report.spec, svc);
@@ -297,6 +336,7 @@ async function processBiReportSchedules(
         console.error(`BiReportSchedule ${schedule.id} nextRunAt advance failed:`, err);
       }
     }
+    });
   }
   return due.length;
 }
@@ -307,19 +347,20 @@ async function processBiReportSchedules(
  * (reports.service.processSchedules / tests).
  */
 export async function runDueSchedules(
-  prisma: ReportingPrisma
+  prisma: ReportingPrisma,
+  sweep: ReportingPrisma
 ): Promise<{ savedProcessed: number; definitionProcessed: number; biProcessed: number }> {
   const now = new Date();
   const svc = process.env.INTERNAL_SERVICE_TOKEN ?? '';
   const comm = process.env.COMM_SERVICE_URL ?? 'http://localhost:3009';
 
-  const savedProcessed = await processSavedReportSchedules(prisma, now, comm, svc);
-  const definitionProcessed = await processDefinitionSchedules(prisma, now, comm, svc);
-  const biProcessed = await processBiReportSchedules(prisma, now, comm, svc);
+  const savedProcessed = await processSavedReportSchedules(prisma, sweep, now, comm, svc);
+  const definitionProcessed = await processDefinitionSchedules(prisma, sweep, now, comm, svc);
+  const biProcessed = await processBiReportSchedules(prisma, sweep, now, comm, svc);
   return { savedProcessed, definitionProcessed, biProcessed };
 }
 
-export function startScheduleRunner(prisma: ReportingPrisma): NodeJS.Timeout {
+export function startScheduleRunner(prisma: ReportingPrisma, sweep: ReportingPrisma): NodeJS.Timeout {
   // Reentrancy guard: a slow tick must not overlap the next interval fire, which
   // would double-run due schedules.
   let running = false;
@@ -327,7 +368,7 @@ export function startScheduleRunner(prisma: ReportingPrisma): NodeJS.Timeout {
     if (running) return;
     running = true;
     try {
-      await runDueSchedules(prisma);
+      await runDueSchedules(prisma, sweep);
     } catch (err) {
       console.error('Schedule runner tick failed:', err);
     } finally {

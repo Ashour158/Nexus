@@ -120,7 +120,7 @@ interface SaveReportInput {
   isShared?: boolean;
 }
 
-export function createReportsService(prisma: ReportingPrisma) {
+export function createReportsService(prisma: ReportingPrisma, sweep?: ReportingPrisma) {
   return {
     listTemplates(category?: string) {
       return SYSTEM_TEMPLATES.filter((tpl) => !category || tpl.category === category);
@@ -214,7 +214,7 @@ export function createReportsService(prisma: ReportingPrisma) {
      * a divergent no-op (never invoked, and it never delivered).
      */
     async processSchedules() {
-      const { savedProcessed, definitionProcessed } = await runDueSchedules(prisma);
+      const { savedProcessed, definitionProcessed } = await runDueSchedules(prisma, sweep ?? prisma);
       return { processed: savedProcessed + definitionProcessed, savedProcessed, definitionProcessed };
     },
 

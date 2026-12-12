@@ -186,6 +186,7 @@ function a6Wrapped(files) {
 const CROSS_TENANT_CONSTRUCTION_SITES = [
   'services/blueprint-service/src/workers/sla-poller.ts',
   'services/approval-service/src/services/escalation.worker.ts',
+  'services/reporting-service/src/lib/tenant-sweep.ts',
 ];
 
 function a7ConstructionSites(files) {

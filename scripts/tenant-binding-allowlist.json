@@ -80,11 +80,6 @@
       "reason": "No Prisma client: its state is Redis and its tenancy is the socket room name, so there is no database session to bind and the accessor does not reach it.",
       "converting": "Put the tenant in the Redis key prefix and the room name, assert the room is derived from the verified JWT and never from a client-supplied value, and test that a socket cannot join another tenant's room. 2 files."
     },
-    "reporting-service": {
-      "class": "C",
-      "reason": "Constructs a bare PrismaClient with no tenant mechanism, has 6 sweeps, and 18 of its routes once shipped without any permission check, so it is the service where an unscoped read is most likely to be reachable from a screen.",
-      "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and give each of the 6 sweeps an explicit per-tenant loop or a role-bound path. 11 files, 73 routes."
-    },
     "territory-service": {
       "class": "A",
       "reason": "Uses createTenantPrismaExtension only, so territory assignment is filtered in the WHERE clause and not by the database.",

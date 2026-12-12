@@ -45,11 +45,6 @@
       "reason": "Constructs a bare PrismaClient with no tenant mechanism, and it is the import and export service, which is the one place a scan across every tenant is most likely to be written by accident.",
       "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and give each of its 5 sweeps an explicit per-tenant loop or a role-bound path. 13 files, 29 routes, 5 sweeps."
     },
-    "email-sync-service": {
-      "class": "C",
-      "reason": "Constructs its PrismaClient inline in src/index.ts with no tenant mechanism, and it persists raw OAuth tokens at rest, so it is the service where a tenant mistake and a secret mistake are the same row.",
-      "converting": "Move the client into src/prisma.ts behind createTenantScopedClient, seed the preHandler, and bind the sync sweep. 18 files, 35 routes, 1 sweep."
-    },
     "incentive-service": {
       "class": "C",
       "reason": "Constructs a bare PrismaClient with no tenant mechanism, so commission data is scoped only by whatever each query happens to remember.",

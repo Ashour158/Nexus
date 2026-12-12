@@ -1,4 +1,4 @@
-import { createService, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
+import { createService, registerHealthRoutes, checkDatabase, enterTenantScope } from '@nexus/service-utils';
 import type { FastifyInstance } from 'fastify';
 import { registerRoutes } from './routes/index.js';
 import { registerGraphQL } from './graphql/index.js';
@@ -26,6 +26,16 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     jwtSecret: opts.jwtSecret,
     corsOrigins: opts.corsOrigins,
     publicPrefixes: ['/oauth/'],
+  });
+
+  // Bind the request's tenant for the RLS session, after the JWT hook has run.
+  app.addHook('preHandler', async (request) => {
+    const ctx = (request as any).requestContext;
+    const tenantId = ctx?.get?.('tenantId') ?? (request as any).user?.tenantId;
+    const userId = (request as any).user?.sub;
+    if (typeof tenantId === 'string' && tenantId) {
+      enterTenantScope({ tenantId, userId });
+    }
   });
 
   registerHealthRoutes(app, 'email-sync-service', [() => checkDatabase(opts.deps.prisma as any)]);

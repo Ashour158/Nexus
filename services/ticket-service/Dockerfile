@@ -8,7 +8,7 @@ COPY pnpm-lock.yaml pnpm-workspace.yaml package.json tsconfig.base.json ./
 COPY packages/ ./packages/
 COPY services/ticket-service/package.json ./services/ticket-service/
 
-RUN pnpm install --shamefully-hoist --no-frozen-lockfile --filter @nexus/ticket-service...
+RUN pnpm install --shamefully-hoist --frozen-lockfile --filter @nexus/ticket-service...
 
 # -- Stage 2: Build ----------------------------------------------------------------
 FROM deps AS builder

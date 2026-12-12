@@ -8,7 +8,7 @@ COPY pnpm-lock.yaml pnpm-workspace.yaml package.json tsconfig.base.json ./
 COPY packages/ ./packages/
 COPY services/campaign-service/package.json ./services/campaign-service/
 
-RUN pnpm install --shamefully-hoist --no-frozen-lockfile --filter @nexus/campaign-service...
+RUN pnpm install --shamefully-hoist --frozen-lockfile --filter @nexus/campaign-service...
 
 # -- Stage 2: Build ----------------------------------------------------------------
 FROM deps AS builder

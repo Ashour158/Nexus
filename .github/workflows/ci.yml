@@ -754,7 +754,12 @@ jobs:
         with:
           context: .
           file: ./${{ matrix.context }}/Dockerfile
-          platforms: linux/amd64,linux/arm64
+          # amd64 only. Production is a single amd64 docker-compose host, so the
+          # arm64 leg was built under QEMU emulation for a machine that will never
+          # run it: in the crm-service build of 2026-12-12 the amd64 steps summed
+          # to 49.4s and the arm64 steps to 332.9s for the same image. Do not add
+          # it back "for completeness" without a host that needs it.
+          platforms: linux/amd64
           push: true
           tags: |
             ghcr.io/${{ steps.ns.outputs.owner }}/nexus-${{ matrix.image }}:${{ github.sha }}

@@ -6,8 +6,12 @@ import { createRecycleService } from '../services/recycle.service.js';
  * Runs every 24 hours to purge expired recycle bin items.
  * In production this should be invoked by a cron scheduler (e.g. node-cron, Kubernetes CronJob).
  */
-export function startRetentionJob(prisma: DataPrisma, intervalMs = 24 * 60 * 60 * 1000) {
-  const recycle = createRecycleService(prisma);
+export function startRetentionJob(
+  prisma: DataPrisma,
+  sweep: DataPrisma,
+  intervalMs = 24 * 60 * 60 * 1000
+) {
+  const recycle = createRecycleService(prisma, sweep);
 
   async function run() {
     try {

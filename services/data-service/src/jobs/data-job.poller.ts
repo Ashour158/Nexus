@@ -15,10 +15,11 @@ import { createDataJobService } from '../services/data-job.service.js';
  */
 export function startDataJobPoller(
   prisma: DataPrisma,
+  sweep: DataPrisma,
   producer?: NexusProducer,
   intervalMs = 60 * 1000
 ) {
-  const service = createDataJobService(prisma, producer);
+  const service = createDataJobService(prisma, sweep, producer);
   let running = false;
 
   async function tick() {

@@ -1,6 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import type { NexusProducer } from '@nexus/kafka';
 import type { DataPrisma } from '../prisma.js';
+import { runWithTenant } from '@nexus/service-utils/request-context';
 import type { Prisma } from '../../../../node_modules/.prisma/data-client/index.js';
 import { createImportService } from './import.service.js';
 import { createExportService, scheduledExportSupport, type ExportFormat } from './export.service.js';
@@ -36,7 +37,13 @@ export interface JobInput {
 /** How many due jobs a single poller tick will run, newest-cron-due first. */
 const RUN_BATCH = 25;
 
-export function createDataJobService(prisma: DataPrisma, producer?: NexusProducer) {
+export function createDataJobService(
+  prisma: DataPrisma,
+  // Optional so the request-path routes can build the service without one; only
+  // runDue() needs it, and only the poller calls that.
+  sweep: DataPrisma = prisma,
+  producer?: NexusProducer
+) {
   const importService = createImportService(prisma, producer);
   const exportService = createExportService(prisma);
   const templates = createMappingTemplateService(prisma);
@@ -299,26 +306,36 @@ export function createDataJobService(prisma: DataPrisma, producer?: NexusProduce
      * schedule. Returns how many jobs were processed this pass.
      */
     async runDue(now: Date = new Date()): Promise<number> {
-      const due = await prisma.scheduledDataJob.findMany({
+      // Which jobs are due is a cross-tenant question, so the ids come from the
+      // sweeper; each run then happens inside that job's own tenant, on the
+      // scoped client, where the job row, its run record and its data are visible.
+      const due = await sweep.scheduledDataJob.findMany({
         where: { isActive: true, nextRunAt: { lte: now } },
         orderBy: { nextRunAt: 'asc' },
         take: RUN_BATCH,
+        select: { id: true, tenantId: true },
       });
-      for (const job of due) {
+      let ran = 0;
+      for (const candidate of due) {
         try {
-          await runOne({
-            id: job.id,
-            tenantId: job.tenantId,
-            kind: job.kind as DataJobKind,
-            module: job.module,
-            config: job.config,
-            cron: job.cron,
+          await runWithTenant(candidate.tenantId, async () => {
+            const job = await prisma.scheduledDataJob.findUnique({ where: { id: candidate.id } });
+            if (!job) return;
+            await runOne({
+              id: job.id,
+              tenantId: job.tenantId,
+              kind: job.kind as DataJobKind,
+              module: job.module,
+              config: job.config,
+              cron: job.cron,
+            });
           });
+          ran += 1;
         } catch (err) {
-          console.error(`[data-job] job ${job.id} run failed:`, err);
+          console.error(`[data-job] job ${candidate.id} run failed:`, err);
         }
       }
-      return due.length;
+      return ran;
     },
   };
 }

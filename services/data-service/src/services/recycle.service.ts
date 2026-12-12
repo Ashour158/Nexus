@@ -1,4 +1,5 @@
 import type { DataPrisma } from '../prisma.js';
+import { runWithTenant } from '@nexus/service-utils/request-context';
 import type { Prisma } from '../../../../node_modules/.prisma/data-client/index.js';
 
 export interface PaginatedParams {
@@ -46,7 +47,7 @@ function restoreAuthHeaders(authToken: string | undefined): Record<string, strin
   return { Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}` };
 }
 
-export function createRecycleService(prisma: DataPrisma) {
+export function createRecycleService(prisma: DataPrisma, sweep: DataPrisma = prisma) {
   return {
     async softDelete(
       tenantId: string,
@@ -156,10 +157,30 @@ export function createRecycleService(prisma: DataPrisma) {
       return prisma.recycleBinItem.delete({ where: { id: item.id } });
     },
 
+    /**
+     * Purge every tenant's expired recycle-bin rows.
+     *
+     * The candidates come from the sweeper - "which rows have expired" is a
+     * cross-tenant question - and the delete itself runs per tenant, inside that
+     * tenant's scope, where the policy can see the rows it is deleting. Run as
+     * the application role with no tenant bound this delete matched nothing and
+     * returned 0, which reads exactly like a fleet with nothing to purge.
+     */
     async purgeExpired() {
-      return prisma.recycleBinItem.deleteMany({
-        where: { expiresAt: { lt: new Date() } },
+      const now = new Date();
+      const tenants = await sweep.recycleBinItem.findMany({
+        where: { expiresAt: { lt: now } },
+        distinct: ['tenantId'],
+        select: { tenantId: true },
       });
+      let count = 0;
+      for (const { tenantId } of tenants) {
+        const deleted = await runWithTenant(tenantId, () =>
+          prisma.recycleBinItem.deleteMany({ where: { tenantId, expiresAt: { lt: now } } })
+        );
+        count += deleted.count;
+      }
+      return { count };
     },
   };
 }

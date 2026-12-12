@@ -42,7 +42,7 @@ export async function registerDataJobRoutes(
   prisma: DataPrisma,
   producer?: NexusProducer
 ) {
-  const service = createDataJobService(prisma, producer);
+  const service = createDataJobService(prisma, prisma, producer);
 
   app.post('/api/v1/data-jobs', { preHandler: requirePermission(PERMISSIONS.DATA.ADMIN) }, async (request, reply) => {
     const body = CreateBody.parse(request.body);

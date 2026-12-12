@@ -3,6 +3,8 @@ import { startTracing } from '@nexus/service-utils/tracing';
 import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
 import { NexusProducer } from '@nexus/kafka';
 import { getPrisma } from './prisma.js';
+import { createDataSweeper } from './lib/tenant-sweep.js';
+import { enterTenantScope } from '@nexus/service-utils';
 import { registerImportRoutes } from './routes/import.routes.js';
 import { registerExportRoutes } from './routes/export.routes.js';
 import { registerRecycleRoutes } from './routes/recycle.routes.js';
@@ -30,7 +32,25 @@ const app = await createService({
 });
 
 const prisma = getPrisma();
+// Both jobs ask a cross-tenant question ("which jobs are due", "which rows have
+// expired"), so they read their candidates as nexus_sweeper. If the sweeper cannot
+// be built the jobs do not start: a sweep that runs and reads nothing is worse
+// than one that is visibly not running.
+const sweep = await createDataSweeper(app.log as any).catch((err) => {
+  app.log.error({ err }, 'data-service: cross-tenant sweeper unavailable (SWEEPER_DATABASE_URL or its grants); scheduled jobs and retention will NOT run');
+  return null;
+});
 const producer = new NexusProducer('data-service');
+
+// Bind the request's tenant for the RLS session, after the JWT hook has run.
+app.addHook('preHandler', async (request) => {
+  const ctx = (request as any).requestContext;
+  const tenantId = ctx?.get?.('tenantId') ?? (request as any).user?.tenantId;
+  const userId = (request as any).user?.sub;
+  if (typeof tenantId === 'string' && tenantId) {
+    enterTenantScope({ tenantId, userId });
+  }
+});
 
 app.setErrorHandler(globalErrorHandler);
 
@@ -43,13 +63,13 @@ app.addHook('onClose', async () => {
 
 await registerGraphQL(app, prisma);
 
-const retentionJob = startRetentionJob(prisma);
-const dataJobPoller = startDataJobPoller(prisma, producer);
+const retentionJob = sweep ? startRetentionJob(prisma, sweep) : null;
+const dataJobPoller = sweep ? startDataJobPoller(prisma, sweep, producer) : null;
 // Hooks must be registered before startService() calls app.listen() — Fastify
 // throws FST_ERR_INSTANCE_ALREADY_LISTENING on addHook after the server starts.
 app.addHook('onClose', async () => {
-  retentionJob.stop();
-  dataJobPoller.stop();
+  retentionJob?.stop();
+  dataJobPoller?.stop();
 });
 
 await startService(app, port, async () => {

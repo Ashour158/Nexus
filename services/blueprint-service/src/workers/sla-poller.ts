@@ -128,7 +128,16 @@ export async function startSlaPoller(
     return true;
   }
 
+  /** Rows this sweep could not process, with the tenant each belongs to. A
+   *  DEGRADED sweep that can say WHICH tenant's data it could not check publishes
+   *  one event per tenant; the fleet-wide version this replaced could not name a
+   *  tenant at all, and an audit event with an invented tenant is a lie in the
+   *  trail. Reset at the start of every run so a previous run's failures cannot
+   *  be attributed to this one. */
+  let rowFailures: Array<{ tenantId: string; recordId: string; reason: string }> = [];
+
   async function runOnce(): Promise<SweepOutcome> {
+    rowFailures = [];
     const run = SweepRun.begin(`cross-tenant:nexus_sweeper (${SWEEP_PURPOSE})`);
 
     // Prove reach BEFORE reading. A sweep that cannot demonstrate it may write its
@@ -163,7 +172,9 @@ export async function startSlaPoller(
       try {
         if (await processRow(row)) run.finding();
       } catch (err) {
-        run.failure(1, `record ${row.id} could not be processed: ${err instanceof Error ? err.message : String(err)}`);
+        const reason = err instanceof Error ? err.message : String(err);
+        rowFailures.push({ tenantId: row.tenantId, recordId: row.id, reason });
+        run.failure(1, `record ${row.id} could not be processed: ${reason}`);
         log.error({ err, id: row.id }, 'blueprint SLA row could not be processed');
       }
     }
@@ -183,23 +194,54 @@ export async function startSlaPoller(
           { purpose: SWEEP_PURPOSE, outcome },
           'blueprint SLA sweep is DEGRADED: it could not check what it read'
         );
-        try {
-          await producer.publish(TOPICS.BLUEPRINT, {
-            type: 'blueprint.sweep.degraded',
-            payload: {
-              sweep: 'blueprint.sla',
+        // Emit per tenant. A fleet-wide DEGRADED event has no single tenant, and
+        // neither inventing one nor widening the event type to allow a tenantless
+        // audit record is acceptable: the first puts a lie inside the trail, the
+        // second weakens the invariant that every audit event belongs to a tenant.
+        // A tenant whose data could not be checked gets its own event, which is
+        // also what that tenant's administrator needs to see.
+        const byTenant = new Map<string, { recordIds: string[]; reasons: string[] }>();
+        for (const failure of rowFailures) {
+          const bucket = byTenant.get(failure.tenantId) ?? { recordIds: [], reasons: [] };
+          bucket.recordIds.push(failure.recordId);
+          bucket.reasons.push(failure.reason);
+          byTenant.set(failure.tenantId, bucket);
+        }
+        if (byTenant.size === 0) {
+          // The sweep could not attribute its blindness to any tenant: the failure
+          // is in its own capabilities, not in a tenant's data. Named here rather
+          // than absorbed into a tenant-shaped event.
+          log.error(
+            {
               purpose: SWEEP_PURPOSE,
-              status: outcome.status,
-              read: outcome.read,
-              findings: outcome.findings,
-              failures: outcome.failures,
-              detail: outcome.detail ?? null,
               failedCapabilities: outcome.capabilities.filter((c) => !c.ok).map((c) => c.name),
-              at: new Date().toISOString(),
+              detail: outcome.detail ?? null,
             },
-          });
-        } catch (err) {
-          log.error({ err }, 'blueprint SLA sweep could not publish its degraded event');
+            'blueprint SLA sweep is DEGRADED and cannot attribute the failure to a tenant: it could not read or write at all, so there is no tenant whose data was left unchecked. Nothing published.'
+          );
+        }
+        for (const [tenantId, bucket] of byTenant) {
+          try {
+            await producer.publish(TOPICS.BLUEPRINT, {
+              type: 'blueprint.sweep.degraded',
+              tenantId,
+              payload: {
+                sweep: 'blueprint.sla',
+                purpose: SWEEP_PURPOSE,
+                status: outcome.status,
+                read: outcome.read,
+                findings: outcome.findings,
+                failures: outcome.failures,
+                detail: outcome.detail ?? null,
+                failedCapabilities: outcome.capabilities.filter((c) => !c.ok).map((c) => c.name),
+                uncheckedRecordIds: bucket.recordIds,
+                reasons: bucket.reasons,
+                at: new Date().toISOString(),
+              },
+            });
+          } catch (err) {
+            log.error({ err, tenantId }, 'blueprint SLA sweep could not publish its degraded event for a tenant');
+          }
         }
       } else {
         log.info(

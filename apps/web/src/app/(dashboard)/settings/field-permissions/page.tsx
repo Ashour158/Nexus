@@ -1,18 +1,30 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Plus, Trash2, ShieldCheck, Lock, ShieldAlert } from 'lucide-react';
+import { Eye, EyeOff, Pencil, PencilOff, ShieldCheck, Trash2, Plus } from 'lucide-react';
 import { notify } from '@/lib/toast';
 import { useRoles } from '@/hooks/use-roles';
 import {
   useFieldPermissions,
-  useCreateFieldPermission,
+  useUpsertFieldPermission,
   useDeleteFieldPermission,
+  type FieldPermission,
 } from '@/hooks/use-field-permissions';
 
-type ObjectType = 'account' | 'contact' | 'deal' | 'lead';
+/**
+ * Field-level security, reading the table CRM actually enforces.
+ *
+ * The rule this screen has to state out loud, because the model behind it is
+ * default-allow: a field with no rows is READABLE AND EDITABLE by everyone, and
+ * a field is blocked only when every matching role row says no. An empty grid
+ * therefore means "nothing is restricted", not "nothing is allowed", and a grid
+ * that does not say so is the same lie in a new place as the old screen, which
+ * saved rules into a table no read path consulted.
+ */
 
-const OBJECT_TABS: { key: ObjectType; label: string }[] = [
+type ModuleKey = 'account' | 'contact' | 'deal' | 'lead';
+
+const MODULES: { key: ModuleKey; label: string }[] = [
   { key: 'account', label: 'Accounts' },
   { key: 'contact', label: 'Contacts' },
   { key: 'deal', label: 'Deals' },
@@ -20,250 +32,265 @@ const OBJECT_TABS: { key: ObjectType; label: string }[] = [
 ];
 
 export default function FieldPermissionsSettingsPage() {
-  const [objectType, setObjectType] = useState<ObjectType>('account');
-  const [fieldName, setFieldName] = useState('');
-  const [selectedRoles, setSelectedRoles] = useState<string[]>([]);
+  const [module, setModule] = useState<ModuleKey>('contact');
+  const [field, setField] = useState('');
+  const [roleName, setRoleName] = useState('');
+  const [canRead, setCanRead] = useState(true);
+  const [canEdit, setCanEdit] = useState(true);
 
-  const { data: rules = [], isLoading, isError, error, refetch } = useFieldPermissions();
+  const { data: rows = [], isLoading, isError, error, refetch } = useFieldPermissions(module);
   const { data: roleData, isLoading: rolesLoading, isError: rolesError } = useRoles();
   const roles = roleData?.data ?? [];
-  const createRule = useCreateFieldPermission();
-  const deleteRule = useDeleteFieldPermission();
+  const upsert = useUpsertFieldPermission();
+  const remove = useDeleteFieldPermission();
 
-  // FAIL CLOSED: when the field-level-security policy cannot be loaded we must
-  // NOT fall back to "no restrictions / everything readable+writable" — that
-  // renders a permissive picture of an unknown policy and invites an admin to
-  // act on it. Instead we hide the policy table entirely and block edits until
-  // the policy is known.
-  const policyUnavailable = isError;
+  // Group by field so a field's rules read together: that is how an administrator
+  // thinks about it, and it makes "no rows for this field" visible.
+  const byField = useMemo(() => {
+    const map = new Map<string, FieldPermission[]>();
+    for (const row of rows) {
+      const list = map.get(row.field) ?? [];
+      list.push(row);
+      map.set(row.field, list);
+    }
+    return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
+  }, [rows]);
 
-  const rows = useMemo(
-    () => rules.filter((r) => r.objectType === objectType),
-    [rules, objectType]
-  );
-
-  const toggleRole = (roleName: string) =>
-    setSelectedRoles((prev) =>
-      prev.includes(roleName) ? prev.filter((r) => r !== roleName) : [...prev, roleName]
-    );
-
-  const add = () => {
-    if (!fieldName.trim()) {
-      notify.error('Enter a field name');
+  const submit = () => {
+    const trimmedField = field.trim();
+    if (!trimmedField) {
+      notify.error('Enter the field name, as the record stores it');
       return;
     }
-    if (selectedRoles.length === 0) {
-      notify.error('Select at least one role');
+    if (!roleName) {
+      notify.error('Choose the role this rule applies to');
       return;
     }
-    createRule.mutate(
-      { objectType, fieldName: fieldName.trim(), allowedRoles: selectedRoles },
+    upsert.mutate(
+      { module, field: trimmedField, roleName, canRead, canEdit },
       {
         onSuccess: () => {
-          notify.success('Field permission added');
-          setFieldName('');
-          setSelectedRoles([]);
+          notify.success(`${trimmedField} saved for ${roleName}`);
+          setField('');
         },
-        onError: (err) => notify.error('Failed to add rule', err.message),
+        onError: (err) => notify.error(err.message || 'The rule was not saved'),
       }
     );
   };
 
-  const remove = (id: string) =>
-    deleteRule.mutate(id, {
-      onSuccess: () => notify.success('Rule removed'),
-      onError: (err) => notify.error('Failed to remove rule', err.message),
-    });
+  const flip = (row: FieldPermission, patch: { canRead?: boolean; canEdit?: boolean }) => {
+    upsert.mutate(
+      { module: row.module, field: row.field, roleName: row.roleName, ...patch },
+      {
+        onError: (err) => notify.error(err.message || 'The rule was not saved'),
+      }
+    );
+  };
+
+  const policyUnavailable = isError;
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6 p-6">
-      <div>
-        <h1 className="flex items-center gap-2 text-2xl font-bold text-on-surface">
-          <ShieldCheck className="h-6 w-6 text-primary" /> Field Permissions
-        </h1>
-        <p className="mt-1 text-sm text-on-surface-variant">
-          Restrict who can read and write specific fields. Only the selected roles may access a
-          field; everyone else has it masked/blocked. Enforced server-side on every CRM write.
+    <div className="mx-auto max-w-5xl space-y-6 px-4 py-8 sm:px-6">
+      <header className="space-y-2">
+        <h1 className="text-2xl font-bold text-on-surface">Field permissions</h1>
+        <p className="max-w-3xl text-sm text-on-surface-variant">
+          Which roles can read and edit individual fields on accounts, contacts, deals and leads. These rules are
+          enforced when the record is read and when it is saved, so a field a role cannot read is left out of the
+          response entirely rather than shown empty.
         </p>
-      </div>
+        <p className="max-w-3xl rounded-lg border border-outline-variant bg-surface-container-low p-3 text-sm text-on-surface-variant">
+          <strong className="font-semibold text-on-surface">No rule means allowed.</strong> A field with no rule below
+          is readable and editable by every role. A field is blocked only when every role a person holds has a rule
+          saying no. Administrators and super administrators are never restricted.
+        </p>
+      </header>
 
-      <div className="flex w-fit overflow-hidden rounded-lg border border-outline-variant">
-        {OBJECT_TABS.map((tab) => (
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Module">
+        {MODULES.map((m) => (
           <button
-            key={tab.key}
-            onClick={() => setObjectType(tab.key)}
-            className={`px-4 py-2 text-sm font-medium transition-colors ${
-              objectType === tab.key ? 'bg-primary text-white' : 'text-on-surface-variant hover:bg-surface-container-low'
+            key={m.key}
+            type="button"
+            role="tab"
+            aria-selected={module === m.key}
+            onClick={() => setModule(m.key)}
+            className={`rounded-lg px-4 py-2 text-sm font-bold transition ${
+              module === m.key
+                ? 'bg-primary text-on-primary'
+                : 'border border-outline-variant bg-surface text-on-surface-variant hover:bg-surface-container-high'
             }`}
           >
-            {tab.label}
+            {m.label}
           </button>
         ))}
       </div>
 
-      {policyUnavailable ? (
-        <div
-          role="alert"
-          className="flex items-start gap-3 rounded-xl border border-error/40 bg-error-container p-4"
-        >
-          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-error" />
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-on-error-container">
-              Field-level security policy could not be loaded
-            </p>
-            <p className="mt-1 text-sm text-on-error-container">
-              Access is treated as restricted until the policy loads — this page is NOT showing
-              &ldquo;no restrictions&rdquo;. Editing is disabled.
-              {error?.message ? ` (${error.message})` : ''}
-            </p>
-            <button
-              type="button"
-              onClick={() => void refetch()}
-              className="mt-3 rounded-lg border border-error/40 px-3 py-1.5 text-sm font-medium text-on-error-container hover:bg-error/10"
-            >
-              Retry
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      <div className="space-y-4 rounded-xl border border-primary/40 bg-primary-container p-5">
-        <h3 className="font-semibold text-on-primary-container">
-          New rule on {OBJECT_TABS.find((t) => t.key === objectType)?.label}
-        </h3>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-sm font-medium text-on-surface">Field name</label>
+      <section className="rounded-xl border border-outline-variant bg-surface p-4 shadow-card">
+        <h2 className="text-sm font-bold text-on-surface">Add a rule</h2>
+        <p className="mt-1 text-xs text-on-surface-variant">
+          One rule covers one field for one role. Adding a second rule for the same field and role updates it.
+        </p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_1fr_auto_auto_auto] sm:items-end">
+          <label className="space-y-1 text-xs font-bold uppercase tracking-wider text-on-surface-variant">
+            <span>Field</span>
             <input
-              value={fieldName}
-              onChange={(e) => setFieldName(e.target.value)}
+              value={field}
+              onChange={(e) => setField(e.target.value)}
               placeholder="e.g. annualRevenue"
-              className="w-full rounded-lg border border-outline-variant px-3 py-2 font-mono text-sm"
+              className="h-10 w-full rounded-lg border border-outline-variant bg-surface-container-low px-3 text-sm normal-case text-on-surface outline-none focus:border-primary focus:ring-2 focus:ring-primary/30"
             />
-            <p className="mt-1 text-xs text-on-surface-variant">
-              The API field name (e.g. <code>annualRevenue</code>, <code>ssn</code>).
-            </p>
-          </div>
-          <div>
-            <label className="mb-1 block text-sm font-medium text-on-surface">Allowed roles</label>
-            <div className="flex flex-wrap gap-2 rounded-lg border border-outline-variant bg-surface p-2">
-              {rolesLoading ? (
-                <span className="px-1 text-xs text-on-surface-variant">Loading roles…</span>
-              ) : rolesError ? (
-                <span className="px-1 text-xs font-medium text-error">
-                  Roles could not be loaded — cannot grant field access right now.
-                </span>
-              ) : roles.length === 0 ? (
-                <span className="px-1 text-xs text-on-surface-variant">
-                  This tenant has no roles defined yet. Create a role under Settings → Roles first.
-                </span>
-              ) : (
-                roles.map((role) => {
-                  const active = selectedRoles.includes(role.name);
-                  return (
-                    <button
-                      key={role.id}
-                      type="button"
-                      onClick={() => toggleRole(role.name)}
-                      className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-                        active
-                          ? 'bg-primary text-white'
-                          : 'border border-outline-variant bg-surface text-on-surface-variant hover:bg-surface-container-low'
-                      }`}
-                    >
-                      {role.name}
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
-        <div className="flex justify-end">
+          </label>
+          <label className="space-y-1 text-xs font-bold uppercase tracking-wider text-on-surface-variant">
+            <span>Role</span>
+            <select
+              value={roleName}
+              onChange={(e) => setRoleName(e.target.value)}
+              className="h-10 w-full rounded-lg border border-outline-variant bg-surface-container-low px-3 text-sm normal-case text-on-surface outline-none focus:border-primary focus:ring-2 focus:ring-primary/30"
+            >
+              <option value="">{rolesLoading ? 'Loading roles…' : 'Choose a role'}</option>
+              {roles.map((role) => (
+                <option key={role.id} value={role.name}>
+                  {role.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex h-10 items-center gap-2 text-sm text-on-surface">
+            <input type="checkbox" checked={canRead} onChange={(e) => setCanRead(e.target.checked)} />
+            Can read
+          </label>
+          <label className="flex h-10 items-center gap-2 text-sm text-on-surface">
+            <input type="checkbox" checked={canEdit} onChange={(e) => setCanEdit(e.target.checked)} />
+            Can edit
+          </label>
           <button
-            onClick={add}
-            disabled={
-              policyUnavailable ||
-              createRule.isPending ||
-              !fieldName.trim() ||
-              selectedRoles.length === 0
-            }
-            className="flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary disabled:opacity-50"
+            type="button"
+            onClick={submit}
+            disabled={upsert.isPending}
+            className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary disabled:opacity-60"
           >
-            <Plus className="h-4 w-4" /> {createRule.isPending ? 'Adding…' : 'Add rule'}
+            <Plus className="h-4 w-4" />
+            Save rule
           </button>
         </div>
-      </div>
+        {rolesError ? (
+          <p className="mt-2 text-xs text-error">
+            The role list could not be loaded, so a rule cannot be saved right now. The rules below are still the
+            enforced ones.
+          </p>
+        ) : null}
+      </section>
 
-      <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface">
-        {isLoading ? (
-          <div className="p-8 text-center text-sm text-on-surface-variant">Loading rules…</div>
-        ) : policyUnavailable ? (
-          <div className="p-12 text-center">
-            <ShieldAlert className="mx-auto mb-3 h-10 w-10 text-error" />
-            <p className="text-sm font-medium text-on-surface">Policy unknown — assume restricted</p>
-            <p className="mt-1 text-xs text-on-surface-variant">
-              We could not read the field-level security rules, so none are shown. Do not infer that
-              fields are unrestricted.
-            </p>
-          </div>
-        ) : rows.length === 0 ? (
-          <div className="p-12 text-center">
-            <Lock className="mx-auto mb-3 h-10 w-10 text-outline" />
-            <p className="text-sm font-medium text-on-surface-variant">
-              No field restrictions on {OBJECT_TABS.find((t) => t.key === objectType)?.label}
-            </p>
-            <p className="mt-1 text-xs text-on-surface-variant">All fields are readable/writable by default.</p>
-          </div>
-        ) : (
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-outline-variant bg-surface-container-low text-xs uppercase text-on-surface-variant">
-                <th className="px-5 py-3 text-start font-medium">Field</th>
-                <th className="px-5 py-3 text-start font-medium">Allowed roles</th>
-                <th className="w-20 px-5 py-3 text-start font-medium">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((rule, i) => (
-                <tr
-                  key={rule.id}
-                  className={`border-b border-outline-variant ${i % 2 === 0 ? '' : 'bg-surface-container-low/50'} hover:bg-primary-container/30`}
-                >
-                  <td className="px-5 py-3 font-mono text-xs text-on-surface">{rule.fieldName}</td>
-                  <td className="px-5 py-3">
-                    <div className="flex flex-wrap gap-1.5">
-                      {rule.allowedRoles.length === 0 ? (
-                        <span className="text-xs text-on-surface-variant">None</span>
-                      ) : (
-                        rule.allowedRoles.map((r) => (
-                          <span
-                            key={r}
-                            className="rounded-full bg-primary-container px-2 py-0.5 text-xs font-medium text-primary"
-                          >
-                            {r}
-                          </span>
-                        ))
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-5 py-3">
-                    <button
-                      onClick={() => remove(rule.id)}
-                      disabled={deleteRule.isPending}
-                      className="rounded p-1.5 text-on-surface-variant hover:bg-error-container hover:text-error disabled:opacity-50"
-                      title="Remove rule"
-                      aria-label="Remove rule"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+      {policyUnavailable ? (
+        <section className="rounded-xl border border-error/40 bg-surface p-6">
+          <h2 className="flex items-center gap-2 text-sm font-bold text-on-surface">
+            <ShieldCheck className="h-4 w-4 text-error" />
+            The field policy could not be read
+          </h2>
+          <p className="mt-2 text-sm text-on-surface-variant">
+            {error instanceof Error ? error.message : 'The policy request failed.'} Nothing here is shown as allowed or
+            denied, because an empty grid would read as &ldquo;nothing is restricted&rdquo; when the truth is that the
+            policy is unknown.
+          </p>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="mt-4 inline-flex items-center rounded-lg border border-outline-variant px-4 py-2 text-sm font-bold text-on-surface"
+          >
+            Try again
+          </button>
+        </section>
+      ) : isLoading ? (
+        <section className="rounded-xl border border-outline-variant bg-surface p-6 text-sm text-on-surface-variant">
+          Reading the field policy…
+        </section>
+      ) : byField.length === 0 ? (
+        <section className="rounded-xl border border-outline-variant bg-surface p-8 text-center">
+          <ShieldCheck className="mx-auto h-8 w-8 text-outline" />
+          <h2 className="mt-3 text-sm font-bold text-on-surface">No field rules for this module</h2>
+          <p className="mx-auto mt-1 max-w-md text-sm text-on-surface-variant">
+            Every field on {MODULES.find((m) => m.key === module)?.label.toLowerCase()} is readable and editable by every
+            role. Add a rule above to restrict one.
+          </p>
+        </section>
+      ) : (
+        <section className="space-y-3">
+          {byField.map(([fieldName, fieldRows]) => (
+            <article key={fieldName} className="overflow-hidden rounded-xl border border-outline-variant bg-surface">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-outline-variant bg-surface-container-low px-4 py-2">
+                <p className="text-sm font-bold text-on-surface">{fieldName}</p>
+                <p className="text-xs text-on-surface-variant">
+                  {fieldRows.length} {fieldRows.length === 1 ? 'role rule' : 'role rules'}
+                </p>
+              </div>
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-start text-xs uppercase text-on-surface-variant">
+                    <th className="px-4 py-2 text-start font-semibold">Role</th>
+                    <th className="px-4 py-2 text-start font-semibold">Read</th>
+                    <th className="px-4 py-2 text-start font-semibold">Edit</th>
+                    <th className="px-4 py-2 text-end font-semibold">Rule</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {fieldRows.map((row) => (
+                    <tr key={row.id} className="border-t border-outline-variant">
+                      <td className="px-4 py-2 text-on-surface">{row.roleName}</td>
+                      <td className="px-4 py-2">
+                        <button
+                          type="button"
+                          onClick={() => flip(row, { canRead: !row.canRead })}
+                          aria-pressed={row.canRead}
+                          className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold ${
+                            row.canRead
+                              ? 'bg-success-container text-on-success-container'
+                              : 'bg-error-container text-on-error-container'
+                          }`}
+                        >
+                          {row.canRead ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                          {row.canRead ? 'Can read' : 'Cannot read'}
+                        </button>
+                      </td>
+                      <td className="px-4 py-2">
+                        <button
+                          type="button"
+                          onClick={() => flip(row, { canEdit: !row.canEdit })}
+                          aria-pressed={row.canEdit}
+                          className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold ${
+                            row.canEdit
+                              ? 'bg-success-container text-on-success-container'
+                              : 'bg-error-container text-on-error-container'
+                          }`}
+                        >
+                          {row.canEdit ? <Pencil className="h-3.5 w-3.5" /> : <PencilOff className="h-3.5 w-3.5" />}
+                          {row.canEdit ? 'Can edit' : 'Cannot edit'}
+                        </button>
+                      </td>
+                      <td className="px-4 py-2 text-end">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            remove.mutate(row.id, {
+                              onSuccess: () => notify.success(`${fieldName} is open to ${row.roleName} again`),
+                              onError: (err) => notify.error(err.message || 'The rule was not removed'),
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-md border border-outline-variant px-2 py-1 text-xs font-semibold text-on-surface-variant hover:bg-surface-container-high"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Remove
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </article>
+          ))}
+          <p className="text-xs text-on-surface-variant">
+            Removing a rule returns that field to the default: readable and editable by that role.
+          </p>
+        </section>
+      )}
     </div>
   );
 }

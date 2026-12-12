@@ -93,7 +93,12 @@ DECLARE
     -- blueprint-service: the SLA breach scan
     'BlueprintRecordState', 'BlueprintTransition',
     -- approval-service: the escalation sweep
-    'ApprovalRequest', 'ApprovalStep'
+    'ApprovalRequest', 'ApprovalStep',
+    -- comm-service: the outbox drain and the sequence-step advance. Both read
+    -- only to find WHICH tenants have work (`groupBy tenantId`); every row they
+    -- then touch is written tenant by tenant through the scoped client, so
+    -- SELECT is the whole of their reach.
+    'CommOutbox', 'SequenceEnrollment'
   ];
   -- Column-scoped UPDATE, as JSON rather than text[][] because the rows are not
   -- the same length and Postgres rejects a ragged multidimensional array literal.

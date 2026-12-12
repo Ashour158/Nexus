@@ -35,11 +35,6 @@
       "reason": "Uses createTenantPrismaExtension only, so its scoping is a WHERE clause the database cannot check.",
       "converting": "Swap the extension for createTenantScopedClient and seed the preHandler. 6 files, 13 routes, 1 consumer."
     },
-    "comm-service": {
-      "class": "B",
-      "reason": "Carries both mechanisms and does seed the request scope (A3 passes), but two consumer files bind no tenant, so inbound channel events are processed with no scope at all.",
-      "converting": "Delete the extension, keep the scoped client, and bind the gdpr and trigger consumers with runInTenantScope. 19 files, 2 consumers, 2 sweeps, 1 raw-query file."
-    },
     "crm-service": {
       "class": "B",
       "reason": "Carries both mechanisms and does not seed the request scope: the gate fails it on A1, A3 and A4, with 4 consumers binding no tenant. It is the largest service at 87 files and holds accounts, contacts, deals and activities, so a wrong answer here is the most visible one.",

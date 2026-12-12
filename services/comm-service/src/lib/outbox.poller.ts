@@ -1,5 +1,5 @@
-import { runCrossTenant } from '@nexus/service-utils/prisma-tenant';
-import type { CommPrisma } from '../prisma.js';
+import { createCrossTenantClient } from '@nexus/service-utils/cross-tenant';
+import type { PrismaClient } from '../../../../node_modules/.prisma/comm-client/index.js';
 import type { createOutboxService } from '../services/outbox.service.js';
 
 /**
@@ -31,10 +31,14 @@ export interface OutboxPoller {
   runOnce(): Promise<number>;
 }
 
-async function findQueuedTenants(prisma: CommPrisma): Promise<string[]> {
-  // No tenant is set in ALS here (poller runs outside a request), so the tenant
-  // extension passes through and this reads across all tenants.
-  const rows = await (prisma as any).commOutbox.groupBy({
+const SWEEP_PURPOSE = 'comm email outbox drain spans all tenants';
+
+async function findQueuedTenants(prisma: any): Promise<string[]> {
+  // The sweeper client: `nexus_sweeper` with a permissive policy on CommOutbox
+  // only. This is the one query in the service that must see every tenant, and
+  // the declaration below is what says so out loud. The per-tenant sends after
+  // it go through the tenant-scoped client, tenant by tenant.
+  const rows = await prisma.commOutbox.groupBy({
     by: ['tenantId'],
     where: { status: 'QUEUED' },
     _count: { _all: true },
@@ -43,12 +47,19 @@ async function findQueuedTenants(prisma: CommPrisma): Promise<string[]> {
   return rows.map((r: { tenantId: string }) => r.tenantId);
 }
 
-export function startOutboxPoller(
-  prisma: CommPrisma,
+export async function startOutboxPoller(
+  createClient: () => PrismaClient,
   outbox: ReturnType<typeof createOutboxService>,
   log: { info: (...a: unknown[]) => void; warn: (...a: unknown[]) => void },
   opts: { intervalMs?: number } = {}
-): OutboxPoller {
+): Promise<OutboxPoller> {
+  // One accessor, one declared list. This refuses to start if SWEEPER_DATABASE_URL
+  // is unset, if the role it authenticates as is not nexus_sweeper, or if the
+  // grant below is missing - rather than breaching nothing at three in the morning.
+  const sweeper = await createCrossTenantClient(createClient, {
+    purpose: SWEEP_PURPOSE,
+    tables: [{ table: 'CommOutbox', privileges: ['SELECT'] }],
+  });
   const intervalMs =
     opts.intervalMs ?? Number(process.env.OUTBOX_POLL_MS ?? DEFAULT_INTERVAL_MS);
 
@@ -59,7 +70,7 @@ export function startOutboxPoller(
     running = true;
     let sent = 0;
     try {
-      const tenants = await findQueuedTenants(prisma);
+      const tenants = await findQueuedTenants(sweeper);
       for (const tenantId of tenants) {
         try {
           const result = await outbox.processQueue(tenantId);
@@ -80,7 +91,7 @@ export function startOutboxPoller(
   };
 
   const timer = setInterval(() => {
-    void runCrossTenant('comm email outbox drain spans all tenants', runOnce);
+    void runOnce();
   }, intervalMs);
   if (typeof timer.unref === 'function') timer.unref();
 

@@ -1,10 +1,11 @@
 import { NexusConsumer } from '@nexus/kafka';
 import type { CommPrisma } from '../prisma.js';
+import { onTenantEvent } from './tenant-bound.js';
 
 export async function startGdprConsumer(prisma: CommPrisma): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('comm-gdpr-group');
 
-  consumer.on('gdpr.erasure.requested', async (event) => {
+  onTenantEvent(consumer, 'gdpr.erasure.requested', async (event) => {
     const payload = (event.payload ?? {}) as {
       tenantId?: string;
       subjectEmail?: string;

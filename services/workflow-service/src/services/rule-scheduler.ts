@@ -2,6 +2,7 @@ import type { NexusProducer } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
 import { createAutomationRulesService, type AutomationRulesService } from './automation-rules.service.js';
 import { nextRunAtFor, readScheduleConfig } from './rule-schedule.js';
+import { runInTenantScope } from '@nexus/service-utils';
 
 /**
  * Recurring-schedule rule scheduler.
@@ -33,6 +34,16 @@ type Logger = { warn: (obj: unknown, msg?: string) => void; info?: (obj: unknown
 export interface ScheduleTickDeps {
   prisma: WorkflowPrisma;
   rules: Pick<AutomationRulesService, 'runScheduledFiring'>;
+  /**
+   * The client the two candidate reads below go through.
+   *
+   * "Which schedule rules are unarmed, and which are due" is a cross-tenant
+   * question, and this tick has no tenant bound: read as the application role it
+   * matches nothing and returns 0 rows without raising, so no rule ever fired and the
+   * scheduler reported success. SELECT only; every claim and every run happens inside
+   * the rule's own tenant on the scoped client.
+   */
+  sweep: WorkflowPrisma;
   logger?: Logger;
   now?: Date;
 }
@@ -40,30 +51,32 @@ export interface ScheduleTickDeps {
 /** Arm `nextRunAt` for schedule rules that do not have one yet. */
 async function seedScheduleRules(deps: ScheduleTickDeps, now: Date): Promise<number> {
   const { prisma } = deps;
-  const unarmed = await prisma.automationRule.findMany({
+  const unarmed = await deps.sweep.automationRule.findMany({
     where: { triggerType: 'schedule', isActive: true, nextRunAt: null },
-    select: { id: true, triggerConfig: true },
+    select: { id: true, tenantId: true, triggerConfig: true },
     take: 200,
   });
   let seeded = 0;
   for (const rule of unarmed) {
-    const parsed = readScheduleConfig(rule.triggerConfig);
-    if (!parsed.ok) {
-      deps.logger?.warn({ ruleId: rule.id, error: parsed.error }, 'Schedule rule has no usable schedule; not armed');
-      continue;
-    }
-    const next = nextRunAtFor(parsed.schedule, now);
-    if (!next) {
-      deps.logger?.warn({ ruleId: rule.id }, 'Schedule never fires; not armed');
-      continue;
-    }
-    // Claim the arming: only set nextRunAt if it is still null.
-    const claim = await prisma.automationRule.updateMany({
-      where: { id: rule.id, nextRunAt: null },
-      data: { nextRunAt: next },
-    });
-    seeded += claim.count;
-  }
+        await runInTenantScope({ tenantId: rule.tenantId }, async () => {
+      const parsed = readScheduleConfig(rule.triggerConfig);
+      if (!parsed.ok) {
+        deps.logger?.warn({ ruleId: rule.id, error: parsed.error }, 'Schedule rule has no usable schedule; not armed');
+        return;
+      }
+      const next = nextRunAtFor(parsed.schedule, now);
+      if (!next) {
+        deps.logger?.warn({ ruleId: rule.id }, 'Schedule never fires; not armed');
+        return;
+      }
+      // Claim the arming: only set nextRunAt if it is still null.
+      const claim = await prisma.automationRule.updateMany({
+        where: { id: rule.id, nextRunAt: null },
+        data: { nextRunAt: next },
+      });
+      seeded += claim.count;
+          });
+      }
   return seeded;
 }
 
@@ -83,7 +96,7 @@ export async function runScheduleTick(deps: ScheduleTickDeps): Promise<ScheduleT
 
   let due: Array<{ id: string; tenantId: string; triggerConfig: unknown; nextRunAt: Date | null; isActive: boolean }>;
   try {
-    due = await deps.prisma.automationRule.findMany({
+    due = await deps.sweep.automationRule.findMany({
       where: { triggerType: 'schedule', isActive: true, nextRunAt: { lte: now } },
       select: { id: true, tenantId: true, triggerConfig: true, nextRunAt: true, isActive: true },
       take: 100,
@@ -94,48 +107,50 @@ export async function runScheduleTick(deps: ScheduleTickDeps): Promise<ScheduleT
   }
 
   for (const rule of due) {
-    const parsed = readScheduleConfig(rule.triggerConfig);
-    if (!parsed.ok || !rule.nextRunAt) {
-      result.skipped++;
-      continue;
-    }
-    const upcoming = nextRunAtFor(parsed.schedule, now);
-    if (!upcoming) {
-      result.skipped++;
-      deps.logger?.warn({ ruleId: rule.id }, 'Schedule no longer produces a fire time; skipping');
-      continue;
-    }
+        await runInTenantScope({ tenantId: rule.tenantId }, async () => {
+      const parsed = readScheduleConfig(rule.triggerConfig);
+      if (!parsed.ok || !rule.nextRunAt) {
+        result.skipped++;
+        return;
+      }
+      const upcoming = nextRunAtFor(parsed.schedule, now);
+      if (!upcoming) {
+        result.skipped++;
+        deps.logger?.warn({ ruleId: rule.id }, 'Schedule no longer produces a fire time; skipping');
+        return;
+      }
 
-    // Read the occurrence BEFORE claiming it: the claim advances nextRunAt, and the
-    // run we fire has to be the occurrence we actually claimed.
-    const scheduledFor = rule.nextRunAt;
+      // Read the occurrence BEFORE claiming it: the claim advances nextRunAt, and the
+      // run we fire has to be the occurrence we actually claimed.
+      const scheduledFor = rule.nextRunAt;
 
-    // Claim this occurrence. Whoever wins advances nextRunAt; everyone else sees
-    // count 0 and leaves it alone.
-    let claim: { count: number };
-    try {
-      claim = await deps.prisma.automationRule.updateMany({
-        where: { id: rule.id, nextRunAt: scheduledFor },
-        data: { nextRunAt: upcoming, lastRunAt: now },
-      });
-    } catch (err) {
-      deps.logger?.warn({ err, ruleId: rule.id }, 'Claiming a scheduled occurrence failed');
-      continue;
-    }
-    if (claim.count === 0) {
-      result.skipped++;
-      continue;
-    }
+      // Claim this occurrence. Whoever wins advances nextRunAt; everyone else sees
+      // count 0 and leaves it alone.
+      let claim: { count: number };
+      try {
+        claim = await deps.prisma.automationRule.updateMany({
+          where: { id: rule.id, nextRunAt: scheduledFor },
+          data: { nextRunAt: upcoming, lastRunAt: now },
+        });
+      } catch (err) {
+        deps.logger?.warn({ err, ruleId: rule.id }, 'Claiming a scheduled occurrence failed');
+        return;
+      }
+      if (claim.count === 0) {
+        result.skipped++;
+        return;
+      }
 
-    try {
-      const outcome = await deps.rules.runScheduledFiring(rule.tenantId, rule.id, scheduledFor);
-      if (outcome.fired) result.fired++;
-      else result.skipped++;
-    } catch (err) {
-      result.failed++;
-      deps.logger?.warn({ err, ruleId: rule.id }, 'Scheduled rule firing failed');
-    }
-  }
+      try {
+        const outcome = await deps.rules.runScheduledFiring(rule.tenantId, rule.id, scheduledFor);
+        if (outcome.fired) result.fired++;
+        else result.skipped++;
+      } catch (err) {
+        result.failed++;
+        deps.logger?.warn({ err, ruleId: rule.id }, 'Scheduled rule firing failed');
+      }
+          });
+      }
 
   return result;
 }
@@ -147,6 +162,7 @@ export async function runScheduleTick(deps: ScheduleTickDeps): Promise<ScheduleT
  */
 export function startRuleScheduler(
   prisma: WorkflowPrisma,
+  sweep: WorkflowPrisma,
   producer: NexusProducer,
   logger: Logger,
   intervalMs = Number(process.env.WORKFLOW_RULE_SCHEDULE_TICK_MS ?? '30000')
@@ -159,7 +175,7 @@ export function startRuleScheduler(
     if (running) return;
     running = true;
     try {
-      const result = await runScheduleTick({ prisma, rules, logger });
+      const result = await runScheduleTick({ prisma, sweep, rules, logger });
       if (result.fired > 0 || result.failed > 0) {
         logger.info?.({ ...result }, 'Scheduled rules processed');
       }

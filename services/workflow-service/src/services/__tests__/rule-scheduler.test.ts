@@ -48,6 +48,10 @@ function makePrisma(rules: Array<Record<string, any>>) {
 function deps(prisma: ReturnType<typeof makePrisma>, now: Date, rules?: Partial<ScheduleTickDeps['rules']>): ScheduleTickDeps {
   return {
     prisma: prisma as never,
+    // The candidate reads go through the sweeper; the tick's own claims run on the
+    // scoped client. The double answers both, because the test is about the claim
+    // arithmetic rather than about which client served the read.
+    sweep: prisma as never,
     now,
     rules: { runScheduledFiring: vi.fn(async () => ({ fired: true, status: 'SUCCESS' })), ...rules },
     logger: { warn: vi.fn(), info: vi.fn() },

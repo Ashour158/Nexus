@@ -23,6 +23,7 @@ import {
   parseSteps,
   type JourneyStep,
 } from '../engine/journey-steps.js';
+import { runInTenantScope } from '@nexus/service-utils';
 
 const JOURNEY_TOPIC = 'nexus.automation.workflows';
 
@@ -220,6 +221,7 @@ async function complete(
  */
 export function startJourneyScheduler(
   prisma: WorkflowPrisma,
+  sweep: WorkflowPrisma,
   producer: NexusProducer,
   logger: Logger,
   intervalMs = Number(process.env.JOURNEY_SCHEDULE_TICK_MS ?? '30000')
@@ -233,30 +235,36 @@ export function startJourneyScheduler(
     running = true;
     try {
       const now = new Date();
-      const due = await prisma.commandJourneyEnrollment.findMany({
+      // Due enrollments across every tenant: a cross-tenant question this tick
+      // cannot answer as the application role, which reads nothing without a tenant
+      // bound. The candidate read is the sweeper's (SELECT only); the claim and the
+      // advance below run inside the enrollment's own tenant.
+      const due = await sweep.commandJourneyEnrollment.findMany({
         where: {
           status: 'ACTIVE',
           resumeAt: { lte: now },
         },
-        select: { id: true, resumeAt: true },
+        select: { id: true, tenantId: true, resumeAt: true },
         take: Number.isFinite(batchSize) && batchSize > 0 ? batchSize : 50,
       });
 
       for (const e of due) {
-        // Idempotent claim: push resumeAt forward only if it still equals the
-        // value we read. Whoever wins the claim advances the enrollment. This
-        // guards against overlapping ticks and multiple service instances.
-        const claim = await prisma.commandJourneyEnrollment.updateMany({
-          where: { id: e.id, status: 'ACTIVE', resumeAt: e.resumeAt },
-          data: { resumeAt: new Date(now.getTime() + tickMs) },
-        });
-        if (claim.count === 0) continue; // lost the race
+        await runInTenantScope({ tenantId: e.tenantId }, async () => {
+          // Idempotent claim: push resumeAt forward only if it still equals the
+          // value we read. Whoever wins the claim advances the enrollment. This
+          // guards against overlapping ticks and multiple service instances.
+          const claim = await prisma.commandJourneyEnrollment.updateMany({
+            where: { id: e.id, status: 'ACTIVE', resumeAt: e.resumeAt },
+            data: { resumeAt: new Date(now.getTime() + tickMs) },
+          });
+          if (claim.count === 0) return; // lost the race; another instance claimed it
 
-        try {
-          await advanceEnrollment(prisma, producer, e.id, logger);
-        } catch (err) {
-          logger.warn({ err, enrollmentId: e.id }, 'Journey advance failed');
-        }
+          try {
+            await advanceEnrollment(prisma, producer, e.id, logger);
+          } catch (err) {
+            logger.warn({ err, enrollmentId: e.id }, 'Journey advance failed');
+          }
+        });
       }
     } catch (err) {
       logger.warn({ err }, 'Journey scheduler tick failed');

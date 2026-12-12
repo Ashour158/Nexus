@@ -14,7 +14,8 @@ import { NexusProducer } from '@nexus/kafka';
 import { PrismaClient } from '../../../node_modules/.prisma/workflow-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
 import { createWorkflowPrisma } from './prisma.js';
-import { createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
+import { createWorkflowSweeper } from './lib/tenant-sweep.js';
+import { createTenantScopedClient, enterTenantScope, runInTenantScope } from '@nexus/service-utils';
 import { registerRoutes } from './routes/index.js';
 import { startTriggerConsumer } from './consumers/trigger.consumer.js';
 import { startAutomationConsumer } from './consumers/automation.consumer.js';
@@ -56,6 +57,7 @@ const prisma = createWorkflowPrisma();
  * that would silently read nothing.
  */
 const scopedPrisma = createTenantScopedClient(prisma as any);
+
 const producer = new NexusProducer('workflow-service');
 
 const env = requireEnv(['DATABASE_URL', 'JWT_SECRET']);
@@ -102,6 +104,17 @@ await app.register(rateLimit, {
     error: 'RATE_LIMIT_EXCEEDED',
     message: `Too many requests. Retry after ${context.after}.`,
   }),
+});
+
+// The six scheduled sweeps ask cross-tenant questions ("which rules are due",
+// "which executions are paused and due") that no tenant can answer. They read their
+// candidates as nexus_sweeper, which holds SELECT and nothing else, and do every
+// claim inside the row's own tenant on the scoped client. If the sweeper cannot be
+// built the timers still start but the candidate reads fail loudly rather than
+// silently returning nothing, which is what they did before.
+const sweep = await createWorkflowSweeper(app.log as any).catch((err) => {
+  app.log.error({ err }, 'workflow-service: cross-tenant sweeper unavailable (SWEEPER_DATABASE_URL or its grants); scheduled sweeps will NOT run');
+  return null;
 });
 
 // Bind the request's tenant for the RLS session, after the JWT hook has run.
@@ -185,18 +198,25 @@ const executions = createExecutionsService(scopedPrisma as any, producer);
 
 // Resume any PAUSED executions whose resumeAt has passed (poll every 30 s)
 setInterval(async () => {
+  if (!sweep) return;
   try {
-    const due = await prisma.workflowExecution.findMany({
+    // Which paused executions are due is a cross-tenant question. Read as the
+    // application role with no tenant bound this returned 0 rows without raising, so
+    // nothing was ever resumed and the poller reported success every 30 seconds. The
+    // candidate read is the sweeper's; each resume runs inside its own tenant.
+    const due = await sweep.workflowExecution.findMany({
       where: { status: 'PAUSED', resumeAt: { lte: new Date() } },
-      select: { id: true },
+      select: { id: true, tenantId: true },
       take: 50,
     });
     const CONCURRENCY = 5;
     for (let i = 0; i < due.length; i += CONCURRENCY) {
       const batch = due.slice(i, i + CONCURRENCY);
       await Promise.all(
-        batch.map(({ id }: { id: string }) =>
-          executions.runExecution(id).catch((err) => app.log.warn({ err, id }, 'execution resume failed'))
+        batch.map(({ id, tenantId }: { id: string; tenantId: string }) =>
+          runInTenantScope({ tenantId }, () =>
+            executions.runExecution(id).catch((err) => app.log.warn({ err, id }, 'execution resume failed'))
+          )
         )
       );
     }
@@ -208,18 +228,18 @@ setInterval(async () => {
 // Fire recurring-schedule automation rules (triggerType === 'schedule'). Claims
 // each due occurrence atomically, so a restart or a second replica cannot
 // double-run it. Tick interval: WORKFLOW_RULE_SCHEDULE_TICK_MS (default 30 s).
-startRuleScheduler(prisma, producer, app.log);
+startRuleScheduler(prisma, sweep as any, producer, app.log);
 
 // Scan active SLA definitions for breaches (poll every 60 s)
 startSlaScanner(prisma, app.log, 60_000, producer);
 
 // Fire schedule-triggered workflows (trigger === 'schedule') on a timer.
 // Tick interval configurable via WORKFLOW_SCHEDULE_TICK_MS (default 60 s).
-startScheduleTrigger(prisma, producer, app.log);
+startScheduleTrigger(prisma, sweep as any, producer, app.log);
 
 // CommandCenter — advance due journey enrollments (resumeAt <= now) on a timer.
 // Tick interval configurable via JOURNEY_SCHEDULE_TICK_MS (default 30 s).
-startJourneyScheduler(prisma, producer, app.log);
+startJourneyScheduler(prisma, sweep as any, producer, app.log);
 
 // WF-DEPTH — execute due time-delayed / date-relative automation actions
 // (ScheduledAutomationAction rows). Re-checks each rule's criteria at fire time

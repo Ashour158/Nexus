@@ -186,6 +186,9 @@ function a6Wrapped(files) {
 const CROSS_TENANT_CONSTRUCTION_SITES = [
   'services/blueprint-service/src/workers/sla-poller.ts',
   'services/approval-service/src/services/escalation.worker.ts',
+  // workflow-service's scheduled sweeps: SELECT on the candidate tables only, and
+  // every claim happens inside the row's own tenant on the scoped client.
+  'services/workflow-service/src/lib/tenant-sweep.ts',
 ];
 
 function a7ConstructionSites(files) {

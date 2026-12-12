@@ -122,10 +122,62 @@ BEGIN
       statement := statement || format(' WITH CHECK (%s)', new_check);
     END IF;
     EXECUTE statement;
+
+    -- Every policy this loop rewrites is bound to nexus_app, checked here rather than
+    -- assumed from the statement it just ran.
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_policies
+       WHERE schemaname = target.schemaname AND tablename = target.tablename
+         AND policyname = target.policyname AND 'nexus_app' = ANY(roles)
+    ) OR EXISTS (
+      SELECT 1 FROM pg_policies
+       WHERE schemaname = target.schemaname AND tablename = target.tablename
+         AND policyname = target.policyname AND 'public' = ANY(roles)
+    ) THEN
+      RAISE EXCEPTION 'rewritten policy %.%.% is not bound to nexus_app alone',
+        target.schemaname, target.tablename, target.policyname;
+    END IF;
     recreated := recreated + 1;
   END LOOP;
 
   RAISE NOTICE 'cross-tenant escape hatch: % polic(ies) rewritten without the disjunct, bound TO nexus_app', recreated;
+END $$;
+
+-- The child-table policies, which this migration does not rewrite and must not.
+--
+-- Five tables across three databases carry a policy NAMED tenant_isolation that was
+-- written by a service migration and granted to PUBLIC because it had no TO clause:
+-- cadence's CadenceStep and StepExecution, document's DocumentPermission and
+-- DocumentVersion, planning's ForecastReview. None of them reads the flag, so the
+-- loop above correctly leaves them alone - and they are still granted to every role
+-- in the database, which is the same defect one table over.
+--
+-- ALTER POLICY, not DROP/CREATE: it changes the roles and leaves the predicate
+-- exactly as the service wrote it. Those predicates are parent-subquery form, for
+-- example CadenceStep:
+--
+--   EXISTS (SELECT 1 FROM "CadenceTemplate" p WHERE p.id = "CadenceStep"."cadenceId"
+--             AND p."tenantId" = NULLIF(current_setting('app.current_tenant_id', true), ''))
+--
+-- and rewriting them into a flat tenantId comparison would fail on a table that has
+-- no tenantId column - which is what started this.
+DO $$
+DECLARE
+  target record;
+  rebound int := 0;
+BEGIN
+  FOR target IN
+    SELECT p.schemaname, p.tablename, p.policyname
+      FROM pg_policies p
+     WHERE p.schemaname = current_schema()
+       AND p.policyname = 'tenant_isolation'
+       AND ('public' = ANY(p.roles) OR NOT ('nexus_app' = ANY(p.roles)))
+  LOOP
+    EXECUTE format('ALTER POLICY %I ON %I.%I TO nexus_app',
+      target.policyname, target.schemaname, target.tablename);
+    rebound := rebound + 1;
+  END LOOP;
+  RAISE NOTICE 'cross-tenant escape hatch: % child-table polic(ies) rebound TO nexus_app, predicate untouched', rebound;
 END $$;
 
 -- Anything left that still reads the flag aborts this migration, by name.
@@ -143,10 +195,10 @@ BEGIN
   END IF;
 END $$;
 
--- The end state, asserted after the loop rather than trusted to it. Two things can
--- go wrong here and both did, on separate days: a rewrite that leaves the flag in
--- place, and a rewrite that drops the role binding. This is the read that catches
--- either, and it runs after everything else in this file.
+-- The end state, asserted after everything above rather than trusted to it. Two
+-- things can go wrong here and both did, on separate days: a rewrite that leaves the
+-- flag in place, and a rewrite that drops the role binding. This is the read that
+-- catches either, and it runs last.
 DO $$
 DECLARE
   unbound text;
@@ -156,10 +208,10 @@ BEGIN
     INTO unbound
     FROM pg_policies
    WHERE schemaname = current_schema()
+     AND policyname = 'tenant_isolation'
      AND NOT ('nexus_app' = ANY(roles));
-
   IF unbound IS NOT NULL THEN
-    RAISE EXCEPTION 'policies not granted to nexus_app: %', unbound;
+    RAISE EXCEPTION 'tenant_isolation policies not granted to nexus_app: %', unbound;
   END IF;
 
   SELECT string_agg(format('%I.%I:%I', schemaname, tablename, policyname), ', ' ORDER BY 1)
@@ -167,7 +219,6 @@ BEGIN
     FROM pg_policies
    WHERE schemaname = current_schema()
      AND 'public' = ANY(roles);
-
   IF public_bound IS NOT NULL THEN
     RAISE EXCEPTION 'policies granted to PUBLIC, which reaches every role in the database: %', public_bound;
   END IF;

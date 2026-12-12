@@ -37,7 +37,6 @@ import { startTriggerConsumer } from './consumers/trigger.consumer.js';
 import { startGdprConsumer } from './consumers/gdpr.consumer.js';
 import { startSequencePoller } from './lib/sequence.poller.js';
 import { startOutboxPoller } from './lib/outbox.poller.js';
-import './workers/email.worker.js';
 
 startTracing({ serviceName: 'comm-service' });
 const prismaHealth = new PrismaClient({

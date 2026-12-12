@@ -1,14 +1,10 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
-import { createService, startService, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
+import { createService, enterTenantScope, startService, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
 import { registerRoutes } from './routes/index.js';
 import { registerInternalDocumentRoutes } from './routes/internal.routes.js';
 import { registerGraphQL } from './graphql/index.js';
-import { PrismaClient } from '../../../node_modules/.prisma/document-client/index.js';
-import { createTenantPrismaExtension } from '@nexus/service-utils/prisma-tenant';
-import { AsyncLocalStorage } from 'node:async_hooks';
-
-const tenantAls = new AsyncLocalStorage<{ tenantId: string }>();
+import { getPrisma, getPingClient } from './prisma.js';
 
 startTracing({ serviceName: 'document-service' });
 const port = parseInt(process.env.PORT ?? '3016', 10);
@@ -24,21 +20,28 @@ const app = await createService({
   corsOrigins: (process.env.CORS_ORIGINS ?? 'http://localhost:3000').split(',').map((s) => s.trim()),
 });
 
-const prismaBase = new PrismaClient();
-const prisma = prismaBase.$extends(
-  createTenantPrismaExtension(prismaBase as any, {
-    getTenantId: () => tenantAls.getStore()?.tenantId,
-    skipModels: new Set(['DocumentVersion', 'DocumentPermission']),
-  })
-);
+const prisma = getPrisma();
 
-// Bridge Fastify request-context tenantId into Prisma tenant ALS
+/**
+ * Bind the request's tenant for the tenant-bound client.
+ *
+ * This replaces the service-local AsyncLocalStorage that only the removed Prisma
+ * extension read. `requestContext.tenantId` is set from the verified JWT on an
+ * ordinary route and from `x-tenant-id` under the service token on an internal one;
+ * `request.user.tenantId` is the fallback. A request with neither binds nothing and
+ * the client refuses rather than running unscoped.
+ */
 app.addHook('preHandler', async (request) => {
-  const tenantId = (request as any).requestContext?.get('tenantId');
-  if (tenantId) tenantAls.enterWith({ tenantId });
+  const ctx = (request as any).requestContext;
+  const fromContext = ctx?.get?.('tenantId');
+  const user = (request as any).user;
+  const tenantId = typeof fromContext === 'string' && fromContext ? fromContext : user?.tenantId;
+  if (typeof tenantId === 'string' && tenantId) {
+    enterTenantScope({ tenantId, userId: user?.sub ?? ctx?.get?.('userId') });
+  }
 });
 
-registerHealthRoutes(app, 'document-service', [() => checkDatabase(prismaBase)]);
+registerHealthRoutes(app, 'document-service', [() => checkDatabase(getPingClient() as any)]);
 
 await registerRoutes(app, prisma as unknown as Parameters<typeof registerRoutes>[1]);
 await registerInternalDocumentRoutes(app);

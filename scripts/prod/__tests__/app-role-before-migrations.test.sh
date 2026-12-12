@@ -58,6 +58,56 @@ for script in "$REPO/scripts/prod/migrate.sh" "$REPO/scripts/migrate-all.sh"; do
   fi
 done
 
+echo "== the role install reaches the database from where it runs"
+# The first version of the deploy fix asserted only line order, and the command
+# it ordered could not reach a database: it used the service URL, whose host is
+# the compose service name `postgres`, on the host, where that name does not
+# resolve. Every service then failed with 'could not translate host name'. So the
+# assertion here is about the URL the script actually builds, taken from the
+# script rather than re-typed, evaluated with the same lib.sh the script uses.
+role_line="$(grep -n 'role_url=' "$REPO/scripts/prod/migrate.sh" | head -1 | cut -d: -f1)"
+if [ -z "$role_line" ]; then
+  bad "migrate.sh builds no host-reachable URL for the role install; it must not reuse the service's URL"
+else
+  pass "migrate.sh builds a dedicated role URL (line $role_line)"
+  TMPENV="$(mktemp -d)"
+  printf 'POSTGRES_USER=nexus\nPOSTGRES_PASSWORD=ownerpw\nNEXUS_PG_HOST_PORT=5432\n' > "$TMPENV/env"
+  role_url="$(
+    set -e
+    export NEXUS_ENV_FILE="$TMPENV/env"
+    # shellcheck disable=SC1090
+    . "$REPO/scripts/prod/lib.sh"
+    app_url="postgresql://nexus_app:apppw@postgres:5432/nexus_auth"
+    # The lines that build it, not only the last one: the database name is
+    # assigned on the line before the URL.
+    db_line="$(grep -n 'role_db=' "$REPO/scripts/prod/migrate.sh" | head -1 | cut -d: -f1)"
+    eval "$(sed -n "${db_line},${role_line}p" "$REPO/scripts/prod/migrate.sh" | sed 's/^[[:space:]]*//')"
+    printf '%s' "$role_url"
+  )" || role_url=""
+  rm -rf "$TMPENV"
+  if [ -z "$role_url" ]; then
+    bad "the role URL could not be evaluated from the script's own line"
+  else
+    role_host="$(printf '%s' "$role_url" | sed -E 's#^[a-z]+://[^@]*@##; s#[:/].*$##')"
+    case "$role_host" in
+      postgres|pgbouncer|localhost)
+        bad "the role URL points at '$role_host', which does not resolve from the host the deploy runs on"
+        ;;
+      127.0.0.1|"${NEXUS_TARGET_DB_HOST:-127.0.0.1}")
+        pass "the role URL uses the host-reachable address '$role_host'"
+        ;;
+      *)
+        warn_note="role URL host is '$role_host'; only a host-reachable address works from here"
+        printf '  note %s\n' "$warn_note"
+        ;;
+    esac
+    case "$role_url" in
+      *"/nexus_auth"*) pass "the role URL keeps the service's database name" ;;
+      *) bad "the role URL lost the database name: $role_url" ;;
+    esac
+  fi
+fi
+
 echo "== on a database nobody has deployed to"
 PSQL_URL="${NEXUS_TEST_OWNER_URL:-postgresql://postgres:postgres@127.0.0.1:5432/postgres}"
 if ! command -v psql >/dev/null 2>&1; then

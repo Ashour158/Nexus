@@ -44,7 +44,7 @@ describe('NexusQueue', () => {
   });
 
   it('registers a processor', () => {
-    queue.processJob('send-email', async (job) => {
+    queue.processJob('send-email', async () => {
       return { sent: true };
     });
     expect(mockWorker.on).toHaveBeenCalledWith('failed', expect.any(Function));

@@ -12,7 +12,6 @@ const accountTypes = ['PROSPECT', 'CUSTOMER', 'PARTNER'] as const;
 const leadStatuses = ['NEW', 'ASSIGNED', 'WORKING', 'QUALIFIED', 'CONVERTED'] as const;
 const activityTypes = ['EMAIL', 'CALL', 'MEETING', 'NOTE'] as const;
 const dealStatuses = ['OPEN', 'WON', 'LOST'] as const;
-const productTypes = ['SERVICE', 'PHYSICAL', 'DIGITAL', 'SUBSCRIPTION'] as const;
 const quoteStatuses = ['DRAFT', 'SENT', 'ACCEPTED'] as const;
 const invoiceStatuses = ['DRAFT', 'SENT', 'PAID', 'OVERDUE'] as const;
 const contractStatuses = ['DRAFT', 'ACTIVE', 'EXPIRED'] as const;

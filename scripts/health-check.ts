@@ -2,8 +2,6 @@
 /**
  * Health check script for all services.
  */
-import { readFileSync } from 'node:fs';
-
 const services = [
   { name: 'auth-service', url: 'http://localhost:3000/health' },
   { name: 'crm-service', url: 'http://localhost:3001/health' },

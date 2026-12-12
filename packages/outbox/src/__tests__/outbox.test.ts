@@ -38,7 +38,7 @@ describe('OutboxPublisher', () => {
       { eventType: 'contact.created', tenantId: 't1', aggregateId: '123' }
     );
     expect(mockClient.$executeRawUnsafe).toHaveBeenCalledOnce();
-    const [sql, topic, tenantId, payload, aggregateId, correlationId, headers] = mockClient.$executeRawUnsafe.mock.calls[0];
+    const [sql, topic, tenantId, payload, aggregateId, , headers] = mockClient.$executeRawUnsafe.mock.calls[0];
     expect(topic).toBe(TOPICS.CONTACTS);
     // The tenant goes into the tenantId COLUMN, which is what the row level
     // security policies scope by. Leaving it out is what made the write fail

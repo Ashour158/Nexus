@@ -1,5 +1,5 @@
 import type { NotificationPrisma } from '../prisma.js';
-import { tenantAls } from '../prisma.js';
+import { runInTenantScope } from '@nexus/service-utils';
 import type { Prisma } from '../../../../node_modules/.prisma/notification-client/index.js';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
 
@@ -42,17 +42,17 @@ export interface InAppChannel {
 export function createInAppChannel(prisma: NotificationPrisma, producer?: NexusProducer): InAppChannel {
   return {
     async send(input) {
-      // Seed the tenant ALS for the whole write.
+      // Enter the tenant scope for the whole write.
       //
-      // Every caller is a Kafka consumer, which has no HTTP request context — and
-      // the shared tenant Prisma extension THROWS (TenantContextError) when the
-      // ALS store is empty rather than no-op'ing as prisma.ts's comment assumed.
+      // Every caller is a Kafka consumer, which has no HTTP request context, and
+      // the tenant-bound client refuses a query with no tenant in scope rather
+      // than running it unscoped.
       // The result: every in-app notification write threw, retried 3x, and was
       // dropped. The service looked healthy (9 consumers Stable, lag 0) and had
       // produced ZERO notifications. `input.tenantId` is already required on this
       // interface, so the context is right here — seed it rather than turning
       // enforcement off.
-      return tenantAls.run({ tenantId: input.tenantId }, () => sendInner(input));
+      return runInTenantScope({ tenantId: input.tenantId }, () => sendInner(input));
     },
   };
 

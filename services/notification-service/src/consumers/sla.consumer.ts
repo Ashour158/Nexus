@@ -6,6 +6,7 @@ import type { PushChannel } from '../channels/push.channel.js';
 import type { WhatsAppChannel } from '../channels/whatsapp.channel.js';
 import { renderActionEmail } from '../channels/email.channel.js';
 import type { PreferencesService } from '../services/preferences.service.js';
+import { onTenantEvent } from './tenant-bound.js';
 
 interface OwnerLookup {
   (
@@ -92,7 +93,7 @@ async function fanOutSmsPush(
 export async function startSlaConsumer(deps: SlaConsumerDeps): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('notification-service.sla');
 
-  consumer.on('sla.breached', async (event) => {
+  onTenantEvent(consumer, 'sla.breached', async (event) => {
     const evt = event as { tenantId: string; eventId?: string; payload?: unknown };
     const payload = (evt.payload ?? {}) as SlaBreachedPayload;
     // Without an owner there is no one to notify — skip cleanly.

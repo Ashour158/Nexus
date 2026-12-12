@@ -159,6 +159,67 @@ jobs:
             df -h / 2>&1 || true
           } >> .gate-logs/containers.txt 2>&1 || true
 
+      # The watch fails on a restart. This says whether the rule is describing a
+      # defect or being too strict, from the data rather than from a hypothesis: a
+      # container created minutes ago with one restart is an initialisation that
+      # settled, and one created when compose started with seven restarts is a
+      # loop. Both look identical in `docker compose ps`.
+      - name: Container restart counts and creation times
+        if: always()
+        run: |
+          set -uo pipefail
+          {
+            printf 'service\tcontainer\trestarts\tcreated\tstate\thealth\texit\n'
+            docker compose -p nexus-coldstart -f docker-compose.yml -f docker-compose.prod.yml --profile prod ps -a -q 2>/dev/null \
+              | xargs -r docker inspect 2>/dev/null \
+              | jq -r '.[] | [
+                  (.Config.Labels["com.docker.compose.service"] // "?"),
+                  .Name,
+                  (.RestartCount // 0),
+                  (.Created // "?"),
+                  (.State.Status // "?"),
+                  (.State.Health.Status // "-"),
+                  (.State.ExitCode // 0)
+                ] | @tsv' 2>&1 || true
+          } >> .gate-logs/restarts.txt 2>&1 || true
+
+      # Kafka never appears in the gate's not-ready list, because its healthcheck
+      # is `kafka-topics --list`, which passes the moment the broker answers
+      # whether or not any partition has a leader. In the ebca88e run every
+      # Kafka-backed service logged "no leader for this topic-partition ... in the
+      # middle of a leadership election" while kafka itself reported healthy, so
+      # the broker's own view is dumped here. Without it the question "is the
+      # healthcheck lying or is the broker broken" cannot be answered from CI.
+      - name: Kafka state for the record
+        if: always()
+        run: |
+          set -uo pipefail
+          KC=(docker compose -p nexus-coldstart -f docker-compose.yml -f docker-compose.prod.yml --profile prod)
+          {
+            echo "== broker log, tail 200 =="
+            "${KC[@]}" logs --tail=200 kafka 2>&1 || true
+            echo
+            echo "== topics: partitions, leaders, replicas =="
+            "${KC[@]}" exec -T kafka kafka-topics --bootstrap-server localhost:9092 --describe 2>&1 || true
+            echo
+            echo "== consumer offsets topic =="
+            "${KC[@]}" exec -T kafka kafka-topics --bootstrap-server localhost:9092 --describe --topic __consumer_offsets 2>&1 || true
+            echo
+            echo "== effective broker config, entity-type brokers =="
+            "${KC[@]}" exec -T kafka kafka-configs --bootstrap-server localhost:9092 \
+              --entity-type brokers --entity-name 1 --describe --all 2>&1 || true
+            echo
+            echo "== zookeeper: registered brokers =="
+            "${KC[@]}" exec -T zookeeper zookeeper-shell localhost:2181 ls /brokers/ids 2>&1 || true
+            echo
+            echo "== zookeeper: controller =="
+            "${KC[@]}" exec -T zookeeper zookeeper-shell localhost:2181 get /controller 2>&1 || true
+            echo
+            echo "== kafka environment as configured =="
+            "${KC[@]}" exec -T kafka printenv 2>/dev/null \
+              | grep -E 'KAFKA_(BROKER_ID|OFFSETS_TOPIC|TRANSACTION_STATE|DEFAULT_REPLICATION|NUM_PARTITIONS|MIN_INSYNC|AUTO_CREATE|UNCLEAN)' 2>&1 || true
+          } >> .gate-logs/kafka.txt 2>&1 || true
+
       - name: Upload the gate log
         if: always()
         uses: actions/upload-artifact@v4

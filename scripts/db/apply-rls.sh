@@ -299,7 +299,7 @@ verify_database() {
   local report
   report="$(PGOPTIONS="-c nexus.force_rls=${FORCE_FLAG}" psql "$url" -v ON_ERROR_STOP=1 -tAq -F'|' -c "
     WITH tenant_tables AS (
-      SELECT c.oid, c.relrowsecurity, c.relforcerowsecurity
+      SELECT c.oid, c.relname, c.relrowsecurity, c.relforcerowsecurity
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE c.relkind = 'r' AND n.nspname = 'public'
         AND EXISTS (SELECT 1 FROM information_schema.columns col
@@ -327,14 +327,26 @@ verify_database() {
           AND NOT ('nexus_app' = ANY(roles))),
       (SELECT count(*) FROM pg_policies
         WHERE schemaname = 'public' AND policyname = 'tenant_isolation'
-          AND 'public' = ANY(roles))
+          AND 'public' = ANY(roles)),
+      -- Coverage is a set question, not a count question. Child tables (cadence's
+      -- CadenceStep, document's DocumentVersion, planning's ForecastReview) carry a
+      -- tenant_isolation policy and no tenantId column, because they match through
+      -- their parent. Comparing the policy count to the tenantId-table count called
+      -- those an excess; what actually matters is that no tenant-scoped table is
+      -- without a policy.
+      (SELECT count(*) FROM tenant_tables tt
+        WHERE NOT EXISTS (
+          SELECT 1 FROM pg_policies p
+           WHERE p.schemaname = 'public' AND p.tablename = tt.relname
+             AND p.policyname = 'tenant_isolation'))
   ")" || die "verification query failed on $url"
 
-  local tenant_tables enabled forced policies triggers app_unsafe hatches functions unbound public_bound
-  IFS='|' read -r tenant_tables enabled forced policies triggers app_unsafe hatches functions unbound public_bound <<<"$report"
+  local tenant_tables enabled forced policies triggers app_unsafe hatches functions unbound public_bound uncovered
+  IFS='|' read -r tenant_tables enabled forced policies triggers app_unsafe hatches functions unbound public_bound uncovered <<<"$report"
   info "posture ${posture}: tenant-scoped tables: ${tenant_tables}, policies: ${policies}, RLS enabled: ${enabled}, forced: ${forced}"
   info "audit append-only triggers: ${triggers}, nexus_app privileged: ${app_unsafe}"
   info "policies reading the cross-tenant flag: ${hatches}, nexus_cross_tenant() definitions: ${functions}"
+  info "tenant_isolation policies: ${policies} for ${tenant_tables} tenant-scoped tables (${uncovered} uncovered)"
   info "tenant_isolation bound to nexus_app: $((policies - unbound))/${policies}, granted to PUBLIC: ${public_bound}"
 
   # Asserted in every posture this run installs anything for, including
@@ -393,7 +405,10 @@ verify_database() {
       ;;
     policies|enforced)
       [ "${tenant_tables}" -gt 0 ] || die "no tenant-scoped tables found in public schema (wrong database?)"
-      [ "${policies}" -eq "${tenant_tables}" ] || die "policy coverage mismatch: ${policies} policies for ${tenant_tables} tenant tables"
+      # Every tenant-scoped table has a policy. Extra policies on child tables are
+      # expected and are not a mismatch: they cover rows that inherit their tenant
+      # through a parent, which is a different question with a different predicate.
+      [ "${uncovered}" -eq 0 ] || die "${uncovered} tenant-scoped table(s) carry no tenant_isolation policy"
       [ "${enabled}" -eq "${tenant_tables}" ] || die "RLS not enabled on all ${tenant_tables} tenant tables"
       if [ "$posture" = "enforced" ]; then
         [ "${forced}" -eq "${tenant_tables}" ] || die "posture enforced says FORCE on every tenant table, but only ${forced}/${tenant_tables} are forced"

@@ -112,7 +112,11 @@ IMAGE_TAG_VALUE="$(dotenv_value IMAGE_TAG "$NEXUS_ENV_FILE")"
 
 step "tenant smoke test against $API"
 log "host:   $HOST_NAME"
-log "commit: ${COMMIT_SHA:0:12} on ${COMMIT_BRANCH} (image tag ${IMAGE_TAG_VALUE:-unknown})"
+# The full sha, not an abbreviation: this line is what a person copies when they
+# then pass --tag, and a short sha 404s on every image because CI tags with the
+# full commit sha.
+log "commit: $COMMIT_SHA on $COMMIT_BRANCH"
+log "tag:    ${IMAGE_TAG_VALUE:-unknown} (CI tags images with the full commit sha)"
 log "fixtures: $FIXTURE_A_NAME, $FIXTURE_B_NAME (prefix '$PREFIX'; created once, reused after)"
 
 if [ "$DRY_RUN" -eq 1 ]; then
@@ -497,7 +501,8 @@ fi
 FAILED=$(( CLAIM1_BAD + CLAIM2_BAD ))
 step "summary"
 printf '  host     %s\n' "$HOST_NAME"
-printf '  commit   %s on %s (image tag %s)\n' "${COMMIT_SHA:0:12}" "$COMMIT_BRANCH" "${IMAGE_TAG_VALUE:-unknown}"
+printf '  commit   %s on %s\n' "$COMMIT_SHA" "$COMMIT_BRANCH"
+printf '  tag      %s (CI tags images with the full commit sha)\n' "${IMAGE_TAG_VALUE:-unknown}"
 printf '  endpoint %s\n' "$API"
 printf '  claim 1  product works in the shipped configuration: %s\n' \
   "$( [ "$CLAIM1_BAD" -eq 0 ] && echo 'proven' || echo 'NOT proven' )"

@@ -188,6 +188,71 @@ nexus_owner_db_urls() {
   done <<< "$names"
 }
 
+# ─── Migration services and their datasource variable ───────────────────────
+# One list, shared by scripts/prod/preflight.sh and scripts/prod/secrets-init.sh,
+# so the file a host is built with and the file the deploy demands cannot
+# disagree about which services exist.
+#
+# The filter is the migration manifest's, not the filesystem's: the three
+# decommissioned directories under services/ still carry prisma/migrations and
+# are not in either compose file, so a check that walked the tree asked for
+# datasource URLs for databases no deploy creates.
+#
+# Prints one line per service: "<service> <DATASOURCE_VARIABLE>".
+nexus_migration_service_vars() {
+  local root="${1:-$PWD}" d svc var
+  if [ ! -f "$root/scripts/db/migration-manifest.sh" ]; then
+    fail "the migration manifest is missing from $root/scripts/db, so the set of services to migrate is unknown"
+    return 1
+  fi
+  # shellcheck source=scripts/db/migration-manifest.sh
+  . "$root/scripts/db/migration-manifest.sh"
+  for d in "$root"/services/*/prisma/migrations; do
+    [ -d "$d" ] || continue
+    svc="$(basename "$(dirname "$(dirname "$d")")")"
+    if manifest_reason_for_skip "$svc" >/dev/null 2>&1; then
+      continue
+    fi
+    var="$(sed -n 's/^[[:space:]]*url[[:space:]]*=[[:space:]]*env("\([A-Z0-9_]*\)").*/\1/p' \
+      "$root/services/$svc/prisma/schema.prisma" 2>/dev/null | head -n1)"
+    [ -n "$var" ] || continue
+    printf '%s %s\n' "$svc" "$var"
+  done
+}
+
+# The database a service's datasource variable connects to, read from the compose
+# files the deploy uses (a later file wins). Returns non-zero when it cannot be
+# resolved, so a caller can fail loudly instead of writing a URL that points at a
+# database nobody created. Callers run from the repo root.
+#
+# Some services declare their own prefixed variable in compose and some use the
+# plain DATABASE_URL of their own block, so the service name is required for the
+# fallback: reading a bare DATABASE_URL without the block around it would pick up
+# another service's database.
+nexus_db_name_for_var() {
+  local var="$1" svc="${2:-}" f found db="" block
+  for f in docker-compose.yml docker-compose.prod.yml; do
+    [ -f "$f" ] || continue
+    found="$(sed -n "s/^[[:space:]]*${var}:[[:space:]]*postgresql:\/\/[^[:space:]]*\/\([A-Za-z0-9_]*\).*/\1/p" "$f" | tail -n1)"
+    [ -n "$found" ] && db="$found"
+  done
+  if [ -z "$db" ] && [ -n "$svc" ]; then
+    for f in docker-compose.yml docker-compose.prod.yml; do
+      [ -f "$f" ] || continue
+      block="$(awk -v svc="$svc" '
+        $0 ~ "^  " svc ":$" { inb = 1; next }
+        inb && /^  [A-Za-z0-9_.-]+:$/ { inb = 0 }
+        inb && /^[[:space:]]*DATABASE_URL:/ { print; exit }
+      ' "$f")"
+      [ -n "$block" ] || continue
+      found="$(printf '%s\n' "$block" | sed -n 's/.*postgresql:\/\/[^[:space:]]*\/\([A-Za-z0-9_]*\).*/\1/p' | tail -n1)"
+      [ -n "$found" ] && db="$found"
+    done
+  fi
+  [ -n "$db" ] || return 1
+  printf '%s\n' "$db"
+}
+
 # ─── Runtime settings ───────────────────────────────────────────────────────
 # Operational paths and endpoints live in the runtime dotenv, not in the
 # scripts. Read the handful we need without sourcing the file (sourcing would

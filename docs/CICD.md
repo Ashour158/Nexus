@@ -95,7 +95,7 @@ everything else is a **secret**.
 | `REGISTRY` | secret | — | `ghcr.io` | Container registry host. |
 | `REGISTRY_USER` | secret | — | `github.actor` | Registry username. |
 | `REGISTRY_TOKEN` | secret | — | `GITHUB_TOKEN` | Registry push token (GHCR works with the built-in `GITHUB_TOKEN`). |
-| `GHCR_OWNER` | var | — | `repository_owner` | Image namespace; must match `docker-compose.prod.yml`. |
+| `GHCR_OWNER` | not read | — | derived from `repository_owner` | **No workflow reads this.** A deploy reads it from the host's runtime dotenv (`/etc/nexus/prod.env`), where `scripts/prod/secrets-init.sh` writes it from the clone's git remote; every image reference in `docker-compose.prod.yml` is built from it. The Actions image jobs derive their namespace from `github.repository_owner` (lowercased) instead. If you set it in both places they must be the same value; the host dotenv is what a deploy uses. |
 | `DEPLOY_PATH` | secret | — | `$NEXUS_DIR` | Compose project path on the host. |
 | `APP_URL` | secret | — | (blank) | Public URL used for the deployment status link. |
 
@@ -116,6 +116,15 @@ fails a repo that hasn't been wired up. The existing `deploy.yml`/
 `deploy-staging.yml` also reference secrets only (never hardcoded); with none
 set the SSH step simply can't connect. Image tags are validated against
 `[!A-Za-z0-9._-]` before use to prevent injection.
+
+**The image tag is a full 40-character lowercase commit sha, not a short one.**
+CI tags every image with `${{ github.sha }}`, and nothing else is in the registry
+under that tag, so `IMAGE_TAG` (or `--tag`) must be the whole sha: `723ec7f3a2d638858076b0c14f1d7ef5d5d34ada`,
+not `723ec7f`. The character check above only rejects unsafe characters, so a
+short sha passes it and then 404s on every image; that pull failure reads as "CI
+has not built this commit" or "the host is not logged in", and the mistake is
+the tag. `scripts/prod/preflight.sh` refuses any tag that is not a full sha and
+says so by name.
 
 ## Branch → environment mapping
 

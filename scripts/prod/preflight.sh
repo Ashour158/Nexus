@@ -208,21 +208,26 @@ check_env_file() {
   # here. Without it the migrate step fails after the pre-deploy snapshot has
   # already run; catching it in preflight keeps a broken config from touching
   # the host at all.
-  local svc var missing_ds="" d
-  for d in "$root"/services/*/prisma/migrations; do
-    [ -d "$d" ] || continue
-    svc="$(basename "$(dirname "$(dirname "$d")")")"
-    var="$(sed -n 's/^[[:space:]]*url[[:space:]]*=[[:space:]]*env("\([A-Z0-9_]*\)").*/\1/p' "$root/services/$svc/prisma/schema.prisma" 2>/dev/null | head -n1)"
-    [ -n "$var" ] || continue
+  #
+  # The list comes from nexus_migration_service_vars, the same one migrate.sh
+  # walks, so this check cannot demand a URL for a database the deploy does not
+  # create. It used to walk every services/ directory with migrations, which
+  # counted the three decommissioned ones and asked for 33 URLs for 30 services.
+  local svc var missing_ds="" ds_count=0
+  while read -r svc var; do
+    [ -n "$svc" ] || continue
+    ds_count=$((ds_count + 1))
     if is_placeholder "$(dotenv_value "$var" "$NEXUS_ENV_FILE")"; then
       missing_ds="$missing_ds $svc:$var"
     fi
-  done
+  done < <(nexus_migration_service_vars "$root")
   if [ -n "$missing_ds" ]; then
     mark_fail "runtime dotenv has no datasource URL for:$missing_ds
-       every service with committed migrations needs its <SERVICE>_DATABASE_URL; scripts/prod/secrets-init.sh writes them all"
+       every service in the stack that has committed migrations needs its <SERVICE>_DATABASE_URL; scripts/prod/secrets-init.sh writes them all"
+  elif [ "$ds_count" -eq 0 ]; then
+    mark_fail "resolved no migration services from the tree, so this check proved nothing; the migration manifest and services/ disagree"
   else
-    ok "every migration service has a datasource URL"
+    ok "every migration service has a datasource URL ($ds_count services)"
   fi
 
   # Row-level security only applies to a non-owner. If the services still
@@ -253,12 +258,22 @@ check_env_file() {
   if is_placeholder "$app_pw"; then
     mark_fail "POSTGRES_APP_PASSWORD is not set; every service authenticates as $app_user and would have no usable password"
   fi
-  posture="${NEXUS_RLS_POSTURE:-off}"
+  # Three different operator mistakes, three different messages. An unset
+  # posture used to be read as 'off' and warned about, which meant a host built
+  # by a generator that never wrote the key reached the posture gate with no
+  # indication that the launch posture had never been chosen.
+  posture="$(dotenv_value NEXUS_RLS_POSTURE "$NEXUS_ENV_FILE")"
   case "$posture" in
-    off)
-      mark_warn "tenant isolation posture is 'off' (NEXUS_RLS_POSTURE): the deploy installs no policies and does not create $app_user, so it will stop at the posture gate. Set role-only to create the role without the policies"
+    "")
+      mark_fail "NEXUS_RLS_POSTURE is not set in $NEXUS_ENV_FILE, so this host has no declared tenant-isolation posture. The launch requires 'policies': every table with a tenantId column gets a tenant policy and the non-owner application role is bound by it, which is the only posture in which the database enforces tenant isolation. Use 'enforced' to extend the same policies to the table owner as well. 'role-only' creates the application role and installs no policies, and 'off' installs nothing at all."
       ;;
-    role-only|policies|enforced)
+    off)
+      mark_fail "tenant isolation posture is 'off' (NEXUS_RLS_POSTURE), which installs no policies and does not create $app_user: the deploy stops at the posture gate, and a stack that did start would enforce nothing in the database. The launch requires 'policies'. If this is deliberate, say so by choosing 'role-only' for a throwaway host; 'off' is not a posture this launch can deploy at."
+      ;;
+    role-only)
+      mark_warn "tenant isolation posture is 'role-only' (NEXUS_RLS_POSTURE): $app_user is created and no policies are installed, so the database enforces no tenant isolation on this release and isolation rests on application code alone. The launch requires 'policies'."
+      ;;
+    policies|enforced)
       ok "tenant isolation posture: $posture (NEXUS_RLS_POSTURE)"
       ;;
     *)
@@ -368,6 +383,16 @@ check_images() {
 
   [ -n "$TAG" ] || { mark_fail "no image tag to check"; return; }
   assert_safe_tag "$TAG" 2>/dev/null || { mark_fail "unsafe image tag: $TAG"; return; }
+  # assert_safe_tag only rejects characters, so a short sha passes it and then
+  # 404s on every image. That failure reads as "CI has not built this commit yet"
+  # or "the host is not logged in", which sends an operator to look at CI and at
+  # the registry login while the mistake is the eight characters they typed.
+  # CI tags every image with the full 40-character commit sha; nothing else is
+  # in the registry under that tag.
+  if ! printf '%s' "$TAG" | grep -qE '^[0-9a-f]{40}$'; then
+    mark_fail "image tag '$TAG' is not a full 40-character lowercase commit sha (it is ${#TAG} characters). CI tags every image with the full commit sha, so a short sha or a branch name 404s on every image, and that pull failure reads as 'CI has not built this commit' when the mistake is the tag. Pass the full sha: --tag \$(git rev-parse HEAD)"
+    return
+  fi
 
   local images missing="" checked=0 first_err=""
   images="$(nexus_compose config 2>/dev/null \
@@ -505,14 +530,34 @@ check_alert_routing() {
 # ─── 8c. Tenant isolation posture ───────────────────────────────────────────
 check_tenant_isolation_posture() {
   step "tenant isolation posture"
+  local posture
+  posture="$(dotenv_value NEXUS_RLS_POSTURE "$NEXUS_ENV_FILE")"
   if [ "${NEXUS_APPLY_RLS:-0}" = "1" ]; then
     mark_warn "NEXUS_APPLY_RLS=1: this deploy will install row-level security, but the application does not set app.current_tenant_id yet, so every read will return nothing and every write will be rejected"
     return
   fi
-  ok "row-level security will NOT be installed by this deploy (the agreed first-deploy posture)"
-  log "  services connect as the owner role, a SUPERUSER, so there is no database-level"
-  log "  isolation on this release; tenant isolation rests on application code alone, and"
-  log "  the tenant smoke test reports that as a finding rather than a pass."
+  case "$posture" in
+    policies|enforced)
+      ok "this deploy installs the tenant policies at posture '$posture' and reconciles the installed catalog against it before the stack starts"
+      ;;
+    role-only)
+      mark_warn "posture 'role-only': the non-owner application role is created and no tenant policies are installed, so the database does not enforce tenant isolation on this release"
+      ;;
+    *)
+      # Unset is reported by the runtime dotenv check above, which fails there
+      # with the actionable message; this step does not repeat it at a weaker
+      # severity, because two verdicts on one fact is how a reader learns to
+      # discount both.
+      log "  NEXUS_RLS_POSTURE is ${posture:-unset}; no tenant policies are installed on this release"
+      ;;
+  esac
+  # The mechanism, stated correctly: every service authenticates as the non-owner
+  # application role, which is exactly what lets a policy bind it. An earlier
+  # version of these lines said the services connect as the owner, a SUPERUSER,
+  # which is both wrong and the opposite of the check above that fails the run if
+  # any service URL names the owner.
+  log "  services connect as the non-owner application role, not the table owner, which is"
+  log "  what lets a tenant policy bind them; whether one is installed is the posture above."
 }
 
 # ─── 8d. blueprint-service is a hard precondition ───────────────────────────

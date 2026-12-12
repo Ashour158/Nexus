@@ -388,7 +388,10 @@ jobs:
           # a non-owner, and so does the isolation probe below. `enforced` would
           # add FORCE, which binds only the table owner, and no service is the
           # owner.
-          scripts/db/apply-rls.sh --skip-role --posture policies \
+          # No --skip-role: a posture that binds every policy TO nexus_app requires
+          # that role to exist, so the script now refuses the combination rather than
+          # installing policies that name a role nobody created.
+          scripts/db/apply-rls.sh --posture policies \
             --database "postgresql://postgres:postgres@127.0.0.1:5432/nexus_auth"
           # Assert the catalog directly, before any test runs. A policy on a
           # table with RLS off is decoration, and that is exactly what the auth

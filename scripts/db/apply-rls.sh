@@ -124,6 +124,18 @@ if [ "$SKIP_ROLE" -eq 1 ] && [ "$DEFAULT_POSTURE" = "role-only" ]; then
   die "--role-only installs the application role and --skip-role says not to touch roles; pick one"
 fi
 
+# A posture that binds a policy to a role requires that role to exist.
+#
+# Every tenant_isolation policy this script installs is bound TO nexus_app, so
+# --posture policies on a database without that role cannot succeed: the CREATE
+# POLICY fails at 'role "nexus_app" does not exist'. --skip-role says not to create
+# it. These are not two settings that happen to conflict, they are one setting that
+# no longer exists, and a flag called skip-role that quietly created a role would be
+# a lie in the shape of a flag - the next person would trust the name.
+if [ "$SKIP_ROLE" -eq 1 ] && [ "$DEFAULT_POSTURE" != "off" ]; then
+  die "--skip-role with --posture ${DEFAULT_POSTURE}: a posture that binds a policy to nexus_app requires that role to exist, and --skip-role says not to create it. Drop --skip-role, or use --posture off."
+fi
+
 command -v psql >/dev/null 2>&1 || die "psql not found"
 [ -d "$MIGRATIONS_DIR" ] || die "migrations directory not found: $MIGRATIONS_DIR"
 # The relay role is created wherever nexus_app is: the relay connects to this

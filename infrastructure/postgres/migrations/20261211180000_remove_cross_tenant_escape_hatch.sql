@@ -214,10 +214,15 @@ BEGIN
     RAISE EXCEPTION 'tenant_isolation policies not granted to nexus_app: %', unbound;
   END IF;
 
+  -- Scoped to tenant_isolation, which is the policy this migration owns. auth-service
+  -- grants several policies to PUBLIC on purpose - the login, slug and reset-token
+  -- lookups have to work before a tenant is known - and a schema-wide PUBLIC check
+  -- would fail the auth database for being correct.
   SELECT string_agg(format('%I.%I:%I', schemaname, tablename, policyname), ', ' ORDER BY 1)
     INTO public_bound
     FROM pg_policies
    WHERE schemaname = current_schema()
+     AND policyname = 'tenant_isolation'
      AND 'public' = ANY(roles);
   IF public_bound IS NOT NULL THEN
     RAISE EXCEPTION 'policies granted to PUBLIC, which reaches every role in the database: %', public_bound;

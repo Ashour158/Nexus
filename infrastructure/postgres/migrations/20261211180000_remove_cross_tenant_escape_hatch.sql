@@ -87,8 +87,13 @@ BEGIN
      GROUP BY 1
   LOOP
     EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %s', target.relation);
+    -- TO nexus_app, and that clause is load-bearing in a way this migration learned
+    -- the hard way. Without it the policy is granted to PUBLIC, which includes
+    -- nexus_sweeper and every other role in the database: the opposite of the
+    -- role-bound grant the sweeper's own migration insists on, and it silently undid
+    -- 20261210120000's binding on every deploy because this migration runs last.
     EXECUTE format(
-      'CREATE POLICY tenant_isolation ON %s '
+      'CREATE POLICY tenant_isolation ON %s TO nexus_app '
       'USING ("tenantId" = nexus_current_tenant()) '
       'WITH CHECK ("tenantId" = nexus_current_tenant())',
       target.relation

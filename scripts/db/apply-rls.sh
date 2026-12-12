@@ -315,19 +315,40 @@ verify_database() {
       coalesce((SELECT (rolsuper OR rolbypassrls)::text FROM pg_roles WHERE rolname = 'nexus_app'), 'missing'),
       (SELECT count(*) FROM pg_policies
         WHERE coalesce(qual, '') || coalesce(with_check, '') LIKE '%nexus_cross_tenant%'),
-      (SELECT count(*) FROM pg_proc WHERE proname = 'nexus_cross_tenant')
+      (SELECT count(*) FROM pg_proc WHERE proname = 'nexus_cross_tenant'),
+      -- The end state, not the intermediate one. A tightening migration runs last
+      -- and can undo a binding: 20261211180000 recreated every tenant_isolation
+      -- policy without a TO clause, so every deploy ended with them granted to
+      -- PUBLIC while the guard, which ran earlier, saw nexus_app. These two counts
+      -- are read after everything has run, which is the only read that would have
+      -- caught it.
+      (SELECT count(*) FROM pg_policies
+        WHERE schemaname = 'public' AND policyname = 'tenant_isolation'
+          AND NOT ('nexus_app' = ANY(roles))),
+      (SELECT count(*) FROM pg_policies
+        WHERE schemaname = 'public' AND policyname = 'tenant_isolation'
+          AND 'public' = ANY(roles))
   ")" || die "verification query failed on $url"
 
-  local tenant_tables enabled forced policies triggers app_unsafe hatches functions
-  IFS='|' read -r tenant_tables enabled forced policies triggers app_unsafe hatches functions <<<"$report"
+  local tenant_tables enabled forced policies triggers app_unsafe hatches functions unbound public_bound
+  IFS='|' read -r tenant_tables enabled forced policies triggers app_unsafe hatches functions unbound public_bound <<<"$report"
   info "posture ${posture}: tenant-scoped tables: ${tenant_tables}, policies: ${policies}, RLS enabled: ${enabled}, forced: ${forced}"
   info "audit append-only triggers: ${triggers}, nexus_app privileged: ${app_unsafe}"
   info "policies reading the cross-tenant flag: ${hatches}, nexus_cross_tenant() definitions: ${functions}"
+  info "tenant_isolation bound to nexus_app: $((policies - unbound))/${policies}, granted to PUBLIC: ${public_bound}"
 
   # Asserted in every posture this run installs anything for, including
   # role-only and --skip-role: this run ends with no policy reading the
   # cross-tenant flag and no function for it to read.
   [ "${hatches}" -eq 0 ] || die "${hatches} policy/policies still read nexus_cross_tenant(); the escape hatch was not removed"
+
+  # The end state of the binding, read after the tightening migrations have run.
+  # A policy granted to PUBLIC applies to every role in the database, including the
+  # sweeper, so it is the opposite of the role-bound grant the sweeper migration
+  # insists on - and it is what the last migration in the order used to leave
+  # behind while every intermediate check passed.
+  [ "${unbound}" -eq 0 ] || die "${unbound} tenant_isolation polic(ies) are not granted to nexus_app; the role binding was undone"
+  [ "${public_bound}" -eq 0 ] || die "${public_bound} tenant_isolation polic(ies) are granted to PUBLIC; that reaches every role in the database, not just the application"
   [ "${functions}" -eq 0 ] || die "nexus_cross_tenant() still exists in this database; the escape hatch was not removed"
 
   if [ "$SKIP_ROLE" -eq 0 ] && [ "$app_unsafe" != "false" ]; then

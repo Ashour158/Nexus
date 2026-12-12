@@ -22,10 +22,10 @@ function emitQuoteEvent(
   io.to(tenantRoom(envelope.tenantId)).emit('contact:commercial_updated', envelope);
   io.to(tenantRoom(envelope.tenantId)).emit('account:commercial_updated', envelope);
   if (contactId) {
-    io.to(contactRoom(contactId)).emit(eventNames.contact, envelope);
+    io.to(contactRoom(envelope.tenantId, contactId)).emit(eventNames.contact, envelope);
   }
   if (accountId) {
-    io.to(accountRoom(accountId)).emit(eventNames.account, envelope);
+    io.to(accountRoom(envelope.tenantId, accountId)).emit(eventNames.account, envelope);
   }
   if (dealId) {
     io.to(dealRoom(dealId)).emit(eventNames.deal ?? 'deal:commercial_updated', envelope);

@@ -10,12 +10,20 @@ export function dealRoom(dealId: string): string {
   return `deal:${dealId}`;
 }
 
-export function contactRoom(contactId: string): string {
-  return `contact:${contactId}`;
+/**
+ * Tenant-scoped record rooms. The tenant is the first argument and comes from the
+ * server's own view of the connection (the verified JWT on the join side, the event
+ * envelope on the emit side), so a client-supplied record id alone can never name a
+ * room that another tenant's sockets are in. Before this, `contact:<id>` and
+ * `account:<id>` were global: any authenticated socket could join the room for another
+ * tenant's record and receive its events, because neither handler authorised the id.
+ */
+export function contactRoom(tenantId: string, contactId: string): string {
+  return `tenant:${tenantId}:contact:${contactId}`;
 }
 
-export function accountRoom(accountId: string): string {
-  return `account:${accountId}`;
+export function accountRoom(tenantId: string, accountId: string): string {
+  return `tenant:${tenantId}:account:${accountId}`;
 }
 
 /**

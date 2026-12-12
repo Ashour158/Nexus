@@ -44,3 +44,31 @@ export function createMetadataPrisma(createBase: () => PrismaClient = defaultCre
 }
 
 export type MetadataPrisma = PrismaClient;
+
+/**
+ * Both clients the service needs, built from one base.
+ *
+ * The request-scoped client requires a tenant and refuses without one, which is
+ * the point of it. Health does not have a tenant: its probe asks whether the
+ * database answers, and a question with no tenant in it must not be asked
+ * through a client that demands one. Handing the scoped client to the health
+ * route made the probe report the client's refusal as the service being
+ * unhealthy, which is how metadata-service failed the cold start on
+ * 2026-12-12: /health answered 503 in 1ms on every poll while /metrics answered
+ * 200 on the same process, and the process was never unhealthy.
+ *
+ * So the two clients are built together, here, where the difference between
+ * them is visible in one place: `prisma` binds a tenant per request,
+ * `healthPrisma` is the same connection with nothing to bind. Restoring the
+ * scoped client as the health client turns the health route's test red.
+ */
+export function createMetadataClients(createBase: () => PrismaClient = defaultCreateBase): {
+  prisma: PrismaClient;
+  healthPrisma: PrismaClient;
+} {
+  const base = createBase();
+  return {
+    prisma: createTenantScopedClient(base, { onMissingTenant: 'throw' }) as unknown as PrismaClient,
+    healthPrisma: base,
+  };
+}

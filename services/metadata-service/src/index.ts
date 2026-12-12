@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
 import { createService, enterTenantScope, startService } from '@nexus/service-utils';
 import { NexusProducer } from '@nexus/kafka';
-import { createMetadataPrisma } from './prisma.js';
+import { createMetadataClients } from './prisma.js';
 import { registerMetadataHealthRoutes } from './routes/health.routes.js';
 import { registerCustomFieldsRoutes } from './routes/custom-fields.routes.js';
 import { registerTagsRoutes } from './routes/tags.routes.js';
@@ -32,7 +32,7 @@ if (!jwtSecret || jwtSecret.length < 32) {
 
 const app = await createService({ name: 'metadata-service', port, jwtSecret, corsOrigins: ['http://localhost:3000'] });
 
-const prisma = createMetadataPrisma();
+const { prisma, healthPrisma } = createMetadataClients();
 const producer = new NexusProducer('metadata-service');
 
 /**
@@ -58,7 +58,10 @@ app.addHook('preHandler', async (request) => {
 
 // registerMetadataHealthRoutes already registers GET /health (with DB checks)
 // via registerHealthRoutes internally — do not register it again here.
-registerMetadataHealthRoutes(app, prisma);
+//
+// healthPrisma, not prisma: the probe runs SELECT 1 and has no tenant to bind,
+// so it goes through the base client. See createMetadataClients.
+registerMetadataHealthRoutes(app, healthPrisma);
 
 try {
   await producer.connect();

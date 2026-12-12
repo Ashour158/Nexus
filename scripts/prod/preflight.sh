@@ -434,7 +434,8 @@ check_database() {
     psql_cmd=(psql -X -q -A -t)
   else
     # Single-host topology: query through the running postgres container.
-    if ! nexus_compose ps --status running --services 2>/dev/null | grep -qx 'postgres'; then
+    running_services="$(nexus_compose ps --status running --services 2>/dev/null)"
+    if ! grep -qx 'postgres' <<< "$running_services"; then
       mark_skip "database (postgres container not running yet — first deploy?)"
       return
     fi
@@ -563,7 +564,8 @@ check_tenant_isolation_posture() {
 # ─── 8d. blueprint-service is a hard precondition ───────────────────────────
 check_blueprint_dependency() {
   step "blueprint-service dependency"
-  if ! nexus_compose config --services 2>/dev/null | grep -qx 'blueprint-service'; then
+  configured_services="$(nexus_compose config --services 2>/dev/null)"
+  if ! grep -qx 'blueprint-service' <<< "$configured_services"; then
     mark_fail "blueprint-service is not in the prod compose service list. Every deal stage move validates over HTTP against it (deals.service.ts -> blueprint-client.ts): with it down, a won/lost move is always refused and other moves are refused unless a 45s cache positively knows the transition needs no blueprint."
     return
   fi
@@ -596,7 +598,8 @@ check_edge_config() {
     mark_fail "$edge is missing; the edge would have nothing to load"
     return
   fi
-  if ! nexus_compose config --services 2>/dev/null | grep -qx 'caddy'; then
+  configured_services="$(nexus_compose config --services 2>/dev/null)"
+  if ! grep -qx 'caddy' <<< "$configured_services"; then
     mark_skip "edge configuration (this target runs no caddy service)"
     return
   fi

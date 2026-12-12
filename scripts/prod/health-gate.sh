@@ -119,7 +119,8 @@ fi
 # other moves are refused unless a 45s cache positively knows the transition
 # needs no blueprint. A release where it is not healthy is not a release anyone
 # can move a deal on, so this fails rather than warns.
-if expected_services | grep -qx 'blueprint-service'; then
+expected="$(expected_services)"
+if grep -qx 'blueprint-service' <<< "$expected"; then
   BP="$(printf '%s' "$(ps_json)" | jq -r '[.[] | select(.Service == "blueprint-service")] | first | "\(.State // "missing") \(.Health // "")"' 2>/dev/null)"
   case "$BP" in
     "running healthy") ok "blueprint-service is healthy (deal stage validation depends on it)" ;;

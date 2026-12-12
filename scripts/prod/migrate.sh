@@ -218,7 +218,8 @@ run_one() {
 # ─── main ───────────────────────────────────────────────────────────────────
 [ "$DRY_RUN" -eq 1 ] && step "migration plan (dry run, nothing will change)" || step "database migrations"
 
-nexus_compose ps --status running --services 2>/dev/null | grep -qx postgres || {
+running_services="$(nexus_compose ps --status running --services 2>/dev/null)"
+grep -qx postgres <<< "$running_services" || {
   if [ "$DRY_RUN" -eq 1 ]; then
     warn "postgres is not running; database checks will be limited to static analysis"
     ensure_databases || true

@@ -77,7 +77,11 @@ app.addHook('onClose', async () => {
 });
 
 app.setErrorHandler(globalErrorHandler);
-registerHealthRoutes(app, 'portal-service', [() => checkDatabase(prisma)]);
+// The readiness probe runs on the UNscoped client. A probe arrives with no JWT,
+// so there is no tenant in scope, and on the bound client `SELECT 1` refuses:
+// the container then answers 503 and looks crashed while it is perfectly healthy.
+// This client is used for the probe and nothing else.
+registerHealthRoutes(app, 'portal-service', [() => checkDatabase(getPrisma())]);
 
 const portalSvc = createPortalService(scopedPrisma, prisma, producer);
 const portalAccountSvc = createPortalAccountService(scopedPrisma, prisma);

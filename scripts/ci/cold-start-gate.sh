@@ -324,6 +324,40 @@ record_images() {
   log "images this run starts (tag $IMAGE_TAG), as resolved on this host:"
   sed -n '2,$p' "$dir/images.txt" 2>/dev/null \
     | awk -F'\t' '{ printf "       %-28s %s %s\n", $1, $2, ($3 != "-" && $3 != "" ? $3 : $4) }' >&2 || true
+
+  record_gated_commit
+}
+
+# What this run actually gated, read from the images it starts rather than from
+# the event that triggered it.
+#
+# The run object's head_sha is the commit that triggered the workflow, and on a
+# re-run or a delayed run that is not the commit whose images get pulled: on
+# 2026-12-12 it was wrong in 12 of 20 runs, and two diagnoses of mine were
+# attributed to the wrong commit because of it. The image references the stack
+# runs are the fact. So: one line, from them, in the log and in the step summary,
+# and a refusal if they disagree with each other.
+record_gated_commit() {
+  local tags gated
+  tags="$(sed -n '2,$p' "$dir/images.txt" 2>/dev/null \
+    | awk -F'\t' '$2 ~ /ghcr\.io\// && $2 !~ /@/ { n = split($2, a, ":"); print a[n] }' \
+    | sort -u)"
+  if [ -z "$tags" ]; then
+    warn "no registry image reference was resolved, so this run cannot name the commit it gated"
+    return 0
+  fi
+  if [ "$(printf '%s\n' "$tags" | wc -l)" -gt 1 ]; then
+    fail "the stack spans more than one image tag, so this run gated more than one commit: $(printf '%s' "$tags" | tr '\n' ' ')"
+  fi
+  gated="$tags"
+  ok "gated commit: $gated (read from the image tag this stack runs)"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    {
+      printf '### Cold start gate gated `%s`\n\n' "$gated"
+      printf 'Read from the image tag the stack runs, not from the run object. Triggering event said `%s`.\n\n' \
+        "${GITHUB_SHA:-unknown}"
+    } >> "$GITHUB_STEP_SUMMARY" || true
+  fi
 }
 
 record_images

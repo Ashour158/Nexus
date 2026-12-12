@@ -8,7 +8,7 @@ import type { createTemplatesService } from '../services/templates.service.js';
 import type { EmailChannel } from '../channels/smtp.channel.js';
 import type { CommPrisma } from '../prisma.js';
 import type { EmailTemplate } from '../../../../node_modules/.prisma/comm-client/index.js';
-import { onTenantEvent } from './tenant-bound.js';
+import { tenantBound } from './tenant-bound.js';
 
 export interface TriggerConsumerDeps {
   prisma: CommPrisma;
@@ -35,7 +35,7 @@ function renderSafe(
 export async function startTriggerConsumer(deps: TriggerConsumerDeps): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('comm-service-triggers');
 
-  onTenantEvent(consumer, 'quote.sent', async (event) => {
+  consumer.on('quote.sent', tenantBound('quote.sent', async (event) => {
     const { tenantId } = event;
     const payload = event.payload as QuoteSentEvent['payload'];
     const to =
@@ -67,9 +67,9 @@ export async function startTriggerConsumer(deps: TriggerConsumerDeps): Promise<N
       templateId: tpl?.id,
     });
     await deps.outbox.processQueue(tenantId);
-  });
+  }));
 
-  onTenantEvent(consumer, 'deal.won', async (event) => {
+  consumer.on('deal.won', tenantBound('deal.won', async (event) => {
     const { tenantId } = event;
     const payload = event.payload as DealWonEvent['payload'];
     const ownerEmail = await fetchUserEmail(tenantId, payload.ownerId);
@@ -98,9 +98,9 @@ export async function startTriggerConsumer(deps: TriggerConsumerDeps): Promise<N
       templateId: tpl?.id,
     });
     await deps.outbox.processQueue(tenantId);
-  });
+  }));
 
-  onTenantEvent(consumer, 'activity.created', async (event) => {
+  consumer.on('activity.created', tenantBound('activity.created', async (event) => {
     const payload = event.payload as ActivityCreatedEvent['payload'];
     if (payload.type !== 'MEETING') return;
     const { tenantId } = event;
@@ -165,12 +165,12 @@ export async function startTriggerConsumer(deps: TriggerConsumerDeps): Promise<N
       entityId: payload.dealId ?? undefined,
     });
     await deps.outbox.processQueue(tenantId);
-  });
+  }));
 
   // Direct send requests (e.g. auth password-reset fallback outbox). Queue
   // through the durable comm outbox so the send survives restarts and shows
   // up in the operator-visible outbox state.
-  onTenantEvent(consumer, 'email.send.requested', async (event) => {
+  consumer.on('email.send.requested', tenantBound('email.send.requested', async (event) => {
     const { tenantId } = event;
     const payload = event.payload as { to?: string; subject?: string; htmlBody?: string };
     if (!payload.to || !payload.subject || !payload.htmlBody) {
@@ -183,7 +183,7 @@ export async function startTriggerConsumer(deps: TriggerConsumerDeps): Promise<N
       htmlBody: payload.htmlBody,
     });
     await deps.outbox.processQueue(tenantId);
-  });
+  }));
 
   await consumer.subscribe([TOPICS.QUOTES, TOPICS.DEALS, TOPICS.ACTIVITIES, TOPICS.EMAIL_SEND]);
   await consumer.start();

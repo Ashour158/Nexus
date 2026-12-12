@@ -6,7 +6,7 @@
  *   1. a model operation runs inside a transaction that sets
  *      app.current_tenant_id before the operation;
  *   2. a query with no tenant in scope is refused instead of run unscoped;
- *   3. a handler registered through onTenantEvent runs with the envelope's
+ *   3. a handler wrapped by tenantBound runs with the envelope's
  *      tenant in scope, and an envelope without one is refused.
  *
  * What it does not cover: the pin policies that make the two public webhooks
@@ -17,7 +17,7 @@
 import { describe, expect, it } from 'vitest';
 import { currentTenantScope, runInTenantScope } from '@nexus/service-utils';
 import { createCommPrisma } from '../prisma.js';
-import { onTenantEvent } from '../consumers/tenant-bound.js';
+import { tenantBound } from '../consumers/tenant-bound.js';
 
 interface Recorded {
   statements: string[];
@@ -91,9 +91,9 @@ describe('comm-service tenant binding', () => {
     } as any;
 
     let seen: string | undefined;
-    onTenantEvent(consumer, 'quote.sent', async () => {
+    consumer.on('quote.sent', tenantBound('quote.sent', async () => {
       seen = currentTenantScope()?.tenantId;
-    });
+    }));
 
     await handler!({ tenantId: 'tenant-a', payload: {} }, {});
     expect(seen).toBe('tenant-a');

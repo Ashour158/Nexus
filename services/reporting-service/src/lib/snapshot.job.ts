@@ -1,3 +1,4 @@
+import { runInTenantScope } from '@nexus/service-utils';
 import type { ReportingPrisma } from '../prisma.js';
 
 export async function takeSnapshotNow(
@@ -91,32 +92,28 @@ export async function takeSnapshotNow(
  * pipeline we should snapshot. The env var, when set, is merged in as an
  * additional allow-list rather than the sole source.
  */
-export async function enumerateSnapshotTenantIds(prisma: ReportingPrisma): Promise<string[]> {
+export async function enumerateSnapshotTenantIds(sweep: ReportingPrisma): Promise<string[]> {
   const ids = new Set<string>();
 
   for (const id of process.env.PIPELINE_SNAPSHOT_TENANT_IDS?.split(',').map((s) => s.trim()) ?? []) {
     if (id) ids.add(id);
   }
 
-  const distinct = async (
-    rows: Promise<Array<{ tenantId: string | null }>>
-  ): Promise<void> => {
-    for (const r of await rows) if (r.tenantId) ids.add(r.tenantId);
-  };
-
-  await Promise.all([
-    distinct(prisma.savedReport.findMany({ distinct: ['tenantId'], select: { tenantId: true } })),
-    distinct(prisma.reportDefinition.findMany({ distinct: ['tenantId'], select: { tenantId: true } })),
-    distinct(prisma.reportSchedule.findMany({ distinct: ['tenantId'], select: { tenantId: true } })),
-    distinct(prisma.dashboard.findMany({ distinct: ['tenantId'], select: { tenantId: true } })),
-    distinct(prisma.biSavedReport.findMany({ distinct: ['tenantId'], select: { tenantId: true } })),
-    distinct(prisma.pipelineSnapshot.findMany({ distinct: ['tenantId'], select: { tenantId: true } })),
-  ]);
+  // Which tenants have reporting data at all is a cross-tenant question: a cron
+  // worker has no tenant bound, and read as the application role the six scans
+  // below returned 0 rows under RLS - so the set came back empty, the loop took no
+  // snapshot for anyone, and the `catch` in the scheduler swallowed it. The ids now
+  // come from nexus_active_tenants(), which is SECURITY DEFINER, pinned to
+  // pg_catalog, and returns tenant ids and nothing else.
+  const rows = await sweep.$queryRaw<Array<{ tenant_id: string }>>`
+    SELECT tenant_id FROM nexus_active_tenants()
+  `;
+  for (const row of rows) if (row.tenant_id) ids.add(row.tenant_id);
 
   return Array.from(ids);
 }
 
-export function startSnapshotScheduler(prisma: ReportingPrisma): NodeJS.Timeout {
+export function startSnapshotScheduler(prisma: ReportingPrisma, sweep: ReportingPrisma): NodeJS.Timeout {
   const INTERVAL_MS = 60 * 1000;
   return setInterval(async () => {
     const hour = new Date().getHours();
@@ -124,9 +121,11 @@ export function startSnapshotScheduler(prisma: ReportingPrisma): NodeJS.Timeout 
     if (hour !== 23 || minute < 45) return;
 
     try {
-      const tenants = await enumerateSnapshotTenantIds(prisma);
+      const tenants = await enumerateSnapshotTenantIds(sweep);
       for (const tenantId of tenants) {
-        await takeSnapshotNow(prisma, tenantId).catch(() => undefined);
+        // Each snapshot is taken inside its own tenant, on the scoped client: the
+        // sweeper reads ids and never writes.
+        await runInTenantScope({ tenantId }, () => takeSnapshotNow(prisma, tenantId)).catch(() => undefined);
       }
     } catch {
       /* ignore */

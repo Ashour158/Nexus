@@ -1,10 +1,6 @@
-import { getTenantId as getSharedTenantId } from '@nexus/service-utils/request-context';
 import { PrismaClient } from '../../../node_modules/.prisma/activities-client/index.js';
 import { attachSlowQueryLog, buildDatabaseUrl } from '@nexus/service-utils/db';
-import { createTenantPrismaExtension } from '@nexus/service-utils/prisma-tenant';
-import { AsyncLocalStorage } from 'node:async_hooks';
-
-export const tenantAls = new AsyncLocalStorage<{ tenantId: string }>();
+import { createTenantScopedClient } from '@nexus/service-utils';
 
 export function createActivitiesPrisma() {
   const base = new PrismaClient({
@@ -16,15 +12,11 @@ export function createActivitiesPrisma() {
     log: [{ emit: 'event', level: 'query' }],
   });
   attachSlowQueryLog(base as any, 'activities-service');
-  // Tenant extension is defense-in-depth: a NO-OP when there is no request
-  // context. Cast back to the base client type so consumers keep the exact
-  // Prisma types (the extended client is a structural superset at runtime).
-  return base.$extends(
-    createTenantPrismaExtension(base as any, {
-      getTenantId: () => tenantAls.getStore()?.tenantId ?? getSharedTenantId(),
-      skipModels: new Set(['EmailMessage']),
-    })
-  ) as unknown as PrismaClient;
+  // Every query runs inside a transaction that binds `app.current_tenant_id`, so the
+  // policies have something to match. EmailMessage has no tenantId column and is not
+  // skipped any more: it inherits its tenant through EmailThread by policy
+  // (prisma/migrations/20261212240000_email_message_inherits_tenant).
+  return createTenantScopedClient(base as any, { onMissingTenant: 'throw' }) as unknown as PrismaClient;
 }
 
 export type ActivitiesPrisma = PrismaClient;

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { maskFieldPermissions } from './write-guards';
+import { maskFieldPermissions } from './write-guards.js';
 
 /**
  * What a masked field looks like on the wire.

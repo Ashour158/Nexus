@@ -801,12 +801,18 @@ jobs:
       contents: read
       packages: write
     env:
-      # The default is the behaviour this patch inherited: both legs. Set the
-      # repository variable WEB_IMAGE_PLATFORMS to "linux/amd64" or
-      # "linux/arm64" to build one leg, which answers the host-architecture
-      # question without another patch. Same pattern as COLD_START_RUNNER in
+      # amd64 only, deliberately. Production is a single amd64 host, so the
+      # arm64 leg is an image nothing runs, built by emulation under QEMU, and
+      # it costs two orders of magnitude more than the thirty-two service images
+      # do now that they are amd64-only (82s median). It is not only slow: a job
+      # that will not conclude keeps its whole run live, and GitHub refuses to
+      # rerun a single job while its run is live, so a slow leg here blocks the
+      # rerun of a failed required check in the same run.
+      # Set the repository variable WEB_IMAGE_PLATFORMS to
+      # "linux/amd64 linux/arm64" to build both legs again; the QEMU step stays
+      # so that override still works. Same pattern as COLD_START_RUNNER in
       # cold-start-gate.yml.
-      WEB_PLATFORMS: ${{ vars.WEB_IMAGE_PLATFORMS || 'linux/amd64 linux/arm64' }}
+      WEB_PLATFORMS: ${{ vars.WEB_IMAGE_PLATFORMS || 'linux/amd64' }}
     steps:
       - uses: actions/checkout@v4
       - name: Resolve image namespace

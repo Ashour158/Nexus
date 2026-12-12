@@ -246,12 +246,12 @@ startJourneyScheduler(prisma, sweep as any, producer, app.log);
 // and runs the action(s) through the shared engine node handlers. Uses the same
 // producer so NOTIFY/EMAIL actions can publish. Tick interval configurable via
 // SCHEDULED_ACTION_TICK_MS (default 30 s).
-startScheduledActionPoller(prisma, producer, app.log);
+startScheduledActionPoller(prisma, sweep as any, producer, app.log);
 
 // WF-DEPTH — Escalation Rules: walk ACTIVE EscalationInstances up their tier
 // ladder, firing each tier's action at its due time. Tick interval configurable
 // via ESCALATION_TICK_MS (default 60 s).
-startEscalationPoller(prisma, producer, app.log);
+startEscalationPoller(prisma, sweep as any, producer, app.log);
 
 await registerGraphQL(app, scopedPrisma as any);
 

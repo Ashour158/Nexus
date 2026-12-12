@@ -21,6 +21,7 @@
  * runAt) rather than duplicating — and cancels the pending row when the rule no
  * longer matches or the date field is cleared.
  */
+import { runInTenantScope } from '@nexus/service-utils';
 import type { WorkflowPrisma } from '../prisma.js';
 import type { NotificationProducer } from '../engine/types.js';
 import {
@@ -419,6 +420,7 @@ export async function fireScheduledAction(
  */
 export function startScheduledActionPoller(
   prisma: WorkflowPrisma,
+  sweep: WorkflowPrisma,
   producer: NotificationProducer | undefined,
   logger: Logger,
   intervalMs = Number(process.env.SCHEDULED_ACTION_TICK_MS ?? '30000')
@@ -432,21 +434,28 @@ export function startScheduledActionPoller(
     running = true;
     try {
       const now = new Date();
-      const due = await prisma.scheduledAutomationAction.findMany({
+      // Which delayed actions are due is a cross-tenant question, and this tick has
+      // no tenant bound: read as the application role it matched nothing and returned
+      // 0 rows without raising, so no delayed action ever fired. The candidate read is
+      // the sweeper's (SELECT only); the claim and the fire happen inside the row's
+      // own tenant.
+      const due = await sweep.scheduledAutomationAction.findMany({
         where: { status: 'PENDING', runAt: { lte: now } },
         orderBy: { runAt: 'asc' },
         take: Number.isFinite(batchSize) && batchSize > 0 ? batchSize : 100,
       });
 
       for (const row of due) {
-        // Atomic claim: only the tick that flips PENDING→FIRING runs it.
-        const claim = await prisma.scheduledAutomationAction.updateMany({
-          where: { id: row.id, status: 'PENDING' },
-          data: { status: 'FIRING' },
-        });
-        if (claim.count === 0) continue; // lost the race
+        await runInTenantScope({ tenantId: row.tenantId }, async () => {
+          // Atomic claim: only the tick that flips PENDING→FIRING runs it.
+          const claim = await prisma.scheduledAutomationAction.updateMany({
+            where: { id: row.id, status: 'PENDING' },
+            data: { status: 'FIRING' },
+          });
+          if (claim.count === 0) return; // lost the race; another tick claimed it
 
-        await fireScheduledAction(prisma, producer, row, logger);
+          await fireScheduledAction(prisma, producer, row, logger);
+              });
       }
     } catch (err) {
       logger.warn({ err }, 'Scheduled action poller tick failed');

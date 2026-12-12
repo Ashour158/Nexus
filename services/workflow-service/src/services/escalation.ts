@@ -27,6 +27,7 @@ import {
   type AutomationAction,
 } from '../engine/automation-actions.js';
 import type { RuleCondition } from './automation-rules.service.js';
+import { runInTenantScope } from '@nexus/service-utils';
 
 /** The action a tier may take. */
 export const TIER_ACTIONS = ['NOTIFY', 'REASSIGN', 'SET_FIELD', 'CREATE_TASK'] as const;
@@ -420,6 +421,7 @@ export async function fireEscalationTier(
  */
 export function startEscalationPoller(
   prisma: WorkflowPrisma,
+  sweep: WorkflowPrisma,
   producer: NotificationProducer | undefined,
   logger: Logger,
   intervalMs = Number(process.env.ESCALATION_TICK_MS ?? '60000')
@@ -433,20 +435,27 @@ export function startEscalationPoller(
     running = true;
     try {
       const now = new Date();
-      const due = await prisma.escalationInstance.findMany({
+      // Which escalation tiers are due is a cross-tenant question, and this tick has
+      // no tenant bound: read as the application role it matched nothing and returned
+      // 0 rows without raising, so no tier ever fired. The candidate read is the
+      // sweeper's (SELECT only); the claim and the fire happen inside the instance's
+      // own tenant.
+      const due = await sweep.escalationInstance.findMany({
         where: { status: 'ACTIVE', nextFireAt: { lte: now } },
         orderBy: { nextFireAt: 'asc' },
         take: Number.isFinite(batchSize) && batchSize > 0 ? batchSize : 100,
       });
 
       for (const instance of due) {
-        // Atomic claim: only the tick that flips ACTIVE→FIRING runs it.
-        const claim = await prisma.escalationInstance.updateMany({
-          where: { id: instance.id, status: 'ACTIVE' },
-          data: { status: 'FIRING' },
-        });
-        if (claim.count === 0) continue; // lost the race
-        await fireEscalationTier(prisma, producer, instance, logger);
+        await runInTenantScope({ tenantId: instance.tenantId }, async () => {
+          // Atomic claim: only the tick that flips ACTIVE→FIRING runs it.
+          const claim = await prisma.escalationInstance.updateMany({
+            where: { id: instance.id, status: 'ACTIVE' },
+            data: { status: 'FIRING' },
+          });
+          if (claim.count === 0) return; // lost the race; another tick claimed it
+          await fireEscalationTier(prisma, producer, instance, logger);
+              });
       }
     } catch (err) {
       logger.warn({ err }, 'Escalation poller tick failed');

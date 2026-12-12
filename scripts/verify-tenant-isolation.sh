@@ -339,7 +339,11 @@ assert_eq 11 "the sweeper reads a granted table through its own policy" "0" \
   "$(psql "$SWEEPER_URL" -tAc 'SET ROLE nexus_sweeper; SELECT count(*) FROM public."BlueprintRecordState";' 2>&1 | tail -1 | tr -d '\n')"
 # Playbook is in the same schema and deliberately outside the grants, so this is
 # the database refusing, not a policy filtering: SQLSTATE 42501.
-sweeper_refusal=$(psql "$SWEEPER_URL" -tAc 'SET ROLE nexus_sweeper; SELECT count(*) FROM public."Playbook";' 2>&1)
+# `|| true`: this command is SUPPOSED to fail - the refusal is the result we
+# assert on. Under `set -e` an unguarded capture of a failing command ends the
+# script on the spot, so the case below never classified the message and the
+# assertion that proves the refusal was killed by the refusal.
+sweeper_refusal=$(psql "$SWEEPER_URL" -tAc 'SET ROLE nexus_sweeper; SELECT count(*) FROM public."Playbook";' 2>&1 || true)
 case "$sweeper_refusal" in
   *"permission denied for table Playbook"*) sweeper_refusal="denied" ;;
 esac

@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { ValidationError, verifyInternalServiceToken } from '@nexus/service-utils';
+import { ValidationError, enterTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 import type { createFilesService } from '../services/files.service.js';
 
 /**
@@ -59,6 +59,12 @@ export async function registerInternalFilesRoutes(
             error: { code: 'VALIDATION_ERROR', message: 'x-tenant-id header is required', requestId: request.id },
           });
         }
+        // Bind the tenant the caller named. The token check above authenticates the
+        // CALLER; it does not put a tenant in scope, and storage-service's client is
+        // the tenant-scoped one, so without this every upload from a service answered
+        // 500 'ran with no tenant in scope'. The header is not a client-chosen value:
+        // the caller sets it from its own authenticated request.
+        enterTenantScope({ tenantId });
         const parsed = InternalUploadBody.safeParse(request.body);
         if (!parsed.success) {
           throw new ValidationError('Invalid upload payload', parsed.error.flatten());

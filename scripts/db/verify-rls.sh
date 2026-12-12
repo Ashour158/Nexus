@@ -135,6 +135,14 @@ INSERT INTO "AuditLog" (id, "tenantId", action, "userId") VALUES
 INSERT INTO "SchemaMigration" (id, name) VALUES ('m1', 'baseline');
 SQL
 
+printf 'creating non-owner role %s (before the migrations that name it)\n' "$APP_ROLE"
+# The role is created BEFORE the migrations, and that is production's order too:
+# the isolation migration binds every policy TO the application role, so a
+# database that has never been deployed to fails at 'role "nexus_app" does not
+# exist' unless the role is there first (scripts/db/apply-rls.sh installs
+# INSTALL_ROLE before INSTALL_COMMON).
+admin_server -c "CREATE ROLE \"$APP_ROLE\" LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE" >/dev/null
+
 printf 'applying migrations\n'
 # The removal migration is listed last and is not optional: the first one installs
 # the cross-tenant disjunct into every policy, and this one takes it out. A run
@@ -149,8 +157,6 @@ for migration in \
   printf '  %s\n' "$(basename "$migration")"
 done
 
-printf 'creating non-owner role %s\n' "$APP_ROLE"
-admin_server -c "CREATE ROLE \"$APP_ROLE\" LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE" >/dev/null
 admin -v ON_ERROR_STOP=1 -q <<SQL
 GRANT USAGE ON SCHEMA public TO "$APP_ROLE";
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "$APP_ROLE";

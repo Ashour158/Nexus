@@ -21,7 +21,13 @@ PRISMA="node ${ROOT}/node_modules/.pnpm/prisma@5.22.0/node_modules/prisma/build/
 VITEST="node ${ROOT}/node_modules/.pnpm/vitest@1.6.1_@types+node@20.19.39_jsdom@24.1.0_terser@5.46.2/node_modules/vitest/vitest.mjs"
 TSC="node ${ROOT}/node_modules/typescript/bin/tsc"
 DB=nexus_verify_isolation
-APP_ROLE=nexus_isolation_probe
+# The role the policies name. The isolation migration binds every policy TO
+# nexus_app, so a probe running as any other role matches no policy at all: with
+# RLS enabled and no applicable policy, Postgres denies every row, and the owning
+# tenant cannot read its own record. The harness therefore uses production's role
+# name rather than its own, which is the same rule as the migration order - the
+# test database is assembled the way production assembles it.
+APP_ROLE=nexus_app
 APP_PASSWORD=probe-password
 
 say() { printf '\n=== %s\n' "$*"; }
@@ -88,6 +94,19 @@ psql "$ADMIN_URL" -c "CREATE DATABASE \"${AUTH_DB}\";" >/dev/null
 AUTH_DB_URL="${ADMIN_URL%/*}/${AUTH_DB}"
 AUTH_APP_URL="$(printf '%s' "$APP_URL" | sed -E 's#/[^/]+$##')/${AUTH_DB}"
 
+# The application role is created BEFORE the policies that name it. The isolation
+# migration binds every tenant_isolation policy TO ${APP_ROLE} (it used to leave
+# them on PUBLIC), so a database that has never seen a deploy fails at
+# 'role does not exist' unless the role is there first. That is production's order
+# too: scripts/db/apply-rls.sh installs INSTALL_ROLE before INSTALL_COMMON.
+psql "$DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
+DO \$\$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${APP_ROLE}') THEN
+    CREATE ROLE ${APP_ROLE} LOGIN PASSWORD '${APP_PASSWORD}' NOSUPERUSER NOBYPASSRLS;
+  END IF;
+END \$\$;
+SQL
+
 say "loading the ticket schema into ${DB} and installing the platform policies"
 TICKET_DATABASE_URL="$DB_URL" $PRISMA migrate deploy --schema services/ticket-service/prisma/schema.prisma >/dev/null
 require_tables "$DB_URL" "ticket schema" "$TICKET_TABLES"
@@ -102,6 +121,19 @@ psql "$DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261
 # A gate that stopped after the install would assert the shape this repository no
 # longer ships.
 psql "$DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261211180000_remove_cross_tenant_escape_hatch.sql >/dev/null
+# The role exists by now (created above, before the policies that name it); the
+# grants follow the tables they cover.
+psql "$DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
+GRANT USAGE ON SCHEMA public TO ${APP_ROLE};
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${APP_ROLE};
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${APP_ROLE};
+-- Tables the suite creates after this point (TenantProbe and friends) get the same
+-- privileges the deployed role has on every table it was granted at deploy time.
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${APP_ROLE};
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO ${APP_ROLE};
+SQL
 
 say "loading the auth schema into ${AUTH_DB} and installing the platform policies"
 # `migrate deploy` since 20260428210000_create_sso_config was made idempotent:
@@ -126,16 +158,6 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${APP_ROLE};
 SQL
 # The suite connects as the non-owner role the deploy uses. Policies apply to it;
 # they would not apply to the owner.
-psql "$DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
-DO \$\$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${APP_ROLE}') THEN
-    CREATE ROLE ${APP_ROLE} LOGIN PASSWORD '${APP_PASSWORD}' NOSUPERUSER NOBYPASSRLS;
-  END IF;
-END \$\$;
-GRANT USAGE ON SCHEMA public TO ${APP_ROLE};
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${APP_ROLE};
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${APP_ROLE};
-SQL
 
 # A SECURITY DEFINER function revoked from PUBLIC is callable only by a role the
 # creating migration granted it to. That migration cannot grant it to this probe

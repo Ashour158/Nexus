@@ -224,7 +224,15 @@ migrations_for() {
         list=("${INSTALL_FUNCTIONS[@]}" "${INSTALL_ROLE[@]}" "${RELAY_MIGRATIONS[@]}")
         ;;
       *)
-        list=("${INSTALL_FUNCTIONS[@]}" "${INSTALL_COMMON[@]}" "${INSTALL_ROLE[@]}" "${RELAY_MIGRATIONS[@]}")
+        # Three orderings are load-bearing here, and they are compatible:
+        # FUNCTIONS first, because the isolation migration in COMMON calls
+        # nexus_current_tenant() and refuses to run without it (#266);
+        # ROLE before COMMON, because that same migration binds every
+        # tenant_isolation policy TO nexus_app, so a host that has never been
+        # deployed to fails at 'role "nexus_app" does not exist' if the role is
+        # installed afterwards; and RELAY last, whose grants only cover tables
+        # prisma migrate has already created.
+        list=("${INSTALL_FUNCTIONS[@]}" "${INSTALL_ROLE[@]}" "${INSTALL_COMMON[@]}" "${RELAY_MIGRATIONS[@]}")
         ;;
     esac
   else

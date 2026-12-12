@@ -80,11 +80,6 @@
       "reason": "Uses createTenantPrismaExtension only, with a skipModels set that carries the judgement about which definitions are global, so the conversion is mostly a review of that set rather than of its 29 files.",
       "converting": "Swap the extension for createTenantScopedClient and classify every skipModels entry as either a global table with no tenantId column or a genuine cross-tenant read. 29 files, no consumers, no sweeps."
     },
-    "notes-service": {
-      "class": "A",
-      "reason": "Uses createTenantPrismaExtension only and is the smallest service in the fleet, which makes it the right place to prove the swap and the gate before anything expensive depends on them.",
-      "converting": "Swap the extension for createTenantScopedClient and seed the preHandler. Two files change: prisma.ts and index.ts. No consumers, no sweeps."
-    },
     "notification-service": {
       "class": "A",
       "reason": "Uses createTenantPrismaExtension only and runs 9 consumers, the most in one service outside workflow, so it is where the consumer binding idiom has to hold at scale or the week's pattern is wrong.",
@@ -109,11 +104,6 @@
       "class": "C",
       "reason": "Constructs a bare PrismaClient with no tenant mechanism, has 6 sweeps, and 18 of its routes once shipped without any permission check, so it is the service where an unscoped read is most likely to be reachable from a screen.",
       "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and give each of the 6 sweeps an explicit per-tenant loop or a role-bound path. 11 files, 73 routes."
-    },
-    "storage-service": {
-      "class": "C",
-      "reason": "Constructs a bare PrismaClient with no tenant mechanism, so object metadata is scoped only by hand-written filters, and an object key is the kind of identifier that gets pasted between tenants.",
-      "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and bind its one sweep by deriving the tenant from the object key. Four files change, plus the runbook posture row."
     },
     "territory-service": {
       "class": "A",

@@ -136,7 +136,14 @@ services:
       - meilisearch_data:/meili_data
 
   minio:
-    image: minio/minio:latest
+    # pgsty/silo, not minio/minio. MinIO stopped publishing the free community
+    # image to Docker Hub and Quay on 2025-10-23 (dl.min.io returns 410, Quay now
+    # needs an account), so minio/minio cannot be pulled anonymously at all. Silo
+    # is a community-maintained fork of the same server: it keeps MINIO_ROOT_USER
+    # and MINIO_ROOT_PASSWORD, the `server /data --console-address :9001` command
+    # and ports 9000/9001, so only the image changes. The object-store replacement
+    # is a post-launch decision, not a launch-week one.
+    image: pgsty/silo:RELEASE.2026-12-07T07-00-00Z
     container_name: nexus-minio
     restart: unless-stopped
     command: ['server', '/data', '--console-address', ':9001']

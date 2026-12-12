@@ -30,7 +30,7 @@ export async function startCrmEntityConsumer(io: Server): Promise<NexusConsumer>
         if (!envelope) return;
         emitEnvelope(io, envelope);
         io.to(tenantRoom(envelope.tenantId)).emit(eventName, envelope);
-        if (contactId) io.to(contactRoom(contactId)).emit(eventName, envelope);
+        if (contactId) io.to(contactRoom(envelope.tenantId, contactId)).emit(eventName, envelope);
         const ownerId = typeof payload.ownerId === 'string' ? payload.ownerId : '';
         if (ownerId) io.to(userRoom(ownerId)).emit(eventName, envelope);
       } catch {
@@ -47,7 +47,7 @@ export async function startCrmEntityConsumer(io: Server): Promise<NexusConsumer>
         if (!envelope) return;
         emitEnvelope(io, envelope);
         io.to(tenantRoom(envelope.tenantId)).emit(eventName, envelope);
-        if (accountId) io.to(accountRoom(accountId)).emit(eventName, envelope);
+        if (accountId) io.to(accountRoom(envelope.tenantId, accountId)).emit(eventName, envelope);
         const ownerId = typeof payload.ownerId === 'string' ? payload.ownerId : '';
         if (ownerId) io.to(userRoom(ownerId)).emit(eventName, envelope);
       } catch {

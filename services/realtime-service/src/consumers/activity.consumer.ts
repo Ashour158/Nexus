@@ -6,7 +6,7 @@ import { buildEnvelope, emitEnvelope, type DomainEvent, type RealtimeEnvelope } 
 function emitContactActivity(io: Server, eventName: string, envelope: RealtimeEnvelope): void {
   const contactId = typeof envelope.payload.contactId === 'string' ? envelope.payload.contactId : '';
   if (!contactId) return;
-  io.to(contactRoom(contactId)).emit(eventName, envelope);
+  io.to(contactRoom(envelope.tenantId, contactId)).emit(eventName, envelope);
 }
 
 export async function startActivityConsumer(io: Server): Promise<NexusConsumer> {

@@ -164,9 +164,17 @@ nexus_owner_db_urls() {
   # is installed. The first is the parsed one above; the second is a plain text
   # scan, which is what the old code did. A name in the text scan that the parse
   # did not produce means the parse lost a database.
+  #
+  # The scan anchors on "://" and not on "@". Anchoring on the credential meant a
+  # credential-less URL - postgresql://pgbouncer:6432/nexus, which is valid and is
+  # what KC_DB_URL in docker-compose.yml carries - did not match the substitution
+  # at all, so the whole URL was compared as if it were a database name and the
+  # gate refused the deploy. Anchored on "://" it strips user:pass@host:port and
+  # host:port alike, and a URL with no path still fails to match, which is what
+  # keeps the cross-check fail-closed.
   text_names="$(printf '%s' "$config_json" \
     | grep -oE 'postgresql://[^"[:space:]]+' \
-    | sed -E 's#.*@[^/]*/([^?"[:space:]]+).*#\1#' | sort -u)"
+    | sed -E -e 's#^[A-Za-z0-9+.-]*://##' -e 's#^.*@##' -e 's#^[^/]*/##' -e 's#[/?].*##' | sort -u)"
   while IFS= read -r db; do
     [ -n "$db" ] || continue
     printf '%s\n' "$names" | grep -Fxq -- "$db" || {

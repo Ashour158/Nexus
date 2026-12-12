@@ -69,5 +69,37 @@ if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q '/nexus_crm$'; then
   echo "ok   single database still returns"
 else echo "FAIL case 4: rc=$rc out='$out'"; fails=$((fails+1)); fi
 
+# -- Case 5: a credential-less URL is valid and must not be refused ---------
+# postgresql://host:port/db without credentials is a legal PostgreSQL URI, and
+# docker-compose.yml carries one as KC_DB_URL for Keycloak, jdbc: prefix and all.
+# The text scan used to anchor on "@", so this shape passed through unsubstituted
+# and the whole URL was compared against a database name, which failed the deploy
+# with "mentions database 'postgresql://pgbouncer:6432/nexus' but the parse did
+# not return it". The anchor is now "://".
+cat > "$TMP/c5.json" <<'JSON'
+{"services":{
+ "kc":{"environment":{"KC_DB_URL":"jdbc:postgresql://pgbouncer:6432/nexus"}},
+ "crm":{"environment":{"CRM_DATABASE_URL":"postgresql://nexus_app:secret@pgbouncer:6432/nexus_crm"}}}}
+JSON
+out="$(run ok "$TMP/c5.json")"; rc=$?
+names5="$(printf '%s\n' "$out" | sed -E 's#.*/([^/?]+)$#\1#' | sort | tr '\n' ' ')"
+if [ "$rc" -eq 0 ] && [ "$names5" = "nexus nexus_crm " ]; then
+  echo "ok   a credential-less URL contributes its database instead of failing the run"
+else echo "FAIL case 5: rc=$rc names='$names5' (want 'nexus nexus_crm ')"; fails=$((fails+1)); fi
+
+# -- Case 6: a URL with no path at all still refuses ------------------------
+# This is the shape the new anchor leaves unmatched on purpose. If it ever
+# started contributing an empty name, the cross-check would pass on a partial
+# list and the deploy would report success on an estate it did not cover.
+cat > "$TMP/c6.json" <<'JSON'
+{"services":{
+ "crm":{"environment":{"CRM_DATABASE_URL":"postgresql://nexus_app:secret@pgbouncer:6432/nexus_crm"}},
+ "bare":{"environment":{"BARE_URL":"postgresql://pgbouncer:6432"}}}}
+JSON
+out="$(run ok "$TMP/c6.json")"; rc=$?
+if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
+  echo "ok   a URL with no path refuses instead of contributing an empty name"
+else echo "FAIL case 6: rc=$rc out='$out' (want non-zero and no output)"; fails=$((fails+1)); fi
+
 [ "$fails" -eq 0 ] || { echo "$fails case(s) failed" >&2; exit 1; }
 echo "all cases passed"

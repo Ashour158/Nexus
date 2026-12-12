@@ -15,7 +15,8 @@ import { PrismaClient } from '../../../node_modules/.prisma/workflow-client/inde
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
 import { createWorkflowPrisma } from './prisma.js';
 import { createWorkflowSweeper } from './lib/tenant-sweep.js';
-import { createTenantScopedClient, enterTenantScope, runInTenantScope } from '@nexus/service-utils';
+import { startPausedExecutionPoller } from './services/paused-execution.poller.js';
+import { createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
 import { registerRoutes } from './routes/index.js';
 import { startTriggerConsumer } from './consumers/trigger.consumer.js';
 import { startAutomationConsumer } from './consumers/automation.consumer.js';
@@ -184,6 +185,7 @@ try {
 }
 
 app.addHook('onClose', async () => {
+  try { stopPausedExecutionPoller(); } catch { /* ignore */ }
   try { await branchConsumer?.disconnect(); } catch (err) { app.log.warn({ err }, 'Branch consumer disconnect failed'); }
   try { await approvalConsumer?.disconnect(); } catch (err) { app.log.warn({ err }, 'Approval consumer disconnect failed'); }
   try { await gdprConsumer?.disconnect(); } catch (err) { app.log.warn({ err }, 'GDPR consumer disconnect failed'); }
@@ -197,33 +199,7 @@ app.addHook('onClose', async () => {
 const executions = createExecutionsService(scopedPrisma as any, producer);
 
 // Resume any PAUSED executions whose resumeAt has passed (poll every 30 s)
-setInterval(async () => {
-  if (!sweep) return;
-  try {
-    // Which paused executions are due is a cross-tenant question. Read as the
-    // application role with no tenant bound this returned 0 rows without raising, so
-    // nothing was ever resumed and the poller reported success every 30 seconds. The
-    // candidate read is the sweeper's; each resume runs inside its own tenant.
-    const due = await sweep.workflowExecution.findMany({
-      where: { status: 'PAUSED', resumeAt: { lte: new Date() } },
-      select: { id: true, tenantId: true },
-      take: 50,
-    });
-    const CONCURRENCY = 5;
-    for (let i = 0; i < due.length; i += CONCURRENCY) {
-      const batch = due.slice(i, i + CONCURRENCY);
-      await Promise.all(
-        batch.map(({ id, tenantId }: { id: string; tenantId: string }) =>
-          runInTenantScope({ tenantId }, () =>
-            executions.runExecution(id).catch((err) => app.log.warn({ err, id }, 'execution resume failed'))
-          )
-        )
-      );
-    }
-  } catch (err) {
-    app.log.warn({ err }, 'Paused execution poll failed');
-  }
-}, 30_000);
+const stopPausedExecutionPoller = startPausedExecutionPoller(sweep, executions, app.log);
 
 // Fire recurring-schedule automation rules (triggerType === 'schedule'). Claims
 // each due occurrence atomically, so a restart or a second replica cannot

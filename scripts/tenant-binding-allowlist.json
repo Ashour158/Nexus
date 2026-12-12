@@ -94,11 +94,6 @@
       "class": "B",
       "reason": "Carries both mechanisms, seeds the request scope (A3 passes), and exports getRawPrisma() which three call sites use to escape the binding, so the SLA sweeps run unscoped by design rather than by accident.",
       "converting": "Delete the extension and getRawPrisma(), move the 3 raw call sites and the 2 raw-query files onto the scoped client, and give the SLA sweep a role-bound path. 11 files. It already has the best isolation test in the repo, so the test bites here first."
-    },
-    "workflow-service": {
-      "class": "C",
-      "reason": "Constructs a bare client with no tenant mechanism and carries the largest hand-written tenant surface in the fleet at roughly 595 tenantId references, with 8 consumers and 11 sweeps that are cross-tenant by nature.",
-      "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, bind the 8 consumers from the event envelope, and give the 11 sweeps the role-bound path rather than a flag. 31 files. This is where the cross-tenant design is decided, so it must land before the other sweep-heavy services."
     }
   },
   "markers": {

@@ -52,3 +52,25 @@ export function buildContext(prisma: PrismaClient) {
     return { prisma, tenantId, userId, loaders: createLoaders(prisma) };
   };
 }
+
+/**
+ * The tenant a write may stamp, or a refusal.
+ *
+ * `ctx.tenantId ?? 'default'` created rows inside a tenant nobody chose, and the
+ * request path cannot tell such a row from a real tenant's afterwards. The Prisma
+ * tenant extension currently overwrites the column before it reaches the database,
+ * which is why the placeholder was invisible; it stops being invisible the moment
+ * the client is swapped for the tenant-scoped one, which injects nothing into
+ * `data`.
+ *
+ * `site` is for the error message only: the mutation that refused.
+ */
+export function requireTenantId(tenantId: string | null | undefined, site: string): string {
+  if (typeof tenantId !== 'string' || tenantId.length === 0) {
+    throw new Error(
+      `${site} refused: no verified tenant in the request context. ` +
+        'A write is not allowed to choose a placeholder tenant.'
+    );
+  }
+  return tenantId;
+}

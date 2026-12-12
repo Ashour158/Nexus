@@ -1,4 +1,5 @@
 import type { GraphQLContext } from './context.js';
+import { requireTenantId } from './context.js';
 
 export const resolvers = {
   Query: {
@@ -22,7 +23,7 @@ export const resolvers = {
   },
   Mutation: {
     async createConversation(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: ctx.tenantId ?? 'default' };
+      const data = { ...input, tenantId: requireTenantId(ctx.tenantId, 'Mutation.createConversation') };
       const item = await ctx.prisma.conversation.create({ data });
       ctx.loaders.conversationLoader.prime(item.id, item);
       return mapConversation(item);

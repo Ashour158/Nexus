@@ -1,4 +1,5 @@
 import type { GraphQLContext } from './context.js';
+import { requireTenantId } from './context.js';
 
 export const resolvers = {
   Query: {
@@ -35,7 +36,7 @@ export const resolvers = {
   },
   Mutation: {
     async createDocument(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: ctx.tenantId ?? 'default' };
+      const data = { ...input, tenantId: requireTenantId(ctx.tenantId, 'Mutation.createDocument') };
       const item = await ctx.prisma.document.create({ data });
       ctx.loaders.documentLoader.prime(item.id, item);
       return item;
@@ -51,7 +52,7 @@ export const resolvers = {
       return true;
     },
     async createFolder(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: ctx.tenantId ?? 'default' };
+      const data = { ...input, tenantId: requireTenantId(ctx.tenantId, 'Mutation.createFolder') };
       const item = await ctx.prisma.folder.create({ data });
       ctx.loaders.folderLoader.prime(item.id, item);
       return item;

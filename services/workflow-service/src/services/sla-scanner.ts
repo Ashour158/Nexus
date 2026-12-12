@@ -20,6 +20,7 @@ import { createSlaService } from './sla.service.js';
  */
 export function startSlaScanner(
   prisma: WorkflowPrisma,
+  sweep: WorkflowPrisma,
   logger: { warn: (obj: unknown, msg?: string) => void; info?: (obj: unknown, msg?: string) => void },
   intervalMs = 60_000,
   producer?: NexusProducer
@@ -30,7 +31,7 @@ export function startSlaScanner(
 
   const handle = setInterval(async () => {
     try {
-      const result = await sla.scanBreaches();
+      const result = await sla.scanBreaches(sweep);
       if (result.created > 0 || result.escalated > 0) {
         logger.info?.(result, 'SLA scan recorded breaches');
       }

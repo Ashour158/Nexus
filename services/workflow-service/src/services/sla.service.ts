@@ -1,6 +1,7 @@
 import { NotFoundError } from '@nexus/service-utils';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
+import { runInTenantScope } from '@nexus/service-utils';
 
 interface SlaCheckResult {
   withinSla: boolean;
@@ -240,117 +241,132 @@ export function createSlaService(prisma: WorkflowPrisma, producer?: NexusProduce
      * open breach (BREACHED/ESCALATED) already exists we escalate at most once
      * per multiple of the time limit, never creating duplicate rows.
      */
-    async scanBreaches(now: Date = new Date()): Promise<{ created: number; escalated: number; scanned: number }> {
+    /**
+     * `sweep` is required, not optional: the candidate read below is a cross-tenant
+     * question the application client cannot answer, and a default of `prisma` would
+     * silently restore the bug this parameter exists to remove.
+     */
+    async scanBreaches(
+      sweep: WorkflowPrisma,
+      now: Date = new Date()
+    ): Promise<{ created: number; escalated: number; scanned: number }> {
       let created = 0;
       let escalated = 0;
       let scanned = 0;
 
-      const definitions = await prisma.slaDefinition.findMany({
+      // Which SLA definitions are active is a cross-tenant question, and this scan has
+      // no tenant bound: read as the application role it matched nothing and returned 0
+      // rows without raising, so no breach was ever recorded. The candidate read is the
+      // sweeper's (SELECT only); every breach row below is written inside the
+      // definition's own tenant.
+      const definitions = await sweep.slaDefinition.findMany({
         where: { isActive: true },
         take: 500,
       });
 
       for (const def of definitions) {
-        // In-flight executions this SLA could apply to (same tenant + entity type).
-        let executions: Array<{
-          id: string;
-          triggerType: string;
-          triggerPayload: unknown;
-          startedAt: Date;
-        }>;
-        try {
-          executions = await prisma.workflowExecution.findMany({
-            where: {
-              tenantId: def.tenantId,
-              status: { in: ['RUNNING', 'PAUSED'] },
-              triggerType: { startsWith: def.entityType },
-            },
-            select: { id: true, triggerType: true, triggerPayload: true, startedAt: true },
-            take: 500,
-          });
-        } catch {
-          continue; // DB hiccup for this definition — skip, don't abort the scan.
-        }
-
-        for (const exec of executions) {
-          const entityType = entityTypeFromTrigger(exec.triggerType);
-          if (entityType !== def.entityType.toLowerCase()) continue;
-          const payload = (exec.triggerPayload ?? {}) as Record<string, unknown>;
-          const entityId = entityIdFromPayload(payload, entityType);
-          if (!entityId) continue; // no resolvable entity id — skip, guarded.
-
-          scanned++;
-          const hoursElapsed = elapsedHours(exec.startedAt, now, def.businessHoursOnly);
-          if (hoursElapsed < def.timeLimitHours) continue; // within SLA.
-
+        await runInTenantScope({ tenantId: def.tenantId }, async () => {
+          // In-flight executions this SLA could apply to (same tenant + entity type).
+          let executions: Array<{
+            id: string;
+            triggerType: string;
+            triggerPayload: unknown;
+            startedAt: Date;
+          }>;
           try {
-            const existing = await prisma.slaBreach.findFirst({
+            executions = await prisma.workflowExecution.findMany({
               where: {
                 tenantId: def.tenantId,
-                slaId: def.id,
-                entityId,
-                status: { in: ['BREACHED', 'ESCALATED'] },
+                status: { in: ['RUNNING', 'PAUSED'] },
+                triggerType: { startsWith: def.entityType },
               },
+              select: { id: true, triggerType: true, triggerPayload: true, startedAt: true },
+              take: 500,
             });
+          } catch {
+            return; // DB hiccup for this definition — skip it, don't abort the scan.
+          }
 
-            if (!existing) {
-              await prisma.slaBreach.create({
-                data: {
+          for (const exec of executions) {
+            const entityType = entityTypeFromTrigger(exec.triggerType);
+            if (entityType !== def.entityType.toLowerCase()) continue;
+            const payload = (exec.triggerPayload ?? {}) as Record<string, unknown>;
+            const entityId = entityIdFromPayload(payload, entityType);
+            if (!entityId) continue; // no resolvable entity id — skip, guarded.
+
+            scanned++;
+            const hoursElapsed = elapsedHours(exec.startedAt, now, def.businessHoursOnly);
+            if (hoursElapsed < def.timeLimitHours) continue; // within SLA.
+
+            try {
+              const existing = await prisma.slaBreach.findFirst({
+                where: {
                   tenantId: def.tenantId,
                   slaId: def.id,
                   entityId,
-                  entityType,
-                  status: 'BREACHED',
-                  metadata: {
-                    hoursElapsed: Math.round(hoursElapsed * 100) / 100,
-                    hoursAllowed: def.timeLimitHours,
-                    executionId: exec.id,
-                    detectedAt: now.toISOString(),
-                  } as object,
+                  status: { in: ['BREACHED', 'ESCALATED'] },
                 },
               });
-              created++;
-              // Emit `sla.breached` so notification-service can alert the owner
-              // (NOT-03). The row previously landed silently. Fail-open: a Kafka
-              // hiccup must never abort the scan or lose the recorded breach.
-              if (producer) {
-                await producer
-                  .publish(TOPICS.WORKFLOWS, {
-                    type: 'sla.breached',
+
+              if (!existing) {
+                await prisma.slaBreach.create({
+                  data: {
                     tenantId: def.tenantId,
-                    payload: {
-                      tenantId: def.tenantId,
-                      slaId: def.id,
-                      slaName: def.name,
-                      entityType,
-                      entityId,
-                      ownerId: ownerIdFromPayload(payload, entityType) ?? undefined,
+                    slaId: def.id,
+                    entityId,
+                    entityType,
+                    status: 'BREACHED',
+                    metadata: {
                       hoursElapsed: Math.round(hoursElapsed * 100) / 100,
                       hoursAllowed: def.timeLimitHours,
                       executionId: exec.id,
                       detectedAt: now.toISOString(),
-                    },
-                  })
-                  .catch(() => undefined);
+                    } as object,
+                  },
+                });
+                created++;
+                // Emit `sla.breached` so notification-service can alert the owner
+                // (NOT-03). The row previously landed silently. Fail-open: a Kafka
+                // hiccup must never abort the scan or lose the recorded breach.
+                if (producer) {
+                  await producer
+                    .publish(TOPICS.WORKFLOWS, {
+                      type: 'sla.breached',
+                      tenantId: def.tenantId,
+                      payload: {
+                        tenantId: def.tenantId,
+                        slaId: def.id,
+                        slaName: def.name,
+                        entityType,
+                        entityId,
+                        ownerId: ownerIdFromPayload(payload, entityType) ?? undefined,
+                        hoursElapsed: Math.round(hoursElapsed * 100) / 100,
+                        hoursAllowed: def.timeLimitHours,
+                        executionId: exec.id,
+                        detectedAt: now.toISOString(),
+                      },
+                    })
+                    .catch(() => undefined);
+                }
+                continue;
               }
+
+              // Escalate at most once per additional full time-limit window since
+              // the breach was first recorded. escalationLevel starts at 1.
+              const overdueMultiple = Math.floor(hoursElapsed / def.timeLimitHours);
+              if (overdueMultiple > existing.escalationLevel && existing.status !== 'RESOLVED') {
+                await prisma.slaBreach.update({
+                  where: { id: existing.id },
+                  data: { status: 'ESCALATED', escalationLevel: { increment: 1 } },
+                });
+                escalated++;
+              }
+            } catch {
+              // Per-entity failure must not abort the whole scan.
               continue;
             }
-
-            // Escalate at most once per additional full time-limit window since
-            // the breach was first recorded. escalationLevel starts at 1.
-            const overdueMultiple = Math.floor(hoursElapsed / def.timeLimitHours);
-            if (overdueMultiple > existing.escalationLevel && existing.status !== 'RESOLVED') {
-              await prisma.slaBreach.update({
-                where: { id: existing.id },
-                data: { status: 'ESCALATED', escalationLevel: { increment: 1 } },
-              });
-              escalated++;
-            }
-          } catch {
-            // Per-entity failure must not abort the whole scan.
-            continue;
           }
-        }
+              });
       }
 
       return { created, escalated, scanned };

@@ -54,6 +54,7 @@
 #   scripts/ci/cold-start-gate.sh                 # pull the current tag's images
 #   scripts/ci/cold-start-gate.sh --check-config  # render only; do not pull or start anything
 #   scripts/ci/cold-start-gate.sh --images build  # build them on this host
+#   scripts/ci/cold-start-gate.sh --auth-tenant-smoke # prove password login and tenant-scoped API reads
 #   scripts/ci/cold-start-gate.sh --keep          # leave the stack up to look at
 #   scripts/ci/cold-start-gate.sh --skip-setup    # the stack is already migrated
 #   scripts/ci/cold-start-gate.sh --timeout 900 --poll-interval 5
@@ -87,12 +88,13 @@ IMAGES="pull"
 KEEP=0
 SKIP_SETUP=0
 CHECK_CONFIG=0
+AUTH_TENANT_SMOKE=0
 ONLY=""
 PROJECT="${COLD_START_PROJECT:-nexus-coldstart}"
 ENV_FILE=""
 TAG="${IMAGE_TAG:-}"
 
-usage() { sed -n '2,52p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,61p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -109,6 +111,7 @@ while [ "$#" -gt 0 ]; do
     --project) PROJECT="${2:-nexus-coldstart}"; shift 2 ;;
     --env-file) ENV_FILE="${2:-}"; shift 2 ;;
     --keep) KEEP=1; shift ;;
+    --auth-tenant-smoke) AUTH_TENANT_SMOKE=1; shift ;;
     --skip-setup) SKIP_SETUP=1; shift ;;
     --check-config) CHECK_CONFIG=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -123,6 +126,11 @@ for c in docker jq psql openssl; do
   command -v "$c" >/dev/null 2>&1 || die "the cold-start gate needs '$c' on PATH" 2
 done
 docker compose version >/dev/null 2>&1 || die "docker compose v2 is required" 2
+if [ "$AUTH_TENANT_SMOKE" -eq 1 ]; then
+  [ "$SKIP_SETUP" -eq 0 ] && [ "$CHECK_CONFIG" -eq 0 ] && [ -z "$ONLY" ] \
+    || die "--auth-tenant-smoke requires a full, freshly set up stack" 2
+  command -v node >/dev/null 2>&1 || die "--auth-tenant-smoke needs Node.js 22" 2
+fi
 
 # A project of its own, so this can never start against the stack that is
 # serving, and so "the volumes are empty" is a fact the gate checked rather than
@@ -670,6 +678,13 @@ while :; do
       if ! bounded 120 "the browser-facing rewrite check" check_bff_rewrites; then
         fail "a browser-facing /bff path did not reach its service; see the line above for which one and what came back instead"
         exit 1
+      fi
+      if [ "$AUTH_TENANT_SMOKE" -eq 1 ]; then
+        step "auth tenant smoke: password login -> token -> scoped CRM read"
+        auth_bind="$(nexus_compose port auth-service 3000)" || die "could not resolve the auth service port" 1
+        crm_bind="$(nexus_compose port crm-service 3001)" || die "could not resolve the CRM service port" 1
+        NEXUS_AUTH_SMOKE_DISPOSABLE=1 NEXUS_AUTH_SMOKE_AUTH_URL="http://$auth_bind" \
+          NEXUS_AUTH_SMOKE_CRM_URL="http://$crm_bind" node "$HERE/auth-tenant-smoke.mjs" || exit 1
       fi
       exit 0
     fi

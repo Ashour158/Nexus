@@ -56,7 +56,14 @@ services:
       PGBOUNCER_APP_USER: ${POSTGRES_APP_USER:-nexus_app}
       PGBOUNCER_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-nexus_app}
       # outbox-relay has its own role for the same reason: it reads every
-      # tenant's outbox through a policy bound to that role.
+      # tenant's outbox through a policy bound to that role. Both lines are
+      # load-bearing: the entrypoint only writes a relay entry when the pair is
+      # set, and without it every cross-service event stops with an
+      # authentication failure the relay retries rather than reports. #137
+      # replaced these two with the SLA-sweep pair below and the relay lost its
+      # credential in the process.
+      PGBOUNCER_RELAY_USER: ${POSTGRES_RELAY_USER:-nexus_relay}
+      PGBOUNCER_RELAY_PASSWORD: ${POSTGRES_RELAY_PASSWORD:-nexus_relay}
       # The SLA breach sweep has its own role for the same reason as the relay: it
       # reads every tenant's tickets through a policy bound to that role.
       PGBOUNCER_SLA_SWEEP_USER: ${POSTGRES_SLA_SWEEP_USER:-nexus_sla_sweep}

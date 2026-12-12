@@ -44,6 +44,17 @@ if [ -n "${DATABASE_URL:-}" ]; then
     else
       echo "pgbouncer entrypoint: PGBOUNCER_RELAY_USER/PASSWORD unset; the relay cannot authenticate through pgbouncer" >&2
     fi
+    # The SLA breach sweep connects through pgbouncer too (ticket-service's
+    # TICKET_SLA_SWEEP_DATABASE_URL), as a role of its own. It needs the same
+    # treatment for the same reason: a role that is not in the auth file cannot
+    # authenticate, and the failure surfaces as a sweep that silently does
+    # nothing rather than as a container that stops.
+    if [ -n "${PGBOUNCER_SLA_SWEEP_USER:-}" ] && [ -n "${PGBOUNCER_SLA_SWEEP_PASSWORD:-}" ]; then
+      printf '"%s" "%s"\n' "$PGBOUNCER_SLA_SWEEP_USER" "$PGBOUNCER_SLA_SWEEP_PASSWORD" >> "$AUTH_FILE"
+      echo "pgbouncer entrypoint: added SLA sweep role '$PGBOUNCER_SLA_SWEEP_USER' to $AUTH_FILE"
+    else
+      echo "pgbouncer entrypoint: PGBOUNCER_SLA_SWEEP_USER/PASSWORD unset; the SLA sweep cannot authenticate through pgbouncer" >&2
+    fi
     echo "pgbouncer entrypoint: wrote $AUTH_FILE for user '$_user' from DATABASE_URL"
   else
     echo "pgbouncer entrypoint: DATABASE_URL present but unparsable; keeping shipped $AUTH_FILE" >&2

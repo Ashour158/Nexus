@@ -1212,11 +1212,12 @@ describe('commercial records use case', () => {
       },
     });
 
-    const result = await useCase.reconcileStuckCpqTransitions(ctx, { olderThanMinutes: 15, limit: 25 });
+    const result = await useCase.reconcileStuckCpqTransitions(ctx, { tenantId: 'tenant_1', olderThanMinutes: 15, limit: 25 });
 
     expect(result.recoveredCount).toBe(1);
     expect(prisma.cpqTransitionLedger.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({
+        tenantId: 'tenant_1',
         status: 'STARTED',
         createdAt: expect.objectContaining({ lt: expect.any(Date) }),
       }),
@@ -1246,11 +1247,11 @@ describe('commercial records use case', () => {
       },
     });
 
-    const result = await useCase.reconcileStuckCpqTransitions(ctx, { olderThanMinutes: 15, limit: 10 });
+    const result = await useCase.reconcileStuckCpqTransitions(ctx, { tenantId: 'tenant_1', olderThanMinutes: 15, limit: 10 });
 
     expect(result.recoveredCount).toBe(0);
     expect(prisma.cpqTransitionLedger.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ status: 'STARTED' }),
+      where: expect.objectContaining({ tenantId: 'tenant_1', status: 'STARTED' }),
       take: 10,
     }));
     expect(prisma.cpqTransitionLedger.update).not.toHaveBeenCalled();

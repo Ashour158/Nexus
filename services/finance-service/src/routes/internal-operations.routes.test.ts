@@ -68,6 +68,39 @@ describe('internal CPQ reconciliation operations route', () => {
     expect(res.statusCode).toBe(401);
   });
 
+  it('refuses a call that names no tenant instead of reconciling every tenant', async () => {
+    process.env.INTERNAL_SERVICE_TOKEN = 'secret';
+    const { app, prisma } = createApp();
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/internal/cpq/reconcile-transitions',
+      headers: { 'x-service-token': 'secret' },
+      payload: { olderThanMinutes: 15, limit: 100 },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.payload).error.code).toBe('TENANT_REQUIRED');
+    // Nothing ran: the ledger was never queried, so no tenant's rows were touched.
+    expect(prisma.cpqTransitionLedger.findMany).not.toHaveBeenCalled();
+  });
+
+  it('filters the sweep to the named tenant', async () => {
+    process.env.INTERNAL_SERVICE_TOKEN = 'secret';
+    const { app, prisma } = createApp();
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/v1/internal/cpq/reconcile-transitions',
+      headers: { 'x-service-token': 'secret', 'x-tenant-id': 'tenant_1' },
+      payload: { olderThanMinutes: 15, limit: 100 },
+    });
+
+    expect(prisma.cpqTransitionLedger.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ tenantId: 'tenant_1' }) })
+    );
+  });
+
   it('rejects too-low recovery thresholds', async () => {
     process.env.INTERNAL_SERVICE_TOKEN = 'secret';
     const { app } = createApp();

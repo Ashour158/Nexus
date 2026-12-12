@@ -2182,7 +2182,10 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
 
     async reconcileStuckCpqTransitions(
       ctx: EngineContext,
-      input: { tenantId?: string; olderThanMinutes: number; limit?: number }
+      // tenantId is required. An omitted tenant used to drop the filter entirely
+      // (`...(input.tenantId ? ... : {})`), which reconciled every tenant's stuck
+      // transitions and wrote to them; the type is the guard against it coming back.
+      input: { tenantId: string; olderThanMinutes: number; limit?: number }
     ) {
       const ledger = cpqTransitionLedger(prisma);
       if (!ledger?.findMany) {
@@ -2191,7 +2194,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       const cutoff = new Date(ctx.now.getTime() - input.olderThanMinutes * 60 * 1000);
       const rows = await ledger.findMany({
         where: {
-          ...(input.tenantId ? { tenantId: input.tenantId } : {}),
+          tenantId: input.tenantId,
           status: 'STARTED',
           createdAt: { lt: cutoff },
         },

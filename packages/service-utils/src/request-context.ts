@@ -1,5 +1,6 @@
 import rq from '@fastify/request-context';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { runInTenantScope } from './tenant-scope.js';
 
 type Store = { get: (key: string) => unknown; set: (key: string, value: unknown) => void };
 
@@ -61,7 +62,12 @@ export const alsStore: Store = {
  * across `await`, so ops deep inside `fn` still see it.
  */
 export function runWithTenant<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
-  return consumerCtx.run({ tenantId }, fn);
+  // One binding, two readers. A consumer handler has no request, so it binds the
+  // tenant here; the scoped Prisma client reads the tenant scope in tenant-scope.ts,
+  // which is a different AsyncLocalStorage. Entering only this one left every Prisma
+  // call in a consumer running with no tenant in scope, which the client refuses -
+  // so the framework bound the tenant correctly and nothing could use it.
+  return runInTenantScope({ tenantId }, () => consumerCtx.run({ tenantId }, fn));
 }
 
 /** Convenience reader: current tenantId from `alsStore` (or undefined). */

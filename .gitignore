@@ -80,3 +80,6 @@ NEXUS_Sales_*.docx
 deploy/target-managed.yml
 .nexus-last-good
 .nexus-deploy.lock
+
+# desloppify local scan state
+.desloppify/

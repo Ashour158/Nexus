@@ -193,9 +193,6 @@ export function useDealScoringInsights(id: string) {
   });
 }
 
-/** @deprecated Renamed to {@link useDealScoringInsights}. */
-export const useDealAiInsights = useDealScoringInsights;
-
 /** Fetches the chronological timeline for a deal. */
 export function useDealTimeline(id: string) {
   return useQuery<TimelineResponse>({

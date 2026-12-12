@@ -137,6 +137,20 @@ services:
     environment:
       KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
       KC_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      # Production mode refuses to start without a hostname:
+      #   ERROR: Strict hostname resolution configured but no hostname setting provided
+      # and the container then exits 0 into a restart loop, which is what the cold
+      # start gate found on 2026-12-12. There is no default on purpose: a default
+      # would mint tokens with an issuer nobody chose, and the issuer is what every
+      # token is validated against. scripts/prod/secrets-init.sh writes
+      # KEYCLOAK_HOSTNAME from DOMAIN, so a host without DOMAIN produces an empty
+      # value here and the deploy fails its health gate rather than shipping tokens
+      # with a wrong issuer.
+      KC_HOSTNAME: ${KEYCLOAK_HOSTNAME:-}
+      # Strict stays on in production: it is what stops a Host header injection
+      # from rewriting the issuer. CI turns it off explicitly, because CI has no
+      # public hostname and the issuer there is request-derived.
+      KC_HOSTNAME_STRICT: ${KC_HOSTNAME_STRICT:-true}
     command: ['start'] # production mode (not start-dev)
 
   kong:
@@ -817,6 +831,13 @@ services:
       - discovery.type=single-node
       - OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m
       - DISABLE_SECURITY_PLUGIN=false
+      # OpenSearch 2.12+ with the security plugin enabled quits at startup when
+      # this is missing ("If a password is not provided, the setup will quit"),
+      # exiting 0 into a restart loop. It must be a strong password: at least
+      # eight characters with an upper, a lower, a digit and a special character.
+      # No default and no literal: it comes from the runtime dotenv, which
+      # scripts/prod/secrets-init.sh generates and which never lives in the repo.
+      - OPENSEARCH_INITIAL_ADMIN_PASSWORD=${OPENSEARCH_INITIAL_ADMIN_PASSWORD:?OPENSEARCH_INITIAL_ADMIN_PASSWORD must be set; scripts/prod/secrets-init.sh generates one}
     volumes:
       - opensearch_data:/usr/share/opensearch/data
     deploy:

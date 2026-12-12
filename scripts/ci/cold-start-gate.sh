@@ -168,6 +168,16 @@ else
   [ -f "$ENV_FILE" ] || die "no runtime dotenv at $ENV_FILE" 2
   ok "runtime dotenv: $ENV_FILE"
 fi
+
+# Keycloak runs in production mode here (`start`, not `start-dev`) and refuses to
+# boot without a hostname: "Strict hostname resolution configured but no hostname
+# setting provided". CI has no public hostname, so strict resolution goes off for
+# this run and the issuer is request-derived. Compose gives the shell environment
+# precedence over --env-file, so these two override what secrets-init wrote
+# without editing the file. Production keeps strict on, which is what stops a
+# spoofed Host header from rewriting the issuer.
+export KC_HOSTNAME_STRICT=false
+export KEYCLOAK_HOSTNAME=
 export NEXUS_ENV_FILE="$ENV_FILE"
 
 # Render with the same dotenv and profile the rest of the gate will use.

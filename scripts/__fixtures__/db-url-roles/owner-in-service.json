@@ -1,0 +1,5 @@
+{
+  "services": {
+    "finance-service": { "environment": { "DATABASE_URL": "postgresql://postgres:secret@postgres:5432/nexus_finance" } }
+  }
+}

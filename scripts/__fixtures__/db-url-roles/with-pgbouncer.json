@@ -1,0 +1,6 @@
+{
+  "services": {
+    "pgbouncer": { "environment": { "DATABASE_URL": "postgresql://nexus:secret@postgres:5432/nexus" } },
+    "crm-service": { "environment": { "DATABASE_URL": "postgresql://nexus_app:app@pgbouncer:6432/nexus_crm" } }
+  }
+}

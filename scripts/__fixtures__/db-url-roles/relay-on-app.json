@@ -1,0 +1,11 @@
+{
+  "services": {
+    "crm-service": { "environment": { "DATABASE_URL": "postgresql://nexus_app:app@pgbouncer:6432/nexus_crm" } },
+    "outbox-relay": {
+      "environment": {
+        "OUTBOX_RELAY_DATABASE_URL": "postgresql://nexus_app:app@pgbouncer:6432/nexus_auth",
+        "CRM_DATABASE_URL": "postgresql://nexus_app:app@pgbouncer:6432/nexus_crm"
+      }
+    }
+  }
+}

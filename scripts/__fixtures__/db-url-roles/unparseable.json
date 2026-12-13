@@ -1,0 +1,5 @@
+{
+  "services": {
+    "notes-service": { "environment": { "DATABASE_URL": "nexus_notes" } }
+  }
+}

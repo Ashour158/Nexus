@@ -124,10 +124,24 @@ export async function registerInternalOperationsRoutes(
           });
         }
 
-        const tenantId = parsed.data.tenantId ?? headerValue(req, 'x-tenant-id') ?? 'system';
+        // Required, not defaulted. With no tenant the use-case used to drop the tenant
+        // filter and reconcile (and update) every tenant's stuck transitions, so the
+        // missing value was the dangerous one and it is the one that must refuse.
+        const tenantId = parsed.data.tenantId ?? headerValue(req, 'x-tenant-id');
+        if (!tenantId) {
+          return reply.code(400).send({
+            success: false,
+            error: {
+              code: 'TENANT_REQUIRED',
+              message:
+                'A tenant is required: pass x-tenant-id (or tenantId in the body). Without one this route would reconcile every tenant\'s stuck CPQ transitions instead of one tenant\'s.',
+              requestId: req.id,
+            },
+          });
+        }
         const correlationId = headerValue(req, 'x-correlation-id') ?? req.id;
         const result = await commercial.reconcileStuckCpqTransitions(systemContext(req, tenantId, correlationId), {
-          tenantId: parsed.data.tenantId ?? headerValue(req, 'x-tenant-id'),
+          tenantId,
           olderThanMinutes: parsed.data.olderThanMinutes,
           limit: Math.min(parsed.data.limit, 500),
         });
@@ -151,7 +165,7 @@ export async function registerInternalOperationsRoutes(
             executed: true,
             reason: 'Recover stale CPQ STARTED transitions',
             filters: {
-              tenantId: parsed.data.tenantId ?? headerValue(req, 'x-tenant-id') ?? null,
+              tenantId,
               olderThanMinutes: parsed.data.olderThanMinutes,
               limit: Math.min(parsed.data.limit, 500),
             },

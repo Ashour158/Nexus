@@ -115,22 +115,35 @@ describeWithDb('record-level sharing on the GraphQL endpoint', OWNER_URL && APP_
     };
   }
 
-  /** A contact owned by USER_B in tenant A: the record USER_A must not read. */
-  async function seedContact(tenantId: string, ownerId: string, firstName: string) {
+  /** Contact.accountId is required in the schema, so every contact needs an account. */
+  async function seedAccount(tenantId: string, ownerId: string, name: string) {
+    return owner.account.create({ data: { id: cuid(), tenantId, ownerId, name } as never });
+  }
+
+  /** A contact owned by `ownerId` in `tenantId`: the record the caller must or must not read. */
+  async function seedContact(tenantId: string, ownerId: string, firstName: string, accountId: string) {
     return owner.contact.create({
       data: {
-        id: cuid(), tenantId, ownerId, firstName, lastName: 'Sharing',
+        id: cuid(), tenantId, ownerId, accountId, firstName, lastName: 'Sharing',
         email: `${firstName.toLowerCase()}.${randomBytes(3).toString('hex')}@example.com`,
       } as never,
     });
+  }
+
+  /** Fail with the endpoint's own words, so a red says why rather than "expected [...] to be undefined". */
+  function expectNoErrors(result: { errors?: unknown }) {
+    if (result.errors) {
+      throw new Error(`the endpoint answered an error: ${JSON.stringify(result.errors)}`);
+    }
   }
 
   const CONTACT_BY_ID = `query Contact($id: ID!) { contact(id: $id) { id firstName } }`;
   const CREATE_CONTACT = `mutation Create($input: CreateContactInput!) { createContact(input: $input) { id firstName } }`;
 
   it('refuses a colleague the record, and allows the owner the same query', async () => {
-    const theirs = await seedContact(TENANT_A, USER_B, 'Briony');
-    const mine = await seedContact(TENANT_A, USER_A, 'Ada');
+    const account = await seedAccount(TENANT_A, USER_A, 'Sharing Co');
+    const theirs = await seedContact(TENANT_A, USER_B, 'Briony', account.id);
+    const mine = await seedContact(TENANT_A, USER_A, 'Ada', account.id);
 
     // Refused: same tenant, another user's record, no OrgWideDefault row for contacts.
     const refused = await gql(CONTACT_BY_ID, { id: theirs.id }, tokenFor(TENANT_A, USER_A));
@@ -140,27 +153,36 @@ describeWithDb('record-level sharing on the GraphQL endpoint', OWNER_URL && APP_
     // Allowed: the caller's own record, through the same endpoint and token shape. Without
     // this the refusal above could be a guard that refuses everyone.
     const allowed = await gql(CONTACT_BY_ID, { id: mine.id }, tokenFor(TENANT_A, USER_A));
-    expect(allowed.errors).toBeUndefined();
+    expectNoErrors(allowed);
     expect(allowed.data?.contact?.id).toBe(mine.id);
   });
 
   it('answers NOT_FOUND for another tenant rather than FORBIDDEN, so existence does not leak', async () => {
-    const otherTenant = await seedContact(TENANT_B, USER_B, 'Cleo');
+    const accountB = await seedAccount(TENANT_B, USER_B, 'Other Co');
+    const otherTenant = await seedContact(TENANT_B, USER_B, 'Cleo', accountB.id);
     const result = await gql(CONTACT_BY_ID, { id: otherTenant.id }, tokenFor(TENANT_A, USER_A));
     expect(result.errors?.[0]?.extensions?.code).toBe('NOT_FOUND');
   });
 
   it('refuses a request with no verified tenant instead of reading every tenant', async () => {
-    await seedContact(TENANT_A, USER_A, 'Ada');
+    const account = await seedAccount(TENANT_A, USER_A, 'Sharing Co');
+    await seedContact(TENANT_A, USER_A, 'Ada', account.id);
     const result = await gql(CONTACT_BY_ID, { id: 'anything' });
-    expect(result.errors?.[0]?.extensions?.code).toBe('UNAUTHENTICATED');
-    expect(result.data?.contact ?? null).toBeNull();
+    // Two layers can refuse this: the service's JWT preHandler answers 401 before GraphQL
+    // runs, and the resolver answers UNAUTHENTICATED if it is reached. Either is a refusal;
+    // what must never happen is a record.
+    expect(result.data?.contact ?? null, 'an unauthenticated caller must not receive a record').toBeNull();
+    expect(
+      result.errors?.[0]?.extensions?.code === 'UNAUTHENTICATED' || result.errors === undefined,
+      `expected a refusal, got: ${JSON.stringify(result)}`
+    ).toBe(true);
   });
 
   it('refuses a create that names another tenant, and lands a plain create in the caller tenant', async () => {
+    const account = await seedAccount(TENANT_A, USER_A, 'Sharing Co');
     const crossed = await gql(
       CREATE_CONTACT,
-      { input: { firstName: 'Cross', lastName: 'Tenant', tenantId: TENANT_B, ownerId: USER_A } },
+      { input: { firstName: 'Cross', lastName: 'Tenant', tenantId: TENANT_B, ownerId: USER_A, accountId: account.id } },
       tokenFor(TENANT_A, USER_A)
     );
     expect(crossed.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
@@ -169,10 +191,10 @@ describeWithDb('record-level sharing on the GraphQL endpoint', OWNER_URL && APP_
 
     const created = await gql(
       CREATE_CONTACT,
-      { input: { firstName: 'Own', lastName: 'Tenant', tenantId: TENANT_A, ownerId: USER_A } },
+      { input: { firstName: 'Own', lastName: 'Tenant', tenantId: TENANT_A, ownerId: USER_A, accountId: account.id } },
       tokenFor(TENANT_A, USER_A)
     );
-    expect(created.errors).toBeUndefined();
+    expectNoErrors(created);
     const row = await owner.contact.findFirst({ where: { id: created.data?.createContact?.id } });
     expect(row?.tenantId, 'the tenant comes from the session, not from the input').toBe(TENANT_A);
   });

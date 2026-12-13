@@ -218,9 +218,14 @@ export function createWebhooksService(deps: {
    * crashed worker's rows recoverable — its lease expires and the next pass
    * claims them again, so an event is never dropped because a pod died mid-send.
    */
-  async function claimDelivery(id: string): Promise<DeliveryWithSub | null> {
+  async function claimDelivery(id: string, tenantId?: string): Promise<DeliveryWithSub | null> {
     const now = clock();
-    const claimed = await raw.webhookDelivery.updateMany({
+    // Bound work claims through the scoped delegate. On the raw client the UPDATE runs
+    // with no app.current_tenant_id, so under policies it matches zero rows and returns
+    // count 0 without erroring: the drain would read the queue and claim nothing, for
+    // ever, while reporting success.
+    const deliveries = tenantId ? prisma.webhookDelivery : raw.webhookDelivery;
+    const claimed = await deliveries.updateMany({
       where: {
         id,
         status: { in: ['PENDING', 'RETRYING'] },
@@ -237,7 +242,7 @@ export function createWebhooksService(deps: {
       },
     });
     if (!claimed || claimed.count !== 1) return null;
-    const row = await raw.webhookDelivery.findUnique({
+    const row = await deliveries.findUnique({
       where: { id },
       include: { subscription: true },
     });
@@ -454,7 +459,7 @@ export function createWebhooksService(deps: {
             // Claiming stays on the raw client on purpose: the claim is a conditional
             // UPDATE that must not be re-scoped by a tenant predicate the caller did not
             // ask for, and a delivery id is already tenant-checked by the read above.
-            const claimed = await claimDelivery(candidate.id);
+            const claimed = await claimDelivery(candidate.id, tenantId);
             if (!claimed) return 0;
             await deliverOne(claimed);
             return 1;

@@ -1,6 +1,7 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import { formatCurrency, formatDate } from '@/lib/format';
+import { QuoteDecision } from './quote-decision';
 
 interface PortalContext {
   entityType: string;
@@ -8,9 +9,19 @@ interface PortalContext {
   branding: { logoUrl?: string | null; primaryColor?: string; companyName?: string | null };
 }
 
+/**
+ * The portal context, read server-side over the docker network from
+ * portal-service:3022 — the same origin the /bff/portal rewrite targets
+ * (next.config.mjs:102). A relative URL cannot be fetched from a server
+ * component, and NEXT_PUBLIC_PORTAL_URL is set nowhere in the deployment, so the
+ * old fallback to http://localhost:3022 resolved to the web container itself and
+ * every visitor saw "Portal link unavailable".
+ */
 async function getContext(token: string): Promise<PortalContext | null> {
-  const base = process.env.NEXT_PUBLIC_PORTAL_URL ?? 'http://localhost:3022';
-  const res = await fetch(`${base}/portal/${token}`, { cache: 'no-store' });
+  const res = await fetch(`http://portal-service:3022/portal/${encodeURIComponent(token)}`, {
+    cache: 'no-store',
+    headers: { accept: 'application/json' },
+  });
   if (!res.ok) return null;
   const body = (await res.json()) as { data?: PortalContext };
   return body.data ?? null;
@@ -100,13 +111,19 @@ export default async function PortalPage({ params }: { params: { token: string }
         <Metric label="Grand total" value={formatCurrency(Number(quote.total ?? 0))} />
       </section>
 
-      <section className="flex flex-wrap gap-2">
-        <form action={`${process.env.NEXT_PUBLIC_PORTAL_URL ?? 'http://localhost:3022'}/portal/${params.token}/accept`} method="post">
-          <button className="rounded-md bg-success px-4 py-2 text-sm font-medium text-white">Accept Quote</button>
-        </form>
-        <form action={`${process.env.NEXT_PUBLIC_PORTAL_URL ?? 'http://localhost:3022'}/portal/${params.token}/reject`} method="post">
-          <button className="rounded-md border border-outline-variant px-4 py-2 text-sm font-medium">Reject Quote</button>
-        </form>
+      <section className="flex flex-wrap items-start gap-2">
+        <QuoteDecision
+          token={params.token}
+          decision="accept"
+          label="Accept Quote"
+          className="rounded-md bg-success px-4 py-2 text-sm font-medium text-white"
+        />
+        <QuoteDecision
+          token={params.token}
+          decision="reject"
+          label="Reject Quote"
+          className="rounded-md border border-outline-variant px-4 py-2 text-sm font-medium"
+        />
         <Link className="rounded-md border border-outline-variant px-4 py-2 text-sm font-medium" href={`${process.env.NEXT_PUBLIC_PORTAL_URL ?? 'http://localhost:3022'}/portal/${params.token}/download`}>
           Download PDF
         </Link>

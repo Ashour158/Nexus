@@ -308,15 +308,19 @@ say "database: the crm routes as the non-owner role, including rows written befo
   $VITEST run src/__tests__/tenant-isolation.test.ts)
 
 say "record sharing on both surfaces: the HTTP routes and the GraphQL endpoint"
-# --no-file-parallelism: every file here resets the database in beforeEach, so two of them
-# in one parallel run race - the second file's reset wipes the first's fixtures mid-test,
-# which surfaces as a 404 where the test expects a 403. Serialising fixes it for every file
-# this invocation ever contains, without a list to keep in step.
+# --no-file-parallelism, not one file per invocation. Every file here resets the database
+# in beforeEach, so two of them in one parallel run race: the second file's reset wipes the
+# first's fixtures mid-test, which surfaced as `expected 404 to be 403` - a sharing bug
+# that was not one. Serialising the files fixes it for every file this invocation ever
+# contains, so a third database suite cannot reintroduce the race by forgetting a list.
+# What it costs: these files run one after the other instead of together, about a second of
+# test time plus process startup, in a step that already spends minutes building databases.
+# The unit run keeps its parallelism; this is scoped to the invocations that share a database.
 #
-# All three are named here because a behavioural sharing suite that never runs in CI
-# reports green for a decision nobody made: record-sharing.test.ts was skipped in every
-# run it ever had until it was added. The route-table and resolver-table tests prove the
-# shape; these three prove a refused caller is refused.
+# All three suites are named here because a behavioural sharing suite that never runs in CI
+# reports green for a decision nobody made: record-sharing.test.ts was skipped in every run
+# it ever had until it was added. The route-table and resolver-table tests prove the shape;
+# these three prove a refused caller is refused.
 (cd services/crm-service && CRM_TEST_SHARING_DATABASE_URL="$CRM_DB_URL" \
   CRM_TEST_SHARING_APP_DATABASE_URL="$CRM_APP_URL" \
   $VITEST run --no-file-parallelism \

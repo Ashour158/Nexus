@@ -27,7 +27,7 @@ export async function startDealConsumer(io: Server): Promise<NexusConsumer> {
     if (!envelope) return;
     io.to(tenantRoom(envelope.tenantId)).emit('deal:updated', envelope);
     if (dealId) {
-      io.to(dealRoom(dealId)).emit('deal:stage_changed', envelope);
+      io.to(dealRoom(envelope.tenantId, dealId)).emit('deal:stage_changed', envelope);
     }
   });
   consumer.on('deal.won', async (event) => {
@@ -35,7 +35,7 @@ export async function startDealConsumer(io: Server): Promise<NexusConsumer> {
     if (!envelope) return;
     io.to(tenantRoom(envelope.tenantId)).emit('deal:updated', envelope);
     if (dealId) {
-      io.to(dealRoom(dealId)).emit('deal:status_changed', envelope);
+      io.to(dealRoom(envelope.tenantId, dealId)).emit('deal:status_changed', envelope);
     }
   });
   consumer.on('deal.lost', async (event) => {
@@ -43,7 +43,7 @@ export async function startDealConsumer(io: Server): Promise<NexusConsumer> {
     if (!envelope) return;
     io.to(tenantRoom(envelope.tenantId)).emit('deal:updated', envelope);
     if (dealId) {
-      io.to(dealRoom(dealId)).emit('deal:status_changed', envelope);
+      io.to(dealRoom(envelope.tenantId, dealId)).emit('deal:status_changed', envelope);
     }
   });
 

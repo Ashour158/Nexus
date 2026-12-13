@@ -646,6 +646,15 @@ jobs:
       # "no data" fail silently, which is how cadence emails stopped being sent.
       - name: Internal-call gate (mesh token never as a Bearer credential)
         run: node scripts/check-internal-calls.mjs --check
+      # Realtime rooms carry the tenant. contact:subscribe and account:subscribe used to
+      # join a global room named from the client's payload, and the consumers emitted to
+      # that same room, so a socket authenticated for one tenant received another
+      # tenant's record events. Scoping the rooms fixed the handlers that existed; this
+      # keeps the next handler and the next consumer honest. It proves the shape of every
+      # join and emit site in realtime-service, not that the authorization behind a room
+      # is correct - deal:subscribe keeps authorizeDealRoom for that question.
+      - name: Realtime room gate (rooms derive from the server-verified tenant)
+        run: node scripts/check-realtime-rooms.mjs
       # The migration replay gate used to be its own job. It was never added to
       # main's required checks, so it was advisory: a red gate blocked nothing.
       # It runs here instead, inside a job that is already required, because a

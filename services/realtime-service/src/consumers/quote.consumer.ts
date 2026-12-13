@@ -28,7 +28,7 @@ function emitQuoteEvent(
     io.to(accountRoom(envelope.tenantId, accountId)).emit(eventNames.account, envelope);
   }
   if (dealId) {
-    io.to(dealRoom(dealId)).emit(eventNames.deal ?? 'deal:commercial_updated', envelope);
+    io.to(dealRoom(envelope.tenantId, dealId)).emit(eventNames.deal ?? 'deal:commercial_updated', envelope);
   }
 }
 

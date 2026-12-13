@@ -99,6 +99,31 @@ export function runCrossTenant<T>(reason: string, fn: () => Promise<T>): Promise
   return crossTenantAls.run({ reason }, fn);
 }
 
+/**
+ * The tenant ids present in one table, for a sweep that has to walk tenants instead
+ * of spanning them.
+ *
+ * Reads `nexus_active_tenants(source_table)` - a SECURITY DEFINER function that
+ * returns tenant ids and nothing else (infrastructure/postgres/migrations/
+ * 20261210110000_tenant_functions.sql). A sweep cannot discover tenants any other
+ * way: outside a bound request `nexus_current_tenant()` is NULL, every
+ * `tenant_isolation` policy matches nothing, and a scan returns zero rows without
+ * raising, so the sweep reports success having examined nothing.
+ *
+ * The source table must be the table the sweep is about to scan: a tenant with no
+ * rows there needs no pass, and a fixed source would miss tenants or make every
+ * service depend on a table it does not own.
+ */
+export async function activeTenants(
+  rawClient: { $queryRaw: (query: TemplateStringsArray, ...values: unknown[]) => Promise<unknown> },
+  sourceTable: string
+): Promise<string[]> {
+  const rows = (await rawClient.$queryRaw`
+    SELECT tenant_id FROM nexus_active_tenants(${sourceTable})
+  `) as Array<{ tenant_id: string }>;
+  return rows.map((row) => row.tenant_id);
+}
+
 /** True when the current call stack is inside {@link runCrossTenant}. */
 export function isCrossTenant(): boolean {
   return crossTenantAls.getStore() !== undefined;

@@ -1,4 +1,5 @@
-import { runCrossTenant } from '@nexus/service-utils/prisma-tenant';
+import { runInTenantScope } from '@nexus/service-utils';
+import { activeTenants } from '@nexus/service-utils/prisma-tenant';
 import type { CrmPrisma } from '../prisma.js';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
 
@@ -25,18 +26,23 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface RottenDealsPoller {
   stop(): void;
-  /** Exposed for tests: run a single detection pass and return the rotten count. */
-  runOnce(): Promise<number>;
+  /** Exposed for tests: one tenant's detection pass, returning the rotten count. */
+  runOnce(tenantId: string): Promise<number>;
+  /** Exposed for tests: one full pass over every tenant that has deals. */
+  sweep(): Promise<number>;
 }
 
 async function detectRottenDeals(
   prisma: CrmPrisma,
-  producer: NexusProducer
+  producer: NexusProducer,
+  tenantId: string
 ): Promise<number> {
   // Only OPEN, non-deleted deals can rot. The soft-delete extension already
-  // filters deletedAt on reads.
+  // filters deletedAt on reads. The tenant predicate is explicit as well as
+  // enforced by the binding: a sweep that reads nothing must be a bug, not a
+  // quiet success.
   const deals = await prisma.deal.findMany({
-    where: { status: 'OPEN' },
+    where: { tenantId, status: 'OPEN' },
     select: {
       id: true,
       tenantId: true,
@@ -105,9 +111,9 @@ export function startRottenDealsPoller(
 ): RottenDealsPoller {
   const intervalMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS;
 
-  const runOnce = async (): Promise<number> => {
+  const runOnce = async (tenantId: string): Promise<number> => {
     try {
-      return await detectRottenDeals(prisma, producer);
+      return await detectRottenDeals(prisma, producer, tenantId);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn('[rotten-deals] detection tick failed; continuing', err);
@@ -115,8 +121,27 @@ export function startRottenDealsPoller(
     }
   };
 
+  /**
+   * One pass, tenant by tenant.
+   *
+   * This used to be `runCrossTenant(...)`, which silenced the wrapper but not the
+   * database: with no tenant bound, `nexus_current_tenant()` is NULL, every
+   * `tenant_isolation` policy matches nothing, and the sweep returned zero deals
+   * without raising - a healthy-looking no-op. The tenant list comes from
+   * `nexus_active_tenants('Deal')` (ids only, the one deliberate cross-tenant
+   * read), and each tenant's scan runs inside its own binding.
+   */
+  const sweep = async (): Promise<number> => {
+    const tenants = await activeTenants(prisma as never, 'Deal');
+    let touched = 0;
+    for (const tenantId of tenants) {
+      touched += await runInTenantScope({ tenantId }, () => runOnce(tenantId));
+    }
+    return touched;
+  };
+
   const timer = setInterval(() => {
-    void runCrossTenant('rotten-deal sweep scans deals across all tenants', runOnce);
+    void sweep();
   }, intervalMs);
   // Do not keep the event loop alive.
   if (typeof timer.unref === 'function') timer.unref();
@@ -126,5 +151,6 @@ export function startRottenDealsPoller(
       clearInterval(timer);
     },
     runOnce,
+    sweep,
   };
 }

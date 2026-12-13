@@ -13,7 +13,8 @@
 //    fail-open) so one bad record can't stall the tick.
 //  - batched + capped so a large backlog can't monopolise the DB.
 
-import { runCrossTenant } from '@nexus/service-utils/prisma-tenant';
+import { runInTenantScope } from '@nexus/service-utils';
+import { activeTenants } from '@nexus/service-utils/prisma-tenant';
 import type { CrmPrisma } from '../../prisma.js';
 import type { NexusProducer } from '@nexus/kafka';
 import { scoreDeal, scoreLead, detectAtRiskDeal } from './scoring.service.js';
@@ -23,17 +24,20 @@ const MAX_PER_TICK = 300;
 
 export interface AiScoringPoller {
   stop(): void;
-  /** Exposed for tests: run one pass, return counts. */
-  runOnce(): Promise<{ deals: number; leads: number; atRisk: number }>;
+  /** Exposed for tests: one tenant's pass, return counts. */
+  runOnce(tenantId: string): Promise<{ deals: number; leads: number; atRisk: number }>;
+  /** Exposed for tests: one pass over every tenant that has deals or leads. */
+  sweep(): Promise<{ deals: number; leads: number; atRisk: number }>;
 }
 
 async function scoreBatch(
   prisma: CrmPrisma,
-  producer: NexusProducer
+  producer: NexusProducer,
+  tenantId: string
 ): Promise<{ deals: number; leads: number; atRisk: number }> {
   // Oldest-scored first (nulls first) so we always make progress on the backlog.
   const deals = await prisma.deal.findMany({
-    where: { status: 'OPEN' },
+    where: { tenantId, status: 'OPEN' },
     select: { id: true, tenantId: true },
     orderBy: [{ aiScoredAt: { sort: 'asc', nulls: 'first' } }],
     take: MAX_PER_TICK,
@@ -49,7 +53,7 @@ async function scoreBatch(
   }
 
   const leads = await prisma.lead.findMany({
-    where: { status: { in: ['NEW', 'ASSIGNED', 'WORKING', 'QUALIFIED'] } },
+    where: { tenantId, status: { in: ['NEW', 'ASSIGNED', 'WORKING', 'QUALIFIED'] } },
     select: { id: true, tenantId: true },
     orderBy: [{ aiScoredAt: { sort: 'asc', nulls: 'first' } }],
     take: MAX_PER_TICK,
@@ -70,17 +74,34 @@ export function startAiScoringPoller(
 ): AiScoringPoller {
   const intervalMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS;
 
-  const runOnce = async (): Promise<{ deals: number; leads: number; atRisk: number }> => {
+  const runOnce = async (tenantId: string): Promise<{ deals: number; leads: number; atRisk: number }> => {
     try {
-      return await scoreBatch(prisma, producer);
+      return await scoreBatch(prisma, producer, tenantId);
     } catch (err) {
       console.warn('[ai-scoring] poller tick failed; continuing', err);
       return { deals: 0, leads: 0, atRisk: 0 };
     }
   };
 
+  /**
+   * One pass, tenant by tenant. See the note in rotten-deals.poller.ts: the old
+   * wrapper left the sweep unbound, and an unbound scan under RLS returns zero rows
+   * without raising, so a broken sweep looked like a healthy one.
+   */
+  const sweep = async (): Promise<{ deals: number; leads: number; atRisk: number }> => {
+    const tenants = await activeTenants(prisma as never, 'Deal');
+    const total = { deals: 0, leads: 0, atRisk: 0 };
+    for (const tenantId of tenants) {
+      const res = await runInTenantScope({ tenantId }, () => runOnce(tenantId));
+      total.deals += res.deals;
+      total.leads += res.leads;
+      total.atRisk += res.atRisk;
+    }
+    return total;
+  };
+
   const timer = setInterval(() => {
-    void runCrossTenant('AI re-scoring sweep scans records across all tenants', runOnce);
+    void sweep();
   }, intervalMs);
   if (typeof timer.unref === 'function') timer.unref();
 
@@ -89,5 +110,6 @@ export function startAiScoringPoller(
       clearInterval(timer);
     },
     runOnce,
+    sweep,
   };
 }

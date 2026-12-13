@@ -34,7 +34,7 @@ const SWEEP_PURPOSE = 'sequence-step advance sweep spans all tenants';
 async function findDueTenants(prisma: any): Promise<string[]> {
   // The sweeper client: `nexus_sweeper` with a permissive policy on
   // SequenceEnrollment only, declared below and granted by
-  // infrastructure/postgres/migrations/20261212000000_sweeper_role.sql.
+  // infrastructure/postgres/migrations/20261212000010_sweeper_table_grants.sql.
   //
   // `orderBy` is not decoration: Prisma rejects `take` on a groupBy without it,
   // and this call had neither while the accessor's type was loose enough to

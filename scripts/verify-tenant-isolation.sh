@@ -380,8 +380,14 @@ q() { psql "$SWEEPER_URL" -tAc "$1" 2>&1 | tr -d '\n'; }
 assert_eq 0 "blueprint tables exist before the migration runs" "t" \
   "$(q "SELECT CASE WHEN to_regclass('public.\"BlueprintRecordState\"') IS NOT NULL AND to_regclass('public.\"BlueprintTransition\"') IS NOT NULL THEN 't' ELSE 'f' END")"
 
+# Two files, in the order apply-rls.sh applies them: the role file creates the
+# role in every posture, and the grants file is the one that touches tables and so
+# runs only where tenant isolation exists. This fixture is the policies shape, so
+# both run.
+psql "$SWEEPER_URL" -q -v ON_ERROR_STOP=1 \
+  -f infrastructure/postgres/migrations/20261212000000_sweeper_role.sql >/dev/null
 sweeper_notice=$(psql "$SWEEPER_URL" -q -v ON_ERROR_STOP=1 \
-  -f infrastructure/postgres/migrations/20261212000000_sweeper_role.sql 2>&1)
+  -f infrastructure/postgres/migrations/20261212000010_sweeper_table_grants.sql 2>&1)
 # The grant list spans several services, and this database carries blueprint's
 # tables only, so the migration is expected to skip the rest. What must hold is
 # that the grant block RAN and did not skip the two tables present here, which
@@ -430,7 +436,7 @@ assert_eq 12 "the database refuses the sweeper a table outside its grants" "deni
 # in the state it is asserting against.
 psql "$SWEEPER_URL" -q -c 'DROP POLICY tenant_isolation ON public."BlueprintRecordState";' >/dev/null
 guard_out=$(psql "$SWEEPER_URL" -q -v ON_ERROR_STOP=1 \
-  -f infrastructure/postgres/migrations/20261212000000_sweeper_role.sql 2>&1 || true)
+  -f infrastructure/postgres/migrations/20261212000010_sweeper_table_grants.sql 2>&1 || true)
 case "$guard_out" in
   *"blacks out the application role"*) guard_result="refused" ;;
   *) guard_result="passed" ;;

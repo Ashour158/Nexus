@@ -13,7 +13,8 @@
  * no schema of its own: it connects to each service's database and reads that service's
  * "OutboxMessage". So: services/crm-service prisma migrate deploy, then
  * 20261210120200_app_role.sql, 20261210120000_tenant_isolation_rls.sql,
- * 20261212000000_sweeper_role.sql, 20261210120300_relay_role.sql,
+ * 20261212000000_sweeper_role.sql, 20261212000010_sweeper_table_grants.sql,
+ * 20261210120300_relay_role.sql,
  * 20261210120310_relay_policy.sql, then the nexus_app schema/table grants.
  *
  * What it shows:

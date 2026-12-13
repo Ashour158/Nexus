@@ -166,14 +166,16 @@ RELAY_MIGRATIONS=("$MIGRATIONS_DIR"/20261210120300_relay_role.sql "$MIGRATIONS_D
 #
 # The guard is at this level on purpose: migrations_for runs inside a process
 # substitution, where an exit would end the subshell and let the run continue.
-# 20261212000000_sweeper_role is COMMON rather than ROLE, and the filename is
-# misleading on purpose being read that way: the sweeper role is what makes the
-# cross-tenant read happen on a SELECT-only role, and the sweep runs in BOTH
-# postures. Under policies it still needs a role that can read across tenants
-# without write grants; under role-only that role IS the mechanism. Putting it in
-# INSTALL_ROLE would mean a deployment on the policies posture never creates the
-# role the sweep needs, which is precisely the failure this guard exists to stop.
-# If you are here because the name says role, read this paragraph first.
+# The sweeper pair is split across the two lists, and the split is the rule:
+# 20261212000000_sweeper_role creates the ROLE and is in INSTALL_ROLE, because
+# every posture that installs roles needs it and role-only installs no COMMON
+# migration at all; 20261212000010_sweeper_table_grants grants SELECT, creates the
+# per-table policies and enables RLS, so it is in INSTALL_COMMON, after
+# tenant_isolation_rls, because enabling RLS on a table that has no application-side
+# policy blacks out nexus_app. The previous version of this comment said the
+# opposite - that ROLE would skip the policies posture - which is false: INSTALL_ROLE
+# runs in every posture, and that false sentence is why the role was missing under
+# role-only until a password step tried to set one.
 # The session functions, first and alone. They carry no table dependency, so they
 # can run on a schema with no tables - which is what a fresh host has when its
 # service migrations run. A service migration that writes its own policy references
@@ -182,10 +184,11 @@ RELAY_MIGRATIONS=("$MIGRATIONS_DIR"/20261210120300_relay_role.sql "$MIGRATIONS_D
 INSTALL_FUNCTIONS=("$MIGRATIONS_DIR"/20261210110000_tenant_functions.sql)
 INSTALL_COMMON=("$MIGRATIONS_DIR"/20261210120000_tenant_isolation_rls.sql \
                 "$MIGRATIONS_DIR"/20261210120100_audit_log_immutability.sql \
-                "$MIGRATIONS_DIR"/20261212000000_sweeper_role.sql \
+                "$MIGRATIONS_DIR"/20261212000010_sweeper_table_grants.sql \
                 "$MIGRATIONS_DIR"/20261212160000_cadence_sweeper_grants.sql \
                 "$MIGRATIONS_DIR"/20261212190000_billing_sweeper_grants.sql)
-INSTALL_ROLE=("$MIGRATIONS_DIR"/20261210120200_app_role.sql)
+INSTALL_ROLE=("$MIGRATIONS_DIR"/20261210120200_app_role.sql \
+              "$MIGRATIONS_DIR"/20261212000000_sweeper_role.sql)
 
 TIGHTEN=()
 for _tightening in "$MIGRATIONS_DIR"/*_remove_*.sql "$MIGRATIONS_DIR"/*_supersede_*.sql; do

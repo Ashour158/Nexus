@@ -305,6 +305,15 @@ say "database: the crm routes as the non-owner role, including rows written befo
   CRM_TEST_ISOLATION_APP_DATABASE_URL="$CRM_APP_URL" \
   $VITEST run src/__tests__/tenant-isolation.test.ts)
 
+say "record sharing: the HTTP routes, including the routes only the hook guards"
+# --no-file-parallelism: every file here resets the database in beforeEach, so two of them
+# in one parallel run race - the second file's reset wipes the first's fixtures mid-test,
+# which surfaces as a 404 where the test expects a 403. Serialising the files fixes it for
+# every file this invocation ever contains, without a list to keep in step.
+(cd services/crm-service && CRM_TEST_SHARING_DATABASE_URL="$CRM_DB_URL" \
+  CRM_TEST_SHARING_APP_DATABASE_URL="$CRM_APP_URL" \
+  $VITEST run --no-file-parallelism src/__tests__/record-sharing.test.ts src/__tests__/record-sharing-hook.e2e.test.ts)
+
 say "the sweeper role: the migration runs here, and its inventory is asserted"
 # nexus_sweeper is the only role-bound cross-tenant policy in the system, and a
 # migration nobody executes is a document. CI applies two NAMED migrations from

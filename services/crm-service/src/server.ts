@@ -3,6 +3,7 @@ import { PrismaClient } from '../../../node_modules/.prisma/crm-client/index.js'
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
 import { createCrmPrisma } from './prisma.js';
 import { createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
+import { recordSharingGuard } from './lib/record-sharing-guard.js';
 import { registerAllRoutes } from './routes/index.js';
 import { registerGraphQL } from './graphql/index.js';
 import { startScoringConsumer } from './consumers/scoring.consumer.js';
@@ -156,6 +157,13 @@ export async function buildServer(): Promise<{ app: FastifyInstance; prismaHealt
       enterTenantScope({ tenantId, userId: user?.sub });
     }
   });
+
+  // Record-level sharing on every record sub-route. One hook keyed on the URL
+  // shape rather than a guard per tab: it covers routes that do not exist yet,
+  // and record-sharing-route-table.test.ts fails when a new /:id/* GET appears
+  // under a prefix the guard does not know. Registered after the tenant binding
+  // above so request.user and the tenant scope are both in place.
+  app.addHook('preHandler', recordSharingGuard(prisma as never));
 
   await registerAllRoutes(app, scopedPrisma, producer, prisma);
   await registerGraphQL(app, scopedPrisma);

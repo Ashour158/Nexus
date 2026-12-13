@@ -1,0 +1,182 @@
+/**
+ * Record-level sharing on every record sub-route.
+ *
+ * WHY THIS EXISTS AS A HOOK AND NOT AS 50 GUARDS: record access was evaluated on
+ * GET /accounts/:id, /contacts/:id and /deals/:id only. Every tab endpoint under
+ * those records - timeline, attachments, audit, field history, related rows -
+ * checked the module permission and then that the row existed in the tenant, so
+ * a user refused an account could still read its timeline by asking for the
+ * sub-resource directly. Fifty guards would drift the day someone adds a tab;
+ * one hook keyed on the URL shape covers every current and future sub-route by
+ * construction, and the route-table test fails when a new /:id/* GET appears
+ * under a prefix this file does not know.
+ *
+ * WHAT IT CHECKS: the parent record, not the sub-resource. The sub-resources
+ * carry no tenant or owner of their own; their access follows the record they
+ * hang off. So the hook loads the parent row in the caller's tenant and asks
+ * canAccessRecord for 'read' on it, which is the same question the record route
+ * asks.
+ *
+ * DOUBLE-CHARGING: GET /accounts/:id, /contacts/:id and /deals/:id already call
+ * canAccessRecord themselves. The hook SKIPS those three (see isRecordRoot) rather
+ * than re-evaluating - skipping is visible and cheap, whereas relying on
+ * idempotency would hide a second database round trip on the hottest routes.
+ */
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { JwtPayload } from '@nexus/shared-types';
+import type { CrmPrisma } from '../prisma.js';
+import { canAccessRecord, loadRecordForAccess } from './sharing.js';
+
+/** Modules that carry record-level sharing, mapped to the SharingModule key. */
+const SHARING_MODULES = ['accounts', 'contacts', 'deals', 'leads', 'activities'] as const;
+
+/**
+ * A record id segment: `:id`, `:dealId`, `:leadId`. The guard reads the module
+ * from the prefix and the id from this segment, so a route that renames its
+ * parameter keeps working and a route with no id segment does not match.
+ */
+const SHARING_GUARD_PATTERN = /^(?:\/api\/v1)?\/(?:accounts|contacts|deals|leads|activities)\/:[A-Za-z]*[Ii]d(?:\/|$)/;
+
+/** The record routes that already evaluate sharing themselves: accounts, contacts, deals and, since #182, leads. */
+const RECORD_ROOTS = [
+  /^(?:\/api\/v1)?\/(?:accounts|contacts|deals|leads)\/:[A-Za-z]*[Ii]d\/?$/,
+];
+
+/** Does this URL shape carry a record id under a sharing module? */
+export function sharingGuardMatches(url: string): boolean {
+  return SHARING_GUARD_PATTERN.test(url.split('?')[0] ?? url);
+}
+
+/** The module a matched URL belongs to, or null when the guard does not match. */
+export function sharingModuleFor(url: string): string | null {
+  const path = url.split('?')[0] ?? url;
+  for (const module of SHARING_MODULES) {
+    if (new RegExp(`^(?:/api/v1)?/${module}/:`).test(path)) return module.slice(0, -1);
+  }
+  return null;
+}
+
+/** A record root: the guard leaves it alone because the handler already checks. */
+export function isRecordRoot(url: string): boolean {
+  const path = url.split('?')[0] ?? url;
+  return RECORD_ROOTS.some((pattern) => pattern.test(path));
+}
+
+/** The record id a matched request carries, taken from the path parameters. */
+function recordIdFrom(request: FastifyRequest): string | null {
+  const params = (request.params ?? {}) as Record<string, unknown>;
+  for (const key of Object.keys(params)) {
+    if (/^[A-Za-z]*[Ii]d$/.test(key)) {
+      const value = params[key];
+      if (typeof value === 'string' && value.length > 0) return value;
+    }
+  }
+  return null;
+}
+
+/**
+ * The preHandler. Registered globally in server.ts after the tenant binding, so
+ * `request.user` is the verified principal and the tenant scope is bound.
+ */
+export function recordSharingGuard(prisma: CrmPrisma) {
+  return async function sharingGuard(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+    // The SHAPE comes from the registered route pattern (`/accounts/:id/timeline`),
+    // not the raw URL: a concrete URL cannot tell a record id from a static
+    // segment like `/accounts/roots`, and matching on it would either miss every
+    // request or guard the wrong ones.
+    const pattern = (request as unknown as { routeOptions?: { url?: string } }).routeOptions?.url ?? request.url;
+    if (!sharingGuardMatches(pattern) || isRecordRoot(pattern)) return;
+
+    const module = sharingModuleFor(pattern);
+    const id = recordIdFrom(request);
+    if (!module || !id) return;
+
+    const jwt = request.user as JwtPayload | undefined;
+    if (!jwt?.tenantId) return; // the JWT preHandler has already answered 401
+
+    // A missing parent is a 404 in the same shape the record routes answer, and a
+    // load failure is a 500 - never an allow. This is the branch where a guard
+    // quietly becomes decoration.
+    const record = await loadRecordForAccess(prisma, jwt.tenantId, module as never, id);
+    if (!record) {
+      void reply.code(404).send({
+        success: false,
+        error: { code: 'NOT_FOUND', message: `${module} '${id}' not found`, requestId: request.id },
+      });
+      return;
+    }
+
+    const allowed = await canAccessRecord(
+      prisma,
+      jwt.tenantId,
+      jwt,
+      module as never,
+      record as unknown as Record<string, unknown>,
+      'read'
+    );
+    if (!allowed) {
+      void reply.code(403).send({
+        success: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: 'You do not have read access to this record',
+          requestId: request.id,
+        },
+      });
+    }
+  };
+}
+
+/**
+ * A refusal for a list request that names a parent record the caller cannot read.
+ *
+ * WHY 403 AND NOT AN EMPTY LIST: a silent empty list makes a refusal
+ * indistinguishable from an account that happens to have nothing in it, and it
+ * hides the decision from whoever reads the logs. The wording is the record
+ * route's own, so a client sees one behaviour rather than two.
+ *
+ * Each pair is [module, id]; an absent id is skipped, so a list with no parent
+ * keeps its current behaviour (the filterReadableRecords path).
+ */
+export async function parentSharingRefusal(
+  prisma: CrmPrisma,
+  jwt: JwtPayload,
+  requestId: string,
+  refs: ReadonlyArray<readonly [string, string | undefined | null]>
+): Promise<{ status: number; body: unknown } | null> {
+  for (const [module, id] of refs) {
+    if (!id) continue;
+    const record = await loadRecordForAccess(prisma, jwt.tenantId, module as never, id);
+    if (!record) {
+      return {
+        status: 404,
+        body: {
+          success: false,
+          error: { code: 'NOT_FOUND', message: `${module} '${id}' not found`, requestId },
+        },
+      };
+    }
+    const allowed = await canAccessRecord(
+      prisma,
+      jwt.tenantId,
+      jwt,
+      module as never,
+      record as unknown as Record<string, unknown>,
+      'read'
+    );
+    if (!allowed) {
+      return {
+        status: 403,
+        body: {
+          success: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: 'You do not have read access to this record',
+            requestId,
+          },
+        },
+      };
+    }
+  }
+  return null;
+}

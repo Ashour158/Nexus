@@ -21,6 +21,7 @@ import {
 import type { CrmPrisma } from '../prisma.js';
 import { createActivitiesService } from '../services/activities.service.js';
 import { canAccessRecord, filterReadableRecords, loadRecordForAccess } from '../lib/sharing.js';
+import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
 import { resolveSubordinateIds } from '../lib/access-context.js';
 import { guardRecordWrite } from '../lib/record-write-guard.js';
 
@@ -91,6 +92,10 @@ export async function registerActivitiesRoutes(
           }
           const jwt = request.user as JwtPayload;
           const q = parsed.data;
+          // Record-level sharing: a list filtered by a parent record the caller
+          // cannot read is the same leak as the tab, expressed as a list.
+          const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId], ['contact', q.contactId], ['deal', q.dealId], ['lead', q.leadId]]);
+          if (denied) return reply.code(denied.status).send(denied.body);
           const listed = await activities.listActivities(jwt.tenantId, {
             dealId: q.dealId,
             contactId: q.contactId,

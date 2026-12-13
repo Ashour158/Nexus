@@ -18,6 +18,7 @@ import type { CrmPrisma } from '../prisma.js';
 import { createContactsService } from '../services/contacts.service.js';
 import { createAttachmentsService } from '../services/attachments.service.js';
 import { getFieldHistory } from '../lib/field-history.js';
+import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
 import { uploadToStorage } from '../lib/storage.js';
 import { createCustomerRecordsUseCase } from '../use-cases/customer-records.use-case.js';
 import { buildReadAccessContext, resolveSubordinateIds } from '../lib/access-context.js';
@@ -128,6 +129,10 @@ export async function registerContactsRoutes(
           }
           const jwt = request.user as JwtPayload;
           const q = parsed.data;
+          // Record-level sharing: a list filtered by a parent record the caller
+          // cannot read is the same leak as the tab, expressed as a list.
+          const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId]]);
+          if (denied) return reply.code(denied.status).send(denied.body);
           const access = await buildReadAccessContext(jwt, 'contact', request.headers.authorization);
           const result = await contacts.listContacts(jwt.tenantId, {
             accountId: q.accountId,

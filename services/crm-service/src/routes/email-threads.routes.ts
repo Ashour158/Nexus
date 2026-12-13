@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import { z } from 'zod';
@@ -21,6 +22,10 @@ export async function registerEmailThreadsRoutes(app: FastifyInstance, prisma: C
         async (request, reply) => {
           const q = ListQuery.parse(request.query);
           const jwt = request.user as JwtPayload;
+          // Record-level sharing: a list filtered by a parent record the caller
+          // cannot read is the same leak as the tab, expressed as a list.
+          const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId], ['contact', q.contactId]]);
+          if (denied) return reply.code(denied.status).send(denied.body);
           const where = {
             tenantId: jwt.tenantId,
             contactId: q.contactId,

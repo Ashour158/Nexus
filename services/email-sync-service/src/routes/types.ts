@@ -62,3 +62,27 @@ export function userOf(req: any): string | null {
 export function fail(reply: any, status: number, code: string, message: string) {
   return reply.code(status).send({ success: false, error: { code, message } });
 }
+
+/**
+ * The mailbox a request acts on is the caller's own.
+ *
+ * `GET /inbox/:userId` and its siblings take the mailbox owner from the request, so any
+ * authenticated user of the tenant could read a colleague's mailbox by changing one segment.
+ * The verified token is the only identity this service trusts: an id in the path, the query or the
+ * body that names someone else is refused, and a request with no verified principal is refused
+ * rather than falling through to the tenant header.
+ *
+ * Returns the caller's own id, or null after answering 401/403 so the handler can `return reply`.
+ */
+export function selfOnly(req: any, reply: any, requested?: string | null): string | null {
+  const me = userOf(req);
+  if (!me) {
+    fail(reply, 401, 'UNAUTHENTICATED', 'A verified user is required.');
+    return null;
+  }
+  if (requested && requested !== me) {
+    fail(reply, 403, 'FORBIDDEN', 'A mailbox is only readable by the user who owns it.');
+    return null;
+  }
+  return me;
+}

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { ServiceDeps, fail, tenantOf, userOf } from './types.js';
+import { ServiceDeps, fail, selfOnly, tenantOf, userOf } from './types.js';
 import {
   ThreadConflictError,
   assignThread,
@@ -18,12 +18,13 @@ export function registerInboxRoutes(app: FastifyInstance, deps: ServiceDeps) {
 
   // Legacy per-mailbox inbox the web app calls today. Kept byte-compatible.
   app.get('/inbox/:userId', async (req, reply) => {
-    const { userId } = req.params as { userId: string };
     const tenantId = tenantOf(req);
+    const userId = selfOnly(req, reply, (req.params as { userId: string }).userId);
+    if (!userId) return reply;
     const q = (req.query as { q?: string; dealId?: string }).q ?? '';
     const dealId = (req.query as { dealId?: string }).dealId;
 
-    const conn = await prisma.emailConnection.findUnique({ where: { userId } });
+    const conn = await prisma.emailConnection.findFirst({ where: { tenantId, userId } });
     if (!conn) return fail(reply, 404, 'NOT_CONNECTED', 'No email connection found. Connect Gmail first.');
 
     const threads = await listThreads(prisma, { tenantId, userId, q, dealId });
@@ -127,9 +128,11 @@ export function registerInboxRoutes(app: FastifyInstance, deps: ServiceDeps) {
 
   // Legacy thread read used by the inbox screen.
   app.get('/threads/:userId/:threadId', async (req, reply) => {
-    const { userId, threadId } = req.params as { userId: string; threadId: string };
+    const { threadId } = req.params as { userId: string; threadId: string };
     const tenantId = tenantOf(req);
-    const conn = await prisma.emailConnection.findUnique({ where: { userId } });
+    const userId = selfOnly(req, reply, (req.params as { userId: string }).userId);
+    if (!userId) return reply;
+    const conn = await prisma.emailConnection.findFirst({ where: { tenantId, userId } });
     if (!conn) return fail(reply, 404, 'NOT_CONNECTED', 'No email connection found.');
     const messages = await prisma.emailMessage.findMany({
       where: { tenantId, userId, threadId },

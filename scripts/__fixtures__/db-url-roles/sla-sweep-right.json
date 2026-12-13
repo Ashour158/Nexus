@@ -1,0 +1,10 @@
+{
+  "services": {
+    "ticket-service": {
+      "environment": [
+        "DATABASE_URL=postgresql://nexus_app:app@pgbouncer:6432/nexus_ticket",
+        "TICKET_SLA_SWEEP_DATABASE_URL=postgresql://nexus_sla_sweep:sweep@pgbouncer:6432/nexus_ticket"
+      ]
+    }
+  }
+}

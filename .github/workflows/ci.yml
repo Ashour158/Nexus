@@ -655,6 +655,21 @@ jobs:
       # is correct - deal:subscribe keeps authorizeDealRoom for that question.
       - name: Realtime room gate (rooms derive from the server-verified tenant)
         run: node scripts/check-realtime-rooms.mjs
+      # The relay's database URLs are set in docker-compose.yml and set again in
+      # docker-compose.prod.yml, and the override is where eight of them were wrong: they
+      # named nexus_app, so under RLS the relay's findMany matched nothing, published
+      # nothing for any tenant, and logged nothing. A check that reads the base file
+      # cannot see an override, so this reads the merged configuration the production
+      # stack actually runs. The self-test beside it proves the checker fails on the
+      # shape that was there before, rather than only passing on the shape that is here now.
+      - name: Database URL role gate (merged compose config)
+        env:
+          # compose refuses to render the production file without this; the value is
+          # irrelevant to the check and is never deployed.
+          OPENSEARCH_INITIAL_ADMIN_PASSWORD: config-only-placeholder
+        run: node scripts/check-db-url-roles.mjs
+      - name: Database URL role gate self-test
+        run: node --test scripts/check-db-url-roles.test.mjs
       # The migration replay gate used to be its own job. It was never added to
       # main's required checks, so it was advisory: a red gate blocked nothing.
       # It runs here instead, inside a job that is already required, because a

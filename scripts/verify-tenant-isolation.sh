@@ -354,6 +354,16 @@ SWEEPER_URL="${ADMIN_URL%/*}/${SWEEPER_DB}"
 BLUEPRINT_DATABASE_URL="$SWEEPER_URL" $PRISMA migrate deploy \
   --schema services/blueprint-service/prisma/schema.prisma >/dev/null
 
+# The three migrations a deployment applies before the sweeper role, in the order
+# apply-rls.sh applies them: the tenant functions, the application role, and the
+# tenant_isolation policies. They are here because the sweeper migration refuses to
+# enable RLS on a table whose only policy would be the sweeper's - the ApprovalStep
+# blackout - and a fixture database that never had application-side policies trips
+# that guard on every table it touches. A database without them is not a deployment.
+for _prereq in 20261210110000_tenant_functions.sql 20261210120200_app_role.sql 20261210120000_tenant_isolation_rls.sql; do
+  psql "$SWEEPER_URL" -q -v ON_ERROR_STOP=1 -f "infrastructure/postgres/migrations/${_prereq}" >/dev/null
+done
+
 sweeper_fail=0
 assert_eq() {  # <n> <name> <expected> <actual>
   if [ "$3" = "$4" ]; then
@@ -414,11 +424,24 @@ case "$sweeper_refusal" in
 esac
 assert_eq 12 "the database refuses the sweeper a table outside its grants" "denied" "$sweeper_refusal"
 
+# A guard nobody has seen fire is a comment. Take the application-side policy off
+# one table and re-run: the migration must refuse to leave that table with the
+# sweeper's policy as its only one. This runs last because it leaves the fixture
+# in the state it is asserting against.
+psql "$SWEEPER_URL" -q -c 'DROP POLICY tenant_isolation ON public."BlueprintRecordState";' >/dev/null
+guard_out=$(psql "$SWEEPER_URL" -q -v ON_ERROR_STOP=1 \
+  -f infrastructure/postgres/migrations/20261212000000_sweeper_role.sql 2>&1 || true)
+case "$guard_out" in
+  *"blacks out the application role"*) guard_result="refused" ;;
+  *) guard_result="passed" ;;
+esac
+assert_eq 13 "the migration refuses to leave a table with only a sweeper policy" "refused" "$guard_result"
+
 if [ "$sweeper_fail" -ne 0 ]; then
   echo "sweeper assertions FAILED" >&2
   exit 1
 fi
-say "sweeper assertions passed (13 of 13)"
+say "sweeper assertions passed (14 of 14)"
 
 say "tenant isolation suites passed"
 

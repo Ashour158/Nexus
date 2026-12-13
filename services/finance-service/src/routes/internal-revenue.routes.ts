@@ -8,7 +8,7 @@ import {
   PaginationSchema,
   QuoteListQuerySchema,
 } from '@nexus/validation';
-import { ValidationError, verifyInternalServiceToken } from '@nexus/service-utils';
+import { ValidationError, enterTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
 import { CpqPricingEngine } from '../cpq/pricing-engine.js';
 import { checkDiscountApproval } from '../lib/discount-approval.js';
@@ -87,6 +87,25 @@ export async function registerInternalRevenueRoutes(
   });
 
   await app.register(async (r) => {
+      // Bind the tenant for the whole request, once the caller is authenticated.
+      //
+      // The handlers below each verify the internal service token themselves and
+      // answer 401 - that stays where it is. What none of them did was put a tenant
+      // in scope, and finance-service's client is the tenant-scoped one, so every
+      // internal call that touched a tenant row answered 500 'ran with no tenant in
+      // scope'. The token authenticates the CALLER; it says nothing about which
+      // tenant the work belongs to, and that is what this reads.
+      //
+      // `enterTenantScope` is the request-path seeder: it enters the scope for the
+      // rest of this request's async context, so the handler and everything it
+      // awaits run bound. A hook that runs for an unauthenticated caller binds
+      // nothing, and the handler still answers 401 before it touches a row.
+      r.addHook('preHandler', async (request) => {
+        if (!verifyInternalServiceToken(request.headers['x-service-token'])) return;
+        const tenantId = tenantFromHeaders(request);
+        if (tenantId) enterTenantScope({ tenantId });
+      });
+
     r.addHook('preHandler', async (request, reply) => {
       if (!serviceTokenOk(request)) {
         return reply.code(401).send({

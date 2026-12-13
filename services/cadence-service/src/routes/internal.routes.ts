@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { createEnrollmentsService } from '../services/enrollments.service.js';
-import { verifyInternalServiceToken } from '@nexus/service-utils';
+import { runInTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 
 const ReplySignalBody = z
   .object({
@@ -47,11 +47,8 @@ export async function registerInternalRoutes(
         }
         const body = ReplySignalBody.parse(request.body);
         const objectId = body.contactId ?? body.leadId ?? body.objectId!;
-        const exited = await enrollments.exitEnrollmentsForObject(
-          body.tenantId,
-          objectId,
-          'exitOnReply',
-          'replied'
+        const exited = await runInTenantScope({ tenantId: body.tenantId }, () =>
+          enrollments.exitEnrollmentsForObject(body.tenantId, objectId, 'exitOnReply', 'replied')
         );
         return reply.send({ success: true, data: { exited } });
       });
@@ -71,7 +68,9 @@ export async function registerInternalRoutes(
         if (!parsed.success) {
           return reply.code(400).send({ success: false, error: { code: 'BAD_REQUEST', message: 'Invalid body', details: parsed.error.flatten() } });
         }
-        const data = await enrollments.autoEnroll(parsed.data.tenantId, parsed.data.trigger, parsed.data.entity);
+        const data = await runInTenantScope({ tenantId: parsed.data.tenantId }, () =>
+          enrollments.autoEnroll(parsed.data.tenantId, parsed.data.trigger, parsed.data.entity)
+        );
         return reply.send({ success: true, data });
       });
     },

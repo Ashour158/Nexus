@@ -1,4 +1,4 @@
-import { runCrossTenant } from '@nexus/service-utils/prisma-tenant';
+import { runInTenantScope } from '@nexus/service-utils';
 import { InternalServiceError, callInternalService } from '@nexus/service-utils';
 import { createHash } from 'node:crypto';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
@@ -19,7 +19,21 @@ function pickVariant(enrollmentId: string): 'A' | 'B' {
   return (digest[0] & 1) === 1 ? 'B' : 'A';
 }
 
-export function createQueueService(prisma: CadencePrisma, producer: NexusProducer) {
+/**
+ * One due step, as the sweep reports it: which execution, and the tenant that owns it.
+ * The sweep cannot say more than that, because it reads through the sweeper role with
+ * SELECT on two tables and nothing else.
+ */
+export interface DueExecution {
+  executionId: string;
+  tenantId: string;
+}
+
+export function createQueueService(
+  prisma: CadencePrisma,
+  producer: NexusProducer,
+  sweepDue: () => Promise<DueExecution[]>
+) {
   const crmBaseUrl = () => process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
   const commBaseUrl = () => process.env.COMM_SERVICE_URL ?? 'http://localhost:3002';
 
@@ -107,26 +121,38 @@ export function createQueueService(prisma: CadencePrisma, producer: NexusProduce
     });
   }
 
+  /**
+   * Process the due steps.
+   *
+   * The sweep finds WHICH executions are due and which tenant owns each one, through
+   * the sweeper role; every read and write that follows happens inside that tenant's
+   * scope through the tenant-bound client, so the policies decide. A conversion that
+   * left this loop on the scoped client without the sweep would throw on the first
+   * query and the interval below would swallow it - the runner would stop executing
+   * every step while the service reported healthy.
+   */
   async function processQueue() {
-    const due = await prisma.stepExecution.findMany({
-      where: { status: 'PENDING', scheduledAt: { lte: new Date() } },
-      include: { enrollment: { include: { cadence: true } } },
-      orderBy: { scheduledAt: 'asc' },
-      take: 100,
-    });
-    for (const execution of due) {
+    const due = await sweepDue();
+    let processed = 0;
+    for (const { executionId, tenantId } of due) {
+      await runInTenantScope({ tenantId }, async () => {
+      const execution = await prisma.stepExecution.findFirst({
+        where: { id: executionId },
+        include: { enrollment: { include: { cadence: true } } },
+      });
+      if (!execution) return;
       const enrollment = execution.enrollment;
       if (enrollment.status !== 'ACTIVE') {
         await prisma.stepExecution.update({
           where: { id: execution.id },
           data: { status: 'SKIPPED', executedAt: new Date(), result: 'inactive enrollment' },
         });
-        continue;
+        return;
       }
       const step = await prisma.cadenceStep.findFirst({
         where: { cadenceId: enrollment.cadenceId, position: execution.stepPosition },
       });
-      if (!step) continue;
+      if (!step) return;
       let status: 'EXECUTED' | 'FAILED' | 'SKIPPED' = 'EXECUTED';
       let result = 'ok';
       try {
@@ -240,7 +266,7 @@ export function createQueueService(prisma: CadencePrisma, producer: NexusProduce
             },
           });
         }
-        continue;
+        return;
       }
 
       await prisma.stepExecution.update({
@@ -278,13 +304,19 @@ export function createQueueService(prisma: CadencePrisma, producer: NexusProduce
         tenantId: enrollment.tenantId,
         payload: { enrollmentId: enrollment.id, stepPosition: execution.stepPosition, status },
       });
+      });
+      processed += 1;
     }
-    return { processed: due.length };
+    return { processed };
   }
 
   function startQueueWorker() {
     const timer = setInterval(() => {
-      void runCrossTenant('cadence step runner processes due enrollments across all tenants', processQueue).catch(() => undefined);
+      void processQueue().catch((err) => {
+        // The sweep is the one step that is not tenant-scoped; a failure there is a
+        // sweeper problem (grants, URL) and must be visible rather than swallowed.
+        console.error('[cadence] step runner sweep failed:', err instanceof Error ? err.message : err);
+      });
     }, 5 * 60 * 1000);
     return () => clearInterval(timer);
   }

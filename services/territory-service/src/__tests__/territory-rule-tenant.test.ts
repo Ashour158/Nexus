@@ -173,6 +173,16 @@ describe('GraphQL context takes the tenant from the verified token only', () => 
     expect(ctx.userId).toBeNull();
   });
 
+  it('yields a null tenant for an expired token, whatever the header says', async () => {
+    const expired = signToken({ sub: 'user-A', tenantId: 'tenant-A', exp: Math.floor(Date.now() / 1000) - 60 });
+    const ctx = await createContext({
+      request: new Request('http://x/graphql', {
+        headers: { authorization: `Bearer ${expired}`, 'x-tenant-id': 'tenant-B' },
+      }),
+    });
+    expect(ctx.tenantId).toBeNull();
+  });
+
   it('yields a null tenant when there is no token at all', async () => {
     const ctx = await createContext({
       request: new Request('http://x/graphql', { headers: { 'x-tenant-id': 'tenant-B' } }),

@@ -58,6 +58,18 @@ describe('deals-service GraphQL context', () => {
     expect(ctx.userId).toBeNull();
   });
 
+  it('does not fall back to the header when the token has expired', async () => {
+    // The case a reader will not think of: the token is genuinely signed, so nothing looks forged,
+    // but it is past `exp`. verifyBearerToken returns null and the old code then kept the header,
+    // which meant an expired session still chose the tenant.
+    const expired = signToken({ sub: 'user-A', tenantId: 'tenant-A', exp: Math.floor(Date.now() / 1000) - 60 });
+    const ctx = await createContext({
+      request: headers({ authorization: `Bearer ${expired}`, 'x-tenant-id': 'tenant-B' }),
+    });
+    expect(ctx.tenantId).toBeNull();
+    expect(ctx.userId).toBeNull();
+  });
+
   it('ignores the header when the token signature does not verify', async () => {
     const forged = signToken({ sub: 'user-A', tenantId: 'tenant-A' }, 'wrong-secret');
     const ctx = await createContext({

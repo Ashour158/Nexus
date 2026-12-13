@@ -256,7 +256,10 @@ BEGIN
   RAISE NOTICE 'nexus_sweeper inventory verified: no extra attribute, owns nothing, no members, no PUBLIC policy on its tables';
 END $$;
 
--- The role's password is set from NEXUS_SWEEPER_DB_PASSWORD by
--- scripts/db/apply-rls.sh, the way nexus_app's and nexus_relay's are. A role
--- created here has no password until something sets one, and a role with no
--- password is a sweep that cannot log in.
+-- The role's password is set by scripts/db/apply-rls.sh from the value the
+-- deploy passes as NEXUS_SWEEPER_DB_PASSWORD, which comes from
+-- POSTGRES_SWEEPER_PASSWORD in the host's environment file - the same path the
+-- app and relay passwords take. A role created here has no password until that
+-- runs, and a role with no password is a sweep that cannot log in. (An earlier
+-- version of this comment named the variable and the mechanism; the variable did
+-- not exist anywhere in the repository and the mechanism was never written.)

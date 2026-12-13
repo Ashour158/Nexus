@@ -261,6 +261,14 @@ else
   POSTURE="${NEXUS_RLS_POSTURE:-role-only}"
   APP_PW="$(dotenv_value POSTGRES_APP_PASSWORD "$NEXUS_ENV_FILE")"
   RELAY_PW="$(dotenv_value POSTGRES_RELAY_PASSWORD "$NEXUS_ENV_FILE")"
+  # The sweeper's credential, so the gate installs the role the sweeps connect as.
+  # Without it the five sweeps start, fail, and log, and the gate is green over a
+  # stack whose cross-tenant work is switched off.
+  SWEEPER_PW="$(dotenv_value POSTGRES_SWEEPER_PASSWORD "$NEXUS_ENV_FILE")"
+  if [ -z "$SWEEPER_PW" ]; then
+    fail "the runtime dotenv has no POSTGRES_SWEEPER_PASSWORD, so the sweeper role would be created without a password and every cross-tenant sweep would fail to authenticate"
+    exit 1
+  fi
   RLS_ARGS=()
   DB_COUNT=0
   while IFS= read -r url; do
@@ -274,7 +282,7 @@ EOF
     fail "could not derive any database URL from the compose configuration"
     exit 2
   fi
-  if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" \
+  if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" NEXUS_SWEEPER_DB_PASSWORD="$SWEEPER_PW" \
        bash "$REPO_ROOT/scripts/db/apply-rls.sh" --posture "$POSTURE" "${RLS_ARGS[@]}" >&2; then
     fail "the tenant isolation posture '$POSTURE' was not installed, so nexus_app may not exist"
     exit 1

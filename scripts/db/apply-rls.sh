@@ -291,6 +291,15 @@ if [ "$NEEDS_ROLE" -eq 1 ] && [ -z "$RELAY_PASSWORD" ]; then
   die "NEXUS_RELAY_DB_PASSWORD is empty. nexus_relay would be created with no password, the relay could not log in, and every outbox event would stop. The deploy passes POSTGRES_RELAY_PASSWORD from the environment file; set the same value here."
 fi
 
+SWEEPER_PASSWORD="${NEXUS_SWEEPER_DB_PASSWORD:-}"
+# Same rule as the relay: no generated fallback. A password this script invented
+# would not be the one the sweeper sends, so the role would exist, hold its grants,
+# and still fail to log in - and four of the five sweeps fail open, so that would
+# be a log line rather than a stopped container.
+if [ "$NEEDS_ROLE" -eq 1 ] && [ -z "$SWEEPER_PASSWORD" ]; then
+  die "NEXUS_SWEEPER_DB_PASSWORD is empty. nexus_sweeper would be created with no password, so every cross-tenant sweep would fail to authenticate: billing's renewal/dunning poller, blueprint's SLA poller, comm's two pollers and approval's escalation worker fail open and only log, and cadence's step runner logs the same way. The deploy passes POSTGRES_SWEEPER_PASSWORD from the environment file; set the same value here."
+fi
+
 if [ "$NEEDS_ROLE" -eq 1 ] && [ -z "$APP_PASSWORD" ]; then
   APP_PASSWORD="$(generate_password)"
   ( umask 077; printf '%s' "$APP_PASSWORD" > "$PASSWORD_FILE" )
@@ -459,6 +468,15 @@ for i in "${!DB_URLS[@]}"; do
     escaped_relay_password="${RELAY_PASSWORD//\'/\'\'}"
     psql_run "$db_url" -c "ALTER ROLE nexus_relay PASSWORD '${escaped_relay_password}'" >/dev/null
     info "nexus_relay password set from the secret source"
+    # The sweeper role is created by a COMMON migration, so it exists under both
+    # postures; it has no password until this line runs. Guarded on a non-empty
+    # value: with every database at posture 'off' the migrations install nothing,
+    # so the role may not exist and an ALTER would fail the whole run.
+    if [ -n "$SWEEPER_PASSWORD" ]; then
+      escaped_sweeper_password="${SWEEPER_PASSWORD//\'/\'\'}"
+      psql_run "$db_url" -c "ALTER ROLE nexus_sweeper PASSWORD '${escaped_sweeper_password}'" >/dev/null
+      info "nexus_sweeper password set from the secret source"
+    fi
   fi
 
   if [ "$DRY_RUN" -eq 0 ]; then

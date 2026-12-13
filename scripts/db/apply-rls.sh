@@ -182,7 +182,8 @@ RELAY_MIGRATIONS=("$MIGRATIONS_DIR"/20261210120300_relay_role.sql "$MIGRATIONS_D
 INSTALL_FUNCTIONS=("$MIGRATIONS_DIR"/20261210110000_tenant_functions.sql)
 INSTALL_COMMON=("$MIGRATIONS_DIR"/20261210120000_tenant_isolation_rls.sql \
                 "$MIGRATIONS_DIR"/20261210120100_audit_log_immutability.sql \
-                "$MIGRATIONS_DIR"/20261212000000_sweeper_role.sql)
+                "$MIGRATIONS_DIR"/20261212000000_sweeper_role.sql \
+                "$MIGRATIONS_DIR"/20261212250000_data_sweeper_grants.sql)
 INSTALL_ROLE=("$MIGRATIONS_DIR"/20261210120200_app_role.sql)
 
 TIGHTEN=()

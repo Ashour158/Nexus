@@ -209,7 +209,7 @@ for i in "${!DB_URLS[@]}"; do
   # The sweeper's identity, proved the only way it can be: by logging in. The role
   # is created by a COMMON migration, so it exists under both postures, and it has
   # no password until apply-rls sets one. Authentication is the link that was
-  # missing for the whole life of this mechanism, and three of the four sweeps fail
+  # missing for the whole life of this mechanism, and four of the five sweeps fail
   # open, so a missing password was a log line rather than a stopped container.
   # This proves the login, not the grants: each service asserts its own declared
   # privileges with has_table_privilege when the sweep starts.
@@ -219,7 +219,7 @@ for i in "${!DB_URLS[@]}"; do
        && [ "$sweeper_who" = "$SWEEPER_USER" ]; then
       info "${SWEEPER_USER} logs in with POSTGRES_SWEEPER_PASSWORD"
     else
-      bad "cannot log in as ${SWEEPER_USER} with POSTGRES_SWEEPER_PASSWORD; every cross-tenant sweep fails at startup, and three of the four only log it"
+      bad "cannot log in as ${SWEEPER_USER} with POSTGRES_SWEEPER_PASSWORD; every cross-tenant sweep fails at startup, and four of the five only log it"
       FAILURES=$((FAILURES + 1))
     fi
   else

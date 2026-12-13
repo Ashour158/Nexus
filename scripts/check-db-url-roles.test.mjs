@@ -71,7 +71,7 @@ test('a sweeping service with no sweeper URL fails instead of being skipped', ()
 test('every sweeping service handed its own sweeper URL passes, and a wrong role still fails', () => {
   const right = run('sweeper-right.json');
   assert.equal(right.status, 0, right.stderr);
-  assert.match(right.stdout, /OK - 11 database URL\(s\)/);
+  assert.match(right.stdout, /OK - 10 database URL\(s\)/);
 
   const wrongRole = findRoleViolations({
     services: {
@@ -139,7 +139,7 @@ function servicesThatSweep() {
 test('SWEEPING_SERVICES matches the services that actually construct a sweeper client', () => {
   const found = servicesThatSweep();
   assert.ok(
-    found.size >= 4,
+    found.size >= 5,
     `the scan found only ${found.size} sweeping service(s); if the pattern changed, widen the regex in this test rather than lowering the number`
   );
   const listed = new Set(Object.keys(SWEEPING_SERVICES));

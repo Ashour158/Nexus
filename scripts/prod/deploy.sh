@@ -347,12 +347,12 @@ fi
 
 # The sweeper's own credential, checked here for the same reason: apply-rls sets
 # the role's password from it, and a role whose password nobody sets is a sweep
-# that cannot log in. Three of the four sweeps fail open, so that would be a log
+# that cannot log in. Four of the five sweeps fail open, so that would be a log
 # line rather than a stopped container, which is why it is checked before the step.
 SWEEPER_PW="$(dotenv_value POSTGRES_SWEEPER_PASSWORD "$NEXUS_ENV_FILE")"
 if is_placeholder "$SWEEPER_PW"; then
   fail "POSTGRES_SWEEPER_PASSWORD is not set in $NEXUS_ENV_FILE, so the cross-tenant sweeps cannot authenticate."
-  fail "blueprint's SLA poller, comm's two pollers, approval's escalation worker and cadence's step runner all fail open and log, so the stack would report healthy with every cross-tenant sweep switched off."
+  fail "billing's renewal/dunning poller, blueprint's SLA poller, comm's two pollers, approval's escalation worker and cadence's step runner all fail open and log, so the stack would report healthy with every cross-tenant sweep switched off."
   on_failure "sweeper role password"
 fi
 

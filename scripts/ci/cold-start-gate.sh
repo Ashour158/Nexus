@@ -262,7 +262,7 @@ else
   APP_PW="$(dotenv_value POSTGRES_APP_PASSWORD "$NEXUS_ENV_FILE")"
   RELAY_PW="$(dotenv_value POSTGRES_RELAY_PASSWORD "$NEXUS_ENV_FILE")"
   # The sweeper's credential, so the gate installs the role the sweeps connect as.
-  # Without it the four sweeps start, fail, and log, and the gate is green over a
+  # Without it the five sweeps start, fail, and log, and the gate is green over a
   # stack whose cross-tenant work is switched off.
   SWEEPER_PW="$(dotenv_value POSTGRES_SWEEPER_PASSWORD "$NEXUS_ENV_FILE")"
   if [ -z "$SWEEPER_PW" ]; then

@@ -346,12 +346,13 @@ services:
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       PORT: '3011'
       BILLING_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_billing
-      # the subscription renewal/dunning poller sweeps across tenants, so it connects as
-      # nexus_sweeper with this service's own database. One URL shared between
-      # services would give one service's sweep every other service's tables. The
-      # password default cannot authenticate; scripts/prod/secrets-init.sh writes
-      # the real value, so a stack missing it fails at the sweep rather than
-      # quietly reading as the application role.
+      # The subscription renewal/dunning poller sweeps across tenants, so it connects
+      # as nexus_sweeper with this service's own database. One URL shared between
+      # services would give one service's sweep every other service's tables, which
+      # is the reach the per-database split exists to prevent. The password default
+      # is a literal that cannot authenticate, not a credential:
+      # scripts/prod/secrets-init.sh always writes the real value, so a stack missing
+      # it fails loudly at the sweep instead of quietly reading as the app role.
       SWEEPER_DATABASE_URL: postgresql://${POSTGRES_SWEEPER_USER:-nexus_sweeper}:${POSTGRES_SWEEPER_PASSWORD:-unset}@pgbouncer:6432/nexus_billing
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}

@@ -181,7 +181,7 @@ POSTGRES_RELAY_PASSWORD=$(rand)
 # shared URL would give one service's sweep every other service's tables.
 # scripts/db/apply-rls.sh sets the role's password from this value on every run,
 # the way it sets the app and relay ones; a role with no password is a sweep that
-# cannot log in, and three of the four sweeps fail open rather than stopping.
+# cannot log in, and four of the five sweeps fail open rather than stopping.
 POSTGRES_SWEEPER_USER=nexus_sweeper
 POSTGRES_SWEEPER_PASSWORD=$(rand)
 REDIS_PASSWORD=$(rand)

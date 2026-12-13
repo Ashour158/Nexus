@@ -1,37 +1,13 @@
 {
   "services": {
-    "blueprint-service": {
-      "environment": {
-        "DATABASE_URL": "postgresql://nexus_app:app@pgbouncer:6432/nexus_blueprint"
-      }
-    },
-    "comm-service": {
-      "environment": {
-        "DATABASE_URL": "postgresql://nexus_app:app@pgbouncer:6432/nexus_comm",
-        "SWEEPER_DATABASE_URL": "postgresql://nexus_sweeper:sw@pgbouncer:6432/nexus_comm"
-      }
-    },
-    "approval-service": {
-      "environment": {
-        "DATABASE_URL": "postgresql://nexus_app:app@pgbouncer:6432/nexus_approval",
-        "SWEEPER_DATABASE_URL": "postgresql://nexus_sweeper:sw@pgbouncer:6432/nexus_approval"
-      }
-    },
-    "cadence-service": {
-      "environment": {
-        "DATABASE_URL": "postgresql://nexus_app:app@pgbouncer:6432/nexus_cadence",
-        "SWEEPER_DATABASE_URL": "postgresql://nexus_sweeper:sw@pgbouncer:6432/nexus_cadence"
-      }
-    },
-    "billing-service": {
-      "environment": {
-        "DATABASE_URL": "postgresql://nexus_app:app@pgbouncer:6432/nexus_billing",
-        "SWEEPER_DATABASE_URL": "postgresql://nexus_sweeper:sw@pgbouncer:6432/nexus_billing"
-      }
-    },
     "crm-service": {
       "environment": {
         "DATABASE_URL": "postgresql://nexus_app:app@pgbouncer:6432/nexus_crm"
+      }
+    },
+    "blueprint-service": {
+      "environment": {
+        "DATABASE_URL": "postgresql://nexus_app:app@pgbouncer:6432/nexus_blueprint"
       }
     }
   }

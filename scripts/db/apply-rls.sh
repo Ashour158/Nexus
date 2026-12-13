@@ -294,10 +294,10 @@ fi
 SWEEPER_PASSWORD="${NEXUS_SWEEPER_DB_PASSWORD:-}"
 # Same rule as the relay: no generated fallback. A password this script invented
 # would not be the one the sweeper sends, so the role would exist, hold its grants,
-# and still fail to log in - and three of the four sweeps fail open, so that would
+# and still fail to log in - and four of the five sweeps fail open, so that would
 # be a log line rather than a stopped container.
 if [ "$NEEDS_ROLE" -eq 1 ] && [ -z "$SWEEPER_PASSWORD" ]; then
-  die "NEXUS_SWEEPER_DB_PASSWORD is empty. nexus_sweeper would be created with no password, so every cross-tenant sweep would fail to authenticate: blueprint's SLA poller, comm's two pollers and approval's escalation worker fail open and only log, and cadence's step runner logs the same way. The deploy passes POSTGRES_SWEEPER_PASSWORD from the environment file; set the same value here."
+  die "NEXUS_SWEEPER_DB_PASSWORD is empty. nexus_sweeper would be created with no password, so every cross-tenant sweep would fail to authenticate: billing's renewal/dunning poller, blueprint's SLA poller, comm's two pollers and approval's escalation worker fail open and only log, and cadence's step runner logs the same way. The deploy passes POSTGRES_SWEEPER_PASSWORD from the environment file; set the same value here."
 fi
 
 if [ "$NEEDS_ROLE" -eq 1 ] && [ -z "$APP_PASSWORD" ]; then

@@ -43,16 +43,16 @@ const SERVICE_ROLE = {
 /**
  * Services whose workers sweep across tenants, and what each one sweeps. Every
  * service listed here must be handed a SWEEPER_DATABASE_URL: without it the sweep
- * fails at startup, three of the four fail open and only log, and the one that
+ * fails at startup, four of the five fail open and only log, and the one that
  * crashes is the only reason anybody notices. The list is explicit because the
  * checker cannot tell from a compose file which code paths a service boots.
  */
 export const SWEEPING_SERVICES = {
+  'billing-service': 'the subscription renewal and dunning poller',
   'blueprint-service': 'the SLA breach poller',
   'comm-service': 'the sequence and outbox pollers',
   'approval-service': 'the escalation worker',
   'cadence-service': 'the step runner',
-  'billing-service': 'the subscription renewal and dunning poller',
 };
 
 const SWEEPER_ROLE = 'nexus_sweeper';
@@ -61,11 +61,11 @@ const SWEEPER_VARIABLE = 'SWEEPER_DATABASE_URL';
 /** Variables inside a service that legitimately name a different role. */
 const VAR_ROLE = {
   'ticket-service': { TICKET_SLA_SWEEP_DATABASE_URL: 'nexus_sla_sweep' },
+  'billing-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
   'blueprint-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
   'comm-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
   'approval-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
   'cadence-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
-  'billing-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
 };
 
 /**

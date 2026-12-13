@@ -23,6 +23,7 @@ import { createDealsService } from '../services/deals.service.js';
 import { createAttachmentsService } from '../services/attachments.service.js';
 import { createQuoteProjectionsService } from '../services/quote-projections.service.js';
 import { getFieldHistory } from '../lib/field-history.js';
+import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
 import { uploadToStorage } from '../lib/storage.js';
 import { createSalesRecordsUseCase } from '../use-cases/sales-records.use-case.js';
 import { buildReadAccessContext, resolveSubordinateIds } from '../lib/access-context.js';
@@ -149,6 +150,10 @@ export async function registerDealsRoutes(
           }
           const jwt = request.user as JwtPayload;
           const q = parsed.data;
+          // Record-level sharing: a list filtered by a parent record the caller
+          // cannot read is the same leak as the tab, expressed as a list.
+          const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId]]);
+          if (denied) return reply.code(denied.status).send(denied.body);
           const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization);
           const result = await deals.listDeals(jwt.tenantId, {
             pipelineId: q.pipelineId,

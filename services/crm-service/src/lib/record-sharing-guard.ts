@@ -122,3 +122,57 @@ export function recordSharingGuard(prisma: CrmPrisma) {
     }
   };
 }
+
+/**
+ * A refusal for a list request that names a parent record the caller cannot read.
+ *
+ * WHY 403 AND NOT AN EMPTY LIST: a silent empty list makes a refusal
+ * indistinguishable from an account that happens to have nothing in it, and it
+ * hides the decision from whoever reads the logs. The wording is the record
+ * route's own, so a client sees one behaviour rather than two.
+ *
+ * Each pair is [module, id]; an absent id is skipped, so a list with no parent
+ * keeps its current behaviour (the filterReadableRecords path).
+ */
+export async function parentSharingRefusal(
+  prisma: CrmPrisma,
+  jwt: JwtPayload,
+  requestId: string,
+  refs: ReadonlyArray<readonly [string, string | undefined | null]>
+): Promise<{ status: number; body: unknown } | null> {
+  for (const [module, id] of refs) {
+    if (!id) continue;
+    const record = await loadRecordForAccess(prisma, jwt.tenantId, module as never, id);
+    if (!record) {
+      return {
+        status: 404,
+        body: {
+          success: false,
+          error: { code: 'NOT_FOUND', message: `${module} '${id}' not found`, requestId },
+        },
+      };
+    }
+    const allowed = await canAccessRecord(
+      prisma,
+      jwt.tenantId,
+      jwt,
+      module as never,
+      record as unknown as Record<string, unknown>,
+      'read'
+    );
+    if (!allowed) {
+      return {
+        status: 403,
+        body: {
+          success: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: 'You do not have read access to this record',
+            requestId,
+          },
+        },
+      };
+    }
+  }
+  return null;
+}

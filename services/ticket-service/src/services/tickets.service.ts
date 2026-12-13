@@ -799,7 +799,10 @@ export function createTicketsService(
      * nexus_current_tenant() returns NULL, so every tenant_isolation policy
      * matched nothing and the query returned 0 rows without raising anything: the
      * poller reported success having examined no ticket. The tenant list now comes
-     * from nexus_active_tenants() (prisma/migrations/20261212090000), the one
+     * from nexus_active_tenants('Ticket') - the shared function in
+     * infrastructure/postgres/migrations/20261210110000_tenant_functions.sql, which
+     * superseded this service's zero-argument copy and takes the source table because the
+     * sweep has to enumerate the tenants that can have rows in the table it scans - the one
      * deliberate cross-tenant read in this path, and it returns ids only.
      *
      * The unit of work is one tenant per transaction under one binding: candidate
@@ -823,7 +826,7 @@ export function createTicketsService(
      */
     async evaluateSlaBreaches(): Promise<number> {
       const tenants = await rawPrisma.$queryRaw<Array<{ tenant_id: string }>>`
-        SELECT tenant_id FROM nexus_active_tenants() ORDER BY tenant_id LIMIT ${MAX_TENANTS_PER_TICK}
+        SELECT tenant_id FROM nexus_active_tenants('Ticket') ORDER BY tenant_id LIMIT ${MAX_TENANTS_PER_TICK}
       `;
 
       let flagged = 0;

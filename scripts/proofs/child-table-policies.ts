@@ -49,7 +49,7 @@ async function main() {
   console.log('GREEN cross-tenant-read-rows', crossRead.length);
 
   const crossUpdate = await asTenant('tenant-a', (tx) =>
-    tx.$executeRawUnsafe(`UPDATE "${CHILD}" SET "createdAt" = "createdAt" WHERE id = $1`, CROSS_ID)
+    tx.$executeRawUnsafe(`UPDATE "${CHILD}" SET id = id WHERE id = $1`, CROSS_ID)
   );
   console.log('GREEN cross-tenant-update-rows', crossUpdate);
 

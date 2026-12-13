@@ -186,7 +186,8 @@ INSTALL_COMMON=("$MIGRATIONS_DIR"/20261210120000_tenant_isolation_rls.sql \
                 "$MIGRATIONS_DIR"/20261210120100_audit_log_immutability.sql \
                 "$MIGRATIONS_DIR"/20261212000010_sweeper_table_grants.sql \
                 "$MIGRATIONS_DIR"/20261212160000_cadence_sweeper_grants.sql \
-                "$MIGRATIONS_DIR"/20261212190000_billing_sweeper_grants.sql)
+                "$MIGRATIONS_DIR"/20261212190000_billing_sweeper_grants.sql \
+                "$MIGRATIONS_DIR"/20261212120000_child_table_policies.sql)
 INSTALL_ROLE=("$MIGRATIONS_DIR"/20261210120200_app_role.sql \
               "$MIGRATIONS_DIR"/20261212000000_sweeper_role.sql)
 

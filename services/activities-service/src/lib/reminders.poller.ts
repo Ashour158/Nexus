@@ -1,4 +1,5 @@
-import { runCrossTenant } from '@nexus/service-utils/prisma-tenant';
+import { runInTenantScope } from '@nexus/service-utils';
+import { activeTenants } from '@nexus/service-utils/prisma-tenant';
 import type { ActivitiesPrisma } from '../prisma.js';
 import { ActivityStatus } from '../../../../node_modules/.prisma/activities-client/index.js';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
@@ -43,7 +44,10 @@ const ACTIVE_STATUSES: ActivityStatus[] = [ActivityStatus.PLANNED, ActivityStatu
 export interface RemindersPoller {
   stop(): void;
   /** Exposed for tests: run a single pass, returning how many of each were emitted. */
-  runOnce(): Promise<{ reminded: number; overdue: number }>;
+  /** One tenant's pass, returning counts. */
+  runOnce(tenantId: string): Promise<{ reminded: number; overdue: number }>;
+  /** One pass over every tenant that has activities. */
+  sweep(): Promise<{ reminded: number; overdue: number }>;
 }
 
 interface ScanRow {
@@ -58,13 +62,15 @@ interface ScanRow {
 async function emitReminders(
   prisma: ActivitiesPrisma,
   producer: NexusProducer,
-  leadMs: number
+  leadMs: number,
+  tenantId: string
 ): Promise<number> {
   const now = Date.now();
   // Reminder fires when now >= dueDate - leadMs, i.e. dueDate <= now + leadMs.
   const cutoff = new Date(now + leadMs);
   const rows = (await prisma.activity.findMany({
     where: {
+      tenantId,
       deletedAt: null,
       status: { in: ACTIVE_STATUSES },
       reminderSentAt: null,
@@ -111,10 +117,15 @@ async function emitReminders(
   return count;
 }
 
-async function emitOverdue(prisma: ActivitiesPrisma, producer: NexusProducer): Promise<number> {
+async function emitOverdue(
+  prisma: ActivitiesPrisma,
+  producer: NexusProducer,
+  tenantId: string
+): Promise<number> {
   const now = new Date();
   const rows = (await prisma.activity.findMany({
     where: {
+      tenantId,
       deletedAt: null,
       status: { in: ACTIVE_STATUSES },
       overdueNotifiedAt: null,
@@ -171,11 +182,11 @@ export function startRemindersPoller(
   const leadMs = opts.leadMs ?? DEFAULT_LEAD_MS;
   let running = false;
 
-  const runOnce = async (): Promise<{ reminded: number; overdue: number }> => {
+  const runOnce = async (tenantId: string): Promise<{ reminded: number; overdue: number }> => {
     try {
       const [reminded, overdue] = await Promise.all([
-        emitReminders(prisma, producer, leadMs),
-        emitOverdue(prisma, producer),
+        emitReminders(prisma, producer, leadMs, tenantId),
+        emitOverdue(prisma, producer, tenantId),
       ]);
       return { reminded, overdue };
     } catch (err) {
@@ -185,10 +196,28 @@ export function startRemindersPoller(
     }
   };
 
+  /**
+   * One pass, tenant by tenant. The old `runCrossTenant` wrapper did not widen what
+   * the connection could see: unbound, `nexus_current_tenant()` is NULL, every
+   * `tenant_isolation` policy matches nothing, and the sweep reported zero reminders
+   * without raising. The ids come from `nexus_active_tenants('Activity')`, and each
+   * tenant's pass runs inside its own binding.
+   */
+  const sweep = async (): Promise<{ reminded: number; overdue: number }> => {
+    const tenants = await activeTenants(prisma as never, 'Activity');
+    const total = { reminded: 0, overdue: 0 };
+    for (const tenantId of tenants) {
+      const res = await runInTenantScope({ tenantId }, () => runOnce(tenantId));
+      total.reminded += res.reminded;
+      total.overdue += res.overdue;
+    }
+    return total;
+  };
+
   const timer = setInterval(() => {
     if (running) return; // reentrancy guard: skip overlapping ticks
     running = true;
-    void runCrossTenant('activity reminder sweep scans due activities across all tenants', runOnce).finally(() => {
+    void sweep().finally(() => {
       running = false;
     });
   }, intervalMs);
@@ -199,5 +228,6 @@ export function startRemindersPoller(
       clearInterval(timer);
     },
     runOnce,
+    sweep,
   };
 }

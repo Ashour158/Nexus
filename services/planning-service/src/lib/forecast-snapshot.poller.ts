@@ -1,4 +1,5 @@
-import { runCrossTenant } from '@nexus/service-utils/prisma-tenant';
+import { runInTenantScope } from '@nexus/service-utils';
+import { activeTenants } from '@nexus/service-utils/prisma-tenant';
 import type { PlanningPrisma } from '../prisma.js';
 import { createForecastRollupService } from '../services/forecast-rollup.service.js';
 
@@ -28,11 +29,25 @@ export function startForecastSnapshotPoller(
   // Small startup delay so a snapshot lands shortly after boot without blocking it.
   const startupDelayMs = Number(process.env.FORECAST_SNAPSHOT_STARTUP_MS ?? 30_000);
 
+  /**
+   * One snapshot pass, tenant by tenant. The old `runCrossTenant` wrapper silenced
+   * the wrapper and not the database: unbound, `nexus_current_tenant()` is NULL,
+   * every `tenant_isolation` policy matches nothing, and the daily snapshot captured
+   * zero rows while reporting success. `nexus_active_tenants('ForecastAggregate')`
+   * supplies the ids, and each tenant's snapshot runs inside its own binding.
+   */
   const tick = async (): Promise<void> => {
     try {
-      const res = await rollup.snapshotAll(new Date());
+      const tenants = await activeTenants(prisma as never, 'ForecastAggregate');
+      let owners = 0;
+      let teams = 0;
+      for (const tenantId of tenants) {
+        const res = await runInTenantScope({ tenantId }, () => rollup.snapshotAll(new Date(), tenantId));
+        owners += res.owners;
+        teams += res.teams;
+      }
       log.info(
-        `planning-service forecast snapshot captured (${res.owners} owner + ${res.teams} team rows)`
+        `planning-service forecast snapshot captured (${owners} owner + ${teams} team rows across ${tenants.length} tenant(s))`
       );
     } catch (err) {
       log.warn('planning-service forecast snapshot tick failed (suppressed)', err);
@@ -40,10 +55,10 @@ export function startForecastSnapshotPoller(
   };
 
   const startupTimer = setTimeout(() => {
-    void runCrossTenant('daily forecast snapshot sweeps owners across all tenants', tick);
+    void tick();
   }, startupDelayMs);
   const interval = setInterval(() => {
-    void runCrossTenant('daily forecast snapshot sweeps owners across all tenants', tick);
+    void tick();
   }, Math.max(60_000, intervalMs));
   // Do not keep the event loop alive solely for the poller.
   if (typeof interval.unref === 'function') interval.unref();

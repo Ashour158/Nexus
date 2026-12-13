@@ -80,10 +80,14 @@ function recordIdFrom(request: FastifyRequest): string | null {
  */
 export function recordSharingGuard(prisma: CrmPrisma) {
   return async function sharingGuard(request: FastifyRequest, reply: FastifyReply): Promise<void> {
-    const url = request.url;
-    if (!sharingGuardMatches(url) || isRecordRoot(url)) return;
+    // The SHAPE comes from the registered route pattern (`/accounts/:id/timeline`),
+    // not the raw URL: a concrete URL cannot tell a record id from a static
+    // segment like `/accounts/roots`, and matching on it would either miss every
+    // request or guard the wrong ones.
+    const pattern = (request as unknown as { routeOptions?: { url?: string } }).routeOptions?.url ?? request.url;
+    if (!sharingGuardMatches(pattern) || isRecordRoot(pattern)) return;
 
-    const module = sharingModuleFor(url);
+    const module = sharingModuleFor(pattern);
     const id = recordIdFrom(request);
     if (!module || !id) return;
 

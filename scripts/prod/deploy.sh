@@ -345,17 +345,6 @@ if is_placeholder "$RELAY_PW"; then
   on_failure "relay role password"
 fi
 
-# The sweeper's own credential, checked here for the same reason: apply-rls sets
-# the role's password from it, and a role whose password nobody sets is a sweep
-# that cannot log in. Four of the five sweeps fail open, so that would be a log
-# line rather than a stopped container, which is why it is checked before the step.
-SWEEPER_PW="$(dotenv_value POSTGRES_SWEEPER_PASSWORD "$NEXUS_ENV_FILE")"
-if is_placeholder "$SWEEPER_PW"; then
-  fail "POSTGRES_SWEEPER_PASSWORD is not set in $NEXUS_ENV_FILE, so the cross-tenant sweeps cannot authenticate."
-  fail "billing's renewal/dunning poller, blueprint's SLA poller, comm's two pollers, approval's escalation worker and cadence's step runner all fail open and log, so the stack would report healthy with every cross-tenant sweep switched off."
-  on_failure "sweeper role password"
-fi
-
 RLS_ARGS=()
 RLS_COUNT=0
 while IFS= read -r url; do
@@ -417,7 +406,7 @@ else
   fi
   # The role password comes from the same secret the services use, so the role
   # and the DATABASE_URLs can never disagree.
-  if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" NEXUS_SWEEPER_DB_PASSWORD="$SWEEPER_PW" bash "$RLS_SCRIPT" "${POSTURE_ARGS[@]}" "${RLS_FILE_ARGS[@]}" "${RLS_ARGS[@]}"; then
+  if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" bash "$RLS_SCRIPT" "${POSTURE_ARGS[@]}" "${RLS_FILE_ARGS[@]}" "${RLS_ARGS[@]}"; then
     on_failure "row-level security ($POSTURE)"
   fi
   ok "security step applied to $RLS_COUNT database(s); default posture '$POSTURE'"
@@ -430,7 +419,7 @@ fi
 # policied tables is the one the declared posture explains. Without this, "RLS
 # is off" is an absence; with it, it is a statement.
 step "tenant isolation posture gate"
-if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" NEXUS_SWEEPER_DB_PASSWORD="$SWEEPER_PW" bash "$HERE/verify-rls-posture.sh" \
+if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" bash "$HERE/verify-rls-posture.sh" \
       --posture "$POSTURE" "${RLS_FILE_ARGS[@]}" "${RLS_ARGS[@]}"; then
   fail "the installed tenant-isolation state does not match the declared posture."
   fail "Nothing was started. Fix the catalog, or change the declared posture, then re-run."

@@ -28,7 +28,7 @@ export function registerConnectionRoutes(app: FastifyInstance, deps: ServiceDeps
     return { success: true };
   });
 
-  app.get('/calendar/connection/:userId', async (req) => {
+  app.get('/calendar/connection/:userId', async (req, reply) => {
     const tenantId = tenantOf(req);
     const userId = selfOnly(req, reply, (req.params as { userId: string }).userId);
     if (!userId) return reply;

@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { User, Users, Plug, Bell, Shield, Globe, Key, Loader2, ArrowUpRight } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 
-import { useUsers, useRoles } from '@/hooks/use-users';
+import { useUsers, useRoles, useSendInvitation } from '@/hooks/use-users';
 import { useProfile, useUpdateProfile } from '@/hooks/use-profile';
 import { useNotificationSettings, useUpdateNotificationSettings } from '@/hooks/use-notification-settings';
 import { useMfaStatus, useSetupMfa, useEnableMfa, useDisableMfa } from '@/hooks/use-security';
@@ -194,6 +194,28 @@ function TeamTab() {
   const { data: rolesData } = useRoles();
   const users = usersData?.data ?? [];
   const roles = rolesData?.data ?? [];
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRoleId, setInviteRoleId] = useState('');
+  const sendInvitation = useSendInvitation();
+
+  const handleInvite = () => {
+    const email = inviteEmail.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      notify.error('Enter a valid email address');
+      return;
+    }
+    sendInvitation.mutate(
+      { email, ...(inviteRoleId ? { roleIds: [inviteRoleId] } : {}) },
+      {
+        onSuccess: () => {
+          notify.success(`Invitation sent to ${email}`);
+          setInviteEmail('');
+          setInviteRoleId('');
+        },
+        onError: (err) => notify.error(err.message || 'Could not send the invitation'),
+      }
+    );
+  };
 
   return (
     <div className="space-y-6">
@@ -248,10 +270,33 @@ function TeamTab() {
             </tbody>
           </table>
         </div>
-        <div className="pt-2 flex items-center gap-3">
-          <Input placeholder="colleague@company.com" className="max-w-xs" />
-          <button className="rounded-lg bg-primary hover:bg-primary text-white text-sm font-medium px-4 py-2 transition whitespace-nowrap">
-            Invite member
+        <div className="pt-2 flex flex-wrap items-center gap-3">
+          <Input
+            type="email"
+            placeholder="colleague@company.com"
+            className="max-w-xs"
+            value={inviteEmail}
+            onChange={(e) => setInviteEmail(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') handleInvite(); }}
+            disabled={sendInvitation.isPending}
+          />
+          <select
+            aria-label="Role for the invited member"
+            className="text-sm border border-outline-variant rounded-lg px-2 py-2 text-on-surface"
+            value={inviteRoleId}
+            onChange={(e) => setInviteRoleId(e.target.value)}
+            disabled={sendInvitation.isPending}
+          >
+            <option value="">No role yet</option>
+            {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+          </select>
+          <button
+            type="button"
+            onClick={handleInvite}
+            disabled={sendInvitation.isPending || inviteEmail.trim().length === 0}
+            className="rounded-lg bg-primary hover:bg-primary text-white text-sm font-medium px-4 py-2 transition whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {sendInvitation.isPending ? 'Sending…' : 'Invite member'}
           </button>
         </div>
       </SectionCard>

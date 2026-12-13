@@ -1,4 +1,5 @@
 import { verifyBearerToken } from '@nexus/service-utils';
+import type { JwtPayload } from '@nexus/shared-types';
 import type { CrmPrisma } from '../prisma.js';
 
 export interface GraphQLContext {
@@ -12,6 +13,12 @@ export interface GraphQLContext {
   prisma: CrmPrisma;
   tenantId: string | null;
   userId: string | null;
+  /**
+   * The verified principal, whole. Record-level sharing is decided against a person -
+   * their roles and their place in the hierarchy - so the payload itself has to reach
+   * the resolvers, not only the two fields the old resolvers happened to use.
+   */
+  jwt: JwtPayload | null;
 }
 
 export function buildContext(prisma: CrmPrisma) {
@@ -30,6 +37,7 @@ export function buildContext(prisma: CrmPrisma) {
       prisma,
       tenantId: payload?.tenantId ?? null,
       userId: payload?.sub ?? null,
+      jwt: payload ?? null,
     };
   };
 }

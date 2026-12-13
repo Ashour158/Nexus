@@ -404,10 +404,29 @@ export function createWebhooksService(deps: {
       return true;
     },
 
-    async processDeliveryQueue(batch = 25): Promise<number> {
+    /**
+     * Tenant ids with queued deliveries, for the poller's per-tenant pass.
+     *
+     * Reads `nexus_active_tenants('WebhookDelivery')` through the raw client: it is a
+     * SECURITY DEFINER function returning ids only, and it is the one deliberate
+     * cross-tenant read in the drain path. A drain with no tenant bound matches no
+     * rows under RLS and reports zero without raising, which is what the old
+     * cross-tenant wrapper hid.
+     */
+    async activeTenantIds(): Promise<string[]> {
+      const rows = await raw.$queryRaw<Array<{ tenant_id: string }>>`
+        SELECT tenant_id FROM nexus_active_tenants('WebhookDelivery')
+      `;
+      return rows.map((row) => row.tenant_id);
+    },
+
+    async processDeliveryQueue(batch = 25, tenantId?: string): Promise<number> {
       const now = clock();
       const candidates = await raw.webhookDelivery.findMany({
         where: {
+          // Explicit when the sweep is bound to a tenant: a delivery pass that finds
+          // nothing must be a bug, not the RLS policy quietly matching zero rows.
+          ...(tenantId ? { tenantId } : {}),
           status: { in: ['PENDING', 'RETRYING'] },
           AND: [
             { OR: [{ lockedUntil: null }, { lockedUntil: { lte: now } }] },

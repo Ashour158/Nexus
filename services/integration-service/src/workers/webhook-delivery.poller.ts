@@ -1,4 +1,4 @@
-import { runCrossTenant } from '@nexus/service-utils/prisma-tenant';
+import { runInTenantScope } from '@nexus/service-utils';
 import type { createWebhooksService } from '../services/webhooks.service.js';
 
 type Webhooks = ReturnType<typeof createWebhooksService>;
@@ -28,7 +28,10 @@ const DEFAULT_INTERVAL_MS = 5_000;
 export interface WebhookDeliveryPoller {
   stop(): void;
   /** Exposed for tests: run a single delivery pass, returning rows processed. */
-  runOnce(): Promise<number>;
+  /** One tenant's delivery pass, returning rows processed. */
+  runOnce(tenantId: string): Promise<number>;
+  /** One pass over every tenant with queued deliveries. */
+  sweep(): Promise<number>;
 }
 
 export function startWebhookDeliveryPoller(
@@ -41,12 +44,12 @@ export function startWebhookDeliveryPoller(
 
   let running = false;
 
-  const runOnce = async (): Promise<number> => {
+  const runOnce = async (tenantId: string): Promise<number> => {
     // Reentrancy guard — never overlap delivery passes.
     if (running) return 0;
     running = true;
     try {
-      return await webhooks.processDeliveryQueue(batchSize);
+      return await webhooks.processDeliveryQueue(batchSize, tenantId);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn('[webhook-delivery] tick failed; continuing', err);
@@ -56,8 +59,24 @@ export function startWebhookDeliveryPoller(
     }
   };
 
+  /**
+   * One pass, tenant by tenant. The old `runCrossTenant` wrapper silenced the wrapper
+   * and not the database: unbound, `nexus_current_tenant()` is NULL, the
+   * `tenant_isolation` policy on WebhookDelivery matches nothing, and the drain
+   * reported zero deliveries without raising. The ids come from
+   * `nexus_active_tenants('WebhookDelivery')`; each tenant's drain runs bound.
+   */
+  const sweep = async (): Promise<number> => {
+    const tenants = await webhooks.activeTenantIds();
+    let delivered = 0;
+    for (const tenantId of tenants) {
+      delivered += await runInTenantScope({ tenantId }, () => runOnce(tenantId));
+    }
+    return delivered;
+  };
+
   const timer = setInterval(() => {
-    void runCrossTenant('webhook delivery queue drain spans all tenants', runOnce);
+    void sweep();
   }, intervalMs);
   // Do not keep the event loop alive.
   if (typeof timer.unref === 'function') timer.unref();
@@ -67,5 +86,6 @@ export function startWebhookDeliveryPoller(
       clearInterval(timer);
     },
     runOnce,
+    sweep,
   };
 }

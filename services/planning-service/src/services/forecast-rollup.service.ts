@@ -606,12 +606,27 @@ export function createForecastRollupService(
      * Idempotent: re-running for the same `asOf` upserts the same rows (unique on
      * tenant+scope+owner+period+asOf), so a retry never double-writes.
      */
-    async snapshotAll(asOf: Date = new Date()): Promise<{ owners: number; teams: number }> {
+    /**
+     * Snapshot every owner aggregate and team for ONE tenant.
+     *
+     * This used to read `forecastAggregate.findMany({})` with no tenant bound, under
+     * a `runCrossTenant` wrapper: with `nexus_current_tenant()` NULL every
+     * `tenant_isolation` policy matched nothing, so the daily snapshot captured zero
+     * rows and reported success. The caller now walks tenants through
+     * `nexus_active_tenants('ForecastAggregate')` and calls this once per tenant,
+     * bound; the explicit predicate is the second layer.
+     */
+    async snapshotAll(
+      asOf: Date = new Date(),
+      tenantId?: string
+    ): Promise<{ owners: number; teams: number }> {
       // Normalize to UTC midnight so at most one snapshot per day per key.
       const day = new Date(
         Date.UTC(asOf.getUTCFullYear(), asOf.getUTCMonth(), asOf.getUTCDate())
       );
-      const aggregates = await prisma.forecastAggregate.findMany({});
+      const aggregates = await prisma.forecastAggregate.findMany({
+        where: tenantId ? { tenantId } : {},
+      });
       // Accumulate team totals per (tenant, period).
       const teamTotals = new Map<
         string,

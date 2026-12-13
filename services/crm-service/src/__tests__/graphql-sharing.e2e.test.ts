@@ -125,8 +125,8 @@ describeWithDb('record-level sharing on the GraphQL endpoint', OWNER_URL && APP_
     });
   }
 
-  const CONTACT_BY_ID = `query Contact($id: String!) { contact(id: $id) { id firstName } }`;
-  const CREATE_CONTACT = `mutation Create($input: ContactInput!) { createContact(input: $input) { id firstName } }`;
+  const CONTACT_BY_ID = `query Contact($id: ID!) { contact(id: $id) { id firstName } }`;
+  const CREATE_CONTACT = `mutation Create($input: CreateContactInput!) { createContact(input: $input) { id firstName } }`;
 
   it('refuses a colleague the record, and allows the owner the same query', async () => {
     const theirs = await seedContact(TENANT_A, USER_B, 'Briony');
@@ -160,7 +160,7 @@ describeWithDb('record-level sharing on the GraphQL endpoint', OWNER_URL && APP_
   it('refuses a create that names another tenant, and lands a plain create in the caller tenant', async () => {
     const crossed = await gql(
       CREATE_CONTACT,
-      { input: { firstName: 'Cross', lastName: 'Tenant', tenantId: TENANT_B } },
+      { input: { firstName: 'Cross', lastName: 'Tenant', tenantId: TENANT_B, ownerId: USER_A } },
       tokenFor(TENANT_A, USER_A)
     );
     expect(crossed.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
@@ -169,7 +169,7 @@ describeWithDb('record-level sharing on the GraphQL endpoint', OWNER_URL && APP_
 
     const created = await gql(
       CREATE_CONTACT,
-      { input: { firstName: 'Own', lastName: 'Tenant' } },
+      { input: { firstName: 'Own', lastName: 'Tenant', tenantId: TENANT_A, ownerId: USER_A } },
       tokenFor(TENANT_A, USER_A)
     );
     expect(created.errors).toBeUndefined();

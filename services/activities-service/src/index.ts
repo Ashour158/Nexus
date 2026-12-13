@@ -3,6 +3,7 @@ import { startTracing } from '@nexus/service-utils/tracing';
 import { createService, startService } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
 import { NexusProducer } from '@nexus/kafka';
+import { createTenantScopedClient } from '@nexus/service-utils';
 import { createActivitiesPrisma, tenantAls } from './prisma.js';
 import { registerActivitiesHealthRoutes } from './routes/health.routes.js';
 import { registerActivitiesRoutes } from './routes/activities.routes.js';
@@ -23,6 +24,11 @@ if (!jwtSecret || jwtSecret.length < 32) {
 const app = await createService({ name: 'activities-service', port, jwtSecret, corsOrigins: ['http://localhost:3000'] });
 
 const prisma = createActivitiesPrisma();
+// The scoped client is what binds a tenant: runInTenantScope sets the session variable
+// for its transaction, and a raw client's queries run on a pooled connection with no
+// app.current_tenant_id. The poller gets the scoped client, plus the raw one for
+// nexus_active_tenants.
+const scopedPrisma = createTenantScopedClient(prisma);
 const producer = new NexusProducer('activities-service');
 
 // Bridge Fastify request-context tenantId into Prisma tenant ALS (defense-in-depth)
@@ -57,7 +63,7 @@ try {
 // or any tick never breaks request handling.
 let remindersPoller: { stop(): void } | undefined;
 try {
-  remindersPoller = startRemindersPoller(prisma, producer);
+  remindersPoller = startRemindersPoller(scopedPrisma as never, producer, { rawPrisma: prisma });
   app.log.info('Reminders/overdue poller started');
 } catch (err) {
   app.log.warn({ err }, 'Reminders/overdue poller failed to start; continuing');

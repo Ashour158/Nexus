@@ -70,7 +70,7 @@ async function scoreBatch(
 export function startAiScoringPoller(
   prisma: CrmPrisma,
   producer: NexusProducer,
-  opts: { intervalMs?: number } = {}
+  opts: { intervalMs?: number; rawPrisma?: unknown } = {}
 ): AiScoringPoller {
   const intervalMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS;
 
@@ -89,7 +89,9 @@ export function startAiScoringPoller(
    * without raising, so a broken sweep looked like a healthy one.
    */
   const sweep = async (): Promise<{ deals: number; leads: number; atRisk: number }> => {
-    const tenants = await activeTenants(prisma as never, 'Deal');
+    // The raw client, not the scoped one: nexus_active_tenants is the deliberate
+    // cross-tenant read, and the scoped client would refuse to run outside a scope.
+    const tenants = await activeTenants((opts.rawPrisma ?? prisma) as never, 'Deal');
     const total = { deals: 0, leads: 0, atRisk: 0 };
     for (const tenantId of tenants) {
       const res = await runInTenantScope({ tenantId }, () => runOnce(tenantId));

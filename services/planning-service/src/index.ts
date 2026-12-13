@@ -3,6 +3,7 @@ import { startTracing } from '@nexus/service-utils/tracing';
 import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
 import { NexusProducer } from '@nexus/kafka';
+import { createTenantScopedClient } from '@nexus/service-utils';
 import { getPrisma, tenantAls } from './prisma.js';
 import { createQuotasService } from './services/quotas.service.js';
 import { createQuotaService } from './services/quota.service.js';
@@ -38,6 +39,8 @@ const app = await createService({
 });
 
 const prisma = getPrisma();
+// Scoped client for the sweep's queries; the raw one is only for nexus_active_tenants.
+const scopedPrisma = createTenantScopedClient(prisma);
 const producer = new NexusProducer('planning-service');
 
 await app.register(rateLimit, {
@@ -86,7 +89,7 @@ app.addHook('onClose', async () => {
 // never blocks boot.
 let snapshotPoller: { stop: () => void } | null = null;
 try {
-  snapshotPoller = startForecastSnapshotPoller(prisma, app.log as any);
+  snapshotPoller = startForecastSnapshotPoller(scopedPrisma as never, app.log as any, { rawPrisma: prisma });
 } catch (err) {
   app.log.error({ err }, 'planning-service: failed to start forecast-snapshot poller (continuing without it)');
 }

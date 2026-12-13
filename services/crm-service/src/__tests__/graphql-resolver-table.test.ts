@@ -13,6 +13,7 @@
  * proved by the guard tests and by the sharing suite, not by reading the file.
  */
 import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
 import { join } from 'node:path';
 
 const RESOLVERS = join(__dirname, '..', 'graphql', 'resolvers.ts');

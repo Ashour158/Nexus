@@ -225,9 +225,9 @@ export default function ReportsPage(): ReactElement {
           }
           metrics={
             <CRMMetricGrid>
-              <CRMMetricCard icon={TrendingUp} label="Total Sales" value={formatCurrency(totalSales)} note="12.5% vs last quarter" tone="emerald" />
-              <CRMMetricCard icon={TrendingDown} label="Average Deal Size" value={formatCurrency(averageDealSize)} note="-2.1% vs last quarter" tone="rose" />
-              <CRMMetricCard icon={BarChart3} label="Closed Deals" value={closedDeals} note="8 more than last quarter" tone="blue" />
+              <CRMMetricCard icon={TrendingUp} label="Total Sales" value={formatCurrency(totalSales)} tone="emerald" />
+              <CRMMetricCard icon={TrendingDown} label="Average Deal Size" value={formatCurrency(averageDealSize)} tone="rose" />
+              <CRMMetricCard icon={BarChart3} label="Closed Deals" value={closedDeals} tone="blue" />
             </CRMMetricGrid>
           }
         />

@@ -193,6 +193,12 @@ const CROSS_TENANT_CONSTRUCTION_SITES = [
   // only to find which tenants have work.
   'services/comm-service/src/lib/outbox.poller.ts',
   'services/comm-service/src/lib/sequence.poller.ts',
+  // The step runner has to find the step executions that are due, and a tenant-scoped
+  // query cannot ask that question because a worker has no tenant bound. It reads the
+  // due ids and their owning tenant as nexus_sweeper, then does every read and write
+  // that follows inside that tenant's scope on the application role, so this is the one
+  // place in the service that may build a cross-tenant client.
+  'services/cadence-service/src/workers/step-runner.ts',
 ];
 
 function a7ConstructionSites(files) {

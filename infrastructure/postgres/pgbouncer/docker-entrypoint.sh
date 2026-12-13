@@ -55,6 +55,16 @@ if [ -n "${DATABASE_URL:-}" ]; then
     else
       echo "pgbouncer entrypoint: PGBOUNCER_SLA_SWEEP_USER/PASSWORD unset; the SLA sweep cannot authenticate through pgbouncer" >&2
     fi
+    # The cross-tenant sweep role (SWEEPER_DATABASE_URL on the four services that
+    # sweep). Same rule as the relay and the SLA sweep: a role that is not in the
+    # auth file cannot authenticate, and the failure surfaces as a sweep that
+    # silently does nothing rather than as a container that stops.
+    if [ -n "${PGBOUNCER_SWEEPER_USER:-}" ] && [ -n "${PGBOUNCER_SWEEPER_PASSWORD:-}" ]; then
+      printf '"%s" "%s"\n' "$PGBOUNCER_SWEEPER_USER" "$PGBOUNCER_SWEEPER_PASSWORD" >> "$AUTH_FILE"
+      echo "pgbouncer entrypoint: added sweeper role '$PGBOUNCER_SWEEPER_USER' to $AUTH_FILE"
+    else
+      echo "pgbouncer entrypoint: PGBOUNCER_SWEEPER_USER/PASSWORD unset; the cross-tenant sweeps cannot authenticate through pgbouncer" >&2
+    fi
     echo "pgbouncer entrypoint: wrote $AUTH_FILE for user '$_user' from DATABASE_URL"
   else
     echo "pgbouncer entrypoint: DATABASE_URL present but unparsable; keeping shipped $AUTH_FILE" >&2

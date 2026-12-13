@@ -176,6 +176,14 @@ POSTGRES_APP_PASSWORD=$(rand)
 # it alongside the application role.
 POSTGRES_RELAY_USER=nexus_relay
 POSTGRES_RELAY_PASSWORD=$(rand)
+# The cross-tenant sweep role. Workers that have to read across tenants connect as
+# nexus_sweeper with their own SWEEPER_DATABASE_URL, one per service, because a
+# shared URL would give one service's sweep every other service's tables.
+# scripts/db/apply-rls.sh sets the role's password from this value on every run,
+# the way it sets the app and relay ones; a role with no password is a sweep that
+# cannot log in, and three of the four sweeps fail open rather than stopping.
+POSTGRES_SWEEPER_USER=nexus_sweeper
+POSTGRES_SWEEPER_PASSWORD=$(rand)
 REDIS_PASSWORD=$(rand)
 MINIO_ROOT_PASSWORD=$(rand)
 JWT_SECRET=$(rand)
@@ -287,7 +295,7 @@ fi
 
 # Sanity: every critical value is present and not a placeholder.
 missing=""
-for name in DOMAIN POSTGRES_PASSWORD POSTGRES_APP_PASSWORD POSTGRES_RELAY_PASSWORD REDIS_PASSWORD MINIO_ROOT_PASSWORD JWT_SECRET INTERNAL_SERVICE_TOKEN ENCRYPTION_MASTER_KEY KEYCLOAK_ADMIN_PASSWORD GRAFANA_ADMIN_PASSWORD MEILI_MASTER_KEY GHCR_OWNER NEXUS_SMOKE_PASSWORD; do
+for name in DOMAIN POSTGRES_PASSWORD POSTGRES_APP_PASSWORD POSTGRES_RELAY_PASSWORD POSTGRES_SWEEPER_PASSWORD REDIS_PASSWORD MINIO_ROOT_PASSWORD JWT_SECRET INTERNAL_SERVICE_TOKEN ENCRYPTION_MASTER_KEY KEYCLOAK_ADMIN_PASSWORD GRAFANA_ADMIN_PASSWORD MEILI_MASTER_KEY GHCR_OWNER NEXUS_SMOKE_PASSWORD; do
   is_placeholder "$(dotenv_value "$name" "$tmp")" && missing="$missing $name"
 done
 [ -z "$missing" ] || die "generated file is missing values for:$missing"

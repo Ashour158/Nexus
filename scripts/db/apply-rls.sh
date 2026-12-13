@@ -205,13 +205,6 @@ KNOWN=("${INSTALL_FUNCTIONS[@]}" "${INSTALL_COMMON[@]}" "${INSTALL_ROLE[@]}" "${
 [ "${#TIGHTEN[@]}" -gt 0 ] && KNOWN+=("${TIGHTEN[@]}")
 for candidate in "$MIGRATIONS_DIR"/*.sql; do
   [ -f "$candidate" ] || continue
-  case "$(basename "$candidate")" in
-    20250517190000_enable_rls.sql)
-      # Legacy: hand-listed tables from before the catalog loop, naming tables
-      # that exist only in crm's schema, so it fails on every other database.
-      # Exempt by name and on purpose, not by omission.
-      continue ;;
-  esac
   accounted=0
   for known in "${KNOWN[@]}"; do
     [ "$known" = "$candidate" ] && accounted=1 && break

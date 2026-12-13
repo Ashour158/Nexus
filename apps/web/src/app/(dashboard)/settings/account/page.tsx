@@ -194,6 +194,12 @@ function TeamTab() {
   const { data: rolesData } = useRoles();
   const users = usersData?.data ?? [];
   const roles = rolesData?.data ?? [];
+  // The invite controls are only rendered for a seat the service will accept an
+  // invitation from: POST /invitations requires users:invite, which is held by
+  // ADMIN (users:*) and SUPER_ADMIN (*) only. Showing the button to everyone
+  // turned "the button does nothing" into a 403 toast for the other five roles.
+  const hasPermission = useAuthStore((s) => s.hasPermission);
+  const canInvite = hasPermission('users:invite');
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRoleId, setInviteRoleId] = useState('');
   const sendInvitation = useSendInvitation();
@@ -270,35 +276,37 @@ function TeamTab() {
             </tbody>
           </table>
         </div>
-        <div className="pt-2 flex flex-wrap items-center gap-3">
-          <Input
-            type="email"
-            placeholder="colleague@company.com"
-            className="max-w-xs"
-            value={inviteEmail}
-            onChange={(e) => setInviteEmail(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') handleInvite(); }}
-            disabled={sendInvitation.isPending}
-          />
-          <select
-            aria-label="Role for the invited member"
-            className="text-sm border border-outline-variant rounded-lg px-2 py-2 text-on-surface"
-            value={inviteRoleId}
-            onChange={(e) => setInviteRoleId(e.target.value)}
-            disabled={sendInvitation.isPending}
-          >
-            <option value="">No role yet</option>
-            {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-          </select>
-          <button
-            type="button"
-            onClick={handleInvite}
-            disabled={sendInvitation.isPending || inviteEmail.trim().length === 0}
-            className="rounded-lg bg-primary hover:bg-primary text-white text-sm font-medium px-4 py-2 transition whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {sendInvitation.isPending ? 'Sending…' : 'Invite member'}
-          </button>
-        </div>
+        {canInvite ? (
+          <div className="pt-2 flex flex-wrap items-center gap-3">
+            <Input
+              type="email"
+              placeholder="colleague@company.com"
+              className="max-w-xs"
+              value={inviteEmail}
+              onChange={(e) => setInviteEmail(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') handleInvite(); }}
+              disabled={sendInvitation.isPending}
+            />
+            <select
+              aria-label="Role for the invited member"
+              className="text-sm border border-outline-variant rounded-lg px-2 py-2 text-on-surface"
+              value={inviteRoleId}
+              onChange={(e) => setInviteRoleId(e.target.value)}
+              disabled={sendInvitation.isPending}
+            >
+              <option value="">No role yet</option>
+              {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+            </select>
+            <button
+              type="button"
+              onClick={handleInvite}
+              disabled={sendInvitation.isPending || inviteEmail.trim().length === 0}
+              className="rounded-lg bg-primary hover:bg-primary text-white text-sm font-medium px-4 py-2 transition whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {sendInvitation.isPending ? 'Sending…' : 'Invite member'}
+            </button>
+          </div>
+        ) : null}
       </SectionCard>
 
       <SectionCard title="Roles & permissions" description="Roles determine what each member can access. Create roles and edit granular permissions on the Roles page.">

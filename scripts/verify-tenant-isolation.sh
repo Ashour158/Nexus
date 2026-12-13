@@ -303,16 +303,30 @@ say "database: the crm routes as the non-owner role, including rows written befo
 # app role.
 (cd services/crm-service && CRM_TEST_ISOLATION_DATABASE_URL="$CRM_DB_URL" \
   CRM_TEST_ISOLATION_APP_DATABASE_URL="$CRM_APP_URL" \
+  CRM_TEST_SHARING_DATABASE_URL="$CRM_DB_URL" \
+  CRM_TEST_SHARING_APP_DATABASE_URL="$CRM_APP_URL" \
   $VITEST run src/__tests__/tenant-isolation.test.ts)
 
-say "record sharing: the HTTP routes, including the routes only the hook guards"
-# --no-file-parallelism: every file here resets the database in beforeEach, so two of them
-# in one parallel run race - the second file's reset wipes the first's fixtures mid-test,
-# which surfaces as a 404 where the test expects a 403. Serialising the files fixes it for
-# every file this invocation ever contains, without a list to keep in step.
+say "record sharing on both surfaces: the HTTP routes and the GraphQL endpoint"
+# --no-file-parallelism, not one file per invocation. Every file here resets the database
+# in beforeEach, so two of them in one parallel run race: the second file's reset wipes the
+# first's fixtures mid-test, which surfaced as `expected 404 to be 403` - a sharing bug
+# that was not one. Serialising the files fixes it for every file this invocation ever
+# contains, so a third database suite cannot reintroduce the race by forgetting a list.
+# What it costs: these files run one after the other instead of together, about a second of
+# test time plus process startup, in a step that already spends minutes building databases.
+# The unit run keeps its parallelism; this is scoped to the invocations that share a database.
+#
+# All three suites are named here because a behavioural sharing suite that never runs in CI
+# reports green for a decision nobody made: record-sharing.test.ts was skipped in every run
+# it ever had until it was added. The route-table and resolver-table tests prove the shape;
+# these three prove a refused caller is refused.
 (cd services/crm-service && CRM_TEST_SHARING_DATABASE_URL="$CRM_DB_URL" \
   CRM_TEST_SHARING_APP_DATABASE_URL="$CRM_APP_URL" \
-  $VITEST run --no-file-parallelism src/__tests__/record-sharing.test.ts src/__tests__/record-sharing-hook.e2e.test.ts)
+  $VITEST run --no-file-parallelism \
+    src/__tests__/record-sharing.test.ts \
+    src/__tests__/record-sharing-hook.e2e.test.ts \
+    src/__tests__/graphql-sharing.e2e.test.ts)
 
 say "the sweeper role: the migration runs here, and its inventory is asserted"
 # nexus_sweeper is the only role-bound cross-tenant policy in the system, and a

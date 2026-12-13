@@ -1,4 +1,11 @@
-import { GraphQLScalarType, Kind } from 'graphql';
+import { GraphQLError, GraphQLScalarType, Kind } from 'graphql';
+import {
+  assertCreatable,
+  assertReadableRecord,
+  assertWritableRecord,
+  readableRecords,
+  requireTenant,
+} from './sharing-guard.js';
 import type { GraphQLContext } from './context.js';
 
 const DateTime = new GraphQLScalarType({
@@ -41,229 +48,229 @@ export const resolvers = {
   JSON: JSONScalar,
   Query: {
     async contacts(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { tenantId: ctx.tenantId } : {};
-      const records = await ctx.prisma.contact.findMany({ where, take: Math.min(limit, 100), skip: offset });
-      return records.map(mapRecord);
+      const tenantId = requireTenant(ctx);
+      const records = await ctx.prisma.contact.findMany({ where: { tenantId }, take: Math.min(limit, 100), skip: offset });
+      return (await readableRecords(ctx, 'contact', records)).map(mapRecord);
     },
     async contact(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where: any = { id };
-      if (ctx.tenantId) where.tenantId = ctx.tenantId;
-      const record = await ctx.prisma.contact.findFirst({ where });
+      const tenantId = await assertReadableRecord(ctx, 'contact', id);
+      const record = await ctx.prisma.contact.findFirst({ where: { id, tenantId } });
       return record ? mapRecord(record) : null;
     },
     async accounts(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { tenantId: ctx.tenantId } : {};
-      const records = await ctx.prisma.account.findMany({ where, take: Math.min(limit, 100), skip: offset });
-      return records.map(mapRecord);
+      const tenantId = requireTenant(ctx);
+      const records = await ctx.prisma.account.findMany({ where: { tenantId }, take: Math.min(limit, 100), skip: offset });
+      return (await readableRecords(ctx, 'account', records)).map(mapRecord);
     },
     async account(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where: any = { id };
-      if (ctx.tenantId) where.tenantId = ctx.tenantId;
-      const record = await ctx.prisma.account.findFirst({ where });
+      const tenantId = await assertReadableRecord(ctx, 'account', id);
+      const record = await ctx.prisma.account.findFirst({ where: { id, tenantId } });
       return record ? mapRecord(record) : null;
     },
     async deals(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { tenantId: ctx.tenantId } : {};
-      const records = await ctx.prisma.deal.findMany({ where, take: Math.min(limit, 100), skip: offset });
-      return records.map(mapRecord);
+      const tenantId = requireTenant(ctx);
+      const records = await ctx.prisma.deal.findMany({ where: { tenantId }, take: Math.min(limit, 100), skip: offset });
+      return (await readableRecords(ctx, 'deal', records)).map(mapRecord);
     },
     async deal(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where: any = { id };
-      if (ctx.tenantId) where.tenantId = ctx.tenantId;
-      const record = await ctx.prisma.deal.findFirst({ where });
+      const tenantId = await assertReadableRecord(ctx, 'deal', id);
+      const record = await ctx.prisma.deal.findFirst({ where: { id, tenantId } });
       return record ? mapRecord(record) : null;
     },
     async activities(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { tenantId: ctx.tenantId } : {};
-      const records = await ctx.prisma.activity.findMany({ where, take: Math.min(limit, 100), skip: offset });
-      return records.map(mapRecord);
+      const tenantId = requireTenant(ctx);
+      const records = await ctx.prisma.activity.findMany({ where: { tenantId }, take: Math.min(limit, 100), skip: offset });
+      return (await readableRecords(ctx, 'activity', records)).map(mapRecord);
     },
     async activity(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where: any = { id };
-      if (ctx.tenantId) where.tenantId = ctx.tenantId;
-      const record = await ctx.prisma.activity.findFirst({ where });
+      const tenantId = await assertReadableRecord(ctx, 'activity', id);
+      const record = await ctx.prisma.activity.findFirst({ where: { id, tenantId } });
       return record ? mapRecord(record) : null;
     },
     async pipelines(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { tenantId: ctx.tenantId } : {};
-      const records = await ctx.prisma.pipeline.findMany({ where, take: Math.min(limit, 100), skip: offset });
+      const tenantId = requireTenant(ctx);
+      const records = await ctx.prisma.pipeline.findMany({ where: { tenantId }, take: Math.min(limit, 100), skip: offset });
       return records.map(mapRecord);
     },
     async pipeline(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where: any = { id };
-      if (ctx.tenantId) where.tenantId = ctx.tenantId;
-      const record = await ctx.prisma.pipeline.findFirst({ where });
+      const tenantId = requireTenant(ctx);
+      const record = await ctx.prisma.pipeline.findFirst({ where: { id, tenantId } });
       return record ? mapRecord(record) : null;
     },
     async stages(_parent: unknown, { pipelineId }: { pipelineId: string }, ctx: GraphQLContext) {
-      const where: any = { pipelineId };
-      if (ctx.tenantId) where.tenantId = ctx.tenantId;
-      const records = await ctx.prisma.stage.findMany({ where });
+      const tenantId = requireTenant(ctx);
+      const records = await ctx.prisma.stage.findMany({ where: { pipelineId, tenantId } });
       return records.map(mapRecord);
     },
     async stage(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where: any = { id };
-      if (ctx.tenantId) where.tenantId = ctx.tenantId;
-      const record = await ctx.prisma.stage.findFirst({ where });
+      const tenantId = requireTenant(ctx);
+      const record = await ctx.prisma.stage.findFirst({ where: { id, tenantId } });
       return record ? mapRecord(record) : null;
     },
     async notes(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { tenantId: ctx.tenantId } : {};
-      const records = await ctx.prisma.note.findMany({ where, take: Math.min(limit, 100), skip: offset });
+      const tenantId = requireTenant(ctx);
+      const records = await ctx.prisma.note.findMany({ where: { tenantId }, take: Math.min(limit, 100), skip: offset });
       return records.map(mapRecord);
     },
     async note(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where: any = { id };
-      if (ctx.tenantId) where.tenantId = ctx.tenantId;
-      const record = await ctx.prisma.note.findFirst({ where });
+      const tenantId = requireTenant(ctx);
+      const record = await ctx.prisma.note.findFirst({ where: { id, tenantId } });
       return record ? mapRecord(record) : null;
     },
     async leads(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { tenantId: ctx.tenantId } : {};
-      const records = await ctx.prisma.lead.findMany({ where, take: Math.min(limit, 100), skip: offset });
-      return records.map(mapRecord);
+      const tenantId = requireTenant(ctx);
+      const records = await ctx.prisma.lead.findMany({ where: { tenantId }, take: Math.min(limit, 100), skip: offset });
+      return (await readableRecords(ctx, 'lead', records)).map(mapRecord);
     },
     async lead(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where: any = { id };
-      if (ctx.tenantId) where.tenantId = ctx.tenantId;
-      const record = await ctx.prisma.lead.findFirst({ where });
+      const tenantId = await assertReadableRecord(ctx, 'lead', id);
+      const record = await ctx.prisma.lead.findFirst({ where: { id, tenantId } });
       return record ? mapRecord(record) : null;
     },
   },
   Mutation: {
     async createContact(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
-      const record = await ctx.prisma.contact.create({ data });
+      const tenantId = await assertCreatable(ctx, input);
+      const record = await ctx.prisma.contact.create({ data: { ...input, tenantId } });
       return mapRecord(record);
     },
     async updateContact(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.contact.updateMany({ where, data: input });
+      const tenantId = await assertWritableRecord(ctx, 'contact', id);
+      const { count } = await ctx.prisma.contact.updateMany({ where: { id, tenantId }, data: input });
       if (count === 0) throw new Error('NOT_FOUND');
-      return mapRecord(await ctx.prisma.contact.findUnique({ where: { id } }));
+      return mapRecord(await ctx.prisma.contact.findFirst({ where: { id, tenantId } }));
     },
     async deleteContact(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.contact.deleteMany({ where });
+      const tenantId = await assertWritableRecord(ctx, 'contact', id);
+      const { count } = await ctx.prisma.contact.deleteMany({ where: { id, tenantId } });
       if (count === 0) throw new Error('NOT_FOUND');
       return true;
     },
     async createAccount(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
-      const record = await ctx.prisma.account.create({ data });
+      const tenantId = await assertCreatable(ctx, input);
+      const record = await ctx.prisma.account.create({ data: { ...input, tenantId } });
       return mapRecord(record);
     },
     async updateAccount(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.account.updateMany({ where, data: input });
+      const tenantId = await assertWritableRecord(ctx, 'account', id);
+      const { count } = await ctx.prisma.account.updateMany({ where: { id, tenantId }, data: input });
       if (count === 0) throw new Error('NOT_FOUND');
-      return mapRecord(await ctx.prisma.account.findUnique({ where: { id } }));
+      return mapRecord(await ctx.prisma.account.findFirst({ where: { id, tenantId } }));
     },
     async deleteAccount(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.account.deleteMany({ where });
+      const tenantId = await assertWritableRecord(ctx, 'account', id);
+      const { count } = await ctx.prisma.account.deleteMany({ where: { id, tenantId } });
       if (count === 0) throw new Error('NOT_FOUND');
       return true;
     },
     async createDeal(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
-      const record = await ctx.prisma.deal.create({ data });
+      const tenantId = await assertCreatable(ctx, input);
+      const record = await ctx.prisma.deal.create({ data: { ...input, tenantId } });
       return mapRecord(record);
     },
     async updateDeal(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.deal.updateMany({ where, data: input });
+      const tenantId = await assertWritableRecord(ctx, 'deal', id);
+      const { count } = await ctx.prisma.deal.updateMany({ where: { id, tenantId }, data: input });
       if (count === 0) throw new Error('NOT_FOUND');
-      return mapRecord(await ctx.prisma.deal.findUnique({ where: { id } }));
+      return mapRecord(await ctx.prisma.deal.findFirst({ where: { id, tenantId } }));
     },
     async deleteDeal(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.deal.deleteMany({ where });
+      const tenantId = await assertWritableRecord(ctx, 'deal', id);
+      const { count } = await ctx.prisma.deal.deleteMany({ where: { id, tenantId } });
       if (count === 0) throw new Error('NOT_FOUND');
       return true;
     },
     async createActivity(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
-      const record = await ctx.prisma.activity.create({ data });
+      const tenantId = await assertCreatable(ctx, input);
+      const record = await ctx.prisma.activity.create({ data: { ...input, tenantId } });
       return mapRecord(record);
     },
     async updateActivity(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.activity.updateMany({ where, data: input });
+      const tenantId = await assertWritableRecord(ctx, 'activity', id);
+      const { count } = await ctx.prisma.activity.updateMany({ where: { id, tenantId }, data: input });
       if (count === 0) throw new Error('NOT_FOUND');
-      return mapRecord(await ctx.prisma.activity.findUnique({ where: { id } }));
+      return mapRecord(await ctx.prisma.activity.findFirst({ where: { id, tenantId } }));
     },
     async deleteActivity(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.activity.deleteMany({ where });
+      const tenantId = await assertWritableRecord(ctx, 'activity', id);
+      const { count } = await ctx.prisma.activity.deleteMany({ where: { id, tenantId } });
       if (count === 0) throw new Error('NOT_FOUND');
       return true;
     },
     async createPipeline(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
-      const record = await ctx.prisma.pipeline.create({ data });
+      const tenantId = requireTenant(ctx);
+      if (typeof input?.tenantId === 'string' && input.tenantId && input.tenantId !== tenantId) {
+        throw new GraphQLError('A record cannot be created in another tenant', { extensions: { code: 'FORBIDDEN' } });
+      }
+      const record = await ctx.prisma.pipeline.create({ data: { ...input, tenantId } });
       return mapRecord(record);
     },
     async updatePipeline(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.pipeline.updateMany({ where, data: input });
+      const tenantId = requireTenant(ctx);
+      const { count } = await ctx.prisma.pipeline.updateMany({ where: { id, tenantId }, data: input });
       if (count === 0) throw new Error('NOT_FOUND');
-      return mapRecord(await ctx.prisma.pipeline.findUnique({ where: { id } }));
+      return mapRecord(await ctx.prisma.pipeline.findFirst({ where: { id, tenantId } }));
     },
     async deletePipeline(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.pipeline.deleteMany({ where });
+      const tenantId = requireTenant(ctx);
+      const { count } = await ctx.prisma.pipeline.deleteMany({ where: { id, tenantId } });
       if (count === 0) throw new Error('NOT_FOUND');
       return true;
     },
     async createStage(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
-      const record = await ctx.prisma.stage.create({ data });
+      const tenantId = requireTenant(ctx);
+      if (typeof input?.tenantId === 'string' && input.tenantId && input.tenantId !== tenantId) {
+        throw new GraphQLError('A record cannot be created in another tenant', { extensions: { code: 'FORBIDDEN' } });
+      }
+      const record = await ctx.prisma.stage.create({ data: { ...input, tenantId } });
       return mapRecord(record);
     },
     async updateStage(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.stage.updateMany({ where, data: input });
+      const tenantId = requireTenant(ctx);
+      const { count } = await ctx.prisma.stage.updateMany({ where: { id, tenantId }, data: input });
       if (count === 0) throw new Error('NOT_FOUND');
-      return mapRecord(await ctx.prisma.stage.findUnique({ where: { id } }));
+      return mapRecord(await ctx.prisma.stage.findFirst({ where: { id, tenantId } }));
     },
     async deleteStage(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.stage.deleteMany({ where });
+      const tenantId = requireTenant(ctx);
+      const { count } = await ctx.prisma.stage.deleteMany({ where: { id, tenantId } });
       if (count === 0) throw new Error('NOT_FOUND');
       return true;
     },
     async createNote(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
-      const record = await ctx.prisma.note.create({ data });
+      const tenantId = requireTenant(ctx);
+      if (typeof input?.tenantId === 'string' && input.tenantId && input.tenantId !== tenantId) {
+        throw new GraphQLError('A record cannot be created in another tenant', { extensions: { code: 'FORBIDDEN' } });
+      }
+      const record = await ctx.prisma.note.create({ data: { ...input, tenantId } });
       return mapRecord(record);
     },
     async updateNote(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.note.updateMany({ where, data: input });
+      const tenantId = requireTenant(ctx);
+      const { count } = await ctx.prisma.note.updateMany({ where: { id, tenantId }, data: input });
       if (count === 0) throw new Error('NOT_FOUND');
-      return mapRecord(await ctx.prisma.note.findUnique({ where: { id } }));
+      return mapRecord(await ctx.prisma.note.findFirst({ where: { id, tenantId } }));
     },
     async deleteNote(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.note.deleteMany({ where });
+      const tenantId = requireTenant(ctx);
+      const { count } = await ctx.prisma.note.deleteMany({ where: { id, tenantId } });
       if (count === 0) throw new Error('NOT_FOUND');
       return true;
     },
     async createLead(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
-      const record = await ctx.prisma.lead.create({ data });
+      const tenantId = await assertCreatable(ctx, input);
+      const record = await ctx.prisma.lead.create({ data: { ...input, tenantId } });
       return mapRecord(record);
     },
     async updateLead(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.lead.updateMany({ where, data: input });
+      const tenantId = await assertWritableRecord(ctx, 'lead', id);
+      const { count } = await ctx.prisma.lead.updateMany({ where: { id, tenantId }, data: input });
       if (count === 0) throw new Error('NOT_FOUND');
-      return mapRecord(await ctx.prisma.lead.findUnique({ where: { id } }));
+      return mapRecord(await ctx.prisma.lead.findFirst({ where: { id, tenantId } }));
     },
     async deleteLead(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.lead.deleteMany({ where });
+      const tenantId = await assertWritableRecord(ctx, 'lead', id);
+      const { count } = await ctx.prisma.lead.deleteMany({ where: { id, tenantId } });
       if (count === 0) throw new Error('NOT_FOUND');
       return true;
     },

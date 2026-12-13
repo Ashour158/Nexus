@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const { mockAssertValidStageTransition } = vi.hoisted(() => ({
@@ -28,6 +29,26 @@ import { createDealsService } from '../services/deals.service.js';
  */
 
 const TENANT = 'tenant_1';
+
+/**
+ * A token the context factory will actually verify.
+ *
+ * The GraphQL resolvers now refuse a call with no verified tenant, so a test that walks
+ * the real GraphQL path has to walk it the way a client does: with a bearer token. This
+ * signs one with the same HS256 secret `verifyBearerToken` reads.
+ */
+function bearer(claims: Record<string, unknown>): string {
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const secret = process.env.JWT_SECRET as string;
+  const head = encode({ alg: 'HS256', typ: 'JWT' });
+  const body = encode({ email: 'user_1@example.test', roles: ['ADMIN'], ...claims });
+  const signature = createHmac('sha256', secret).update(`${head}.${body}`).digest('base64url');
+  return `Bearer ${head}.${body}.${signature}`;
+}
+
+const PRINCIPAL = { sub: 'user_1', tenantId: TENANT, email: 'user_1@example.test', roles: ['ADMIN'] };
+
+process.env.JWT_SECRET = process.env.JWT_SECRET ?? 'test-secret-for-deal-timeline-projection';
 
 beforeEach(() => {
   mockAssertValidStageTransition.mockReset();
@@ -117,7 +138,7 @@ describe('deal timeline projection', () => {
     const record = await (resolvers as any).Mutation.createDeal(
       {},
       { input: { name: 'Acme Expansion' } },
-      { prisma: gqlPrisma, tenantId: TENANT, userId: 'user_1' }
+      { prisma: gqlPrisma, tenantId: TENANT, userId: 'user_1', jwt: PRINCIPAL }
     );
     expect(record).toBeTruthy();
     expect(gqlPrisma.deal.create).toHaveBeenCalledTimes(1);
@@ -193,7 +214,10 @@ describe('deal timeline projection', () => {
     const client = { deal: { create: vi.fn(async () => makeDeal({ id: 'deal_wired' })) } };
     const createContext = buildContext(client as never);
     const ctx = await createContext({
-      request: new Request('http://localhost/graphql', { method: 'POST' }),
+      request: new Request('http://localhost/graphql', {
+        method: 'POST',
+        headers: { authorization: bearer(PRINCIPAL) },
+      }),
     });
 
     expect(ctx.prisma).toBe(client);

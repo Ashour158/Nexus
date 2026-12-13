@@ -33,7 +33,27 @@ const consumer = new NexusConsumer('cadence-service-events');
 
 const cadences = createCadencesService(prisma);
 const enrollments = createEnrollmentsService(prisma, producer);
-const { stop: stopQueueWorker } = await startStepRunner(prisma, producer, app.log);
+//
+// The step runner is the service's only cross-tenant worker: it has to find the
+// executions that are due before it can scope any of them, so it connects as
+// nexus_sweeper and refuses to start without SWEEPER_DATABASE_URL.
+//
+// It is optional here, exactly as blueprint's SLA poller and comm's pollers are: a
+// service that cannot build its sweeper client still serves HTTP, and crashing
+// instead took the whole container down seven times in the cold start gate. The
+// failure is logged at error level with the consequence named, because "cadence
+// steps are not advancing" is not a warning-shaped fact.
+let stopStepRunner: (() => Promise<void> | void) | null = null;
+try {
+  const started = await startStepRunner(prisma, producer, app.log);
+  stopStepRunner = started.stop;
+  app.log.info('cadence step runner started (sweeper role verified)');
+} catch (err) {
+  app.log.error(
+    { err },
+    'cadence step runner NOT started: no cross-tenant access. Due steps will not advance and enrollments will stall until SWEEPER_DATABASE_URL is set for this service.'
+  );
+}
 
 
 await app.register(rateLimit, {
@@ -105,7 +125,7 @@ consumer.on('email.received', tenantBound('email.received', handleReplySignal));
 await consumer.start().catch(() => undefined);
 
 app.addHook('onClose', async () => {
-  stopQueueWorker();
+  try { await stopStepRunner?.(); } catch { /* ignore */ }
   try { await producer.disconnect(); } catch { /* ignore */ }
   try { await consumer.disconnect(); } catch { /* ignore */ }
 });

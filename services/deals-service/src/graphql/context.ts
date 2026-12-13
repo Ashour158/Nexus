@@ -10,7 +10,10 @@ export interface GraphQLContext {
 
 export function buildContext(prisma: any) {
   return async function createContext({ request }: { request: Request }): Promise<GraphQLContext> {
-    let tenantId = request.headers.get('x-tenant-id') ?? null;
+    // No header fallback: an `x-tenant-id` header is caller-controlled, so falling back to it let a
+    // caller pick the tenant every resolver filtered on even when their token named another one.
+    // crm-service/src/graphql/context.ts:28-30 documents the same removal.
+    let tenantId: string | null = null;
     let userId: string | null = null;
     let permissions: string[] = [];
     let roles: string[] = [];
@@ -20,7 +23,7 @@ export function buildContext(prisma: any) {
     // missing token yields an unauthenticated context rather than trusted claims.
     const payload = await verifyBearerToken(request.headers.get('authorization'));
     if (payload) {
-      tenantId = payload.tenantId ?? tenantId;
+      tenantId = payload.tenantId ?? null;
       userId = payload.sub ?? null;
       permissions = payload.permissions ?? [];
       roles = payload.roles ?? [];

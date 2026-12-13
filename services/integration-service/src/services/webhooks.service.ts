@@ -422,7 +422,12 @@ export function createWebhooksService(deps: {
 
     async processDeliveryQueue(batch = 25, tenantId?: string): Promise<number> {
       const now = clock();
-      const candidates = await raw.webhookDelivery.findMany({
+      // Bound work goes through the scoped delegate: the scoped client is what issues
+      // `SET LOCAL app.current_tenant_id`, and a raw client's query runs on a pooled
+      // connection with no tenant set, so the policy would match nothing and the drain
+      // would report zero deliveries having examined none.
+      const deliveries = tenantId ? prisma.webhookDelivery : raw.webhookDelivery;
+      const candidates = await deliveries.findMany({
         where: {
           // Explicit when the sweep is bound to a tenant: a delivery pass that finds
           // nothing must be a bug, not the RLS policy quietly matching zero rows.
@@ -446,6 +451,9 @@ export function createWebhooksService(deps: {
         const chunk = candidates.slice(i, i + CONCURRENCY);
         const results = await Promise.allSettled(
           chunk.map(async (candidate) => {
+            // Claiming stays on the raw client on purpose: the claim is a conditional
+            // UPDATE that must not be re-scoped by a tenant predicate the caller did not
+            // ask for, and a delivery id is already tenant-checked by the read above.
             const claimed = await claimDelivery(candidate.id);
             if (!claimed) return 0;
             await deliverOne(claimed);

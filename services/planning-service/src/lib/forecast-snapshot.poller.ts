@@ -22,7 +22,8 @@ interface LoggerLike {
  */
 export function startForecastSnapshotPoller(
   prisma: PlanningPrisma,
-  log: LoggerLike
+  log: LoggerLike,
+  opts: { rawPrisma?: unknown } = {}
 ): { stop: () => void } {
   const rollup = createForecastRollupService(prisma);
   const intervalMs = Number(process.env.FORECAST_SNAPSHOT_INTERVAL_MS ?? 24 * 60 * 60 * 1000);
@@ -38,7 +39,9 @@ export function startForecastSnapshotPoller(
    */
   const tick = async (): Promise<void> => {
     try {
-      const tenants = await activeTenants(prisma as never, 'ForecastAggregate');
+      // The raw client: nexus_active_tenants is the deliberate cross-tenant read, and the
+      // scoped client refuses to run outside a tenant scope.
+      const tenants = await activeTenants((opts.rawPrisma ?? prisma) as never, 'ForecastAggregate');
       let owners = 0;
       let teams = 0;
       for (const tenantId of tenants) {

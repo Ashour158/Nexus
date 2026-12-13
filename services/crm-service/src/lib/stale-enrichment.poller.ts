@@ -112,7 +112,7 @@ async function reEnrichBatch(
 export function startStaleEnrichmentPoller(
   prisma: CrmPrisma,
   producer: NexusProducer,
-  opts: { intervalMs?: number; staleDays?: number } = {}
+  opts: { intervalMs?: number; staleDays?: number; rawPrisma?: unknown } = {}
 ): StaleEnrichmentPoller {
   const intervalMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS;
   const staleDays = opts.staleDays ?? DEFAULT_STALE_DAYS;
@@ -135,7 +135,9 @@ export function startStaleEnrichmentPoller(
    * pass runs inside its own binding.
    */
   const sweep = async (): Promise<{ accounts: number; contacts: number }> => {
-    const tenants = await activeTenants(prisma as never, 'Account');
+    // The raw client, not the scoped one: nexus_active_tenants is the deliberate
+    // cross-tenant read, and the scoped client would refuse to run outside a scope.
+    const tenants = await activeTenants((opts.rawPrisma ?? prisma) as never, 'Account');
     const total = { accounts: 0, contacts: 0 };
     for (const tenantId of tenants) {
       const res = await runInTenantScope({ tenantId }, () => runOnce(tenantId));

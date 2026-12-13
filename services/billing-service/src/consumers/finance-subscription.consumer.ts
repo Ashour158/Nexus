@@ -1,3 +1,4 @@
+import { runInTenantScope } from '@nexus/service-utils';
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { NexusProducer } from '@nexus/kafka';
 import type { BillingPrisma } from '../prisma.js';
@@ -279,13 +280,22 @@ export async function startFinanceSubscriptionConsumer(
 ): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('billing-service.finance-subscription');
 
+  // Bound from the event envelope: the handler's Prisma calls now run inside the
+  // tenant scope of the event, so the policies decide. An envelope with no tenant is
+  // refused rather than handled unscoped.
   consumer.on('subscription.created', async (event) => {
-    await handleFinanceSubscriptionCreated(prisma, log, {
-      type: event.type,
-      tenantId: event.tenantId,
-      correlationId: event.correlationId,
-      payload: (event as { payload?: unknown }).payload,
-    });
+    const tenantId = (event as { tenantId?: unknown }).tenantId;
+    if (typeof tenantId !== 'string' || tenantId.length === 0) {
+      throw new Error('subscription.created arrived with no tenantId on the envelope; refusing to handle it unscoped');
+    }
+    await runInTenantScope({ tenantId }, () =>
+      handleFinanceSubscriptionCreated(prisma, log, {
+        type: event.type,
+        tenantId,
+        correlationId: event.correlationId,
+        payload: (event as { payload?: unknown }).payload,
+      })
+    );
   });
 
   await consumer.subscribe([TOPICS.CONTRACTS]);

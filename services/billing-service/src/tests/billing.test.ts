@@ -49,6 +49,15 @@ vi.mock('@nexus/kafka', () => ({
 
 vi.mock('../prisma.js', () => ({
   createBillingPrisma: vi.fn(() => mocks.billingPrisma),
+  // The public Stripe webhook reads through a pin on the raw client; this test boots the
+  // app to exercise its routes, so the same mock stands in for both.
+  createBillingRawClient: vi.fn(() => mocks.billingPrisma),
+}));
+
+vi.mock('../workers/subscription-sweep.js', () => ({
+  // The poller's sweep needs SWEEPER_DATABASE_URL and a sweeper role; this test is about
+  // the routes, so the sweep reports no tenants.
+  createTenantSweep: vi.fn(async () => async () => []),
 }));
 
 describe('billing-service', () => {

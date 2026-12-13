@@ -62,6 +62,9 @@ export async function registerPaymentsRoutes(
           const payment = await prisma.payment.create({
             data: {
               ...parsed.data,
+              // The tightened client type surfaced this: a Zod record is not Prisma's
+              // InputJsonValue. The value is JSON the caller sent and is stored as-is.
+              metadata: parsed.data.metadata as never,
               tenantId: jwt.tenantId,
               completedAt,
               failedAt,

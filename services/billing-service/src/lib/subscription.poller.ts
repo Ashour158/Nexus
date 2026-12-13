@@ -1,4 +1,4 @@
-import { runCrossTenant } from '@nexus/service-utils/prisma-tenant';
+import { runInTenantScope } from '@nexus/service-utils';
 import { Decimal } from 'decimal.js';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
 import type { BillingPrisma } from '../prisma.js';
@@ -104,10 +104,12 @@ async function detectPastDue(
   prisma: BillingPrisma,
   producer: NexusProducer,
   log: LoggerLike,
-  now: Date
+  now: Date,
+  tenantId: string
 ): Promise<number> {
   const overdue = await prisma.invoice.findMany({
     where: {
+      tenantId,
       status: { in: ['OPEN', 'PAST_DUE'] },
       deletedAt: null,
       subscriptionId: { not: null },
@@ -292,10 +294,12 @@ async function convertTrials(
   prisma: BillingPrisma,
   producer: NexusProducer,
   log: LoggerLike,
-  now: Date
+  now: Date,
+  tenantId: string
 ): Promise<number> {
   const due = await prisma.subscription.findMany({
     where: {
+      tenantId,
       status: 'TRIALING',
       trialEnd: { not: null, lte: now },
       deletedAt: null,
@@ -373,10 +377,12 @@ async function renewDue(
   prisma: BillingPrisma,
   producer: NexusProducer,
   log: LoggerLike,
-  now: Date
+  now: Date,
+  tenantId: string
 ): Promise<number> {
   const due = await prisma.subscription.findMany({
     where: {
+      tenantId,
       status: { in: ['ACTIVE', 'TRIALING'] },
       autoRenew: true,
       cancelAtPeriodEnd: false,
@@ -467,10 +473,12 @@ async function cancelAtPeriodEnd(
   prisma: BillingPrisma,
   producer: NexusProducer,
   log: LoggerLike,
-  now: Date
+  now: Date,
+  tenantId: string
 ): Promise<number> {
   const due = await prisma.subscription.findMany({
     where: {
+      tenantId,
       cancelAtPeriodEnd: true,
       status: { in: ['ACTIVE', 'TRIALING', 'PAST_DUE'] },
       deletedAt: null,
@@ -505,10 +513,12 @@ async function runDunning(
   prisma: BillingPrisma,
   producer: NexusProducer,
   log: LoggerLike,
-  now: Date
+  now: Date,
+  tenantId: string
 ): Promise<{ retries: number; expired: number }> {
   const pastDue = await prisma.subscription.findMany({
-    where: { status: 'PAST_DUE', deletedAt: null },
+    where: {
+      tenantId, status: 'PAST_DUE', deletedAt: null },
     take: MAX_PER_TICK,
   });
 
@@ -637,14 +647,15 @@ async function runDunning(
 async function tick(
   prisma: BillingPrisma,
   producer: NexusProducer,
-  log: LoggerLike
+  log: LoggerLike,
+  tenantId: string
 ): Promise<PollerCounts> {
   const now = new Date();
-  const pastDue = await detectPastDue(prisma, producer, log, now);
-  const trialsConverted = await convertTrials(prisma, producer, log, now);
-  const renewed = await renewDue(prisma, producer, log, now);
-  const cancelled = await cancelAtPeriodEnd(prisma, producer, log, now);
-  const dunning = await runDunning(prisma, producer, log, now);
+  const pastDue = await detectPastDue(prisma, producer, log, now, tenantId);
+  const trialsConverted = await convertTrials(prisma, producer, log, now, tenantId);
+  const renewed = await renewDue(prisma, producer, log, now, tenantId);
+  const cancelled = await cancelAtPeriodEnd(prisma, producer, log, now, tenantId);
+  const dunning = await runDunning(prisma, producer, log, now, tenantId);
   return {
     pastDue,
     trialsConverted,
@@ -658,6 +669,7 @@ async function tick(
 export function startSubscriptionPoller(
   prisma: BillingPrisma,
   producer: NexusProducer,
+  sweepTenants: () => Promise<string[]>,
   opts: { intervalMs?: number; log?: LoggerLike } = {}
 ): SubscriptionPoller {
   const intervalMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS;
@@ -676,7 +688,25 @@ export function startSubscriptionPoller(
     if (running) return empty;
     running = true;
     try {
-      return await tick(prisma, producer, log);
+      // The sweep names the tenants that have subscriptions; every pass after it runs
+      // inside one tenant's scope through the tenant-bound client, so the policies
+      // decide. Without the sweep there is no tenant to bind and the client refuses -
+      // which, under a catch that logs and continues, would stop renewals and dunning
+      // while the service reported healthy.
+      const tenants = await sweepTenants();
+      const total: PollerCounts = { ...empty };
+      for (const tenantId of tenants) {
+        const counts = await runInTenantScope({ tenantId }, () =>
+          tick(prisma, producer, log, tenantId)
+        );
+        total.pastDue += counts.pastDue;
+        total.trialsConverted += counts.trialsConverted;
+        total.renewed += counts.renewed;
+        total.cancelled += counts.cancelled;
+        total.dunningRetries += counts.dunningRetries;
+        total.expired += counts.expired;
+      }
+      return total;
     } catch (err) {
       log.warn({ err }, 'subscription poller tick failed; continuing');
       return empty;
@@ -686,7 +716,7 @@ export function startSubscriptionPoller(
   };
 
   const timer = setInterval(() => {
-    void runCrossTenant('subscription renewal/dunning sweep spans all tenants', runOnce);
+    void runOnce();
   }, intervalMs);
   if (typeof timer.unref === 'function') timer.unref();
 

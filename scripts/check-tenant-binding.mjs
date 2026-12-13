@@ -199,6 +199,11 @@ const CROSS_TENANT_CONSTRUCTION_SITES = [
   // that follows inside that tenant's scope on the application role, so this is the one
   // place in the service that may build a cross-tenant client.
   'services/cadence-service/src/workers/step-runner.ts',
+  // Billing's subscription sweep: one SELECT of the distinct tenant id as the
+  // sweeper role, then every read and write inside that tenant's scope through
+  // the tenant-scoped client. The reason is recorded in the allowlist JSON under
+  // markers.raises, next to the baseline it raised.
+  'services/billing-service/src/workers/subscription-sweep.ts',
 ];
 
 function a7ConstructionSites(files) {

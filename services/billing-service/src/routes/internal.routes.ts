@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { BillingPrisma } from '../prisma.js';
 import { resolveTenantEntitlements } from '../lib/entitlements.js';
-import { verifyInternalServiceToken } from '@nexus/service-utils';
+import { runInTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 
 const QuerySchema = z.object({ tenantId: z.string().min(1) });
 
@@ -40,7 +40,9 @@ export async function registerInternalRoutes(
           });
         }
         const { tenantId } = parsed.data;
-        const result = await resolveTenantEntitlements(prisma, tenantId);
+        const result = await runInTenantScope({ tenantId }, () =>
+          resolveTenantEntitlements(prisma, tenantId)
+        );
         return reply.send({ success: true, data: { tenantId, ...result } });
       });
     },

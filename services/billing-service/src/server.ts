@@ -10,11 +10,12 @@ import {
 import { PrismaClient } from '../../../node_modules/.prisma/billing-client/index.js';
 import { NexusProducer } from '@nexus/kafka';
 import type { FastifyInstance } from 'fastify';
-import { createBillingPrisma } from './prisma.js';
+import { createBillingPrisma, createBillingRawClient } from './prisma.js';
 import { registerAllBillingRoutes } from './routes/index.js';
 import { startFinanceSubscriptionConsumer } from './consumers/finance-subscription.consumer.js';
 import { createLocalEntitlementResolver } from './lib/entitlements.js';
 import { startSubscriptionPoller } from './lib/subscription.poller.js';
+import { createTenantSweep } from './workers/subscription-sweep.js';
 
 export async function buildServer(): Promise<{
   app: FastifyInstance;
@@ -71,7 +72,8 @@ export async function buildServer(): Promise<{
   // a start failure must never break the service.
   let subscriptionPoller: ReturnType<typeof startSubscriptionPoller> | null = null;
   try {
-    subscriptionPoller = startSubscriptionPoller(prisma, producer, { log: app.log });
+    const sweepTenants = await createTenantSweep(app.log);
+    subscriptionPoller = startSubscriptionPoller(prisma, producer, sweepTenants, { log: app.log });
     app.log.info('Subscription renewal/dunning poller started');
   } catch (err) {
     app.log.warn({ err }, 'Subscription poller failed to start; continuing without renewals/dunning');
@@ -95,7 +97,7 @@ export async function buildServer(): Promise<{
     }
   });
 
-  await registerAllBillingRoutes(app, prisma, producer, entitlementResolver);
+  await registerAllBillingRoutes(app, prisma, producer, entitlementResolver, createBillingRawClient());
 
   return { app, prismaHealth };
 }

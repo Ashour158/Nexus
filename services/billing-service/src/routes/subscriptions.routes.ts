@@ -64,6 +64,8 @@ export async function registerSubscriptionsRoutes(
           const sub = await prisma.subscription.create({
             data: {
               ...parsed.data,
+              // Tightened client type: a Zod record is not Prisma's InputJsonValue.
+              metadata: parsed.data.metadata as never,
               tenantId: jwt.tenantId,
               currentPeriodStart: new Date(parsed.data.currentPeriodStart),
               currentPeriodEnd: new Date(parsed.data.currentPeriodEnd),
@@ -110,6 +112,8 @@ export async function registerSubscriptionsRoutes(
             where: { id },
             data: {
               ...parsed.data,
+              // Tightened client type: a Zod record is not Prisma's InputJsonValue.
+              metadata: parsed.data.metadata as never,
               currentPeriodStart: parsed.data.currentPeriodStart
                 ? new Date(parsed.data.currentPeriodStart)
                 : undefined,

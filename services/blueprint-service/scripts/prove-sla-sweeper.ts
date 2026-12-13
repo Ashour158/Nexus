@@ -14,6 +14,7 @@
  *   SWEEPER_DATABASE_URL    the same database as the nexus_sweeper role
  * and the sweeper migration applied to that database:
  *   psql "$BLUEPRINT_DATABASE_URL" -f infrastructure/postgres/migrations/20261212000000_sweeper_role.sql
+ *   psql "$BLUEPRINT_DATABASE_URL" -f infrastructure/postgres/migrations/20261212000010_sweeper_table_grants.sql
  *
  * What it does NOT prove: the service as a process. `index.ts` awaits a Kafka
  * producer at boot and there is no broker here, so nothing in this script starts

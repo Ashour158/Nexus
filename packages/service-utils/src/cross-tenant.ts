@@ -9,7 +9,9 @@
  *
  * So a sweep gets its own database identity. `nexus_sweeper` is a NOBYPASSRLS
  * role whose cross-tenant reach is a permissive policy on a named list of
- * tables, installed by `20261212000000_sweeper_role.sql`. That is the same shape
+ * tables, installed by the sweeper migrations: `20261212000000_sweeper_role.sql`
+ * creates the role in every posture, and `20261212000010_sweeper_table_grants.sql`
+ * grants SELECT and the per-table policies where tenant isolation is installed. That is the same shape
  * `nexus_relay` uses for the outbox, and it is role-bound rather than
  * flag-bound because a role cannot be adopted by a statement: a policy keyed on
  * a session setting protects nothing against the code that sets the setting.

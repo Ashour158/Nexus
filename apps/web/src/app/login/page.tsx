@@ -8,6 +8,7 @@ import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { useAuthStore } from '@/stores/auth.store';
 import { establishSession } from '@/lib/auth-session';
+import { useT } from '@/i18n/provider';
 
 interface Workspace {
   tenantId: string;
@@ -25,6 +26,7 @@ interface Workspace {
  * choose before the login POST goes out with the selected `workspaceSlug`.
  */
 export default function LoginPage() {
+  const t = useT();
   const router = useRouter();
   const searchParams = useSearchParams();
   const setSession = useAuthStore((s) => s.setSession);
@@ -137,13 +139,13 @@ export default function LoginPage() {
         onSubmit={onSubmit}
         className="w-full rounded-lg border border-outline-variant bg-surface p-6 shadow-sm"
       >
-        <h1 className="text-xl font-bold text-on-surface">Sign in to Nexus</h1>
+        <h1 className="text-xl font-bold text-on-surface">{t('auth.title')}</h1>
         <p className="mt-1 text-sm text-on-surface-variant">
-          Use your corporate email and password.
+          {t('auth.subtitle')}
         </p>
 
         <div className="mt-6 space-y-4">
-          <FormField label="Email" required>
+          <FormField label={t('auth.email')} required>
             {({ id }) => (
               <Input
                 id={id}
@@ -162,7 +164,7 @@ export default function LoginPage() {
               />
             )}
           </FormField>
-          <FormField label="Password" required>
+          <FormField label={t('auth.password')} required>
             {({ id }) => (
               <Input
                 id={id}
@@ -177,9 +179,9 @@ export default function LoginPage() {
 
           {multiWorkspace ? (
             <FormField
-              label="Workspace"
+              label={t('auth.workspace')}
               required
-              hint="Your email has access to multiple workspaces — choose one."
+              hint={t('auth.workspaceHint')}
             >
               {({ id, describedBy }) => (
                 <select
@@ -191,7 +193,7 @@ export default function LoginPage() {
                   className="flex h-10 w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-1 text-sm text-on-surface focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
                 >
                   <option value="" disabled>
-                    Select a workspace…
+                    {t('auth.selectWorkspace')}
                   </option>
                   {workspaces.map((ws) => (
                     <option key={ws.tenantId} value={ws.slug}>
@@ -213,24 +215,25 @@ export default function LoginPage() {
         <div className="mt-6 flex justify-end">
           <Button type="submit" disabled={submitting}>
             {submitting
-              ? 'Signing in…'
+              ? t('auth.signingIn')
               : multiWorkspace
-                ? 'Continue'
-                : 'Sign in'}
+                ? t('auth.continue')
+                : t('auth.signIn')}
           </Button>
         </div>
 
         <p className="mt-6 text-center text-sm text-on-surface-variant">
-          Need a workspace?{' '}
+          {t('auth.needWorkspace')}{' '}
           <a href="/register" className="font-medium text-primary underline">
-            Create an account
+            {t('auth.createAccount')}
           </a>
         </p>
 
         <p className="mt-4 text-center text-xs text-on-surface-variant">
-          By signing in you agree to our{' '}
-          <a href="/legal/terms" className="underline hover:text-on-surface-variant">Terms</a>{' '}and{' '}
-          <a href="/legal/privacy" className="underline hover:text-on-surface-variant">Privacy Policy</a>.
+          {t('auth.termsIntro')}{' '}
+          <a href="/legal/terms" className="underline hover:text-on-surface-variant">{t('auth.terms')}</a>{' '}
+          {t('auth.and')}{' '}
+          <a href="/legal/privacy" className="underline hover:text-on-surface-variant">{t('auth.privacy')}</a>.
         </p>
       </form>
     </main>

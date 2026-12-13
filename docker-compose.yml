@@ -68,11 +68,6 @@ services:
       # reads every tenant's tickets through a policy bound to that role.
       PGBOUNCER_SLA_SWEEP_USER: ${POSTGRES_SLA_SWEEP_USER:-nexus_sla_sweep}
       PGBOUNCER_SLA_SWEEP_PASSWORD: ${POSTGRES_SLA_SWEEP_PASSWORD:-}
-      # The cross-tenant sweeps connect through pgbouncer as nexus_sweeper. The
-      # entrypoint only writes an auth entry when the pair is set, and a role with
-      # no entry is refused before Postgres sees it.
-      PGBOUNCER_SWEEPER_USER: ${POSTGRES_SWEEPER_USER:-nexus_sweeper}
-      PGBOUNCER_SWEEPER_PASSWORD: ${POSTGRES_SWEEPER_PASSWORD:-unset}
 
   redis:
     image: redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe  # redis:7-alpine
@@ -346,14 +341,6 @@ services:
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       PORT: '3011'
       BILLING_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_billing
-      # The subscription renewal/dunning poller sweeps across tenants, so it connects
-      # as nexus_sweeper with this service's own database. One URL shared between
-      # services would give one service's sweep every other service's tables, which
-      # is the reach the per-database split exists to prevent. The password default
-      # is a literal that cannot authenticate, not a credential:
-      # scripts/prod/secrets-init.sh always writes the real value, so a stack missing
-      # it fails loudly at the sweep instead of quietly reading as the app role.
-      SWEEPER_DATABASE_URL: postgresql://${POSTGRES_SWEEPER_USER:-nexus_sweeper}:${POSTGRES_SWEEPER_PASSWORD:-unset}@pgbouncer:6432/nexus_billing
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
       KAFKA_BROKERS: kafka:29092
@@ -610,14 +597,6 @@ services:
     environment:
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_blueprint
-      # the SLA breach poller sweeps across tenants, so it connects as nexus_sweeper with this
-      # service's own database. One URL shared between services would give one
-      # service's sweep every other service's tables, which is the reach the
-      # per-database split exists to prevent. The password default is a literal
-      # that cannot authenticate, not a credential: scripts/prod/secrets-init.sh
-      # always writes the real value, so a stack missing it fails loudly at the
-      # sweep instead of quietly reading as the application role.
-      SWEEPER_DATABASE_URL: postgresql://${POSTGRES_SWEEPER_USER:-nexus_sweeper}:${POSTGRES_SWEEPER_PASSWORD:-unset}@pgbouncer:6432/nexus_blueprint
       KAFKA_BROKERS: kafka:29092
       AUTH_JWKS_URL: http://auth-service:3000/.well-known/jwks.json
       JWT_SECRET: ${JWT_SECRET}
@@ -780,14 +759,6 @@ services:
     environment:
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_comm
-      # the sequence and outbox pollers sweeps across tenants, so it connects as nexus_sweeper with this
-      # service's own database. One URL shared between services would give one
-      # service's sweep every other service's tables, which is the reach the
-      # per-database split exists to prevent. The password default is a literal
-      # that cannot authenticate, not a credential: scripts/prod/secrets-init.sh
-      # always writes the real value, so a stack missing it fails loudly at the
-      # sweep instead of quietly reading as the application role.
-      SWEEPER_DATABASE_URL: postgresql://${POSTGRES_SWEEPER_USER:-nexus_sweeper}:${POSTGRES_SWEEPER_PASSWORD:-unset}@pgbouncer:6432/nexus_comm
       KAFKA_BROKERS: kafka:29092
       AUTH_JWKS_URL: http://auth-service:3000/.well-known/jwks.json
       JWT_SECRET: ${JWT_SECRET}
@@ -849,14 +820,6 @@ services:
       ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
       PORT: '3014'
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_approval
-      # the escalation worker sweeps across tenants, so it connects as nexus_sweeper with this
-      # service's own database. One URL shared between services would give one
-      # service's sweep every other service's tables, which is the reach the
-      # per-database split exists to prevent. The password default is a literal
-      # that cannot authenticate, not a credential: scripts/prod/secrets-init.sh
-      # always writes the real value, so a stack missing it fails loudly at the
-      # sweep instead of quietly reading as the application role.
-      SWEEPER_DATABASE_URL: postgresql://${POSTGRES_SWEEPER_USER:-nexus_sweeper}:${POSTGRES_SWEEPER_PASSWORD:-unset}@pgbouncer:6432/nexus_approval
       KAFKA_BROKERS: kafka:29092
       AUTH_JWKS_URL: http://auth-service:3000/.well-known/jwks.json
       JWT_SECRET: ${JWT_SECRET}
@@ -977,14 +940,6 @@ services:
       ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
       PORT: '3018'
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_cadence
-      # the step runner sweeps across tenants, so it connects as nexus_sweeper with this
-      # service's own database. One URL shared between services would give one
-      # service's sweep every other service's tables, which is the reach the
-      # per-database split exists to prevent. The password default is a literal
-      # that cannot authenticate, not a credential: scripts/prod/secrets-init.sh
-      # always writes the real value, so a stack missing it fails loudly at the
-      # sweep instead of quietly reading as the application role.
-      SWEEPER_DATABASE_URL: postgresql://${POSTGRES_SWEEPER_USER:-nexus_sweeper}:${POSTGRES_SWEEPER_PASSWORD:-unset}@pgbouncer:6432/nexus_cadence
       KAFKA_BROKERS: kafka:29092
       AUTH_JWKS_URL: http://auth-service:3000/.well-known/jwks.json
       JWT_SECRET: ${JWT_SECRET}

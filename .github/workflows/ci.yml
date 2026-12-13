@@ -388,12 +388,6 @@ jobs:
           # authenticate rather than on a policy. Same disposable-database reasoning as
           # the relay password.
           NEXUS_APP_DB_PASSWORD: probe-password
-          # nexus_sweeper is created by a COMMON migration, so this run installs it
-          # and apply-rls.sh refuses to install it without a password: a sweeper
-          # that cannot log in is a cross-tenant sweep that never starts, and four
-          # of the five fail open and only log. Same disposable value reasoning as
-          # the relay and app passwords above.
-          NEXUS_SWEEPER_DB_PASSWORD: ci-sweeper-password
         run: |
           set -euo pipefail
           # migrate deploy installs the policy; it does not enable row level

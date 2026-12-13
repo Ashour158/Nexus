@@ -14,8 +14,10 @@
  *   A1  src does not import `createTenantPrismaExtension`
  *   A2  no service exports a raw or unscoped Prisma accessor
  *   A3  the HTTP entry seeds the scope (`enterTenantScope` or `tenantScopeMiddleware`)
- *   A4  every Kafka consumer file binds a tenant (`runInTenantScope`) or carries
- *       the counted cross-tenant marker
+ *   A4  every Kafka consumer file binds a tenant (`runWithTenant` /
+ *       `runInTenantScope`) or carries the counted cross-tenant marker
+ *   A8  a Kafka consumer file that reads `payload.tenantId` / `metadata.tenantId`
+ *       binds the tenant itself: the framework binder reads the envelope only
  *   A5  a file that uses a raw query does not construct its own PrismaClient
  *   A6  the client is actually wrapped in createTenantScopedClient
  *   A7  the cross-tenant client is constructed only in a declared file
@@ -186,6 +188,11 @@ function a6Wrapped(files) {
 const CROSS_TENANT_CONSTRUCTION_SITES = [
   'services/blueprint-service/src/workers/sla-poller.ts',
   'services/approval-service/src/services/escalation.worker.ts',
+  // comm-service's two sweeps: the outbox drain and the sequence-step advance.
+  // Each declares SELECT on one table (CommOutbox, SequenceEnrollment) and reads
+  // only to find which tenants have work.
+  'services/comm-service/src/lib/outbox.poller.ts',
+  'services/comm-service/src/lib/sequence.poller.ts',
 ];
 
 function a7ConstructionSites(files) {
@@ -242,27 +249,76 @@ function a3Seeding(service) {
  * and never invokes it still fails, which is the "declared and nothing reads it"
  * shape this gate exists to catch.
  */
-function a4Consumers(files) {
+/**
+ * The binders a service exports: files that call a tenant-binding helper and
+ * export functions, so a consumer file can bind by calling one of them.
+ *
+ * `runWithTenant` is the helper #119 introduced: it enters BOTH scopes
+ * (tenant-scope for Prisma, request-context for alsStore), so a file that calls
+ * it binds the tenant just as well as a bare `runInTenantScope` call.
+ */
+function serviceBinders(files) {
   const binders = new Set();
   for (const file of files) {
     const source = readFileSync(file, 'utf8');
-    if (!/runInTenantScope\s*\(/.test(source)) continue;
+    if (!/run(?:InTenantScope|WithTenant)\s*\(/.test(source)) continue;
     for (const match of source.matchAll(/export\s+(?:async\s+)?function\s+(\w+)/g)) binders.add(match[1]);
     for (const match of source.matchAll(/export\s+const\s+(\w+)\s*=/g)) binders.add(match[1]);
   }
-  const callsABinder = (source) =>
-    [...binders].some((name) => new RegExp(`(?<!function )\\b${name}\\s*\\(`).test(source));
+  return binders;
+}
 
+function callsABinder(binders, source) {
+  return [...binders].some((name) => new RegExp(`(?<!function )\\b${name}\\s*\\(`).test(source));
+}
+
+const IS_CONSUMER =
+  /\.consumer\s*\(|createConsumer|consumer\.subscribe\s*\(|EachMessage\s*Payload|EachMessageHandler/;
+
+function a4Consumers(files) {
+  const binders = serviceBinders(files);
   const offenders = [];
   for (const file of files) {
     const source = readFileSync(file, 'utf8');
-    const isConsumer =
-      /\.consumer\s*\(|createConsumer|consumer\.subscribe\s*\(|EachMessage\s*Payload|EachMessageHandler/.test(
-        source
-      );
-    if (!isConsumer) continue;
-    if (/runInTenantScope\s*\(|runCrossTenant/.test(source)) continue;
-    if (callsABinder(source)) continue;
+    if (!IS_CONSUMER.test(source)) continue;
+    if (/run(InTenantScope|WithTenant)\s*\(|runCrossTenant/.test(source)) continue;
+    if (callsABinder(binders, source)) continue;
+    if (MARKER.test(source)) continue;
+    offenders.push(relative(ROOT, file));
+  }
+  return offenders;
+}
+
+/**
+ * A8: a consumer that reads the tenant from the payload must bind it itself.
+ *
+ * NexusConsumer binds `runWithTenant(event.tenantId, ...)` around every handler,
+ * and it reads the ENVELOPE only. A handler that resolves
+ * `event.tenantId ?? payload.tenantId ?? metadata.tenantId` therefore looks
+ * covered while an event carrying its tenant inside the payload runs with
+ * nothing in scope: the tenant-scoped client throws on the first query, and a
+ * handler with a try/catch around its body swallows that throw and reports
+ * success. The service stays healthy and the work never happens.
+ *
+ * A4 cannot see this. It asks "does the file call a binder", so a consumer that
+ * binds nothing fails it - but a consumer that reads the payload and calls a
+ * binder from the envelope is indistinguishable from one that binds correctly.
+ * This assertion is about the SOURCE the handler reads, matched against the
+ * source the binder reads.
+ */
+function a8ConsumerTenantSource(files) {
+  const binders = serviceBinders(files);
+  const offenders = [];
+  for (const file of files) {
+    const source = readFileSync(file, 'utf8');
+    if (!IS_CONSUMER.test(source)) continue;
+    // Code, not prose: the pattern is a property access, and a doc comment that
+    // mentions it is not a handler that reads it. (This branch predates the
+    // shared `codeOnly` helper, so the comment strip is local to A8.)
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    if (!/(payload|metadata)\s*\??\.\s*tenantId/.test(code)) continue;
+    if (/run(InTenantScope|WithTenant)\s*\(|runCrossTenant/.test(source)) continue;
+    if (callsABinder(binders, source)) continue;
     if (MARKER.test(source)) continue;
     offenders.push(relative(ROOT, file));
   }
@@ -350,6 +406,7 @@ function census(service) {
     a2: a2RawAccessor(files),
     a3: seeding,
     a4: a4Consumers(files),
+    a8: a8ConsumerTenantSource(files),
     a5: a5RawQueries(files),
     a6: a6Wrapped(files),
     markers: markers(files),
@@ -484,6 +541,7 @@ for (const result of results) {
     ...result.a2.map((f) => ['A2', `exports a raw/unscoped Prisma accessor`, f]),
     ...(result.a3.ok ? [] : [['A3', `HTTP entry does not seed the tenant scope`, result.a3.file]]),
     ...result.a4.map((f) => ['A4', `Kafka consumer does not bind a tenant`, f]),
+    ...result.a8.map((f) => ['A8', `Kafka consumer reads the tenant from the payload but binds nothing`, f]),
     ...result.a5.map((f) => ['A5', `raw query on a directly-constructed client`, f]),
     ...result.a6.map((f) => ['A6', `Prisma client is not wrapped in createTenantScopedClient (${f})`, null]),
   ];
@@ -563,7 +621,7 @@ for (const result of results) {
   if (Object.prototype.hasOwnProperty.call(allowlist, result.service)) continue;
   if (result.deprecated) continue;
   if (!result.hasPrisma) continue;
-  for (const id of ['a1', 'a2', 'a4', 'a5', 'a6']) {
+  for (const id of ['a1', 'a2', 'a4', 'a5', 'a6', 'a8']) {
     if (result[id].length > 0) byAssertion[id.toUpperCase()] = (byAssertion[id.toUpperCase()] ?? 0) + result[id].length;
   }
   if (!result.a3.ok) byAssertion.A3 = (byAssertion.A3 ?? 0) + 1;

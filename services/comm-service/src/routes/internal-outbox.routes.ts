@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { verifyInternalServiceToken } from '@nexus/service-utils';
+import { runInTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 import type { createOutboxService } from '../services/outbox.service.js';
 
 const BroadcastBody = z.object({
@@ -30,13 +30,20 @@ export async function registerInternalOutboxRoutes(
           return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: request.id } });
         }
         const body = BroadcastBody.parse(request.body);
-        for (const to of body.recipients) {
-          await outbox.queueEmail(body.tenantId, {
-            to,
-            subject: body.subject,
-            htmlBody: body.htmlBody,
-          });
-        }
+        // Bind the tenant the body names. The token check above authenticates the
+        // CALLER; it does not put a tenant in scope, and the tenant-scoped client
+        // refuses a query with none - which is what these two routes did to every
+        // cadence email and SMS step since the client changed: a 500, on a route
+        // that was answering 401 correctly.
+        await runInTenantScope({ tenantId: body.tenantId }, async () => {
+          for (const to of body.recipients) {
+            await outbox.queueEmail(body.tenantId, {
+              to,
+              subject: body.subject,
+              htmlBody: body.htmlBody,
+            });
+          }
+        });
         return reply.send({ success: true, data: { queued: body.recipients.length } });
       });
 
@@ -51,9 +58,11 @@ export async function registerInternalOutboxRoutes(
           return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: request.id } });
         }
         const b = SmsBroadcastBody.parse(request.body);
-        for (const to of b.recipients) {
-          await outbox.queueSms(b.tenantId, { to, body: b.body });
-        }
+        await runInTenantScope({ tenantId: b.tenantId }, async () => {
+          for (const to of b.recipients) {
+            await outbox.queueSms(b.tenantId, { to, body: b.body });
+          }
+        });
         return reply.send({ success: true, data: { queued: b.recipients.length } });
       });
     },

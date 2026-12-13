@@ -1,5 +1,5 @@
-import { runCrossTenant } from '@nexus/service-utils/prisma-tenant';
-import type { CommPrisma } from '../prisma.js';
+import { createCrossTenantClient } from '@nexus/service-utils/cross-tenant';
+import type { PrismaClient } from '../../../../node_modules/.prisma/comm-client/index.js';
 import type { createSequencesService } from '../services/sequences.service.js';
 
 /**
@@ -29,24 +29,37 @@ export interface SequencePoller {
   runOnce(): Promise<number>;
 }
 
-async function findDueTenants(prisma: CommPrisma): Promise<string[]> {
-  // No tenant is set in ALS here (poller runs outside a request), so the tenant
-  // extension passes through and this reads across all tenants.
+const SWEEP_PURPOSE = 'sequence-step advance sweep spans all tenants';
+
+async function findDueTenants(prisma: any): Promise<string[]> {
+  // The sweeper client: `nexus_sweeper` with a permissive policy on
+  // SequenceEnrollment only, declared below and granted by
+  // infrastructure/postgres/migrations/20261212000000_sweeper_role.sql.
+  //
+  // `orderBy` is not decoration: Prisma rejects `take` on a groupBy without it,
+  // and this call had neither while the accessor's type was loose enough to
+  // accept it. The type change in this branch surfaced it; the query would have
+  // been refused by the ORM the moment anything checked.
   const rows = await prisma.sequenceEnrollment.groupBy({
     by: ['tenantId'],
     where: { status: 'ACTIVE', nextSendAt: { lte: new Date() } },
     _count: { _all: true },
+    orderBy: { tenantId: 'asc' },
     take: MAX_TENANTS_PER_TICK,
   });
-  return rows.map((r) => r.tenantId);
+  return rows.map((r: { tenantId: string }) => r.tenantId);
 }
 
-export function startSequencePoller(
-  prisma: CommPrisma,
+export async function startSequencePoller(
+  createClient: () => PrismaClient,
   sequences: ReturnType<typeof createSequencesService>,
   log: { info: (...a: unknown[]) => void; warn: (...a: unknown[]) => void },
   opts: { intervalMs?: number } = {}
-): SequencePoller {
+): Promise<SequencePoller> {
+  const sweeper = await createCrossTenantClient(createClient, {
+    purpose: SWEEP_PURPOSE,
+    tables: [{ table: 'SequenceEnrollment', privileges: ['SELECT'] }],
+  });
   const intervalMs =
     opts.intervalMs ?? Number(process.env.SEQUENCE_POLL_INTERVAL_MS ?? DEFAULT_INTERVAL_MS);
 
@@ -57,7 +70,7 @@ export function startSequencePoller(
     running = true;
     let sent = 0;
     try {
-      const tenants = await findDueTenants(prisma);
+      const tenants = await findDueTenants(sweeper);
       for (const tenantId of tenants) {
         try {
           sent += await sequences.processSequenceQueue(tenantId);
@@ -77,7 +90,7 @@ export function startSequencePoller(
   };
 
   const timer = setInterval(() => {
-    void runCrossTenant('sequence-step advance sweep spans all tenants', runOnce);
+    void runOnce();
   }, intervalMs);
   if (typeof timer.unref === 'function') timer.unref();
 

@@ -33,7 +33,7 @@ function routesTakingARecordId(): Route[] {
     if (!file.endsWith('.routes.ts')) continue;
     const text = readFileSync(join(ROUTES_DIR, file), 'utf8');
     for (const match of text.matchAll(pattern)) {
-      const [whole, method, url] = match;
+      const [, method, url] = match;
       if (!RECORD_MODULE.test(url)) continue;
       out.push({
         method: method.toUpperCase(),

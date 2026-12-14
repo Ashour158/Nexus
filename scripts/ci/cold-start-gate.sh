@@ -343,6 +343,12 @@ fi
 
 # ─── 6. images ──────────────────────────────────────────────────────────────
 step "images (tag $IMAGE_TAG, $IMAGES)"
+# The request, printed before anything is pulled. A run that fails earlier in the
+# gate used to name no commit at all: record_gated_commit runs after the pull, so
+# the two policies failures on 2026-12-14 were reported without one. This line is
+# what the run was asked to gate; the fact is still read from the images the
+# stack starts, below, and the two disagreeing is itself a finding.
+ok "requested gated commit: $IMAGE_TAG (what this run was asked to gate, not yet what it runs)"
 if [ "$IMAGES" = "build" ]; then
   if ! nexus_compose build >&2; then
     fail "the images did not build"

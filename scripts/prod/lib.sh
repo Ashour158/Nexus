@@ -191,6 +191,24 @@ nexus_owner_db_urls() {
     }
   done <<< "$text_names"
 
+  # The base database is not a service's database. POSTGRES_DB is the cluster's
+  # default database, it holds none of the services' tables, and the tenant
+  # posture has nothing to install there: 20261210120000_tenant_isolation_rls.sql
+  # refuses to run where it would create no policy, and it is right to refuse.
+  # Under role-only that migration is not installed (it is INSTALL_COMMON), so
+  # the base database passed unnoticed; under policies it stops the deploy on the
+  # first database in the list, before any service starts. The list was wrong,
+  # not the guard.
+  #
+  # The exclusion is by identity, not by emptiness: only the database POSTGRES_DB
+  # names, and only when no service's datasource URL points at it. A service
+  # database that happens to be empty still reaches the posture and still meets
+  # the guard, which is the case the guard exists for.
+  local base_db service_dbs
+  base_db="$(dotenv_value POSTGRES_DB "$NEXUS_ENV_FILE")"
+  service_dbs="$(grep -E '^[A-Za-z0-9_]+_DATABASE_URL=' "$NEXUS_ENV_FILE" 2>/dev/null \
+    | sed -E 's#^[^=]+=.*/([^?[:space:]]+).*#\1#' | sort -u || true)"
+
   while IFS= read -r db; do
     [ -n "$db" ] || continue
     # And the other direction: a name this script produced that appears nowhere
@@ -199,6 +217,10 @@ nexus_owner_db_urls() {
       fail "parsed database '$db' does not appear in the compose configuration"
       return 1
     }
+    if [ -n "$base_db" ] && [ "$db" = "$base_db" ] && ! grep -Fxq -- "$db" <<< "$service_dbs"; then
+      log "  skipping database '$db': it is POSTGRES_DB, the cluster's default database, and no service's datasource URL names it, so the tenant posture has nothing to install there"
+      continue
+    fi
     printf 'postgresql://%s:%s@%s:%s/%s\n' "$user" "$pass" "$host" "$port" "$db"
   done <<< "$names"
 }

@@ -31,11 +31,16 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 nexus_load_runtime_settings
 
-OUT_ROOT="${PG_SNAPSHOT_DIR:-/var/backups/nexus/snapshots}"
+# The dotenv wins for both of these: they describe the host, and an operator who
+# sets them in the runtime dotenv expects them honoured. The environment is the
+# fallback for a one-off invocation.
+OUT_ROOT="$(dotenv_value PG_SNAPSHOT_DIR "$NEXUS_ENV_FILE" 2>/dev/null || true)"
+OUT_ROOT="${OUT_ROOT:-${PG_SNAPSHOT_DIR:-/var/backups/nexus/snapshots}}"
 LABEL="manual"
 MODE="${PG_MODE:-auto}"
 VERIFY=1
-KEEP="${PG_SNAPSHOT_KEEP:-5}"
+KEEP="$(dotenv_value PG_SNAPSHOT_KEEP "$NEXUS_ENV_FILE" 2>/dev/null || true)"
+KEEP="${KEEP:-${PG_SNAPSHOT_KEEP:-5}}"
 
 usage() { sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 

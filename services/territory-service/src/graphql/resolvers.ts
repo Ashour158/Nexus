@@ -1,4 +1,4 @@
-import { GraphQLScalarType, Kind } from 'graphql';
+import { GraphQLError, GraphQLScalarType, Kind } from 'graphql';
 import type { GraphQLContext } from './context.js';
 
 const DateTimeScalar = new GraphQLScalarType({
@@ -51,6 +51,25 @@ function tenantUpdateWhere(id: string, ctx: GraphQLContext) {
   return { id };
 }
 
+/**
+ * TerritoryRule has no tenantId column, so its scope is the territory that owns it: a rule is
+ * reachable only through a Territory of the caller's tenant. It is listed in `skipModels` in
+ * prisma.ts, so no extension injects a predicate and the RLS migration gives it no policy either —
+ * every resolver below therefore carries the predicate itself.
+ *
+ * Returns null when there is no verified tenant. Null must mean "no rows": an empty filter would
+ * list, update or delete every tenant's rules, which is exactly what these resolvers used to do.
+ */
+/** A rule outside the caller's tenant is reported as absent, not as forbidden: the id may belong to
+ * somebody else and the answer must not confirm that it exists. */
+function notFoundRule() {
+  return new GraphQLError('Territory rule not found', { extensions: { code: 'NOT_FOUND', status: 404 } });
+}
+
+function ruleTenantWhere(ctx: GraphQLContext) {
+  return ctx.tenantId ? { territory: { tenantId: ctx.tenantId } } : null;
+}
+
 export const resolvers = {
   DateTime: DateTimeScalar,
   JSON: JSONScalar,
@@ -62,10 +81,14 @@ export const resolvers = {
       return ctx.prisma.territory.findFirst({ where: tenantFirstWhere(id, ctx) });
     },
     async territoryRules(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
-      return ctx.prisma.territoryRule.findMany({ take: Math.min(limit, 100), skip: offset });
+      const scope = ruleTenantWhere(ctx);
+      if (!scope) return [];
+      return ctx.prisma.territoryRule.findMany({ where: scope, take: Math.min(limit, 100), skip: offset });
     },
     async territoryRule(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      return ctx.prisma.territoryRule.findUnique({ where: { id } });
+      const scope = ruleTenantWhere(ctx);
+      if (!scope) return null;
+      return ctx.prisma.territoryRule.findFirst({ where: { id, ...scope } });
     },
     async leadRoutingLogs(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
       return ctx.prisma.leadRoutingLog.findMany({ where: tenantListWhere(ctx), take: Math.min(limit, 100), skip: offset });
@@ -92,12 +115,27 @@ export const resolvers = {
       return true;
     },
     async createTerritoryRule(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
+      const scope = ruleTenantWhere(ctx);
+      if (!scope) throw notFoundRule();
+      const territoryId = input?.territoryId;
+      const owned = territoryId
+        ? await ctx.prisma.territory.findFirst({ where: { id: territoryId, tenantId: ctx.tenantId } })
+        : null;
+      if (!owned) throw notFoundRule();
       return ctx.prisma.territoryRule.create({ data: input });
     },
     async updateTerritoryRule(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
+      const scope = ruleTenantWhere(ctx);
+      if (!scope) throw notFoundRule();
+      const owned = await ctx.prisma.territoryRule.findFirst({ where: { id, ...scope } });
+      if (!owned) throw notFoundRule();
       return ctx.prisma.territoryRule.update({ where: { id }, data: input });
     },
     async deleteTerritoryRule(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
+      const scope = ruleTenantWhere(ctx);
+      if (!scope) throw notFoundRule();
+      const owned = await ctx.prisma.territoryRule.findFirst({ where: { id, ...scope } });
+      if (!owned) throw notFoundRule();
       await ctx.prisma.territoryRule.delete({ where: { id } });
       return true;
     },

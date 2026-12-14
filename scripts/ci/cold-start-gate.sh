@@ -475,6 +475,54 @@ SWEEPS
   return "$rc"
 }
 
+# ─── browser-facing rewrites ────────────────────────────────────────────────
+# next.config.mjs rewrites /bff/<domain>/... onto a service. When a rewrite is
+# missing the browser gets Next's own HTML 404, so the feature looks broken
+# rather than the route looking absent: that is how the portal Download PDF link
+# and the quote PDF fetch sat pointed at localhost through green gates. This
+# asks the web origin for two of those paths and requires the service's own
+# error envelope back.
+#
+# What it proves: the rewrite exists, it reaches the service, and it answers
+# with no session, so an anonymous customer is not bounced to /login. The
+# public-path match that makes that true is a prefix rule in middleware.ts
+# PUBLIC_PATHS, which is exactly the kind of rule that stops being true
+# quietly, so a redirect here is a failure with its own message.
+#
+# What it cannot prove: that a real token or a signed-in user gets a PDF back.
+# That needs credentials the gate does not have.
+#
+# Both requests are made from inside the web container against its own origin
+# with no cookie, which is the anonymous browser case.
+probe_bff_path() {  # <label> <url> [method]
+  local label="$1" url="$2" method="${3:-GET}" js out verdict detail
+  js="$(printf 'const url = "%s"; fetch(url, { method: "%s", redirect: "manual" }).then(async (r) => { const t = await r.text(); const ct = r.headers.get("content-type") || ""; const loc = r.headers.get("location") || ""; if (r.status >= 300 && r.status < 400) { console.log("REDIRECT " + r.status + " " + loc); return; } const env = /"success"\s*:\s*false/.test(t) && /"error"/.test(t); if ((/json/i.test(ct) || /^\s*\{/.test(t)) && env) { console.log("ENVELOPE " + r.status); return; } if (/html/i.test(ct)) { console.log("HTML " + r.status); return; } console.log("OTHER " + r.status + " " + ct.slice(0, 60)); }).catch((e) => { console.log("ERROR " + String(e).slice(0, 140)); });' "$url" "$method")"
+  out="$(nexus_compose exec -T web node -e "$js" 2>&1 | tail -1 || true)"
+  verdict="${out%% *}"
+  detail="${out#* }"
+  case "$verdict" in
+    ENVELOPE)
+      ok "$label: reached the service, status $detail, no session needed" ;;
+    REDIRECT)
+      fail "$label: the web origin redirected an anonymous request to ${detail#* } (status ${detail%% *}); this path must be served without a session"
+      return 1 ;;
+    HTML)
+      fail "$label: the web origin answered with its own HTML $detail, so the /bff rewrite that should reach the service is missing"
+      return 1 ;;
+    *)
+      fail "$label: no service envelope came back ($out)"
+      return 1 ;;
+  esac
+  return 0
+}
+
+check_bff_rewrites() {
+  local rc=0
+  probe_bff_path "portal download, anonymous" 'http://127.0.0.1:3000/bff/portal/portal/gate-probe-not-a-token/download' GET || rc=1
+  probe_bff_path "quote pdf, unauthenticated" 'http://127.0.0.1:3000/bff/documents/api/v1/documents/quotes/gate-probe-not-a-quote/pdf' POST || rc=1
+  return "$rc"
+}
+
 START="$(date +%s)"
 DEADLINE=$((START + TIMEOUT))
 ATTEMPT=0
@@ -558,6 +606,11 @@ while :; do
       step "sweeper posture (each sweep names its state)"
       if ! check_sweeps; then
         fail "at least one cross-tenant sweep did not report the state its posture requires; see the lines above for which one and which state it printed"
+        exit 1
+      fi
+      step "browser-facing rewrites (each /bff path reaches its service)"
+      if ! check_bff_rewrites; then
+        fail "a browser-facing /bff path did not reach its service; see the line above for which one and what came back instead"
         exit 1
       fi
       exit 0

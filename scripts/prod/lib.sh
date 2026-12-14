@@ -46,6 +46,22 @@ nexus_cd_repo() {
 
 # Single definition of how compose is invoked. Every script goes through this so
 # the compose file set, `--profile prod` and the runtime env file cannot drift.
+# The tenant-isolation posture this host declares.
+#
+# The dotenv is where an operator declares it, and it must be what runs: on
+# 2026-12-14 a host whose dotenv said "policies" deployed with "off", because the
+# deploy read the shell environment only, and it installed no policies while
+# printing a warning. The environment stays as the fallback for hosts that set it
+# in a unit file instead of the dotenv, which is how the cold start gate runs.
+resolve_posture() {
+  local from_dotenv from_env
+  from_dotenv="$(dotenv_value NEXUS_RLS_POSTURE "$NEXUS_ENV_FILE" 2>/dev/null || true)"
+  from_env="${NEXUS_RLS_POSTURE:-}"
+  if [ -n "$from_dotenv" ]; then printf '%s' "$from_dotenv"
+  elif [ -n "$from_env" ]; then printf '%s' "$from_env"
+  else printf 'off'; fi
+}
+
 nexus_compose() {
   docker compose \
     "${NEXUS_TARGET_COMPOSE_FILES[@]}" \

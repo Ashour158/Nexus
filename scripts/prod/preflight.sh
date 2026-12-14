@@ -539,7 +539,13 @@ check_release_state() {
 # ─── 8. Backup freshness ────────────────────────────────────────────────────
 check_backup() {
   step "backup freshness"
-  local dir="${BACKUP_LOCAL_DIR:-/var/backups/nexus}"
+  # The dotenv declares where backups live on this host; the environment is the
+  # fallback, not the other way round. See the variable audit in the PR that added
+  # this: a value in the dotenv that the script reads from somewhere else is the
+  # defect class this deploy path kept producing.
+  local dir
+  dir="$(dotenv_value BACKUP_LOCAL_DIR "$NEXUS_ENV_FILE" 2>/dev/null || true)"
+  dir="${dir:-${BACKUP_LOCAL_DIR:-/var/backups/nexus}}"
   local newest
   newest="$(find "$dir" -maxdepth 1 -name 'nexus-backup-*.tar.age' -type f -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1)"
   if [ -z "$newest" ]; then

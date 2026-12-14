@@ -83,6 +83,10 @@ REPO_ROOT="$(pwd)"
 DEPLOY_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 DEPLOY_ID="deploy-$(date -u +%Y%m%dT%H%M%SZ)"
 GIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+# Defaulted here because the posture gate reads it whether or not the posture
+# step assigned it: with posture off it never did, and `set -u` ended the deploy
+# on an unbound variable instead of letting the gate say the posture is wrong.
+SWEEPER_PW="${SWEEPER_PW:-}"
 GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
 [ -n "$TAG" ] || TAG="$GIT_SHA"
 assert_safe_tag "$TAG"
@@ -109,7 +113,8 @@ nexus_load_runtime_settings
 
 STATE_FILE="${NEXUS_STATE_FILE:-$REPO_ROOT/.nexus-last-good}"
 export NEXUS_STATE_FILE="$STATE_FILE"
-SNAPSHOT_DIR="${PG_SNAPSHOT_DIR:-/var/backups/nexus/snapshots}"
+SNAPSHOT_DIR="$(dotenv_value PG_SNAPSHOT_DIR "$NEXUS_ENV_FILE" 2>/dev/null || true)"
+SNAPSHOT_DIR="${SNAPSHOT_DIR:-${PG_SNAPSHOT_DIR:-/var/backups/nexus/snapshots}}"
 EVIDENCE_DIR="$NEXUS_LOG_DIR"
 
 # If a resolved Alertmanager config exists, mount it. The committed default is
@@ -152,7 +157,7 @@ print_plan() {
   evidence       $EVIDENCE_DIR/$DEPLOY_ID.json
   snapshot       $( [ "$SKIP_BACKUP" -eq 1 ] && echo 'SKIPPED (--skip-backup)' || echo "$SNAPSHOT_DIR/pg-pre-deploy-*" )
   migrations     $( [ "$SKIP_MIGRATIONS" -eq 1 ] && echo 'SKIPPED (--skip-migrations)' || echo 'prisma migrate deploy, per service' )
-  rls posture    ${NEXUS_RLS_POSTURE:-off} (NEXUS_RLS_POSTURE; the catalog is reconciled against it before anything starts)
+  rls posture    $POSTURE (NEXUS_RLS_POSTURE from the runtime dotenv, environment as fallback; the catalog is reconciled against it before anything starts)
   rls per-db     $( if [ "${#RLS_FILE_ARGS[@]}" -gt 0 ]; then echo "$NEXUS_RLS_POSTURE_FILE (its entries override the posture above)"; else echo 'no posture file; one posture for every database'; fi )
   auto rollback  $( [ "$AUTO_ROLLBACK" -eq 1 ] && echo 'yes, to the last known-good release' || echo 'NO (--no-rollback)' )
 PLAN
@@ -458,7 +463,7 @@ fi
 # NEXUS_APPLY_RLS=1 and NEXUS_RLS_ENFORCE=1 are still honoured as aliases so an
 # existing runbook does not silently come to mean something else.
 step "tenant isolation posture"
-POSTURE="${NEXUS_RLS_POSTURE:-}"
+POSTURE="$(resolve_posture)"
 if [ -z "$POSTURE" ]; then
   POSTURE="off"
   if [ "${NEXUS_APPLY_RLS:-0}" = "1" ]; then
@@ -568,6 +573,7 @@ fi
 # can log in over the URL the services use, owns nothing, and that the set of
 # policied tables is the one the declared posture explains. Without this, "RLS
 # is off" is an absence; with it, it is a statement.
+# >>> posture gate (extracted and exercised by scripts/prod/__tests__/deploy-posture.test.sh)
 step "tenant isolation posture gate"
 if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" NEXUS_SWEEPER_DB_PASSWORD="$SWEEPER_PW" bash "$HERE/verify-rls-posture.sh" \
       --posture "$POSTURE" "${RLS_FILE_ARGS[@]}" "${RLS_ARGS[@]}"; then
@@ -575,6 +581,7 @@ if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" NEXUS_S
   fail "Nothing was started. Fix the catalog, or change the declared posture, then re-run."
   on_failure "tenant isolation posture gate"
 fi
+# <<< posture gate
 
 # ── 4b. alert routing ───────────────────────────────────────────────────────
 step "alert routing configuration"

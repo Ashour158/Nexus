@@ -57,7 +57,12 @@ record_good() {
   commit="${GIT_SHA:-}"
   built_at="${BUILT_AT:-unknown}"
   registry="${REGISTRY:-ghcr.io}"
-  owner="${GHCR_OWNER:-nexus-crm}"
+  # The dotenv declares the registry owner this host pulls from; reading the
+  # environment first meant a rollback could name a different owner than the
+  # deploy that recorded it. This script does not source lib.sh, so the value is
+  # read here the same way dotenv_value reads it.
+  owner="$(sed -n 's/^GHCR_OWNER=//p' "${NEXUS_ENV_FILE:-/etc/nexus/prod.env}" 2>/dev/null | tail -n1)"
+  owner="${owner:-${GHCR_OWNER:-nexus-crm}}"
   recorded_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   # What the deploy that produced this release actually did. Without these, a
   # release recorded after --skip-migrations was byte-identical, in the file

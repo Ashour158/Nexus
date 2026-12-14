@@ -159,6 +159,10 @@ jobs:
           DOMAIN: drill.invalid
         run: |
           set -uo pipefail
+          # -e is GitHub's default for run:, and it ended this step at the failing
+          # pipeline before the exit code could be read: the file never appeared. The
+          # failure is reported through the exit code below, not through -e.
+          set +e
           sudo --preserve-env=NEXUS_EDGE_LOCAL,DOMAIN \
             bash scripts/prod/deploy.sh \
               --yes \
@@ -168,6 +172,7 @@ jobs:
               --timeout 900 \
             2>&1 | tee "$DRILL_DIR/deploy.log"
           rc="${PIPESTATUS[0]}"
+          set -e
           # Printed and written: the printed line did not survive into the run log on
           # the second drill, so the number lived only in the deploy's own evidence
           # JSON. The file is inside the drill directory, which the evidence upload

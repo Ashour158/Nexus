@@ -37,7 +37,7 @@ run_case() {  # <container-before> <exec-ok> <db-count> <backup-ok>
     warn() { printf 'warn %s\n' "$*" >&2; }
     ok()   { printf 'ok   %s\n' "$*"; }
     fail() { printf 'FAIL %s\n' "$*"; }
-    on_failure() { printf 'STOPPED at %s\n' "$1"; exit 9; }
+    on_failure() { printf 'STOPPED at %s\n' "$1"; printf 'RECORD=%s\n' "${SNAPSHOT_RECORD:-}"; exit 9; }
     sleep() { :; }
     nexus_compose() {
       case "$1" in
@@ -66,6 +66,7 @@ BACKUP
     SKIP_BACKUP=0
     NEXUS_TARGET_BACKUP_MODE=container
     NEXUS_TARGET_DATASTORE_SERVICES="postgres"
+    NEXUS_ENV_FILE="$TMP/prod.env"; : > "$NEXUS_ENV_FILE"
     SNAPSHOT_RECORD=""
     LAST_SNAPSHOT=""
     BACKUP_OK="$backup_ok" export BACKUP_OK
@@ -130,6 +131,16 @@ if [ "$rc" -eq 0 ] && grep -q 'RECORD=skipped: --skip-backup' <<< "$out"; then
   ok "--skip-backup is recorded with its reason"
 else
   echo "FAIL case 6: rc=$rc out=$(tr '\n' '|' <<< "$out")"; fails=$((fails+1))
+fi
+
+# -- Case 7: a failure inside the step is recorded as a failure, not as "never
+#    reached": a record that says the step did not run when it did is the same
+#    untruth as a check passing on input it never saw.
+out="$(run_case existed yes 3 0)"; rc=$?
+if [ "$rc" -eq 9 ] && grep -q 'RECORD=failed: pg-backup exited non-zero' <<< "$out"; then
+  ok "a failure inside the snapshot step is recorded as failed, with its reason"
+else
+  echo "FAIL case 7: rc=$rc out=$(tr '\n' '|' <<< "$out")"; fails=$((fails+1))
 fi
 
 [ "$fails" -eq 0 ] || { echo "$fails case(s) failed" >&2; exit 1; }

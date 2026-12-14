@@ -229,7 +229,7 @@ write_evidence() {
   case "${SNAPSHOT_RECORD:-}" in
     taken:*)   snap_status=taken;   snap_reason="";                                   snap_artifact="${SNAPSHOT_RECORD#taken: }" ;;
     skipped:*) snap_status=skipped; snap_reason="${SNAPSHOT_RECORD#skipped: }";       snap_artifact="" ;;
-    "")        snap_status=not_reached; snap_reason="the deploy stopped before the snapshot step"; snap_artifact="" ;;
+    "")        snap_status=not_reached; snap_reason="the snapshot step was never entered"; snap_artifact="" ;;
     *)         snap_status=unknown; snap_reason="$SNAPSHOT_RECORD";                   snap_artifact="" ;;
   esac
   snapshot_json="$(jq -n --arg s "$snap_status" --arg r "$snap_reason" --arg a "$snap_artifact" \
@@ -306,6 +306,7 @@ else
   # the fact that separates "nothing to snapshot" from "cannot reach what is there".
   if ! PRE_CONTAINER="$(nexus_compose ps -a -q postgres 2>/dev/null)"; then
     fail "cannot read whether a postgres container exists, so whether there is anything to snapshot is unknown"
+    SNAPSHOT_RECORD="failed: could not read whether a postgres container exists"
     on_failure "pre-deploy database snapshot"
   fi
   # Postgres has to be up for the snapshot and the migrations.
@@ -315,6 +316,7 @@ else
     grep -qx -- "$s" <<< "$svc_list" && INFRA="$INFRA $s"
   done
   if ! nexus_compose up -d --wait --wait-timeout 180 $INFRA >/dev/null 2>&1; then
+    SNAPSHOT_RECORD="failed: the datastores for the snapshot did not start"
     on_failure "start datastores for snapshot"
   fi
   # A cluster that did not exist before needs a moment before it accepts
@@ -331,19 +333,28 @@ else
     attempt=$((attempt + 1))
     [ "$attempt" -lt "$probe_attempts" ] && sleep 2
   done
+  if [ "$connected" -eq 1 ]; then
+    # Diagnostic, and deliberately only that: what the probe connected to, and what
+    # it saw. If this and pg-backup disagree about the same host, this line is the
+    # disagreement. It decides nothing.
+    ok "probe: connected to the 'postgres' service in $( [ -n "$PRE_CONTAINER" ] && echo 'a container that was already here' || echo 'a container this deploy just created' ), database 'postgres'"
+  fi
   if [ "$connected" -ne 1 ]; then
     if [ -n "$PRE_CONTAINER" ]; then
       fail "the postgres container was already on this host but psql cannot reach it, so the pre-deploy state cannot be snapshotted"
     else
       fail "the new postgres container did not accept connections within $((probe_attempts * 2))s, so this deploy cannot tell an empty cluster from a broken one"
     fi
+    SNAPSHOT_RECORD="failed: postgres did not accept a connection, so there was nothing to snapshot and no way to tell why"
     on_failure "pre-deploy database snapshot"
   fi
   db_count="$(nexus_compose exec -T postgres psql -U nexus -d postgres -tAc \
     "select count(*) from pg_database where not datistemplate and datallowconn and datname not like 'nexus_verify_%' and datname not like 'nexus_drill_%' and datname <> 'postgres'" 2>/dev/null | tr -d '[:space:]')"
+  ok "probe: the database list came back as '${db_count:-<empty>}'"
   case "$db_count" in
     ''|*[!0-9]*)
       fail "connected to postgres but could not read the database list, so there is no telling whether there is anything to snapshot"
+      SNAPSHOT_RECORD="failed: connected to postgres but could not read the database list"
       on_failure "pre-deploy database snapshot"
       ;;
     0)
@@ -351,8 +362,23 @@ else
       SNAPSHOT_RECORD="skipped: no prior database on this host (first deploy)"
       ;;
     *)
+      # Diagnostic, printed before the call: the two environments that have to agree.
+      # deploy.sh sets NEXUS_ENV_FILE but does not export it, so a child script that
+      # sources lib.sh gets lib.sh's default instead. This line shows whether that is
+      # what is happening rather than leaving it to be inferred from a failure.
+      ok "probe: deploy.sh resolves NEXUS_ENV_FILE=${NEXUS_ENV_FILE:-<unset>}, NEXUS_COMPOSE_PROFILE=${NEXUS_COMPOSE_PROFILE:-<unset>}, compose files: ${NEXUS_TARGET_COMPOSE_FILES[*]:-<unset>}"
+      # What the child actually inherits, which is the whole question: deploy.sh sets
+      # NEXUS_ENV_FILE but does not export it, so if this says "not exported" then
+      # pg-backup's lib.sh defaults to /etc/nexus/prod.env and composes against a file
+      # that is not the one this deploy is using.
+      ok "probe: pg-backup inherits NEXUS_ENV_FILE=$(printenv NEXUS_ENV_FILE 2>/dev/null || echo '<not exported; lib.sh will default to /etc/nexus/prod.env>')"
       if ! out="$(PG_MODE="$NEXUS_TARGET_BACKUP_MODE" bash "$REPO_ROOT/scripts/db/pg-backup.sh" --label pre-deploy --out "$SNAPSHOT_DIR" 2>&1)"; then
-        printf '%s\n' "$out" | tail -n 20 >&2
+        printf '%s\n' "$out" | tail -n 40 >&2
+        warn "pg-backup's own output is printed above in full up to 40 lines; its exit was non-zero"
+        # The connection string pg-backup would use, password redacted, so a reader can
+        # see which database and host it aimed at without a secret in the log.
+        printf '  pg-backup target: %s\n' "$(printf '%s' "${NEXUS_ENV_FILE:-<unset>}" | sed -E 's#(password|PASSWORD)=[^&[:space:]]+#\1=***#g')" >&2
+        SNAPSHOT_RECORD="failed: pg-backup exited non-zero (see the lines above)"
         on_failure "pre-deploy database snapshot"
       fi
       LAST_SNAPSHOT="$(printf '%s\n' "$out" | sed -n 's/^  artifact: //p' | tail -n1)"

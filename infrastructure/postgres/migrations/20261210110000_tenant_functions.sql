@@ -132,18 +132,13 @@ BEGIN
 END $$;
 
 -- Assert the end state: exactly one function of this name, with the argument list this
--- file creates, and the old zero-argument copy gone. A host that kept both would have
--- two ways to ask the same question and two answers to keep in step.
-DO $$
-DECLARE
-  n int;
-BEGIN
-  SELECT count(*) INTO n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
-   WHERE s.nspname = 'public' AND p.proname = 'nexus_active_tenants';
-  IF n <> 1 THEN
-    RAISE EXCEPTION 'nexus_active_tenants: expected exactly one definition, found %', n;
-  END IF;
-  IF to_regprocedure('public.nexus_active_tenants(text)') IS NULL THEN
-    RAISE EXCEPTION 'nexus_active_tenants(text) missing after this migration; it did not take';
-  END IF;
-END $$;
+-- file creates, and the old zero-argument copy gone.
+--
+-- The assertion that this database ends up with EXACTLY ONE definition does not
+-- live here. It lived here, and it was the wrong place: a service's own Prisma
+-- migration can create the zero-argument copy after this file has run, so the
+-- check could pass here and be violated a minute later by the next migration in
+-- the same deploy. A statement about a file's execution is not a statement about
+-- the database. scripts/verify-tenant-isolation.sh now asserts it against the
+-- built database instead, which is where it can actually fail.
+

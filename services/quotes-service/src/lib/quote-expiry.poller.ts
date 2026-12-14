@@ -68,7 +68,7 @@ async function expireDueQuotes(prisma: QuotesPrisma): Promise<number> {
   const scoped = createTenantScopedClient(prisma as unknown as Record<string, unknown>);
 
   const tenants = await (prisma as any).$queryRaw<Array<{ tenant_id: string }>>`
-    SELECT tenant_id FROM nexus_active_tenants() ORDER BY tenant_id LIMIT ${MAX_TENANTS_PER_TICK}
+    SELECT tenant_id FROM nexus_active_tenants('Quote') ORDER BY tenant_id LIMIT ${MAX_TENANTS_PER_TICK}
   `;
 
   let expiredCount = 0;

@@ -1,4 +1,5 @@
-import { runCrossTenant } from '@nexus/service-utils/prisma-tenant';
+import { runInTenantScope } from '@nexus/service-utils';
+import { activeTenants } from '@nexus/service-utils/prisma-tenant';
 import type { CrmPrisma } from '../prisma.js';
 import type { NexusProducer } from '@nexus/kafka';
 import { enrichAccount, enrichContact } from './enrichment.engine.js';
@@ -26,8 +27,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface StaleEnrichmentPoller {
   stop(): void;
-  /** Exposed for tests: run one pass, return counts. */
-  runOnce(): Promise<{ accounts: number; contacts: number }>;
+  /** Exposed for tests: one tenant's pass, return counts. */
+  runOnce(tenantId: string): Promise<{ accounts: number; contacts: number }>;
+  /** Exposed for tests: one pass over every tenant that has accounts or contacts. */
+  sweep(): Promise<{ accounts: number; contacts: number }>;
 }
 
 function hasProviderKey(): boolean {
@@ -57,7 +60,8 @@ async function freshEntityIds(
 async function reEnrichBatch(
   prisma: CrmPrisma,
   producer: NexusProducer,
-  staleDays: number
+  staleDays: number,
+  tenantId: string
 ): Promise<{ accounts: number; contacts: number }> {
   if (!hasProviderKey()) return { accounts: 0, contacts: 0 };
 
@@ -65,6 +69,7 @@ async function reEnrichBatch(
 
   // Accounts: oldest-updated first; skip those enriched within the window.
   const accountCandidates = await prisma.account.findMany({
+    where: { tenantId },
     select: { id: true, tenantId: true },
     orderBy: { updatedAt: 'asc' },
     take: MAX_PER_TICK * 3,
@@ -83,6 +88,7 @@ async function reEnrichBatch(
   }
 
   const contactCandidates = await prisma.contact.findMany({
+    where: { tenantId },
     select: { id: true, tenantId: true },
     orderBy: { updatedAt: 'asc' },
     take: MAX_PER_TICK * 3,
@@ -106,14 +112,14 @@ async function reEnrichBatch(
 export function startStaleEnrichmentPoller(
   prisma: CrmPrisma,
   producer: NexusProducer,
-  opts: { intervalMs?: number; staleDays?: number } = {}
+  opts: { intervalMs?: number; staleDays?: number; rawPrisma?: unknown } = {}
 ): StaleEnrichmentPoller {
   const intervalMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS;
   const staleDays = opts.staleDays ?? DEFAULT_STALE_DAYS;
 
-  const runOnce = async (): Promise<{ accounts: number; contacts: number }> => {
+  const runOnce = async (tenantId: string): Promise<{ accounts: number; contacts: number }> => {
     try {
-      return await reEnrichBatch(prisma, producer, staleDays);
+      return await reEnrichBatch(prisma, producer, staleDays, tenantId);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn('[stale-enrichment] poller tick failed; continuing', err);
@@ -121,8 +127,28 @@ export function startStaleEnrichmentPoller(
     }
   };
 
+  /**
+   * One pass, tenant by tenant. The old `runCrossTenant` wrapper silenced the
+   * wrapper, not the database: unbound, `nexus_current_tenant()` is NULL, every
+   * `tenant_isolation` policy matches nothing, and the sweep reported zero without
+   * raising. `nexus_active_tenants` is the ids-only cross-tenant read; each tenant's
+   * pass runs inside its own binding.
+   */
+  const sweep = async (): Promise<{ accounts: number; contacts: number }> => {
+    // The raw client, not the scoped one: nexus_active_tenants is the deliberate
+    // cross-tenant read, and the scoped client would refuse to run outside a scope.
+    const tenants = await activeTenants((opts.rawPrisma ?? prisma) as never, 'Account');
+    const total = { accounts: 0, contacts: 0 };
+    for (const tenantId of tenants) {
+      const res = await runInTenantScope({ tenantId }, () => runOnce(tenantId));
+      total.accounts += res.accounts;
+      total.contacts += res.contacts;
+    }
+    return total;
+  };
+
   const timer = setInterval(() => {
-    void runCrossTenant('stale-enrichment sweep scans accounts/contacts across all tenants', runOnce);
+    void sweep();
   }, intervalMs);
   if (typeof timer.unref === 'function') timer.unref();
 
@@ -131,5 +157,6 @@ export function startStaleEnrichmentPoller(
       clearInterval(timer);
     },
     runOnce,
+    sweep,
   };
 }

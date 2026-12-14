@@ -218,9 +218,14 @@ export function createWebhooksService(deps: {
    * crashed worker's rows recoverable — its lease expires and the next pass
    * claims them again, so an event is never dropped because a pod died mid-send.
    */
-  async function claimDelivery(id: string): Promise<DeliveryWithSub | null> {
+  async function claimDelivery(id: string, tenantId?: string): Promise<DeliveryWithSub | null> {
     const now = clock();
-    const claimed = await raw.webhookDelivery.updateMany({
+    // Bound work claims through the scoped delegate. On the raw client the UPDATE runs
+    // with no app.current_tenant_id, so under policies it matches zero rows and returns
+    // count 0 without erroring: the drain would read the queue and claim nothing, for
+    // ever, while reporting success.
+    const deliveries = tenantId ? prisma.webhookDelivery : raw.webhookDelivery;
+    const claimed = await deliveries.updateMany({
       where: {
         id,
         status: { in: ['PENDING', 'RETRYING'] },
@@ -237,7 +242,7 @@ export function createWebhooksService(deps: {
       },
     });
     if (!claimed || claimed.count !== 1) return null;
-    const row = await raw.webhookDelivery.findUnique({
+    const row = await deliveries.findUnique({
       where: { id },
       include: { subscription: true },
     });
@@ -404,10 +409,34 @@ export function createWebhooksService(deps: {
       return true;
     },
 
-    async processDeliveryQueue(batch = 25): Promise<number> {
+    /**
+     * Tenant ids with queued deliveries, for the poller's per-tenant pass.
+     *
+     * Reads `nexus_active_tenants('WebhookDelivery')` through the raw client: it is a
+     * SECURITY DEFINER function returning ids only, and it is the one deliberate
+     * cross-tenant read in the drain path. A drain with no tenant bound matches no
+     * rows under RLS and reports zero without raising, which is what the old
+     * cross-tenant wrapper hid.
+     */
+    async activeTenantIds(): Promise<string[]> {
+      const rows = await raw.$queryRaw<Array<{ tenant_id: string }>>`
+        SELECT tenant_id FROM nexus_active_tenants('WebhookDelivery')
+      `;
+      return rows.map((row) => row.tenant_id);
+    },
+
+    async processDeliveryQueue(batch = 25, tenantId?: string): Promise<number> {
       const now = clock();
-      const candidates = await raw.webhookDelivery.findMany({
+      // Bound work goes through the scoped delegate: the scoped client is what issues
+      // `SET LOCAL app.current_tenant_id`, and a raw client's query runs on a pooled
+      // connection with no tenant set, so the policy would match nothing and the drain
+      // would report zero deliveries having examined none.
+      const deliveries = tenantId ? prisma.webhookDelivery : raw.webhookDelivery;
+      const candidates = await deliveries.findMany({
         where: {
+          // Explicit when the sweep is bound to a tenant: a delivery pass that finds
+          // nothing must be a bug, not the RLS policy quietly matching zero rows.
+          ...(tenantId ? { tenantId } : {}),
           status: { in: ['PENDING', 'RETRYING'] },
           AND: [
             { OR: [{ lockedUntil: null }, { lockedUntil: { lte: now } }] },
@@ -427,7 +456,10 @@ export function createWebhooksService(deps: {
         const chunk = candidates.slice(i, i + CONCURRENCY);
         const results = await Promise.allSettled(
           chunk.map(async (candidate) => {
-            const claimed = await claimDelivery(candidate.id);
+            // Claiming stays on the raw client on purpose: the claim is a conditional
+            // UPDATE that must not be re-scoped by a tenant predicate the caller did not
+            // ask for, and a delivery id is already tenant-checked by the read above.
+            const claimed = await claimDelivery(candidate.id, tenantId);
             if (!claimed) return 0;
             await deliverOne(claimed);
             return 1;

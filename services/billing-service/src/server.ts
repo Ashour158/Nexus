@@ -74,7 +74,12 @@ export async function buildServer(): Promise<{
   try {
     const sweepTenants = await createTenantSweep(app.log);
     subscriptionPoller = startSubscriptionPoller(prisma, producer, sweepTenants, { log: app.log });
-    app.log.info('Subscription renewal/dunning poller started');
+    // The parenthetical is the point, as it is for the other four sweeps:
+    // createTenantSweep has already connected as nexus_sweeper and asserted its
+    // declared privilege, so this line means "connected and verified", not
+    // "a timer was created". A plain started line cannot tell those apart, and
+    // four lines that say it beside one that does not invites the wrong reading.
+    app.log.info('Subscription renewal/dunning poller started (sweeper role verified)');
   } catch (err) {
     app.log.warn({ err }, 'Subscription poller failed to start; continuing without renewals/dunning');
   }

@@ -101,6 +101,19 @@ jobs:
           # than in the scripts because a real host always has a name.
           sed -i 's/^DOMAIN=.*/DOMAIN=/' "$NEXUS_ENV_FILE"
           [ "$(grep -c '^DOMAIN=$' "$NEXUS_ENV_FILE")" -eq 1 ] || { printf 'FAIL  could not blank DOMAIN in the drill env\n' >&2; exit 1; }
+          # A host declares its posture and preflight refuses a host that does not.
+          # The drill must declare what the launch requires rather than leave it
+          # unset and call the resulting refusal a finding: secrets-init writes no
+          # NEXUS_RLS_POSTURE, so this is the second value (after DOMAIN) the drill
+          # supplies itself, and both are here for the same reason - a real host has
+          # them and the generator does not.
+          if grep -q '^NEXUS_RLS_POSTURE=' "$NEXUS_ENV_FILE"; then
+            sed -i 's/^NEXUS_RLS_POSTURE=.*/NEXUS_RLS_POSTURE=policies/' "$NEXUS_ENV_FILE"
+          else
+            printf 'NEXUS_RLS_POSTURE=policies\n' >> "$NEXUS_ENV_FILE"
+          fi
+          [ "$(grep -c '^NEXUS_RLS_POSTURE=policies$' "$NEXUS_ENV_FILE")" -eq 1 ] || { printf 'FAIL  could not set NEXUS_RLS_POSTURE in the drill env\n' >&2; exit 1; }
+          printf 'posture: %s\n' "$(dotenv_value NEXUS_RLS_POSTURE "$NEXUS_ENV_FILE")"
           # shellcheck source=scripts/prod/lib.sh
           . scripts/prod/lib.sh
           printf 'domain: %s (blank on purpose: loopback drill)\n' "$(dotenv_value DOMAIN "$NEXUS_ENV_FILE")"
@@ -115,14 +128,38 @@ jobs:
           done
           printf 'alert webhooks: all empty\n'
 
+      - name: The Caddyfile parses the way a host would use it
+        env:
+          # preflight validates this file with whatever DOMAIN the deploy renders,
+          # and the drill blanks DOMAIN so the health gate and the tenant smoke test
+          # probe loopback. Blanked, the site block header {$DOMAIN} collapses to a
+          # bare brace and caddy reads the whole file as a global options block, so
+          # the deploy's own check cannot say anything true about the file. This step
+          # proves it with a parseable name instead, and reports on its own, so a
+          # broken Caddyfile is named as a Caddyfile problem rather than surfacing as
+          # a deploy failure somewhere else.
+          DOMAIN: drill.invalid
+        run: |
+          set -uo pipefail
+          docker compose --env-file "$DRILL_ENV" -f docker-compose.yml -f docker-compose.prod.yml --profile prod \
+            run --rm --no-deps --entrypoint caddy caddy \
+            validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
       - name: Run the deploy path
         id: deploy
         env:
           IMAGE_TAG_VALUE: ${{ inputs.image_tag }}
           NEXUS_EDGE_LOCAL: '1'
+          # The deploy's own preflight validates the Caddyfile, and it renders the
+          # compose file, where {$DOMAIN} comes from the environment. The env file
+          # keeps DOMAIN blank so the health gate and the smoke test stay on loopback;
+          # compose gives the shell environment precedence over --env-file, so the
+          # edge check sees a name it can parse. Both are true at once, and the deploy
+          # is the only step that needs the second one.
+          DOMAIN: drill.invalid
         run: |
           set -uo pipefail
-          sudo --preserve-env=NEXUS_EDGE_LOCAL \
+          sudo --preserve-env=NEXUS_EDGE_LOCAL,DOMAIN \
             bash scripts/prod/deploy.sh \
               --yes \
               --images registry \
@@ -171,5 +208,11 @@ jobs:
         with:
           name: deploy-drill-evidence
           path: ${{ github.workspace }}/.drill
+          # The directory is hidden, and upload-artifact v4 excludes hidden files by
+          # default: the first drill uploaded nothing and the deploy log was lost with
+          # it, while the steps step had read the same file successfully minutes
+          # earlier. A drill whose evidence cannot be read is a drill that has to be
+          # run again to be understood.
+          include-hidden-files: true
           if-no-files-found: warn
           retention-days: 14

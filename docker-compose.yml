@@ -1287,9 +1287,13 @@ services:
       KNOWLEDGE_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_knowledge
       INCENTIVE_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_incentive
       EMAIL_SYNC_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_email_sync
-      CONTACTS_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_contacts
-      # deals-service & leads-service decommissioned (merged into crm-service) — not polled.
-      ACCOUNTS_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_accounts
+      # deals-service, leads-service, accounts and contacts were decommissioned
+      # (their models live in crm-service) and the relay's service list no longer
+      # names them, but the two URLs stayed here. A URL nobody reads is not
+      # harmless: deploy.sh derives the posture URLs from every postgresql:// in
+      # the merged compose, so these two dragged nexus_accounts and
+      # nexus_contacts - empty, because no service migrates into them - into every
+      # apply-rls run, where a database with no tenant-scoped tables is a failure.
       OUTBOX_RELAY_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_auth
       # DLQ replay is opt-in: flip DLQ_REPLAY_ENABLED=true in .env only for a
       # supervised drain (POST /admin/dlq/replay on loopback :3027), then revert.

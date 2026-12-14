@@ -307,7 +307,6 @@ that service's own directory, not a claim about how it queries.
 | database | owning service | binds a tenant |
 | --- | --- | --- |
 | `nexus` | `keycloak`, `pgbouncer` (not application services) | - |
-| `nexus_accounts` | `outbox-relay` only | - |
 | `nexus_activities` | `activities-service` | **no** |
 | `nexus_analytics` | `outbox-relay` only | - |
 | `nexus_approval` | `approval-service` | **no** |
@@ -319,7 +318,6 @@ that service's own directory, not a claim about how it queries.
 | `nexus_campaign` | `campaign-service` | **no** |
 | `nexus_chatbot` | `chatbot-service` | yes |
 | `nexus_comm` | `comm-service` | yes |
-| `nexus_contacts` | `outbox-relay` only | - |
 | `nexus_crm` | `crm-service` | yes |
 | `nexus_data` | `data-service` | **no** |
 | `nexus_document` | `document-service` | **no** |

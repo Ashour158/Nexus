@@ -86,6 +86,16 @@ GIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
 [ -n "$TAG" ] || TAG="$GIT_SHA"
 assert_safe_tag "$TAG"
+# Everything a child script needs to compose the same stack has to be in the
+# environment before any child runs, not only in this shell. pg-backup.sh sources
+# lib.sh, which defaults NEXUS_ENV_FILE to /etc/nexus/prod.env: set here and not
+# exported, it composed against a dotenv this deploy was not using and failed with
+# "cannot connect to Postgres" while the deploy's own probe connected to the same
+# container. That is the third instance tonight of a caller setting a variable and a
+# child reading a default (IMAGE_TAG was the first). Found by the deploy drill.
+export NEXUS_ENV_FILE
+export NEXUS_COMPOSE_PROFILE
+export NEXUS_TARGET_COMPOSE_FILES_STR="${NEXUS_TARGET_COMPOSE_FILES[*]:-}"
 # The tag has to be in the environment from here, not only before the images step.
 # Preflight resolves the image list from the rendered compose file, and with
 # IMAGE_TAG unset compose falls back to its own default literal
@@ -229,6 +239,7 @@ write_evidence() {
   case "${SNAPSHOT_RECORD:-}" in
     taken:*)   snap_status=taken;   snap_reason="";                                   snap_artifact="${SNAPSHOT_RECORD#taken: }" ;;
     skipped:*) snap_status=skipped; snap_reason="${SNAPSHOT_RECORD#skipped: }";       snap_artifact="" ;;
+    failed:*)  snap_status=failed;    snap_reason="${SNAPSHOT_RECORD#failed: }";         snap_artifact="" ;;
     "")        snap_status=not_reached; snap_reason="the snapshot step was never entered"; snap_artifact="" ;;
     *)         snap_status=unknown; snap_reason="$SNAPSHOT_RECORD";                   snap_artifact="" ;;
   esac
@@ -348,29 +359,52 @@ else
     SNAPSHOT_RECORD="failed: postgres did not accept a connection, so there was nothing to snapshot and no way to tell why"
     on_failure "pre-deploy database snapshot"
   fi
-  db_count="$(nexus_compose exec -T postgres psql -U nexus -d postgres -tAc \
-    "select count(*) from pg_database where not datistemplate and datallowconn and datname not like 'nexus_verify_%' and datname not like 'nexus_drill_%' and datname <> 'postgres'" 2>/dev/null | tr -d '[:space:]')"
-  ok "probe: the database list came back as '${db_count:-<empty>}'"
+  db_list="$(nexus_compose exec -T postgres psql -U nexus -d postgres -tAc \
+    "select datname from pg_database where not datistemplate and datallowconn and datname not like 'nexus_verify_%' and datname not like 'nexus_drill_%' and datname <> 'postgres' order by 1" 2>/dev/null | tr -d '\r')"
+  db_count="$(printf '%s\n' "$db_list" | grep -c . || true)"
+  ok "probe: the database list came back as '${db_count:-0}' database(s)"
   case "$db_count" in
     ''|*[!0-9]*)
       fail "connected to postgres but could not read the database list, so there is no telling whether there is anything to snapshot"
       SNAPSHOT_RECORD="failed: connected to postgres but could not read the database list"
       on_failure "pre-deploy database snapshot"
       ;;
-    0)
-      ok "no prior database on this host, nothing to snapshot (first deploy)"
-      SNAPSHOT_RECORD="skipped: no prior database on this host (first deploy)"
-      ;;
-    *)
-      # Diagnostic, printed before the call: the two environments that have to agree.
-      # deploy.sh sets NEXUS_ENV_FILE but does not export it, so a child script that
-      # sources lib.sh gets lib.sh's default instead. This line shows whether that is
-      # what is happening rather than leaving it to be inferred from a failure.
+  esac
+
+  # Is there provably nothing to lose? The question is not "is this a first deploy",
+  # it is "is there anything a snapshot would preserve", and one signal alone cannot
+  # answer it. A completed-deploy marker alone is unsafe: a host deployed by hand has
+  # data and no marker, and skipping would abandon the only copy. Row counts alone are
+  # unsafe: pg_stat_user_tables can read zero on a used host before the statistics
+  # catch up, and skipping there would abandon real data. Two independent signals that
+  # agree is a fact. A count that cannot be read is not a zero.
+  completed_deploy=0
+  [ -s "$STATE_FILE" ] && completed_deploy=1
+  live_rows=0
+  rows_unreadable=0
+  while IFS= read -r db; do
+    [ -n "$db" ] || continue
+    n="$(nexus_compose exec -T postgres psql -U nexus -d "$db" -tAc \
+      'select coalesce(sum(n_live_tup), 0) from pg_stat_user_tables' 2>/dev/null | tr -d '[:space:]')"
+    case "$n" in
+      ''|*[!0-9]*) rows_unreadable=1; break ;;
+    esac
+    live_rows=$((live_rows + n))
+  done <<< "$db_list"
+  ok "probe: completed-deploy record ${completed_deploy}, live tuples across ${db_count} database(s) ${live_rows}$( [ "$rows_unreadable" -eq 1 ] && echo ' (a count could not be read)' )"
+
+  if [ "$completed_deploy" -eq 0 ] && [ "$rows_unreadable" -eq 0 ] && [ "$live_rows" -eq 0 ]; then
+    ok "nothing to snapshot: no completed deploy on this host and every service database is empty"
+    SNAPSHOT_RECORD="skipped: nothing to snapshot: no completed deploy on this host and every service database is empty"
+  else
+      # The two environments that have to agree, printed before the call. deploy.sh
+      # exports these before any child runs, so this line should read the same file it
+      # was given; if it ever does not, the export above has been moved or dropped.
       ok "probe: deploy.sh resolves NEXUS_ENV_FILE=${NEXUS_ENV_FILE:-<unset>}, NEXUS_COMPOSE_PROFILE=${NEXUS_COMPOSE_PROFILE:-<unset>}, compose files: ${NEXUS_TARGET_COMPOSE_FILES[*]:-<unset>}"
-      # What the child actually inherits, which is the whole question: deploy.sh sets
-      # NEXUS_ENV_FILE but does not export it, so if this says "not exported" then
-      # pg-backup's lib.sh defaults to /etc/nexus/prod.env and composes against a file
-      # that is not the one this deploy is using.
+      # What the child actually inherits. It read "not exported" on 2026-12-14, and
+      # pg-backup then composed against /etc/nexus/prod.env and could not connect while
+      # this deploy's own probe could. If it ever reads that again, the export at the
+      # top of this script has been moved or dropped.
       ok "probe: pg-backup inherits NEXUS_ENV_FILE=$(printenv NEXUS_ENV_FILE 2>/dev/null || echo '<not exported; lib.sh will default to /etc/nexus/prod.env>')"
       if ! out="$(PG_MODE="$NEXUS_TARGET_BACKUP_MODE" bash "$REPO_ROOT/scripts/db/pg-backup.sh" --label pre-deploy --out "$SNAPSHOT_DIR" 2>&1)"; then
         printf '%s\n' "$out" | tail -n 40 >&2
@@ -385,8 +419,7 @@ else
       [ -n "$LAST_SNAPSHOT" ] || LAST_SNAPSHOT="$(ls -1dt "$SNAPSHOT_DIR"/pg-pre-deploy-* 2>/dev/null | head -n1)"
       ok "snapshot verified: ${LAST_SNAPSHOT:-<unknown>}"
       SNAPSHOT_RECORD="taken: ${LAST_SNAPSHOT:-<unknown>}"
-      ;;
-  esac
+  fi
 fi
 # <<< pre-deploy snapshot
 

@@ -1,5 +1,12 @@
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { defineWorkspace } from 'vitest/config';
+
+// Absolute, because each project's setupFiles resolve against its own `root` and the file
+// lives at the workspace root. See the file's header for what it prints and why.
+const CRASH_ATTRIBUTION_SETUP = fileURLToPath(
+  new URL('./scripts/ci/vitest-crash-attribution.setup.ts', import.meta.url)
+);
 
 /**
  * Workspace roots use `services/*` (this monorepo layout). Prompt 10 referenced
@@ -9,6 +16,7 @@ export default defineWorkspace([
   {
     extends: 'services/auth-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -23,6 +31,7 @@ export default defineWorkspace([
   {
     extends: 'services/crm-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -37,6 +46,7 @@ export default defineWorkspace([
   {
     extends: 'services/finance-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -51,6 +61,7 @@ export default defineWorkspace([
   {
     extends: 'services/comm-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -65,6 +76,7 @@ export default defineWorkspace([
   {
     extends: 'services/notification-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -79,6 +91,7 @@ export default defineWorkspace([
   {
     extends: 'services/workflow-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -93,6 +106,7 @@ export default defineWorkspace([
   {
     extends: 'services/integration-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -107,6 +121,7 @@ export default defineWorkspace([
   {
     extends: 'services/blueprint-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -121,6 +136,7 @@ export default defineWorkspace([
   {
     extends: 'services/approval-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -135,6 +151,7 @@ export default defineWorkspace([
   {
     extends: 'services/cadence-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -149,6 +166,7 @@ export default defineWorkspace([
   {
     extends: 'services/territory-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -163,6 +181,7 @@ export default defineWorkspace([
   {
     extends: 'services/chatbot-service/vitest.config.ts',
     test: {
+      setupFiles: ['./src/__tests__/support/fetch-stub.setup.ts', CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -177,6 +196,11 @@ export default defineWorkspace([
   {
     extends: 'services/data-service/vitest.config.ts',
     test: {
+      // data-service defines no setupFiles of its own, so there is nothing to keep ahead of
+      // the attribution setup. (It was given chatbot's fetch-stub path in an earlier draft of
+      // this change; that path does not exist under data-service and every suite there would
+      // have failed to load.)
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -191,6 +215,7 @@ export default defineWorkspace([
   {
     extends: 'services/document-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -205,6 +230,7 @@ export default defineWorkspace([
   {
     extends: 'services/incentive-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -219,6 +245,7 @@ export default defineWorkspace([
   {
     extends: 'services/knowledge-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -233,6 +260,7 @@ export default defineWorkspace([
   {
     extends: 'services/planning-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -247,6 +275,7 @@ export default defineWorkspace([
   {
     extends: 'services/portal-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -261,6 +290,7 @@ export default defineWorkspace([
   {
     extends: 'services/reporting-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -281,6 +311,7 @@ export default defineWorkspace([
   {
     extends: 'services/analytics-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -295,6 +326,7 @@ export default defineWorkspace([
   {
     extends: 'services/search-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -309,6 +341,7 @@ export default defineWorkspace([
   {
     extends: 'services/realtime-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -323,6 +356,7 @@ export default defineWorkspace([
   {
     extends: 'services/storage-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -337,6 +371,7 @@ export default defineWorkspace([
   {
     extends: 'services/graphql-gateway/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -351,6 +386,7 @@ export default defineWorkspace([
   {
     extends: 'services/activities-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -365,6 +401,7 @@ export default defineWorkspace([
   {
     extends: 'services/email-sync-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -381,6 +418,7 @@ export default defineWorkspace([
   {
     extends: 'services/metadata-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -395,6 +433,7 @@ export default defineWorkspace([
   {
     extends: 'services/notes-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -409,6 +448,7 @@ export default defineWorkspace([
   {
     extends: 'services/quotes-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -425,6 +465,7 @@ export default defineWorkspace([
   {
     extends: 'services/billing-service/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -439,6 +480,10 @@ export default defineWorkspace([
   {
     extends: 'apps/web/vitest.config.ts',
     test: {
+      // apps/web's own config sets `setupFiles: ['./src/test/setup.ts']`, and a project's
+      // `setupFiles` REPLACES the extended config's rather than adding to it. Dropping it here
+      // would have taken jsdom matchers and every other web setup with it, so it stays first.
+      setupFiles: ['./src/test/setup.ts', CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -453,6 +498,7 @@ export default defineWorkspace([
   {
     extends: 'packages/service-utils/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -467,6 +513,7 @@ export default defineWorkspace([
   {
     extends: 'packages/kafka/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -481,6 +528,7 @@ export default defineWorkspace([
   {
     extends: 'packages/queue/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -495,6 +543,7 @@ export default defineWorkspace([
   {
     extends: 'packages/outbox/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -509,6 +558,7 @@ export default defineWorkspace([
   {
     extends: 'packages/security/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -523,6 +573,7 @@ export default defineWorkspace([
   {
     extends: 'packages/audit/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -537,6 +588,7 @@ export default defineWorkspace([
   {
     extends: 'packages/feature-flags/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -551,6 +603,7 @@ export default defineWorkspace([
   {
     extends: 'packages/validation-gateway/vitest.config.ts',
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Generous limits: the whole 130+-file workspace runs in parallel on a
       // developer machine, and suites that import a full service graph can
       // spend >10s in transform under CPU contention. Not a license for
@@ -564,6 +617,7 @@ export default defineWorkspace([
   },
   {
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // Static wiring guards: they read the tree and need no database, so they
       // run in the ordinary test job. A test in tests/wiring that no project
       // collects never runs anywhere, which is the failure mode the
@@ -576,6 +630,7 @@ export default defineWorkspace([
   },
   {
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       // tests/tenant-isolation/isolation.test.ts was collected by no project,
       // so it never ran anywhere, not even as a skip. It needs the Postgres
       // service container the test job provides.
@@ -603,6 +658,7 @@ export default defineWorkspace([
       },
     },
     test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
       name: 'e2e',
       root: './',
       // The real-DB core loop uses tests/e2e/vitest.config.ts and its own setup.

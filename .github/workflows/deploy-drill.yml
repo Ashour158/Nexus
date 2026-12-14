@@ -1,0 +1,175 @@
+name: Deploy drill (disposable runner)
+
+# A DRILL, NOT A DEPLOY.
+#
+# This runs scripts/prod/deploy.sh end to end on a GitHub-hosted runner, against the
+# real deploy path: preflight, the pre-deploy database snapshot, migrations,
+# apply-rls, verify-rls-posture, alert routing, the image pull, compose up, the
+# health gate, the tenant smoke test, the rollback record and the evidence write.
+# It exists because that path has never executed anywhere, and a script that has
+# never run is not a script that works.
+#
+# It cannot reach a person or anything outside the runner:
+#   - the runtime dotenv is generated on the runner by scripts/prod/secrets-init.sh,
+#     so no value comes from a host or from anyone's secrets;
+#   - the domain is drill.invalid, an RFC 2606 name that cannot resolve;
+#   - the edge check is the health gate's declared loopback drill (NEXUS_EDGE_LOCAL=1),
+#     not a claim about a public edge;
+#   - the alert webhooks are asserted empty before the deploy starts, so a failure
+#     here cannot page anyone;
+#   - it pulls images and never pushes, and every database it touches is the compose
+#     stack on this runner.
+#
+# What it does NOT prove, and no drill can:
+#   1. a persistent host: provision.sh's systemd timers, backups, disk and reboot
+#      survival;
+#   2. DNS and TLS for a real domain;
+#   3. the operator's real secret values;
+#   4. the staging to prod promotion, and rollback (the drill does not force a
+#      failure to exercise it).
+#
+# workflow_dispatch only, on purpose: no schedule, no push, no pull_request, so it
+# can never fire on its own.
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Image tag to deploy (a commit SHA that CI has built and pushed)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: deploy-drill
+  cancel-in-progress: false
+
+jobs:
+  drill:
+    name: Deploy path drill (not a deploy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DRILL_DIR: ${{ github.workspace }}/.drill
+      DRILL_ENV: /tmp/drill/prod.env
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Reclaim disk
+        run: |
+          set -euo pipefail
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+                      /usr/local/lib/node_modules /opt/az /usr/lib/jvm 2>/dev/null || true
+          sudo apt-get clean
+          docker system prune -af --volumes >/dev/null 2>&1 || true
+          df -h / | tail -1
+
+      - name: Host prerequisites the deploy checks for
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client gettext-base
+          psql --version
+          command -v envsubst
+          docker compose version
+
+      - name: Log in to the container registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate the drill's runtime dotenv
+        run: |
+          set -euo pipefail
+          mkdir -p "$DRILL_DIR" /tmp/drill
+          export NEXUS_ENV_FILE="$DRILL_ENV"
+          bash scripts/prod/secrets-init.sh --domain drill.invalid
+          # The drill has no public edge, so DOMAIN is blanked: with a name set, the
+          # health gate and the tenant smoke test both build an https:// URL for it,
+          # drill.invalid cannot resolve, and the drill would fail for a reason the
+          # drill created. Blank, both probe 127.0.0.1:3100, and the health gate is
+          # told in words (NEXUS_EDGE_LOCAL=1) that this is a loopback drill. This is
+          # the one value that differs from a host's env file, and it is here rather
+          # than in the scripts because a real host always has a name.
+          sed -i 's/^DOMAIN=.*/DOMAIN=/' "$NEXUS_ENV_FILE"
+          [ "$(grep -c '^DOMAIN=$' "$NEXUS_ENV_FILE")" -eq 1 ] || { printf 'FAIL  could not blank DOMAIN in the drill env\n' >&2; exit 1; }
+          # shellcheck source=scripts/prod/lib.sh
+          . scripts/prod/lib.sh
+          printf 'domain: %s (blank on purpose: loopback drill)\n' "$(dotenv_value DOMAIN "$NEXUS_ENV_FILE")"
+          # The drill must not be able to reach a person. If a webhook ever gains a
+          # default here, this job stops before the deploy rather than paging anyone.
+          for name in ALERT_WEBHOOK_URL SLACK_WEBHOOK_URL PAGERDUTY_SERVICE_KEY CAPACITY_ALERT_WEBHOOK_URL; do
+            value="$(dotenv_value "$name" "$NEXUS_ENV_FILE" || true)"
+            if [ -n "$value" ]; then
+              printf 'FAIL  %s is set in the drill env, so a failure here could reach a person. Refusing to run.\n' "$name" >&2
+              exit 1
+            fi
+          done
+          printf 'alert webhooks: all empty\n'
+
+      - name: Run the deploy path
+        id: deploy
+        env:
+          IMAGE_TAG_VALUE: ${{ inputs.image_tag }}
+          NEXUS_EDGE_LOCAL: '1'
+        run: |
+          set -uo pipefail
+          sudo --preserve-env=NEXUS_EDGE_LOCAL \
+            bash scripts/prod/deploy.sh \
+              --yes \
+              --images registry \
+              --tag "$IMAGE_TAG_VALUE" \
+              --env-file "$DRILL_ENV" \
+              --timeout 900 \
+            2>&1 | tee "$DRILL_DIR/deploy.log"
+          rc="${PIPESTATUS[0]}"
+          printf 'exit code: %s\n' "$rc"
+          exit "$rc"
+
+      - name: The ordered steps that executed
+        if: always()
+        run: |
+          set -uo pipefail
+          {
+            printf '## Deploy drill: steps that executed\n\n'
+            printf '```\n'
+            if [ -s "$DRILL_DIR/deploy.log" ]; then
+              grep -E '^\[[0-9TZ:-]+\] (==|  ok  | warn |  FAIL  | ERROR )' "$DRILL_DIR/deploy.log" \
+                || printf '(no step markers in the log)\n'
+            else
+              printf '(the deploy produced no log)\n'
+            fi
+            printf '```\n'
+          } | tee "$DRILL_DIR/steps.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Container state and the deploy's own records
+        if: always()
+        run: |
+          set -uo pipefail
+          mkdir -p "$DRILL_DIR/evidence"
+          {
+            printf '== docker compose ps ==\n'
+            docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile prod ps -a 2>&1 || true
+          } > "$DRILL_DIR/state.txt" 2>&1 || true
+          sudo cp -a /var/log/nexus/. "$DRILL_DIR/evidence/" 2>/dev/null || true
+          sudo cp -a .nexus-last-good "$DRILL_DIR/evidence/" 2>/dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" "$DRILL_DIR" || true
+          ls -l "$DRILL_DIR" "$DRILL_DIR/evidence" 2>&1 || true
+          cat "$DRILL_DIR/state.txt"
+
+      - name: Upload the drill's evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-drill-evidence
+          path: ${{ github.workspace }}/.drill
+          if-no-files-found: warn
+          retention-days: 14

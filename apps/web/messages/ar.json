@@ -537,7 +537,20 @@
     "forgotPassword": "نسيت كلمة المرور؟",
     "resetPassword": "إعادة تعيين كلمة المرور",
     "newPassword": "كلمة المرور الجديدة",
-    "confirmPassword": "تأكيد كلمة المرور"
+    "confirmPassword": "تأكيد كلمة المرور",
+    "title": "تسجيل الدخول إلى Nexus",
+    "subtitle": "استخدم بريدك الإلكتروني المؤسسي وكلمة المرور.",
+    "signingIn": "جارٍ تسجيل الدخول…",
+    "continue": "متابعة",
+    "workspace": "مساحة العمل",
+    "workspaceHint": "بريدك مرتبط بأكثر من مساحة عمل — اختر واحدة.",
+    "selectWorkspace": "اختر مساحة عمل…",
+    "needWorkspace": "تحتاج إلى مساحة عمل؟",
+    "createAccount": "أنشئ حسابًا",
+    "termsIntro": "بتسجيل الدخول فإنك توافق على",
+    "terms": "الشروط",
+    "and": "و",
+    "privacy": "سياسة الخصوصية"
   },
   "navGroups": {
     "sales": "المبيعات",

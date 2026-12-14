@@ -537,7 +537,20 @@
     "forgotPassword": "Forgot password?",
     "resetPassword": "Reset Password",
     "newPassword": "New Password",
-    "confirmPassword": "Confirm Password"
+    "confirmPassword": "Confirm Password",
+    "title": "Sign in to Nexus",
+    "subtitle": "Use your corporate email and password.",
+    "signingIn": "Signing in…",
+    "continue": "Continue",
+    "workspace": "Workspace",
+    "workspaceHint": "Your email has access to multiple workspaces — choose one.",
+    "selectWorkspace": "Select a workspace…",
+    "needWorkspace": "Need a workspace?",
+    "createAccount": "Create an account",
+    "termsIntro": "By signing in you agree to our",
+    "terms": "Terms",
+    "and": "and",
+    "privacy": "Privacy Policy"
   },
   "navGroups": {
     "sales": "Sales",

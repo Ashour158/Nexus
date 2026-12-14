@@ -204,7 +204,12 @@ jobs:
           mkdir -p "$DRILL_DIR/evidence"
           {
             printf '== docker compose ps ==\n'
-            docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile prod ps -a 2>&1 || true
+            # --env-file is not optional here. Without it compose interpolates from
+            # the workflow's own environment, so a failure capture recorded sixty
+            # lines of "JWT_SECRET is not set" and then stopped at a required
+            # variable, instead of the container state it exists to describe. The
+            # deploy always reads this file; the capture reads the same one.
+            docker compose --env-file "$DRILL_ENV" -f docker-compose.yml -f docker-compose.prod.yml --profile prod ps -a 2>&1 || true
           } > "$DRILL_DIR/state.txt" 2>&1 || true
           sudo cp -a /var/log/nexus/. "$DRILL_DIR/evidence/" 2>/dev/null || true
           sudo cp -a .nexus-last-good "$DRILL_DIR/evidence/" 2>/dev/null || true

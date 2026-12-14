@@ -637,6 +637,16 @@ jobs:
       # mechanism on a database nobody has deployed to.
       - name: Prod script tests (application role before migrations)
         run: bash scripts/prod/__tests__/app-role-before-migrations.test.sh
+      # The sweeper's identity is proved by logging in as it, and that login was
+      # missing its -U from the day it was written: psql connected as whoever ran
+      # the script, so the check could never pass, and the block that held it was
+      # skipped whenever the sweeper password was empty - which it was on every
+      # run until the deploy started passing the dotenv's value. The sixth deploy
+      # drill was the first thing ever to execute the line. This asserts the login
+      # names the role, and that a gate with no credential says so and fails
+      # instead of skipping the check and reporting success.
+      - name: Prod script tests (the sweeper login names the role)
+        run: bash scripts/prod/__tests__/verify-rls-sweeper-login.test.sh
       # The internal-call gate lives here rather than in its own workflow. A
       # separate job cannot be added to main's required checks without repo-owner
       # admin the connected account does not have, so as a job of its own it was

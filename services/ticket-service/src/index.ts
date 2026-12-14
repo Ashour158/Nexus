@@ -101,7 +101,28 @@ try {
 // Cross-tenant scan (no request context), guarded so a slow run never overlaps.
 const SLA_POLL_MS = parseInt(process.env.SLA_POLL_INTERVAL_MS ?? '60000', 10);
 let slaRunning = false;
-const slaTimer = setInterval(async () => {
+
+// Start the sweep only once it can name the tenants it is supposed to walk, and say
+// which of the two happened. The one cross-tenant read in this path is
+// nexus_active_tenants('Ticket'); everything else runs per tenant as the application
+// role inside a binding. If that function is missing or not granted, every tick
+// enumerates nothing, flags nothing and logs nothing, and the service looks like a
+// quiet week with no breaches - which is exactly how five sweeps stayed dead through
+// nine green gates. The probe is one row; it runs once, here, not per tick.
+let slaTenantEnumerationVerified = false;
+try {
+  await rawPrisma.$queryRaw`SELECT tenant_id FROM nexus_active_tenants('Ticket') LIMIT 1`;
+  slaTenantEnumerationVerified = true;
+  app.log.info('SLA breach poller started (tenant enumeration verified)');
+} catch (err) {
+  app.log.error(
+    { err },
+    "SLA breach poller NOT started: nexus_active_tenants('Ticket') is not callable, so every tick would enumerate no tenants and flag nothing"
+  );
+}
+
+const slaTimer = slaTenantEnumerationVerified
+  ? setInterval(async () => {
   if (slaRunning) return;
   slaRunning = true;
   try {
@@ -116,11 +137,12 @@ const slaTimer = setInterval(async () => {
   } finally {
     slaRunning = false;
   }
-}, SLA_POLL_MS);
-slaTimer.unref?.();
+}, SLA_POLL_MS)
+  : null;
+slaTimer?.unref?.();
 
 app.addHook('onClose', async () => {
-  clearInterval(slaTimer);
+  if (slaTimer) clearInterval(slaTimer);
   try {
     await producer.disconnect();
   } catch {

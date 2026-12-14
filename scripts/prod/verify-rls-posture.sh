@@ -211,7 +211,8 @@ for i in "${!DB_URLS[@]}"; do
 
   # The sweeper's identity, proved the only way it can be: by logging in. The
   # role is created by a migration and has no password until apply-rls sets one,
-  # and all five sweeps catch an authentication failure and only log it, so a
+  # and the five sweeps that connect as the sweeper role catch an authentication
+  # failure and only log it, so a
   # missing password is a silent loss of every cross-tenant read. The grants are
   # asserted separately, below, because logging in and being able to read are two
   # different facts and the sweeps fail on the second one.

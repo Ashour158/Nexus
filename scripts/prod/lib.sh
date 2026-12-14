@@ -220,8 +220,27 @@ nexus_owner_db_urls() {
         else (map(select(type == "string" and startswith("POSTGRES_DB="))) | first // "" | sub("^POSTGRES_DB="; ""))
         end' 2>/dev/null || true)"
   fi
-  service_dbs="$(grep -E '^[A-Za-z0-9_]+_DATABASE_URL=' "$NEXUS_ENV_FILE" 2>/dev/null \
-    | sed -E 's#^[^=]+=.*/([^?[:space:]]+).*#\1#' | sort -u || true)"
+  # "A service's datasource URL names it" is read from the same two places the
+  # name itself is: the compose document, where the services declare their
+  # *_DATABASE_URL, and the dotenv, which carries them at runtime. Reading only
+  # the dotenv made the rule depend on a file the check was not parsing: in this
+  # harness the service URLs are in the document and the dotenv has none, so a
+  # service database named like the base database would have been dropped.
+  # Only *_DATABASE_URL keys count. Keycloak's KC_DB_URL points at the base
+  # database on purpose, and treating that as a service's database would put the
+  # base database back in the list.
+  service_dbs="$(
+    { printf '%s' "$config_json" | jq -r '
+        (.services // {}) | to_entries[] | (.value.environment // {})
+        | if type == "object" then
+            to_entries[] | select((.key | endswith("_DATABASE_URL")) and (.value | type == "string")) | .value
+          else
+            .[] | select(type == "string" and test("^[A-Za-z0-9_]+_DATABASE_URL="))
+          end' 2>/dev/null || true
+      grep -E '^[A-Za-z0-9_]+_DATABASE_URL=' "$NEXUS_ENV_FILE" 2>/dev/null | sed -E 's#^[^=]+=##' || true
+    } | sed -E -e 's#^[A-Za-z0-9+.-]*://##' -e 's#^.*@##' -e 's#^[^/]*/##' -e 's#[/?].*##' \
+      | grep -v '^$' | sort -u || true
+  )"
 
   while IFS= read -r db; do
     [ -n "$db" ] || continue

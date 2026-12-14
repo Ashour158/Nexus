@@ -225,6 +225,15 @@ write_evidence() {
   images_json="$(nexus_compose config --images 2>/dev/null | sort -u | jq -R . 2>/dev/null | jq -s . 2>/dev/null)"
   printf '%s' "$images_json" | jq -e 'type == "array"' >/dev/null 2>&1 || images_json='[]'
 
+  local snap_status snap_reason snap_artifact snapshot_json
+  case "${SNAPSHOT_RECORD:-}" in
+    taken:*)   snap_status=taken;   snap_reason="";                                   snap_artifact="${SNAPSHOT_RECORD#taken: }" ;;
+    skipped:*) snap_status=skipped; snap_reason="${SNAPSHOT_RECORD#skipped: }";       snap_artifact="" ;;
+    "")        snap_status=not_reached; snap_reason="the deploy stopped before the snapshot step"; snap_artifact="" ;;
+    *)         snap_status=unknown; snap_reason="$SNAPSHOT_RECORD";                   snap_artifact="" ;;
+  esac
+  snapshot_json="$(jq -n --arg s "$snap_status" --arg r "$snap_reason" --arg a "$snap_artifact" \
+    '{status:$s, reason:$r, artifact:$a}')"
   jq -n \
     --arg id "$DEPLOY_ID" \
     --arg status "$status" \
@@ -238,11 +247,11 @@ write_evidence() {
     --arg ended "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     --arg host "$(hostname 2>/dev/null || echo unknown)" \
     --arg operator "$(id -un 2>/dev/null || echo unknown)" \
-    --arg snapshot "${LAST_SNAPSHOT:-}" \
+    --argjson snapshot "$snapshot_json" \
     --argjson images "$images_json" \
     --argjson skip_backup "$( [ "${SKIP_BACKUP:-0}" -eq 1 ] && echo true || echo false )" \
     --argjson skip_migrations "$( [ "${SKIP_MIGRATIONS:-0}" -eq 1 ] && echo true || echo false )" \
-    '{deploy_id:$id,status:$status,failed_stage:(if $stage=="" then null else $stage end),image_tag:$tag,git_sha:$sha,git_branch:$branch,images_mode:$images_mode,env_file:$env_file,host:$host,operator:$operator,started_at_utc:$started,ended_at_utc:$ended,pre_deploy_snapshot:(if $snapshot=="" then null else $snapshot end),skip_backup:$skip_backup,skip_migrations:$skip_migrations,images:$images}' \
+    '{deploy_id:$id,status:$status,failed_stage:(if $stage=="" then null else $stage end),image_tag:$tag,git_sha:$sha,git_branch:$branch,images_mode:$images_mode,env_file:$env_file,host:$host,operator:$operator,started_at_utc:$started,ended_at_utc:$ended,pre_deploy_snapshot:$snapshot,skip_backup:$skip_backup,skip_migrations:$skip_migrations,images:$images}' \
     > "$EVIDENCE_DIR/$DEPLOY_ID.json" 2>/dev/null \
     || { fail "could not write $EVIDENCE_DIR/$DEPLOY_ID.json - this deploy will not be recorded"; return 1; }
   ok "evidence written to $EVIDENCE_DIR/$DEPLOY_ID.json"
@@ -275,10 +284,30 @@ if [ "$ASSUME_YES" -ne 1 ]; then
 fi
 
 # ── 3. snapshot ─────────────────────────────────────────────────────────────
+# >>> pre-deploy snapshot (extracted and exercised by scripts/prod/__tests__/pre-deploy-snapshot.test.sh)
+# A first deploy on a fresh host has no prior database: this deploy's own
+# migrations are what fill the cluster. That is not a failure, and until now it was
+# indistinguishable from one - the drill's first run on an empty host stopped here
+# with "cannot connect to Postgres", which meant a new host could not be deployed
+# without --skip-backup. That flag is for an operator who has decided to have no
+# rollback point, not for every first deploy.
+#
+# Three outcomes, three behaviours, and none of them is "carry on regardless":
+#   no prior database on this host   first deploy: recorded, and the deploy continues
+#   cluster present, unreachable     stop: that is a real failure
+#   state cannot be read             stop: ambiguity is not permission
+SNAPSHOT_RECORD=""
 if [ "$SKIP_BACKUP" -eq 1 ]; then
   warn "skipping the pre-deploy database snapshot (--skip-backup); this deploy has no rollback point for data"
+  SNAPSHOT_RECORD="skipped: --skip-backup, this deploy has no rollback point for data"
 else
   step "pre-deploy database snapshot"
+  # Whether a cluster was already here before this deploy starts its datastores is
+  # the fact that separates "nothing to snapshot" from "cannot reach what is there".
+  if ! PRE_CONTAINER="$(nexus_compose ps -a -q postgres 2>/dev/null)"; then
+    fail "cannot read whether a postgres container exists, so whether there is anything to snapshot is unknown"
+    on_failure "pre-deploy database snapshot"
+  fi
   # Postgres has to be up for the snapshot and the migrations.
   INFRA=""
   for s in $NEXUS_TARGET_DATASTORE_SERVICES; do
@@ -288,14 +317,53 @@ else
   if ! nexus_compose up -d --wait --wait-timeout 180 $INFRA >/dev/null 2>&1; then
     on_failure "start datastores for snapshot"
   fi
-  if ! out="$(PG_MODE="$NEXUS_TARGET_BACKUP_MODE" bash "$REPO_ROOT/scripts/db/pg-backup.sh" --label pre-deploy --out "$SNAPSHOT_DIR" 2>&1)"; then
-    printf '%s\n' "$out" | tail -n 20 >&2
+  # A cluster that did not exist before needs a moment before it accepts
+  # connections; one that was already here and cannot be reached is a failure.
+  probe_attempts=1
+  [ -z "$PRE_CONTAINER" ] && probe_attempts=30
+  connected=0
+  attempt=0
+  while [ "$attempt" -lt "$probe_attempts" ]; do
+    if nexus_compose exec -T postgres psql -U nexus -d postgres -tAc 'select 1' >/dev/null 2>&1; then
+      connected=1
+      break
+    fi
+    attempt=$((attempt + 1))
+    [ "$attempt" -lt "$probe_attempts" ] && sleep 2
+  done
+  if [ "$connected" -ne 1 ]; then
+    if [ -n "$PRE_CONTAINER" ]; then
+      fail "the postgres container was already on this host but psql cannot reach it, so the pre-deploy state cannot be snapshotted"
+    else
+      fail "the new postgres container did not accept connections within $((probe_attempts * 2))s, so this deploy cannot tell an empty cluster from a broken one"
+    fi
     on_failure "pre-deploy database snapshot"
   fi
-  LAST_SNAPSHOT="$(printf '%s\n' "$out" | sed -n 's/^  artifact: //p' | tail -n1)"
-  [ -n "$LAST_SNAPSHOT" ] || LAST_SNAPSHOT="$(ls -1dt "$SNAPSHOT_DIR"/pg-pre-deploy-* 2>/dev/null | head -n1)"
-  ok "snapshot verified: ${LAST_SNAPSHOT:-<unknown>}"
+  db_count="$(nexus_compose exec -T postgres psql -U nexus -d postgres -tAc \
+    "select count(*) from pg_database where not datistemplate and datallowconn and datname not like 'nexus_verify_%' and datname not like 'nexus_drill_%' and datname <> 'postgres'" 2>/dev/null | tr -d '[:space:]')"
+  case "$db_count" in
+    ''|*[!0-9]*)
+      fail "connected to postgres but could not read the database list, so there is no telling whether there is anything to snapshot"
+      on_failure "pre-deploy database snapshot"
+      ;;
+    0)
+      ok "no prior database on this host, nothing to snapshot (first deploy)"
+      SNAPSHOT_RECORD="skipped: no prior database on this host (first deploy)"
+      ;;
+    *)
+      if ! out="$(PG_MODE="$NEXUS_TARGET_BACKUP_MODE" bash "$REPO_ROOT/scripts/db/pg-backup.sh" --label pre-deploy --out "$SNAPSHOT_DIR" 2>&1)"; then
+        printf '%s\n' "$out" | tail -n 20 >&2
+        on_failure "pre-deploy database snapshot"
+      fi
+      LAST_SNAPSHOT="$(printf '%s\n' "$out" | sed -n 's/^  artifact: //p' | tail -n1)"
+      [ -n "$LAST_SNAPSHOT" ] || LAST_SNAPSHOT="$(ls -1dt "$SNAPSHOT_DIR"/pg-pre-deploy-* 2>/dev/null | head -n1)"
+      ok "snapshot verified: ${LAST_SNAPSHOT:-<unknown>}"
+      SNAPSHOT_RECORD="taken: ${LAST_SNAPSHOT:-<unknown>}"
+      ;;
+  esac
 fi
+# <<< pre-deploy snapshot
+
 
 # ── 4. migrations ───────────────────────────────────────────────────────────
 if [ "$SKIP_MIGRATIONS" -eq 1 ]; then
@@ -527,7 +595,7 @@ cat >&2 <<SUMMARY
   release      $TAG (${GIT_SHA:0:12} on $GIT_BRANCH)
   url          $( [ -n "$DOMAIN_VALUE" ] && echo "https://$DOMAIN_VALUE" || echo 'http://127.0.0.1:3100' )
   evidence     $EVIDENCE_DIR/$DEPLOY_ID.json
-  snapshot     ${LAST_SNAPSHOT:-none}
+  snapshot     ${SNAPSHOT_RECORD:-none}
   rollback     sudo scripts/rollback.sh
   next         scripts/prod/rollback-drill.sh   # proves the rollback target still pulls
 SUMMARY

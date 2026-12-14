@@ -51,7 +51,9 @@ POSTURE_FILE=""
 APP_USER="nexus_app"
 APP_PASSWORD="${NEXUS_APP_DB_PASSWORD:-}"
 RELAY_USER="nexus_relay"
+SWEEPER_USER="nexus_sweeper"
 RELAY_PASSWORD="${NEXUS_RELAY_DB_PASSWORD:-}"
+SWEEPER_PASSWORD="${NEXUS_SWEEPER_DB_PASSWORD:-}"
 DB_URLS=()
 DB_POSTURES=()
 
@@ -76,6 +78,7 @@ while [ "$#" -gt 0 ]; do
     --app-password) [ "$#" -ge 2 ] || die "--app-password needs a value"; APP_PASSWORD="$2"; shift 2 ;;
     --relay-user)   [ "$#" -ge 2 ] || die "--relay-user needs a value"; RELAY_USER="$2"; shift 2 ;;
     --relay-password) [ "$#" -ge 2 ] || die "--relay-password needs a value"; RELAY_PASSWORD="$2"; shift 2 ;;
+    --sweeper-password) [ "$#" -ge 2 ] || die "--sweeper-password needs a value"; SWEEPER_PASSWORD="$2"; shift 2 ;;
     --database)     [ "$#" -ge 2 ] || die "--database needs a connection URL"; add_database "$2"; shift 2 ;;
     -h|--help) usage 0 ;;
     *) die "unknown argument: $1 (try --help)" ;;
@@ -198,6 +201,23 @@ for i in "${!DB_URLS[@]}"; do
       fi
     else
       bad "cannot log in as ${APP_USER} with POSTGRES_APP_PASSWORD; the services cannot either"
+      FAILURES=$((FAILURES + 1))
+    fi
+  fi
+
+  # The sweeper's identity, proved the only way it can be: by logging in. The
+  # role is created by a migration and has no password until apply-rls sets one,
+  # and all five sweeps catch an authentication failure and only log it, so a
+  # missing password is a silent loss of every cross-tenant read. This proves the
+  # login, not the grants: each service asserts its own declared privileges with
+  # has_table_privilege when its sweep starts.
+  if [ "$POSTURE" != "off" ] && [ -n "$SWEEPER_PASSWORD" ]; then
+    url_no_pw_sweeper="$(printf '%s' "$url" | sed -E 's#^([a-z]+://)[^/@]*@#\1#')"
+    if sweeper_who="$(PGPASSWORD="$SWEEPER_PASSWORD" psql "$url_no_pw_sweeper" -X -q -A -t -c 'SELECT current_user' 2>/dev/null)" \
+       && [ "$sweeper_who" = "$SWEEPER_USER" ]; then
+      info "${SWEEPER_USER} logs in with POSTGRES_SWEEPER_PASSWORD"
+    else
+      bad "cannot log in as ${SWEEPER_USER} with POSTGRES_SWEEPER_PASSWORD; every cross-tenant sweep fails at authentication, and all five only log it"
       FAILURES=$((FAILURES + 1))
     fi
   fi

@@ -143,6 +143,20 @@ PLAN
 # ─── preflight ──────────────────────────────────────────────────────────────
 run_preflight() {
   step "preflight (read-only)"
+
+  # The sweeper's credential is checked here, before anything is touched. A
+  # missing-credential guard is worth having only if hitting it costs nothing:
+  # checked from the posture step it would fire after the pre-deploy snapshot,
+  # the infra bring-up and the migrations, so a deploy that could never have
+  # finished had already moved the database forward a release.
+  local sweeper_pw
+  sweeper_pw="$(dotenv_value POSTGRES_SWEEPER_PASSWORD "$NEXUS_ENV_FILE")"
+  if is_placeholder "$sweeper_pw"; then
+    fail "POSTGRES_SWEEPER_PASSWORD is not set in $NEXUS_ENV_FILE, so the cross-tenant sweeps cannot authenticate."
+    fail "billing's renewal poller, blueprint's SLA poller, comm's two pollers, approval's escalation worker and cadence's step runner all catch the failure and only log it, so the stack would report healthy with all of them switched off."
+    die "nothing was changed on this host. Add POSTGRES_SWEEPER_USER=nexus_sweeper and a generated POSTGRES_SWEEPER_PASSWORD to $NEXUS_ENV_FILE and re-run."
+  fi
+
   if ! bash "$HERE/preflight.sh" --tag "$TAG" --images "$IMAGES" --env-file "$NEXUS_ENV_FILE"; then
     printf '\n' >&2
     die "preflight failed. Nothing was changed on this host." 
@@ -406,7 +420,8 @@ else
   fi
   # The role password comes from the same secret the services use, so the role
   # and the DATABASE_URLs can never disagree.
-  if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" bash "$RLS_SCRIPT" "${POSTURE_ARGS[@]}" "${RLS_FILE_ARGS[@]}" "${RLS_ARGS[@]}"; then
+  SWEEPER_PW="$(dotenv_value POSTGRES_SWEEPER_PASSWORD "$NEXUS_ENV_FILE")"
+  if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" NEXUS_SWEEPER_DB_PASSWORD="$SWEEPER_PW" bash "$RLS_SCRIPT" "${POSTURE_ARGS[@]}" "${RLS_FILE_ARGS[@]}" "${RLS_ARGS[@]}"; then
     on_failure "row-level security ($POSTURE)"
   fi
   ok "security step applied to $RLS_COUNT database(s); default posture '$POSTURE'"
@@ -419,7 +434,7 @@ fi
 # policied tables is the one the declared posture explains. Without this, "RLS
 # is off" is an absence; with it, it is a statement.
 step "tenant isolation posture gate"
-if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" bash "$HERE/verify-rls-posture.sh" \
+if ! NEXUS_APP_DB_PASSWORD="$APP_PW" NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" NEXUS_SWEEPER_DB_PASSWORD="$SWEEPER_PW" bash "$HERE/verify-rls-posture.sh" \
       --posture "$POSTURE" "${RLS_FILE_ARGS[@]}" "${RLS_ARGS[@]}"; then
   fail "the installed tenant-isolation state does not match the declared posture."
   fail "Nothing was started. Fix the catalog, or change the declared posture, then re-run."

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { findRoleViolations, urlUser } from './check-db-url-roles.mjs';
+import { SWEEPING_SERVICES, findRoleViolations, urlUser } from './check-db-url-roles.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const script = resolve(root, 'scripts/check-db-url-roles.mjs');
@@ -56,6 +57,104 @@ test('a configuration with no database URLs fails: verifying nothing is not pass
   const result = run('no-urls.json');
   assert.equal(result.status, 2);
   assert.match(result.stderr, /verified nothing/);
+});
+
+test('a sweeping service with no sweeper URL fails instead of being skipped', () => {
+  const result = run('sweeper-missing.json');
+  assert.equal(result.status, 1, 'an absent sweeper URL must fail the check');
+  assert.match(result.stderr, /blueprint-service SWEEPER_DATABASE_URL is missing/);
+  assert.match(result.stderr, /sweep across tenants and are not handed a SWEEPER_DATABASE_URL/);
+  // The service that does not sweep is not accused of missing anything.
+  assert.doesNotMatch(result.stderr, /crm-service SWEEPER_DATABASE_URL/);
+});
+
+test('every sweeping service handed its own sweeper URL passes, and a wrong role still fails', () => {
+  const right = run('sweeper-right.json');
+  assert.equal(right.status, 0, right.stderr);
+  assert.match(right.stdout, /OK - 10 database URL\(s\)/);
+
+  const wrongRole = findRoleViolations({
+    services: {
+      'blueprint-service': {
+        environment: { DATABASE_URL: 'postgresql://nexus_app:a@h/nexus_blueprint', SWEEPER_DATABASE_URL: 'postgresql://nexus_app:a@h/nexus_blueprint' },
+      },
+    },
+  });
+  assert.equal(wrongRole.violations.length, 1);
+  assert.equal(wrongRole.violations[0].variable, 'SWEEPER_DATABASE_URL');
+  assert.equal(wrongRole.violations[0].found, 'nexus_app');
+  assert.equal(wrongRole.violations[0].expected, 'nexus_sweeper');
+});
+
+test('a service that does not sweep is not required to have a sweeper URL', () => {
+  const { violations } = findRoleViolations({
+    services: { 'crm-service': { environment: { DATABASE_URL: 'postgresql://nexus_app:a@h/nexus_crm' } } },
+  });
+  assert.equal(violations.length, 0);
+});
+
+/**
+ * SWEEPING_SERVICES is a hand-kept list, and a hand-kept list is how every defect
+ * in this area survived: a check over a set somebody must remember to extend
+ * passes vacuously the moment a service is added. So the list is derived from the
+ * tree here instead of trusted. The scan looks for the two shapes a sweep takes in
+ * this codebase - constructing the cross-tenant client, and reading the URL it
+ * needs. A third shape would be missed, which is why the test also fails when the
+ * scan finds fewer than the four services that sweep today: if this breaks because
+ * the pattern changed, widen the regex and keep both sides in step.
+ */
+function filesUnder(dir) {
+  const out = [];
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    if (statSync(full).isDirectory()) out.push(...filesUnder(full));
+    else out.push(full);
+  }
+  return out;
+}
+
+function servicesThatSweep() {
+  const servicesDir = resolve(root, 'services');
+  const found = new Set();
+  for (const entry of readdirSync(servicesDir)) {
+    const src = resolve(servicesDir, entry, 'src');
+    let files;
+    try {
+      if (!statSync(src).isDirectory()) continue;
+      files = filesUnder(src);
+    } catch {
+      continue;
+    }
+    for (const file of files) {
+      if (!file.endsWith('.ts')) continue;
+      if (file.includes('__tests__') || /\.(test|spec)\.ts$/.test(file)) continue;
+      if (/createCrossTenantClient|SWEEPER_DATABASE_URL/.test(readFileSync(file, 'utf8'))) {
+        found.add(entry);
+      }
+    }
+  }
+  return found;
+}
+
+test('SWEEPING_SERVICES matches the services that actually construct a sweeper client', () => {
+  const found = servicesThatSweep();
+  assert.ok(
+    found.size >= 5,
+    `the scan found only ${found.size} sweeping service(s); if the pattern changed, widen the regex in this test rather than lowering the number`
+  );
+  const listed = new Set(Object.keys(SWEEPING_SERVICES));
+  const unlisted = [...found].filter((s) => !listed.has(s)).sort();
+  const stale = [...listed].filter((s) => !found.has(s)).sort();
+  assert.deepEqual(
+    unlisted,
+    [],
+    `these services construct a sweeper client but are not in SWEEPING_SERVICES, so the checker does not require their SWEEPER_DATABASE_URL: ${unlisted.join(', ')}`
+  );
+  assert.deepEqual(
+    stale,
+    [],
+    `these services are in SWEEPING_SERVICES but no longer construct a sweeper client: ${stale.join(', ')}`
+  );
 });
 
 test('urlUser reads an encoded password without confusing it for the user', () => {

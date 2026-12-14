@@ -111,3 +111,8 @@ END $$;
 -- scripts/db/apply-rls.sh, in every posture, because this file creates the role in
 -- every posture that installs roles. A role created here has no password until
 -- something sets one, and a role with no password is a sweep that cannot log in.
+-- apply-rls.sh now does that beside the two ALTER ROLE statements for nexus_app
+-- and nexus_relay, and refuses to run at all when the value is empty, so a stack
+-- missing it stops at the posture step instead of coming up with five sweeps
+-- that only log. (This paragraph described a mechanism that did not exist when
+-- it was written; it exists now, which is why the sentence above is true.)

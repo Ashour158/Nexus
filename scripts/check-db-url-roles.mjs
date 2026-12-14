@@ -20,6 +20,11 @@
  *     the role that service runs as;
  *   - the role is nexus_app by default, nexus_relay for outbox-relay, and per-variable
  *     for the sweeper URLs declared in VAR_ROLES;
+ *   - a service listed in SWEEPING_SERVICES must HAVE a SWEEPER_DATABASE_URL. A check
+ *     over present URLs cannot report an absent one, and an absent sweeper URL is the
+ *     failure this rule exists for: the sweeps it starts fail open and log, so the
+ *     stack runs with every cross-tenant sweep switched off and nothing in the
+ *     configuration says so;
  *   - an owner or unknown role is a violation wherever it appears.
  *
  * What it does not prove: that the role's grants and RLS policies are right, or that the
@@ -35,9 +40,33 @@ const SERVICE_ROLE = {
   'outbox-relay': 'nexus_relay',
 };
 
+/**
+ * Services whose workers sweep across tenants, and what each one sweeps. Every
+ * service listed here must be handed a SWEEPER_DATABASE_URL: without it the sweep
+ * fails at startup, all five catch that failure and only log it, so a missing
+ * URL is a log line and nothing stops the container. The list is explicit
+ * because the checker cannot tell from a compose file which code paths a
+ * service boots.
+ */
+export const SWEEPING_SERVICES = {
+  'billing-service': 'the subscription renewal and dunning poller',
+  'blueprint-service': 'the SLA breach poller',
+  'comm-service': 'the sequence and outbox pollers',
+  'approval-service': 'the escalation worker',
+  'cadence-service': 'the step runner',
+};
+
+const SWEEPER_ROLE = 'nexus_sweeper';
+const SWEEPER_VARIABLE = 'SWEEPER_DATABASE_URL';
+
 /** Variables inside a service that legitimately name a different role. */
 const VAR_ROLE = {
   'ticket-service': { TICKET_SLA_SWEEP_DATABASE_URL: 'nexus_sla_sweep' },
+  'billing-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
+  'blueprint-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
+  'comm-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
+  'approval-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
+  'cadence-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
 };
 
 /**
@@ -111,6 +140,25 @@ export function findRoleViolations(config) {
     }
   }
 
+  // Presence, not just role: a sweeping service with no sweeper URL is a service
+  // whose cross-tenant work cannot start, and it fails open.
+  for (const [service, what] of Object.entries(SWEEPING_SERVICES)) {
+    const definition = services[service];
+    if (!definition) continue; // a service absent from this config is not this check's business
+    const raw = definition.environment ?? {};
+    const variables = Array.isArray(raw)
+      ? raw.map((entry) => String(entry).split('=')[0])
+      : Object.keys(raw);
+    if (variables.includes(SWEEPER_VARIABLE)) continue;
+    violations.push({
+      service,
+      variable: SWEEPER_VARIABLE,
+      found: '<missing>',
+      expected: SWEEPER_ROLE,
+      why: `${what} reads across tenants and cannot start without it; a sweeping service with no sweeper URL runs with that sweep switched off`,
+    });
+  }
+
   return { violations, urls, exemptions, services: Object.keys(services).length };
 }
 
@@ -143,10 +191,20 @@ function main(argv) {
     process.exit(2);
   }
   if (violations.length > 0) {
-    for (const v of violations) {
+    const missing = violations.filter((v) => v.found === '<missing>');
+    const wrongRole = violations.filter((v) => v.found !== '<missing>');
+    for (const v of missing) {
+      console.error(`FAIL  ${v.service} ${v.variable} is missing (${v.why})`);
+    }
+    for (const v of wrongRole) {
       console.error(`FAIL  ${v.service} ${v.variable} names '${v.found}' but should name '${v.expected}' (${v.why})`);
     }
-    console.error(`FAIL  ${violations.length} of ${urls} database URL(s) hand a service a role it does not run as`);
+    if (wrongRole.length > 0) {
+      console.error(`FAIL  ${wrongRole.length} of ${urls} database URL(s) hand a service a role it does not run as`);
+    }
+    if (missing.length > 0) {
+      console.error(`FAIL  ${missing.length} service(s) sweep across tenants and are not handed a ${SWEEPER_VARIABLE}`);
+    }
     process.exit(1);
   }
   const exempt = exemptions.length > 0 ? ` (${exemptions.map((e) => `${e.service}.${e.variable}`).join(', ')} exempt: infrastructure, not a service credential)` : '';

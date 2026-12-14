@@ -388,6 +388,11 @@ jobs:
           # authenticate rather than on a policy. Same disposable-database reasoning as
           # the relay password.
           NEXUS_APP_DB_PASSWORD: probe-password
+          # apply-rls.sh now refuses to install a posture without the sweeper's
+          # password, for the same reason it refuses the relay's: the role would be
+          # created with no password, and all five cross-tenant sweeps catch the
+          # failed login and only log it. Disposable database, so any value does.
+          NEXUS_SWEEPER_DB_PASSWORD: ci-sweeper-password
         run: |
           set -euo pipefail
           # migrate deploy installs the policy; it does not enable row level

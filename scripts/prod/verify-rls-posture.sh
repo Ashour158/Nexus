@@ -216,13 +216,33 @@ for i in "${!DB_URLS[@]}"; do
   # missing password is a silent loss of every cross-tenant read. The grants are
   # asserted separately, below, because logging in and being able to read are two
   # different facts and the sweeps fail on the second one.
-  if [ "$POSTURE" != "off" ] && [ -n "$SWEEPER_PASSWORD" ]; then
-    url_no_pw_sweeper="$(printf '%s' "$url" | sed -E 's#^([a-z]+://)[^/@]*@#\1#')"
-    if sweeper_who="$(PGPASSWORD="$SWEEPER_PASSWORD" psql "$url_no_pw_sweeper" -X -q -A -t -c 'SELECT current_user' 2>/dev/null)" \
-       && [ "$sweeper_who" = "$SWEEPER_USER" ]; then
-      info "${SWEEPER_USER} logs in with POSTGRES_SWEEPER_PASSWORD"
+  if [ "$POSTURE" != "off" ]; then
+    if [ -n "$SWEEPER_PASSWORD" ]; then
+      url_no_pw_sweeper="$(printf '%s' "$url" | sed -E 's#^([a-z]+://)[^/@]*@#\1#')"
+      # -U is the whole check, not decoration. The URL above has its userinfo
+      # stripped, so without it psql connects as whoever runs this script, and
+      # the comparison below can never match. This line had no -U from the day
+      # it was written and had never once executed, because the block was
+      # skipped whenever the password was empty - which it was on every host
+      # until the deploy started passing the dotenv's value. The sixth deploy
+      # drill was the first thing that ever ran it, and it failed on all 29
+      # databases for this reason.
+      if sweeper_who="$(PGPASSWORD="$SWEEPER_PASSWORD" psql "$url_no_pw_sweeper" -U "$SWEEPER_USER" -X -q -A -t -c 'SELECT current_user' 2>/dev/null)" \
+         && [ "$sweeper_who" = "$SWEEPER_USER" ]; then
+        info "${SWEEPER_USER} logs in with POSTGRES_SWEEPER_PASSWORD"
+      else
+        bad "cannot log in as ${SWEEPER_USER} with POSTGRES_SWEEPER_PASSWORD; every cross-tenant sweep fails at authentication, and all five only log it"
+        FAILURES=$((FAILURES + 1))
+      fi
     else
-      bad "cannot log in as ${SWEEPER_USER} with POSTGRES_SWEEPER_PASSWORD; every cross-tenant sweep fails at authentication, and all five only log it"
+      # A silent skip here would be this gate reporting success on input it never
+      # saw, in the one place whose job is to catch the posture being wrong. If
+      # the credential is absent, say so and fail: posture ${POSTURE} installs the
+      # role, so a host without the password is a host whose five cross-tenant
+      # sweeps cannot authenticate, and they only log it.
+      bad "the ${SWEEPER_USER} role was not verified: NEXUS_SWEEPER_DB_PASSWORD is empty, so this gate had no credential to log in with"
+      bad "  posture ${POSTURE} installs that role, and billing, blueprint, comm, approval and cadence all authenticate as it and only log the failure"
+      bad "  set POSTGRES_SWEEPER_PASSWORD in the environment file (scripts/prod/secrets-init.sh generates one) and re-run the deploy"
       FAILURES=$((FAILURES + 1))
     fi
   fi

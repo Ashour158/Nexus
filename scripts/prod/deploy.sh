@@ -86,6 +86,13 @@ GIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 # Defaulted here because the posture gate reads it whether or not the posture
 # step assigned it: with posture off it never did, and `set -u` ended the deploy
 # on an unbound variable instead of letting the gate say the posture is wrong.
+# The pre-deploy snapshot's artifact path, empty until the snapshot step finds
+# one. It is read by the failure path, which can run before that step ever
+# assigned it: a first deploy that found nothing to snapshot, then failed later,
+# used to die here on `set -u` - inside the handler, so the recovery advice was
+# cut off mid-sentence and the evidence record was never written. A variable the
+# failure path reads must exist before the first thing that can fail.
+LAST_SNAPSHOT=""
 SWEEPER_PW="${SWEEPER_PW:-}"
 GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
 [ -n "$TAG" ] || TAG="$GIT_SHA"
@@ -187,6 +194,7 @@ run_preflight() {
 }
 
 # ─── rollback ───────────────────────────────────────────────────────────────
+# >>> failure path (extracted and exercised by scripts/prod/__tests__/deploy-failure-path.test.sh)
 rollback_to_known_good() {
   local reason="$1"
   if [ "$AUTO_ROLLBACK" -ne 1 ]; then
@@ -200,8 +208,18 @@ rollback_to_known_good() {
     fail "  1. fix the cause and re-run: scripts/prod/deploy.sh --tag $TAG"
     fail "  2. stop the stack:    docker compose ${NEXUS_TARGET_COMPOSE_FILES[*]} --env-file $NEXUS_ENV_FILE down"
     if [ "$SKIP_BACKUP" -eq 0 ]; then
-      fail "  3. restore the database from the pre-deploy snapshot:"
-      fail "     scripts/db/pg-restore-drill.sh --dir $LAST_SNAPSHOT   # verifies it first"
+      if [ -n "$LAST_SNAPSHOT" ]; then
+        fail "  3. restore the database from the pre-deploy snapshot:"
+        fail "     scripts/db/pg-restore-drill.sh --dir $LAST_SNAPSHOT   # verifies it first"
+      else
+        # The snapshot step can legitimately have recorded nothing: this deploy
+        # found no completed release and no live rows, so there was nothing to
+        # snapshot. Telling an operator to restore from it would send them to a
+        # directory that does not exist, at the moment they are least able to
+        # check.
+        fail "  3. there is no pre-deploy snapshot to restore: the snapshot step found nothing to snapshot on this host"
+        fail "     (no completed release recorded and every service database empty), so no data was replaced"
+      fi
     fi
     return 1
   fi
@@ -273,6 +291,7 @@ write_evidence() {
   ok "evidence written to $EVIDENCE_DIR/$DEPLOY_ID.json"
   return 0
 }
+# <<< failure path
 
 # ─── dry run ────────────────────────────────────────────────────────────────
 print_plan

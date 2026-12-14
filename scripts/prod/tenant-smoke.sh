@@ -418,7 +418,19 @@ RLS_TABLES=0
 BAD_TABLES=""
 DBS=0
 CATALOG_OK=1
-while IFS= read -r url; do
+case "$POSTURE" in
+  policies|enforced)
+    CLAIM2_SKIPPED=1
+    warn "claim 2 is not applicable at posture '$POSTURE': this deploy installed policies, so the configuration this test proves is not the one running."
+    warn "  Isolation is proved by scripts/prod/verify-rls-posture.sh (what is installed) and the isolation suites (what it does)."
+    ;;
+esac
+
+# The posture decides this before anything is read: at policies or enforced the
+# configuration this test proves is not the one running, and a catalog read that
+# cannot be performed then says nothing about anything. It used to run anyway and
+# warn per database, on a path that had already decided it could not judge.
+while [ "$CLAIM2_SKIPPED" -eq 0 ] && IFS= read -r url; do
   [ -n "$url" ] || continue
   db="${url##*/}"; db="${db%%\?*}"
   DBS=$((DBS + 1))
@@ -439,14 +451,6 @@ while IFS= read -r url; do
 done <<EOF
 $(nexus_owner_db_urls)
 EOF
-
-case "$POSTURE" in
-  policies|enforced)
-    CLAIM2_SKIPPED=1
-    warn "claim 2 is not applicable at posture '$POSTURE': this deploy installed policies, so the configuration this test proves is not the one running."
-    warn "  Isolation is proved by scripts/prod/verify-rls-posture.sh (what is installed) and the isolation suites (what it does)."
-    ;;
-esac
 
 if [ "$CLAIM2_SKIPPED" -eq 0 ]; then
   if [ "$CATALOG_OK" -ne 1 ] || [ "$DBS" -eq 0 ]; then

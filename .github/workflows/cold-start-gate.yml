@@ -55,10 +55,20 @@ permissions:
   packages: read
 
 concurrency:
-  # One at a time: this starts 50 containers and binds host ports. Two overlapping
-  # runs would fight over 5432, 9092 and 80, and the second red would be about the
-  # first run rather than about the stack.
-  group: cold-start-gate-${{ github.event.workflow_run.head_branch || github.ref }}
+  # One at a time, across every trigger: this starts 50 containers and binds host
+  # ports, so two overlapping runs fight over 5432, 9092 and 80 and the second red
+  # is about the first run rather than about the stack.
+  #
+  # The group used to be `cold-start-gate-${{ github.event.workflow_run.head_branch
+  # || github.ref }}`, which resolves to "cold-start-gate-main" for a workflow_run
+  # and "cold-start-gate-refs/heads/main" for a workflow_dispatch. Two different
+  # groups, so a manual run was never serialised against the automatic ones. On
+  # 2026-12-14 a dispatch at bd042b9a was inside its cold start when the automatic
+  # gate for the same head began; the dispatch failed in step 7 and the automatic
+  # run at the same head passed. One constant group serialises every path, and
+  # queueing rather than cancelling keeps each verdict about the run that produced
+  # it.
+  group: cold-start-gate
   cancel-in-progress: false
 
 jobs:

@@ -57,6 +57,7 @@
 #   scripts/ci/cold-start-gate.sh --keep          # leave the stack up to look at
 #   scripts/ci/cold-start-gate.sh --skip-setup    # the stack is already migrated
 #   scripts/ci/cold-start-gate.sh --timeout 900 --poll-interval 5
+#   scripts/ci/cold-start-gate.sh --migration-timeout 2400  # override the migration deadline
 #   scripts/ci/cold-start-gate.sh --unhealthy-grace 0   # no grace: unhealthy is fatal at once
 set -uo pipefail
 
@@ -66,6 +67,16 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 TIMEOUT=900
 UP_TIMEOUT=600
+# Everything before the watch loop used to be unbounded, so a slow runner turned
+# a gate with a 900s deadline into a step that died on the workflow's 60-minute
+# cap with nothing named: run 49275054806 sat in the migration phase for 28
+# minutes, 26 of 30 datasources done at ~58s each, and looked hung because
+# nothing bounded it. The budget below is what the gate allows itself overall;
+# the migration phase gets what is left after reserving the time the phases
+# after it need, and fails naming the service it stopped on.
+TOTAL_BUDGET=3300
+GATE_T0="$(date +%s)"
+MIGRATION_TIMEOUT=0
 POLL_INTERVAL=5
 STABLE_POLLS=2
 UNHEALTHY_GRACE=180
@@ -85,6 +96,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --timeout) TIMEOUT="${2:-900}"; shift 2 ;;
     --up-timeout) UP_TIMEOUT="${2:-600}"; shift 2 ;;
+    --migration-timeout) MIGRATION_TIMEOUT="${2:-0}"; shift 2 ;;
     --poll-interval) POLL_INTERVAL="${2:-5}"; shift 2 ;;
     --stable-polls) STABLE_POLLS="${2:-2}"; shift 2 ;;
     --unhealthy-grace) UNHEALTHY_GRACE="${2:-180}"; shift 2 ;;
@@ -247,12 +259,43 @@ else
   ok "datastores healthy:$DATASTORES"
 
   step "migrations"
-  if ! IMAGE_TAG="$IMAGE_TAG" GIT_SHA="$GIT_SHA" bash "$REPO_ROOT/scripts/prod/migrate.sh" \
-        --create-missing-dbs --env-file "$NEXUS_ENV_FILE" >&2; then
-    fail "migrations did not apply, so a cold start would reach an empty database"
+  # The deadline. Everything before the watch loop is unbounded, and the migration
+  # phase is the longest of those phases: one minute per service on a slow runner.
+  # Without a bound the only thing that stops it is the workflow's 60-minute cap,
+  # which names nothing. The default is whatever is left of the gate's budget once
+  # up and the watch have their time reserved.
+  if [ "${MIGRATION_TIMEOUT:-0}" -gt 0 ] 2>/dev/null; then
+    mig_budget="$MIGRATION_TIMEOUT"
+    mig_basis="--migration-timeout"
+  else
+    mig_budget=$(( TOTAL_BUDGET - ( $(date +%s) - GATE_T0 ) - UP_TIMEOUT - TIMEOUT ))
+    [ "$mig_budget" -ge 300 ] || mig_budget=300
+    mig_basis="what is left of the ${TOTAL_BUDGET}s gate budget after reserving ${UP_TIMEOUT}s for up and ${TIMEOUT}s for the watch"
+  fi
+  mig_total="$(grep -c '_DATABASE_URL=' "$NEXUS_ENV_FILE" 2>/dev/null || true)"
+  [ -n "${mig_total:-}" ] || mig_total=0
+  log "  migration phase bounded at ${mig_budget}s (${mig_basis}); ${mig_total} datasource(s) to apply"
+  mig_log="$(mktemp)"
+  mig_rc=0
+  IMAGE_TAG="$IMAGE_TAG" GIT_SHA="$GIT_SHA" timeout "$mig_budget" \
+    bash "$REPO_ROOT/scripts/prod/migrate.sh" --create-missing-dbs --env-file "$NEXUS_ENV_FILE" 2>&1 \
+    | tee "$mig_log" >&2 || mig_rc=$?
+  mig_done="$(grep -c 'migrations applied' "$mig_log" 2>/dev/null || true)"
+  [ -n "${mig_done:-}" ] || mig_done=0
+  mig_last="$(grep -o '[A-Za-z0-9_-]*: migrations applied' "$mig_log" 2>/dev/null | tail -1 | sed 's/: migrations applied$//' || true)"
+  if [ "$mig_rc" -ne 0 ]; then
+    mig_left=$(( mig_total - mig_done ))
+    [ "$mig_left" -ge 0 ] || mig_left=0
+    if [ "$mig_rc" -eq 124 ]; then
+      fail "migrations did not finish within ${mig_budget}s: ${mig_done} of ${mig_total} datasources applied, ${mig_left} left, the last one completed was ${mig_last:-none}. This phase has no other deadline, so this line is what names a slow runner instead of the workflow's 60-minute cap ending the step with no cause. If the host is genuinely this slow, raise the bound with --migration-timeout."
+    else
+      fail "migrations did not apply (exit ${mig_rc}) after ${mig_done} of ${mig_total} datasources, the last one completed was ${mig_last:-none}, so a cold start would reach an empty database"
+    fi
+    rm -f "$mig_log"
     exit 1
   fi
-  ok "migrations applied"
+  rm -f "$mig_log"
+  ok "migrations applied (${mig_done} of ${mig_total} datasources)"
 
   step "tenant isolation posture"
   # role-only: the application role exists and is granted, no policies. Every

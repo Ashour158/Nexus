@@ -80,6 +80,9 @@ const nextConfig = {
       // storage-service registers file routes under /api/v1 (e.g. /api/v1/files),
       // NOT /api/v1/storage — the extra segment 404s every upload/list call.
       { source: '/bff/storage/:path*', destination: 'http://storage-service:3010/api/v1/:path*' },
+      // document-service registers under /api/v1 (documents.routes.ts), so the
+      // same shape as storage: /bff/documents/<path> -> :3016/api/v1/<path>.
+      { source: '/bff/documents/:path*', destination: 'http://document-service:3016/api/v1/:path*' },
       { source: '/bff/analytics/:path*', destination: 'http://analytics-service:3008/api/v1/analytics/:path*' },
       // Saved BI definitions (dashboards/reports/schedules/export) live on
       // reporting-service under /api/v1/bi. Binary exports (xlsx/pdf) stream

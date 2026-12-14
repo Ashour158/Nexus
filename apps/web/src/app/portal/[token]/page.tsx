@@ -124,7 +124,7 @@ export default async function PortalPage({ params }: { params: { token: string }
           label="Reject Quote"
           className="rounded-md border border-outline-variant px-4 py-2 text-sm font-medium"
         />
-        <Link className="rounded-md border border-outline-variant px-4 py-2 text-sm font-medium" href={`${process.env.NEXT_PUBLIC_PORTAL_URL ?? 'http://localhost:3022'}/portal/${params.token}/download`}>
+        <Link className="rounded-md border border-outline-variant px-4 py-2 text-sm font-medium" href={`/bff/portal/portal/${encodeURIComponent(params.token)}/download`}>
           Download PDF
         </Link>
       </section>

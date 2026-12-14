@@ -134,6 +134,31 @@ const PUBLIC_PATHS = [
 // Opt-in only — must explicitly set NEXT_PUBLIC_DEV_AUTH_BYPASS=true to enable
 const DEV_AUTH_BYPASS = process.env.NEXT_PUBLIC_DEV_AUTH_BYPASS === 'true';
 
+/**
+ * The customer portal is token-addressed, not session-addressed: a quote
+ * recipient holds a link and no account, so the page must be reachable without a
+ * session or the quote can never be accepted.
+ *
+ * The match is the token's own shape, not the path's depth. PortalToken.token is
+ * `@default(cuid())` (services/portal-service/prisma/schema.prisma:14), and a
+ * cuid is a leading "c" plus 24 lowercase alphanumerics. Depth would not do:
+ * route groups do not appear in the URL, so the internal branding screen at
+ * src/app/(dashboard)/portal/settings/page.tsx is served at /portal/settings —
+ * one segment under /portal, exactly the shape of a customer link. A cuid cannot
+ * be "settings", so this rule publishes the customer page and nothing else.
+ *
+ * __tests__/portal-public-paths.test.ts asserts both halves, and also reads the
+ * Prisma schema, so changing the token format reds the test instead of quietly
+ * opening a page.
+ */
+const PUBLIC_PORTAL_TOKEN = /^\/portal\/c[0-9a-z]{24}\/?$/;
+
+/** True when a path may be served without a session. Exported so it can be tested. */
+export function isPublicPath(pathname: string): boolean {
+  if (PUBLIC_PORTAL_TOKEN.test(pathname)) return true;
+  return PUBLIC_PATHS.some((p) => pathname.startsWith(p));
+}
+
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
@@ -231,7 +256,7 @@ export async function middleware(request: NextRequest) {
   }
 
   // Allow public assets and API routes unconditionally
-  if (PUBLIC_PATHS.some((p) => pathname.startsWith(p))) {
+  if (isPublicPath(pathname)) {
     return NextResponse.next();
   }
 

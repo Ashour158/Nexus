@@ -168,6 +168,11 @@ jobs:
               --timeout 900 \
             2>&1 | tee "$DRILL_DIR/deploy.log"
           rc="${PIPESTATUS[0]}"
+          # Printed and written: the printed line did not survive into the run log on
+          # the second drill, so the number lived only in the deploy's own evidence
+          # JSON. The file is inside the drill directory, which the evidence upload
+          # now keeps.
+          printf '%s\n' "$rc" > "$DRILL_DIR/exit-code.txt"
           printf 'exit code: %s\n' "$rc"
           exit "$rc"
 

@@ -221,13 +221,18 @@ run, and it is not a side effect of a flag someone remembers.
 | `NEXUS_RLS_POSTURE` | What it installs | What it means for the product |
 | --- | --- | --- |
 | `off` (default) | nothing | The application role is **not created**, and every service connects as `nexus_app`, so on a host that has never had the role the posture gate stops the deploy. A deploy at this posture cannot succeed on a fresh host. |
-| `role-only` | `nexus_app`, its password and grants | The product works. No policies are installed, so the database does not restrict by tenant anywhere except the four ticket tables whose own service migration enables RLS. |
+| `role-only` | `nexus_app`, its password and grants | Request paths work. No policies are installed, so the database does not restrict by tenant anywhere except the four ticket tables whose own service migration enables RLS. **The five cross-tenant sweeps do not start**: their per-table grants live in `INSTALL_COMMON`, which this posture does not install, so `preflight.sh` fails on this posture. |
 | `policies` | the above, plus the tenant policies | Isolation is real for every table with a `tenantId` column. Every route that reads one must set `app.current_tenant_id` inside its transaction, or it reads zero rows and its writes are rejected. |
 | `enforced` | the above, plus `FORCE ROW LEVEL SECURITY` | Adds nothing for `nexus_app`, which `ENABLE` already binds. It extends the policies to the table owner, and matters only if a service ever connects as the owner. |
 
 `NEXUS_APPLY_RLS=1` and `NEXUS_RLS_ENFORCE=1` are still honoured as aliases for
 `policies` and `enforced`, so an older runbook does not silently come to mean
 something else.
+
+`NEXUS_ALLOW_ROLE_ONLY=1` is the one exception to the `role-only` refusal. It
+turns that failure back into a warning, for a disposable host only, and it has to
+be set explicitly in the environment of the deploy: nothing else downgrades it,
+and the launch posture stays `policies`.
 
 #### Per-database posture
 

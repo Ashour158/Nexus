@@ -86,6 +86,14 @@ GIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
 [ -n "$TAG" ] || TAG="$GIT_SHA"
 assert_safe_tag "$TAG"
+# The tag has to be in the environment from here, not only before the images step.
+# Preflight resolves the image list from the rendered compose file, and with
+# IMAGE_TAG unset compose falls back to its own default literal
+# 'release-tag-required', so every real invocation failed its image check with a tag
+# nobody chose. The cold start gate never saw it because the gate exports IMAGE_TAG
+# in its own environment: it was testing a variable it had supplied rather than the
+# one a deploy supplies. Found by the deploy drill on 2026-12-14, first run.
+export IMAGE_TAG="$TAG" GIT_SHA="$GIT_SHA"
 
 nexus_load_runtime_settings
 

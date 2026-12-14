@@ -171,8 +171,8 @@ SQL
 psql "$DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
 DO \$\$
 BEGIN
-  IF to_regprocedure('public.nexus_active_tenants()') IS NOT NULL THEN
-    EXECUTE format('GRANT EXECUTE ON FUNCTION public.nexus_active_tenants() TO %I', '${APP_ROLE}');
+  IF to_regprocedure('public.nexus_active_tenants(text)') IS NOT NULL THEN
+    EXECUTE format('GRANT EXECUTE ON FUNCTION public.nexus_active_tenants(text) TO %I', '${APP_ROLE}');
   END IF;
 END \$\$;
 SQL
@@ -244,7 +244,7 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${APP_ROLE};
 -- it does not exist yet, and it holds no SELECT on "Quote" at migration time.
 -- Without this line the guard dies with 42501 permission denied for function
 -- nexus_active_tenants - measured, not assumed.
-GRANT EXECUTE ON FUNCTION public.nexus_active_tenants() TO ${APP_ROLE};
+GRANT EXECUTE ON FUNCTION public.nexus_active_tenants(text) TO ${APP_ROLE};
 SQL
 
 say "unit: the wiring (no database)"
@@ -442,12 +442,20 @@ case "$guard_out" in
   *) guard_result="passed" ;;
 esac
 assert_eq 13 "the migration refuses to leave a table with only a sweeper policy" "refused" "$guard_result"
+# The BUILT database, not a file's execution. tenant_functions.sql used to assert
+# that exactly one definition of the shared enumeration function existed, and it
+# was the wrong place: a service's own Prisma migration can create the old
+# zero-argument copy after that file has run, so the check could pass and be
+# violated by the next migration in the same deploy. Asserted here it is a
+# statement about the database, which is the only place it can fail usefully.
+quotes_defs="$(psql "$QUOTES_DB_URL" -tAc "SELECT string_agg(p.oid::regprocedure::text, ',' ORDER BY p.oid::regprocedure::text) FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace WHERE s.nspname = 'public' AND p.proname = 'nexus_active_tenants'" | tr -d '\n')"
+assert_eq 14 "the built quotes database has exactly one nexus_active_tenants definition, and it is the text form" "nexus_active_tenants(text)" "$quotes_defs"
 
 if [ "$sweeper_fail" -ne 0 ]; then
   echo "sweeper assertions FAILED" >&2
   exit 1
 fi
-say "sweeper assertions passed (14 of 14)"
+say "sweeper assertions passed (15 of 15)"
 
 say "tenant isolation suites passed"
 

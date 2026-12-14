@@ -36,6 +36,19 @@ on:
         required: false
         default: '900'
         type: string
+      rls_posture:
+        description: >-
+          Tenant-isolation posture to install before the stack starts. role-only is
+          what the merge path runs. policies installs INSTALL_COMMON, which carries
+          the per-table sweeper grants, so the five cross-tenant sweeps print their
+          positive lines instead of their not-started lines, and the policy install
+          is proved over all 30 databases rather than assumed.
+        required: false
+        default: 'role-only'
+        type: choice
+        options:
+          - role-only
+          - policies
 
 permissions:
   contents: read
@@ -132,7 +145,18 @@ jobs:
           # role-only is the posture in which the product works and every service
           # can authenticate as nexus_app. It is not a claim about row-level
           # security: that is scripts/prod/verify-rls-posture.sh's job on deploy.
-          NEXUS_RLS_POSTURE: role-only
+          #
+          # Dispatching with rls_posture=policies runs the same gate at the posture
+          # production launches at. Two things change and they are the two this
+          # pipeline cannot otherwise see: apply-rls installs INSTALL_COMMON, so the
+          # policy set is applied and verified over every database in the stack, and
+          # the sweeper gains its per-table grants, so the sweeps must print their
+          # positive lines. What it does NOT prove is that the application binds a
+          # tenant on each route: nexus_current_tenant() returns NULL when the
+          # setting is absent and the policies then match nothing, so an unbound
+          # route reads zero rows instead of erroring, and the health watch (a
+          # SELECT 1) stays green either way.
+          NEXUS_RLS_POSTURE: ${{ inputs.rls_posture || 'role-only' }}
         run: |
           set -uo pipefail
           mkdir -p .gate-logs

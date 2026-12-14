@@ -123,12 +123,43 @@ jobs:
             NEXUS_SWEEPER_DB_PASSWORD="$SWEEPER_PW" \
               bash scripts/db/apply-rls.sh --posture "$POSTURE" "${RLS_ARGS[@]}"
 
+            echo "Proving the installed posture, including the sweeper's grants"
+            # The same gate scripts/prod/deploy.sh runs before it starts anything.
+            # Under policies it asserts the sweeper's declared table privileges with
+            # has_table_privilege, so a role that can log in and read nothing is a
+            # named mismatch here rather than five sweeps that only log it. Its only
+            # caller until now was the production deploy path, which is why this
+            # assertion had never executed against a real catalogue before today.
+            NEXUS_APP_DB_PASSWORD="$APP_PW" \
+            NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" \
+            NEXUS_SWEEPER_DB_PASSWORD="$SWEEPER_PW" \
+              bash scripts/prod/verify-rls-posture.sh --posture "$POSTURE" "${RLS_ARGS[@]}"
+
             echo "Starting services"
             NEXUS_ENV_FILE=/etc/nexus/staging.env \
               docker compose -f docker-compose.yml -f docker-compose.prod.yml \
               --env-file /etc/nexus/staging.env --profile prod up -d --wait --remove-orphans
 
             docker image prune -f --filter "until=24h" || true
+
+            # What each sweep actually reported. The same check the cold start gate
+            # runs, against the posture this deploy installed: at policies the five
+            # positive lines ("<service> started (sweeper role verified)") are what
+            # must appear, and a service that printed neither line fails the deploy
+            # instead of leaving a dead worker behind a green run. Without this the
+            # positive branch would first run in production.
+            echo "Reading the cross-tenant sweeps"
+            sweeper_logs() {
+              docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+                --env-file /etc/nexus/staging.env --profile prod \
+                logs --no-color --tail=2000 "$1" 2>&1
+            }
+            # shellcheck source=scripts/prod/sweeper-lines.sh
+            . scripts/prod/sweeper-lines.sh
+            if ! check_sweeps; then
+              echo "FAIL  a cross-tenant sweep did not report the state this posture requires; see the line above for which one" >&2
+              exit 1
+            fi
 
       - name: Verify
         if: steps.ssh_deploy.outcome == 'success'

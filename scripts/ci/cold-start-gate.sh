@@ -280,22 +280,28 @@ else
   IMAGE_TAG="$IMAGE_TAG" GIT_SHA="$GIT_SHA" timeout "$mig_budget" \
     bash "$REPO_ROOT/scripts/prod/migrate.sh" --create-missing-dbs --env-file "$NEXUS_ENV_FILE" 2>&1 \
     | tee "$mig_log" >&2 || mig_rc=$?
-  mig_done="$(grep -c 'migrations applied' "$mig_log" 2>/dev/null || true)"
+  # migrate.sh prints "migrations applied" or "already up to date" per service,
+  # and prints nothing at all for a service with no migrations directory (the
+  # outbox-relay has a datasource URL and no migrations, so a cold start reports
+  # 29 services for 30 URLs). Count both phrases, and never print the URL count
+  # as if it were the number of services that had work to do: "29 of 30" reads
+  # as a failure and is not one.
+  mig_done="$(grep -cE ': migrations applied|: already up to date' "$mig_log" 2>/dev/null || true)"
   [ -n "${mig_done:-}" ] || mig_done=0
   mig_last="$(grep -o '[A-Za-z0-9_-]*: migrations applied' "$mig_log" 2>/dev/null | tail -1 | sed 's/: migrations applied$//' || true)"
   if [ "$mig_rc" -ne 0 ]; then
     mig_left=$(( mig_total - mig_done ))
     [ "$mig_left" -ge 0 ] || mig_left=0
     if [ "$mig_rc" -eq 124 ]; then
-      fail "migrations did not finish within ${mig_budget}s: ${mig_done} of ${mig_total} datasources applied, ${mig_left} left, the last one completed was ${mig_last:-none}. This phase has no other deadline, so this line is what names a slow runner instead of the workflow's 60-minute cap ending the step with no cause. If the host is genuinely this slow, raise the bound with --migration-timeout."
+      fail "migrations did not finish within ${mig_budget}s: ${mig_done} service(s) migrated, at most ${mig_left} of the ${mig_total} datasources left, the last one completed was ${mig_last:-none}. This phase has no other deadline, so this line is what names a slow runner instead of the workflow's 60-minute cap ending the step with no cause. If the host is genuinely this slow, raise the bound with --migration-timeout."
     else
-      fail "migrations did not apply (exit ${mig_rc}) after ${mig_done} of ${mig_total} datasources, the last one completed was ${mig_last:-none}, so a cold start would reach an empty database"
+      fail "migrations did not apply (exit ${mig_rc}) after ${mig_done} service(s), the last one completed was ${mig_last:-none}, so a cold start would reach an empty database"
     fi
     rm -f "$mig_log"
     exit 1
   fi
   rm -f "$mig_log"
-  ok "migrations applied (${mig_done} of ${mig_total} datasources)"
+  ok "migrations applied for ${mig_done} service(s)"
 
   step "tenant isolation posture"
   # role-only: the application role exists and is granted, no policies. Every

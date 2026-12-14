@@ -271,15 +271,16 @@ check_env_file() {
       mark_fail "tenant isolation posture is 'off' (NEXUS_RLS_POSTURE), which installs no policies and does not create $app_user: the deploy stops at the posture gate, and a stack that did start would enforce nothing in the database. The launch requires 'policies'. If this is deliberate, say so by choosing 'role-only' for a throwaway host; 'off' is not a posture this launch can deploy at."
       ;;
     role-only)
-      # role-only also kills all five cross-tenant sweeps: their per-table grants
+      # role-only also kills the five cross-tenant sweeps that run as the sweeper
+      # role: their per-table grants
       # live in INSTALL_COMMON, which this posture does not install, so each sweep
       # fails has_table_privilege at startup and only logs it. That makes it a
       # refusal, not a warning. The one exception is a disposable host, and it has
       # to be said out loud rather than inferred.
       if [ "${NEXUS_ALLOW_ROLE_ONLY:-0}" = "1" ]; then
-        mark_warn "tenant isolation posture is 'role-only' (NEXUS_RLS_POSTURE) and NEXUS_ALLOW_ROLE_ONLY=1 says this host is disposable: $app_user is created, no policies are installed, and none of the five cross-tenant sweeps will start, because their per-table grants live in INSTALL_COMMON, which this posture does not install. Do not use this posture for the launch."
+        mark_warn "tenant isolation posture is 'role-only' (NEXUS_RLS_POSTURE) and NEXUS_ALLOW_ROLE_ONLY=1 says this host is disposable: $app_user is created, no policies are installed, and none of the five cross-tenant sweeps that run as the sweeper role will start, because their per-table grants live in INSTALL_COMMON, which this posture does not install. Do not use this posture for the launch."
       else
-        mark_fail "tenant isolation posture is 'role-only' (NEXUS_RLS_POSTURE): $app_user is created and no policies are installed, and the five cross-tenant sweeps cannot start at all, because the per-table sweeper grants live in INSTALL_COMMON, which this posture does not install. The launch requires 'policies'. A disposable host can opt in explicitly with NEXUS_ALLOW_ROLE_ONLY=1."
+        mark_fail "tenant isolation posture is 'role-only' (NEXUS_RLS_POSTURE): $app_user is created and no policies are installed, and the five cross-tenant sweeps that run as the sweeper role cannot start at all, because the per-table sweeper grants live in INSTALL_COMMON, which this posture does not install. The launch requires 'policies'. A disposable host can opt in explicitly with NEXUS_ALLOW_ROLE_ONLY=1."
       fi
       ;;
     policies|enforced)

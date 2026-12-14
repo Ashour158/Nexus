@@ -3,11 +3,22 @@
 # What each cross-tenant sweep must say, in one place
 # ============================================================================
 #
-# Five services start a cross-tenant sweep: billing's renewal/dunning poller,
-# blueprint's SLA poller, comm's sequence poller, approval's escalation worker
-# and cadence's step runner. Each prints exactly one of two lines at startup: a
-# positive line after it has connected as nexus_sweeper and asserted the
-# privileges it declares, or a named not-started line when it cannot.
+# Six services start a sweep that no request triggers: billing's renewal/dunning
+# poller, blueprint's SLA poller, comm's sequence poller, approval's escalation
+# worker, cadence's step runner and ticket's SLA breach poller. Each prints
+# exactly one of two lines at startup: a positive line after it has established
+# that it can reach the rows it sweeps, or a named not-started line when it
+# cannot.
+#
+# The first five connect as nexus_sweeper and assert their table privileges
+# through createCrossTenantClient. Ticket's is the sixth and it is different on
+# purpose: since #258 its sweep reads across tenants only to enumerate tenant ids
+# through nexus_active_tenants('Ticket'), and does every read, claim and history
+# write per tenant as the application role inside a binding. That is narrower
+# than a sweeper holding UPDATE on Ticket, so it is what main does, and it means
+# ticket's positive line is correct in EVERY posture rather than only where the
+# sweeper grants exist. Its row says `any` for that reason, and it still fails the
+# check if the service prints neither line.
 #
 # WHICH of the two is correct depends on the posture that was installed:
 #
@@ -43,9 +54,14 @@ check_sweeps() {
   local mode svc positive notstarted want got wrong rc=0
   mode="$(sweeper_expectation "$POSTURE")"
   printf '  posture %s: each sweep must print its %s line\n' "$POSTURE" "$mode" >&2
-  while IFS='|' read -r svc positive notstarted; do
+  while IFS='|' read -r svc positive notstarted applies; do
     [ -n "$svc" ] || continue
-    if [ "$mode" = "positive" ]; then want="$positive"; wrong="$notstarted"
+    rowmode="$mode"
+    # `any` is for a sweep whose positive line is correct in every posture: it does
+    # not depend on the sweeper grants, so asserting the not-started line under
+    # role-only would be asserting something that is not true.
+    [ "${applies:-}" = "any" ] && rowmode="positive"
+    if [ "$rowmode" = "positive" ]; then want="$positive"; wrong="$notstarted"
     else want="$notstarted"; wrong="$positive"; fi
     got="$(sweeper_logs "$svc" | grep -F -m1 -- "$want" || true)"
     if [ -n "$got" ]; then
@@ -54,7 +70,7 @@ check_sweeps() {
     fi
     got="$(sweeper_logs "$svc" | grep -F -m1 -- "$wrong" || true)"
     if [ -n "$got" ]; then
-      fail "$svc printed its $mode-wrong line under posture $POSTURE: $(printf '%s' "$got" | awk -v m="$wrong" 'i = index($0, m) { print substr($0, i) }' | sed -e 's/["}]*$//' | cut -c1-200)"
+      fail "$svc printed its $rowmode-wrong line under posture $POSTURE: $(printf '%s' "$got" | awk -v m="$wrong" 'i = index($0, m) { print substr($0, i) }' | sed -e 's/["}]*$//' | cut -c1-200)"
     else
       fail "$svc printed neither its positive nor its not-started line, so its sweep failed without saying so"
     fi
@@ -65,6 +81,7 @@ blueprint-service|Blueprint SLA poller started (sweeper role verified)|Blueprint
 comm-service|comm-service sequence poller running|Sequence poller start failed; continuing
 approval-service|approval escalation worker started (sweeper role verified)|Escalation worker NOT started: no cross-tenant access
 cadence-service|cadence step runner started (sweeper role verified)|cadence step runner NOT started: no cross-tenant access
+ticket-service|SLA breach poller started (tenant enumeration verified)|SLA breach poller NOT started: nexus_active_tenants('Ticket') is not callable|any
 SWEEPS
   return "$rc"
 }

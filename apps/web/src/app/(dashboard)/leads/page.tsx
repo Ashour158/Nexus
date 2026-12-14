@@ -23,7 +23,6 @@ import {
   GripVertical,
   LayoutGrid,
   ListChecks,
-  MoreVertical,
   Search,
   Sparkles,
   Target,
@@ -720,9 +719,6 @@ function LeadTable({
                           Convert
                         </button>
                       ) : null}
-                      <button type="button" className="rounded-lg p-2 text-on-surface-variant transition hover:bg-surface-container-high hover:text-on-surface" aria-label="More actions">
-                        <MoreVertical className="h-4 w-4" />
-                      </button>
                     </div>
                   </td>
                 </tr>

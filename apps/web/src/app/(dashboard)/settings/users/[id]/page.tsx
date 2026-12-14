@@ -125,7 +125,7 @@ export default function AdminUserDetailPage({ params }: { params: { id: string }
       </section>
       <section className="rounded-xl border border-outline-variant bg-inverse-surface p-4">
         <h3 className="mb-2 font-semibold">Active sessions</h3>
-        <ul className="space-y-2 text-sm">{sessions.map((s) => <li key={s.id} className="flex items-center justify-between rounded border border-outline-variant p-2"><span>{s.device} - {s.ip}</span><button className="rounded border border-error px-2 py-1 text-xs text-error">Revoke</button></li>)}</ul>
+        <ul className="space-y-2 text-sm">{sessions.map((s) => <li key={s.id} className="flex items-center justify-between rounded border border-outline-variant p-2"><span>{s.device} - {s.ip}</span></li>)}</ul>
       </section>
       <section className="rounded-xl border border-error bg-error-container/30 p-4">
         <h3 className="font-semibold text-error">Danger zone</h3>

@@ -9,7 +9,6 @@ import {
   Loader2,
   LockKeyhole,
   Plus,
-  Save,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
@@ -375,10 +374,6 @@ export default function AdminValidationRulesPage() {
               <PolicyLine text="Contacts enforce this policy in the API before duplicate checks." />
               <PolicyLine text="Accounts, leads, deals, and quotes enforce the same policy in preview and service routes as they are created or updated." />
             </div>
-            <button className="mt-6 flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary text-sm font-bold text-on-surface">
-              <Save className="h-4 w-4" />
-              Auto-saved Policy
-            </button>
           </div>
 
           <div className="rounded-2xl border border-warning/60 bg-warning-container/30 p-5 text-sm text-on-warning-container">

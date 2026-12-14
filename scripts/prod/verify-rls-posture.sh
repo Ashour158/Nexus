@@ -31,7 +31,11 @@
 #      nexus_cross_tenant() - the cross-tenant disjunct that 20261210120000
 #      installs and 20261211180000 removes in the same run;
 #   3. the counts it compared are printed, so "RLS off" is a statement about
-#      named tables instead of an absence.
+#      named tables instead of an absence;
+#   4. under the postures that install them, the cross-tenant sweeper's declared
+#      table privileges exist, proved with has_table_privilege as the sweeps
+#      themselves prove them at startup. A role that can log in and read nothing
+#      is a mismatch here rather than five workers that only log it.
 #
 # The login test connects to the owner URL's host as the application role, which
 # proves the role, the password, CONNECT and the schema grants. It does not
@@ -208,9 +212,9 @@ for i in "${!DB_URLS[@]}"; do
   # The sweeper's identity, proved the only way it can be: by logging in. The
   # role is created by a migration and has no password until apply-rls sets one,
   # and all five sweeps catch an authentication failure and only log it, so a
-  # missing password is a silent loss of every cross-tenant read. This proves the
-  # login, not the grants: each service asserts its own declared privileges with
-  # has_table_privilege when its sweep starts.
+  # missing password is a silent loss of every cross-tenant read. The grants are
+  # asserted separately, below, because logging in and being able to read are two
+  # different facts and the sweeps fail on the second one.
   if [ "$POSTURE" != "off" ] && [ -n "$SWEEPER_PASSWORD" ]; then
     url_no_pw_sweeper="$(printf '%s' "$url" | sed -E 's#^([a-z]+://)[^/@]*@#\1#')"
     if sweeper_who="$(PGPASSWORD="$SWEEPER_PASSWORD" psql "$url_no_pw_sweeper" -X -q -A -t -c 'SELECT current_user' 2>/dev/null)" \
@@ -219,6 +223,72 @@ for i in "${!DB_URLS[@]}"; do
     else
       bad "cannot log in as ${SWEEPER_USER} with POSTGRES_SWEEPER_PASSWORD; every cross-tenant sweep fails at authentication, and all five only log it"
       FAILURES=$((FAILURES + 1))
+    fi
+  fi
+
+  # The sweeper's grants, under the two postures that install them. The list is
+  # the declared surface in
+  # infrastructure/postgres/migrations/20261212000010_sweeper_table_grants.sql,
+  # which is an INSTALL_COMMON entry and therefore absent under role-only and off.
+  # The drift guard at the end fails when that migration names a table this copy
+  # does not, so a new grant cannot quietly go unverified.
+  if [ "$POSTURE" = "policies" ] || [ "$POSTURE" = "enforced" ]; then
+    sweeper_rows="$(psql "$url" -X -q -A -t -F'|' -v ON_ERROR_STOP=1 -c "
+      WITH declared(tbl, col, priv) AS (VALUES
+        ('BlueprintRecordState', NULL, 'SELECT'),
+        ('BlueprintTransition',   NULL, 'SELECT'),
+        ('ApprovalRequest',       NULL, 'SELECT'),
+        ('ApprovalStep',          NULL, 'SELECT'),
+        ('CommOutbox',            NULL, 'SELECT'),
+        ('SequenceEnrollment',    NULL, 'SELECT'),
+        ('BlueprintRecordState', 'slaBreached',   'UPDATE'),
+        ('BlueprintRecordState', 'slaBreachedAt', 'UPDATE'),
+        ('BlueprintRecordState', 'updatedAt',     'UPDATE'),
+        ('ApprovalRequest',      'status',        'UPDATE'),
+        ('ApprovalRequest',      'updatedAt',     'UPDATE'),
+        ('ApprovalStep',         'status',        'UPDATE')
+      )
+      SELECT tbl, coalesce(col, '*'), priv,
+             CASE WHEN col IS NULL
+                  THEN has_table_privilege('${SWEEPER_USER}', format('public.%I', tbl), priv)
+                  ELSE has_column_privilege('${SWEEPER_USER}', format('public.%I', tbl), col, priv)
+             END
+        FROM declared
+       WHERE to_regclass(format('public.%I', tbl)) IS NOT NULL
+    ")" || die "the sweeper privilege query failed on this database"
+
+    if [ -z "$sweeper_rows" ]; then
+      info "no table from the sweeper's declared surface exists in this database"
+    else
+      sweeper_missing="$(printf '%s\n' "$sweeper_rows" | awk -F'|' '$4 != "t" { print $1 ":" $2 ":" $3 }' | tr '\n' ' ')"
+      sweeper_held="$(printf '%s\n' "$sweeper_rows" | awk -F'|' '$4 == "t"' | grep -c . || true)"
+      if [ "${sweeper_held:-0}" -eq 0 ]; then
+        bad "${SWEEPER_USER} exists on this database and holds none of its declared privileges, so every cross-tenant sweep fails has_table_privilege at startup and only logs it"
+        FAILURES=$((FAILURES + 1))
+      elif [ -n "$sweeper_missing" ]; then
+        bad "${SWEEPER_USER} is missing declared privileges: ${sweeper_missing}"
+        bad "  each sweep asserts its own list at startup, so the sweep that needs these does not start"
+        FAILURES=$((FAILURES + 1))
+      else
+        info "${SWEEPER_USER} holds all ${sweeper_held} declared table privileges"
+      fi
+    fi
+
+    # Drift guard. The migration is the source of the surface above; if it names
+    # a table this script does not, the check just ran over an incomplete set.
+    # It skips rather than fails when the file cannot be read, so a host without
+    # the source tree is not stopped by a check it cannot perform.
+    sweeper_migration="$HERE/../../infrastructure/postgres/migrations/20261212000010_sweeper_table_grants.sql"
+    if [ -f "$sweeper_migration" ]; then
+      migration_tables="$(sed -n '/selects text\[\] := ARRAY\[/,/^  \];/p' "$sweeper_migration" | grep -oE "'[A-Za-z]+'" | tr -d "'" | sort -u)"
+      verified_tables="$(printf '%s\n' BlueprintRecordState BlueprintTransition ApprovalRequest ApprovalStep CommOutbox SequenceEnrollment | sort -u)"
+      if [ -z "$migration_tables" ]; then
+        info "could not read the sweeper's SELECT surface out of the migration; the drift check was skipped"
+      elif ! diff -q <(printf '%s\n' "$migration_tables") <(printf '%s\n' "$verified_tables") >/dev/null; then
+        bad "the sweeper's SELECT surface in the migration and in this script disagree: $(printf '%s\n' "$migration_tables" | tr '\n' ' ')"
+        bad "  add the new table to the declared list above so its grant is verified"
+        FAILURES=$((FAILURES + 1))
+      fi
     fi
   fi
 

@@ -86,7 +86,13 @@ jobs:
             require_cmd psql "the posture step needs psql on the host"
 
             POSTURE="$(dotenv_value NEXUS_RLS_POSTURE "$NEXUS_ENV_FILE")"
-            POSTURE="${POSTURE:-${NEXUS_RLS_POSTURE:-role-only}}"
+            # Staging rehearses the posture production launches at, so the five
+            # positive sweeper lines ("<service> started (sweeper role verified)")
+            # appear somewhere before a production cold start has to produce them.
+            # role-only installs no INSTALL_COMMON, so under it the sweeps only
+            # ever print their not-started lines and the positive branch is never
+            # exercised.
+            POSTURE="${POSTURE:-${NEXUS_RLS_POSTURE:-policies}}"
             APP_PW="$(dotenv_value POSTGRES_APP_PASSWORD "$NEXUS_ENV_FILE")"
             RELAY_PW="$(dotenv_value POSTGRES_RELAY_PASSWORD "$NEXUS_ENV_FILE")"
             SWEEPER_PW="$(dotenv_value POSTGRES_SWEEPER_PASSWORD "$NEXUS_ENV_FILE")"

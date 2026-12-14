@@ -271,7 +271,16 @@ check_env_file() {
       mark_fail "tenant isolation posture is 'off' (NEXUS_RLS_POSTURE), which installs no policies and does not create $app_user: the deploy stops at the posture gate, and a stack that did start would enforce nothing in the database. The launch requires 'policies'. If this is deliberate, say so by choosing 'role-only' for a throwaway host; 'off' is not a posture this launch can deploy at."
       ;;
     role-only)
-      mark_warn "tenant isolation posture is 'role-only' (NEXUS_RLS_POSTURE): $app_user is created and no policies are installed, so the database enforces no tenant isolation on this release and isolation rests on application code alone. The launch requires 'policies'."
+      # role-only also kills all five cross-tenant sweeps: their per-table grants
+      # live in INSTALL_COMMON, which this posture does not install, so each sweep
+      # fails has_table_privilege at startup and only logs it. That makes it a
+      # refusal, not a warning. The one exception is a disposable host, and it has
+      # to be said out loud rather than inferred.
+      if [ "${NEXUS_ALLOW_ROLE_ONLY:-0}" = "1" ]; then
+        mark_warn "tenant isolation posture is 'role-only' (NEXUS_RLS_POSTURE) and NEXUS_ALLOW_ROLE_ONLY=1 says this host is disposable: $app_user is created, no policies are installed, and none of the five cross-tenant sweeps will start, because their per-table grants live in INSTALL_COMMON, which this posture does not install. Do not use this posture for the launch."
+      else
+        mark_fail "tenant isolation posture is 'role-only' (NEXUS_RLS_POSTURE): $app_user is created and no policies are installed, and the five cross-tenant sweeps cannot start at all, because the per-table sweeper grants live in INSTALL_COMMON, which this posture does not install. The launch requires 'policies'. A disposable host can opt in explicitly with NEXUS_ALLOW_ROLE_ONLY=1."
+      fi
       ;;
     policies|enforced)
       ok "tenant isolation posture: $posture (NEXUS_RLS_POSTURE)"
@@ -472,6 +481,40 @@ check_database() {
   else
     ok "every database referenced by compose exists"
   fi
+
+  # The sweeper's grants, in the words the Cold start gate's sweeper step uses.
+  # Under policies and enforced those grants are installed by INSTALL_COMMON, so
+  # preflight reports the state it finds rather than refusing it: this runs before
+  # the posture step, and on a fresh host, or a host moving up from role-only,
+  # "no grants yet" is exactly what the deploy is about to fix. The refusal lives
+  # in scripts/prod/verify-rls-posture.sh, after the install and before the stack
+  # starts, so a deploy cannot be blocked by the condition it is about to repair
+  # and cannot pass with the condition still in place.
+  local sweeper_posture sweeper_report sweeper_role sweeper_grants
+  sweeper_posture="$(dotenv_value NEXUS_RLS_POSTURE "$NEXUS_ENV_FILE")"
+  case "$sweeper_posture" in
+    policies|enforced)
+      for db in $wanted; do
+        grep -qx -- "$db" <<< "$dbs" || continue
+        sweeper_report="$("${psql_cmd[@]}" -F'|' -d "$db" -c "
+          SELECT (SELECT count(*) FROM pg_roles WHERE rolname = 'nexus_sweeper'),
+                 (SELECT count(*) FROM information_schema.role_table_grants
+                   WHERE grantee = 'nexus_sweeper' AND table_schema = 'public')
+        " 2>/dev/null)"
+        sweeper_role="${sweeper_report%%|*}"
+        sweeper_grants="${sweeper_report#*|}"
+        if [ -z "$sweeper_report" ] || [ -z "$sweeper_role" ]; then
+          mark_warn "could not read the sweeper's grants on $db (psql failed); if they are missing the five cross-tenant sweeps do not start"
+        elif [ "${sweeper_role:-0}" -eq 0 ]; then
+          mark_warn "nexus_sweeper does not exist on $db yet: the posture step below creates it, and scripts/prod/verify-rls-posture.sh fails the deploy if it still holds no table privileges afterwards, because every cross-tenant sweep would then print its not-started line instead of its '<service> started (sweeper role verified)' line, which is what the Cold start gate's sweeper step expects at posture $sweeper_posture"
+        elif [ "${sweeper_grants:-0}" -eq 0 ]; then
+          mark_warn "nexus_sweeper holds no table privileges on $db yet: the posture step below installs them, and scripts/prod/verify-rls-posture.sh fails the deploy if it still holds none afterwards, because each of the five cross-tenant sweeps asserts those privileges at startup and would print its not-started line (for example 'Blueprint SLA poller NOT started: no cross-tenant access') instead of '<service> started (sweeper role verified)'"
+        else
+          ok "nexus_sweeper holds $sweeper_grants table privilege(s) on $db"
+        fi
+      done
+      ;;
+  esac
 }
 
 # ─── 7. Release state ───────────────────────────────────────────────────────
@@ -542,7 +585,10 @@ check_tenant_isolation_posture() {
       ok "this deploy installs the tenant policies at posture '$posture' and reconciles the installed catalog against it before the stack starts"
       ;;
     role-only)
-      mark_warn "posture 'role-only': the non-owner application role is created and no tenant policies are installed, so the database does not enforce tenant isolation on this release"
+      # Refused by the credentials check above, or explicitly allowed there with
+      # NEXUS_ALLOW_ROLE_ONLY=1. Repeating it here at a different severity would
+      # give one fact two verdicts.
+      log "  posture 'role-only': no tenant policies and no cross-tenant sweeps on this release (decided in the tenant isolation posture verdict above)"
       ;;
     *)
       # Unset is reported by the runtime dotenv check above, which fails there

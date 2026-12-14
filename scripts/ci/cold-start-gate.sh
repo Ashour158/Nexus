@@ -455,12 +455,12 @@ check_sweeps() {
     else want="$notstarted"; wrong="$positive"; fi
     got="$(nexus_compose logs --no-color --tail=2000 "$svc" 2>&1 | grep -F -m1 -- "$want" || true)"
     if [ -n "$got" ]; then
-      ok "$svc: $(printf '%s' "$got" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | cut -c1-200)"
+      ok "$svc: $(printf '%s' "$got" | awk -v m="$want" 'i = index($0, m) { print substr($0, i) }' | sed -e 's/["}]*$//' | cut -c1-200)"
       continue
     fi
     got="$(nexus_compose logs --no-color --tail=2000 "$svc" 2>&1 | grep -F -m1 -- "$wrong" || true)"
     if [ -n "$got" ]; then
-      fail "$svc printed its $mode-wrong line under posture $POSTURE: $(printf '%s' "$got" | sed -e 's/^[[:space:]]*//' | cut -c1-200)"
+      fail "$svc printed its $mode-wrong line under posture $POSTURE: $(printf '%s' "$got" | awk -v m="$wrong" 'i = index($0, m) { print substr($0, i) }' | sed -e 's/["}]*$//' | cut -c1-200)"
     else
       fail "$svc printed neither its positive nor its not-started line, so its sweep failed without saying so"
     fi

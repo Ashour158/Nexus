@@ -6,7 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { apiClients } from '@/lib/api-client';
+import { apiClients, BASE_URLS } from '@/lib/api-client';
 import { formatCurrency, formatDate } from '@/lib/format';
 import {
   useQuote,
@@ -90,8 +90,16 @@ export default function QuoteDetailPage(): JSX.Element {
   }
 
   async function downloadPdf(): Promise<void> {
-    const base = process.env.NEXT_PUBLIC_DOCUMENT_URL ?? 'http://localhost:3016';
-    const res = await fetch(`${base}/api/v1/documents/quotes/${quote.id}/pdf`);
+    // document-service renders this PDF on POST (documents.routes.ts:113) behind
+    // a permission guard, so the call needs the method and the bearer header the
+    // axios clients add. NEXT_PUBLIC_DOCUMENT_URL is set nowhere at build time,
+    // so BASE_URLS.documents falls back to the same-origin /bff/documents
+    // rewrite; the old localhost:3016 fallback dialled the user's own machine.
+    const token = useAuthStore.getState().accessToken;
+    const res = await fetch(`${BASE_URLS.documents}/documents/quotes/${quote.id}/pdf`, {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
     if (!res.ok) {
       notify.error('PDF download failed');
       return;

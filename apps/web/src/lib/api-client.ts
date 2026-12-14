@@ -80,6 +80,7 @@ export const BASE_URLS: Record<string, string> = {
     process.env.NEXT_PUBLIC_BI_URL ??
     bff('bi', 'http://localhost:3021/api/v1/bi'),
   portal: process.env.NEXT_PUBLIC_PORTAL_URL ?? bff('portal', 'http://localhost:3022'),
+  documents: process.env.NEXT_PUBLIC_DOCUMENT_URL ?? bff('documents', 'http://localhost:3016/api/v1'),
   knowledge: process.env.NEXT_PUBLIC_KNOWLEDGE_URL ?? bff('knowledge', 'http://localhost:3023/api/v1'),
   incentive: process.env.NEXT_PUBLIC_INCENTIVE_URL ?? bff('incentive', 'http://localhost:3024/api/v1'),
   data: process.env.NEXT_PUBLIC_DATA_URL ?? bff('data', 'http://localhost:3015/api/v1'),

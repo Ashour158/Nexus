@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { ServiceDeps, fail, tenantOf } from './types.js';
+import { ServiceDeps, fail, selfOnly, tenantOf } from './types.js';
 import {
   eventsForRecord,
   findConflicts,
@@ -24,9 +24,13 @@ export function registerCalendarRoutes(app: FastifyInstance, deps: ServiceDeps) 
   const { prisma } = deps;
 
   // Events in a window, for the calendar view.
-  app.get('/calendar/events', async (req) => {
+  app.get('/calendar/events', async (req, reply) => {
     const tenantId = tenantOf(req);
     const q = req.query as { from?: string; to?: string; userId?: string };
+    if (q.userId) {
+      const mine = selfOnly(req, reply, q.userId);
+      if (!mine) return reply;
+    }
     const from = parseDate(q.from) ?? new Date(Date.now() - 7 * 86_400_000);
     const to = parseDate(q.to) ?? new Date(Date.now() + 30 * 86_400_000);
     const where: Record<string, unknown> = { tenantId, startsAt: { lt: to }, endsAt: { gt: from } };
@@ -69,12 +73,14 @@ export function registerCalendarRoutes(app: FastifyInstance, deps: ServiceDeps) 
       force?: boolean;
     };
     if (!body.userId || !body.subject) return fail(reply, 400, 'VALIDATION_ERROR', 'userId and subject are required.');
+    const mine = selfOnly(req, reply, body.userId);
+    if (!mine) return reply;
     const startsAt = parseDate(body.startsAt);
     const endsAt = parseDate(body.endsAt);
     if (!startsAt || !endsAt) return fail(reply, 400, 'VALIDATION_ERROR', 'startsAt and endsAt must be ISO timestamps.');
     if (endsAt <= startsAt) return fail(reply, 400, 'VALIDATION_ERROR', 'endsAt must be after startsAt.');
 
-    const conn = await calendarConnFor(deps, tenantId, body.userId);
+    const conn = await calendarConnFor(deps, tenantId, mine);
     if (!conn) return fail(reply, 404, 'NOT_CONNECTED', 'No calendar connection found for this user.');
 
     const attendeeEmails = (body.attendees ?? []).map((a) => a.email);
@@ -176,7 +182,9 @@ export function registerCalendarRoutes(app: FastifyInstance, deps: ServiceDeps) 
     const tenantId = tenantOf(req);
     const body = (req.body ?? {}) as { userId?: string; from?: string; to?: string };
     if (!body.userId) return fail(reply, 400, 'VALIDATION_ERROR', 'userId is required.');
-    const conn = await calendarConnFor(deps, tenantId, body.userId);
+    const mine = selfOnly(req, reply, body.userId);
+    if (!mine) return reply;
+    const conn = await calendarConnFor(deps, tenantId, mine);
     if (!conn) return fail(reply, 404, 'NOT_CONNECTED', 'No calendar connection found for this user.');
     const from = parseDate(body.from) ?? new Date(Date.now() - 7 * 86_400_000);
     const to = parseDate(body.to) ?? new Date(Date.now() + 30 * 86_400_000);

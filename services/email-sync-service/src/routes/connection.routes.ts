@@ -1,13 +1,15 @@
 import type { FastifyInstance } from 'fastify';
-import { ServiceDeps, fail, tenantOf } from './types.js';
+import { ServiceDeps, fail, selfOnly, tenantOf } from './types.js';
 
 /** Mailbox and calendar connection status for the settings screen. */
 export function registerConnectionRoutes(app: FastifyInstance, deps: ServiceDeps) {
   const { prisma } = deps;
 
-  app.get('/connection/:userId', async (req) => {
-    const { userId } = req.params as { userId: string };
-    const conn = await prisma.emailConnection.findUnique({ where: { userId } });
+  app.get('/connection/:userId', async (req, reply) => {
+    const tenantId = tenantOf(req);
+    const userId = selfOnly(req, reply, (req.params as { userId: string }).userId);
+    if (!userId) return reply;
+    const conn = await prisma.emailConnection.findFirst({ where: { tenantId, userId } });
     if (!conn) return { connected: false, provider: null, userId };
     return {
       connected: true,
@@ -18,15 +20,18 @@ export function registerConnectionRoutes(app: FastifyInstance, deps: ServiceDeps
     };
   });
 
-  app.delete('/connection/:userId', async (req) => {
-    const { userId } = req.params as { userId: string };
-    await prisma.emailConnection.deleteMany({ where: { userId } });
+  app.delete('/connection/:userId', async (req, reply) => {
+    const tenantId = tenantOf(req);
+    const userId = selfOnly(req, reply, (req.params as { userId: string }).userId);
+    if (!userId) return reply;
+    await prisma.emailConnection.deleteMany({ where: { tenantId, userId } });
     return { success: true };
   });
 
-  app.get('/calendar/connection/:userId', async (req) => {
+  app.get('/calendar/connection/:userId', async (req, reply) => {
     const tenantId = tenantOf(req);
-    const { userId } = req.params as { userId: string };
+    const userId = selfOnly(req, reply, (req.params as { userId: string }).userId);
+    if (!userId) return reply;
     const conn = await prisma.calendarConnection.findFirst({ where: { tenantId, userId } });
     if (!conn) return { connected: false, provider: null, userId };
     return {
@@ -42,7 +47,8 @@ export function registerConnectionRoutes(app: FastifyInstance, deps: ServiceDeps
 
   app.delete('/calendar/connection/:userId', async (req, reply) => {
     const tenantId = tenantOf(req);
-    const { userId } = req.params as { userId: string };
+    const userId = selfOnly(req, reply, (req.params as { userId: string }).userId);
+    if (!userId) return reply;
     const removed = await prisma.calendarConnection.deleteMany({ where: { tenantId, userId } });
     if (!removed?.count) return fail(reply, 404, 'NOT_CONNECTED', 'No calendar connection found for this user.');
     return { success: true };

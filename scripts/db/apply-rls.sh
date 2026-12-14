@@ -284,6 +284,15 @@ APP_PASSWORD="${NEXUS_APP_DB_PASSWORD:-}"
 # generated fallback: a password this script invented would not be the one the
 # relay sends, so the role would exist, be granted, and still fail to log in.
 RELAY_PASSWORD="${NEXUS_RELAY_DB_PASSWORD:-}"
+SWEEPER_PASSWORD="${NEXUS_SWEEPER_DB_PASSWORD:-}"
+# Same rule as the relay's: no generated fallback. A password this script
+# invented would not be the one the sweeper sends, so the role would exist, hold
+# its grants and still fail to log in - and all five sweeps fail open, so that
+# would be a log line rather than a stopped container.
+if [ "$NEEDS_ROLE" -eq 1 ] && [ -z "$SWEEPER_PASSWORD" ]; then
+  die "NEXUS_SWEEPER_DB_PASSWORD is empty. nexus_sweeper would be created with no password, so every cross-tenant sweep would fail to authenticate: billing's renewal poller, blueprint's SLA poller, comm's two pollers, approval's escalation worker and cadence's step runner all catch it and only log. The deploy passes POSTGRES_SWEEPER_PASSWORD from the environment file; set the same value here."
+fi
+
 if [ "$NEEDS_ROLE" -eq 1 ] && [ -z "$RELAY_PASSWORD" ]; then
   die "NEXUS_RELAY_DB_PASSWORD is empty. nexus_relay would be created with no password, the relay could not log in, and every outbox event would stop. The deploy passes POSTGRES_RELAY_PASSWORD from the environment file; set the same value here."
 fi
@@ -456,6 +465,14 @@ for i in "${!DB_URLS[@]}"; do
     escaped_relay_password="${RELAY_PASSWORD//\'/\'\'}"
     psql_run "$db_url" -c "ALTER ROLE nexus_relay PASSWORD '${escaped_relay_password}'" >/dev/null
     info "nexus_relay password set from the secret source"
+    # The sweeper role is created by INSTALL_ROLE, so it exists in every posture
+    # that installs roles and the ALTER is valid in all of them. That is the
+    # precondition the first attempt at this patch did not have: the role lived
+    # in INSTALL_COMMON, role-only never created it, and the ALTER aborted the
+    # whole run on the first database.
+    escaped_sweeper_password="${SWEEPER_PASSWORD//\'/\'\'}"
+    psql_run "$db_url" -c "ALTER ROLE nexus_sweeper PASSWORD '${escaped_sweeper_password}'" >/dev/null
+    info "nexus_sweeper password set from the secret source"
   fi
 
   if [ "$DRY_RUN" -eq 0 ]; then

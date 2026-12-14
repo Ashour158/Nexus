@@ -70,9 +70,13 @@ require_cmd() {
 }
 
 # ─── Values ──────────────────────────────────────────────────────────────────
+# `unset` is in the list because the compose files use it as the default for a
+# credential that has no safe default, which makes it the value most likely to be
+# copied out of a compose file into a dotenv. A guard that accepts it hands the
+# role a password nobody chose.
 is_placeholder() {
   case "${1:-}" in
-    ""|CHANGE_ME*|REPLACE_ME*|REPLACE_WITH*|REPLACE_*|TODO*|TBD*|*example.com*|*yourcompany*|git-sha-required|release-tag-required|203.0.113.*)
+    ""|unset|UNSET|CHANGE_ME*|REPLACE_ME*|REPLACE_WITH*|REPLACE_*|TODO*|TBD*|*example.com*|*yourcompany*|git-sha-required|release-tag-required|203.0.113.*)
       return 0 ;;
     *) return 1 ;;
   esac

@@ -72,6 +72,51 @@ jobs:
             echo "Applying migrations"
             bash scripts/prod/migrate.sh --create-missing-dbs --env-file /etc/nexus/staging.env
 
+            echo "Installing the tenant isolation posture"
+            # Staging never ran this step. With no posture step the application role is
+            # never created and never given a password, the sweeper role has no credential,
+            # and the only thing between that and a green deploy is a healthcheck that does
+            # not ask the database anything. This step installs the real chain, and it is
+            # allowed to go red for a real reason rather than green for a check that cannot
+            # fail.
+            export NEXUS_ENV_FILE=/etc/nexus/staging.env
+            # shellcheck source=scripts/prod/lib.sh
+            . scripts/prod/lib.sh
+
+            require_cmd psql "the posture step needs psql on the host"
+
+            POSTURE="$(dotenv_value NEXUS_RLS_POSTURE "$NEXUS_ENV_FILE")"
+            POSTURE="${POSTURE:-${NEXUS_RLS_POSTURE:-role-only}}"
+            APP_PW="$(dotenv_value POSTGRES_APP_PASSWORD "$NEXUS_ENV_FILE")"
+            RELAY_PW="$(dotenv_value POSTGRES_RELAY_PASSWORD "$NEXUS_ENV_FILE")"
+            SWEEPER_PW="$(dotenv_value POSTGRES_SWEEPER_PASSWORD "$NEXUS_ENV_FILE")"
+            for pair in "POSTGRES_APP_PASSWORD:$APP_PW" "POSTGRES_RELAY_PASSWORD:$RELAY_PW" "POSTGRES_SWEEPER_PASSWORD:$SWEEPER_PW"; do
+              name="${pair%%:*}"; value="${pair#*:}"
+              if is_placeholder "$value"; then
+                echo "FAIL  $name is not set in $NEXUS_ENV_FILE, so a role this stack needs cannot authenticate; refusing to start" >&2
+                exit 1
+              fi
+            done
+
+            RLS_ARGS=()
+            DB_COUNT=0
+            while IFS= read -r url; do
+              [ -n "$url" ] || continue
+              RLS_ARGS+=(--database "$url")
+              DB_COUNT=$((DB_COUNT + 1))
+            done <<EOF
+            $(nexus_owner_db_urls)
+            EOF
+            if [ "$DB_COUNT" -eq 0 ]; then
+              echo "FAIL  could not derive any database URL from the compose configuration" >&2
+              exit 1
+            fi
+
+            NEXUS_APP_DB_PASSWORD="$APP_PW" \
+            NEXUS_RELAY_DB_PASSWORD="$RELAY_PW" \
+            NEXUS_SWEEPER_DB_PASSWORD="$SWEEPER_PW" \
+              bash scripts/db/apply-rls.sh --posture "$POSTURE" "${RLS_ARGS[@]}"
+
             echo "Starting services"
             NEXUS_ENV_FILE=/etc/nexus/staging.env \
               docker compose -f docker-compose.yml -f docker-compose.prod.yml \

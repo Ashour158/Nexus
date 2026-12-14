@@ -106,6 +106,35 @@ export function useInviteUser() {
   });
 }
 
+export interface SendInvitationInput {
+  email: string;
+  firstName?: string;
+  lastName?: string;
+  roleIds?: string[];
+  expiresInDays?: number;
+}
+
+/**
+ * Sends an organisation invitation (POST /invitations), the canonical invite
+ * path in auth-service: the invitee receives a token link and becomes a user
+ * when they accept it. `useInviteUser` above still creates a user with a
+ * temporary password and is kept for the onboarding flow that expects one.
+ */
+export function useSendInvitation() {
+  const qc = useQueryClient();
+  return useMutation<
+    { id: string; email: string; expiresAt?: string; resent?: boolean },
+    Error,
+    SendInvitationInput
+  >({
+    mutationFn: (data) => apiClients.auth.post('/invitations', data),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: userKeys.all });
+      void qc.invalidateQueries({ queryKey: ['invitations'] });
+    },
+  });
+}
+
 export function useUpdateUser() {
   const qc = useQueryClient();
   return useMutation<

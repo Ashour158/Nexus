@@ -167,6 +167,9 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'knowledge:*',
   ],
   SALES_MANAGER: [
+    // Notifications are per-user, not per-record: every role reads and marks its own.
+    'notifications:read',
+    'notifications:update',
     // Read scope for the core sales objects is bounded to the manager's team.
     // A `:team` read grant still satisfies plain `:read` permission gates
     // (checkPermission treats team as broader than own), and it downgrades the
@@ -206,6 +209,9 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'knowledge:read',
   ],
   SALES_REP: [
+    // Notifications are per-user, not per-record: every role reads and marks its own.
+    'notifications:read',
+    'notifications:update',
     // Read scope for the core sales objects is bounded to records the rep owns.
     // `:own` still opens the plain `:read` permission gate (checkPermission),
     // but narrows list queries to the rep's own rows via resolveRecordScope.
@@ -234,6 +240,9 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'knowledge:read',
   ],
   FINANCE: [
+    // Notifications are per-user, not per-record: every role reads and marks its own.
+    'notifications:read',
+    'notifications:update',
     'invoices:*',
     'billing:*',
     'contracts:*',
@@ -253,6 +262,9 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'knowledge:read',
   ],
   CUSTOMER_SUCCESS: [
+    // Notifications are per-user, not per-record: every role reads and marks its own.
+    'notifications:read',
+    'notifications:update',
     'contacts:read',
     'contacts:update',
     'accounts:read',
@@ -268,6 +280,9 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'knowledge:read',
   ],
   MARKETING: [
+    // Notifications are per-user, not per-record: every role reads and marks its own.
+    'notifications:read',
+    'notifications:update',
     'leads:read',
     'leads:create',
     'leads:update',
@@ -282,6 +297,9 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'knowledge:read',
   ],
   READ_ONLY: [
+    // Notifications are per-user, not per-record: every role reads and marks its own.
+    'notifications:read',
+    'notifications:update',
     'leads:read',
     'contacts:read',
     'accounts:read',

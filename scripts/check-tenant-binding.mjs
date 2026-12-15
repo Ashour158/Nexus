@@ -412,6 +412,50 @@ function a5RawQueries(files) {
   return offenders;
 }
 
+/**
+ * A9: a background loop that queries the database shows no sign of a tenant
+ * binding.
+ *
+ * Why this exists. Every other assertion here reads a request path, a consumer
+ * registration or a client construction. None of them looks at the third place
+ * this fleet reads data: a timer. A poller runs with no tenant in AsyncLocalStorage,
+ * so under RLS every query it makes matches nothing and returns 0 rows without
+ * raising. The service reports healthy and the work never happens - and because the
+ * loop is usually wrapped in a `catch`, nothing anywhere says so. incentive's
+ * leaderboard worker, reporting's snapshot job and workflow's six pollers were all
+ * found this way, and two of the three were inside services already called
+ * converted.
+ *
+ * WHAT IT MEASURES, AND WHAT IT DOES NOT. It reads module text. A loop file either
+ * mentions one of the binding markers below or it does not. A file that binds the
+ * tenant one call deeper, behind a helper, will be reported even though it is
+ * correct: on the first pass this flagged activities' and crm's pollers, which both
+ * bind through `runCrossTenant` and a sweeper parameter. That is why the markers
+ * include those forms, and why the message says "shows no sign of a binding" rather
+ * than "is broken". Read it as a prompt to look at the file, never as a verdict.
+ *
+ * WHERE IT APPLIES. To services the gate counts as converted, where it is a
+ * failure: a conversion that leaves a timer reading nothing is not a conversion.
+ * For allowlisted services it is printed as an observation only, because those
+ * services already fail on their own assertions and this one cannot tell a real
+ * gap from a binding it cannot see.
+ */
+const LOOP_START = /\bsetInterval\s*\(|\bstart[A-Za-z]*(Poller|Scanner|Scheduler|Worker|Trigger)\s*\(/;
+const MODEL_QUERY = /\b[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*\.(findMany|findFirst|findUnique|findFirstOrThrow|findUniqueOrThrow|create|createMany|update|updateMany|upsert|delete|deleteMany|count|aggregate|groupBy)\s*\(|\$queryRaw|\$executeRaw/;
+const TENANT_BINDING_MARK = /nexus_active_tenants|createCrossTenantClient|runInTenantScope|enterTenantScope|runCrossTenant|forEachTenant|withTenant|createTenantScopedClient/;
+
+function a9LoopBinding(files) {
+  const offenders = [];
+  for (const file of files) {
+    const source = codeOnly(readFileSync(file, 'utf8'));
+    if (!LOOP_START.test(source)) continue;
+    if (!MODEL_QUERY.test(source)) continue;
+    if (TENANT_BINDING_MARK.test(source)) continue;
+    offenders.push(relative(ROOT, file));
+  }
+  return offenders;
+}
+
 function census(service) {
   const files = sourceFiles(service);
   const seeding = a3Seeding(service);
@@ -426,6 +470,7 @@ function census(service) {
     a8: a8ConsumerTenantSource(files),
     a5: a5RawQueries(files),
     a6: a6Wrapped(files),
+    a9: a9LoopBinding(files),
     markers: markers(files),
   };
 }
@@ -576,7 +621,15 @@ for (const result of results) {
     continue;
   }
   if (violations.length === 0) {
-    converted.push(result.service);
+    // A converted service must not leave a timer that reads nothing. This is the
+    // one place the assertions above cannot see, so it is checked here rather than
+    // folded into them.
+    for (const file of result.a9) {
+      problems.push(
+        `${result.service}: A9 a background loop queries the database with no sign of a tenant binding (${file})`
+      );
+    }
+    if (result.a9.length === 0) converted.push(result.service);
     continue;
   }
   for (const [id, description, file] of violations) {

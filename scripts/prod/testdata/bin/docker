@@ -17,7 +17,22 @@ for a in "$@"; do
 done
 case "$sub" in
   config)
-    cat <<'CFG'
+    # `config --format json` is what scripts/prod/lib.sh reads: nexus_owner_db_urls parses it with
+    # jq and cross-checks the parse against a plain text scan of the same document. A YAML answer
+    # made that parse return nothing, which the smoke test correctly reported as "the compose
+    # configuration contains no postgres URL" - the stub was stale, not the smoke test.
+    case " $* " in
+      *" --format json "*|*" --format=json "*)
+        cat <<'JSON'
+{"services": {
+  "auth-service":     {"environment": {"DATABASE_URL": "postgresql://nexus:pw@postgres:5432/nexus_auth"}},
+  "crm-service":      {"environment": {"DATABASE_URL": "postgresql://nexus:pw@postgres:5432/nexus_crm"}},
+  "metadata-service": {"environment": {"DATABASE_URL": "postgresql://nexus:pw@postgres:5432/nexus_metadata"}}
+}}
+JSON
+        ;;
+      *)
+        cat <<'CFG'
 services:
   auth-service:
     environment:
@@ -29,13 +44,32 @@ services:
     environment:
       DATABASE_URL: postgresql://nexus:pw@postgres:5432/nexus_metadata
 CFG
+        ;;
+    esac
     ;;
   exec)
+    # The last argument is the SQL (`psql ... -tAc "<sql>"`). The three queries the smoke test
+    # makes today: the tenant_isolation policy names (claim 2's whole question), the liveness probe,
+    # and the application role's SUPERUSER/BYPASSRLS flags.
     sql=""
     for a in "$@"; do sql="$a"; done
     case "$sql" in
-      *relrowsecurity*) echo "${STUB_RLS_TABLES:-0}" ;;
-      *rolsuper*) echo "nexus t" ;;
+      *pg_policies*|*tenant_isolation*)
+        # STUB_RLS_TABLES=N answers N policy-bearing tables, so case 4 can prove claim 2 is
+        # REFUTED rather than reinterpreted. Unset means "no policy anywhere", which is the
+        # configuration claim 2 is about.
+        n="${STUB_RLS_TABLES:-0}"
+        names=""
+        i=1
+        while [ "$i" -le "$n" ] 2>/dev/null; do names="$names StubPolicyTable$i"; i=$((i + 1)); done
+        echo "$names"
+        ;;
+      *pg_roles*|*rolbypassrls*)
+        echo "nexus_app f f"
+        ;;
+      "select 1")
+        echo "1"
+        ;;
       *) echo "" ;;
     esac
     ;;

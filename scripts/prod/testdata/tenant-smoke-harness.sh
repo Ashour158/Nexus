@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Seven-case harness for scripts/prod/tenant-smoke.sh.
+# Eight-case harness for scripts/prod/tenant-smoke.sh.
 #
 # WHY THIS EXISTS
 # The smoke test is what tells a deploy whether the release works and whether the

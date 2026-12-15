@@ -595,6 +595,10 @@ model Invoice {
   order          SalesOrder?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
   quoteId        String?
   invoiceNumber  String
+  // The billing-service invoice this AR document was issued for, when it came from a
+  // subscription period. Partial unique per tenant so one billing invoice cannot be
+  // issued twice here.
+  externalInvoiceId String?
   status         InvoiceStatus @default(DRAFT)
   currency       String        @default("USD")
   subtotal       Decimal       @db.Decimal(18, 2)
@@ -661,8 +665,14 @@ enum InvoiceStatus {
 model Payment {
   id            String        @id @default(cuid())
   tenantId      String
-  invoiceId     String
-  invoice       Invoice       @relation(fields: [invoiceId], references: [id])
+  // Nullable on purpose: money can arrive before the AR invoice exists (a Stripe
+  // subscription charge happens on Stripe's schedule, not ours). A payment with no
+  // invoice yet is unapplied cash - an accounting state, not a manual step - and it
+  // attaches when the invoice it belongs to lands. The partial unique on
+  // (tenantId, gatewayRef) is what keeps a redelivered event from recording it twice
+  // while it is unapplied.
+  invoiceId     String?
+  invoice       Invoice?      @relation(fields: [invoiceId], references: [id])
   amount        Decimal       @db.Decimal(18, 2)
   currency      String        @default("USD")
   method        PaymentMethod

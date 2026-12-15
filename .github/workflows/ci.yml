@@ -662,6 +662,12 @@ jobs:
       # it to 300 generated credentials.
       - name: Prod script tests (generated credentials satisfy the password policy)
         run: bash scripts/prod/__tests__/secrets-init-password.test.sh
+      # The rollback record is what an operator trusts at three in the morning. It
+      # said "snapshot taken" on a first deploy that had nothing to snapshot, while
+      # the evidence record beside it said skipped. Both now read one parse of the
+      # snapshot outcome, and this asserts they agree.
+      - name: Prod script tests (the release record agrees with the evidence)
+        run: bash scripts/prod/__tests__/deploy-record-snapshot.test.sh
       # The internal-call gate lives here rather than in its own workflow. A
       # separate job cannot be added to main's required checks without repo-owner
       # admin the connected account does not have, so as a job of its own it was

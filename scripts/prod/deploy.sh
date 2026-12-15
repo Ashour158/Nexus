@@ -240,6 +240,22 @@ on_failure() {
   exit 1
 }
 
+# The snapshot outcome, parsed once, from the record the snapshot step itself wrote.
+# write_evidence() puts it in the evidence JSON and the record step hands the same
+# values to rollback.sh, so the release line an operator reads at three in the
+# morning cannot disagree with the record beside it. It used to be derived twice:
+# the JSON from SNAPSHOT_RECORD, and the release line from SKIP_BACKUP, which
+# defaulted to "taken" and made a first deploy that skipped the snapshot claim one.
+snapshot_outcome() {
+  case "${SNAPSHOT_RECORD:-}" in
+    taken:*)   SNAPSHOT_STATUS=taken;       SNAPSHOT_REASON="";                                     SNAPSHOT_ARTIFACT="${SNAPSHOT_RECORD#taken: }" ;;
+    skipped:*) SNAPSHOT_STATUS=skipped;     SNAPSHOT_REASON="${SNAPSHOT_RECORD#skipped: }";         SNAPSHOT_ARTIFACT="" ;;
+    failed:*)  SNAPSHOT_STATUS=failed;      SNAPSHOT_REASON="${SNAPSHOT_RECORD#failed: }";          SNAPSHOT_ARTIFACT="" ;;
+    "")        SNAPSHOT_STATUS=not_reached; SNAPSHOT_REASON="the snapshot step was never entered";  SNAPSHOT_ARTIFACT="" ;;
+    *)         SNAPSHOT_STATUS=unknown;     SNAPSHOT_REASON="$SNAPSHOT_RECORD";                     SNAPSHOT_ARTIFACT="" ;;
+  esac
+}
+
 write_evidence() {
   local status="$1" stage="$2"
   # Returns non-zero when the record could not be written. The failure path calls
@@ -258,15 +274,9 @@ write_evidence() {
   images_json="$(nexus_compose config --images 2>/dev/null | sort -u | jq -R . 2>/dev/null | jq -s . 2>/dev/null)"
   printf '%s' "$images_json" | jq -e 'type == "array"' >/dev/null 2>&1 || images_json='[]'
 
-  local snap_status snap_reason snap_artifact snapshot_json
-  case "${SNAPSHOT_RECORD:-}" in
-    taken:*)   snap_status=taken;   snap_reason="";                                   snap_artifact="${SNAPSHOT_RECORD#taken: }" ;;
-    skipped:*) snap_status=skipped; snap_reason="${SNAPSHOT_RECORD#skipped: }";       snap_artifact="" ;;
-    failed:*)  snap_status=failed;    snap_reason="${SNAPSHOT_RECORD#failed: }";         snap_artifact="" ;;
-    "")        snap_status=not_reached; snap_reason="the snapshot step was never entered"; snap_artifact="" ;;
-    *)         snap_status=unknown; snap_reason="$SNAPSHOT_RECORD";                   snap_artifact="" ;;
-  esac
-  snapshot_json="$(jq -n --arg s "$snap_status" --arg r "$snap_reason" --arg a "$snap_artifact" \
+  local snapshot_json
+  snapshot_outcome
+  snapshot_json="$(jq -n --arg s "$SNAPSHOT_STATUS" --arg r "$SNAPSHOT_REASON" --arg a "$SNAPSHOT_ARTIFACT" \
     '{status:$s, reason:$r, artifact:$a}')"
   jq -n \
     --arg id "$DEPLOY_ID" \
@@ -659,8 +669,10 @@ step "recording the release as known-good"
 # --skip-migrations used to be identical, in the state file rollback reads, to a
 # fully migrated one, so the next operator had no way to know the schema under a
 # known-good release had not been brought forward by the deploy that recorded it.
+snapshot_outcome
 if ! IMAGE_TAG="$TAG" GIT_SHA="$GIT_SHA" BUILT_AT="$DEPLOY_STARTED" \
      SKIP_MIGRATIONS="$SKIP_MIGRATIONS" SKIP_BACKUP="$SKIP_BACKUP" \
+     SNAPSHOT_STATUS="$SNAPSHOT_STATUS" SNAPSHOT_REASON="$SNAPSHOT_REASON" \
      NEXUS_DIR="$REPO_ROOT" NEXUS_STATE_FILE="$STATE_FILE" \
      REGISTRY="$(dotenv_value REGISTRY "$NEXUS_ENV_FILE" || true)" \
      GHCR_OWNER="$(dotenv_value GHCR_OWNER "$NEXUS_ENV_FILE" || true)" \

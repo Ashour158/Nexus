@@ -68,9 +68,19 @@ record_good() {
   # release recorded after --skip-migrations was byte-identical, in the file
   # rollback reads, to one whose schema the deploy had brought forward.
   migrations="applied"
-  snapshot="taken"
   if [ "${SKIP_MIGRATIONS:-0}" = "1" ]; then migrations="skipped"; fi
-  if [ "${SKIP_BACKUP:-0}" = "1" ]; then snapshot="skipped"; fi
+  # The snapshot outcome comes from the deploy, which parsed it once out of the
+  # record the snapshot step wrote - the same object the evidence JSON carries.
+  # This used to be derived here instead, from SKIP_BACKUP, defaulting to "taken":
+  # a first deploy that found nothing to snapshot recorded "snapshot taken", and
+  # the rollback record is what an operator trusts at three in the morning. The
+  # fallback stays for a caller that passes neither, and it says it does not know
+  # rather than guessing.
+  snapshot="${SNAPSHOT_STATUS:-}"
+  snapshot_reason="${SNAPSHOT_REASON:-}"
+  if [ -z "$snapshot" ]; then
+    if [ "${SKIP_BACKUP:-0}" = "1" ]; then snapshot="skipped"; snapshot_reason="--skip-backup"; else snapshot="unknown"; snapshot_reason="the caller passed no snapshot outcome"; fi
+  fi
 
   if [ -z "$tag" ] && [ -z "$commit" ]; then
     echo "❌ Refusing to record a release without IMAGE_TAG or GIT_SHA." >&2
@@ -112,6 +122,7 @@ record_good() {
     printf 'GHCR_OWNER=%s\n' "$owner"
     printf 'MIGRATIONS=%s\n' "$migrations"
     printf 'SNAPSHOT=%s\n' "$snapshot"
+    printf 'SNAPSHOT_REASON=%s\n' "$snapshot_reason"
     printf 'RECORDED_AT=%s\n' "$recorded_at"
   } > "$tmp_state"
   mv "$tmp_state" "$STATE_FILE"
@@ -119,7 +130,16 @@ record_good() {
 
   printf '%s\t%s/%s\t%s\t%s\t%s\tmigrations=%s\tsnapshot=%s\n' \
     "$recorded_at" "$registry" "$owner" "$tag" "$commit" "$built_at" "$migrations" "$snapshot" >> "$RELEASES_FILE"
-  echo "✅ Recorded known-good deploy $registry/$owner:$tag at $recorded_at (migrations $migrations, snapshot $snapshot)"
+  # In words an operator can act on, not a bare status word: "snapshot taken" and
+  # "no snapshot" are the difference between a rollback that can restore data and
+  # one that cannot.
+  snapshot_words="no snapshot: ${snapshot_reason:-outcome unknown}"
+  case "$snapshot" in
+    taken)   snapshot_words="snapshot taken" ;;
+    skipped) snapshot_words="no snapshot: ${snapshot_reason:-skipped}" ;;
+    failed)  snapshot_words="snapshot FAILED: ${snapshot_reason:-no reason recorded}" ;;
+  esac
+  echo "✅ Recorded known-good deploy $registry/$owner:$tag at $recorded_at (migrations $migrations, $snapshot_words)"
 }
 
 if [ "${1:-}" = "record" ]; then

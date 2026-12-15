@@ -36,6 +36,17 @@ on:
         required: false
         default: '900'
         type: string
+      migration_timeout_seconds:
+        description: >-
+          Bound in seconds on the migration phase, which is the longest phase before
+          the watch and the one with no other deadline. 0 is the default and means
+          what the script already does: whatever is left of the gate's 3300s budget
+          after reserving the up and watch windows, about 1800s on a fresh run. Set
+          it only to give a slow host more room, because the failure names the bound
+          it was given and the last service that completed.
+        required: false
+        default: '0'
+        type: string
       rls_posture:
         description: >-
           Tenant-isolation posture to install before the stack starts. role-only is
@@ -51,6 +62,10 @@ on:
           - policies
       auth_tenant_smoke:
         description: 'Also prove local password login and tenant-scoped CRM reads (not Keycloak SSO)'
+        type: boolean
+        default: false
+      deal_timeline_smoke:
+        description: 'Also prove deal creation reaches the timeline through the live broker'
         type: boolean
         default: false
 
@@ -114,6 +129,7 @@ jobs:
             printf 'tag=%s\n' "$tag"
             printf 'owner=%s\n' "$owner"
             printf 'timeout=%s\n' '${{ inputs.timeout_seconds }}'
+            printf 'migration_timeout=%s\n' '${{ inputs.migration_timeout_seconds }}'
           } >> "$GITHUB_OUTPUT"
 
       # 34 images plus 50 containers do not fit on a stock runner's free space.
@@ -149,8 +165,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Set up Node for the optional auth tenant smoke
-        if: ${{ inputs.auth_tenant_smoke }}
+      # One Node install for both optional stages: either flag runs a .mjs
+      # script against the live stack, so the runtime requirement is the same.
+      - name: Set up Node for the optional smoke stages
+        if: ${{ inputs.auth_tenant_smoke || inputs.deal_timeline_smoke }}
         uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -162,6 +180,7 @@ jobs:
           GHCR_OWNER: ${{ steps.rel.outputs.owner }}
           REGISTRY: ghcr.io
           AUTH_TENANT_SMOKE: ${{ inputs.auth_tenant_smoke }}
+          DEAL_TIMELINE_SMOKE: ${{ inputs.deal_timeline_smoke }}
           GIT_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           # role-only is the posture in which the product works and every service
           # can authenticate as nexus_app. It is not a claim about row-level
@@ -182,11 +201,14 @@ jobs:
           set -uo pipefail
           mkdir -p .gate-logs
           timeout_arg="${{ steps.rel.outputs.timeout }}"
-          auth_smoke_args=()
-          if [ "$AUTH_TENANT_SMOKE" = true ]; then auth_smoke_args+=(--auth-tenant-smoke); fi
-          bash scripts/ci/cold-start-gate.sh "${auth_smoke_args[@]}" \
+          migration_timeout_arg="${{ steps.rel.outputs.migration_timeout }}"
+          smoke_args=()
+          if [ "$AUTH_TENANT_SMOKE" = true ]; then smoke_args+=(--auth-tenant-smoke); fi
+          if [ "$DEAL_TIMELINE_SMOKE" = true ]; then smoke_args+=(--deal-timeline-smoke); fi
+          bash scripts/ci/cold-start-gate.sh "${smoke_args[@]}" \
             --tag "$IMAGE_TAG" \
             --timeout "${timeout_arg:-900}" \
+            --migration-timeout "${migration_timeout_arg:-0}" \
             2>&1 | tee .gate-logs/cold-start.log
           rc="${PIPESTATUS[0]}"
           exit "$rc"
@@ -200,6 +222,18 @@ jobs:
           # assert the stage's own line is in the log instead of trusting the wiring.
           if ! grep -q '== auth tenant smoke:' .gate-logs/cold-start.log; then
             echo "auth_tenant_smoke was requested but the gate log has no auth tenant smoke stage" >&2
+            exit 1
+          fi
+
+      - name: Require the deal timeline smoke stage to have run
+        if: ${{ inputs.deal_timeline_smoke }}
+        run: |
+          set -euo pipefail
+          # The same assertion for the other optional stage: a flag that was set
+          # must leave its own stage line in the log, so a run cannot be green on
+          # the strength of the other stage having run.
+          if ! grep -q '== deal timeline smoke:' .gate-logs/cold-start.log; then
+            echo "deal_timeline_smoke was requested but the gate log has no deal timeline smoke stage" >&2
             exit 1
           fi
 

@@ -54,7 +54,8 @@
 #   scripts/ci/cold-start-gate.sh                 # pull the current tag's images
 #   scripts/ci/cold-start-gate.sh --check-config  # render only; do not pull or start anything
 #   scripts/ci/cold-start-gate.sh --images build  # build them on this host
-#   scripts/ci/cold-start-gate.sh --auth-tenant-smoke # prove password login and tenant-scoped API reads
+#   scripts/ci/cold-start-gate.sh --auth-tenant-smoke    # prove password login and tenant-scoped API reads
+#   scripts/ci/cold-start-gate.sh --deal-timeline-smoke  # prove one deal creation reaches its timeline
 #   scripts/ci/cold-start-gate.sh --keep          # leave the stack up to look at
 #   scripts/ci/cold-start-gate.sh --skip-setup    # the stack is already migrated
 #   scripts/ci/cold-start-gate.sh --timeout 900 --poll-interval 5
@@ -89,12 +90,22 @@ KEEP=0
 SKIP_SETUP=0
 CHECK_CONFIG=0
 AUTH_TENANT_SMOKE=0
+DEAL_TIMELINE_SMOKE=0
 ONLY=""
 PROJECT="${COLD_START_PROJECT:-nexus-coldstart}"
 ENV_FILE=""
 TAG="${IMAGE_TAG:-}"
+# The posture this run installed, which decides what each cross-tenant sweep is
+# required to print. It is assigned again in the setup phase; it also has to exist
+# before the watch loop, because the sweeper stage runs on the green path even
+# with --skip-setup, and an unbound POSTURE there made the stage die under `set -u`
+# before it could judge anything.
+POSTURE="${NEXUS_RLS_POSTURE:-role-only}"
 
-usage() { sed -n '2,61p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+# The header above is the help text. It used to be a fixed line range, which
+# silently dropped the last lines of help the first time a flag was added to it;
+# this prints the leading comment block instead, whatever its length.
+usage() { awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "${BASH_SOURCE[0]}"; }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -112,6 +123,7 @@ while [ "$#" -gt 0 ]; do
     --env-file) ENV_FILE="${2:-}"; shift 2 ;;
     --keep) KEEP=1; shift ;;
     --auth-tenant-smoke) AUTH_TENANT_SMOKE=1; shift ;;
+    --deal-timeline-smoke) DEAL_TIMELINE_SMOKE=1; shift ;;
     --skip-setup) SKIP_SETUP=1; shift ;;
     --check-config) CHECK_CONFIG=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -126,10 +138,13 @@ for c in docker jq psql openssl; do
   command -v "$c" >/dev/null 2>&1 || die "the cold-start gate needs '$c' on PATH" 2
 done
 docker compose version >/dev/null 2>&1 || die "docker compose v2 is required" 2
-if [ "$AUTH_TENANT_SMOKE" -eq 1 ]; then
+smoke_flags=""
+[ "$AUTH_TENANT_SMOKE" -eq 1 ] && smoke_flags="--auth-tenant-smoke"
+[ "$DEAL_TIMELINE_SMOKE" -eq 1 ] && smoke_flags="${smoke_flags:+$smoke_flags, }--deal-timeline-smoke"
+if [ -n "$smoke_flags" ]; then
   [ "$SKIP_SETUP" -eq 0 ] && [ "$CHECK_CONFIG" -eq 0 ] && [ -z "$ONLY" ] \
-    || die "--auth-tenant-smoke requires a full, freshly set up stack" 2
-  command -v node >/dev/null 2>&1 || die "--auth-tenant-smoke needs Node.js 22" 2
+    || die "the requested smoke stage requires a full, freshly set up stack ($smoke_flags)" 2
+  command -v node >/dev/null 2>&1 || die "the requested smoke stage needs Node.js 22 ($smoke_flags)" 2
 fi
 
 # A project of its own, so this can never start against the stack that is
@@ -435,6 +450,32 @@ record_gated_commit() {
 
 record_images
 
+# ─── port holders ───────────────────────────────────────────────────────────
+# A bind failure was the one red this gate could not name. On 2026-12-15 caddy
+# failed with "failed to bind host port 0.0.0.0:443/tcp: address already in use",
+# the gate watched a container that stayed in "created" for 900s, and the artifact
+# held nothing that said who held the port: docker ps listed only this project's
+# containers and nothing captured a host listener. A gate that cannot name what
+# stopped it is a rumour, so this writes both views before the start and again
+# when the start fails. It costs one ss and one docker ps, and it never changes a
+# verdict.
+port_holders() {
+  local why="$1"
+  {
+    printf '=== host listeners (%s) ===\n' "$why"
+    if command -v ss >/dev/null 2>&1; then
+      ss -lntp 2>&1 || true
+    elif command -v netstat >/dev/null 2>&1; then
+      netstat -lntp 2>&1 || true
+    else
+      printf 'neither ss nor netstat is installed\n'
+    fi
+    printf '\n=== containers publishing a host port (%s) ===\n' "$why"
+    docker ps -a --format 'table {{.ID}}\t{{.Names}}\t{{.Ports}}\t{{.Status}}' 2>&1 || true
+    printf '\n'
+  } >&2
+}
+
 # ─── 7. start ───────────────────────────────────────────────────────────────
 step "starting the stack"
 TOUCHED=1
@@ -442,11 +483,14 @@ UP_STARTED="$(date +%s)"
 # timeout needs a program, not a shell function, so the compose call is re-made in
 # a subshell that sources the same lib.sh. Every value it reads is exported above,
 # so the subshell starts the same project with the same tag.
+port_holders "before compose up"
 if ! timeout "$UP_TIMEOUT" bash -c 'cd "$1" && . scripts/prod/lib.sh && nexus_compose up -d --remove-orphans' _ "$REPO_ROOT" >&2; then
   # compose waits for service_healthy dependencies during up, so a timeout here
   # is usually a datastore that never became healthy. Do not exit: the watch
   # below is what names the container and the healthcheck, and that is the useful
-  # output even when up itself gave up.
+  # output even when up itself gave up. The listeners are written again here
+  # because a bind failure leaves its only trace in the compose output above.
+  port_holders "after compose up failed"
   warn "docker compose up did not return cleanly within ${UP_TIMEOUT}s; watching the containers it did create"
 fi
 ok "start returned after $(( $(date +%s) - UP_STARTED ))s; watching"
@@ -685,6 +729,14 @@ while :; do
         crm_bind="$(nexus_compose port crm-service 3001)" || die "could not resolve the CRM service port" 1
         NEXUS_AUTH_SMOKE_DISPOSABLE=1 NEXUS_AUTH_SMOKE_AUTH_URL="http://$auth_bind" \
           NEXUS_AUTH_SMOKE_CRM_URL="http://$crm_bind" node "$HERE/auth-tenant-smoke.mjs" || exit 1
+      fi
+      if [ "$DEAL_TIMELINE_SMOKE" -eq 1 ]; then
+        step "deal timeline smoke: deal -> outbox -> Kafka -> timeline"
+        # Resolve the ports from this project's containers, not another stack.
+        auth_bind="$(nexus_compose port auth-service 3000)" || die "could not resolve the auth service port" 1
+        crm_bind="$(nexus_compose port crm-service 3001)" || die "could not resolve the CRM service port" 1
+        NEXUS_DEAL_SMOKE_DISPOSABLE=1 NEXUS_DEAL_SMOKE_AUTH_URL="http://$auth_bind" \
+          NEXUS_DEAL_SMOKE_CRM_URL="http://$crm_bind" node "$HERE/deal-created-timeline-smoke.mjs" || exit 1
       fi
       exit 0
     fi

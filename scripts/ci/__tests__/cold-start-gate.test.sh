@@ -28,6 +28,20 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 fails=0
 
+# --- what a sweep prints ----------------------------------------------------
+# The green path ends with the sweeper-posture stage, which reads each sweep's
+# startup line out of its container log and refuses the run when one printed
+# neither of its two lines. A fake stack that prints nothing there makes green
+# unreachable, so the fake prints the line the real service prints under the
+# posture that was installed. The pairs are read out of
+# scripts/prod/sweeper-lines.sh - the same table the gate asserts against - so
+# the fake cannot drift from the expectation it is standing in for.
+SWEEPS_TABLE="$TMP/sweeps.tsv"
+awk -F'|' '/^[a-z][a-z-]*-service\|/ { printf "%s\t%s\t%s\t%s\n", $1, $2, $3, $4 }' \
+  "$REPO/scripts/prod/sweeper-lines.sh" > "$SWEEPS_TABLE"
+[ -s "$SWEEPS_TABLE" ] \
+  || { echo "FAIL: could not read the sweeper table from scripts/prod/sweeper-lines.sh" >&2; exit 1; }
+
 # ─── the fake docker ────────────────────────────────────────────────────────
 # States are a file of one JSON object per poll:
 #   {"postgres":["running","healthy",0,0], "outbox-relay":["restarting","",3,1]}
@@ -110,7 +124,7 @@ SUB=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -f|--env-file|--profile) shift 2 ;;
-    version|config|ps|up|pull|build|logs|down) SUB="$1"; shift; break ;;
+    version|config|ps|up|pull|build|logs|down|exec) SUB="$1"; shift; break ;;
     *) shift ;;
   esac
 done
@@ -148,7 +162,40 @@ case "$SUB" in
     ;;
   pull|build|down) exit 0 ;;
   logs)
+    # The last non-flag argument is the service. A sweep prints exactly one of two
+    # lines at startup: its positive line when the per-table sweeper grants exist,
+    # its named not-started line when they do not. Ticket's positive line is
+    # correct in every posture, which is what the `any` row in the table means. A
+    # scenario that writes silent_<service> models the failure that stage exists
+    # for: a sweep that could not reach its rows and died without saying so.
+    svc=""
+    for a in "$@"; do case "$a" in -*) continue ;; *) svc="$a" ;; esac; done
+    row=""
+    if [ -n "$svc" ] && [ -f "${FAKE_SWEEPS:-/dev/null}" ]; then
+      row="$(awk -F'\t' -v s="$svc" '$1 == s { print; exit }' "$FAKE_SWEEPS")"
+    fi
+    if [ -n "$row" ]; then
+      positive="$(printf '%s' "$row" | cut -f2)"
+      notstarted="$(printf '%s' "$row" | cut -f3)"
+      applies="$(printf '%s' "$row" | cut -f4)"
+      case "${NEXUS_RLS_POSTURE:-role-only}" in
+        policies|enforced) line="$positive" ;;
+        *) line="$notstarted" ;;
+      esac
+      [ "$applies" = "any" ] && line="$positive"
+      [ -f "$DIR/silent_$svc" ] && line="sweep thread exited before it reported anything"
+      [ -f "$DIR/positive_$svc" ] && line="$positive"
+      printf '%s\n' "$line"
+      exit 0
+    fi
     printf 'fake log line for %s\n' "$*" ;;
+
+  exec)
+    # The /bff probes run node inside the web container and read back one verdict
+    # line. A stack whose rewrites work answers with the service's own error
+    # envelope and no session; a scenario that writes bff_missing models the
+    # rewrite that is gone, which the browser sees as Next's own HTML 404.
+    if [ -f "$DIR/bff_missing" ]; then printf 'HTML 404\n'; else printf 'ENVELOPE 404\n'; fi ;;
   *) echo "fake docker: unsupported subcommand $SUB" >&2; exit 2 ;;
 esac
 SHIM
@@ -170,6 +217,7 @@ run_gate() { # <scenario-dir> [--with-setup] <extra args...>
   if [ "${1:-}" = "--with-setup" ]; then shift; else args+=(--skip-setup); fi
   local out rc=0
   out="$(FAKE_DOCKER_DIR="$dir" PATH="$TMP/bin:$PATH" \
+    FAKE_SWEEPS="$SWEEPS_TABLE" \
     COLD_START_PROJECT="nexus-coldstart-test" \
     bash "$GATE" "${args[@]}" "$@" 2>&1)" || rc=$?
   # The verdict text is the deliverable, so keep it when asked for: a red that
@@ -263,6 +311,8 @@ rc=0; out="$(run_gate "$dir")" || rc=$?
 polls="$(cat "$dir/poll" 2>/dev/null || echo 0)"
 if [ "$rc" -eq 0 ] \
    && printf '%s' "$out" | grep -q 'every healthcheck healthy, no restarts' \
+   && printf '%s' "$out" | grep -q 'each sweep must print its not-started line' \
+   && printf '%s' "$out" | grep -q 'portal download, anonymous: reached the service' \
    && [ "${polls:-0}" -ge 2 ]; then
   echo "ok   clean stack -> green after $polls polls (two clean polls required)"
 else
@@ -334,6 +384,58 @@ if [ "$rc" -eq 1 ] \
   echo "ok   fatal sorts after a starting service -> red names keycloak, and both fatal containers get a diagnosis"
 else
   echo "FAIL case 8: rc=$rc"
+  printf '%s\n' "$out" | sed 's/^/     /'
+  fails=$((fails + 1))
+fi
+
+# --- case 9: a sweep that printed neither line is a red, and it is named ----
+# The posture stage exists for the failure that hid five dead workers behind nine
+# green gates: a sweep that could not reach its rows and said nothing about it.
+# The fake stack is the only place that state can be produced on demand, so it is
+# asserted here rather than left to the first real regression.
+dir="$(scenario sweep-silent '{"postgres":["running","healthy",0,0],"redis":["running","healthy",0,0],"kafka":["running","healthy",0,0],"outbox-relay":["running","healthy",0,0],"audit-consumer":["running","healthy",0,0],"web":["running","healthy",0,0]}')"
+: > "$dir/silent_billing-service"
+rc=0; out="$(run_gate "$dir")" || rc=$?
+if [ "$rc" -eq 1 ] \
+   && printf '%s' "$out" | grep -q 'billing-service printed neither its positive nor its not-started line' \
+   && printf '%s' "$out" | grep -q 'sweeper posture (each sweep names its state)'; then
+  echo "ok   a sweep that printed neither line -> red naming billing-service"
+else
+  echo "FAIL case 9: rc=$rc"
+  printf '%s\n' "$out" | sed 's/^/     /'
+  fails=$((fails + 1))
+fi
+
+# --- case 10: a /bff path that no longer reaches its service is a red ------
+# The rewrite check is what catches the portal Download PDF link and the quote PDF
+# fetch pointed at localhost. A fake stack that only ever answers ENVELOPE would
+# make that check untestable, so the fake models the missing rewrite too and this
+# case holds the red to naming it.
+dir="$(scenario bff-rewrite-missing '{"postgres":["running","healthy",0,0],"redis":["running","healthy",0,0],"kafka":["running","healthy",0,0],"outbox-relay":["running","healthy",0,0],"audit-consumer":["running","healthy",0,0],"web":["running","healthy",0,0]}')"
+: > "$dir/bff_missing"
+rc=0; out="$(run_gate "$dir")" || rc=$?
+if [ "$rc" -eq 1 ] \
+   && printf '%s' "$out" | grep -q 'answered with its own HTML 404, so the /bff rewrite that should reach the service is missing'; then
+  echo "ok   a /bff path that returns the web origin's HTML -> red naming the missing rewrite"
+else
+  echo "FAIL case 10: rc=$rc"
+  printf '%s\n' "$out" | sed 's/^/     /'
+  fails=$((fails + 1))
+fi
+
+# --- case 11: a sweep that prints the wrong line for the posture is a red ----
+# The stage has two verdicts: neither line, and the line that belongs to a
+# different posture. A sweep that reports its positive line under role-only is
+# claiming cross-tenant access that was never installed, which is the same lie in
+# the other direction.
+dir="$(scenario sweep-wrong-line '{"postgres":["running","healthy",0,0],"redis":["running","healthy",0,0],"kafka":["running","healthy",0,0],"outbox-relay":["running","healthy",0,0],"audit-consumer":["running","healthy",0,0],"web":["running","healthy",0,0]}')"
+: > "$dir/positive_billing-service"
+rc=0; out="$(run_gate "$dir")" || rc=$?
+if [ "$rc" -eq 1 ] \
+   && printf '%s' "$out" | grep -q 'billing-service printed its not-started-wrong line under posture role-only'; then
+  echo "ok   a sweep that prints the other posture's line -> red naming billing-service"
+else
+  echo "FAIL case 11: rc=$rc"
   printf '%s\n' "$out" | sed 's/^/     /'
   fails=$((fails + 1))
 fi

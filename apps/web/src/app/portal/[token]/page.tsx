@@ -1,7 +1,26 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import { formatCurrency, formatDate } from '@/lib/format';
+import { directionFor } from '@/i18n/config';
 import { QuoteDecision } from './quote-decision';
+
+/**
+ * The portal's copy is English, so its direction and its formatting are English
+ * too, and both are read from this one value: the `dir` attribute on the page and
+ * every Intl call below.
+ *
+ * Scoping one without the other is the defect this replaces. The page took its
+ * direction from the document, so a customer whose workspace is Arabic got an
+ * English page mirrored into a right-to-left layout, with dates and money still
+ * formatted for en-US.
+ *
+ * Making the portal render Arabic is a separate decision and is not taken here:
+ * it needs the page's copy in the catalogue first. When that happens this
+ * constant is the only thing that changes, and the direction and the formatting
+ * follow it together.
+ */
+const COPY_LOCALE = 'en';
+const COPY_DIR = directionFor(COPY_LOCALE);
 
 interface PortalContext {
   entityType: string;
@@ -31,7 +50,7 @@ export default async function PortalPage({ params }: { params: { token: string }
   const ctx = await getContext(params.token);
   if (!ctx) {
     return (
-      <main className="mx-auto max-w-2xl p-8">
+      <main dir={COPY_DIR} className="mx-auto max-w-2xl p-8">
         <h1 className="text-2xl font-semibold">Portal link unavailable</h1>
         <p className="mt-2 text-on-surface-variant">This link may have expired or been revoked.</p>
       </main>
@@ -40,16 +59,31 @@ export default async function PortalPage({ params }: { params: { token: string }
   const quote = ctx.entityData ?? {};
   const lines = Array.isArray(quote.lineItems) ? (quote.lineItems as Array<Record<string, unknown>>) : [];
   const color = ctx.branding.primaryColor ?? '#3B82F6';
+  /**
+   * The quote's own currency. Every figure on this page is money the customer
+   * will act on, and it used to be formatted without this argument at all, so a
+   * quote denominated in EGP printed with a dollar sign.
+   *
+   * When the payload carries no usable code, the formatting helper's default
+   * (USD) applies. That is what the page did before and it is stated here rather
+   * than fixed by inventing a fallback: a quote without a currency is a gap in
+   * the quote, not something this page should guess at.
+   */
+  const quoteCurrency =
+    typeof quote.currency === 'string' && quote.currency.trim().length > 0
+      ? quote.currency.trim().toUpperCase()
+      : undefined;
+  const money = (value: number | string) => formatCurrency(value, quoteCurrency, COPY_LOCALE);
 
   return (
-    <main className="mx-auto max-w-5xl space-y-6 p-6">
+    <main dir={COPY_DIR} className="mx-auto max-w-5xl space-y-6 p-6">
       <header className="rounded-lg border border-outline-variant bg-surface p-5" style={{ borderTop: `6px solid ${color}` }}>
         <div className="flex items-center justify-between gap-3">
           <div>
             <p className="text-sm text-on-surface-variant">{ctx.branding.companyName ?? 'Nexus'}</p>
             <h1 className="text-2xl font-semibold">Quote {String(quote.quoteNumber ?? '')}</h1>
             <p className="text-sm text-on-surface-variant">
-              Valid until {formatDate(String(quote.validUntil ?? ''))} · {String(quote.status ?? '')}
+              Valid until {formatDate(String(quote.validUntil ?? ''), COPY_LOCALE)} · {String(quote.status ?? '')}
             </p>
           </div>
           {ctx.branding.logoUrl ? (
@@ -93,10 +127,10 @@ export default async function PortalPage({ params }: { params: { token: string }
                 <tr key={idx} className="border-t">
                   <td className="px-3 py-2">{String(line.productName ?? line.name ?? 'Line item')}</td>
                   <td>{pricing.quantity}</td>
-                  <td>{formatCurrency(pricing.listPrice)}</td>
-                  <td>{formatCurrency(pricing.lineDiscount)}</td>
-                  <td>{formatCurrency(pricing.netUnitPrice)}</td>
-                  <td>{formatCurrency(pricing.netLineTotal)}</td>
+                  <td>{money(pricing.listPrice)}</td>
+                  <td>{money(pricing.lineDiscount)}</td>
+                  <td>{money(pricing.netUnitPrice)}</td>
+                  <td>{money(pricing.netLineTotal)}</td>
                 </tr>
               );
             })}
@@ -105,10 +139,10 @@ export default async function PortalPage({ params }: { params: { token: string }
       </section>
 
       <section className="grid gap-3 rounded-lg border border-outline-variant bg-surface p-4 sm:grid-cols-4">
-        <Metric label="Gross subtotal (before discount)" value={formatCurrency(Number(quote.subtotal ?? 0))} />
-        <Metric label="Line discounts" value={formatCurrency(Number(quote.discountAmount ?? quote.discountTotal ?? 0))} />
-        <Metric label="Tax on net" value={formatCurrency(Number(quote.taxAmount ?? quote.taxTotal ?? 0))} />
-        <Metric label="Grand total" value={formatCurrency(Number(quote.total ?? 0))} />
+        <Metric label="Gross subtotal (before discount)" value={money(Number(quote.subtotal ?? 0))} />
+        <Metric label="Line discounts" value={money(Number(quote.discountAmount ?? quote.discountTotal ?? 0))} />
+        <Metric label="Tax on net" value={money(Number(quote.taxAmount ?? quote.taxTotal ?? 0))} />
+        <Metric label="Grand total" value={money(Number(quote.total ?? 0))} />
       </section>
 
       <section className="flex flex-wrap items-start gap-2">
@@ -132,7 +166,7 @@ export default async function PortalPage({ params }: { params: { token: string }
       {quote.terms ? (
         <section className="rounded-lg border border-outline-variant bg-surface p-4 text-sm text-on-surface-variant">
           <h2 className="font-semibold text-on-surface">Terms & Conditions</h2>
-          <p className="mt-2 whitespace-pre-wrap">{String(quote.terms)}</p>
+          <p dir="auto" className="mt-2 whitespace-pre-wrap">{String(quote.terms)}</p>
         </section>
       ) : null}
     </main>

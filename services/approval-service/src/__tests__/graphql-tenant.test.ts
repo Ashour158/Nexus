@@ -14,7 +14,7 @@
  * request with a forged one both come back with no tenant, and a caller-supplied `x-tenant-id` is
  * ignored when the token says otherwise.
  */
-import { SignJWT } from 'jose';
+import { createHmac } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildContext } from '../graphql/context.js';
 import { resolvers } from '../graphql/resolvers.js';
@@ -63,12 +63,17 @@ function requestWith(headers: Record<string, string>) {
   return { request: new Request('http://approval-service/graphql', { headers }) };
 }
 
-async function tokenFor(tenantId: string, sub = 'user-b') {
-  return new SignJWT({ tenantId, sub })
-    .setProtectedHeader({ alg: 'HS256' })
-    .setIssuedAt()
-    .setExpirationTime('5m')
-    .sign(new TextEncoder().encode(SECRET));
+/**
+ * HS256 by hand, with node:crypto, because this service does not depend on jose
+ * and a test should not add a dependency the code under test does not have.
+ */
+function tokenFor(tenantId: string, sub = 'user-b', secret = SECRET) {
+  const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const now = Math.floor(Date.now() / 1000);
+  const header = b64({ alg: 'HS256', typ: 'JWT' });
+  const body = b64({ tenantId, sub, iat: now, exp: now + 300 });
+  const signature = createHmac('sha256', secret).update(`${header}.${body}`).digest('base64url');
+  return `${header}.${body}.${signature}`;
 }
 
 describe('approval-service: the GraphQL tenant cannot be chosen by the caller', () => {
@@ -91,11 +96,7 @@ describe('approval-service: the GraphQL tenant cannot be chosen by the caller', 
   });
 
   it('gives no tenant to a forged token', async () => {
-    const forged = await new SignJWT({ tenantId: TENANT_A, sub: 'user-a' })
-      .setProtectedHeader({ alg: 'HS256' })
-      .setIssuedAt()
-      .setExpirationTime('5m')
-      .sign(new TextEncoder().encode('not-the-secret'));
+    const forged = tokenFor(TENANT_A, 'user-a', 'not-the-secret');
     const createContext = buildContext(fakePrisma());
     const ctx: any = await createContext(
       requestWith({ authorization: `Bearer ${forged}`, 'x-tenant-id': TENANT_A }) as any,
@@ -104,7 +105,7 @@ describe('approval-service: the GraphQL tenant cannot be chosen by the caller', 
   });
 
   it('reads tenant B from the verified token and ignores x-tenant-id naming tenant A', async () => {
-    const token = await tokenFor(TENANT_B);
+    const token = tokenFor(TENANT_B);
     const createContext = buildContext(fakePrisma());
     const ctx: any = await createContext(
       requestWith({ authorization: `Bearer ${token}`, 'x-tenant-id': TENANT_A }) as any,

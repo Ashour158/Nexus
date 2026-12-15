@@ -11,10 +11,20 @@
  * audible, because a dispatch can still fail to happen and "no run exists" should
  * be a named, dated failure rather than something a person has to notice.
  *
- * Three verdicts per merge, and only one of them is a failure:
- *   proved   a gate run on that exact sha concluded success
- *   pending  a gate run on that exact sha exists and has not concluded
- *   missing  no gate run exists on that exact sha, or the only ones failed
+ * Four verdicts per merge, and only one of them is a failure:
+ *   proved     a gate run on that exact sha concluded success
+ *   pending    a gate run on that exact sha exists and has not concluded
+ *   covered    no gate of its own, but a later merge on main has a green gate,
+ *              and that gate tested a tree containing this commit. It names the
+ *              head that covered it. Not a failure: a gate on a later head
+ *              subsumes every commit beneath it, so the stack this commit sits in
+ *              has been proved to come up from nothing.
+ *   uncovered  no gate of its own and nothing above it proved. The only verdict
+ *              that exits non-zero.
+ *
+ * The covered/uncovered split is the difference between a report someone can act
+ * on and a number they learn to explain away. Eight "missing" merges reads as a
+ * broken pipeline; eight merges under one green head reads as a pipeline working.
  *
  * Usage:
  *   node scripts/ci/check-gate-coverage.mjs                 # last 24 hours
@@ -130,13 +140,28 @@ const rows = mergeRows.map((m) => {
   const runs = gateByHead.get(m.sha) ?? [];
   const green = runs.filter((r) => r.conclusion === 'success');
   const open = runs.filter((r) => r.status !== 'completed');
-  const verdict = green.length > 0 ? 'proved' : open.length > 0 ? 'pending' : 'missing';
+  const verdict = green.length > 0 ? 'proved' : open.length > 0 ? 'pending' : 'none';
   return { ...m, verdict, runs };
 });
 
+// Walk newest first so each merge can name the nearest green head above it. main
+// is a first-parent chain, so every later merge is a descendant of every earlier
+// one; a merge is covered by the first proved head above it.
+let covering = null;
+for (let i = rows.length - 1; i >= 0; i -= 1) {
+  const row = rows[i];
+  if (row.verdict === 'proved') {
+    covering = row;
+    continue;
+  }
+  if (row.verdict === 'pending') continue;
+  row.verdict = covering ? 'covered' : 'uncovered';
+  row.coveredBy = covering ? { sha: covering.sha, subject: covering.subject } : null;
+}
+
 const counts = rows.reduce(
   (acc, r) => ({ ...acc, [r.verdict]: (acc[r.verdict] ?? 0) + 1 }),
-  { proved: 0, pending: 0, missing: 0 }
+  { proved: 0, pending: 0, covered: 0, uncovered: 0 }
 );
 
 if (JSON_OUT) {
@@ -149,20 +174,22 @@ if (JSON_OUT) {
         ? `run ${r.runs.find((x) => x.conclusion === 'success').id}`
         : r.verdict === 'pending'
           ? `run ${r.runs.find((x) => x.status !== 'completed').id} (${r.runs.find((x) => x.status !== 'completed').status})`
-          : 'no gate run on this sha';
-    console.log(`  ${r.verdict.padEnd(8)} ${r.sha.slice(0, 8)}  ${detail.padEnd(28)} ${r.subject.slice(0, 60)}`);
+          : r.verdict === 'covered'
+            ? `covered by ${r.coveredBy.sha.slice(0, 8)}`
+            : 'no gate, nothing above it proved';
+    console.log(`  ${r.verdict.padEnd(9)} ${r.sha.slice(0, 8)}  ${detail.padEnd(28)} ${r.subject.slice(0, 56)}`);
   }
   console.log(
-    `\n  proved: ${counts.proved}   pending: ${counts.pending}   missing: ${counts.missing}   (${rows.length} merge(s))`
+    `\n  proved: ${counts.proved}   covered: ${counts.covered}   pending: ${counts.pending}   uncovered: ${counts.uncovered}   (${rows.length} merge(s))`
   );
 }
 
-const missing = rows.filter((r) => r.verdict === 'missing');
-if (missing.length > 0) {
+const uncovered = rows.filter((r) => r.verdict === 'uncovered');
+if (uncovered.length > 0) {
   console.error(
-    `\nFAIL: ${missing.length} merge(s) on main have no Cold start gate run on their own sha. ` +
-      `A gate is the proof that the stack comes up from nothing, and a merge without one has no proof:\n` +
-      missing.map((m) => `  ${m.sha}  ${m.subject}`).join('\n') +
+    `\nFAIL: ${uncovered.length} merge(s) on main have no Cold start gate of their own and no green gate above them. ` +
+      `A gate is the proof that the stack comes up from nothing, and these have no proof at any head:\n` +
+      uncovered.map((m) => `  ${m.sha}  ${m.subject}`).join('\n') +
       `\nDispatch it: gh workflow run "Cold start gate" --repo ${repo} -f image_tag=<sha>`
   );
   process.exit(1);

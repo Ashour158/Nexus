@@ -64,6 +64,7 @@ export async function makeTestApp(
     jwtSecret: TEST_JWT_SECRET,
     corsOrigins: ['*'],
     deps,
+    healthPrisma: prisma as any,
     withGraphQL: false,
   });
   await app.ready();

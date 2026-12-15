@@ -231,6 +231,59 @@ function expectOutboxEvent(
 }
 
 describe('commercial records use case', () => {
+  it('refuses to approve a quote whose base currency has no exchange rate', async () => {
+    const { useCase, prisma } = makeUseCase({
+      prisma: {
+        quote: {
+          findFirst: vi.fn(async () => makeQuote({
+            status: 'PENDING_APPROVAL',
+            approvalRequired: true,
+            approvalStatus: 'PENDING',
+            requiredApprovalLevel: 1,
+            approvalLevel: 0,
+            currency: 'EUR',
+            baseCurrency: 'USD',
+            // The pair has no rate, so the pricing engine left both figures absent
+            // instead of writing a 1:1 conversion onto the quote.
+            exchangeRate: null,
+            baseTotal: null,
+          })),
+          update: vi.fn(async ({ where, data }) => ({ id: where.id, ...data })),
+        },
+      },
+    });
+
+    await expect(useCase.approveQuoteLevel(ctx, 'quote_1')).rejects.toThrow(
+      /No exchange rate EUR->USD/
+    );
+    // Refused, not advanced and not silently approved.
+    expect(prisma.quote.update).not.toHaveBeenCalled();
+  });
+
+  it('approves a quote whose base figures exist', async () => {
+    const { useCase } = makeUseCase({
+      prisma: {
+        quote: {
+          findFirst: vi.fn(async () => makeQuote({
+            status: 'PENDING_APPROVAL',
+            approvalRequired: true,
+            approvalStatus: 'PENDING',
+            requiredApprovalLevel: 1,
+            approvalLevel: 0,
+            currency: 'EUR',
+            baseCurrency: 'USD',
+            exchangeRate: new Prisma.Decimal('1.25'),
+            baseTotal: new Prisma.Decimal('125'),
+          })),
+          update: vi.fn(async ({ where, data }) => ({ id: where.id, ...data })),
+        },
+      },
+    });
+
+    const updated = await useCase.approveQuoteLevel(ctx, 'quote_1');
+    expect(updated.status).toBe('APPROVED');
+  });
+
   it('requires a DRQ payload when CPQ flags quote approval', async () => {
     const { useCase } = makeUseCase({ pricing: { approvalRequired: true } });
 

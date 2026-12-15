@@ -4,10 +4,10 @@ import rateLimit from '@fastify/rate-limit';
 import {
   checkDatabase,
   createService,
-  enterTenantScope,
   globalErrorHandler,
   optionalEnv,
   registerHealthRoutes,
+  requestTenantScopeHook,
   requireEnv,
   startService,
 } from '@nexus/service-utils';
@@ -95,15 +95,13 @@ await app.register(rateLimit, {
 
 
 /**
- * Seed the request's tenant so the tenant-scoped client can bind it (see the comment in
- * packages/service-utils/src/tenant-scope.ts). Without it the client has nothing to bind and
- * refuses the query, and under the launch posture the policies would hide every row.
+ * Seed the request's tenant so the tenant-scoped client can bind it. One shared hook, so the
+ * binding is the same in every service and proved once by a route-level test in service-utils:
+ * the JWT's tenant for a user request, requestContext for an internal x-service-token route.
+ * Without it the client refuses the query, and under the launch posture the policies would hide
+ * every row: a list answers 200 with an empty array and a read by id answers 404 for a row that exists.
  */
-app.addHook('preHandler', async (request) => {
-  const user = (request as any).user as { tenantId?: string; sub?: string } | undefined;
-  const tenantId = user?.tenantId ?? ((request as any).requestContext?.get('tenantId') as string | undefined);
-  if (tenantId) enterTenantScope({ tenantId, userId: user?.sub });
-});
+app.addHook('preHandler', requestTenantScopeHook());
 
 registerHealthRoutes(app, 'workflow-service', [() => checkDatabase(prismaHealth)]);
 app.setErrorHandler(globalErrorHandler);

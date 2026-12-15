@@ -223,6 +223,11 @@ function a7ConstructionSites(files) {
 /**
  * A3: without seeding, the scoped client throws on every request.
  *
+ * The recognised calls are `enterTenantScope` and `tenantScopeMiddleware` inline, and
+ * `requestTenantScopeHook()` - the shared hook in packages/service-utils/src/tenant-scope.ts that
+ * does the same thing plus the internal-route source, and is proved once by a route-level test
+ * instead of five times by five copies.
+ *
  * Every entry candidate is read, not the first one that exists. `index.ts` is
  * often a bootstrap that calls `buildServer()` in `server.ts`, and that is where
  * the hook lives: crm-service seeds at src/server.ts:148-155 and its index.ts is
@@ -241,7 +246,7 @@ function a3Seeding(service) {
     .filter((file) => existsSync(file));
   if (candidates.length === 0) return { skipped: true, ok: true, file: null };
   for (const file of candidates) {
-    if (/enterTenantScope|tenantScopeMiddleware/.test(readFileSync(file, 'utf8'))) {
+    if (/enterTenantScope|tenantScopeMiddleware|requestTenantScopeHook/.test(readFileSync(file, 'utf8'))) {
       return { skipped: false, ok: true, file: relative(ROOT, file) };
     }
   }

@@ -469,3 +469,28 @@ export function tenantScopeMiddleware() {
     if (user?.tenantId) enterTenantScope({ tenantId: user.tenantId, userId: user.sub });
   };
 }
+
+/**
+ * The request hook the tenant-bound services install.
+ *
+ * Same as `tenantScopeMiddleware`, plus the internal-route source: `createService` steps the JWT
+ * preHandler aside for a request carrying a matching `x-service-token` and seeds
+ * `requestContext` from the caller's `x-tenant-id` instead, so an internal route has a tenant and
+ * no `request.user`. Reading both here is what keeps one hook correct for both kinds of request;
+ * a hook that reads only `request.user` binds nothing on an internal route, and under the policies
+ * that route then reads zero rows.
+ *
+ * Kept separate from `tenantScopeMiddleware` rather than folded into it, so services already using
+ * that one keep the behaviour they were reviewed with.
+ */
+export function requestTenantScopeHook() {
+  // `any` on the parameter, because Fastify's preHandler type is what this is passed to and it
+  // carries the whole request (user, requestContext, raw, log). The two fields read are named here
+  // rather than in the signature.
+  return async function requestTenantScope(request: any): Promise<void> {
+    const user = request?.user as { tenantId?: string; sub?: string } | undefined;
+    const fromContext = request?.requestContext?.get?.('tenantId');
+    const tenantId = user?.tenantId ?? (typeof fromContext === 'string' ? fromContext : undefined);
+    if (tenantId) enterTenantScope({ tenantId, userId: user?.sub });
+  };
+}

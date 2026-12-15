@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
-import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase, enterTenantScope } from '@nexus/service-utils';
+import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase, requestTenantScopeHook } from '@nexus/service-utils';
 import { NexusProducer } from '@nexus/kafka';
 import { getPrisma, getScopedPrisma } from './prisma.js';
 import { registerImportRoutes } from './routes/import.routes.js';
@@ -36,24 +36,13 @@ const producer = new NexusProducer('data-service');
 app.setErrorHandler(globalErrorHandler);
 
 /**
- * Seed the request's tenant so the tenant-scoped client can bind it.
- *
- * `enterTenantScope` puts the tenant in the AsyncLocalStorage the scoped client reads, and the
- * client then runs every query in a transaction that has already executed
- * `set_config('app.current_tenant_id', <tenant>, true)`. Without this hook the client has nothing
- * to bind and refuses the query, and under the launch posture (non-owner role, policies installed)
- * the database would hide every row: a list answers 200 with an empty array and a read by id
- * answers 404 for a record that exists.
- *
- * The tenant comes from the verified JWT claim. For an internal service-to-service route the JWT
- * preHandler has already stepped aside for `x-service-token`, and `createService` seeds
- * `requestContext` from the caller's `x-tenant-id` instead, so that is the second source here.
+ * Seed the request's tenant so the tenant-scoped client can bind it. One shared hook, so the
+ * binding is the same in every service and proved once by a route-level test in service-utils:
+ * the JWT's tenant for a user request, requestContext for an internal x-service-token route.
+ * Without it the client refuses the query, and under the launch posture the policies would hide
+ * every row: a list answers 200 with an empty array and a read by id answers 404 for a row that exists.
  */
-app.addHook('preHandler', async (request) => {
-  const user = (request as any).user as { tenantId?: string; sub?: string } | undefined;
-  const tenantId = user?.tenantId ?? ((request as any).requestContext?.get('tenantId') as string | undefined);
-  if (tenantId) enterTenantScope({ tenantId, userId: user?.sub });
-});
+app.addHook('preHandler', requestTenantScopeHook());
 
 
 registerHealthRoutes(app, 'data-service', [() => checkDatabase(prisma)]);

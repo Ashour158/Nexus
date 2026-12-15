@@ -23,7 +23,17 @@ export function onWithTenant(
 ): void {
   consumer.on(topic, async (event: any) => {
     const tenantId = typeof event?.tenantId === 'string' && event.tenantId.length > 0 ? event.tenantId : undefined;
-    if (!tenantId) return;
+    if (!tenantId) {
+      // Speak, do not just skip. Under the policies a handler with nothing bound would have
+      // returned nothing anyway, so an absence here is indistinguishable from an empty result:
+      // without this line a producer that stopped setting tenantId would look like a quiet tenant.
+      const eventId = (event as any)?.id ?? (event as any)?.eventId ?? 'unknown';
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[tenant-binding] skipped ${topic} handler: event ${String(eventId)} has no tenantId, so nothing was bound and nothing ran`,
+      );
+      return;
+    }
     await runInTenantScope({ tenantId }, () => handler(event));
   });
 }

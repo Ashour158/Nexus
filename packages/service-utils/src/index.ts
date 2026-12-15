@@ -32,6 +32,7 @@ export {
   createTenantScopedClient,
   currentTenantScope,
   enterTenantScope,
+  requestTenantScopeHook,
   runInTenantScope,
   tenantScopeMiddleware,
   type TenantScope,

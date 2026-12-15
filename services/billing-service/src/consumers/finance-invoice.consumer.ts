@@ -13,7 +13,7 @@
  * billing invoice this service does not have is logged and skipped, not thrown -
  * one unplaceable event must not stop the consumer.
  */
-import { NexusConsumer } from '@nexus/kafka';
+import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { BillingPrisma } from '../prisma.js';
 
 interface LoggerLike {
@@ -60,10 +60,10 @@ export async function handleFinanceInvoiceCreated(
   return 'linked';
 }
 
-export function startFinanceInvoiceConsumer(
+export async function startFinanceInvoiceConsumer(
   prisma: BillingPrisma,
   log: LoggerLike
-): NexusConsumer {
+): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('billing-service.finance-invoice');
 
   consumer.on('invoice.created', async (event) => {
@@ -82,5 +82,7 @@ export function startFinanceInvoiceConsumer(
     }
   });
 
+  await consumer.subscribe([TOPICS.INVOICES]);
+  await consumer.start();
   return consumer;
 }

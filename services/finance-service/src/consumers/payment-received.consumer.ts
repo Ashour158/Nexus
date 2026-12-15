@@ -201,11 +201,11 @@ async function resolveInvoice(
   return null;
 }
 
-export function startPaymentReceivedConsumer(
+export async function startPaymentReceivedConsumer(
   prisma: FinancePrisma,
   log: LoggerLike,
   producer: NexusProducer
-): NexusConsumer {
+): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('finance-service.payment-received');
 
   consumer.on('payment.received', async (event) =>
@@ -217,6 +217,12 @@ export function startPaymentReceivedConsumer(
     })
   );
 
+  // Subscribe and start, like every other consumer in this service. Without the
+  // subscribe the handler is registered on an instance that never receives an
+  // event, which the event-contract check caught as an unreachable handler - and it
+  // was right: a consumer that does not subscribe consumes nothing.
+  await consumer.subscribe([TOPICS.PAYMENTS]);
+  await consumer.start();
   void producer;
   return consumer;
 }

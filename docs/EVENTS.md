@@ -92,10 +92,10 @@ TOPICS catalog: 20. Static publishers: 149. Started-handler registrations: 228.
 | `integration.sync.completed` | `nexus.integration.events` | integration-service | — |
 | `integration.sync.failed` | `nexus.integration.events` | integration-service | — |
 | `integration.sync.started` | `nexus.integration.events` | integration-service | — |
-| `invoice.created` | `nexus.finance.invoices` | billing-service | analytics-service |
-| `invoice.created` | `nexus.finance.invoices` | billing-service | analytics-service |
-| `invoice.created` | `nexus.finance.invoices` | finance-service | analytics-service |
-| `invoice.created` | `nexus.finance.invoices` | finance-service | analytics-service |
+| `invoice.created` | `nexus.finance.invoices` | billing-service | analytics-service, billing-service |
+| `invoice.created` | `nexus.finance.invoices` | billing-service | analytics-service, billing-service |
+| `invoice.created` | `nexus.finance.invoices` | finance-service | analytics-service, billing-service |
+| `invoice.created` | `nexus.finance.invoices` | finance-service | analytics-service, billing-service |
 | `invoice.paid` | `nexus.finance.payments` | finance-service | analytics-service |
 | `invoice.paid` | `nexus.finance.payments` | finance-service | analytics-service |
 | `invoice.paid` | `nexus.finance.payments` | finance-service | analytics-service |
@@ -122,9 +122,9 @@ TOPICS catalog: 20. Static publishers: 149. Started-handler registrations: 228.
 | `notification.requested` | `nexus.platform.notifications` | workflow-service | notification-service |
 | `notification.requested` | `nexus.platform.notifications` | workflow-service | notification-service |
 | `order.requested` | `nexus.finance.contracts` | quotes-service | — |
-| `payment.received` | `nexus.finance.payments` | billing-service | — |
-| `payment.received` | `nexus.finance.payments` | billing-service | — |
-| `payment.received` | `nexus.finance.payments` | billing-service | — |
+| `payment.received` | `nexus.finance.payments` | billing-service | finance-service |
+| `payment.received` | `nexus.finance.payments` | billing-service | finance-service |
+| `payment.received` | `nexus.finance.payments` | billing-service | finance-service |
 | `portal.case.commented` | `nexus.crm.activities` | portal-service | — |
 | `portal.case.submitted` | `nexus.crm.activities` | portal-service | — |
 | `portal.deal.registered` | `nexus.crm.leads` | portal-service | — |

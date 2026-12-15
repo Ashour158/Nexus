@@ -166,6 +166,10 @@ model Quote {
   pricingBreakdown Json            @default("{}")
   customFields     Json            @default("{}")
   baseCurrency     String?
+  /// Null when the quote's currency has no active exchange rate to the base
+  /// currency: the base total is unknown, not 1:1. Any aggregate over this column
+  /// must count the nulls and report them as excluded rather than summing the rest
+  /// silently, which is the same wrong number with better manners.
   baseTotal        Decimal?        @db.Decimal(18, 2)
   exchangeRate     Decimal?        @db.Decimal(18, 6)
   taxZoneId        String?

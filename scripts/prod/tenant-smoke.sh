@@ -357,13 +357,22 @@ if [ -n "$TOKEN_A" ] && [ -n "$CONTACT_ID" ]; then
     # production, so the manifest for a smoke target must set it.
     INVITE_ID="$(jq -r '.data.invitation.id // empty' "$BODY" 2>/dev/null)"
     INVITE_TOKEN=""
+    # Two facts, recorded rather than inferred later: whether THIS run created the
+    # invitation, and whether the host can hand back its token. They are the two
+    # halves of "invited but cannot be accepted here", and a 401 from the sign-in
+    # below cannot tell that state apart from an existing member with a password.
+    INVITE_CREATED_HERE=0
+    INVITE_TOKEN_ROUTE=present
+    [ "$INVITE_STATUS" = "201" ] && INVITE_CREATED_HERE=1
     if [ -n "$INVITE_ID" ]; then
       TOKEN_STATUS="$(http auth POST "/invitations/${INVITE_ID}/dev-token" "$TOKEN_A")"
       if [ "$TOKEN_STATUS" = "200" ]; then
         INVITE_TOKEN="$(jq -r '.data.token // empty' "$BODY" 2>/dev/null)"
       elif [ "$TOKEN_STATUS" = "404" ]; then
-        pass "SKIPPED: this deployment does not expose the invitation token route (NEXUS_EXPOSE_INVITATION_TOKEN unset, or NODE_ENV=production)"
+        INVITE_TOKEN_ROUTE=absent
       else
+        # The route is there and answered something other than 200 or 404. That is
+        # not a missing feature, so it stays a failure.
         nope1 "dev-token route returned $TOKEN_STATUS: $(head -c 300 "$BODY" 2>/dev/null)"
       fi
     fi
@@ -376,8 +385,18 @@ if [ -n "$TOKEN_A" ] && [ -n "$CONTACT_ID" ]; then
       else
         nope1 "accepting the invitation returned $ACCEPT_STATUS: $(head -c 300 "$BODY" 2>/dev/null)"
       fi
+    elif [ "$INVITE_CREATED_HERE" -eq 1 ] && [ "$INVITE_TOKEN_ROUTE" = "absent" ]; then
+      # Invited, and this host cannot accept it: the token route is not exposed
+      # outside a smoke target, so the colleague has no password and a sign-in
+      # here can only 401. That is the host's posture, not the product failing, so
+      # it is a skip with the reason named - never a bare SKIPPED that reads like
+      # the step opted out, and never a red that would make a correct host look
+      # broken. If the route IS present and the sign-in below still 401s, that is
+      # a real failure and it stays one.
+      pass "SKIPPED: the invitation was created (201) but cannot be accepted on this host - the invitation token route is absent (NEXUS_EXPOSE_INVITATION_TOKEN unset, or NODE_ENV=production), so $COLLEAGUE_EMAIL has no password to sign in with"
     else
-      # Already a member from an earlier run: sign in with the same password.
+      # Not created in this run, so the colleague is an existing member from an
+      # earlier run: sign in with the same password.
       SLUG="$(http auth GET "/auth/workspaces?email=$(printf '%s' "$COLLEAGUE_EMAIL" | sed 's/@/%40/')" - >/dev/null; jq -r '.data.workspaces[0].slug // empty' "$BODY" 2>/dev/null)"
       LOGIN_PAYLOAD="$(jq -nc --arg e "$COLLEAGUE_EMAIL" --arg p "$PASSWORD" --arg s "$SLUG" '{email:$e,password:$p} + (if $s == "" then {} else {workspaceSlug:$s} end)')"
       LOGIN_STATUS="$(http auth POST /auth/login - "$LOGIN_PAYLOAD")"
@@ -385,7 +404,7 @@ if [ -n "$TOKEN_A" ] && [ -n "$CONTACT_ID" ]; then
       if [ "$LOGIN_STATUS" = "200" ] && [ -n "$COLLEAGUE_TOKEN" ]; then
         pass "signed in the existing colleague fixture ($COLLEAGUE_EMAIL, 200)"
       else
-        nope1 "invite returned $INVITE_STATUS and sign-in returned $LOGIN_STATUS for $COLLEAGUE_EMAIL"
+        nope1 "invite returned $INVITE_STATUS and sign-in returned $LOGIN_STATUS for $COLLEAGUE_EMAIL (invitation created in this run: $INVITE_CREATED_HERE, token route: $INVITE_TOKEN_ROUTE)"
       fi
     fi
 

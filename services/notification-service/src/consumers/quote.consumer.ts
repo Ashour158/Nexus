@@ -6,6 +6,7 @@ import type { PushChannel } from '../channels/push.channel.js';
 import type { WhatsAppChannel } from '../channels/whatsapp.channel.js';
 import { renderActionEmail } from '../channels/email.channel.js';
 import type { PreferencesService } from '../services/preferences.service.js';
+import { tenantBound } from './tenant-bound.js';
 
 interface QuoteConsumerDeps {
   inApp: InAppChannel;
@@ -110,7 +111,7 @@ export async function startQuoteConsumer(
 ): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('notification-service.quotes');
 
-  consumer.on('quote.sent', async (event) => {
+  consumer.on('quote.sent', tenantBound('quote.sent', async (event) => {
     if (event.type !== 'quote.sent') return;
     const info = await resolveDealOwner(event.tenantId, event.payload.dealId);
     if (!info?.ownerId) return;
@@ -127,9 +128,9 @@ export async function startQuoteConsumer(
       entityId: event.payload.quoteId,
       actionUrl: `/quotes/${event.payload.quoteId}`,
     });
-  });
+  }));
 
-  consumer.on('quote.accepted', async (event) => {
+  consumer.on('quote.accepted', tenantBound('quote.accepted', async (event) => {
     if (event.type !== 'quote.accepted') return;
     const info = await resolveDealOwner(event.tenantId, event.payload.dealId);
     if (!info?.ownerId) return;
@@ -166,9 +167,9 @@ export async function startQuoteConsumer(
       { tenantId: event.tenantId, userId: info.ownerId, phone: info.phone, deviceToken: info.deviceToken },
       { title, body, actionUrl: `/quotes/${event.payload.quoteId}` }
     );
-  });
+  }));
 
-  consumer.on('quote.rejected', async (event) => {
+  consumer.on('quote.rejected', tenantBound('quote.rejected', async (event) => {
     if (event.type !== 'quote.rejected') return;
     const info = await resolveDealOwner(event.tenantId, event.payload.dealId);
     if (!info?.ownerId) return;
@@ -185,7 +186,7 @@ export async function startQuoteConsumer(
       entityId: event.payload.quoteId,
       actionUrl: `/quotes/${event.payload.quoteId}`,
     });
-  });
+  }));
 
   await consumer.subscribe([TOPICS.QUOTES]);
   await consumer.start();

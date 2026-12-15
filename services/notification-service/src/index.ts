@@ -4,7 +4,6 @@ import rateLimit from '@fastify/rate-limit';
 import {
   checkDatabase,
   createService,
-  createTenantScopedClient,
   enterTenantScope,
   globalErrorHandler,
   registerHealthRoutes,
@@ -12,7 +11,7 @@ import {
 } from '@nexus/service-utils';
 import { PrismaClient } from '../../../node_modules/.prisma/notification-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
-import { createNotificationPrisma, tenantAls } from './prisma.js';
+import { createNotificationPrisma } from './prisma.js';
 import { createEmailChannel } from './channels/email.channel.js';
 import { createInAppChannel } from './channels/in-app.channel.js';
 import { createSmsChannel } from './channels/sms.channel.js';
@@ -42,10 +41,10 @@ const prismaHealth = new PrismaClient({
     },
   },
 });
+// Already tenant-bound: createNotificationPrisma returns the scoped client, so
+// every query runs in a transaction that binds app.current_tenant_id. Wrapping it
+// again here would nest one transaction inside another for no gain.
 const prisma = createNotificationPrisma();
-// The client the request path uses: every query runs in a transaction that binds
-// app.current_tenant_id, so the policy on each tenant-scoped table admits the row.
-const scopedPrisma = createTenantScopedClient(prisma);
 
 const port = Number(process.env.PORT ?? 3003);
 const jwtSecret = process.env.JWT_SECRET;
@@ -87,14 +86,23 @@ app.addHook('preParsing', async (request, _reply, payload) => {
   return Readable.from(Buffer.concat(chunks));
 });
 
-// Bind the request to its tenant, both ways: the ALS the extension reads, and the
-// scope the scoped client reads. Only the first was set here, so every route read
-// zero rows under the policies. Proven against a policied database on 2026-12-15.
+/**
+ * Bind the request's tenant for the tenant-bound client.
+ *
+ * This replaces the service-local AsyncLocalStorage that only the removed Prisma
+ * extension read. Two sources, in this order, as before: `requestContext.tenantId`
+ * (the verified JWT on an ordinary route, `x-tenant-id` under the service token on
+ * an internal one) and `request.user.tenantId` as a fallback. A request with
+ * neither binds nothing and the client refuses the query rather than running it
+ * unscoped.
+ */
 app.addHook('preHandler', async (request) => {
-  const tenantId = (request as any).requestContext?.get('tenantId');
-  if (tenantId) {
-    tenantAls.enterWith({ tenantId });
-    enterTenantScope({ tenantId, userId: (request as any).user?.sub });
+  const ctx = (request as any).requestContext;
+  const fromContext = ctx?.get?.('tenantId');
+  const user = (request as any).user;
+  const tenantId = typeof fromContext === 'string' && fromContext ? fromContext : user?.tenantId;
+  if (typeof tenantId === 'string' && tenantId) {
+    enterTenantScope({ tenantId, userId: user?.sub ?? ctx?.get?.('userId') });
   }
 });
 
@@ -143,7 +151,7 @@ const inApp = createInAppChannel(prisma, kafkaProducer);
 
 // Per-user notification preferences (NOT-11). Enforcement in the consumers is
 // fail-open — a preference-lookup error never drops a notification.
-const prefs = createPreferencesService(scopedPrisma);
+const prefs = createPreferencesService(prisma);
 
 /**
  * Resolves an owner's contact info from the auth-service. Best-effort; any
@@ -222,10 +230,10 @@ app.addHook('onClose', async () => {
   await prismaHealth.$disconnect();
 });
 
-await registerGraphQL(app, scopedPrisma);
+await registerGraphQL(app, prisma);
 
 await startService(app, port, async (a) => {
-  await registerNotificationsRoutes(a, scopedPrisma);
+  await registerNotificationsRoutes(a, prisma);
   // Self-service per-channel notification preferences (NOT-11). Auth-only —
   // scoped to the caller's own tenant + user; no extra permission required.
   await registerPreferencesRoutes(a, prefs);

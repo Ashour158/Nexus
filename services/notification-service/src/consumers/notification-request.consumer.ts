@@ -3,6 +3,7 @@ import type { InAppChannel } from '../channels/in-app.channel.js';
 import type { EmailChannel } from '../channels/email.channel.js';
 import { renderActionEmail } from '../channels/email.channel.js';
 import type { PreferencesService } from '../services/preferences.service.js';
+import { tenantBound } from './tenant-bound.js';
 
 interface OwnerLookup {
   (
@@ -71,7 +72,7 @@ export async function startNotificationRequestConsumer(
 ): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('notification-service.notification-requests');
 
-  consumer.on('notification.requested' as never, (async (event: {
+  consumer.on('notification.requested' as never, tenantBound('notification.requested' as never, (async (event: {
     tenantId: string;
     payload?: unknown;
   }) => {
@@ -133,7 +134,7 @@ export async function startNotificationRequestConsumer(
         }),
       });
     }
-  }) as never);
+  }) as never));
 
   await consumer.subscribe([TOPICS.NOTIFICATIONS]);
   await consumer.start();

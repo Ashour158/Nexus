@@ -1,0 +1,43 @@
+name: Gate coverage
+
+# Every merge that lands on main must have a Cold start gate run whose head is
+# that merge's own sha. The gate is dispatched by the CI run that builds the
+# merge's images, so absence should be rare - but "rare" is not "impossible", and
+# on 2026-12-16 a conversion merge (912e6d94) landed with no gate run at all and
+# nothing failed. This asks the question on a schedule so the answer cannot stay
+# quiet.
+#
+# It is not a pull_request check: a merge's gate is queued behind other gates, so
+# a pull_request run would be red for the wrong reason. A daily run over the last
+# day, plus dispatch when someone wants the answer now, is the honest cadence.
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: 'How far back to look, in hours'
+        required: false
+        default: '24'
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: gate-coverage
+  cancel-in-progress: false
+
+jobs:
+  coverage:
+    name: Every merge on main has a gate on its own sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reconcile merges against gate runs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/ci/check-gate-coverage.mjs --hours "${{ inputs.hours || '24' }}"

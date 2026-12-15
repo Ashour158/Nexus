@@ -20,11 +20,21 @@ name: Cold start gate
 # It fails rather than warns. There is no continue-on-error here and the job is
 # meant to be required: a cold start that only works by luck is not a release.
 
+# Exactly one way in: a dispatch. The CI workflow dispatches this for the commit
+# it just built, from the job that pushed that commit's images.
+#
+# There used to be a second way in, a `workflow_run` trigger on CI completing for
+# main. It was removed because it can drop a delivery: on 2026-12-16 the merge
+# 912e6d94 finished CI and got no gate run at all, so a conversion's proof was
+# missing with nothing failing. Two triggers would also mean two cold starts per
+# merge, and a second twelve-minute stack is a cost, not insurance.
+# The run's title carries the sha it starts, because that is the only place the
+# API exposes which image tag a dispatched run tested: a dispatch's own head_sha
+# is whatever main pointed at when it was sent, which is exactly the attribution
+# problem this workflow was moved off `workflow_run` to escape.
+run-name: Cold start gate for ${{ inputs.image_tag }}
+
 on:
-  workflow_run:
-    workflows: ['CI']
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
     inputs:
       image_tag:

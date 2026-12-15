@@ -83,6 +83,7 @@ function loadAllowlist() {
   const services = parsed.services ?? parsed;
   const problems = [];
   const markers = parsed.markers ?? { baseline: 0 };
+  const launchDate = typeof parsed.launchDate === 'string' ? parsed.launchDate : null;
   if (!Number.isInteger(markers.baseline) || markers.baseline < 0) {
     problems.push('markers.baseline must be a non-negative integer');
   }
@@ -107,7 +108,7 @@ function loadAllowlist() {
     console.error('An allowlist entry is a decision, so it has to say what the decision was.');
     process.exit(1);
   }
-  return { services, markers };
+  return { services, markers, launchDate };
 }
 
 function serviceNames() {
@@ -424,7 +425,7 @@ function census(service) {
   };
 }
 
-const { services: allowlist, markers: markerPolicy } = loadAllowlist();
+const { services: allowlist, markers: markerPolicy, launchDate } = loadAllowlist();
 const services = serviceNames();
 const results = services.map(census);
 
@@ -591,6 +592,57 @@ for (const result of results) {
 for (const name of Object.keys(allowlist)) {
   if (!services.includes(name)) {
     problems.push(`${name} is in the allowlist but services/${name} does not exist; delete its entry`);
+  }
+}
+
+// Anti-rot, second half: every entry carries the reason it is debt and the day it
+// became debt.
+//
+// The register arrived with the gate on 2026-12-11 and named ten services in the
+// same commit, so none of them was added to hide a violation. That is better than
+// nothing and it is not enough: an entry with no date is an entry nobody can
+// judge, because "we will get to it" has no age. A reason says what the debt is;
+// a date says how long it has been carried, and which commit declared it, so the
+// next reader can go and read that decision rather than trusting a summary.
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+for (const [name, entry] of Object.entries(allowlist)) {
+  if (typeof entry.reason !== 'string' || entry.reason.trim().length === 0) {
+    problems.push(`${name} is in the allowlist with no reason; an entry that does not say why it is debt cannot be judged`);
+  }
+  if (typeof entry.added !== 'string' || !ISO_DATE.test(entry.added)) {
+    problems.push(`${name} is in the allowlist with no added date (yyyy-mm-dd); an entry with no age is a list of things nobody is going to fix`);
+  } else if (entry.added > new Date().toISOString().slice(0, 10)) {
+    problems.push(`${name} is in the allowlist with an added date in the future (${entry.added})`);
+  }
+  if (typeof entry.added_in !== 'string' || !/^[0-9a-f]{7,40}$/.test(entry.added_in)) {
+    problems.push(`${name} is in the allowlist with no added_in commit, so the decision that declared it cannot be read`);
+  }
+  if (typeof entry.owner !== 'string' || entry.owner.trim().length === 0) {
+    problems.push(`${name} is in the allowlist with no owner; an entry nobody owns is an entry nobody closes`);
+  }
+}
+
+// The launch date, as a mirror rather than a timer.
+//
+// The ten were written down on 2026-12-11 with a reason each, and the launch date
+// arrived with them still in the file, because nobody had been made responsible for
+// closing them before it. Failing every build after the date would be a nuisance
+// that gets the step switched off; naming the entries that outlived it is the thing
+// a reader can act on. So this prints, and does not fail.
+const launch = typeof launchDate === 'string' ? launchDate : null;
+const today = new Date().toISOString().slice(0, 10);
+if (launch && today > launch) {
+  const open = Object.entries(allowlist);
+  if (open.length > 0) {
+    console.log('');
+    console.log(`tenant-binding debt still open after the launch date (${launch}):`);
+    for (const [name, entry] of open.sort(([a], [b]) => a.localeCompare(b))) {
+      console.log(
+        `  - ${name}  [class ${entry.class}]  owner: ${entry.owner ?? 'none'}  ` +
+          `declared ${entry.added ?? 'undated'} in ${entry.added_in ?? 'unknown'}`
+      );
+    }
+    console.log('');
   }
 }
 

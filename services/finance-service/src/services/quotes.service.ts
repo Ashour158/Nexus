@@ -496,6 +496,23 @@ export function createQuotesService(
                 appliedRules: pricingResult.appliedRules,
                 floorPriceWarnings: pricingResult.floorPriceWarnings,
                 approvalReasons: pricingResult.approvalReasons,
+                // What happened to the base-currency figures, recorded rather than
+                // inferred: a quote whose pair has no rate carries no base total,
+                // and any base-currency total must be able to count it as excluded
+                // and say why instead of quietly summing fewer quotes.
+                baseConversion: pricingResult.missingBaseRate
+                  ? {
+                      status: 'missing-rate',
+                      from: pricingResult.missingBaseRate.from,
+                      to: pricingResult.missingBaseRate.to,
+                    }
+                  : pricingResult.baseCurrency
+                    ? {
+                        status: 'converted',
+                        baseCurrency: pricingResult.baseCurrency,
+                        rate: pricingResult.exchangeRate ?? null,
+                      }
+                    : { status: 'not-applicable' },
               } as Prisma.InputJsonValue,
             customFields: data.customFields as Prisma.InputJsonValue,
           },

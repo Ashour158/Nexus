@@ -48,6 +48,10 @@ function toPrismaProduct(p: ProductSeed) {
 function makePrisma(opts: {
   products: ProductSeed[];
   account?: { tier: string; annualRevenue?: number };
+  /** Tenant base currency; when set, the quote currency is converted into it. */
+  baseCurrency?: string;
+  /** Active rate for quoteCurrency -> baseCurrency. Omit for "no rate exists". */
+  rate?: number;
   promos?: Array<{
     code: string;
     discountPercent: number;
@@ -74,9 +78,14 @@ function makePrisma(opts: {
     vendorProduct: {
       findMany: vi.fn(async () => []),
     },
-    // Multi-currency feature: no base currency configured → no FX conversion.
+    // Multi-currency feature. No base currency configured by default → no FX.
     currency: {
-      findFirst: vi.fn(async () => null),
+      findFirst: vi.fn(async () => (opts.baseCurrency ? { code: opts.baseCurrency } : null)),
+    },
+    exchangeRate: {
+      findFirst: vi.fn(async () =>
+        opts.rate === undefined ? null : { rate: new Prisma.Decimal(opts.rate) }
+      ),
     },
     account: {
       findFirst: vi.fn(async () =>
@@ -132,6 +141,46 @@ describe('CpqPricingEngine.calculate', () => {
     const result = await engine.calculate(baseReq as never);
     expect(result.items[0].unitPrice).toBeCloseTo(750, 2);
     expect(result.appliedRules.some((r) => r.includes('STRATEGIC'))).toBe(true);
+  });
+
+  it('leaves the base total absent and blocks approval when the pair has no rate', async () => {
+    const { engine } = makeEngine({
+      products: [{ id: 'p1', listPrice: 1000 }],
+      account: { tier: 'SMB' },
+      baseCurrency: 'USD',
+      // no rate on purpose
+    });
+    const result = await engine.calculate({ ...baseReq, currency: 'EUR' } as never);
+
+    // No fabricated 1:1 base figure: the base currency is named, the figures are
+    // absent, and the missing pair is carried so approval can name it.
+    expect(result.baseCurrency).toBe('USD');
+    expect(result.exchangeRate).toBeUndefined();
+    expect(result.baseTotal).toBeUndefined();
+    expect(result.missingBaseRate).toEqual({ from: 'EUR', to: 'USD' });
+
+    // A quote that cannot be converted cannot be approved, and the reason says
+    // which pair is missing rather than "approval required".
+    expect(result.approvalRequired).toBe(true);
+    expect(result.approvalReasons.some((r) => r.includes('No exchange rate EUR->USD'))).toBe(true);
+
+    // And it is not a floor-price problem, so it must not be filed there.
+    expect(result.floorPriceWarnings.some((w) => /exchange rate/i.test(w))).toBe(false);
+  });
+
+  it('converts at the active rate and does not block approval', async () => {
+    const { engine } = makeEngine({
+      products: [{ id: 'p1', listPrice: 1000 }],
+      account: { tier: 'SMB' },
+      baseCurrency: 'USD',
+      rate: 1.25,
+    });
+    const result = await engine.calculate({ ...baseReq, currency: 'EUR' } as never);
+
+    expect(result.exchangeRate).toBeCloseTo(1.25, 6);
+    expect(result.baseTotal).toBeCloseTo(result.total * 1.25, 2);
+    expect(result.missingBaseRate).toBeUndefined();
+    expect(result.approvalRequired).toBe(false);
   });
 
   it('selects correct volume tier for given quantity', async () => {

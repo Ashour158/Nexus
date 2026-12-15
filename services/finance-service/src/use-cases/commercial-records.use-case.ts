@@ -1297,6 +1297,19 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           `Only quotes pending approval can be approved (current status: ${quote.status})`
         );
       }
+      // A quote in a currency with no rate to the tenant's base currency has no
+      // base total, so approving it would let a document through whose base
+      // figure is unknown. The approval is refused, not deferred with a warning,
+      // and it names the pair that is missing so the fix is one rate entry away.
+      if (
+        quote.baseCurrency &&
+        quote.baseCurrency !== quote.currency &&
+        (quote.exchangeRate === null || quote.baseTotal === null)
+      ) {
+        throw new BusinessRuleError(
+          `No exchange rate ${quote.currency}->${quote.baseCurrency}: this quote has no base-currency total, so it cannot be approved until a rate for that pair exists`
+        );
+      }
       const required = Number(quote.requiredApprovalLevel ?? 0);
       const nextLevel = Number(quote.approvalLevel ?? 0) + 1;
       const fullyApproved = nextLevel >= required;

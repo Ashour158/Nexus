@@ -64,10 +64,21 @@ export type CpqPricingResultEx = CpqPricingResult & {
   marginPercent?: number;
   /** Tenant base currency, when it differs from the quote currency. */
   baseCurrency?: string;
-  /** FX rate quoteCurrency → baseCurrency (defaults to 1 when unavailable). */
+  /**
+   * FX rate quoteCurrency → baseCurrency. Absent when there is no active rate
+   * for the pair; it is never fabricated as 1, because a base total computed at
+   * 1:1 is a wrong number that looks authoritative.
+   */
   exchangeRate?: number;
-  /** Quote `total` converted into the base currency. */
+  /** Quote `total` converted into the base currency. Absent when no rate exists. */
   baseTotal?: number;
+  /**
+   * Set when the tenant has a base currency, the quote is in another currency,
+   * and there is no active rate for the pair. The base figures are absent rather
+   * than guessed, and the quote carries this so approval and any base-currency
+   * total can name the missing pair instead of silently dropping the quote.
+   */
+  missingBaseRate?: { from: string; to: string };
   /** Echo of the price book actually used, when resolved. */
   priceBookId?: string;
   /** Tax jurisdiction the lines were taxed under. */
@@ -619,21 +630,33 @@ export class CpqPricingEngine {
     }
 
     // ── Multi-currency (feature 3) ───────────────────────────────────────────
-    // When the quote currency differs from the tenant base currency, convert
-    // the total using the active ExchangeRate. Missing rate → 1:1 + warning.
+    // When the quote currency differs from the tenant base currency, convert the
+    // total using the active ExchangeRate. A missing rate leaves the base figures
+    // absent and blocks approval; it is never filled in at 1:1.
     let baseCurrency: string | undefined;
     let exchangeRate: number | undefined;
     let baseTotal: number | undefined;
+    let missingBaseRate: { from: string; to: string } | undefined;
     const fx = await this.resolveBaseCurrencyConversion(
       req.tenantId,
       req.currency,
       total
     );
-    if (fx) {
+    if (fx.status === 'converted') {
       baseCurrency = fx.baseCurrency;
       exchangeRate = fx.rate.toNumber();
       baseTotal = fx.baseTotal.toNumber();
-      if (fx.warning) floorWarnings.push(fx.warning);
+    } else if (fx.status === 'missing-rate') {
+      // The base figures stay absent. The quote still carries its own currency,
+      // which is what the customer is quoted, but it cannot be approved until a
+      // rate for the pair exists - that is a real approval block, and the reason
+      // names the pair rather than saying "approval required".
+      baseCurrency = fx.baseCurrency;
+      missingBaseRate = { from: fx.from, to: fx.to };
+      approvalRequired = true;
+      approvalReasons.push(
+        `No exchange rate ${fx.from}->${fx.to}: the base-currency total cannot be computed, so this quote cannot be approved until a rate for that pair exists`
+      );
     }
 
     return {
@@ -651,6 +674,7 @@ export class CpqPricingEngine {
       baseCurrency,
       exchangeRate,
       baseTotal,
+      missingBaseRate,
       priceBookId: resolvedPriceBookId,
       taxJurisdiction: jurisdiction,
       taxMode,
@@ -792,17 +816,22 @@ export class CpqPricingEngine {
   /**
    * Multi-currency (feature 3) — when the quote currency differs from the
    * tenant base currency, converts `total` using the active `ExchangeRate`
-   * (respecting `effectiveFrom`/`effectiveTo`). Returns `null` when there is no
-   * distinct base currency to convert into. Never throws: a missing rate falls
-   * back to 1:1 with a warning.
+   * (respecting `effectiveFrom`/`effectiveTo`).
+   *
+   * Three outcomes, and the third is the point: `not-applicable` when there is no
+   * distinct base currency, `converted` when a rate exists, and `missing-rate`
+   * when the pair has no active rate. There is no 1:1 fallback anywhere: a base
+   * total computed at 1:1 is a fabricated number, so the caller gets no base
+   * figures at all and has to say why.
    */
   private async resolveBaseCurrencyConversion(
     tenantId: string,
     quoteCurrency: string,
     total: Decimal
   ): Promise<
-    | { baseCurrency: string; rate: Decimal; baseTotal: Decimal; warning?: string }
-    | null
+    | { status: 'not-applicable' }
+    | { status: 'converted'; baseCurrency: string; rate: Decimal; baseTotal: Decimal }
+    | { status: 'missing-rate'; baseCurrency: string; from: string; to: string }
   > {
     const baseRow = await this.prisma.currency.findFirst({
       where: { tenantId, isBase: true, isActive: true },
@@ -810,7 +839,7 @@ export class CpqPricingEngine {
     });
     const baseCurrency = baseRow?.code;
     if (!baseCurrency || baseCurrency === quoteCurrency) {
-      return null;
+      return { status: 'not-applicable' };
     }
 
     const now = new Date();
@@ -826,16 +855,16 @@ export class CpqPricingEngine {
     });
 
     if (!rateRow) {
-      return {
-        baseCurrency,
-        rate: new Decimal(1),
-        baseTotal: total,
-        warning: `No exchange rate ${quoteCurrency}→${baseCurrency}; base total fell back to 1:1`,
-      };
+      // No rate, so no base figure. This used to return rate 1 and the quote
+      // total relabelled as the base total, which was persisted onto the quote:
+      // a number wrong by the FX factor that read as authoritative, with the
+      // caveat filed under floor-price warnings where nobody looks for a
+      // currency problem.
+      return { status: 'missing-rate', baseCurrency, from: quoteCurrency, to: baseCurrency };
     }
 
     const rate = new Decimal(rateRow.rate.toString());
-    return { baseCurrency, rate, baseTotal: total.times(rate) };
+    return { status: 'converted', baseCurrency, rate, baseTotal: total.times(rate) };
   }
 
   /**

@@ -45,6 +45,10 @@
     "./internal-client": {
       "import": "./dist/internal-client.js",
       "types": "./dist/internal-client.d.ts"
+    },
+    "./ambient-transaction": {
+      "import": "./dist/ambient-transaction.js",
+      "types": "./dist/ambient-transaction.d.ts"
     }
   },
   "scripts": {

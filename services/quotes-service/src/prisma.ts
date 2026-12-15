@@ -2,6 +2,7 @@ import { getTenantId as getSharedTenantId } from '@nexus/service-utils/request-c
 import { PrismaClient } from '../../../node_modules/.prisma/quotes-client/index.js';
 import { createPrismaClientWithReplicas } from '@nexus/service-utils/prisma-client';
 import { createTenantPrismaExtension } from '@nexus/service-utils/prisma-tenant';
+import { withAmbientTransaction } from '@nexus/service-utils/ambient-transaction';
 import { withFieldEncryption } from '@nexus/security';
 import { OutboxPublisher, isOutboxWriteRefusal, withOutboxContext } from '@nexus/outbox';
 import { TOPICS } from '@nexus/kafka';
@@ -72,7 +73,7 @@ export function createQuotesPrisma() {
     getTenantId: () => tenantAls.getStore()?.tenantId ?? getSharedTenantId(),
   });
 
-  return base.$extends(tenantExt).$extends({
+  const extended = base.$extends(tenantExt).$extends({
     query: {
       $allModels: {
         async $allOperations({ model, operation, args, query }: any) {
@@ -85,6 +86,8 @@ export function createQuotesPrisma() {
       },
     },
   });
+
+  return withAmbientTransaction(extended);
 }
 
 export type QuotesPrisma = ReturnType<typeof createQuotesPrisma>;

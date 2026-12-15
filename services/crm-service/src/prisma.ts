@@ -1,6 +1,7 @@
 import { PrismaClient } from '../../../node_modules/.prisma/crm-client/index.js';
 import { createPrismaClientWithReplicas } from '@nexus/service-utils/prisma-client';
 import { createTenantPrismaExtension } from '@nexus/service-utils/prisma-tenant';
+import { withAmbientTransaction } from '@nexus/service-utils/ambient-transaction';
 import { withFieldEncryption } from '@nexus/security';
 import { alsStore } from './request-context.js';
 import { OutboxPublisher, isOutboxWriteRefusal, withOutboxContext } from '@nexus/outbox';
@@ -170,7 +171,7 @@ export function createCrmPrisma() {
     },
   };
 
-  return base.$extends(tenantExt).$extends(softDeleteExt).$extends({
+  const extended = base.$extends(tenantExt).$extends(softDeleteExt).$extends({
     query: {
       $allModels: {
         async $allOperations({
@@ -207,6 +208,8 @@ export function createCrmPrisma() {
       },
     },
   });
+
+  return withAmbientTransaction(extended);
 }
 
 export type CrmPrisma = ReturnType<typeof createCrmPrisma>;

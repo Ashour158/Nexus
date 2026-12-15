@@ -39,7 +39,20 @@ class H(BaseHTTPRequestHandler):
             return json.loads(base64.urlsafe_b64decode(p))
         except Exception:
             return {}
+    # The smoke test drives the surface the browser drives: the same-origin
+    # /bff/<domain> rewrites in apps/web/next.config.mjs, which forward to
+    # /api/v1/<path> on the backing service. This stub models that rewrite, so the
+    # handler table below stays the service-side one and the paths the smoke test
+    # actually requests are the ones a browser would.
+    def _service_path(self):
+        for domain in ("auth", "crm"):
+            prefix = "/bff/" + domain
+            if self.path == prefix or self.path.startswith(prefix + "/") or self.path.startswith(prefix + "?"):
+                return "/api/v1" + self.path[len(prefix):]
+        return self.path
+
     def do_POST(self):
+        self.path = self._service_path()
         n = int(self.headers.get("Content-Length", 0))
         b = json.loads(self.rfile.read(n) or b"{}")
         if self.path == "/api/v1/auth/register":
@@ -71,6 +84,7 @@ class H(BaseHTTPRequestHandler):
             return self._send(201, {"success": True, "data": {"id": c["id"]}})
         return self._send(404, {"success": False})
     def do_GET(self):
+        self.path = self._service_path()
         if self.path.startswith("/_stats"):
             return self._send(200, {"tenants": ST["tenants"], "accounts": len(ST["accounts"]),
                                     "contacts": len(ST["contacts"])})

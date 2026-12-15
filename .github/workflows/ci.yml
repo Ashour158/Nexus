@@ -647,6 +647,13 @@ jobs:
       # instead of skipping the check and reporting success.
       - name: Prod script tests (the sweeper login names the role)
         run: bash scripts/prod/__tests__/verify-rls-sweeper-login.test.sh
+      # The failure handler is part of the deploy path, and on the seventh drill it
+      # died inside itself: LAST_SNAPSHOT was unset on the first-deploy path, and
+      # `set -u` killed the handler before the evidence record was written. A
+      # deploy whose failure leaves no record cannot be audited at all. This
+      # drives fail_step and the real recovery code with a failing smoke test.
+      - name: Prod script tests (the failure path records itself)
+        run: bash scripts/prod/__tests__/deploy-failure-path.test.sh
       # The internal-call gate lives here rather than in its own workflow. A
       # separate job cannot be added to main's required checks without repo-owner
       # admin the connected account does not have, so as a job of its own it was

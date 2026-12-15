@@ -29,8 +29,9 @@
 # tenants into production on every release, and nobody would ever delete them,
 # because the deletion note is read by a machine and not a person. So:
 #
-#   * each fixture is looked up first (GET /auth/workspaces), and signed into if
-#     it exists, registered only if it does not;
+#   * each fixture is looked up first (/bff/auth/auth/workspaces, the same call the
+#     sign-in page makes), and signed into if it exists, registered only if it
+#     does not;
 #   * the fixture account and contact carry the stable prefix
 #     nexus-smoke-fixture, so a sweep is a search for one string;
 #   * if the lookup returns more than one workspace for a fixture email, or more
@@ -93,7 +94,16 @@ if [ -z "$EDGE_URL" ]; then
   esac
 fi
 EDGE_URL="${EDGE_URL%/}"
-API="${EDGE_URL}/api/v1"
+# The surface this test drives is the one the browser drives. Every production
+# client call in apps/web goes through the same-origin /bff/<domain> rewrites in
+# apps/web/next.config.mjs, which forward to /api/v1/<path> on the service over the
+# docker network. /api/v1 is the service-side path: it is not served at the web
+# origin at all (the only handler there is the dev-preview stub at
+# apps/web/src/app/api/v1/[...path]/route.ts, which answers 404), so a test that
+# called ${EDGE_URL}/api/v1 was asserting a shape the product does not use. It had
+# never run against a healthy stack until the seventh deploy drill, which is why
+# that was not visible.
+BFF="${EDGE_URL}/bff"
 
 if [ -z "$PASSWORD" ]; then
   PASSWORD="$(dotenv_value NEXUS_SMOKE_PASSWORD "$NEXUS_ENV_FILE")"
@@ -110,7 +120,7 @@ COMMIT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
 COMMIT_BRANCH="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
 IMAGE_TAG_VALUE="$(dotenv_value IMAGE_TAG "$NEXUS_ENV_FILE")"
 
-step "tenant smoke test against $API"
+step "tenant smoke test against $BFF (the browser's own surface: /bff/<domain> -> /api/v1/<path> on the service)"
 log "host:   $HOST_NAME"
 # The full sha, not an abbreviation: this line is what a person copies when they
 # then pass --tag, and a short sha 404s on every image because CI tags with the
@@ -150,9 +160,12 @@ nope2() { fail "$1"; printf 'x\n' >> "$WORK/bad2"; }
 count_bad() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else printf 0; fi; }
 
 # http <method> <path> <token|-> [json-body] -> prints the status code, body in $BODY
+# http <domain> <method> <path> [token|-] [json]
+# The domain is explicit at every call site, because the BFF prefix differs per
+# service and a single API root is what made the old calls wrong.
 http() {
-  local method="$1" path="$2" token="$3" data="${4:-}"
-  local args=(-sS -o "$BODY" -w '%{http_code}' --max-time "$TIMEOUT" -X "$method" "${API}${path}")
+  local domain="$1" method="$2" path="$3" token="${4:--}" data="${5:-}"
+  local args=(-sS -o "$BODY" -w '%{http_code}' --max-time "$TIMEOUT" -X "$method" "${BFF}/${domain}${path}")
   [ "$token" != "-" ] && args+=(-H "Authorization: Bearer ${token}")
   if [ -n "$data" ]; then
     args+=(-H 'Content-Type: application/json' --data-binary "$data")
@@ -173,7 +186,7 @@ jwt_sub() {
 # and fails loudly when the lookup is ambiguous.
 ensure_workspace() {
   local email="$1" company="$2" payload status count token slug
-  status="$(http GET "/auth/workspaces?email=$(printf '%s' "$email" | sed 's/@/%40/')" -)"
+  status="$(http auth GET "/auth/workspaces?email=$(printf '%s' "$email" | sed 's/@/%40/')" -)"
   if [ "$status" != "200" ]; then
     nope1 "workspace lookup for $email returned $status: $(head -c 300 "$BODY" 2>/dev/null)"
     return 0
@@ -183,7 +196,7 @@ ensure_workspace() {
     0)
       payload="$(jq -nc --arg c "$company" --arg e "$email" --arg p "$PASSWORD" \
         '{companyName:$c,email:$e,password:$p,firstName:"Smoke",lastName:"Fixture"}')"
-      status="$(http POST /auth/register - "$payload")"
+      status="$(http auth POST /auth/register - "$payload")"
       if [ "$status" != "201" ]; then
         nope1 "register $company returned $status: $(head -c 400 "$BODY" 2>/dev/null)"
         return 0
@@ -196,7 +209,7 @@ ensure_workspace() {
       slug="$(jq -r '.data.workspaces[0].slug // empty' "$BODY" 2>/dev/null)"
       payload="$(jq -nc --arg e "$email" --arg p "$PASSWORD" --arg s "$slug" \
         '{email:$e,password:$p} + (if $s == "" then {} else {workspaceSlug:$s} end)')"
-      status="$(http POST /auth/login - "$payload")"
+      status="$(http auth POST /auth/login - "$payload")"
       if [ "$status" != "200" ]; then
         nope1 "sign-in to existing fixture $company returned $status: $(head -c 400 "$BODY" 2>/dev/null)"
         nope1 "  the fixture exists but NEXUS_SMOKE_PASSWORD does not match it; set the credential the first run used"
@@ -216,7 +229,7 @@ ensure_workspace() {
 # ensure_account <token> <ownerId> -> prints the account id
 ensure_account() {
   local token="$1" owner="$2" status payload id matches
-  status="$(http GET "/accounts?search=$(printf '%s' "$ACCOUNT_NAME" | sed 's/ /%20/g')&limit=20" "$token")"
+  status="$(http crm GET "/accounts?search=$(printf '%s' "$ACCOUNT_NAME" | sed 's/ /%20/g')&limit=20" "$token")"
   matches="$(jq -r --arg n "$ACCOUNT_NAME" '[ (.data.data // [])[] | select(.name == $n) ] | length' "$BODY" 2>/dev/null)"
   case "${matches:-0}" in
     1)
@@ -236,7 +249,7 @@ ensure_account() {
     return 0
   fi
   payload="$(jq -nc --arg o "$owner" --arg n "$ACCOUNT_NAME" '{name:$n,ownerId:$o}')"
-  status="$(http POST /accounts "$token" "$payload")"
+  status="$(http crm POST /accounts "$token" "$payload")"
   id="$(jq -r '.data.id // .data.account.id // empty' "$BODY" 2>/dev/null)"
   if [ "$status" = "201" ] && [ -n "$id" ]; then
     pass "created the fixture account (201, first run)"
@@ -249,7 +262,7 @@ ensure_account() {
 # ensure_contact <token> <ownerId> <accountId> -> prints the contact id
 ensure_contact() {
   local token="$1" owner="$2" account="$3" status payload id matches
-  status="$(http GET "/contacts?search=$(printf '%s' "$CONTACT_EMAIL" | sed 's/@/%40/')&limit=20" "$token")"
+  status="$(http crm GET "/contacts?search=$(printf '%s' "$CONTACT_EMAIL" | sed 's/@/%40/')&limit=20" "$token")"
   matches="$(jq -r --arg e "$CONTACT_EMAIL" '[ (.data.data // [])[] | select(.email == $e) ] | length' "$BODY" 2>/dev/null)"
   case "${matches:-0}" in
     1)
@@ -271,7 +284,7 @@ ensure_contact() {
   payload="$(jq -nc --arg o "$owner" --arg a "$account" --arg e "$CONTACT_EMAIL" \
     --arg f "$CONTACT_FIRST" --arg l "$CONTACT_LAST" \
     '{firstName:$f,lastName:$l,ownerId:$o,accountId:$a,email:$e}')"
-  status="$(http POST /contacts "$token" "$payload")"
+  status="$(http crm POST /contacts "$token" "$payload")"
   id="$(jq -r '.data.id // .data.contact.id // empty' "$BODY" 2>/dev/null)"
   if [ "$status" = "201" ] && [ -n "$id" ]; then
     pass "created the fixture contact (201, first run)"
@@ -297,7 +310,7 @@ if [ -n "$TOKEN_A" ]; then
       CONTACT_ID="$(ensure_contact "$TOKEN_A" "$SUB_A" "$ACCOUNT_ID")"
     fi
     if [ -n "$CONTACT_ID" ]; then
-      READ_STATUS="$(http GET "/contacts/${CONTACT_ID}" "$TOKEN_A")"
+      READ_STATUS="$(http crm GET "/contacts/${CONTACT_ID}" "$TOKEN_A")"
       READ_ID="$(jq -r '.data.id // empty' "$BODY" 2>/dev/null)"
       if [ "$READ_STATUS" = "200" ] && [ "$READ_ID" = "$CONTACT_ID" ]; then
         pass "read the contact back by id (200, same id)"
@@ -305,7 +318,7 @@ if [ -n "$TOKEN_A" ]; then
         nope1 "read back by id returned $READ_STATUS with id '${READ_ID}'"
       fi
 
-      SEARCH_STATUS="$(http GET "/contacts?search=$(printf '%s' "$CONTACT_EMAIL" | sed 's/@/%40/')&limit=5" "$TOKEN_A")"
+      SEARCH_STATUS="$(http crm GET "/contacts?search=$(printf '%s' "$CONTACT_EMAIL" | sed 's/@/%40/')&limit=5" "$TOKEN_A")"
       SEARCH_HITS="$(jq -r '(.data.data // []) | length' "$BODY" 2>/dev/null)"
       if [ "$SEARCH_STATUS" = "200" ] && [ "${SEARCH_HITS:-0}" -ge 1 ]; then
         pass "found the contact in a search ($SEARCH_HITS row(s))"
@@ -328,7 +341,7 @@ step "claim 1b: an unconfigured module denies a colleague (the safe default, pin
 COLLEAGUE_EMAIL="${PREFIX}-colleague@smoke.invalid"
 COLLEAGUE_TOKEN=""
 if [ -n "$TOKEN_A" ] && [ -n "$CONTACT_ID" ]; then
-  OWD_STATUS="$(http GET /sharing/org-defaults "$TOKEN_A")"
+  OWD_STATUS="$(http crm GET /sharing/org-defaults "$TOKEN_A")"
   OWD_CONTACT_ROWS="$(jq -r '(.data // []) | map(select(.module == "contact")) | length' "$BODY" 2>/dev/null)"
   if [ "$OWD_STATUS" != "200" ]; then
     nope1 "GET /sharing/org-defaults returned $OWD_STATUS; cannot establish whether contact sharing is configured"
@@ -336,7 +349,7 @@ if [ -n "$TOKEN_A" ] && [ -n "$CONTACT_ID" ]; then
     pass "SKIPPED: contact sharing is configured for this tenant (${OWD_CONTACT_ROWS} row(s)); the unconfigured default is not under test"
   else
     INVITE_PAYLOAD="$(jq -nc --arg e "$COLLEAGUE_EMAIL" '{email:$e, firstName:"Smoke", lastName:"Colleague"}')"
-    INVITE_STATUS="$(http POST /invitations "$TOKEN_A" "$INVITE_PAYLOAD")"
+    INVITE_STATUS="$(http auth POST /invitations "$TOKEN_A" "$INVITE_PAYLOAD")"
     # The create response no longer carries the token: it is the whole of the
     # authentication at accept time, so it travels only in the email to the
     # invited address. This deployment exposes it through a route that refuses
@@ -345,7 +358,7 @@ if [ -n "$TOKEN_A" ] && [ -n "$CONTACT_ID" ]; then
     INVITE_ID="$(jq -r '.data.invitation.id // empty' "$BODY" 2>/dev/null)"
     INVITE_TOKEN=""
     if [ -n "$INVITE_ID" ]; then
-      TOKEN_STATUS="$(http POST "/invitations/${INVITE_ID}/dev-token" "$TOKEN_A")"
+      TOKEN_STATUS="$(http auth POST "/invitations/${INVITE_ID}/dev-token" "$TOKEN_A")"
       if [ "$TOKEN_STATUS" = "200" ]; then
         INVITE_TOKEN="$(jq -r '.data.token // empty' "$BODY" 2>/dev/null)"
       elif [ "$TOKEN_STATUS" = "404" ]; then
@@ -356,7 +369,7 @@ if [ -n "$TOKEN_A" ] && [ -n "$CONTACT_ID" ]; then
     fi
     if [ "$INVITE_STATUS" = "201" ] && [ -n "$INVITE_TOKEN" ]; then
       ACCEPT_PAYLOAD="$(jq -nc --arg t "$INVITE_TOKEN" --arg p "$PASSWORD" '{token:$t, password:$p, firstName:"Smoke", lastName:"Colleague"}')"
-      ACCEPT_STATUS="$(http POST /auth/invite/accept - "$ACCEPT_PAYLOAD")"
+      ACCEPT_STATUS="$(http auth POST /auth/invite/accept - "$ACCEPT_PAYLOAD")"
       COLLEAGUE_TOKEN="$(jq -r '.data.accessToken // empty' "$BODY" 2>/dev/null)"
       if [ "$ACCEPT_STATUS" = "201" ] && [ -n "$COLLEAGUE_TOKEN" ]; then
         pass "invited and signed in a colleague in the same workspace ($COLLEAGUE_EMAIL, 201)"
@@ -365,9 +378,9 @@ if [ -n "$TOKEN_A" ] && [ -n "$CONTACT_ID" ]; then
       fi
     else
       # Already a member from an earlier run: sign in with the same password.
-      SLUG="$(http GET "/auth/workspaces?email=$(printf '%s' "$COLLEAGUE_EMAIL" | sed 's/@/%40/')" - >/dev/null; jq -r '.data.workspaces[0].slug // empty' "$BODY" 2>/dev/null)"
+      SLUG="$(http auth GET "/auth/workspaces?email=$(printf '%s' "$COLLEAGUE_EMAIL" | sed 's/@/%40/')" - >/dev/null; jq -r '.data.workspaces[0].slug // empty' "$BODY" 2>/dev/null)"
       LOGIN_PAYLOAD="$(jq -nc --arg e "$COLLEAGUE_EMAIL" --arg p "$PASSWORD" --arg s "$SLUG" '{email:$e,password:$p} + (if $s == "" then {} else {workspaceSlug:$s} end)')"
-      LOGIN_STATUS="$(http POST /auth/login - "$LOGIN_PAYLOAD")"
+      LOGIN_STATUS="$(http auth POST /auth/login - "$LOGIN_PAYLOAD")"
       COLLEAGUE_TOKEN="$(jq -r '.data.accessToken // empty' "$BODY" 2>/dev/null)"
       if [ "$LOGIN_STATUS" = "200" ] && [ -n "$COLLEAGUE_TOKEN" ]; then
         pass "signed in the existing colleague fixture ($COLLEAGUE_EMAIL, 200)"
@@ -377,7 +390,7 @@ if [ -n "$TOKEN_A" ] && [ -n "$CONTACT_ID" ]; then
     fi
 
     if [ -n "$COLLEAGUE_TOKEN" ]; then
-      COLLEAGUE_STATUS="$(http GET "/contacts/${CONTACT_ID}" "$COLLEAGUE_TOKEN")"
+      COLLEAGUE_STATUS="$(http crm GET "/contacts/${CONTACT_ID}" "$COLLEAGUE_TOKEN")"
       COLLEAGUE_ID="$(jq -r '.data.id // empty' "$BODY" 2>/dev/null)"
       case "$COLLEAGUE_STATUS" in
         403|404)
@@ -418,7 +431,19 @@ RLS_TABLES=0
 BAD_TABLES=""
 DBS=0
 CATALOG_OK=1
-while IFS= read -r url; do
+case "$POSTURE" in
+  policies|enforced)
+    CLAIM2_SKIPPED=1
+    warn "claim 2 is not applicable at posture '$POSTURE': this deploy installed policies, so the configuration this test proves is not the one running."
+    warn "  Isolation is proved by scripts/prod/verify-rls-posture.sh (what is installed) and the isolation suites (what it does)."
+    ;;
+esac
+
+# The posture decides this before anything is read: at policies or enforced the
+# configuration this test proves is not the one running, and a catalog read that
+# cannot be performed then says nothing about anything. It used to run anyway and
+# warn per database, on a path that had already decided it could not judge.
+while [ "$CLAIM2_SKIPPED" -eq 0 ] && IFS= read -r url; do
   [ -n "$url" ] || continue
   db="${url##*/}"; db="${db%%\?*}"
   DBS=$((DBS + 1))
@@ -439,14 +464,6 @@ while IFS= read -r url; do
 done <<EOF
 $(nexus_owner_db_urls)
 EOF
-
-case "$POSTURE" in
-  policies|enforced)
-    CLAIM2_SKIPPED=1
-    warn "claim 2 is not applicable at posture '$POSTURE': this deploy installed policies, so the configuration this test proves is not the one running."
-    warn "  Isolation is proved by scripts/prod/verify-rls-posture.sh (what is installed) and the isolation suites (what it does)."
-    ;;
-esac
 
 if [ "$CLAIM2_SKIPPED" -eq 0 ]; then
   if [ "$CATALOG_OK" -ne 1 ] || [ "$DBS" -eq 0 ]; then
@@ -470,14 +487,14 @@ if [ "$CLAIM2_SKIPPED" -eq 0 ]; then
 fi
 
 if [ -n "$CONTACT_ID" ] && [ -n "$TOKEN_B" ]; then
-  CROSS_STATUS="$(http GET "/contacts/${CONTACT_ID}" "$TOKEN_B")"
+  CROSS_STATUS="$(http crm GET "/contacts/${CONTACT_ID}" "$TOKEN_B")"
   case "$CROSS_STATUS" in
     404|403) pass "the second fixture reading the first fixture's contact by id got $CROSS_STATUS" ;;
     200) nope2 "CROSS-TENANT LEAK: the second fixture read the first fixture's contact by id (200)" ;;
     *) nope2 "cross-tenant read by id returned $CROSS_STATUS, which is neither a refusal nor a leak; investigate before go-live" ;;
   esac
 
-  CROSS_SEARCH_STATUS="$(http GET "/contacts?search=$(printf '%s' "$CONTACT_EMAIL" | sed 's/@/%40/')&limit=5" "$TOKEN_B")"
+  CROSS_SEARCH_STATUS="$(http crm GET "/contacts?search=$(printf '%s' "$CONTACT_EMAIL" | sed 's/@/%40/')&limit=5" "$TOKEN_B")"
   CROSS_HITS="$(jq -r '(.data.data // []) | length' "$BODY" 2>/dev/null)"
   if [ "$CROSS_SEARCH_STATUS" = "200" ] && [ "${CROSS_HITS:-1}" = "0" ]; then
     pass "the second fixture's search for it returned no rows"
@@ -503,7 +520,7 @@ step "summary"
 printf '  host     %s\n' "$HOST_NAME"
 printf '  commit   %s on %s\n' "$COMMIT_SHA" "$COMMIT_BRANCH"
 printf '  tag      %s (CI tags images with the full commit sha)\n' "${IMAGE_TAG_VALUE:-unknown}"
-printf '  endpoint %s\n' "$API"
+printf '  endpoint %s\n' "$BFF"
 printf '  claim 1  product works in the shipped configuration: %s\n' \
   "$( [ "$CLAIM1_BAD" -eq 0 ] && echo 'proven' || echo 'NOT proven' )"
 printf '  claim 2  no database-level tenant isolation:        %s\n' \

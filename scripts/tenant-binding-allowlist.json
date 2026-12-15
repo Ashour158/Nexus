@@ -66,14 +66,6 @@
       "reason": "No Prisma client: its state is Redis and its tenancy is the socket room name, so there is no database session to bind and the accessor does not reach it.",
       "converting": "Put the tenant in the Redis key prefix and the room name, assert the room is derived from the verified JWT and never from a client-supplied value, and test that a socket cannot join another tenant's room. 2 files."
     },
-    "territory-service": {
-      "class": "A",
-      "owner": "unassigned",
-      "added": "2026-12-11",
-      "added_in": "16cab94e",
-      "reason": "Uses createTenantPrismaExtension only, so territory assignment is filtered in the WHERE clause and not by the database.",
-      "converting": "Swap the extension for createTenantScopedClient, seed the preHandler, and bind its one consumer. 3 files. Second cheapest in the fleet."
-    },
     "ticket-service": {
       "class": "B",
       "owner": "unassigned",

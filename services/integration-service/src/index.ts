@@ -4,6 +4,8 @@ import rateLimit from '@fastify/rate-limit';
 import {
   checkDatabase,
   createService,
+  createTenantScopedClient,
+  enterTenantScope,
   globalErrorHandler,
   registerHealthRoutes,
   startService,
@@ -47,6 +49,11 @@ const rawPrisma = new PrismaClient({
   },
 });
 const prisma = createIntegrationPrisma();
+// The client the request path uses: every query runs in a transaction that binds
+// app.current_tenant_id, so the policy on each tenant-scoped table admits the row.
+// `rawPrisma` stays for the work that has no tenant yet: the health probe and the
+// API-token lookup, which is what tells a public request which tenant it is for.
+const scopedPrisma = createTenantScopedClient(prisma);
 const producer = new NexusProducer('integration-service');
 
 const key = process.env.INTEGRATION_ENCRYPTION_KEY ?? process.env.INTEGRATION_SECRET_KEY;
@@ -87,19 +94,28 @@ await app.register(rateLimit, {
 registerHealthRoutes(app, 'integration-service', [() => checkDatabase(rawPrisma)]);
 app.setErrorHandler(globalErrorHandler);
 
-const webhooks = createWebhooksService({ prisma, raw: rawPrisma, crypto });
+// Bind the request to its tenant: the scope the scoped client reads, so the policy
+// on each tenant-scoped table admits the row. Without this every route read zero
+// rows under the policies (200 with an empty list, 404 for a row that exists,
+// 42501 on a write). Proven against a policied database on 2026-12-15.
+app.addHook('preHandler', async (request) => {
+  const tenantId = (request as any).requestContext?.get('tenantId');
+  if (tenantId) enterTenantScope({ tenantId, userId: (request as any).user?.sub });
+});
+
+const webhooks = createWebhooksService({ prisma: scopedPrisma, raw: rawPrisma, crypto });
 const apiTokenStore = createPrismaApiTokenStore(
   rawPrisma as unknown as Parameters<typeof createPrismaApiTokenStore>[0]
 );
 const financeGateway = createHttpFinanceGateway();
-const connections = createConnectionsService(prisma, crypto);
-const catalog = createCatalogService(prisma);
-const sync = createSyncService(prisma, producer, crypto);
-const oauth = createOauthService(prisma, crypto);
-const calendar = createGoogleCalendarService(prisma, crypto);
-const microsoftCalendar = createMicrosoftCalendarService(prisma, crypto, oauth);
-const gmail = createGoogleGmailService(prisma, crypto, oauth);
-const geocoding = createGeocodingService(prisma);
+const connections = createConnectionsService(scopedPrisma, crypto);
+const catalog = createCatalogService(scopedPrisma);
+const sync = createSyncService(scopedPrisma, producer, crypto);
+const oauth = createOauthService(scopedPrisma, crypto);
+const calendar = createGoogleCalendarService(scopedPrisma, crypto);
+const microsoftCalendar = createMicrosoftCalendarService(scopedPrisma, crypto, oauth);
+const gmail = createGoogleGmailService(scopedPrisma, crypto, oauth);
+const geocoding = createGeocodingService(scopedPrisma);
 
 let eventsConsumer: Awaited<ReturnType<typeof startIntegrationEventsConsumer>> | null = null;
 
@@ -134,7 +150,7 @@ app.addHook('onClose', async () => {
   await rawPrisma.$disconnect();
 });
 
-await registerGraphQL(app, prisma);
+await registerGraphQL(app, scopedPrisma);
 
 await startService(app, port, async (a) => {
   await registerWebhooksRoutes(a, webhooks);
@@ -142,7 +158,7 @@ await startService(app, port, async (a) => {
   await registerCatalogRoutes(a, catalog);
   await registerSyncRoutes(a, sync);
   await registerOauthRoutes(a, oauth);
-  await registerCalendarRoutes(a, prisma, calendar, crypto, microsoftCalendar);
+  await registerCalendarRoutes(a, scopedPrisma, calendar, crypto, microsoftCalendar);
   await registerEmailRoutes(a, gmail);
   // Enforced before any external request reaches a handler or a token lookup.
   await registerApiVersionPolicy(a);

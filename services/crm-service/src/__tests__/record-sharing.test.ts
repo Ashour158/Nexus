@@ -27,6 +27,7 @@ import { randomBytes } from 'node:crypto';
 import { PrismaClient } from '../../../../node_modules/.prisma/crm-client/index.js';
 import { createService, createTenantScopedClient, enterTenantScope, globalErrorHandler } from '@nexus/service-utils';
 import { resetDatabase } from '@nexus/testing';
+import { recordSharingGuard } from '../lib/record-sharing-guard.js';
 import { registerAccountsRoutes } from '../routes/accounts.routes.js';
 import { registerContactsRoutes } from '../routes/contacts.routes.js';
 import { registerDealsRoutes } from '../routes/deals.routes.js';
@@ -100,6 +101,11 @@ describeWithDb('record-level sharing', OWNER_URL && APP_URL, () => {
       const user = (request as unknown as { user?: { sub?: string } }).user;
       if (typeof tenantId === 'string' && tenantId) enterTenantScope({ tenantId, userId: user?.sub });
     });
+
+    // The hook is registered in server.ts, and this harness builds its own app,
+    // so it has to register the same preHandler or the sub-routes below are
+    // never guarded here. Same call, same order as server.ts.
+    app.addHook('preHandler', recordSharingGuard(scoped as never));
 
     await registerAccountsRoutes(app, scoped as never, producer as never);
     await registerContactsRoutes(app, scoped as never, producer as never);
@@ -217,6 +223,23 @@ describeWithDb('record-level sharing', OWNER_URL && APP_URL, () => {
     }
     const list = await get('/api/v1/accounts', TENANT_A, USER_A);
     expect(rows(list.payload).map((r) => r.id)).toContain(seeded.account.id);
+  });
+
+  it('refuses the timeline, attachments and audit of a record the caller cannot read', async () => {
+    const seeded = await seedEverything(TENANT_A);
+
+    for (const suffix of ['timeline', 'attachments', 'audit']) {
+      const refused = await get(`/api/v1/accounts/${seeded.account.id}/${suffix}`, TENANT_A, USER_B);
+      expect(refused.statusCode, `accounts/${suffix} as a refused caller: ${refused.payload}`).toBe(403);
+      expect(refused.payload).toContain('You do not have read access to this record');
+    }
+
+    // The control: the same three routes for the owner must not be refused, or the
+    // assertions above would pass on a guard that refuses everything.
+    for (const suffix of ['timeline', 'attachments', 'audit']) {
+      const allowed = await get(`/api/v1/accounts/${seeded.account.id}/${suffix}`, TENANT_A, USER_A);
+      expect(allowed.statusCode, `accounts/${suffix} as the owner: ${allowed.payload}`).not.toBe(403);
+    }
   });
 
   it('refuses a tenant-B user a tenant-A record, and the database refuses it too', async () => {

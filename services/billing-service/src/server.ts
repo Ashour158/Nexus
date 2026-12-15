@@ -13,6 +13,7 @@ import type { FastifyInstance } from 'fastify';
 import { createBillingPrisma, createBillingRawClient } from './prisma.js';
 import { registerAllBillingRoutes } from './routes/index.js';
 import { startFinanceSubscriptionConsumer } from './consumers/finance-subscription.consumer.js';
+import { startFinanceInvoiceConsumer } from './consumers/finance-invoice.consumer.js';
 import { createLocalEntitlementResolver } from './lib/entitlements.js';
 import { startSubscriptionPoller } from './lib/subscription.poller.js';
 import { createTenantSweep } from './workers/subscription-sweep.js';
@@ -68,6 +69,17 @@ export async function buildServer(): Promise<{
     app.log.warn({ err }, 'Finance subscription consumer failed to start; continuing without SoR mirroring');
   }
 
+  // finance's invoice.created: record which AR document belongs to this billing
+  // invoice. The two are different documents with independent ids, so the link has
+  // to be written rather than derived. Best-effort like the mirror above.
+  let financeInvoiceConsumer: ReturnType<typeof startFinanceInvoiceConsumer> | null = null;
+  try {
+    financeInvoiceConsumer = startFinanceInvoiceConsumer(prisma, app.log);
+    app.log.info('Finance invoice link consumer started');
+  } catch (err) {
+    app.log.warn({ err }, 'Finance invoice link consumer failed to start; continuing');
+  }
+
   // Subscription lifecycle poller (COM-05): renewals + dunning. Fail-safe —
   // a start failure must never break the service.
   let subscriptionPoller: ReturnType<typeof startSubscriptionPoller> | null = null;
@@ -97,6 +109,7 @@ export async function buildServer(): Promise<{
     }
     try {
       await financeSubscriptionConsumer?.disconnect();
+      await financeInvoiceConsumer?.disconnect();
     } catch {
       /* ignore */
     }

@@ -33,6 +33,8 @@ export interface PinnedInvoice {
   id: string;
   tenantId: string;
   status: string;
+  /** finance's AR invoice for this billing invoice, when finance has issued it. */
+  financeInvoiceId: string | null;
 }
 
 export interface PinnedSubscription {
@@ -59,7 +61,7 @@ export async function findInvoiceByStripeId(
     );
     const rows = (await tx.invoice.findMany({
       where: { stripeInvoiceId, deletedAt: null },
-      select: { id: true, tenantId: true, status: true },
+      select: { id: true, tenantId: true, status: true, financeInvoiceId: true },
       take: 1,
     })) as PinnedInvoice[];
     return rows[0] ?? null;

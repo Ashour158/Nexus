@@ -73,7 +73,7 @@ export async function registerPaymentsRoutes(
 
           // When payment is COMPLETED, mark invoice PAID and publish event
           if (parsed.data.status === 'COMPLETED') {
-            await prisma.invoice.update({
+            const paidInvoice = await prisma.invoice.update({
               where: { id: parsed.data.invoiceId },
               data: { status: 'PAID', paidAt: new Date() },
             });
@@ -82,6 +82,7 @@ export async function registerPaymentsRoutes(
                 type: 'payment.received',
                 tenantId: jwt.tenantId,
                 invoiceId: parsed.data.invoiceId,
+                financeInvoiceId: paidInvoice.financeInvoiceId ?? undefined,
                 amount: parsed.data.amount,
                 currency: parsed.data.currency,
                 paymentId: payment.id,

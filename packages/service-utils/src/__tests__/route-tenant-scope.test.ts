@@ -4,6 +4,7 @@ import { PrismaClient } from '../../../../node_modules/.prisma/data-client/index
 import { createService } from '../server.js';
 import { createTenantScopedClient } from '../tenant-scope.js';
 import { requestTenantScopeHook } from '../tenant-scope.js';
+import { provisionTenantTable } from '../testing/tenant-isolation-db.js';
 
 /**
  * The route-level proof for the tenant binding: a real Fastify app, a real JWT, a real policied
@@ -87,6 +88,17 @@ describeWithDb('requestTenantScopeHook binds the tenant on a real request', () =
 
   beforeAll(async () => {
     owner = new PrismaClient({ datasources: { db: { url: OWNER_URL } } });
+    // The Tests job provides nexus_isolation and the probe role, not this service's
+    // tables, so the table is created here with the columns this model's own query
+    // sends: the case then exercises the service's client rather than a fixture built
+    // around it. The policy and the grants come with it, or the case would pass
+    // against a client that binds nothing.
+    await provisionTenantTable(owner, {
+      table: 'RecycleBinItem',
+      columns:
+        '"id" TEXT PRIMARY KEY, "tenantId" TEXT NOT NULL, "module" TEXT NOT NULL, "recordId" TEXT NOT NULL, "recordSnapshot" JSONB NOT NULL DEFAULT \'{}\'::jsonb, "deletedBy" TEXT NOT NULL, "deletedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "expiresAt" TIMESTAMP(3) NOT NULL',
+      appUrl: APP_URL,
+    });
     await owner.recycleBinItem.deleteMany({ where: { tenantId: { in: [TENANT_A, TENANT_B] } } });
     await owner.recycleBinItem.create({ data: recycleRow(TENANT_A, 'a1') });
     await owner.recycleBinItem.create({ data: recycleRow(TENANT_B, 'b1') });

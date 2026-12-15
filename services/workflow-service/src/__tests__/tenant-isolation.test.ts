@@ -21,7 +21,7 @@
  * route tests, and named as a gap in the branch description.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createTenantScopedClient, runInTenantScope } from '@nexus/service-utils';
+import { createTenantScopedClient, provisionTenantTable, runInTenantScope } from '@nexus/service-utils';
 import { PrismaClient } from '../../../../node_modules/.prisma/workflow-client/index.js';
 
 const OWNER_URL = process.env.NEXUS_TEST_ISOLATION_DATABASE_URL ?? '';
@@ -48,6 +48,20 @@ describeWithDb('workflow-service: journey is bound to the tenant in scope', () =
     owner = new PrismaClient({ datasources: { db: { url: OWNER_URL } } });
     app = new PrismaClient({ datasources: { db: { url: APP_URL } } });
     scoped = createTenantScopedClient(app);
+    // The Tests job provides nexus_isolation and the probe role, not this service's
+    // tables, so the table is created here with the columns this model's own query
+    // sends: the case then exercises the service's client rather than a fixture built
+    // around it. The policy and the grants come with it, or the case would pass
+    // against a client that binds nothing.
+    await provisionTenantTable(owner, {
+      table: 'Journey',
+      columns:
+        '"id" TEXT PRIMARY KEY, "tenantId" TEXT NOT NULL, "name" TEXT NOT NULL, "description" TEXT, "status" TEXT NOT NULL DEFAULT \'DRAFT\', "entryTrigger" TEXT NOT NULL, "entryConfig" JSONB NOT NULL DEFAULT \'{}\'::jsonb, "nodes" JSONB NOT NULL, "edges" JSONB NOT NULL, "settings" JSONB NOT NULL DEFAULT \'{}\'::jsonb, "version" INTEGER NOT NULL DEFAULT 1, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP',
+      appUrl: APP_URL,
+      types: [
+        'DO $$ BEGIN CREATE TYPE "JourneyStatus" AS ENUM (\'DRAFT\', \'ACTIVE\', \'PAUSED\', \'ARCHIVED\'); EXCEPTION WHEN duplicate_object THEN NULL; END $$',
+      ],
+    });
     await owner.journey.deleteMany({ where: { tenantId: { in: [TENANT_A, TENANT_B] } } });
     await owner.journey.create({ data: row(TENANT_A, 'a') });
     await owner.journey.create({ data: row(TENANT_B, 'b') });

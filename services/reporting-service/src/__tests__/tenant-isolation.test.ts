@@ -21,7 +21,7 @@
  * route tests, and named as a gap in the branch description.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createTenantScopedClient, runInTenantScope } from '@nexus/service-utils';
+import { createTenantScopedClient, provisionTenantTable, runInTenantScope } from '@nexus/service-utils';
 import { PrismaClient } from '../../../../node_modules/.prisma/reporting-client/index.js';
 
 const OWNER_URL = process.env.NEXUS_TEST_ISOLATION_DATABASE_URL ?? '';
@@ -48,6 +48,17 @@ describeWithDb('reporting-service: savedReport is bound to the tenant in scope',
     owner = new PrismaClient({ datasources: { db: { url: OWNER_URL } } });
     app = new PrismaClient({ datasources: { db: { url: APP_URL } } });
     scoped = createTenantScopedClient(app);
+    // The Tests job provides nexus_isolation and the probe role, not this service's
+    // tables, so the table is created here with the columns this model's own query
+    // sends: the case then exercises the service's client rather than a fixture built
+    // around it. The policy and the grants come with it, or the case would pass
+    // against a client that binds nothing.
+    await provisionTenantTable(owner, {
+      table: 'SavedReport',
+      columns:
+        '"id" TEXT PRIMARY KEY, "tenantId" TEXT NOT NULL, "name" TEXT NOT NULL, "description" TEXT, "objectType" TEXT NOT NULL, "columns" JSONB NOT NULL DEFAULT \'[]\'::jsonb, "filters" JSONB NOT NULL DEFAULT \'[]\'::jsonb, "groupBy" TEXT, "sortBy" TEXT NOT NULL DEFAULT \'createdAt\', "sortDir" TEXT NOT NULL DEFAULT \'desc\', "isShared" BOOLEAN NOT NULL DEFAULT false, "ownerId" TEXT NOT NULL, "folderId" TEXT, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP',
+      appUrl: APP_URL,
+    });
     await owner.savedReport.deleteMany({ where: { tenantId: { in: [TENANT_A, TENANT_B] } } });
     await owner.savedReport.create({ data: row(TENANT_A, 'a') });
     await owner.savedReport.create({ data: row(TENANT_B, 'b') });

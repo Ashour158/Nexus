@@ -21,7 +21,7 @@
  * route tests, and named as a gap in the branch description.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createTenantScopedClient, runInTenantScope } from '@nexus/service-utils';
+import { createTenantScopedClient, provisionTenantTable, runInTenantScope } from '@nexus/service-utils';
 import { PrismaClient } from '../../../../node_modules/.prisma/email-sync-client/index.js';
 
 const OWNER_URL = process.env.NEXUS_TEST_ISOLATION_DATABASE_URL ?? '';
@@ -48,6 +48,17 @@ describeWithDb('email-sync-service: emailConnection is bound to the tenant in sc
     owner = new PrismaClient({ datasources: { db: { url: OWNER_URL } } });
     app = new PrismaClient({ datasources: { db: { url: APP_URL } } });
     scoped = createTenantScopedClient(app);
+    // The Tests job provides nexus_isolation and the probe role, not this service's
+    // tables, so the table is created here with the columns this model's own query
+    // sends: the case then exercises the service's client rather than a fixture built
+    // around it. The policy and the grants come with it, or the case would pass
+    // against a client that binds nothing.
+    await provisionTenantTable(owner, {
+      table: 'EmailConnection',
+      columns:
+        '"id" TEXT PRIMARY KEY, "tenantId" TEXT NOT NULL, "userId" TEXT NOT NULL, "provider" TEXT NOT NULL, "email" TEXT NOT NULL, "accessToken" TEXT NOT NULL, "refreshToken" TEXT, "tokenExpiry" TIMESTAMP(3), "syncEnabled" BOOLEAN NOT NULL DEFAULT true, "lastSyncAt" TIMESTAMP(3), "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP',
+      appUrl: APP_URL,
+    });
     await owner.emailConnection.deleteMany({ where: { tenantId: { in: [TENANT_A, TENANT_B] } } });
     await owner.emailConnection.create({ data: row(TENANT_A, 'a') });
     await owner.emailConnection.create({ data: row(TENANT_B, 'b') });

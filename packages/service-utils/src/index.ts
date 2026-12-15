@@ -84,3 +84,6 @@ export {
   type StartupDeadlineLogger,
   type StartupDeadlineState,
 } from './startup-deadline.js';
+
+export { provisionTenantTable } from './testing/tenant-isolation-db.js';
+export type { ProvisionTenantTableOptions } from './testing/tenant-isolation-db.js';

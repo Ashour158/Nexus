@@ -210,6 +210,31 @@ test('binds helper-registered handlers to the caller-owned consumer unit', async
   await rm(directory, { recursive: true, force: true });
 });
 
+test('resolves a wrapper registration from the call site, not from a literal in the helper', async () => {
+  // The shape workflow-service uses to bind a tenant once per event: the wrapper takes
+  // the event as a parameter and forwards it to consumer.on(). The event is only a
+  // literal at the call site. Before this case existed, such a registration was not a
+  // handler at all: 32 of workflow-service's 34 registrations went invisible, the guard
+  // reported nothing, and it surfaced only because five allowlisted findings went stale.
+  const { directory, result } = await runFixture({
+    'services/producer/src/index.ts': `producer.publish(TOPICS.PAYMENTS, { type: 'wrapped.event', tenantId: 't' });\n`,
+    'services/consumer/src/index.ts': `
+      import { onWithTenant } from './tenant.js';
+      const consumer = new NexusConsumer('wrapped');
+      onWithTenant(consumer, 'wrapped.event', async () => undefined);
+      await consumer.subscribe([TOPICS.PAYMENTS]);
+    `,
+    'services/consumer/src/tenant.ts': `
+      import type { NexusConsumer } from '@nexus/kafka';
+      export function onWithTenant(consumer: NexusConsumer, topic: string, handler: (event: any) => Promise<void>) {
+        consumer.on(topic, async (event: any) => handler(event));
+      }
+    `,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  await rm(directory, { recursive: true, force: true });
+});
+
 test('reports an uninvoked consumer handler with no publisher as dead and phantom', async () => {
   const { directory, result } = await runFixture({
     'services/consumer/src/index.ts': `export const booted = true;\n`,

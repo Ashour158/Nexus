@@ -2,6 +2,7 @@ import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { NexusProducer } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
 import { createExecutionsService } from '../services/executions.service.js';
+import { onWithTenant } from './tenant.js';
 
 /**
  * Approval resume consumer.
@@ -53,8 +54,8 @@ export async function startApprovalConsumer(
       }
     };
 
-  consumer.on('approval.request.approved', handle('approved'));
-  consumer.on('approval.request.rejected', handle('rejected'));
+  onWithTenant(consumer, 'approval.request.approved', handle('approved'));
+  onWithTenant(consumer, 'approval.request.rejected', handle('rejected'));
 
   await consumer.subscribe([TOPICS.WORKFLOWS]);
   await consumer.start();

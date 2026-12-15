@@ -1,13 +1,13 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
-import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
+import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase, requestTenantScopeHook } from '@nexus/service-utils';
 import { NexusConsumer } from '@nexus/kafka';
-import { getPrisma } from './prisma.js';
+import { getPrisma, getScopedPrisma } from './prisma.js';
 import { createContestsService } from './services/contests.service.js';
 import { createBadgesService } from './services/badges.service.js';
 import { createMetricsService } from './services/metrics.service.js';
 import { createCommissionService } from './services/commission.service.js';
-import { registerIncentiveConsumers, INCENTIVE_TOPICS } from './consumers.js';
+import { startIncentiveConsumers } from './consumers.js';
 import { registerContestsRoutes } from './routes/contests.routes.js';
 import { registerBadgesRoutes } from './routes/badges.routes.js';
 import { registerCommissionRoutes } from './routes/commission.routes.js';
@@ -28,13 +28,26 @@ const app = await createService({
 });
 
 const prisma = getPrisma();
-const contests = createContestsService(prisma);
-const badges = createBadgesService(prisma);
-const metrics = createMetricsService(prisma);
-const commission = createCommissionService(prisma);
+// The request path and the Kafka handlers query through the tenant-scoped client; the plain
+// client stays for boot-time seeding, which runs with no tenant in scope.
+const scopedPrisma = getScopedPrisma();
+const contests = createContestsService(scopedPrisma);
+const badges = createBadgesService(scopedPrisma);
+const metrics = createMetricsService(scopedPrisma);
+const commission = createCommissionService(scopedPrisma);
 const consumer = new NexusConsumer('incentive-service');
 
 app.setErrorHandler(globalErrorHandler);
+
+/**
+ * Seed the request's tenant so the tenant-scoped client can bind it. One shared hook, so the
+ * binding is the same in every service and proved once by a route-level test in service-utils:
+ * the JWT's tenant for a user request, requestContext for an internal x-service-token route.
+ * Without it the client refuses the query, and under the launch posture the policies would hide
+ * every row: a list answers 200 with an empty array and a read by id answers 404 for a row that exists.
+ */
+app.addHook('preHandler', requestTenantScopeHook());
+
 registerHealthRoutes(app, 'incentive-service', [() => checkDatabase(prisma)]);
 
 await badges.seedSystemBadges().catch((err) => {
@@ -44,13 +57,7 @@ await badges.seedSystemBadges().catch((err) => {
 // Event-driven contest metrics + badge counters. Guarded so unavailable
 // Kafka/DB cannot crash boot: subscribe/start are best-effort, and each
 // handler isolates its own failures (see consumers.ts).
-registerIncentiveConsumers(consumer, { contests, badges, metrics, commission });
-await consumer.subscribe([...INCENTIVE_TOPICS]).catch((err) => {
-  app.log.warn({ err }, 'Kafka subscribe failed; contest metrics will rely on the periodic fallback');
-});
-await consumer.start().catch((err) => {
-  app.log.warn({ err }, 'Kafka consumer start failed; contest metrics will rely on the periodic fallback');
-});
+await startIncentiveConsumers(consumer, { contests, badges, metrics, commission }, app.log);
 
 // Fallback: periodic leaderboard rank refresh in case events were missed
 // (Kafka downtime, replayed offsets, etc.). Event-driven updates remain primary.
@@ -66,7 +73,7 @@ app.addHook('onClose', async () => {
   try { await consumer.disconnect(); } catch { /* ignore */ }
 });
 
-await registerGraphQL(app, prisma);
+await registerGraphQL(app, scopedPrisma);
 
 await startService(app, port, async () => {
   await registerContestsRoutes(app, contests);

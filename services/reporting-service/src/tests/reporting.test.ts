@@ -54,6 +54,10 @@ vi.mock('@nexus/service-utils', async (importOriginal) => {
 
 vi.mock('../prisma.js', () => ({
   getPrisma: vi.fn(() => harness.prisma),
+  // The request path wraps the client with the tenant binding; the mock returns the same fake, so
+  // the wiring is exercised without a database (the binding itself is proved in
+  // __tests__/tenant-isolation.test.ts against the real client).
+  getScopedPrisma: vi.fn(() => harness.prisma),
 }));
 
 vi.mock('../graphql/index.js', () => ({

@@ -42,30 +42,6 @@
       "reason": "Carries both mechanisms and does not seed the request scope: the gate fails it on A1, A3 and A4, with 4 consumers binding no tenant. It is the largest service at 87 files and holds accounts, contacts, deals and activities, so a wrong answer here is the most visible one.",
       "converting": "Seed the preHandler, delete the extension, and bind the 4 consumers. 87 files, 5 consumers, 3 sweeps, 1 raw-query file. Last of the batch, once the idiom is proved on four smaller services."
     },
-    "data-service": {
-      "class": "C",
-      "owner": "unassigned",
-      "added": "2026-12-11",
-      "added_in": "16cab94e",
-      "reason": "Constructs a bare PrismaClient with no tenant mechanism, and it is the import and export service, which is the one place a scan across every tenant is most likely to be written by accident.",
-      "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and give each of its 5 sweeps an explicit per-tenant loop or a role-bound path. 13 files, 29 routes, 5 sweeps."
-    },
-    "email-sync-service": {
-      "class": "C",
-      "owner": "unassigned",
-      "added": "2026-12-11",
-      "added_in": "16cab94e",
-      "reason": "Constructs its PrismaClient inline in src/index.ts with no tenant mechanism, and it persists raw OAuth tokens at rest, so it is the service where a tenant mistake and a secret mistake are the same row.",
-      "converting": "Move the client into src/prisma.ts behind createTenantScopedClient, seed the preHandler, and bind the sync sweep. 18 files, 35 routes, 1 sweep."
-    },
-    "incentive-service": {
-      "class": "C",
-      "owner": "unassigned",
-      "added": "2026-12-11",
-      "added_in": "16cab94e",
-      "reason": "Constructs a bare PrismaClient with no tenant mechanism, so commission data is scoped only by whatever each query happens to remember.",
-      "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler and its one consumer. 6 files, 15 routes."
-    },
     "integration-service": {
       "class": "A",
       "owner": "unassigned",
@@ -106,14 +82,6 @@
       "reason": "No Prisma client: its state is Redis and its tenancy is the socket room name, so there is no database session to bind and the accessor does not reach it.",
       "converting": "Put the tenant in the Redis key prefix and the room name, assert the room is derived from the verified JWT and never from a client-supplied value, and test that a socket cannot join another tenant's room. 2 files."
     },
-    "reporting-service": {
-      "class": "C",
-      "owner": "unassigned",
-      "added": "2026-12-11",
-      "added_in": "16cab94e",
-      "reason": "Constructs a bare PrismaClient with no tenant mechanism, has 6 sweeps, and 18 of its routes once shipped without any permission check, so it is the service where an unscoped read is most likely to be reachable from a screen.",
-      "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, and give each of the 6 sweeps an explicit per-tenant loop or a role-bound path. 11 files, 73 routes."
-    },
     "territory-service": {
       "class": "A",
       "owner": "unassigned",
@@ -129,14 +97,6 @@
       "added_in": "16cab94e",
       "reason": "Carries both mechanisms, seeds the request scope (A3 passes), and exports getRawPrisma() which three call sites use to escape the binding, so the SLA sweeps run unscoped by design rather than by accident.",
       "converting": "Delete the extension and getRawPrisma(), move the 3 raw call sites and the 2 raw-query files onto the scoped client, and give the SLA sweep a role-bound path. 11 files. It already has the best isolation test in the repo, so the test bites here first."
-    },
-    "workflow-service": {
-      "class": "C",
-      "owner": "unassigned",
-      "added": "2026-12-11",
-      "added_in": "16cab94e",
-      "reason": "Constructs a bare client with no tenant mechanism and carries the largest hand-written tenant surface in the fleet at roughly 595 tenantId references, with 8 consumers and 11 sweeps that are cross-tenant by nature.",
-      "converting": "Swap the bare client for createTenantScopedClient, seed the preHandler, bind the 8 consumers from the event envelope, and give the 11 sweeps the role-bound path rather than a flag. 31 files. This is where the cross-tenant design is decided, so it must land before the other sweep-heavy services."
     }
   },
   "markers": {

@@ -519,7 +519,33 @@ function extractFile(root, file, source, topics, serviceConstants = new Map()) {
     const loop = loopValuesAt(clean, site.offset, constants);
     const events = eventValues(site.args[0], constants, loop);
     const location = sourceRecord(root, file, source, site.offset);
+    const graphScope = graphById.get(scopeId);
+    const parameter = graphScope?.parameters.find((item) => item.name === site.receiver && /\bNexusConsumer\b/.test(item.type));
     if (!events.length) {
+      // A registration inside a wrapper: `consumer.on(topic, handler)` where `topic`
+      // is the wrapper's own parameter. The event is not in this file's scope to
+      // enumerate, but it is at every call site of the wrapper, and the wrapper is
+      // how a service binds the tenant once per event instead of once per handler.
+      //
+      // Before this, such a registration became an 'unsupported' finding and never
+      // a handler at all: workflow-service converted 32 registrations to
+      // `onWithTenant(consumer, '<event>', handler)` and the guard stopped seeing
+      // 32 of its 34 handlers, then reported nothing, because a handler it cannot
+      // see cannot be an unpublished finding. It surfaced only because five
+      // allowlisted findings went stale. A wrapper must not be able to blind the
+      // guard.
+      const eventParameter = parameter
+        ? graphScope.parameters.find((item) => item.name === site.args[0].trim())
+        : undefined;
+      if (parameter && eventParameter) {
+        graphScope.helperHandlers.push({
+          service,
+          parameter: parameter.name,
+          eventFromParameter: eventParameter.name,
+          ...location,
+        });
+        continue;
+      }
       unsupported.push({
         category: 'unsupported', service, event: site.args[0].trim(), topic: '?', ...location,
         detail: 'consumer handler event type is not statically enumerable',
@@ -530,8 +556,6 @@ function extractFile(root, file, source, topics, serviceConstants = new Map()) {
       unit.handlers.push(...events.map((event) => ({ service, event, unitId: unit.id, ...location })));
       continue;
     }
-    const graphScope = graphById.get(scopeId);
-    const parameter = graphScope?.parameters.find((item) => item.name === site.receiver && /\bNexusConsumer\b/.test(item.type));
     if (parameter) {
       graphScope.helperHandlers.push(...events.map((event) => ({ service, event, parameter: parameter.name, ...location })));
     } else if (/consumer/i.test(site.receiver) && /\bNexusConsumer\b/.test(clean)) {
@@ -540,6 +564,12 @@ function extractFile(root, file, source, topics, serviceConstants = new Map()) {
         detail: `NexusConsumer handler receiver '${site.receiver}' cannot be bound to a concrete consumer unit`,
       });
     }
+    // No fourth branch. Asserting that every `.on(...)` in the tree became a handler
+    // or a finding is not cheap here: the same shape is used by event emitters,
+    // streams and GraphQL payloads (93 such sites across the repo), so the invariant
+    // reports noise rather than blindness. What makes a regression loud instead is
+    // the count of wrapper-resolved handlers in the summary below, and the test that
+    // reds when the resolution is removed.
   }
   for (const site of receiverCallSites(clean, 'subscribe')) {
     if (!site.args.length) continue;
@@ -605,18 +635,32 @@ function startedConsumerUnits(extracted) {
     const targetFile = importedModuleFile(scope.absoluteFile, imported.specifier, knownFiles);
     return targetFile ? (scopesByFileAndName.get(`${targetFile}#${imported.imported}`) ?? []) : [];
   };
-  const queue = scopes.filter((scope) => scope.bootRoot).map((scope) => ({ scope, bindings: new Map() }));
+  // How many handlers were resolved from a call site's literal through a wrapper.
+  // Printed in the summary: a wrapper that stops resolving takes this to zero while
+  // the tree still contains wrappers, which is the shape that blinded the guard to
+  // 32 of workflow-service's 34 registrations on 2026-12-15.
+  let wrapperResolved = 0;
+  const queue = scopes.filter((scope) => scope.bootRoot).map((scope) => ({ scope, bindings: new Map(), eventBindings: new Map() }));
   const visitedStates = new Set();
   while (queue.length) {
-    const { scope, bindings } = queue.shift();
-    const stateKey = `${scope.id}|${[...bindings].sort().map(([key, value]) => `${key}=${value}`).join(',')}`;
+    const { scope, bindings, eventBindings } = queue.shift();
+    const stateKey = `${scope.id}|${[...bindings].sort().map(([key, value]) => `${key}=${value}`).join(',')}|${[...eventBindings].sort().map(([key, value]) => `${key}=${value.join('+')}`).join(',')}`;
     if (visitedStates.has(stateKey)) continue;
     visitedStates.add(stateKey);
     activeScopes.add(scope.id);
     for (const registration of scope.helperHandlers) {
       const unit = unitsById.get(bindings.get(registration.parameter));
-      if (unit && !unit.handlers.some((handler) => handler.event === registration.event && handler.file === registration.file && handler.line === registration.line)) {
-        unit.handlers.push({ ...registration, unitId: unit.id });
+      // A wrapper registration carries the name of the parameter the event arrives
+      // in; the events themselves come from each call site, so they are looked up
+      // here rather than stored on the registration.
+      const resolvedEvents = registration.eventFromParameter
+        ? eventBindings.get(`${registration.parameter}:${registration.eventFromParameter}`) ?? []
+        : [registration.event];
+      for (const event of resolvedEvents) {
+        if (unit && !unit.handlers.some((handler) => handler.event === event && handler.file === registration.file && handler.line === registration.line)) {
+          unit.handlers.push({ ...registration, event, unitId: unit.id });
+          if (registration.eventFromParameter) wrapperResolved += 1;
+        }
       }
     }
     for (const registration of scope.helperSubscriptions) {
@@ -636,6 +680,7 @@ function startedConsumerUnits(extracted) {
       }
       for (const target of targets) {
         const targetBindings = new Map();
+        const targetEventBindings = new Map();
         for (const parameter of target.parameters) {
           if (!/\bNexusConsumer\b/.test(parameter.type)) continue;
           const argument = call.args[parameter.index]?.trim();
@@ -648,7 +693,24 @@ function startedConsumerUnits(extracted) {
             detail: `NexusConsumer argument '${argument ?? '?'}' cannot be bound for ${target.file}#${target.name}`,
           });
         }
-        queue.push({ scope: target, bindings: targetBindings });
+        // The event a wrapper registration carries arrives as an argument at this
+        // call site, so it is read here, where the literal is.
+        for (const registration of target.helperHandlers) {
+          if (!registration.eventFromParameter) continue;
+          const eventParameter = target.parameters.find((parameter) => parameter.name === registration.eventFromParameter);
+          const argument = eventParameter ? call.args[eventParameter.index] : undefined;
+          const events = argument ? eventValues(argument, new Map(), {}) : [];
+          if (events.length) {
+            targetEventBindings.set(`${registration.parameter}:${registration.eventFromParameter}`, events);
+          } else {
+            unsupported.push({
+              category: 'unsupported', service: scope.service, event: argument?.trim() ?? '?', topic: '?',
+              file: scope.file, line: 1,
+              detail: `event argument for ${target.file}#${target.name}('${registration.eventFromParameter}') is not statically enumerable`,
+            });
+          }
+        }
+        queue.push({ scope: target, bindings: targetBindings, eventBindings: targetEventBindings });
       }
     }
   }
@@ -656,6 +718,7 @@ function startedConsumerUnits(extracted) {
     activeScopes,
     activeUnits: new Set(units.filter((unit) => activeScopes.has(unit.scopeId)).map((unit) => unit.id)),
     unsupported,
+    wrapperResolved,
   };
 }
 
@@ -796,7 +859,7 @@ export async function run(argv = process.argv.slice(2)) {
     await writeFile(options.docs, docs, 'utf8');
   }
   const counts = Object.fromEntries(Object.keys(CATEGORIES).map((key) => [key, result.findings.filter((f) => f.category === key).length]));
-  console.log(`Event contracts: ${result.publishers.length} publishers, ${result.handlers.length} handlers, ${startup.activeUnits.size} boot-started consumer units, ${result.allowed.length} allowlisted.`);
+  console.log(`Event contracts: ${result.publishers.length} publishers, ${result.handlers.length} handlers, ${startup.activeUnits.size} boot-started consumer units, ${result.allowed.length} allowlisted, ${startup.wrapperResolved} resolved through a wrapper.`);
   for (const category of Object.keys(CATEGORIES)) {
     const group = result.findings.filter((finding) => finding.category === category);
     if (!group.length) continue;

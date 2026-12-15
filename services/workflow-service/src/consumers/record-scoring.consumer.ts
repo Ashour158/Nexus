@@ -6,6 +6,7 @@ import { AUTOMATION_TOPICS, moduleForEvent } from './automation.consumer.js';
 import { createScoringService, SCORING_MODULES } from '../services/scoring.js';
 import { evaluateThresholdAlerts } from '../services/threshold-alerts.js';
 import { resolveEntityId } from '../services/scheduled-actions.service.js';
+import { onWithTenant } from './tenant.js';
 
 /**
  * Record-scoring + threshold-alert consumer (WF-DEPTH).
@@ -64,7 +65,7 @@ export async function startRecordScoringConsumer(
   // the handler itself gates on module + active config).
   const allEvents = new Set<string>(Object.values(AUTOMATION_MODULES).flat());
   for (const type of allEvents) {
-    consumer.on(type, onEvent as never);
+    onWithTenant(consumer, type, onEvent as never);
   }
 
   await consumer.subscribe(AUTOMATION_TOPICS);

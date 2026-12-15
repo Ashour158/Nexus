@@ -3,6 +3,7 @@ import type { NexusProducer } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
 import { AUTOMATION_MODULES, createAutomationRulesService } from '../services/automation-rules.service.js';
 import { AUTOMATION_TOPICS, makeAutomationHandler } from './automation.consumer.js';
+import { onWithTenant } from './tenant.js';
 
 /**
  * AU-4 / WF-OPS DLQ intake + replay path.
@@ -143,7 +144,7 @@ export async function startAutomationDlqReplayConsumer(
 
   const allEvents = new Set<string>(Object.values(AUTOMATION_MODULES).flat());
   for (const type of allEvents) {
-    consumer.on(type, onDlqMessage as never);
+    onWithTenant(consumer, type, onDlqMessage as never);
   }
 
   await consumer.subscribe(AUTOMATION_TOPICS.map((t) => `${t}.dlq`));

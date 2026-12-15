@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
-import { startService } from '@nexus/service-utils';
+import { createTenantScopedClient, runInTenantScope, startService } from '@nexus/service-utils';
 import { google } from 'googleapis';
 import { PrismaClient } from '../../../node_modules/.prisma/email-sync-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
@@ -34,6 +34,17 @@ const prisma = new PrismaClient({
     },
   },
 });
+
+/**
+ * The request path and every sync handler query through this client: each query runs in a
+ * transaction that has already bound `app.current_tenant_id`, the setting the RLS policies read,
+ * and it refuses to run with nothing bound (packages/service-utils/src/tenant-scope.ts).
+ *
+ * The plain client above stays for the two pollers' cross-tenant enumeration - "which connections
+ * have sync enabled" cannot be asked with a tenant bound - and every sync that follows is wrapped
+ * in that connection's tenant scope.
+ */
+const scopedPrisma = createTenantScopedClient(prisma);
 
 /* ── OAuth token encryption ──────────────────────────────────────────────────
  * Encrypt Gmail/Calendar tokens at rest (AES-256-GCM), reusing the platform
@@ -78,7 +89,7 @@ const stubMail = new StubMailProvider();
 const stubCalendar = new StubCalendarProvider();
 
 const deps: ServiceDeps = {
-  prisma: prisma as any,
+  prisma: scopedPrisma as any,
   log: { info: () => undefined, warn: () => undefined, error: () => undefined } as any,
   mailProviderFor: (conn) =>
     process.env.MAIL_PROVIDER === 'stub' || conn.provider === 'stub'
@@ -123,9 +134,12 @@ if (mailPollMs > 0) {
     try {
       const conns = await prisma.emailConnection.findMany({ where: { syncEnabled: true }, take: 500 });
       for (const c of conns) {
-        await syncMailbox(
-          { prisma: prisma as any, provider: deps.mailProviderFor(c as any), log: app.log, resolveRecord: deps.resolveRecord, producer: deps.producer },
-          c as any
+        if (!c.tenantId) continue;
+        await runInTenantScope({ tenantId: c.tenantId, userId: c.userId }, () =>
+          syncMailbox(
+            { prisma: scopedPrisma as any, provider: deps.mailProviderFor(c as any), log: app.log, resolveRecord: deps.resolveRecord, producer: deps.producer },
+            c as any
+          )
         ).catch((err: any) => app.log.warn({ err: err?.message, userId: c.userId }, 'poller: mail sync failed'));
       }
     } finally {
@@ -145,7 +159,10 @@ if (calPollMs > 0) {
       const from = new Date(Date.now() - 7 * 86_400_000);
       const to = new Date(Date.now() + 30 * 86_400_000);
       for (const c of conns) {
-        await pullCalendar(prisma as any, deps.calendarProviderFor(c as any), c as any, { from, to }, deps.resolveRecord, deps.resolveActivity, app.log).catch((err: any) =>
+        if (!c.tenantId) continue;
+        await runInTenantScope({ tenantId: c.tenantId, userId: c.userId }, () =>
+          pullCalendar(scopedPrisma as any, deps.calendarProviderFor(c as any), c as any, { from, to }, deps.resolveRecord, deps.resolveActivity, app.log)
+        ).catch((err: any) =>
           app.log.warn({ err: err?.message, userId: c.userId }, 'poller: calendar sync failed')
         );
       }

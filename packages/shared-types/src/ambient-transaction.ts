@@ -15,6 +15,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  */
 export interface AmbientTransactionClient {
   $executeRawUnsafe: (sql: string, ...values: unknown[]) => Promise<unknown>;
+  /**
+   * The tagged-template form. The outbox writer uses this one, so a row written
+   * through the ambient transaction and a row written through a caller's `tx`
+   * are the same statement rather than two copies that can drift.
+   */
+  $executeRaw: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
 }
 
 const storage = new AsyncLocalStorage<AmbientTransactionClient>();

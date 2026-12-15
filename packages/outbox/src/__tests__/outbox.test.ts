@@ -1,6 +1,58 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect, vi } from 'vitest';
-import { OutboxWriter, OutboxPublisher, OutboxWriteRefusedError, isOutboxWriteRefusal } from '../index.js';
+import { runInAmbientTransaction } from '@nexus/shared-types';
+import {
+  OutboxWriter,
+  OutboxNotInTransactionError,
+  OutboxPublisher,
+  OutboxWriteRefusedError,
+  isOutboxWriteRefusal,
+} from '../index.js';
 import { TOPICS } from '@nexus/kafka';
+
+const REPO_ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
+const THIS_FILE = fileURLToPath(import.meta.url);
+
+/**
+ * Every `.scheduleDetached(` call site in the tree, by path and line.
+ *
+ * The method exists so a detached event is a named, greppable exception. The
+ * count is asserted below: a new call site is a deliberate edit to that number,
+ * not a second way to publish that nobody notices.
+ */
+function findScheduleDetachedCallSites(): string[] {
+  const hits: string[] = [];
+  const skip = new Set(['node_modules', 'dist', '.git', 'coverage', '.next']);
+  const walk = (dir: string): void => {
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (skip.has(entry)) continue;
+      const path = join(dir, entry);
+      const stat = statSync(path);
+      if (stat.isDirectory()) {
+        walk(path);
+        continue;
+      }
+      if (!/\.(ts|tsx|mjs|js)$/.test(entry)) continue;
+      if (path === THIS_FILE) continue;
+      const lines = readFileSync(path, 'utf8').split('\n');
+      lines.forEach((line, i) => {
+        if (line.includes('.scheduleDetached(')) hits.push(`${path}:${i + 1}`);
+      });
+    }
+  };
+  for (const top of ['services', 'packages', 'apps', 'scripts']) {
+    walk(join(REPO_ROOT, top));
+  }
+  return hits;
+}
 
 describe('OutboxWriter', () => {
   const mockPrisma = {
@@ -21,6 +73,52 @@ describe('OutboxWriter', () => {
       });
     });
     expect(mockTx.$executeRaw).toHaveBeenCalled();
+  });
+
+  it('refuses to write the row on the base client outside a transaction', async () => {
+    const base = { $transaction: vi.fn(), $executeRaw: vi.fn().mockResolvedValue(undefined) };
+    const outbox = new OutboxWriter(base as never);
+
+    // This is the defect the refusal exists for: the base client commits on its
+    // own connection, so the event can outlive a rolled-back write.
+    await expect(
+      outbox.schedule(base as never, { topic: TOPICS.CONTACTS, payload: { id: '1' } })
+    ).rejects.toBeInstanceOf(OutboxNotInTransactionError);
+    await expect(
+      outbox.schedule(base as never, { topic: TOPICS.CONTACTS, payload: { id: '1' } })
+    ).rejects.toThrow(/scheduleDetached/);
+    expect(base.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('writes on the ambient transaction when it is handed the base client', async () => {
+    const base = { $transaction: vi.fn(), $executeRaw: vi.fn().mockResolvedValue(undefined) };
+    const ambient = {
+      $executeRaw: vi.fn().mockResolvedValue(undefined),
+      $executeRawUnsafe: vi.fn().mockResolvedValue(undefined),
+    };
+    const outbox = new OutboxWriter(base as never);
+
+    await runInAmbientTransaction(ambient as never, () =>
+      outbox.schedule(base as never, { topic: TOPICS.CONTACTS, payload: { id: '1' } })
+    );
+
+    // The row goes on the transaction that is open, not on the client it was
+    // handed, so it commits with the write it announces.
+    expect(ambient.$executeRaw).toHaveBeenCalledOnce();
+    expect(base.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('scheduleDetached writes immediately, and nothing in the tree calls it', async () => {
+    const base = { $transaction: vi.fn(), $executeRaw: vi.fn().mockResolvedValue(undefined) };
+    const outbox = new OutboxWriter(base as never);
+
+    await outbox.scheduleDetached({ topic: TOPICS.CONTACTS, payload: { id: '1' } });
+    expect(base.$executeRaw).toHaveBeenCalledOnce();
+
+    // Zero, and the zero is the assertion. A detached event commits on its own
+    // connection by design; the moment one exists, this number has to be edited
+    // deliberately, with the reason written next to it.
+    expect(findScheduleDetachedCallSites()).toEqual([]);
   });
 });
 

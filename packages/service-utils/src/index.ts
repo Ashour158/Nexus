@@ -75,6 +75,29 @@ export {
   verifyInternalServiceToken,
 } from './internal-service-token.js';
 
+// Tenant-scoped capability tokens for the mesh, and the policy table that says
+// which service may ask which other service for what. See mesh-capability.ts for
+// the defect the shared secret leaves open and mesh-capability-policy.ts for why
+// the table defaults to nothing.
+export {
+  MESH_CAPABILITY_HEADER,
+  MeshCapabilityError,
+  meshInternalAuthTotal,
+  meshKeysetUrl,
+  recordMeshInternalAuth,
+  verifyMeshCapabilityToken,
+  type MeshAuthBranch,
+  type MeshCapabilityErrorCode,
+  type MeshPrincipal,
+  type MeshVerifyOptions,
+} from './mesh-capability.js';
+export {
+  MESH_CAPABILITY_POLICY,
+  normalizeMeshPath,
+  resolveMeshCapability,
+  type MeshCapabilityEntry,
+} from './mesh-capability-policy.js';
+
 // A dependency a service cannot do without, and the deadline after which it
 // serves anyway. See startup-deadline.ts for the crash loop this prevents.
 export {

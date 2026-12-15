@@ -35,6 +35,12 @@ import {
 } from './audit-trail.js';
 import { registerBodyGuards } from './input-guard.js';
 import { isInternalServiceRoute, pathOnly } from './internal-service-route.js';
+import {
+  MESH_CAPABILITY_HEADER,
+  MeshCapabilityError,
+  recordMeshInternalAuth,
+  verifyMeshCapabilityToken,
+} from './mesh-capability.js';
 
 /** Pull the raw JWT out of the request's Authorization: Bearer header. */
 function rawBearerToken(request: { headers?: Record<string, unknown> }): string {
@@ -421,12 +427,51 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
 
   app.addHook('preHandler', async (request, reply) => {
     const path = pathOnly(request.url);
+    // The registered pattern, not the raw URL: it is what the capability policy
+    // table is keyed on, and it keeps the counter's cardinality bounded.
+    const routeLabel =
+      (request as { routeOptions?: { url?: string } }).routeOptions?.url ?? 'unmatched';
+
+    // A request that presents a capability token is decided by that token alone.
+    // It is checked before the shared-secret branch, and a token that fails is a
+    // refusal rather than a fall back to the secret: a broken keyset has to look
+    // like a closed door, not like a quiet downgrade to tenant-blind auth.
+    const capabilityToken = request.headers[MESH_CAPABILITY_HEADER];
+    if (typeof capabilityToken === 'string' && capabilityToken.length > 0) {
+      try {
+        const principal = await verifyMeshCapabilityToken(capabilityToken, {
+          service: config.name,
+          method: request.method,
+          path: routeLabel === 'unmatched' ? path : routeLabel,
+        });
+        recordMeshInternalAuth({ service: config.name, route: routeLabel, branch: 'capability' });
+        (request.requestContext as { set: (key: string, value: string) => void }).set(
+          'tenantId',
+          principal.tenant
+        );
+        return;
+      } catch (error) {
+        const code = error instanceof MeshCapabilityError ? error.code : 'MESH_TOKEN_MALFORMED';
+        recordMeshInternalAuth({
+          service: config.name,
+          route: routeLabel,
+          branch: 'refused',
+          reason: code,
+        });
+        return reply.code(401).send({
+          success: false,
+          error: { code, message: 'Internal capability token refused', requestId: request.id },
+        });
+      }
+    }
+
     // Internal service-to-service routes self-verify `x-service-token` in-route;
     // bypass the end-user JWT preHandler ONLY when a matching token is present.
     // This runs BEFORE the isPublicRoute check so it also covers internal routes
     // that isPublicRoute lists (e.g. /internal/reporting|outbox|codes) — those
     // touch tenant-scoped Prisma and would otherwise throw under fail-closed.
     if (isInternalServiceRoute(path, request.headers as Record<string, unknown>)) {
+      recordMeshInternalAuth({ service: config.name, route: routeLabel, branch: 'legacy' });
       // These routes skip the JWT tenant-seeding below, so seed tenant context
       // from the `x-tenant-id` header the internal caller sends (e.g. workflow
       // automation nodes, reporting clients). Without this, tenant-scoped Prisma

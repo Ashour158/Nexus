@@ -654,6 +654,14 @@ jobs:
       # drives fail_step and the real recovery code with a failing smoke test.
       - name: Prod script tests (the failure path records itself)
         run: bash scripts/prod/__tests__/deploy-failure-path.test.sh
+      # A generated credential that the application refuses is a check that cannot
+      # run: the tenth deploy drill died on the first request of the journey with 422
+      # "At least one special character", about one run in seven, because rand()'s
+      # alphabet has no character outside [A-Za-z0-9] unless it happens to emit '-' or
+      # '_'. This reads the application's own rule out of password-hash.ts and applies
+      # it to 300 generated credentials.
+      - name: Prod script tests (generated credentials satisfy the password policy)
+        run: bash scripts/prod/__tests__/secrets-init-password.test.sh
       # The internal-call gate lives here rather than in its own workflow. A
       # separate job cannot be added to main's required checks without repo-owner
       # admin the connected account does not have, so as a job of its own it was

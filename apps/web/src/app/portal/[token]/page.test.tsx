@@ -36,21 +36,28 @@ const portalContext = {
       quoteNumber: 'Q-2026-0042',
       status: 'SENT',
       validUntil: '2026-12-24T00:00:00.000Z',
-      subtotal: 1000,
-      discountAmount: 0,
-      taxAmount: 26,
-      total: 1026,
+      currency: 'EGP',
+      subtotal: 12500,
+      discountAmount: 750,
+      taxAmount: 305,
+      total: 12055,
       terms: 'Payment is due 30 days from acceptance.',
-      lineItems: [{ productName: 'Advisory retainer', quantity: 1, unitPrice: 1026, total: 1026 }],
+      lineItems: [{ productName: 'Advisory retainer', quantity: 1, unitPrice: 12055, total: 12055 }],
     },
     branding: { companyName: 'Northwind Trading', primaryColor: '#4F46E5', logoUrl: null },
   },
 };
 
-async function renderPortal() {
+async function renderPortal(overrides: Record<string, unknown> = {}) {
+  const context = {
+    data: {
+      ...portalContext.data,
+      entityData: { ...portalContext.data.entityData, ...overrides },
+    },
+  };
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => ({ ok: true, status: 200, json: async () => portalContext }))
+    vi.fn(async () => ({ ok: true, status: 200, json: async () => context }))
   );
   const ui = await PortalPage({ params: { token: 'test-token' } });
   return render(ui);
@@ -70,11 +77,38 @@ describe('portal page direction and formatting', () => {
 
   it('formats money and dates with the copy locale rather than a default', async () => {
     const { container } = await renderPortal();
-    const text = container.textContent ?? '';
-    // en-US grouping and symbol: the same figure the document shows in English.
-    expect(text).toContain('$1,026');
-    expect(text).toContain('$1,000');
+    const text = (container.textContent ?? '').replace(/\u00A0/g, ' ');
+    // en-US grouping, and the quote's own currency rather than the helper default.
+    expect(text).toContain('EGP 12,055');
+    expect(text).toContain('EGP 12,500');
     expect(text).toContain('Dec 24, 2026');
+  });
+
+  it('keeps the page left-to-right while the document is right-to-left', async () => {
+    // The defect was this exact pairing: a customer whose workspace is Arabic
+    // got the document direction applied to an English page.
+    document.documentElement.setAttribute('dir', 'rtl');
+    try {
+      const { container } = await renderPortal();
+      expect(document.documentElement.getAttribute('dir')).toBe('rtl');
+      expect(container.querySelector('main')?.getAttribute('dir')).toBe('ltr');
+    } finally {
+      document.documentElement.removeAttribute('dir');
+    }
+  });
+
+  it('prints the quote currency, not dollars, for a non-USD quote', async () => {
+    const { container } = await renderPortal({ currency: 'SAR' });
+    const text = (container.textContent ?? '').replace(/\u00A0/g, ' ');
+    expect(text).toContain('SAR 12,055');
+    expect(text).not.toContain('$');
+  });
+
+  it('falls back to the helper default when the quote carries no currency', async () => {
+    // Stated behaviour, not a guess: absent currency prints with the helper's
+    // USD default, which is what this page did before the change.
+    const { container } = await renderPortal({ currency: undefined });
+    expect(container.textContent ?? '').toContain('$12,055');
   });
 
   it('lets customer-entered terms decide their own direction', async () => {

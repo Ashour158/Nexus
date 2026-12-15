@@ -59,9 +59,21 @@ export default async function PortalPage({ params }: { params: { token: string }
   const quote = ctx.entityData ?? {};
   const lines = Array.isArray(quote.lineItems) ? (quote.lineItems as Array<Record<string, unknown>>) : [];
   const color = ctx.branding.primaryColor ?? '#3B82F6';
-  // Same currency behaviour as before this change (the quote's own currency is
-  // NOT read here yet); the locale is now explicit rather than the default.
-  const money = (value: number | string) => formatCurrency(value, undefined, COPY_LOCALE);
+  /**
+   * The quote's own currency. Every figure on this page is money the customer
+   * will act on, and it used to be formatted without this argument at all, so a
+   * quote denominated in EGP printed with a dollar sign.
+   *
+   * When the payload carries no usable code, the formatting helper's default
+   * (USD) applies. That is what the page did before and it is stated here rather
+   * than fixed by inventing a fallback: a quote without a currency is a gap in
+   * the quote, not something this page should guess at.
+   */
+  const quoteCurrency =
+    typeof quote.currency === 'string' && quote.currency.trim().length > 0
+      ? quote.currency.trim().toUpperCase()
+      : undefined;
+  const money = (value: number | string) => formatCurrency(value, quoteCurrency, COPY_LOCALE);
 
   return (
     <main dir={COPY_DIR} className="mx-auto max-w-5xl space-y-6 p-6">

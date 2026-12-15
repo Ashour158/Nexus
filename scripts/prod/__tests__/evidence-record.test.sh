@@ -15,7 +15,13 @@ DEPLOY="$REPO/scripts/prod/deploy.sh"
 while [ $# -gt 0 ]; do case "$1" in --deploy) DEPLOY="$2"; shift 2 ;; *) echo "unknown arg $1" >&2; exit 2 ;; esac; done
 [ -f "$DEPLOY" ] || { echo "FAIL: no deploy.sh at $DEPLOY" >&2; exit 1; }
 
-FN="$(awk '/^write_evidence\(\) \{/{f=1} f{print} f&&/^\}$/{exit}' "$DEPLOY")"
+# write_evidence reads the snapshot outcome through snapshot_outcome(), which is
+# defined beside it and is part of the same unit: extracting one without the other
+# leaves a function that cannot run, and a harness that fails on its own extraction
+# rather than on the behaviour it exists to check.
+OUTCOME_FN="$(awk '/^snapshot_outcome\(\) \{/{f=1} f{print} f&&/^\}$/{exit}' "$DEPLOY")"
+[ -n "$OUTCOME_FN" ] || { echo "FAIL: snapshot_outcome not found in $DEPLOY" >&2; exit 1; }
+FN="$(printf '%s\n%s\n' "$OUTCOME_FN" "$(awk '/^write_evidence\(\) \{/{f=1} f{print} f&&/^\}$/{exit}' "$DEPLOY")")"
 [ -n "$FN" ] || { echo "FAIL: write_evidence not found in $DEPLOY" >&2; exit 1; }
 printf '%s\n' "$FN" > "${TMPDIR:-/tmp}/evidence-fn-$$.sh"
 FN_FILE="${TMPDIR:-/tmp}/evidence-fn-$$.sh"

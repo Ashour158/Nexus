@@ -4,6 +4,7 @@ import type { createContestsService } from './services/contests.service.js';
 import type { createBadgesService } from './services/badges.service.js';
 import type { createMetricsService } from './services/metrics.service.js';
 import type { createCommissionService } from './services/commission.service.js';
+import { onWithTenant } from './consumers-tenant.js';
 
 type Contests = ReturnType<typeof createContestsService>;
 type Badges = ReturnType<typeof createBadgesService>;
@@ -58,7 +59,7 @@ export function registerIncentiveConsumers(
   const { contests, badges, metrics, commission } = deps;
 
   // ── deal.won: keep legacy badge path AND drive contests + NEW_LOGOS ────────
-  consumer.on('deal.won', async (event) => {
+  onWithTenant(consumer, 'deal.won', async (event) => {
     const e = event as unknown as IncentiveEvent;
     const payload = (e.payload ?? {}) as {
       ownerId?: string;
@@ -133,12 +134,12 @@ export function registerIncentiveConsumers(
   // ── deal.created: wired for completeness. There is no ContestMetric for
   // "deals created" today, so this is an intentional no-op placeholder; when
   // such a metric is added, incrementing it here is a one-line change.
-  consumer.on('deal.created', async () => {
+  onWithTenant(consumer, 'deal.created', async () => {
     /* no-op: no matching contest metric yet */
   });
 
   // ── lead.created: cumulative counter → LEADS_CREATED badges ────────────────
-  consumer.on('lead.created', async (event) => {
+  onWithTenant(consumer, 'lead.created', async (event) => {
     const e = event as unknown as IncentiveEvent;
     const payload = (e.payload ?? {}) as { ownerId?: string };
     if (!e.tenantId || !payload.ownerId) return;
@@ -149,7 +150,7 @@ export function registerIncentiveConsumers(
   });
 
   // ── lead.converted: contest metric + cumulative counter → LEADS_CONVERTED ──
-  consumer.on('lead.converted', async (event) => {
+  onWithTenant(consumer, 'lead.converted', async (event) => {
     const e = event as unknown as IncentiveEvent;
     const payload = (e.payload ?? {}) as { ownerId?: string };
     if (!e.tenantId || !payload.ownerId) return;
@@ -163,7 +164,7 @@ export function registerIncentiveConsumers(
   });
 
   // ── activity.created: consecutive-day streak → ACTIVITY_STREAK badges ──────
-  consumer.on('activity.created', async (event) => {
+  onWithTenant(consumer, 'activity.created', async (event) => {
     const e = event as unknown as IncentiveEvent;
     const payload = (e.payload ?? {}) as { ownerId?: string };
     if (!e.tenantId || !payload.ownerId) return;
@@ -174,7 +175,7 @@ export function registerIncentiveConsumers(
   });
 
   // ── activity.completed: contest metric + cumulative counter → badges ───────
-  consumer.on('activity.completed', async (event) => {
+  onWithTenant(consumer, 'activity.completed', async (event) => {
     const e = event as unknown as IncentiveEvent;
     const payload = (e.payload ?? {}) as { ownerId?: string };
     if (!e.tenantId || !payload.ownerId) return;
@@ -190,3 +191,25 @@ export function registerIncentiveConsumers(
 
 /** Topics the incentive service must subscribe to for event-driven metrics. */
 export const INCENTIVE_TOPICS = [TOPICS.DEALS, TOPICS.LEADS, TOPICS.ACTIVITIES] as const;
+
+/**
+ * Register the handlers, subscribe and start, in one place.
+ *
+ * This used to be split: the handlers here, the subscribe and start in src/index.ts. Every handler
+ * has to run inside its event's tenant scope (see onWithTenant), and keeping the subscription in
+ * the same file as the binding is what makes that visible: the file that subscribes is the file
+ * that binds. Boot stays best-effort, as it was, so an unavailable Kafka cannot crash startup.
+ */
+export async function startIncentiveConsumers(
+  consumer: NexusConsumer,
+  deps: { contests: Contests; badges: Badges; metrics: Metrics; commission: Commission },
+  log: { warn: (obj: unknown, msg: string) => void },
+): Promise<void> {
+  registerIncentiveConsumers(consumer, deps);
+  await consumer.subscribe([...INCENTIVE_TOPICS]).catch((err) => {
+    log.warn({ err }, 'Kafka subscribe failed; contest metrics will rely on the periodic fallback');
+  });
+  await consumer.start().catch((err) => {
+    log.warn({ err }, 'Kafka consumer start failed; contest metrics will rely on the periodic fallback');
+  });
+}

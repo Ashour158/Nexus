@@ -1,8 +1,8 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
-import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
+import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase, requestTenantScopeHook } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
-import { getPrisma } from './prisma.js';
+import { getPrisma, getScopedPrisma } from './prisma.js';
 import { createReportsService } from './services/reports.service.js';
 import { registerReportsRoutes } from './routes/reports.routes.js';
 import { registerSavedReportsRoutes } from './routes/saved-reports.routes.js';
@@ -31,9 +31,22 @@ const app = await createService({
 });
 
 const prisma = getPrisma();
-const reports = createReportsService(prisma);
+// Request path: tenant-scoped. The snapshot scheduler and the schedule runner stay on the plain
+// client, because they enumerate tenants before any one of them can be bound.
+const scopedPrisma = getScopedPrisma();
+const reports = createReportsService(scopedPrisma);
 
 app.setErrorHandler(globalErrorHandler);
+
+/**
+ * Seed the request's tenant so the tenant-scoped client can bind it. One shared hook, so the
+ * binding is the same in every service and proved once by a route-level test in service-utils:
+ * the JWT's tenant for a user request, requestContext for an internal x-service-token route.
+ * Without it the client refuses the query, and under the launch posture the policies would hide
+ * every row: a list answers 200 with an empty array and a read by id answers 404 for a row that exists.
+ */
+app.addHook('preHandler', requestTenantScopeHook());
+
 
 await app.register(rateLimit, {
   global: true,
@@ -52,7 +65,7 @@ app.addHook('onClose', async () => {
   await prisma.$disconnect();
 });
 
-await registerGraphQL(app, prisma);
+await registerGraphQL(app, scopedPrisma);
 
 await startService(app, port, async (a) => {
   await registerReportsRoutes(a, reports, prisma);

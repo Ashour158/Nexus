@@ -2,6 +2,7 @@ import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
 import { createExecutionsService } from '../services/executions.service.js';
 import type { NexusProducer } from '@nexus/kafka';
+import { onWithTenant } from './tenant.js';
 
 interface TriggerCondition {
   field?: string;
@@ -110,29 +111,29 @@ export async function startTriggerConsumer(
     }
   };
 
-  consumer.on('deal.created', onEvent);
-  consumer.on('deal.stage_changed', onEvent);
-  consumer.on('deal.won', onEvent);
-  consumer.on('deal.lost', onEvent);
-  consumer.on('lead.created', onEvent);
-  consumer.on('activity.created', onEvent);
-  consumer.on('activity.completed', onEvent);
-  consumer.on('quote.created', onEvent);
-  consumer.on('quote.sent', onEvent);
-  consumer.on('quote.accepted', onEvent);
-  consumer.on('quote.rejected', onEvent);
-  consumer.on('contact.created', onEvent);
-  consumer.on('contact.updated', onEvent);
-  consumer.on('contact.archived', onEvent);
-  consumer.on('contact.merged', onEvent);
-  consumer.on('contact.restored', onEvent);
-  consumer.on('account.created', onEvent);
-  consumer.on('account.updated', onEvent);
-  consumer.on('account.archived', onEvent);
-  consumer.on('account.merged', onEvent);
-  consumer.on('account.restored', onEvent);
-  consumer.on('approval.request.approved', onEvent);
-  consumer.on('approval.request.rejected', onEvent);
+  onWithTenant(consumer, 'deal.created', onEvent);
+  onWithTenant(consumer, 'deal.stage_changed', onEvent);
+  onWithTenant(consumer, 'deal.won', onEvent);
+  onWithTenant(consumer, 'deal.lost', onEvent);
+  onWithTenant(consumer, 'lead.created', onEvent);
+  onWithTenant(consumer, 'activity.created', onEvent);
+  onWithTenant(consumer, 'activity.completed', onEvent);
+  onWithTenant(consumer, 'quote.created', onEvent);
+  onWithTenant(consumer, 'quote.sent', onEvent);
+  onWithTenant(consumer, 'quote.accepted', onEvent);
+  onWithTenant(consumer, 'quote.rejected', onEvent);
+  onWithTenant(consumer, 'contact.created', onEvent);
+  onWithTenant(consumer, 'contact.updated', onEvent);
+  onWithTenant(consumer, 'contact.archived', onEvent);
+  onWithTenant(consumer, 'contact.merged', onEvent);
+  onWithTenant(consumer, 'contact.restored', onEvent);
+  onWithTenant(consumer, 'account.created', onEvent);
+  onWithTenant(consumer, 'account.updated', onEvent);
+  onWithTenant(consumer, 'account.archived', onEvent);
+  onWithTenant(consumer, 'account.merged', onEvent);
+  onWithTenant(consumer, 'account.restored', onEvent);
+  onWithTenant(consumer, 'approval.request.approved', onEvent);
+  onWithTenant(consumer, 'approval.request.rejected', onEvent);
 
   // Custom-button RUN_WORKFLOW action: metadata-service emits
   // `custom_button.workflow.trigger` on the workflows topic when a CustomButton
@@ -167,7 +168,7 @@ export async function startTriggerConsumer(
     if (!execution) return;
     await executions.runExecution(execution.id);
   };
-  consumer.on('custom_button.workflow.trigger', onCustomButtonWorkflowTrigger);
+  onWithTenant(consumer, 'custom_button.workflow.trigger', onCustomButtonWorkflowTrigger);
 
   await consumer.subscribe([
     TOPICS.DEALS,

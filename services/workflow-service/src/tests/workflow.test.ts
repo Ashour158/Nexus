@@ -60,6 +60,10 @@ vi.mock('@prisma/client', () => ({
 
 vi.mock('../prisma.js', () => ({
   createWorkflowPrisma: vi.fn(() => mocks.prisma),
+  // The request path wraps the client with the tenant binding; the mock returns the same fake, so
+  // the wiring is exercised without a database (the binding itself is proved in
+  // __tests__/tenant-isolation.test.ts against the real client).
+  createScopedWorkflowPrisma: vi.fn((client: unknown) => client),
 }));
 
 vi.mock('../routes/index.js', () => ({

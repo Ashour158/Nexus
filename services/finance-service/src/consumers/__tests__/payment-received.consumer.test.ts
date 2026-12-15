@@ -120,4 +120,52 @@ describe('finance records money billing collected, once', () => {
     expect(payments[0].invoiceId).toBe(invoice.id);
     expect(payments[0].status).toBe('COMPLETED');
   }, 60_000);
+  it('a part payment leaves the invoice PARTIAL with the rest outstanding, and the second settles it', async () => {
+    const invoice = await (prisma as any).invoice.create({
+      data: {
+        tenantId: TENANT,
+        accountId: 'acct-3',
+        invoiceNumber: 'INV-1003',
+        externalInvoiceId: 'bill_inv_3',
+        status: 'SENT',
+        currency: 'USD',
+        subtotal: '100.00',
+        taxAmount: '0.00',
+        discountAmount: '0.00',
+        total: '100.00',
+      },
+    });
+
+    const eventsBefore = await invoicePaidEvents();
+    const first = await handlePaymentReceived(prisma as never, log, {
+      tenantId: TENANT,
+      invoiceId: 'bill_inv_3',
+      stripeInvoiceId: 'in_stripe_3a',
+      amount: 40,
+      currency: 'USD',
+    });
+    expect(first).toBe('recorded-and-attached');
+
+    const partial = await (prisma as any).invoice.findUnique({ where: { id: invoice.id } });
+    expect(partial.status).toBe('PARTIAL');
+    // 40 in, 60 outstanding. A part payment must never leave a money document PAID.
+    expect(Number(partial.paidAmount)).toBe(40);
+    // No invoice.paid for a PARTIAL invoice: it is not paid.
+    expect(await invoicePaidEvents()).toBe(eventsBefore);
+
+    const second = await handlePaymentReceived(prisma as never, log, {
+      tenantId: TENANT,
+      invoiceId: 'bill_inv_3',
+      stripeInvoiceId: 'in_stripe_3b',
+      amount: 60,
+      currency: 'USD',
+    });
+    expect(second).toBe('recorded-and-attached');
+
+    const settled = await (prisma as any).invoice.findUnique({ where: { id: invoice.id } });
+    expect(settled.status).toBe('PAID');
+    expect(Number(settled.paidAmount)).toBe(100);
+    // Exactly one invoice.paid for this invoice, published when it settled.
+    expect(await invoicePaidEvents()).toBe(eventsBefore + 1);
+  }, 60_000);
 });

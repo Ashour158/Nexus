@@ -129,13 +129,27 @@ export async function handlePaymentReceived(
       });
     }
 
-    // The invoice transition and the event announcing it commit together, the same
-    // way the mark-paid path does it. Only a transition publishes: an invoice that
-    // is already PAID does not announce itself again.
-    if (invoice.status !== 'PAID') {
+    // How much of the invoice is paid is the SUM of the payments attached to it, not
+    // this one. A part payment leaves the invoice PARTIAL with the rest outstanding;
+    // only a payment that completes it makes it PAID. Reading the sum rather than
+    // the amount on this event is what makes the third payment behave: a 40 then a
+    // 60 on a 100 invoice is PAID, and a 40 then a 30 is still PARTIAL with 30 out.
+    const attached = await tx.payment.aggregate({
+      where: { tenantId, invoiceId: invoice.id, status: 'COMPLETED' },
+      _sum: { amount: true },
+    });
+    const paid = Number(attached._sum.amount ?? 0);
+    const total = Number(invoice.total.toString());
+    const settled = paid + 0.000001 >= total;
+
+    // The transition and the event that announces it commit together, the same way
+    // the mark-paid path does it. Only the transition to PAID publishes: a PARTIAL
+    // invoice has no invoice.paid, and an invoice already PAID does not announce
+    // itself again.
+    if (settled && invoice.status !== 'PAID') {
       await tx.invoice.update({
         where: { id: invoice.id },
-        data: { status: 'PAID', paidAt: new Date(), paidAmount: invoice.total },
+        data: { status: 'PAID', paidAt: new Date(), paidAmount: String(paid.toFixed(2)) },
       });
       await outbox.schedule(tx as never, {
         topic: TOPICS.PAYMENTS,
@@ -150,6 +164,14 @@ export async function handlePaymentReceived(
           markedPaid: true,
           gatewayRef,
         },
+      });
+    } else if (!settled) {
+      // PARTIAL, and paidAmount carries what is actually in: the difference between
+      // it and total is the amount outstanding, which is the number a finance person
+      // needs and the one this used to overwrite with a full PAID.
+      await tx.invoice.update({
+        where: { id: invoice.id },
+        data: { status: 'PARTIAL', paidAmount: String(paid.toFixed(2)) },
       });
     }
 

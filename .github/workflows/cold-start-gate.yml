@@ -36,6 +36,17 @@ on:
         required: false
         default: '900'
         type: string
+      migration_timeout_seconds:
+        description: >-
+          Bound in seconds on the migration phase, which is the longest phase before
+          the watch and the one with no other deadline. 0 is the default and means
+          what the script already does: whatever is left of the gate's 3300s budget
+          after reserving the up and watch windows, about 1800s on a fresh run. Set
+          it only to give a slow host more room, because the failure names the bound
+          it was given and the last service that completed.
+        required: false
+        default: '0'
+        type: string
       rls_posture:
         description: >-
           Tenant-isolation posture to install before the stack starts. role-only is
@@ -110,6 +121,7 @@ jobs:
             printf 'tag=%s\n' "$tag"
             printf 'owner=%s\n' "$owner"
             printf 'timeout=%s\n' '${{ inputs.timeout_seconds }}'
+            printf 'migration_timeout=%s\n' '${{ inputs.migration_timeout_seconds }}'
           } >> "$GITHUB_OUTPUT"
 
       # 34 images plus 50 containers do not fit on a stock runner's free space.
@@ -171,9 +183,11 @@ jobs:
           set -uo pipefail
           mkdir -p .gate-logs
           timeout_arg="${{ steps.rel.outputs.timeout }}"
+          migration_timeout_arg="${{ steps.rel.outputs.migration_timeout }}"
           bash scripts/ci/cold-start-gate.sh \
             --tag "$IMAGE_TAG" \
             --timeout "${timeout_arg:-900}" \
+            --migration-timeout "${migration_timeout_arg:-0}" \
             2>&1 | tee .gate-logs/cold-start.log
           rc="${PIPESTATUS[0]}"
           exit "$rc"

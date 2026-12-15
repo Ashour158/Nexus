@@ -91,6 +91,12 @@ ONLY=""
 PROJECT="${COLD_START_PROJECT:-nexus-coldstart}"
 ENV_FILE=""
 TAG="${IMAGE_TAG:-}"
+# The posture this run installed, which decides what each cross-tenant sweep is
+# required to print. It is assigned again in the setup phase; it also has to exist
+# before the watch loop, because the sweeper stage runs on the green path even
+# with --skip-setup, and an unbound POSTURE there made the stage die under `set -u`
+# before it could judge anything.
+POSTURE="${NEXUS_RLS_POSTURE:-role-only}"
 
 usage() { sed -n '2,52p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 

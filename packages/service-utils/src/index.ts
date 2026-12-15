@@ -110,3 +110,4 @@ export {
 
 export { provisionTenantTable } from './testing/tenant-isolation-db.js';
 export type { ProvisionTenantTableOptions } from './testing/tenant-isolation-db.js';
+export * from './graphql-principal.js';

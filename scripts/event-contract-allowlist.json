@@ -51,13 +51,6 @@
     },
     {
       "category": "unconsumed",
-      "service": "billing-service",
-      "event": "payment.received",
-      "topic": "nexus.finance.payments",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unconsumed",
       "service": "blueprint-service",
       "event": "blueprint.playbook.created",
       "topic": "nexus.blueprint.events",

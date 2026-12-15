@@ -71,6 +71,10 @@ export async function registerWebhooksRoutes(
                         type: 'payment.received',
                         tenantId: invoice.tenantId,
                         invoiceId: invoice.id,
+                        // finance's AR document for this period, when it has issued
+                        // one: it is what lets finance attach the money to the
+                        // document it issued rather than parking it as unapplied.
+                        financeInvoiceId: invoice.financeInvoiceId ?? undefined,
                         amount: stripeInvoice.amount_paid / 100,
                         currency: (stripeInvoice.currency ?? 'usd').toUpperCase(),
                         stripeInvoiceId: stripeInvoice.id,

@@ -84,6 +84,12 @@ model Invoice {
   paidAt          DateTime?
   lineItems       Json          @default("[]")
   stripeInvoiceId String?
+  // finance-service's AR invoice for this billing period, recorded when finance
+  // publishes invoice.created. The two invoices are different documents with
+  // independent ids and number sequences; this is the explicit link between them,
+  // and it is what lets payment.received carry both ids so finance can attach the
+  // money to the document it issued.
+  financeInvoiceId String?
   deletedAt       DateTime?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
@@ -93,6 +99,7 @@ model Invoice {
   @@unique([tenantId, number])
   @@index([tenantId])
   @@index([tenantId, customerId])
+  @@index([tenantId, financeInvoiceId])
   @@index([tenantId, status])
   @@unique([id, tenantId])
 }

@@ -210,6 +210,12 @@ export function createInvoicesService(
             orderId: created.orderId ?? null,
             total: Number(created.total.toFixed(2)),
             dueDate: (created.dueDate ?? created.createdAt).toISOString(),
+            // The billing invoice this AR document was issued for, when there is
+            // one. billing-service writes it onto its own invoice so the money can
+            // be attached to the document finance issued instead of matched by
+            // number. Undefined for an invoice issued for anything other than a
+            // billing period, which is every invoice this service creates today.
+            billingInvoiceId: created.externalInvoiceId ?? undefined,
           },
         })
         .catch(() => undefined);
@@ -290,6 +296,9 @@ export function createInvoicesService(
               total: Number(created.total.toFixed(2)),
               currency: created.currency,
               dueDate: (created.dueDate ?? created.createdAt).toISOString(),
+              // See the note in createInvoice: the billing invoice this AR document
+              // was issued for, undefined until finance issues for a billing period.
+              billingInvoiceId: created.externalInvoiceId ?? undefined,
             },
           })
           .catch(() => undefined);

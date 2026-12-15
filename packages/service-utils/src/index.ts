@@ -7,6 +7,7 @@ export * from './db.js';
 export * from './cache.js';
 export * from './cqrs.js';
 export * from './prisma-tenant.js';
+export * from './ambient-transaction.js';
 export * from './request-context.js';
 export * from './redis.js';
 export * from './health.js';

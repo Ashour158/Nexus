@@ -93,6 +93,20 @@ jobs:
       # is the first day that has been true, so wiring it cannot turn main red.
       - name: Tenant binding gate
         run: pnpm tenant:check
+      # The tenant-smoke harness. Eight cases that prove scripts/prod/tenant-smoke.sh
+      # fails the way it is documented to fail and passes only when it should, against
+      # a stub stack and a stub docker: no host, no database, no network. It needs
+      # bash, python3, curl and jq, nothing this job has not already installed.
+      #
+      # Why it is here: the harness existed and passed on nothing, because nothing ran
+      # it. Its stub stack was last touched on 10 December while the smoke test moved
+      # twice underneath it, and four of its eight cases had been failing on main since.
+      # A check nobody runs reports nothing, which is worse than no check.
+      #
+      # It is not decoration: breaking a stub handler turns this step red, which was
+      # shown by removing the /sharing/org-defaults route and watching the run fail.
+      - name: Tenant smoke harness
+        run: bash scripts/prod/testdata/tenant-smoke-harness.sh
 
   a11y:
     name: Accessibility (jsx-a11y)

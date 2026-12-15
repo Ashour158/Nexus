@@ -1,7 +1,10 @@
 """Stub Nexus API for the tenant-smoke harness.
 
 Implements only the endpoints scripts/prod/tenant-smoke.sh calls: workspace
-lookup, register, login, and account/contact list, create and read. State lives
+lookup, register, login, account/contact list, create and read, sharing
+org-defaults, and the invitation flow claim 1b walks (invite, dev-token,
+accept). A colleague invited into the same workspace is refused a contact read,
+which is the unconfigured-module default claim 1b exists to pin. State lives
 in this process, so each case in the harness gets a fresh stub on its own port.
 
 Knobs (environment): LEAK=1 lets the second tenant read the first tenant's
@@ -16,7 +19,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LEAK = os.environ.get("LEAK") == "1"
 AMBIG = os.environ.get("AMBIG") == "1"
-ST = {"users": {}, "dups": [], "accounts": [], "contacts": [], "n": 0, "tenants": 0}
+ST = {"users": {}, "dups": [], "accounts": [], "contacts": [], "invites": {}, "n": 0, "tenants": 0}
+# The colleague claim 1b invites: a member of the same workspace who must still be refused a
+# record in a module with no sharing row. Fixed id so the second run reuses it instead of
+# creating another, which is what case 2 counts.
+COLLEAGUE_ID = "ckcolleague"
 
 def b64(o):
     return base64.urlsafe_b64encode(json.dumps(o).encode()).decode().rstrip("=")
@@ -82,6 +89,28 @@ class H(BaseHTTPRequestHandler):
                  "firstName": b.get("firstName")}
             ST["contacts"].append(c)
             return self._send(201, {"success": True, "data": {"id": c["id"]}})
+        if self.path == "/api/v1/invitations":
+            t = self._tok()
+            email = b.get("email", "")
+            ST["invites"][email] = {"tenant": t.get("tenantId"), "pw": "invited"}
+            ST["users"].setdefault(email, {"id": COLLEAGUE_ID, "tenant": t.get("tenantId"),
+                                           "email": email, "pw": "invited", "name": "colleague",
+                                           "slug": "colleague"})
+            # The colleague always lands in the caller's workspace, which is what makes the
+            # denial below meaningful: same workspace, different person.
+            ST["users"][email]["tenant"] = t.get("tenantId")
+            return self._send(201, {"success": True, "data": {"invitation": {"id": f"inv-{email}"}}})
+        m = re.match(r"^/api/v1/invitations/(.+)/dev-token$", self.path)
+        if m:
+            return self._send(200, {"success": True, "data": {"token": m.group(1)}})
+        if self.path == "/api/v1/auth/invite/accept":
+            tok = b.get("token", "")
+            email = tok[len("inv-"):] if tok.startswith("inv-") else ""
+            u = ST["users"].get(email)
+            if not u:
+                return self._send(404, {"success": False})
+            u["pw"] = b.get("password", u["pw"])
+            return self._send(201, {"success": True, "data": {"accessToken": token_for(u)}})
         return self._send(404, {"success": False})
     def do_GET(self):
         self.path = self._service_path()
@@ -96,6 +125,10 @@ class H(BaseHTTPRequestHandler):
             ws += [{"id": d["tenant"], "slug": d["slug"], "name": d["name"]}
                    for d in ST["dups"] if d["email"] == email]
             return self._send(200, {"success": True, "data": {"workspaces": ws}})
+        if self.path == "/api/v1/sharing/org-defaults":
+            # No row for any module: the unconfigured default is what claim 1b pins, so the
+            # contact module must come back absent rather than configured.
+            return self._send(200, {"success": True, "data": []})
         if self.path.startswith("/api/v1/accounts?"):
             q = self.path.split("search=",1)[1].split("&")[0].replace("%20"," ") if "search=" in self.path else ""
             rows = [a for a in ST["accounts"] if a["tenant"] == t.get("tenantId") and q in (a["name"] or "")]
@@ -103,7 +136,8 @@ class H(BaseHTTPRequestHandler):
         m = re.match(r"^/api/v1/contacts/([A-Za-z0-9]+)$", self.path)
         if m:
             c = next((x for x in ST["contacts"] if x["id"] == m.group(1)), None)
-            if c and (LEAK or c["tenant"] == t.get("tenantId")):
+            colleague = t.get("sub") == COLLEAGUE_ID
+            if c and not colleague and (LEAK or c["tenant"] == t.get("tenantId")):
                 return self._send(200, {"success": True, "data": {"id": c["id"]}})
             return self._send(404, {"success": False})
         if self.path.startswith("/api/v1/contacts?"):

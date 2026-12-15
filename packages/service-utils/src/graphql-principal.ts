@@ -27,6 +27,16 @@ import { verifyBearerToken } from './verify-token.js';
 
 export const VERIFIED_TENANT_HEADER = 'x-nexus-verified-tenant';
 
+/**
+ * The user id, carried the same way and for the same reason.
+ *
+ * Every context used to get the user id by base64-decoding the middle segment of the bearer token
+ * and reading `sub` - no signature check, no expiry, no issuer. That is not a weaker identity than
+ * a verified one; it is an identity the caller writes. The guard verifies the token and this header
+ * carries the result, so `sub` can only come from a token whose signature checked out.
+ */
+export const VERIFIED_USER_HEADER = 'x-nexus-verified-user';
+
 export interface GraphQLPrincipal {
   userId: string;
   tenantId: string;
@@ -70,6 +80,38 @@ export function applyVerifiedTenantHeader(
   if (!headers) return;
   if (typeof tenantId === 'string' && tenantId.length > 0) headers[VERIFIED_TENANT_HEADER] = tenantId;
   else delete headers[VERIFIED_TENANT_HEADER];
+}
+
+/** Put the verified user id where the context factory reads it, overwriting anything the caller sent. */
+export function applyVerifiedUserHeader(
+  req: { raw?: { headers?: Record<string, unknown> }; headers?: Record<string, unknown> },
+  userId: string | null | undefined,
+): void {
+  const headers = (req.raw?.headers ?? req.headers) as Record<string, unknown> | undefined;
+  if (!headers) return;
+  if (typeof userId === 'string' && userId.length > 0) headers[VERIFIED_USER_HEADER] = userId;
+  else delete headers[VERIFIED_USER_HEADER];
+}
+
+/** Both halves at once, so a caller cannot set one and forget the other. */
+export function applyVerifiedPrincipal(
+  req: { raw?: { headers?: Record<string, unknown> }; headers?: Record<string, unknown> },
+  principal: GraphQLPrincipal | null | undefined,
+): void {
+  applyVerifiedTenantHeader(req, principal?.tenantId);
+  applyVerifiedUserHeader(req, principal?.userId);
+}
+
+/** The user this process verified for the request, or a refusal. */
+export function requireVerifiedUser(request: { headers: { get: (name: string) => string | null } }): string {
+  const userId = request.headers.get(VERIFIED_USER_HEADER);
+  if (typeof userId !== 'string' || userId.length === 0) {
+    throw new Error(
+      'GraphQL refused: no verified user on the request. The user is set by the server from the ' +
+        'authenticated session, never by the caller.',
+    );
+  }
+  return userId;
 }
 
 /** The tenant this process verified for the request, or a refusal. */

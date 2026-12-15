@@ -3,6 +3,14 @@ kind: ApplicationSet
 metadata:
   name: nexus-crm-services
   namespace: argocd
+  annotations:
+    nexus.io/rule: >-
+      A service belongs in this list only while it is a deployed service. A
+      DEPRECATED.md does not take a service out of the path; the absence of a
+      deploy manifest does. deals-service carried a DEPRECATED.md and was still
+      generated here until 2026-12-15, so the manifest said deploy while the
+      deprecation said do not. Every entry below is also a service in
+      docker-compose.prod.yml; if you add one here, it needs that entry too.
 spec:
   generators:
     - list:
@@ -11,8 +19,6 @@ spec:
             port: 3000
           - service: crm-service
             port: 3001
-          - service: deals-service
-            port: 3002
           - service: notification-service
             port: 3004
           - service: analytics-service

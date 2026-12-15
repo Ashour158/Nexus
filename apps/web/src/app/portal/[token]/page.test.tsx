@@ -14,7 +14,10 @@ import PortalPage from './page';
  */
 
 vi.mock('next/image', () => ({
-  default: (props: Record<string, unknown>) => <img alt="" {...props} />,
+  // A span, not an <img>: the mock stands in for next/image, and rendering an
+  // <img> here trips @next/next/no-img-element, which the web lint runs with
+  // --max-warnings=0. Nothing in these cases reads the element back.
+  default: (props: Record<string, unknown>) => <span data-image-mock {...props} />,
 }));
 
 vi.mock('next/link', () => ({

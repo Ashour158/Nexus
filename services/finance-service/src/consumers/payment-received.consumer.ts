@@ -1,0 +1,200 @@
+/**
+ * payment.received -> a Payment in finance, attached to the invoice it paid.
+ *
+ * The ordering this has to survive: a Stripe subscription invoice is created by
+ * Stripe on Stripe's schedule, so the charge can arrive before finance has issued
+ * the AR invoice it belongs to. Sequencing cannot fix that, and holding money
+ * events is a different design. So the payment is recorded against the key we
+ * always have - the gateway's own reference - and attached when the invoice
+ * exists. A payment with no invoice yet is unapplied cash: a recorded fact, not a
+ * queue for a human.
+ *
+ * Idempotency, and why it is a database index rather than a hope: the same event
+ * delivered twice must record one Payment and publish one invoice.paid. The
+ * partial unique on (tenantId, gatewayRef) holds while the payment is unapplied,
+ * and the existing (tenantId, invoiceId, reference) backstop holds once it is
+ * attached. The handler reads before it writes, but the indexes are what make a
+ * race between two replicas safe.
+ */
+import { NexusConsumer, TOPICS } from '@nexus/kafka';
+import type { NexusProducer } from '@nexus/kafka';
+import { OutboxWriter } from '@nexus/outbox';
+import type { FinancePrisma } from '../prisma.js';
+import { withEventTenant } from './tenant-binding.js';
+
+interface LoggerLike {
+  info: (...args: unknown[]) => void;
+  warn: (...args: unknown[]) => void;
+  error: (...args: unknown[]) => void;
+}
+
+export interface PaymentReceivedEvent {
+  tenantId: string;
+  /** billing-service's invoice id. */
+  invoiceId?: string;
+  /** finance's invoice id, when billing already knows it. */
+  financeInvoiceId?: string;
+  amount?: number | string;
+  currency?: string;
+  /** The manual/API payment path's id. */
+  paymentId?: string;
+  /** The Stripe path's invoice id - the reference we key on when it exists. */
+  stripeInvoiceId?: string;
+}
+
+export type PaymentReceivedOutcome =
+  | 'recorded-unapplied'
+  | 'recorded-and-attached'
+  | 'attached-existing'
+  | 'duplicate'
+  | 'skipped-no-reference';
+
+/**
+ * The key a payment is recorded against. The Stripe invoice id when the money came
+ * through Stripe, otherwise the payment id from the manual path. Both are stable
+ * across redeliveries; the event's own id is not, because a retry is a new event.
+ */
+export function gatewayReference(event: PaymentReceivedEvent): string {
+  const ref = event.stripeInvoiceId ?? event.paymentId;
+  return typeof ref === 'string' ? ref.trim() : '';
+}
+
+export async function handlePaymentReceived(
+  prisma: FinancePrisma,
+  log: LoggerLike,
+  event: PaymentReceivedEvent
+): Promise<PaymentReceivedOutcome> {
+  const tenantId = event.tenantId;
+  const gatewayRef = gatewayReference(event);
+  if (!gatewayRef) {
+    log.warn({ tenantId }, 'payment.received carried no gateway reference; not recording money without a key');
+    return 'skipped-no-reference';
+  }
+
+  const existing = await prisma.payment.findFirst({
+    where: { tenantId, gatewayRef },
+    select: { id: true, invoiceId: true },
+  });
+  // Already attached: a redelivery must not attach again or move the invoice's
+  // status backwards. This is the third-delivery case, and it is a no-op on purpose.
+  if (existing?.invoiceId) return 'duplicate';
+
+  const invoice = await resolveInvoice(prisma, tenantId, event);
+  if (!invoice && !existing) {
+    await prisma.payment.create({
+      data: {
+        tenantId,
+        invoiceId: null,
+        amount: String(event.amount ?? 0),
+        currency: event.currency ?? 'USD',
+        method: 'CREDIT_CARD',
+        status: 'PENDING',
+        reference: gatewayRef,
+        gateway: event.stripeInvoiceId ? 'stripe' : 'manual',
+        gatewayRef,
+      },
+    });
+    log.info({ tenantId, gatewayRef }, 'payment.received recorded as unapplied cash; no invoice to attach yet');
+    return 'recorded-unapplied';
+  }
+
+  if (!invoice) return 'duplicate';
+
+  const outbox = new OutboxWriter(prisma as never);
+  return prisma.$transaction(async (tx) => {
+    if (existing) {
+      await tx.payment.update({
+        where: { id: existing.id },
+        data: {
+          invoiceId: invoice.id,
+          status: 'COMPLETED',
+          paidAt: new Date(),
+          reference: gatewayRef,
+        },
+      });
+    } else {
+      await tx.payment.create({
+        data: {
+          tenantId,
+          invoiceId: invoice.id,
+          amount: String(event.amount ?? 0),
+          currency: event.currency ?? invoice.currency,
+          method: 'CREDIT_CARD',
+          status: 'COMPLETED',
+          reference: gatewayRef,
+          gateway: event.stripeInvoiceId ? 'stripe' : 'manual',
+          gatewayRef,
+          paidAt: new Date(),
+        },
+      });
+    }
+
+    // The invoice transition and the event announcing it commit together, the same
+    // way the mark-paid path does it. Only a transition publishes: an invoice that
+    // is already PAID does not announce itself again.
+    if (invoice.status !== 'PAID') {
+      await tx.invoice.update({
+        where: { id: invoice.id },
+        data: { status: 'PAID', paidAt: new Date(), paidAmount: invoice.total },
+      });
+      await outbox.schedule(tx as never, {
+        topic: TOPICS.PAYMENTS,
+        tenantId,
+        aggregateId: invoice.id,
+        correlationId: `invoice.paid:${invoice.id}`,
+        headers: { eventType: 'invoice.paid', source: 'finance-service', tenantId },
+        payload: {
+          invoiceId: invoice.id,
+          accountId: invoice.accountId,
+          amount: Number(invoice.total.toFixed(2)),
+          markedPaid: true,
+          gatewayRef,
+        },
+      });
+    }
+
+    return existing ? 'attached-existing' : 'recorded-and-attached';
+  });
+}
+
+async function resolveInvoice(
+  prisma: FinancePrisma,
+  tenantId: string,
+  event: PaymentReceivedEvent
+): Promise<{ id: string; accountId: string; currency: string; total: { toFixed(d: number): string }; status: string } | null> {
+  if (event.financeInvoiceId) {
+    const byId = await prisma.invoice.findFirst({
+      where: { id: event.financeInvoiceId, tenantId },
+      select: { id: true, accountId: true, currency: true, total: true, status: true },
+    });
+    if (byId) return byId as never;
+  }
+  if (event.invoiceId) {
+    const byExternal = await prisma.invoice.findFirst({
+      where: { tenantId, externalInvoiceId: event.invoiceId },
+      select: { id: true, accountId: true, currency: true, total: true, status: true },
+    });
+    if (byExternal) return byExternal as never;
+  }
+  return null;
+}
+
+export function startPaymentReceivedConsumer(
+  prisma: FinancePrisma,
+  log: LoggerLike,
+  producer: NexusProducer
+): NexusConsumer {
+  const consumer = new NexusConsumer('finance-service.payment-received');
+
+  consumer.on('payment.received', async (event) =>
+    withEventTenant(event.tenantId, 'payment.received', log, async () => {
+      await handlePaymentReceived(prisma, log, {
+        ...(event.payload as unknown as PaymentReceivedEvent),
+        tenantId: event.tenantId,
+      });
+    })
+  );
+
+  void producer;
+  return consumer;
+}

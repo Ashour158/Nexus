@@ -1,0 +1,123 @@
+/**
+ * payment.received -> a Payment in finance, exactly once, even when it arrives
+ * before the invoice it belongs to.
+ *
+ * Against a real database, because the claim is idempotency and idempotency here
+ * is two partial unique indexes rather than an in-process map: a redelivered event
+ * has to be stopped by the database when two replicas race, and a mock would
+ * replace the only thing doing the stopping.
+ *
+ * The three deliveries are the assertion that matters. One Payment, one
+ * attachment, one invoice.paid - and the third, arriving after the attachment,
+ * must not attach again or move the invoice's status backwards.
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { PrismaClient } from '../../../../../node_modules/.prisma/finance-client/index.js';
+import { handlePaymentReceived } from '../payment-received.consumer.js';
+
+const URL = process.env.FINANCE_TEST_DATABASE_URL ?? process.env.FINANCE_DATABASE_URL ?? '';
+const TENANT = 'tenant-payment-recon';
+
+const log = { info: () => undefined, warn: () => undefined, error: () => undefined };
+let prisma: PrismaClient;
+
+const paymentsFor = (gatewayRef: string) =>
+  (prisma as any).payment.findMany({ where: { tenantId: TENANT, gatewayRef } });
+const invoicePaidEvents = () =>
+  (prisma as any).outboxMessage.count({
+    where: { tenantId: TENANT, topic: 'nexus.finance.payments' },
+  });
+
+describe('finance records money billing collected, once', () => {
+  beforeAll(async () => {
+    if (!URL) throw new Error('FINANCE_TEST_DATABASE_URL is not set');
+    prisma = new PrismaClient({ datasources: { db: { url: URL } } });
+    await (prisma as any).payment.deleteMany({ where: { tenantId: TENANT } });
+    await (prisma as any).invoice.deleteMany({ where: { tenantId: TENANT } });
+    await (prisma as any).outboxMessage.deleteMany({ where: { tenantId: TENANT } });
+  }, 60_000);
+
+  afterAll(async () => {
+    await prisma?.$disconnect();
+  });
+
+  it('three deliveries of the same payment record one Payment and one invoice.paid', async () => {
+    const invoice = await (prisma as any).invoice.create({
+      data: {
+        tenantId: TENANT,
+        accountId: 'acct-1',
+        invoiceNumber: 'INV-1001',
+        externalInvoiceId: 'bill_inv_1',
+        status: 'SENT',
+        currency: 'USD',
+        subtotal: '100.00',
+        taxAmount: '0.00',
+        discountAmount: '0.00',
+        total: '100.00',
+      },
+    });
+
+    const event = {
+      tenantId: TENANT,
+      invoiceId: 'bill_inv_1',
+      stripeInvoiceId: 'in_stripe_1',
+      amount: 100,
+      currency: 'USD',
+    };
+
+    const first = await handlePaymentReceived(prisma as never, log, event);
+    const second = await handlePaymentReceived(prisma as never, log, event);
+    const third = await handlePaymentReceived(prisma as never, log, event);
+
+    expect(first).toBe('recorded-and-attached');
+    expect(second).toBe('duplicate');
+    expect(third).toBe('duplicate');
+
+    const payments = await paymentsFor('in_stripe_1');
+    expect(payments).toHaveLength(1);
+    expect(payments[0].invoiceId).toBe(invoice.id);
+    expect(await invoicePaidEvents()).toBe(1);
+
+    const after = await (prisma as any).invoice.findUnique({ where: { id: invoice.id } });
+    expect(after.status).toBe('PAID');
+  }, 60_000);
+
+  it('a payment that arrives before its invoice is recorded unapplied, then attaches', async () => {
+    const event = {
+      tenantId: TENANT,
+      invoiceId: 'bill_inv_2',
+      stripeInvoiceId: 'in_stripe_2',
+      amount: 250,
+      currency: 'USD',
+    };
+
+    const before = await handlePaymentReceived(prisma as never, log, event);
+    expect(before).toBe('recorded-unapplied');
+    const parked = await paymentsFor('in_stripe_2');
+    expect(parked).toHaveLength(1);
+    expect(parked[0].invoiceId).toBeNull();
+    expect(parked[0].status).toBe('PENDING');
+
+    const invoice = await (prisma as any).invoice.create({
+      data: {
+        tenantId: TENANT,
+        accountId: 'acct-2',
+        invoiceNumber: 'INV-1002',
+        externalInvoiceId: 'bill_inv_2',
+        status: 'SENT',
+        currency: 'USD',
+        subtotal: '250.00',
+        taxAmount: '0.00',
+        discountAmount: '0.00',
+        total: '250.00',
+      },
+    });
+
+    const attached = await handlePaymentReceived(prisma as never, log, event);
+    expect(attached).toBe('attached-existing');
+    const payments = await paymentsFor('in_stripe_2');
+    expect(payments).toHaveLength(1);
+    expect(payments[0].invoiceId).toBe(invoice.id);
+    expect(payments[0].status).toBe('COMPLETED');
+  }, 60_000);
+});

@@ -191,6 +191,18 @@ jobs:
           rc="${PIPESTATUS[0]}"
           exit "$rc"
 
+      - name: Require the auth tenant smoke stage to have run
+        if: ${{ inputs.auth_tenant_smoke }}
+        run: |
+          set -euo pipefail
+          # A requested smoke that never ran would leave this job green with nothing
+          # behind it: the gate only enters the stage when it receives the flag, so
+          # assert the stage's own line is in the log instead of trusting the wiring.
+          if ! grep -q '== auth tenant smoke:' .gate-logs/cold-start.log; then
+            echo "auth_tenant_smoke was requested but the gate log has no auth tenant smoke stage" >&2
+            exit 1
+          fi
+
       - name: Container state for the record
         if: always()
         run: |

@@ -60,6 +60,10 @@ on:
         options:
           - role-only
           - policies
+      deal_timeline_smoke:
+        description: 'Also prove deal creation reaches the timeline through the live broker'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -157,12 +161,19 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Set up Node for the optional deal timeline smoke
+        if: ${{ inputs.deal_timeline_smoke }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Cold start
         id: gate
         env:
           IMAGE_TAG: ${{ steps.rel.outputs.tag }}
           GHCR_OWNER: ${{ steps.rel.outputs.owner }}
           REGISTRY: ghcr.io
+          DEAL_TIMELINE_SMOKE: ${{ inputs.deal_timeline_smoke }}
           GIT_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           # role-only is the posture in which the product works and every service
           # can authenticate as nexus_app. It is not a claim about row-level
@@ -184,13 +195,27 @@ jobs:
           mkdir -p .gate-logs
           timeout_arg="${{ steps.rel.outputs.timeout }}"
           migration_timeout_arg="${{ steps.rel.outputs.migration_timeout }}"
-          bash scripts/ci/cold-start-gate.sh \
+          smoke_args=()
+          if [ "$DEAL_TIMELINE_SMOKE" = true ]; then smoke_args+=(--deal-timeline-smoke); fi
+          bash scripts/ci/cold-start-gate.sh "${smoke_args[@]}" \
             --tag "$IMAGE_TAG" \
             --timeout "${timeout_arg:-900}" \
             --migration-timeout "${migration_timeout_arg:-0}" \
             2>&1 | tee .gate-logs/cold-start.log
           rc="${PIPESTATUS[0]}"
           exit "$rc"
+
+      - name: Require the deal timeline smoke stage to have run
+        if: ${{ inputs.deal_timeline_smoke }}
+        run: |
+          set -euo pipefail
+          # A requested smoke that never ran would leave this job green with nothing
+          # behind it: the gate only enters the stage when it receives the flag, so
+          # assert the stage's own line is in the log instead of trusting the wiring.
+          if ! grep -q '== deal timeline smoke:' .gate-logs/cold-start.log; then
+            echo "deal_timeline_smoke was requested but the gate log has no deal timeline smoke stage" >&2
+            exit 1
+          fi
 
       - name: Container state for the record
         if: always()

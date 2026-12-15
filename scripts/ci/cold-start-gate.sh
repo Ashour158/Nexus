@@ -93,6 +93,12 @@ ONLY=""
 PROJECT="${COLD_START_PROJECT:-nexus-coldstart}"
 ENV_FILE=""
 TAG="${IMAGE_TAG:-}"
+# The posture this run installed, which decides what each cross-tenant sweep is
+# required to print. It is assigned again in the setup phase; it also has to exist
+# before the watch loop, because the sweeper stage runs on the green path even
+# with --skip-setup, and an unbound POSTURE there made the stage die under `set -u`
+# before it could judge anything.
+POSTURE="${NEXUS_RLS_POSTURE:-role-only}"
 
 usage() { sed -n '2,61p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
@@ -435,6 +441,32 @@ record_gated_commit() {
 
 record_images
 
+# ─── port holders ───────────────────────────────────────────────────────────
+# A bind failure was the one red this gate could not name. On 2026-12-15 caddy
+# failed with "failed to bind host port 0.0.0.0:443/tcp: address already in use",
+# the gate watched a container that stayed in "created" for 900s, and the artifact
+# held nothing that said who held the port: docker ps listed only this project's
+# containers and nothing captured a host listener. A gate that cannot name what
+# stopped it is a rumour, so this writes both views before the start and again
+# when the start fails. It costs one ss and one docker ps, and it never changes a
+# verdict.
+port_holders() {
+  local why="$1"
+  {
+    printf '=== host listeners (%s) ===\n' "$why"
+    if command -v ss >/dev/null 2>&1; then
+      ss -lntp 2>&1 || true
+    elif command -v netstat >/dev/null 2>&1; then
+      netstat -lntp 2>&1 || true
+    else
+      printf 'neither ss nor netstat is installed\n'
+    fi
+    printf '\n=== containers publishing a host port (%s) ===\n' "$why"
+    docker ps -a --format 'table {{.ID}}\t{{.Names}}\t{{.Ports}}\t{{.Status}}' 2>&1 || true
+    printf '\n'
+  } >&2
+}
+
 # ─── 7. start ───────────────────────────────────────────────────────────────
 step "starting the stack"
 TOUCHED=1
@@ -442,11 +474,14 @@ UP_STARTED="$(date +%s)"
 # timeout needs a program, not a shell function, so the compose call is re-made in
 # a subshell that sources the same lib.sh. Every value it reads is exported above,
 # so the subshell starts the same project with the same tag.
+port_holders "before compose up"
 if ! timeout "$UP_TIMEOUT" bash -c 'cd "$1" && . scripts/prod/lib.sh && nexus_compose up -d --remove-orphans' _ "$REPO_ROOT" >&2; then
   # compose waits for service_healthy dependencies during up, so a timeout here
   # is usually a datastore that never became healthy. Do not exit: the watch
   # below is what names the container and the healthcheck, and that is the useful
-  # output even when up itself gave up.
+  # output even when up itself gave up. The listeners are written again here
+  # because a bind failure leaves its only trace in the compose output above.
+  port_holders "after compose up failed"
   warn "docker compose up did not return cleanly within ${UP_TIMEOUT}s; watching the containers it did create"
 fi
 ok "start returned after $(( $(date +%s) - UP_STARTED ))s; watching"

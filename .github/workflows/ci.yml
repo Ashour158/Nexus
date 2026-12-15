@@ -850,7 +850,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     needs: [install, quality, test, build]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    # Images are built automatically for a push to main, and on purpose for any ref
+    # someone dispatches this workflow on. The dispatch path exists because a branch
+    # head has no images of its own - a push to a working branch is a pull_request
+    # event, which this job does not run on - and the cold-start gate can only pull
+    # the tag it is given, so proving a gate on a branch needs a way to build that
+    # branch's images. The automatic path is unchanged.
+    if: (github.ref == 'refs/heads/main' && github.event_name == 'push') || github.event_name == 'workflow_dispatch'
     permissions:
       contents: read
       packages: write
@@ -995,7 +1001,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     needs: [install, quality, test, build]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    # Same two ways in as the service images above: automatic on a push to main,
+    # and on purpose for a dispatched ref.
+    if: (github.ref == 'refs/heads/main' && github.event_name == 'push') || github.event_name == 'workflow_dispatch'
     permissions:
       contents: read
       packages: write

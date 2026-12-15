@@ -350,11 +350,22 @@ if [ -n "$TOKEN_A" ] && [ -n "$CONTACT_ID" ]; then
   else
     INVITE_PAYLOAD="$(jq -nc --arg e "$COLLEAGUE_EMAIL" '{email:$e, firstName:"Smoke", lastName:"Colleague"}')"
     INVITE_STATUS="$(http auth POST /invitations "$TOKEN_A" "$INVITE_PAYLOAD")"
-    # The create response no longer carries the token: it is the whole of the
-    # authentication at accept time, so it travels only in the email to the
-    # invited address. This deployment exposes it through a route that refuses
-    # unless NEXUS_EXPOSE_INVITATION_TOKEN is set server-side and this is not
+    # What the create response carries: the raw token and the accept URL as well as
+    # the invitation id (services/auth-service/src/services/invitations.service.ts,
+    # createInvitation returns { invitation, token, invitationUrl }); only the
+    # token's hash is stored. This script does not read the token from here - it
+    # reads the id and takes the token from the dev-token route below, which is
+    # absent unless NEXUS_EXPOSE_INVITATION_TOKEN is set server-side and this is not
     # production, so the manifest for a smoke target must set it.
+    #
+    # The consequence, which is a product question rather than a defect in this
+    # script: the token is the whole of the authentication at accept time, so
+    # accepting an invitation proves the inviter's authority to invite that
+    # address, not the invitee's identity - anyone who holds the link, including
+    # anyone who can read the create response, can accept it. Whether the create
+    # response should carry the raw token at all is an open decision, recorded with
+    # this change; nothing here depends on the answer, because this script reads the
+    # token from the dev-token route.
     INVITE_ID="$(jq -r '.data.invitation.id // empty' "$BODY" 2>/dev/null)"
     INVITE_TOKEN=""
     # Two facts, recorded rather than inferred later: whether THIS run created the

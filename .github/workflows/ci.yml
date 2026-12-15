@@ -979,6 +979,42 @@ jobs:
       #   with:
       #     image: ghcr.io/${{ github.repository_owner }}/nexus-${{ matrix.image }}:${{ github.sha }}
 
+  # The Cold start gate is started here, by the run that built the images it
+  # starts, rather than by the gate workflow's own `workflow_run` trigger.
+  #
+  # That trigger is delivered by GitHub and can be dropped. On 2026-12-16 the
+  # merge 912e6d94 (a tenant conversion) finished CI successfully and no gate run
+  # was ever created for it: not failed, not cancelled, absent. Nothing warned,
+  # and the conversion's proof went missing silently. A dispatch names the sha it
+  # just built, so it cannot be dropped and cannot be attributed to a later commit.
+  #
+  # The token widening is deliberate and is the smallest power that does the job:
+  # this job holds no registry credentials and no repository write, only the
+  # ability to start another workflow in this same repository.
+  #
+  # It needs both image jobs, not just the service matrix: the gate pulls the web
+  # image too, and a dispatch that fires before the tag exists starts a stack from
+  # images that are not there yet.
+  gate-dispatch:
+    name: Gate this commit cold
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [docker, web-image]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Dispatch the Cold start gate for ${{ github.sha }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh workflow run "Cold start gate" \
+            --repo "$GITHUB_REPOSITORY" \
+            -f image_tag="$GITHUB_SHA"
+          echo "dispatched the Cold start gate for $GITHUB_SHA"
+
   # apps/web does not belong in the matrix above, and this is why the pipeline
   # had never been green: a Next.js build run twice, amd64 and arm64 under qemu,
   # on one runner, is not the same class of job as thirty small service images.

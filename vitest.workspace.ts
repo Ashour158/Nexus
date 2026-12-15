@@ -89,6 +89,51 @@ export default defineWorkspace([
     },
   },
   {
+    extends: 'services/audit-consumer/vitest.config.ts',
+    test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
+      // Generous limits: the whole 130+-file workspace runs in parallel on a
+      // developer machine, and suites that import a full service graph can
+      // spend >10s in transform under CPU contention. Not a license for
+      // infra waits — infra is mocked; see the per-suite mocks.
+      hookTimeout: 120_000,
+      testTimeout: 60_000,
+      name: 'audit-consumer',
+      root: './services/audit-consumer',
+      include: ['src/**/*.test.ts'],
+    },
+  },
+  {
+    extends: 'services/campaign-service/vitest.config.ts',
+    test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
+      // Generous limits: the whole 130+-file workspace runs in parallel on a
+      // developer machine, and suites that import a full service graph can
+      // spend >10s in transform under CPU contention. Not a license for
+      // infra waits — infra is mocked; see the per-suite mocks.
+      hookTimeout: 120_000,
+      testTimeout: 60_000,
+      name: 'campaign-service',
+      root: './services/campaign-service',
+      include: ['src/**/*.test.ts'],
+    },
+  },
+  {
+    extends: 'services/outbox-relay/vitest.config.ts',
+    test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
+      // Generous limits: the whole 130+-file workspace runs in parallel on a
+      // developer machine, and suites that import a full service graph can
+      // spend >10s in transform under CPU contention. Not a license for
+      // infra waits — infra is mocked; see the per-suite mocks.
+      hookTimeout: 120_000,
+      testTimeout: 60_000,
+      name: 'outbox-relay',
+      root: './services/outbox-relay',
+      include: ['src/**/*.test.ts'],
+    },
+  },
+  {
     extends: 'services/workflow-service/vitest.config.ts',
     test: {
       setupFiles: [CRASH_ATTRIBUTION_SETUP],

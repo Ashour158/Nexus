@@ -594,6 +594,30 @@ for (const name of Object.keys(allowlist)) {
   }
 }
 
+// Anti-rot, second half: every entry carries the reason it is debt and the day it
+// became debt.
+//
+// The register arrived with the gate on 2026-12-11 and named ten services in the
+// same commit, so none of them was added to hide a violation. That is better than
+// nothing and it is not enough: an entry with no date is an entry nobody can
+// judge, because "we will get to it" has no age. A reason says what the debt is;
+// a date says how long it has been carried, and which commit declared it, so the
+// next reader can go and read that decision rather than trusting a summary.
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+for (const [name, entry] of Object.entries(allowlist)) {
+  if (typeof entry.reason !== 'string' || entry.reason.trim().length === 0) {
+    problems.push(`${name} is in the allowlist with no reason; an entry that does not say why it is debt cannot be judged`);
+  }
+  if (typeof entry.added !== 'string' || !ISO_DATE.test(entry.added)) {
+    problems.push(`${name} is in the allowlist with no added date (yyyy-mm-dd); an entry with no age is a list of things nobody is going to fix`);
+  } else if (entry.added > new Date().toISOString().slice(0, 10)) {
+    problems.push(`${name} is in the allowlist with an added date in the future (${entry.added})`);
+  }
+  if (typeof entry.added_in !== 'string' || !/^[0-9a-f]{7,40}$/.test(entry.added_in)) {
+    problems.push(`${name} is in the allowlist with no added_in commit, so the decision that declared it cannot be read`);
+  }
+}
+
 const markerCount = results.reduce((sum, result) => sum + result.markers.length, 0);
 // The marker is the one self-declared escape in this gate. A printed count that
 // nothing bounds is a badge, not a gate: growth is visible but not blocked. So

@@ -3,7 +3,7 @@ import { startTracing } from '@nexus/service-utils/tracing';
 import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
 import { NexusProducer } from '@nexus/kafka';
-import { createTenantScopedClient } from '@nexus/service-utils';
+import { createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
 import { getPrisma, tenantAls } from './prisma.js';
 import { createQuotasService } from './services/quotas.service.js';
 import { createQuotaService } from './services/quota.service.js';
@@ -53,10 +53,18 @@ await app.register(rateLimit, {
     message: `Too many requests. Retry after ${context.after}.`,
   }),
 });
-// Bridge Fastify request-context tenantId into Prisma tenant ALS
+// Bind the request to its tenant, both ways: the ALS the extension reads, and the
+// scope the scoped client reads. The second is the one the database sees, and it
+// was missing here: the scoped client was built at :43 and handed only to the
+// forecast-snapshot poller, so every route below it queried through the extension
+// client and read zero rows under the policies (200 with an empty list, 404 for a
+// row that exists). Proven against a policied database on 2026-12-15.
 app.addHook('preHandler', async (request) => {
   const tenantId = (request as any).requestContext?.get('tenantId');
-  if (tenantId) tenantAls.enterWith({ tenantId });
+  if (tenantId) {
+    tenantAls.enterWith({ tenantId });
+    enterTenantScope({ tenantId, userId: (request as any).user?.sub });
+  }
 });
 
 registerHealthRoutes(app, 'planning-service', [() => checkDatabase(prisma as any)]);
@@ -68,7 +76,7 @@ app.addHook('onClose', async () => {
   try { await producer.disconnect(); } catch { /* ignore */ }
 });
 
-await registerGraphQL(app, prisma);
+await registerGraphQL(app, scopedPrisma);
 
 // ─── Deal-event forecast roll-up consumer (best-effort) ────────────────────
 // Maintains ForecastAggregate per owner/period from deal.* events. Guarded so a
@@ -98,14 +106,14 @@ app.addHook('onClose', async () => {
 });
 
 await startService(app, port, async () => {
-  const categoryMapService = createCategoryMapService(prisma);
-  const rollupService = createForecastRollupService(prisma, { categoryResolver: categoryMapService });
-  await registerQuotasRoutes(app, createQuotasService(prisma));
-  await registerQuotaRoutes(app, createQuotaService(prisma));
-  await registerForecastsRoutes(app, createForecastsService(prisma, producer));
-  await registerForecastOverrideRoutes(app, prisma);
+  const categoryMapService = createCategoryMapService(scopedPrisma);
+  const rollupService = createForecastRollupService(scopedPrisma, { categoryResolver: categoryMapService });
+  await registerQuotasRoutes(app, createQuotasService(scopedPrisma));
+  await registerQuotaRoutes(app, createQuotaService(scopedPrisma));
+  await registerForecastsRoutes(app, createForecastsService(scopedPrisma, producer));
+  await registerForecastOverrideRoutes(app, scopedPrisma);
   await registerForecastRollupRoutes(app, rollupService);
   await registerForecastRoutes(app, rollupService, categoryMapService);
-  await registerForecastHierarchyRoutes(app, createForecastHierarchyService(prisma));
-  await registerForecastEntryRoutes(app, createForecastEntryService(prisma));
+  await registerForecastHierarchyRoutes(app, createForecastHierarchyService(scopedPrisma));
+  await registerForecastEntryRoutes(app, createForecastEntryService(scopedPrisma));
 });

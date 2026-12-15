@@ -4,6 +4,8 @@ import rateLimit from '@fastify/rate-limit';
 import {
   checkDatabase,
   createService,
+  createTenantScopedClient,
+  enterTenantScope,
   globalErrorHandler,
   registerHealthRoutes,
   startService,
@@ -41,6 +43,9 @@ const prismaHealth = new PrismaClient({
   },
 });
 const prisma = createNotificationPrisma();
+// The client the request path uses: every query runs in a transaction that binds
+// app.current_tenant_id, so the policy on each tenant-scoped table admits the row.
+const scopedPrisma = createTenantScopedClient(prisma);
 
 const port = Number(process.env.PORT ?? 3003);
 const jwtSecret = process.env.JWT_SECRET;
@@ -82,10 +87,15 @@ app.addHook('preParsing', async (request, _reply, payload) => {
   return Readable.from(Buffer.concat(chunks));
 });
 
-// Bridge Fastify request-context tenantId into Prisma tenant ALS
+// Bind the request to its tenant, both ways: the ALS the extension reads, and the
+// scope the scoped client reads. Only the first was set here, so every route read
+// zero rows under the policies. Proven against a policied database on 2026-12-15.
 app.addHook('preHandler', async (request) => {
   const tenantId = (request as any).requestContext?.get('tenantId');
-  if (tenantId) tenantAls.enterWith({ tenantId });
+  if (tenantId) {
+    tenantAls.enterWith({ tenantId });
+    enterTenantScope({ tenantId, userId: (request as any).user?.sub });
+  }
 });
 
 registerHealthRoutes(app, 'notification-service', [
@@ -133,7 +143,7 @@ const inApp = createInAppChannel(prisma, kafkaProducer);
 
 // Per-user notification preferences (NOT-11). Enforcement in the consumers is
 // fail-open — a preference-lookup error never drops a notification.
-const prefs = createPreferencesService(prisma);
+const prefs = createPreferencesService(scopedPrisma);
 
 /**
  * Resolves an owner's contact info from the auth-service. Best-effort; any
@@ -212,10 +222,10 @@ app.addHook('onClose', async () => {
   await prismaHealth.$disconnect();
 });
 
-await registerGraphQL(app, prisma);
+await registerGraphQL(app, scopedPrisma);
 
 await startService(app, port, async (a) => {
-  await registerNotificationsRoutes(a, prisma);
+  await registerNotificationsRoutes(a, scopedPrisma);
   // Self-service per-channel notification preferences (NOT-11). Auth-only —
   // scoped to the caller's own tenant + user; no extra permission required.
   await registerPreferencesRoutes(a, prefs);

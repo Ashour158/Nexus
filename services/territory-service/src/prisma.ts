@@ -56,11 +56,11 @@ export function getPrisma(): TerritoryPrisma {
  * design; handing the probe the scoped client reports the database down on a healthy
  * service. The probe reads nothing, so it needs no tenant.
  */
-let pingClient: { $queryRaw: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown> } | null = null;
+let pingClient: PrismaClient | null = null;
 
-export function getPingClient() {
+export function getPingClient(): PrismaClient {
   if (!pingClient) {
-    pingClient = defaultCreateBase() as any;
+    pingClient = defaultCreateBase();
   }
   return pingClient;
 }

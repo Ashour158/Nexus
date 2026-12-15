@@ -449,6 +449,54 @@ ok "start returned after $(( $(date +%s) - UP_STARTED ))s; watching"
 # scripts/prod/health-gate.sh, so the two gates read the same document.
 ps_json() { nexus_compose ps -a --format json 2>/dev/null | jq -s 'flatten' 2>/dev/null; }
 
+# ─── bounded calls ──────────────────────────────────────────────────────────
+# The watch checks its deadline BETWEEN iterations, so a single docker or compose
+# call that never returns is the only way this gate can overrun its own ceiling.
+# On 2026-12-15 it did exactly that: TIMEOUT 900, step 7 ran 26m09s, and the run
+# had already passed its deadline before the verdict began. The verdict is the
+# other half of the same hazard: dump_state makes seven compose calls against
+# kafka and zookeeper, and each blocks for as long as the container it talks to
+# feels like blocking.
+#
+# Everything in the watch and in the verdict runs under bounded(), which kills
+# the call at its bound, says which call it was, and returns 124 so the caller
+# treats it as unreadable rather than waiting. A call that hits its bound is a
+# fact about the run, not a reason to burn another ten minutes.
+BOUNDED_DEFAULT="${BOUNDED_DEFAULT:-15}"
+
+bounded() {  # <seconds> <label> <function-or-command...>
+  local secs="$1" label="$2"
+  shift 2
+  local pid rc=0 waited=0 out
+  out="$(mktemp)"
+  # stdout goes to a file, not to the caller's pipe. A child that outlived the
+  # kill would hold the pipe open and the command substitution would block until
+  # that child finished, which is the overrun this exists to prevent: measured,
+  # a 3s bound on a 30s call returned at 30s before this line, and at 4s after.
+  ( "$@" >"$out" ) &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$waited" -ge "$secs" ]; then
+      pkill -TERM -P "$pid" 2>/dev/null || true
+      kill -TERM "$pid" 2>/dev/null || true
+      sleep 1
+      pkill -KILL -P "$pid" 2>/dev/null || true
+      kill -KILL "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      rm -f "$out"
+      printf '  %s did not answer within %ss, so it is treated as unreadable rather than slow\n' \
+        "$label" "$secs" >&2
+      return 124
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  wait "$pid" || rc=$?
+  cat "$out"
+  rm -f "$out"
+  return "$rc"
+}
+
 expected_services() {
   if [ -n "$ONLY" ]; then printf '%s\n' $ONLY; return; fi
   printf '%s\n' "$SERVICES"
@@ -542,8 +590,8 @@ FATAL=0
 
 while :; do
   ATTEMPT=$((ATTEMPT + 1))
-  SNAP="$(ps_json)"
-  FACTS="$(container_facts)"
+  SNAP="$(bounded "$BOUNDED_DEFAULT" "compose ps" ps_json)"
+  FACTS="$(bounded "$BOUNDED_DEFAULT" "container facts" container_facts)"
   if [ -z "$SNAP" ] || [ "$SNAP" = "null" ]; then
     warn "no containers yet (poll $ATTEMPT)"
     [ "$(date +%s)" -lt "$DEADLINE" ] || break
@@ -614,12 +662,12 @@ while :; do
       # The stack is up. Now ask the sweeps what they did, while the containers
       # still exist: the EXIT trap removes them and compose then has no logs.
       step "sweeper posture (each sweep names its state)"
-      if ! check_sweeps; then
+      if ! bounded 120 "the sweeper check" check_sweeps; then
         fail "at least one cross-tenant sweep did not report the state its posture requires; see the lines above for which one and which state it printed"
         exit 1
       fi
       step "browser-facing rewrites (each /bff path reaches its service)"
-      if ! check_bff_rewrites; then
+      if ! bounded 120 "the browser-facing rewrite check" check_bff_rewrites; then
         fail "a browser-facing /bff path did not reach its service; see the line above for which one and what came back instead"
         exit 1
       fi
@@ -744,7 +792,12 @@ dump_state() {
       | grep -E 'KAFKA_(BROKER_ID|OFFSETS_TOPIC|TRANSACTION_STATE|DEFAULT_REPLICATION|NUM_PARTITIONS|MIN_INSYNC|AUTO_CREATE|UNCLEAN)' 2>&1 || true
   } > "$dir/kafka.txt" 2>&1 || true
 }
-dump_state
+if [ "$FATAL" -ne 1 ] && [ "$ELAPSED" -ge "$TIMEOUT" ]; then
+  ceiling_count="$(printf '%s' "$PROBLEMS" | grep -c '|' || true)"
+  log "the watch reached its ${TIMEOUT}s ceiling with ${ceiling_count:-0} service(s) not ready; the verdict below is the state it saw then, and every call it makes is bounded so it cannot overrun this line by more than its own bound"
+fi
+
+bounded 45 "state dump" dump_state
 
 ORDERED="$(ordered_problems)"
 step "cold start FAILED after ${ELAPSED}s"
@@ -754,7 +807,7 @@ printf '\n' >&2
 printf '%s\n' "$ORDERED" | sed -n 's/^\([a-z0-9-]*\)|\([a-z]*\)|.*$/\1 \2/p' | head -5 | while read -r svc kind; do
   detail="$(printf '%s\n' "$ORDERED" | sed -n "s/^$svc|$kind|//p" | head -1)"
   printf '=== %s ===\n' "$svc" >&2
-  diagnose_service "$svc" "$kind" "$detail"
+  bounded 12 "diagnosis of $svc" diagnose_service "$svc" "$kind" "$detail"
   printf '\n' >&2
 done
 

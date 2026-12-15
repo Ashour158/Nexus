@@ -25,10 +25,28 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import type { CrmPrisma } from '../prisma.js';
-import { canAccessRecord, loadRecordForAccess } from './sharing.js';
+import { canAccessRecord, loadRecordForAccess, type SharingModule } from './sharing.js';
 
-/** Modules that carry record-level sharing, mapped to the SharingModule key. */
-const SHARING_MODULES = ['accounts', 'contacts', 'deals', 'leads', 'activities'] as const;
+/**
+ * The URL prefix of each module that carries record-level sharing, mapped to the
+ * `SharingModule` key the loader switches on.
+ *
+ * Written out rather than derived. The first version singularised by dropping the
+ * last character (`module.slice(0, -1)`), which is right for accounts, contacts,
+ * deals and leads and wrong for activities: it produced `activitie`, the loader's
+ * switch fell to `default: return null`, and the guard answered 404 for every
+ * `/activities/:id` request - for the owner as well as for a refused caller. The
+ * type below makes a value that is not a `SharingModule` a compile error, and
+ * `sharing-modules.test.ts` makes a value the loader does not handle a test
+ * failure, so a sixth module cannot repeat it either way.
+ */
+export const SHARING_MODULES = {
+  accounts: 'account',
+  contacts: 'contact',
+  deals: 'deal',
+  leads: 'lead',
+  activities: 'activity',
+} as const satisfies Record<string, SharingModule>;
 
 /**
  * A record id segment: `:id`, `:dealId`, `:leadId`. The guard reads the module
@@ -48,10 +66,10 @@ export function sharingGuardMatches(url: string): boolean {
 }
 
 /** The module a matched URL belongs to, or null when the guard does not match. */
-export function sharingModuleFor(url: string): string | null {
+export function sharingModuleFor(url: string): SharingModule | null {
   const path = url.split('?')[0] ?? url;
-  for (const module of SHARING_MODULES) {
-    if (new RegExp(`^(?:/api/v1)?/${module}/:`).test(path)) return module.slice(0, -1);
+  for (const [prefix, module] of Object.entries(SHARING_MODULES)) {
+    if (new RegExp(`^(?:/api/v1)?/${prefix}/:`).test(path)) return module;
   }
   return null;
 }

@@ -99,6 +99,7 @@ model Invoice {
   @@unique([tenantId, number])
   @@index([tenantId])
   @@index([tenantId, customerId])
+  @@index([tenantId, financeInvoiceId])
   @@index([tenantId, status])
   @@unique([id, tenantId])
 }

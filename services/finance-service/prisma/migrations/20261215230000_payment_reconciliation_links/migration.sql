@@ -13,6 +13,17 @@
 -- record the same gateway payment twice in either state.
 ALTER TABLE "Payment" ALTER COLUMN "invoiceId" DROP NOT NULL;
 
+-- Making the relation optional changes what Prisma expects on delete: the old
+-- constraint was ON DELETE RESTRICT because the column was required. The
+-- replay gate compares the chain against the datamodel and caught the
+-- difference, which is the point of it. SET NULL is also the right answer for
+-- money: deleting an invoice must not delete the payment, it makes it unapplied
+-- cash, which is a state this schema already carries.
+ALTER TABLE "Payment" DROP CONSTRAINT IF EXISTS "Payment_invoiceId_fkey";
+ALTER TABLE "Payment" ADD CONSTRAINT "Payment_invoiceId_fkey"
+  FOREIGN KEY ("invoiceId") REFERENCES "Invoice"("id")
+  ON DELETE SET NULL ON UPDATE CASCADE;
+
 CREATE UNIQUE INDEX IF NOT EXISTS "Payment_tenantId_gatewayRef_key"
   ON "Payment" ("tenantId", "gatewayRef")
   WHERE "gatewayRef" IS NOT NULL;

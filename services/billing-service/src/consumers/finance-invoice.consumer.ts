@@ -13,6 +13,7 @@
  * billing invoice this service does not have is logged and skipped, not thrown -
  * one unplaceable event must not stop the consumer.
  */
+import { runInTenantScope } from '@nexus/service-utils';
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { BillingPrisma } from '../prisma.js';
 
@@ -71,12 +72,22 @@ export async function startFinanceInvoiceConsumer(
     const source = String(payload.source ?? '');
     // billing publishes invoice.created too; only finance's carries a link.
     if (!('billingInvoiceId' in payload) && source !== 'finance-service') return;
+    // Scoped like every other consumer in this service: the write below is a
+    // tenant-scoped update, and a handler that runs outside a tenant scope is the
+    // one shape the tenant-binding gate refuses.
+    const tenantId = event.tenantId;
+    if (typeof tenantId !== 'string' || tenantId.length === 0) {
+      log.warn({ eventType: event.type }, 'invoice.created arrived with no tenantId; refusing to handle it unscoped');
+      return;
+    }
     try {
-      await handleFinanceInvoiceCreated(prisma, log, {
-        tenantId: event.tenantId,
-        invoiceId: payload.invoiceId ? String(payload.invoiceId) : undefined,
-        billingInvoiceId: payload.billingInvoiceId ? String(payload.billingInvoiceId) : undefined,
-      });
+      await runInTenantScope({ tenantId }, () =>
+        handleFinanceInvoiceCreated(prisma, log, {
+          tenantId,
+          invoiceId: payload.invoiceId ? String(payload.invoiceId) : undefined,
+          billingInvoiceId: payload.billingInvoiceId ? String(payload.billingInvoiceId) : undefined,
+        })
+      );
     } catch (err) {
       log.error({ err, tenantId: event.tenantId }, 'failed to record the finance invoice link');
     }

@@ -1,5 +1,6 @@
 import type { PortalPrisma } from '../prisma.js';
 import DataLoader from 'dataloader';
+import { requireVerifiedTenant } from '@nexus/service-utils';
 
 // The portal Prisma client is generated to a custom output path (see prisma.ts),
 // so the default `@prisma/client` package exports no PrismaClient here — use the
@@ -38,13 +39,15 @@ function createLoaders(prisma: PrismaClient) {
 
 export function buildContext(prisma: PrismaClient) {
   return async function createContext({ request }: { request: Request }): Promise<GraphQLContext> {
-    let tenantId: string | null = request.headers.get('x-tenant-id');
+    // The tenant comes from the header the route handler set after verifying the JWT,
+    // never from the caller's x-tenant-id and never from the claim inside an unverified
+    // token: either one let the caller choose whose rows to read.
+    const tenantId: string = requireVerifiedTenant(request);
     let userId: string | null = null;
     const authHeader = request.headers.get('authorization');
     if (authHeader?.startsWith('Bearer ')) {
       try {
         const payload = JSON.parse(Buffer.from(authHeader.split('.')[1], 'base64').toString());
-        tenantId = payload.tenantId ?? tenantId;
         userId = payload.sub ?? null;
       } catch { /* ignore */ }
     }

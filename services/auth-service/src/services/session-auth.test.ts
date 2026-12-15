@@ -16,6 +16,7 @@ import { JwksKeyStore } from '../lib/jwt.js';
 import {
   createSession,
   hashRefreshToken,
+  listWorkspacesForEmail,
   loginWithKeycloak,
   refreshTokens,
   revokeSession,
@@ -273,5 +274,53 @@ describe('loginWithKeycloak tenant binding', () => {
       /not active/i
     );
     expect(prisma.user.upsert).not.toHaveBeenCalled();
+  });
+});
+
+describe('listWorkspacesForEmail', () => {
+  // The public workspace picker is the first call of the sign-in journey, and it
+  // runs before any tenant exists. On the eighth deploy drill it answered 500:
+  // the read went through the tenant-guarded client, which refuses to run with no
+  // tenant in scope. These cases pin both halves of the fix - the read happens
+  // inside the email pin, and an unknown address is an empty list rather than an
+  // error.
+  it('binds the address it was given, inside one transaction', async () => {
+    const prisma = createMockPrisma();
+    prisma.$queryRaw = vi.fn(async () => []);
+
+    await listWorkspacesForEmail(prisma, '  Nobody@Nowhere.Invalid ');
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    const settingCall = prisma.$executeRawUnsafe.mock.calls[0] ?? [];
+    expect(settingCall[1]).toBe('app.auth_email');
+    expect(settingCall[2]).toBe('nobody@nowhere.invalid');
+  });
+
+  it('answers an address that belongs to no workspace with an empty list', async () => {
+    const prisma = createMockPrisma();
+    prisma.$queryRaw = vi.fn(async () => []);
+
+    await expect(listWorkspacesForEmail(prisma, 'nobody@nowhere.invalid')).resolves.toEqual([]);
+  });
+
+  it('returns the workspaces the address is a member of, name and slug only', async () => {
+    const prisma = createMockPrisma();
+    prisma.$queryRaw = vi.fn(async () => [
+      { tenantId: 'tnt_1', slug: 'acme-gulf', name: 'Acme Gulf' },
+      { tenantId: 'tnt_2', slug: 'acme-europe', name: 'Acme Europe' },
+    ]);
+
+    await expect(listWorkspacesForEmail(prisma, 'rep@example.com')).resolves.toEqual([
+      { tenantId: 'tnt_1', slug: 'acme-gulf', name: 'Acme Gulf' },
+      { tenantId: 'tnt_2', slug: 'acme-europe', name: 'Acme Europe' },
+    ]);
+  });
+
+  it('reads nothing at all for an empty address, rather than opening a transaction', async () => {
+    const prisma = createMockPrisma();
+    prisma.$queryRaw = vi.fn(async () => []);
+
+    await expect(listWorkspacesForEmail(prisma, '   ')).resolves.toEqual([]);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 });

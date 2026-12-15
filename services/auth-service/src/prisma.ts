@@ -30,7 +30,35 @@ import { attachSlowQueryLog } from '@nexus/service-utils/db';
 // which binds the credential the caller presented (email, user id, invite/reset/
 // session token, workspace slug) and lets a policy admit exactly the row it names.
 
-export function createAuthPrisma() {
+/**
+ * The client for the pre-tenant lookups, and only for those.
+ *
+ * THE NAME THAT LIED: src/index.ts has always registered a "raw lookup client"
+ * for the reads that happen before a tenant exists (withAuthEmail and its
+ * siblings in src/lib/email-scope.ts). It was handed the client below - the one
+ * built with `onMissingTenant: 'throw'` - so every one of those reads threw
+ * "ran with no tenant in scope" instead of running. The wrapper intercepts raw
+ * entry points too (packages/service-utils/src/tenant-scope.ts, RAW_OPERATIONS),
+ * so `$queryRaw` was no escape, and a `$transaction` on it threw as well.
+ *
+ * The public workspace picker was the first caller to reach it on a real stack:
+ * GET /bff/auth/auth/workspaces answered 500 INTERNAL_ERROR on the eighth deploy
+ * drill, which is a login that cannot start.
+ *
+ * So there are two clients and the difference is the guard, not the connection
+ * settings: this one has no tenant guard, because the caller has no tenant yet
+ * and the pin it wraps (app.auth_email) is what admits the row. It is for those
+ * pins. Anything with a tenant in hand uses createAuthPrisma().
+ */
+export function createAuthPrismaRaw() {
+  return buildAuthPrisma();
+}
+
+export function createAuthPrisma(): AuthPrisma {
+  return createTenantScopedClient(buildAuthPrisma() as any, { onMissingTenant: 'throw' }) as unknown as AuthPrisma;
+}
+
+function buildAuthPrisma() {
   const base = createPrismaClientWithReplicas(
     (url: string) => {
       const client = new PrismaClient({
@@ -61,17 +89,10 @@ export function createAuthPrisma() {
     ]);
   }
 
-  // Every query runs inside a transaction that binds `app.current_tenant_id`, so the
-  // policies have something to match. The pre-tenant reads above go through the pins
-  // in src/lib/email-scope.ts on a raw lookup client, never through this one.
-  return createTenantScopedClient(base as any, { onMissingTenant: 'throw' }) as unknown as ReturnType<
-    typeof buildExtendedAuthClient
-  >;
+  // The connection and its extensions. The tenant guard is applied by
+  // createAuthPrisma(), not here, so the pre-tenant lookups can hold a client
+  // without one.
+  return base;
 }
 
-/** The extension surface's type, kept so every call site keeps its model types. */
-function buildExtendedAuthClient(base: any) {
-  return base as PrismaClient;
-}
-
-export type AuthPrisma = ReturnType<typeof createAuthPrisma>;
+export type AuthPrisma = ReturnType<typeof createAuthPrismaRaw>;

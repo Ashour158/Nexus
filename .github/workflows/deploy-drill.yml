@@ -211,6 +211,20 @@ jobs:
             # deploy always reads this file; the capture reads the same one.
             docker compose --env-file "$DRILL_ENV" -f docker-compose.yml -f docker-compose.prod.yml --profile prod ps -a 2>&1 || true
           } > "$DRILL_DIR/state.txt" 2>&1 || true
+          # SERVICE LOGS. A 500 with a request id is not diagnosable from the response
+          # body, and on the eighth drill it was not: the smoke test recorded
+          # INTERNAL_ERROR with a request id, the artifact held no stack trace, and the
+          # cause had to be found by reading the tree afterwards. A drill whose failure
+          # cannot be read has to be run again to be understood, which is the thing this
+          # workflow exists to avoid. So every service's recent output goes into the
+          # artifact, with the deploy's own log, whether the run passed or failed.
+          {
+            for svc in $(docker compose --env-file "$DRILL_ENV" -f docker-compose.yml -f docker-compose.prod.yml --profile prod config --services 2>/dev/null); do
+              printf '\n===== %s =====\n' "$svc"
+              docker compose --env-file "$DRILL_ENV" -f docker-compose.yml -f docker-compose.prod.yml --profile prod logs --no-color --tail=200 "$svc" 2>&1 || true
+            done
+          } > "$DRILL_DIR/service-logs.txt" 2>&1 || true
+          wc -l "$DRILL_DIR/service-logs.txt" 2>&1 || true
           sudo cp -a /var/log/nexus/. "$DRILL_DIR/evidence/" 2>/dev/null || true
           sudo cp -a .nexus-last-good "$DRILL_DIR/evidence/" 2>/dev/null || true
           sudo chown -R "$(id -u):$(id -g)" "$DRILL_DIR" || true

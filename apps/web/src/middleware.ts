@@ -10,6 +10,14 @@
 
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import {
+  CSRF_COOKIE_MAX_AGE_SECONDS,
+  CSRF_ERROR_CODE,
+  CSRF_ERROR_MESSAGE,
+  CSRF_HEADER_NAME,
+  csrfCookies,
+  decideCsrf,
+} from '@/lib/csrf-edge';
 
 /**
  * Transparent access-token refresh (the "BFF session-refresh gap").
@@ -159,7 +167,51 @@ export function isPublicPath(pathname: string): boolean {
   return PUBLIC_PATHS.some((p) => pathname.startsWith(p));
 }
 
+/**
+ * CSRF, then the request handling below.
+ *
+ * The check lives here because the session cookie is ambient only at this edge:
+ * the browser calls these /api and /bff paths, and the services behind them
+ * never see a cookie. Internal service paths are excluded because they are
+ * refused outright below, and answering them with a 403 that describes our
+ * CSRF state would replace a 404 with a signal nobody should get.
+ */
 export async function middleware(request: NextRequest) {
+  const { pathname } = request.nextUrl;
+  if (isInternalPath(pathname)) return handleRequest(request);
+
+  const decision = decideCsrf({
+    method: request.method,
+    pathname,
+    cookie: (name) => request.cookies.get(name)?.value,
+    header: request.headers.get(CSRF_HEADER_NAME),
+  });
+
+  if (decision.action === 'refuse') {
+    return NextResponse.json(
+      { success: false, error: { code: CSRF_ERROR_CODE, message: CSRF_ERROR_MESSAGE } },
+      { status: 403 }
+    );
+  }
+
+  const response = await handleRequest(request);
+  if (decision.issueToken) {
+    for (const cookie of csrfCookies()) {
+      response.cookies.set({
+        name: cookie.name,
+        value: cookie.value,
+        httpOnly: cookie.httpOnly,
+        sameSite: 'strict',
+        secure: process.env.NODE_ENV === 'production',
+        path: '/',
+        maxAge: CSRF_COOKIE_MAX_AGE_SECONDS,
+      });
+    }
+  }
+  return response;
+}
+
+async function handleRequest(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   // Send the bare root to the executive dashboard in middleware. Rendering the

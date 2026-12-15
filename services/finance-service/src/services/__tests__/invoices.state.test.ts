@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { runInAmbientTransaction } from '@nexus/shared-types';
 import { BusinessRuleError } from '@nexus/service-utils';
 import { createInvoicesService } from '../invoices.service.js';
 
@@ -62,9 +63,18 @@ function fakePrisma(row: ReturnType<typeof invoiceRow>) {
   };
   // markPaid opens a transaction and reads and writes through `tx`. This used to
   // hand the callback `{}`, which was enough for code that never opened one: the
-  // guard test passed without the write ever happening. The callback now gets
-  // the client itself, so the transaction body runs for real.
-  prisma.$transaction = vi.fn(async (fn: (tx: typeof prisma) => unknown) => fn(prisma));
+  // guard test passed without the write ever happening. The callback now gets a
+  // transaction client, so the transaction body runs for real.
+  //
+  // It has to be a client distinct from the one the service holds, and the
+  // transaction has to be published as the ambient one, because that is what
+  // production's tenant-scoped client does - and the outbox writer now refuses a
+  // row that would commit on the base client. Handing the callback `prisma`
+  // itself modelled a path production cannot take.
+  prisma.$transaction = vi.fn(async (fn: (tx: typeof prisma) => Promise<unknown>) => {
+    const tx = { ...prisma } as typeof prisma;
+    return runInAmbientTransaction(tx as never, () => fn(tx));
+  });
   return prisma;
 }
 

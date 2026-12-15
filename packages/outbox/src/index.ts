@@ -117,6 +117,11 @@ export interface OutboxPrismaClient {
   $transaction<T>(
     fn: (tx: OutboxTransactionClient) => Promise<T>
   ): Promise<T>;
+  /** Used only by `scheduleDetached()`, which deliberately does not open one. */
+  $executeRaw: (
+    strings: TemplateStringsArray,
+    ...values: unknown[]
+  ) => Promise<unknown>;
 }
 
 const VALID_TOPICS = new Set<string>(Object.values(TOPICS));
@@ -146,18 +151,72 @@ export interface OutboxMessage {
   headers?: Record<string, string>;
 }
 
+/**
+ * The outbox row was about to be written outside any transaction.
+ *
+ * A row written on the base client commits on its own connection, immediately.
+ * If the write it announces then rolls back, the event is already out: a phantom
+ * event for a row that does not exist, and the opposite failure - a row that
+ * commits with no event - is silent. Neither is recoverable after the fact, so
+ * the writer refuses instead of guessing.
+ */
+export class OutboxNotInTransactionError extends Error {
+  readonly code = 'OUTBOX_NOT_IN_TRANSACTION';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'OutboxNotInTransactionError';
+  }
+}
+
 export class OutboxWriter {
   constructor(private prisma: OutboxPrismaClient) {}
 
+  /**
+   * Writes the outbox row so it commits with the write it announces.
+   *
+   * Refuses when it cannot: with no ambient transaction and the base client in
+   * hand, the row would commit on its own. If a caller genuinely needs an event
+   * with no business write to share a commit with, the opt-out is
+   * `scheduleDetached()` - a separate name rather than a boolean argument, so it
+   * is greppable and countable.
+   */
   async schedule(
     tx: OutboxTransactionClient,
     message: OutboxMessage
   ): Promise<void> {
     validateTopic(message.topic);
+    const ambient = getAmbientTransaction();
+    if (!ambient && (tx as unknown) === (this.prisma as unknown)) {
+      throw new OutboxNotInTransactionError(
+        'OUTBOX_NOT_IN_TRANSACTION: schedule() was handed the base client outside any transaction, ' +
+          'so the outbox row would commit on its own connection and the event could outlive a rollback. ' +
+          'Pass the transaction client, or call scheduleDetached() if a detached event is really what you mean.'
+      );
+    }
+    return this.insert(ambient ?? tx, message);
+  }
+
+  /**
+   * The named opt-out: writes the row on the base client, committing immediately,
+   * for an event that has no business write to commit with.
+   *
+   * There are no call sites today, and a test asserts that number so a new one is
+   * a deliberate, visible edit rather than a quiet second way to write events.
+   */
+  async scheduleDetached(message: OutboxMessage): Promise<void> {
+    validateTopic(message.topic);
+    return this.insert(this.prisma, message);
+  }
+
+  private async insert(
+    client: OutboxTransactionClient,
+    message: OutboxMessage
+  ): Promise<void> {
     // "updatedAt" is NOT NULL with no DB default and must be set explicitly on
     // this raw INSERT (see note in OutboxPublisher.publish).
     try {
-      await tx.$executeRaw`
+      await client.$executeRaw`
         INSERT INTO "OutboxMessage" (
           id, topic, "tenantId", payload, "aggregateId", "correlationId", headers, status, "createdAt", "updatedAt"
         ) VALUES (

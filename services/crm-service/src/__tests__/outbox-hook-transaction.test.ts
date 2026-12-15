@@ -23,6 +23,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '../../../../node_modules/.prisma/crm-client/index.js';
+import { runWithTenant } from '@nexus/service-utils';
 
 const URL = process.env.OUTBOX_TEST_DATABASE_URL ?? '';
 const TENANT = 'tenant-outbox-tx';
@@ -47,16 +48,29 @@ describe('the outbox row a hook publishes commits with the write', () => {
     await (crm as any)?.$disconnect?.();
   });
 
+  // The tenant has to be in scope for the write to be attempted at all: the
+  // production client refuses an unscoped Account.create with TenantContextError,
+  // and a caught refusal would look exactly like a rollback that published
+  // nothing. That is how the first version of this test passed while proving
+  // nothing, so the scope is explicit here.
+  // runWithTenant, not runInTenantScope: the tenant extension on crm's own
+  // client reads the request-context store, which is the one a request binds.
+  // runInTenantScope fills the tenant-scope store that createTenantScopedClient
+  // reads, and crm's client is not that client - which is the whole defect.
+  const inTenant = <T>(fn: () => Promise<T>) => runWithTenant(TENANT, fn);
+
   it('a rolled-back write publishes nothing', async () => {
     const before = await outboxRows();
-    await crm
-      .$transaction(async (tx: any) => {
-        await tx.account.create({
-          data: { id: 'acc-rollback', tenantId: TENANT, ownerId: 'u', name: 'Rolled back' },
-        });
-        throw new Error('rolled back on purpose');
-      })
-      .catch(() => undefined);
+    await inTenant(() =>
+      crm
+        .$transaction(async (tx: any) => {
+          await tx.account.create({
+            data: { id: 'acc-rollback', tenantId: TENANT, ownerId: 'u', name: 'Rolled back' },
+          });
+          throw new Error('rolled back on purpose');
+        })
+        .catch(() => undefined),
+    );
     const after = await outboxRows();
     // The phantom event: without the ambient transaction the hook's INSERT runs
     // on a second connection and commits at once, so this is before + 1.
@@ -65,11 +79,13 @@ describe('the outbox row a hook publishes commits with the write', () => {
 
   it('a committed write publishes exactly one row', async () => {
     const before = await outboxRows();
-    await crm.$transaction(async (tx: any) => {
-      await tx.account.create({
-        data: { id: 'acc-commit', tenantId: TENANT, ownerId: 'u', name: 'Committed' },
-      });
-    });
+    await inTenant(() =>
+      crm.$transaction(async (tx: any) => {
+        await tx.account.create({
+          data: { id: 'acc-commit', tenantId: TENANT, ownerId: 'u', name: 'Committed' },
+        });
+      }),
+    );
     const after = await outboxRows();
     expect(after - before).toBe(1);
   }, 60_000);

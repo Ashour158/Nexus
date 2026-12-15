@@ -225,9 +225,15 @@ export async function listWorkspacesForEmail(
   // a caller with no tenant bound: the relation read returned null and the picker
   // answered "no workspaces" for every address. The function takes the address the
   // caller typed and returns name and slug only.
-  const rows = await rawLookupClient(prisma).$queryRaw<
-    Array<{ tenantId: string; slug: string; name: string }>
-  >`SELECT "tenantId", slug, name FROM auth_workspaces_for_email(${normalizedEmail})`;
+  // The same pin the other pre-tenant lookups use: app.auth_email is bound inside
+  // one transaction, and the User policy's email arm admits exactly the row this
+  // address names. The SECURITY DEFINER function would read without it, but the
+  // pin is what keeps the guard on rather than asking for an exemption, and it is
+  // what makes this call legal on a client that refuses to run unbound.
+  const rows = await withAuthEmail(rawLookupClient(prisma), normalizedEmail, (tx) =>
+    (tx as unknown as AuthPrisma).$queryRaw<Array<{ tenantId: string; slug: string; name: string }>>`
+      SELECT "tenantId", slug, name FROM auth_workspaces_for_email(${normalizedEmail})`
+  );
   return rows.map((t) => ({ tenantId: t.tenantId, slug: t.slug, name: t.name }));
 }
 

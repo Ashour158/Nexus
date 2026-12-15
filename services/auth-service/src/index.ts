@@ -16,7 +16,7 @@ import { NexusProducer } from '@nexus/kafka';
 import { UnifiedAuditLogger } from './lib/unified-audit.js';
 import { PrismaClient } from '../../../node_modules/.prisma/auth-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
-import { createAuthPrisma } from './prisma.js';
+import { createAuthPrisma, createAuthPrismaRaw } from './prisma.js';
 import { createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
 import { useRawPrismaForAuthLookups } from './services/session-auth.js';
 import { registerRawLookupClient } from './lib/raw-lookup-client.js';
@@ -47,8 +47,16 @@ const prisma = createAuthPrisma();
  * client through withAuthEmail (see src/lib/email-scope.ts).
  */
 const scopedPrisma = createTenantScopedClient(prisma);
-registerRawLookupClient(prisma);
-useRawPrismaForAuthLookups(prisma);
+// The pre-tenant lookups pin a credential and read the row it names (withAuthEmail
+// and its siblings). They cannot use the guarded client: it refuses to run with no
+// tenant in scope, which is exactly the state they run in, and it refuses raw
+// queries and transactions alike. Registering the guarded client here is what made
+// GET /bff/auth/auth/workspaces answer 500 on the eighth deploy drill - a login
+// that could not start - so these two hold a client with no tenant guard, and it is
+// for these pins only.
+const prismaRaw = createAuthPrismaRaw();
+registerRawLookupClient(prismaRaw);
+useRawPrismaForAuthLookups(prismaRaw);
 const producer = new NexusProducer('auth-service');
 // Shared best-effort logger to the unified audit stream (TOPICS.AUDIT). Reuses
 // the connected `producer` above, so it shares the producer's connect/disconnect

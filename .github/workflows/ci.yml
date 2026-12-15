@@ -850,10 +850,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     needs: [install, quality, test, build]
-    # Also builds this smoke branch's images: the cold-start gate pulls the tag it is
-    # given, and a branch head has no images unless this job runs for it. Branch-only,
-    # not main's behaviour, and it goes away with the branch.
-    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/deal-created-timeline-smoke') && github.event_name == 'push'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     permissions:
       contents: read
       packages: write

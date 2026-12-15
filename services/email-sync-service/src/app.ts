@@ -9,6 +9,16 @@ export interface BuildAppOptions {
   jwtSecret: string;
   corsOrigins: string[];
   deps: ServiceDeps;
+  /**
+   * The client the health and readiness probes run on: the raw one, never `deps.prisma`.
+   *
+   * A probe has no tenant - the container runtime calls it before any request, with no
+   * token and nothing bound - and the tenant-scoped client refuses every raw operation
+   * without a tenant by design. Handing the scoped client to the health route makes the
+   * probe answer 503 and the container unhealthy, which is how the first deploy of
+   * b5ee794d failed at start on this service.
+   */
+  healthPrisma: { $queryRaw: (...args: any[]) => Promise<unknown> };
   /** Field encryption for OAuth tokens, when a key is configured. */
   enc?: { encrypt: (v: string) => string };
   /** Register GraphQL too (off in route tests, which need no schema boot). */
@@ -33,7 +43,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
   // tenant, so it simply never reaches a bound query.
   app.addHook('preHandler', requestTenantScopeHook());
 
-  registerHealthRoutes(app, 'email-sync-service', [() => checkDatabase(opts.deps.prisma as any)]);
+  registerHealthRoutes(app, 'email-sync-service', [() => checkDatabase(opts.healthPrisma as any)]);
   await registerRoutes(app, opts.deps, opts.enc);
   if (opts.withGraphQL !== false) {
     await registerGraphQL(app, opts.deps.prisma as any);

@@ -114,6 +114,9 @@ const app = await buildApp({
   jwtSecret,
   corsOrigins: (process.env.CORS_ORIGINS ?? 'http://localhost:3000').split(',').map((s) => s.trim()),
   deps,
+  // The health probe runs on the raw client: it is called with no tenant bound, and the
+  // scoped client refuses that by design. Routes and pollers keep the scoped one.
+  healthPrisma: prisma as any,
   enc: fieldCrypto ? { encrypt: (v: string) => fieldCrypto!.encrypt(v) } : undefined,
 });
 deps.log = app.log as any;

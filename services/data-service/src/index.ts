@@ -1,8 +1,8 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
-import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
+import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase, enterTenantScope } from '@nexus/service-utils';
 import { NexusProducer } from '@nexus/kafka';
-import { getPrisma } from './prisma.js';
+import { getPrisma, getScopedPrisma } from './prisma.js';
 import { registerImportRoutes } from './routes/import.routes.js';
 import { registerExportRoutes } from './routes/export.routes.js';
 import { registerRecycleRoutes } from './routes/recycle.routes.js';
@@ -30,9 +30,31 @@ const app = await createService({
 });
 
 const prisma = getPrisma();
+const scopedPrisma = getScopedPrisma();
 const producer = new NexusProducer('data-service');
 
 app.setErrorHandler(globalErrorHandler);
+
+/**
+ * Seed the request's tenant so the tenant-scoped client can bind it.
+ *
+ * `enterTenantScope` puts the tenant in the AsyncLocalStorage the scoped client reads, and the
+ * client then runs every query in a transaction that has already executed
+ * `set_config('app.current_tenant_id', <tenant>, true)`. Without this hook the client has nothing
+ * to bind and refuses the query, and under the launch posture (non-owner role, policies installed)
+ * the database would hide every row: a list answers 200 with an empty array and a read by id
+ * answers 404 for a record that exists.
+ *
+ * The tenant comes from the verified JWT claim. For an internal service-to-service route the JWT
+ * preHandler has already stepped aside for `x-service-token`, and `createService` seeds
+ * `requestContext` from the caller's `x-tenant-id` instead, so that is the second source here.
+ */
+app.addHook('preHandler', async (request) => {
+  const user = (request as any).user as { tenantId?: string; sub?: string } | undefined;
+  const tenantId = user?.tenantId ?? ((request as any).requestContext?.get('tenantId') as string | undefined);
+  if (tenantId) enterTenantScope({ tenantId, userId: user?.sub });
+});
+
 
 registerHealthRoutes(app, 'data-service', [() => checkDatabase(prisma)]);
 
@@ -41,7 +63,7 @@ app.addHook('onClose', async () => {
   try { await producer.disconnect(); } catch { /* ignore */ }
 });
 
-await registerGraphQL(app, prisma);
+await registerGraphQL(app, scopedPrisma);
 
 const retentionJob = startRetentionJob(prisma);
 const dataJobPoller = startDataJobPoller(prisma, producer);
@@ -53,12 +75,12 @@ app.addHook('onClose', async () => {
 });
 
 await startService(app, port, async () => {
-  await registerImportRoutes(app, prisma, producer);
-  await registerExportRoutes(app, prisma);
-  await registerRecycleRoutes(app, prisma);
-  await registerInternalDataRoutes(app, prisma);
-  await registerAuditRoutes(app, prisma);
-  await registerViewsRoutes(app, prisma);
-  await registerMappingTemplateRoutes(app, prisma);
-  await registerDataJobRoutes(app, prisma, producer);
+  await registerImportRoutes(app, scopedPrisma, producer);
+  await registerExportRoutes(app, scopedPrisma);
+  await registerRecycleRoutes(app, scopedPrisma);
+  await registerInternalDataRoutes(app, scopedPrisma);
+  await registerAuditRoutes(app, scopedPrisma);
+  await registerViewsRoutes(app, scopedPrisma);
+  await registerMappingTemplateRoutes(app, scopedPrisma);
+  await registerDataJobRoutes(app, scopedPrisma, producer);
 });

@@ -1,5 +1,6 @@
 import { PrismaClient } from '../../../node_modules/.prisma/incentive-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
+import { createTenantScopedClient } from '@nexus/service-utils';
 
 export type IncentivePrisma = PrismaClient;
 
@@ -17,4 +18,20 @@ export function getPrisma(): IncentivePrisma {
     });
   }
   return prisma;
+}
+
+/**
+ * The request-path client. Every query it issues runs inside a transaction that has already
+ * executed `set_config('app.current_tenant_id', <tenant>, true)`, which is the setting the row
+ * level security policies read. With no tenant in scope it throws instead of querying unscoped
+ * (packages/service-utils/src/tenant-scope.ts).
+ *
+ * The plain client above stays for the background sweeps, which have to find which tenants have
+ * work before any one of them can be bound.
+ */
+let scoped: IncentivePrisma | null = null;
+
+export function getScopedPrisma(): IncentivePrisma {
+  if (!scoped) scoped = createTenantScopedClient(getPrisma());
+  return scoped;
 }

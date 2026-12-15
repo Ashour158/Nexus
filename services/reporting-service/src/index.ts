@@ -1,8 +1,8 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
-import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
+import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase, enterTenantScope } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
-import { getPrisma } from './prisma.js';
+import { getPrisma, getScopedPrisma } from './prisma.js';
 import { createReportsService } from './services/reports.service.js';
 import { registerReportsRoutes } from './routes/reports.routes.js';
 import { registerSavedReportsRoutes } from './routes/saved-reports.routes.js';
@@ -31,9 +31,33 @@ const app = await createService({
 });
 
 const prisma = getPrisma();
-const reports = createReportsService(prisma);
+// Request path: tenant-scoped. The snapshot scheduler and the schedule runner stay on the plain
+// client, because they enumerate tenants before any one of them can be bound.
+const scopedPrisma = getScopedPrisma();
+const reports = createReportsService(scopedPrisma);
 
 app.setErrorHandler(globalErrorHandler);
+
+/**
+ * Seed the request's tenant so the tenant-scoped client can bind it.
+ *
+ * `enterTenantScope` puts the tenant in the AsyncLocalStorage the scoped client reads, and the
+ * client then runs every query in a transaction that has already executed
+ * `set_config('app.current_tenant_id', <tenant>, true)`. Without this hook the client has nothing
+ * to bind and refuses the query, and under the launch posture (non-owner role, policies installed)
+ * the database would hide every row: a list answers 200 with an empty array and a read by id
+ * answers 404 for a record that exists.
+ *
+ * The tenant comes from the verified JWT claim. For an internal service-to-service route the JWT
+ * preHandler has already stepped aside for `x-service-token`, and `createService` seeds
+ * `requestContext` from the caller's `x-tenant-id` instead, so that is the second source here.
+ */
+app.addHook('preHandler', async (request) => {
+  const user = (request as any).user as { tenantId?: string; sub?: string } | undefined;
+  const tenantId = user?.tenantId ?? ((request as any).requestContext?.get('tenantId') as string | undefined);
+  if (tenantId) enterTenantScope({ tenantId, userId: user?.sub });
+});
+
 
 await app.register(rateLimit, {
   global: true,
@@ -52,7 +76,7 @@ app.addHook('onClose', async () => {
   await prisma.$disconnect();
 });
 
-await registerGraphQL(app, prisma);
+await registerGraphQL(app, scopedPrisma);
 
 await startService(app, port, async (a) => {
   await registerReportsRoutes(a, reports, prisma);

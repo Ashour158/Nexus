@@ -5,6 +5,7 @@ import {
   AUTOMATION_MODULES,
   createAutomationRulesService,
 } from '../services/automation-rules.service.js';
+import { onWithTenant } from './tenant.js';
 
 /** Ticket-service publishes to its own topic (no TOPICS constant yet). */
 export const TICKET_TOPIC = 'nexus.ticket.events';
@@ -92,7 +93,7 @@ export async function startAutomationConsumer(
   // Register a handler for every catalogued trigger event across all modules.
   const allEvents = new Set<string>(Object.values(AUTOMATION_MODULES).flat());
   for (const type of allEvents) {
-    consumer.on(type, onEvent as never);
+    onWithTenant(consumer, type, onEvent as never);
   }
 
   await consumer.subscribe(AUTOMATION_TOPICS);

@@ -1,4 +1,4 @@
-import { createService, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
+import { createService, enterTenantScope, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
 import type { FastifyInstance } from 'fastify';
 import { registerRoutes } from './routes/index.js';
 import { registerGraphQL } from './graphql/index.js';
@@ -26,6 +26,15 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     jwtSecret: opts.jwtSecret,
     corsOrigins: opts.corsOrigins,
     publicPrefixes: ['/oauth/'],
+  });
+
+  // Seed the request's tenant for the tenant-scoped client. The service's OAuth callback path is
+  // public and has no tenant to bind, which is why the client is scoped per query rather than the
+  // whole process: a public request simply never reaches a bound query.
+  app.addHook('preHandler', async (request) => {
+    const user = (request as any).user as { tenantId?: string; sub?: string } | undefined;
+    const tenantId = user?.tenantId ?? ((request as any).requestContext?.get('tenantId') as string | undefined);
+    if (tenantId) enterTenantScope({ tenantId, userId: user?.sub });
   });
 
   registerHealthRoutes(app, 'email-sync-service', [() => checkDatabase(opts.deps.prisma as any)]);

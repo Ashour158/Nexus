@@ -1,5 +1,6 @@
 import { NexusConsumer } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
+import { onWithTenant } from './tenant.js';
 
 /**
  * GDPR erasure consumer for workflow-service.
@@ -8,7 +9,7 @@ import type { WorkflowPrisma } from '../prisma.js';
 export async function startGdprConsumer(prisma: WorkflowPrisma): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('workflow-service.gdpr');
 
-  consumer.on('gdpr.erasure.requested', async (event) => {
+  onWithTenant(consumer, 'gdpr.erasure.requested', async (event) => {
     const payload = event.payload as Record<string, unknown>;
     const tenantId = event.tenantId;
     const email = String(payload.email ?? '');

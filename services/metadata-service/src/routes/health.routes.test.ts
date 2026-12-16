@@ -55,9 +55,11 @@ describe('health wiring', () => {
     registerMetadataHealthRoutes(app, clients.prisma);
     const res = await app.inject({ method: 'GET', url: '/health' });
     expect(res.statusCode).toBe(503);
-    // The message names the cause: checkDatabase refuses a tenant-scoped client before
-    // it runs the ping, so the check says which client it was given rather than
-    // reporting the scoped client's own "no tenant in scope" refusal underneath it.
-    expect(JSON.parse(res.body).checks[0].message).toContain('tenant-scoped client');
+    // Two things the message has to keep doing, because a refusal that does not explain
+    // itself is what a cold start at three in the morning cannot use: name the cause
+    // (the tenant-scoped client), and say the fix (pass the raw client).
+    const message = String(JSON.parse(res.body).checks[0].message);
+    expect(message).toContain('tenant-scoped client');
+    expect(message).toContain('raw client');
   });
 });

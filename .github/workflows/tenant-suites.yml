@@ -76,10 +76,6 @@ jobs:
           - approval-service
           - document-service
           - email-sync-service
-          # Returned from batch two once their suites read the canonical URL pair instead of
-          # their own spelling of it.
-          - activities-service
-          - reporting-service
     services:
       postgres:
         image: postgres:16

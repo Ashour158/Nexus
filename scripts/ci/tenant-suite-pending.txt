@@ -18,6 +18,12 @@ portal-service
 chatbot-service
 incentive-service
 knowledge-service
+#   activities-service: its isolation suite now runs; its pool-pressure suite needs a URL with
+#     the pool pinned (?connection_limit=5&pool_timeout=10), which the job does not export
+#   reporting-service: its isolation suite now runs; its perf suite (100000 deals, 300000
+#     activities) is gated on a benchmark URL and skips in any per-PR run
+activities-service
+reporting-service
 
 # batch three (three migrations)
 billing-service

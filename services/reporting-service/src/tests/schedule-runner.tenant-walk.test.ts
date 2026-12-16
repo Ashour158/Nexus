@@ -53,12 +53,34 @@ const prisma = { ...models } as never;
 
 describe('runDueSchedules walks tenants', () => {
   beforeEach(() => {
+    // The root suite runs every project in one vitest process, and another file in
+    // this service mocks ../lib/schedule-runner.js wholesale. Reset the module
+    // registry so this file gets the real module and its own mocks, rather than
+    // whichever copy another test happened to install first.
+    vi.resetModules();
     scope.current = null;
     scope.order = [];
     for (const model of Object.values(models)) model.findMany.mockClear();
   });
 
   it('asks each table once per tenant, inside that tenant scope', async () => {
+    vi.doMock('@nexus/service-utils', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('@nexus/service-utils')>();
+      return {
+        ...actual,
+        activeTenants: async () => ['tenant-a', 'tenant-b'],
+        runInTenantScope: async ({ tenantId }: { tenantId: string }, fn: () => Promise<unknown>) => {
+          const previous = scope.current;
+          scope.current = tenantId;
+          try {
+            return await fn();
+          } finally {
+            scope.current = previous;
+          }
+        },
+        rawClientOf: (client: unknown) => client,
+      };
+    });
     const { runDueSchedules } = await import('../lib/schedule-runner.js');
     await runDueSchedules(prisma);
 

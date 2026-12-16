@@ -1,4 +1,5 @@
 import cronParser from 'cron-parser';
+import { activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
 import type { ReportingPrisma } from '../prisma.js';
 import { executeReport, exportToCsv, type ReportObjectType } from './report-engine.js';
 import { toCsv } from './bi-export.js';
@@ -128,24 +129,66 @@ async function deliverReportEmail(
   }
 }
 
-/** Process due ReportSchedule rows (self-serve builder / SavedReport). */
-async function processSavedReportSchedules(
-  prisma: ReportingPrisma,
-  now: Date,
-  comm: string,
-  svc: string
-): Promise<number> {
-  const due = await prisma.reportSchedule.findMany({
-    where: { isActive: true, nextRunAt: { lte: now } },
-    include: { report: true },
-    take: BATCH,
-  });
+/**
+ * What one tick needs that does not change between tables.
+ *
+ * The three schedule models are the same shape - find the rows whose nextRunAt has
+ * passed, do something per row, and always advance nextRunAt so a broken row cannot
+ * hot-loop - so they run through one function rather than three copies that drift.
+ */
+interface TickContext {
+  now: Date;
+  comm: string;
+  svc: string;
+}
 
-  for (const schedule of due) {
+/**
+ * One table's due rows, run one row at a time.
+ *
+ * `advance` runs in a `finally` and swallows its own failure, exactly as the three
+ * copies did: the next fire time must move even when the report could not be built or
+ * delivered, because a schedule stuck on a failing run every 60 seconds is a worse
+ * failure than a missed report.
+ */
+async function processDue<S>(
+  label: string,
+  findDue: () => Promise<S[]>,
+  handle: (row: S) => Promise<void>,
+  advance: (row: S, failure: string | null) => Promise<void>
+): Promise<number> {
+  const due = await findDue();
+  for (const row of due) {
+    let failure: string | null = null;
     try {
+      await handle(row);
+    } catch (err) {
+      failure = (err as Error)?.message ?? String(err);
+      console.error(`${label} failed:`, err);
+    } finally {
+      try {
+        await advance(row, failure);
+      } catch (err) {
+        console.error(`${label} nextRunAt advance failed:`, err);
+      }
+    }
+  }
+  return due.length;
+}
+
+/** Saved ReportSchedule rows: the self-serve builder's scheduled reports. */
+async function processSavedReportSchedules(prisma: ReportingPrisma, ctx: TickContext): Promise<number> {
+  return processDue(
+    'ReportSchedule',
+    () =>
+      prisma.reportSchedule.findMany({
+        where: { isActive: true, nextRunAt: { lte: ctx.now } },
+        include: { report: true },
+        take: BATCH,
+      }),
+    async (schedule) => {
       // Run the saved report of ANY dataset (was hard-cast to 'deals'). Datasets
       // the background path can't source degrade to an empty result rather than
-      // throwing — see report-engine.executeReportViaServiceToken.
+      // throwing - see report-engine.executeReportViaServiceToken.
       const columns = schedule.report.columns as string[];
       const result = await executeReport(
         prisma,
@@ -160,163 +203,158 @@ async function processSavedReportSchedules(
           limit: 2000,
           offset: 0,
         },
-        { serviceToken: svc }
+        { serviceToken: ctx.svc }
       );
 
       const csv = await exportToCsv(result.rows, columns);
       await deliverReportEmail(
-        comm,
-        svc,
+        ctx.comm,
+        ctx.svc,
         schedule.tenantId,
         schedule.recipients as string[],
         schedule.subject ?? `Scheduled Report: ${schedule.report.name}`,
-        buildHtmlBody(schedule.report.name, schedule.format, csv, now, result.rows.length)
+        buildHtmlBody(schedule.report.name, schedule.format, csv, ctx.now, result.rows.length)
       );
-    } catch (err) {
-      console.error(`ReportSchedule ${schedule.id} failed:`, err);
-    } finally {
-      // ALWAYS advance nextRunAt — even on failure — so a broken report can never
-      // re-run every 60s in a hot loop. (This was the audit's dead path.)
-      try {
-        await prisma.reportSchedule.update({
-          where: { id: schedule.id },
-          data: { lastRunAt: now, nextRunAt: computeNextRun(schedule.cron, now) },
-        });
-      } catch (err) {
-        console.error(`ReportSchedule ${schedule.id} nextRunAt advance failed:`, err);
-      }
+    },
+    async (schedule) => {
+      await prisma.reportSchedule.update({
+        where: { id: schedule.id },
+        data: { lastRunAt: ctx.now, nextRunAt: computeNextRun(schedule.cron, ctx.now) },
+      });
     }
-  }
-  return due.length;
+  );
 }
 
 /**
- * Process due DefinitionReportSchedule rows (legacy template-based
- * ReportDefinition). This is the path RR-H20 flagged as never executing: the old
- * `processSchedules()` was never invoked and, even if it had been, only ran the
- * report without delivering. It now renders + delivers through the same outbox
- * email path as the self-serve schedules above.
+ * DefinitionReportSchedule rows: the legacy template-based ReportDefinition path.
+ * This is the path RR-H20 flagged as never executing; it renders and delivers
+ * through the same outbox email path as the self-serve schedules above.
  */
-async function processDefinitionSchedules(
-  prisma: ReportingPrisma,
-  now: Date,
-  comm: string,
-  svc: string
-): Promise<number> {
-  const due = await prisma.definitionReportSchedule.findMany({
-    where: { isActive: true, nextRunAt: { lte: now } },
-    include: { report: true },
-    take: BATCH,
-  });
-
-  for (const schedule of due) {
-    try {
+async function processDefinitionSchedules(prisma: ReportingPrisma, ctx: TickContext): Promise<number> {
+  return processDue(
+    'DefinitionReportSchedule',
+    () =>
+      prisma.definitionReportSchedule.findMany({
+        where: { isActive: true, nextRunAt: { lte: ctx.now } },
+        include: { report: true },
+        take: BATCH,
+      }),
+    async (schedule) => {
       const spec = (schedule.report.querySpec ?? {}) as QuerySpec;
       const result = await executeDefinitionReport(schedule.tenantId, schedule.report.datasource, spec, {});
       const columns = spec.columns && spec.columns.length > 0 ? spec.columns : result.columns;
       const csv = await exportToCsv(result.rows, columns);
       await deliverReportEmail(
-        comm,
-        svc,
+        ctx.comm,
+        ctx.svc,
         schedule.tenantId,
         schedule.recipients as string[],
         `Scheduled Report: ${schedule.report.name}`,
-        buildHtmlBody(schedule.report.name, schedule.format, csv, now, result.rows.length)
+        buildHtmlBody(schedule.report.name, schedule.format, csv, ctx.now, result.rows.length)
       );
-    } catch (err) {
-      console.error(`DefinitionReportSchedule ${schedule.id} failed:`, err);
-    } finally {
-      try {
-        await prisma.definitionReportSchedule.update({
-          where: { id: schedule.id },
-          data: { lastRunAt: now, nextRunAt: computeNextRun(schedule.cron, now) },
-        });
-      } catch (err) {
-        console.error(`DefinitionReportSchedule ${schedule.id} nextRunAt advance failed:`, err);
-      }
+    },
+    async (schedule) => {
+      await prisma.definitionReportSchedule.update({
+        where: { id: schedule.id },
+        data: { lastRunAt: ctx.now, nextRunAt: computeNextRun(schedule.cron, ctx.now) },
+      });
     }
-  }
-  return due.length;
+  );
 }
 
 /**
- * Process due BiReportSchedule rows — the modern ReportSpec/ClickHouse path.
+ * BiReportSchedule rows: the modern ReportSpec path.
  *
- * A cron run has no logged-in user, and analytics' public `/query` derives the
- * tenant from the caller's JWT, so this goes through analytics' internal
- * service-token route (`/internal/analytics/query`) with an explicit tenantId.
- *
- * Unlike the two paths above, a failure here is also persisted to `lastError`:
- * an email subscription that silently stops arriving is worse than one that
- * reports why.
+ * A cron run has no logged-in user, and analytics' public `/query` derives the tenant
+ * from the caller's JWT, so this goes through analytics' internal service-token route
+ * with an explicit tenantId. Unlike the two above, a failure is also persisted to
+ * `lastError`: an email subscription that silently stops arriving is worse than one
+ * that reports why.
  */
-async function processBiReportSchedules(
-  prisma: ReportingPrisma,
-  now: Date,
-  comm: string,
-  svc: string
-): Promise<number> {
-  const due = await prisma.biReportSchedule.findMany({
-    where: { isActive: true, nextRunAt: { lte: now } },
-    include: { report: true },
-    take: BATCH,
-  });
-
-  for (const schedule of due) {
-    let failure: string | null = null;
-    try {
-      const result = await runSpecInternally(schedule.tenantId, schedule.report.spec, svc);
+async function processBiReportSchedules(prisma: ReportingPrisma, ctx: TickContext): Promise<number> {
+  return processDue(
+    'BiReportSchedule',
+    () =>
+      prisma.biReportSchedule.findMany({
+        where: { isActive: true, nextRunAt: { lte: ctx.now } },
+        include: { report: true },
+        take: BATCH,
+      }),
+    async (schedule) => {
+      const result = await runSpecInternally(schedule.tenantId, schedule.report.spec, ctx.svc);
       // Column order/labels come from the compiler, so the CSV matches the
       // on-screen report. toCsv (not exportToCsv) because it also neutralises
-      // formula-injection — this CSV is emailed straight to people who open it.
+      // formula-injection - this CSV is emailed straight to people who open it.
       const csv = toCsv(result.columns, result.rows);
       await deliverReportEmail(
-        comm,
-        svc,
+        ctx.comm,
+        ctx.svc,
         schedule.tenantId,
         schedule.recipients as string[],
         schedule.subject ?? `Scheduled Report: ${schedule.report.name}`,
-        buildHtmlBody(schedule.report.name, schedule.format, csv, now, result.rows.length)
+        buildHtmlBody(schedule.report.name, schedule.format, csv, ctx.now, result.rows.length)
       );
-    } catch (err) {
-      failure = (err as Error)?.message ?? String(err);
-      console.error(`BiReportSchedule ${schedule.id} failed:`, err);
-    } finally {
-      // ALWAYS advance nextRunAt — even on failure — so a broken report can never
-      // re-run every 60s in a hot loop.
-      try {
-        await prisma.biReportSchedule.update({
-          where: { id: schedule.id },
-          data: {
-            lastRunAt: now,
-            nextRunAt: computeNextRun(schedule.cron, now),
-            lastError: failure ? failure.slice(0, 500) : null,
-          },
-        });
-      } catch (err) {
-        console.error(`BiReportSchedule ${schedule.id} nextRunAt advance failed:`, err);
-      }
+    },
+    async (schedule, failure) => {
+      await prisma.biReportSchedule.update({
+        where: { id: schedule.id },
+        data: {
+          lastRunAt: ctx.now,
+          nextRunAt: computeNextRun(schedule.cron, ctx.now),
+          lastError: failure ? failure.slice(0, 500) : null,
+        },
+      });
     }
-  }
-  return due.length;
+  );
 }
 
+/** The three schedule tables, with the name nexus_active_tenants() is asked about. */
+const SCHEDULE_TABLES = [
+  { dbTable: 'ReportSchedule', run: processSavedReportSchedules, key: 'savedProcessed' },
+  { dbTable: 'DefinitionReportSchedule', run: processDefinitionSchedules, key: 'definitionProcessed' },
+  { dbTable: 'BiReportSchedule', run: processBiReportSchedules, key: 'biProcessed' },
+] as const;
+
 /**
- * Single consolidated pass over ALL THREE schedule models. Exported so it can be
- * driven by the interval runner (index.ts) or triggered directly
- * (reports.service.processSchedules / tests).
+ * Single consolidated pass over ALL THREE schedule models.
+ *
+ * A tenant walk: ask `nexus_active_tenants()` which tenants have a row of each kind,
+ * then run that table's due rows inside that tenant's scope through the tenant-scoped
+ * client, so the policies decide what is visible. Before this, the runner read every
+ * schedule in the fleet through the plain client and filtered by nothing - the plain
+ * client returns rows, so nothing ever said the scan was wrong, which is the quiet
+ * version of the same hole the sweeps had.
+ *
+ * Exported so it can be driven by the interval runner (index.ts) or triggered
+ * directly (reports.service.processSchedules / tests).
  */
 export async function runDueSchedules(
   prisma: ReportingPrisma
 ): Promise<{ savedProcessed: number; definitionProcessed: number; biProcessed: number }> {
-  const now = new Date();
-  const svc = process.env.INTERNAL_SERVICE_TOKEN ?? '';
-  const comm = process.env.COMM_SERVICE_URL ?? 'http://localhost:3009';
+  // The tenant list is the one read that cannot run inside a tenant, so it needs the
+  // client underneath whatever this was handed: rawClientOf returns the raw client
+  // behind a scoped one, and the client itself when it is already raw.
+  const raw = rawClientOf(prisma);
+  const ctx: TickContext = {
+    now: new Date(),
+    svc: process.env.INTERNAL_SERVICE_TOKEN ?? '',
+    comm: process.env.COMM_SERVICE_URL ?? 'http://localhost:3009',
+  };
 
-  const savedProcessed = await processSavedReportSchedules(prisma, now, comm, svc);
-  const definitionProcessed = await processDefinitionSchedules(prisma, now, comm, svc);
-  const biProcessed = await processBiReportSchedules(prisma, now, comm, svc);
-  return { savedProcessed, definitionProcessed, biProcessed };
+  const counts: Record<string, number> = {};
+  for (const table of SCHEDULE_TABLES) {
+    const tenants = await activeTenants(raw, table.dbTable);
+    let processed = 0;
+    for (const tenantId of tenants) {
+      processed += await runInTenantScope({ tenantId }, () => table.run(prisma, ctx));
+    }
+    counts[table.key] = processed;
+  }
+  return {
+    savedProcessed: counts.savedProcessed ?? 0,
+    definitionProcessed: counts.definitionProcessed ?? 0,
+    biProcessed: counts.biProcessed ?? 0,
+  };
 }
 
 export function startScheduleRunner(prisma: ReportingPrisma): NodeJS.Timeout {

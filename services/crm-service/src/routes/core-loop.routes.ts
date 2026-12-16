@@ -1,18 +1,8 @@
 /**
- * Core CRM loop routes.
- *
- * These are the endpoints the web app's core screens already call. Before this
- * file they pointed at nothing: the web proxy posted CSV imports to
- * `/api/v1/contacts/bulk` and `/api/v1/deals/import`, and neither route existed
- * in this service. The only import engine in the platform lives in data-service
- * and it does not write CRM rows, it publishes contact.created / account.created
- * / lead.created to Kafka, which crm-service does not consume. So an import
- * reported success and created nothing.
- *
- * These handlers write the records here, in this service, so a failed import
- * fails visibly with a per-row error instead of silently publishing an event
- * that nothing reads.
+ * Synchronous CRM bulk endpoints for older clients. The mapped migration
+ * wizard uses data-service jobs and the same CRM create operations.
  */
+import { readImportCsv } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -69,40 +59,12 @@ function splitName(row: Record<string, unknown>): { firstName?: string; lastName
 
 /** Parses a CSV body into header-keyed rows. Handles quotes and CRLF. */
 function parseCsv(text: string): Record<string, unknown>[] {
-  const rows: string[][] = [];
-  let cell = '';
-  let row: string[] = [];
-  let quoted = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const char = text[i];
-    const next = text[i + 1];
-    if (char === '"' && quoted && next === '"') {
-      cell += '"';
-      i += 1;
-    } else if (char === '"') {
-      quoted = !quoted;
-    } else if (char === ',' && !quoted) {
-      row.push(cell.trim());
-      cell = '';
-    } else if ((char === '\n' || char === '\r') && !quoted) {
-      if (char === '\r' && next === '\n') i += 1;
-      row.push(cell.trim());
-      if (row.some(Boolean)) rows.push(row);
-      row = [];
-      cell = '';
-    } else {
-      cell += char;
-    }
+  try {
+    const { headers, rows } = readImportCsv(text);
+    return rows.map(cells => Object.fromEntries(headers.map((key, i) => [key, cells[i]])));
+  } catch (error) {
+    throw new ValidationError(error instanceof Error ? error.message : 'Invalid CSV');
   }
-  row.push(cell.trim());
-  if (row.some(Boolean)) rows.push(row);
-  const [headers = [], ...dataRows] = rows;
-  return dataRows.map((dataRow) =>
-    headers.reduce<Record<string, unknown>>((record, header, index) => {
-      if (header) record[header] = dataRow[index] ?? '';
-      return record;
-    }, {})
-  );
 }
 
 function csvCell(value: unknown): string {

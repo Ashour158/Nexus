@@ -36,6 +36,14 @@ export interface JobInput {
 /** How many due jobs a single poller tick will run, newest-cron-due first. */
 const RUN_BATCH = 25;
 
+// CRM creation requires the permission context of the caller. Scheduled jobs
+// store no delegated user credential. Existing jobs remain available via Run now.
+const crmImports = ['account', 'accounts', 'contact', 'contacts', 'deal', 'deals'];
+function crmModule(module: string) {
+  const name = module.trim().toLowerCase();
+  return crmImports.includes(name) ? (name.endsWith('s') ? name : name + 's') : null;
+}
+
 export function createDataJobService(prisma: DataPrisma, producer?: NexusProducer) {
   const importService = createImportService(prisma, producer);
   const exportService = createExportService(prisma);
@@ -52,6 +60,7 @@ export function createDataJobService(prisma: DataPrisma, producer?: NexusProduce
       id: string;
       tenantId: string;
       kind: DataJobKind;
+      createdBy: string;
       module: string;
       config: unknown;
       cron: string;
@@ -108,13 +117,16 @@ export function createDataJobService(prisma: DataPrisma, producer?: NexusProduce
         }
         }
       } else {
+        const target = crmModule(job.module);
+        if (target && !authToken) throw new Error('Use Run now while signed in for CRM imports.');
         // IMPORT — resolve the CSV source.
         let csv: Buffer | null = null;
         if (cfg.source?.csvBase64) {
           csv = Buffer.from(cfg.source.csvBase64, 'base64');
         } else if (cfg.source?.url) {
+          // A configured CSV source is separate from the CRM destination.
           const res = await fetch(cfg.source.url, {
-            headers: authToken ? { Authorization: authToken } : undefined,
+            headers: !target && authToken ? { Authorization: authToken } : undefined,
           });
           if (!res.ok) {
             throw new Error(`Import source fetch failed (status ${res.status})`);
@@ -138,21 +150,22 @@ export function createDataJobService(prisma: DataPrisma, producer?: NexusProduce
 
         const created = await importService.createJob(
           job.tenantId,
-          job.module,
+          target ?? job.module,
           cfg.fileName ?? `scheduled-${job.id}.csv`,
-          'scheduler',
+          job.createdBy,
           fieldMap
         );
         // Await so the run history reflects the real outcome.
-        const finished = await importService.processJob(created.id, csv, transforms);
+        const finished = await importService.processJob(created.id, csv, transforms, authToken);
         rowCount = finished?.imported ?? 0;
-        if (finished?.status === 'FAILED') {
+        if (!finished) throw new Error('The import outcome could not be confirmed.');
+        if (finished.status === 'FAILED' || (target && finished.failed > 0)) {
           status = 'FAILED';
           const errs = Array.isArray(finished.errors) ? finished.errors : [];
-          error = `Import failed (${finished.failed} row(s) rejected)`;
+          error = 'Imported ' + rowCount + ' rows, rejected ' + finished.failed + '.';
           if (errs.length > 0) {
             const first = errs[0] as { error?: string };
-            if (first?.error) error += `: ${first.error}`;
+            if (first?.error) error += ' ' + first.error;
           }
         }
       }
@@ -208,7 +221,7 @@ export function createDataJobService(prisma: DataPrisma, producer?: NexusProduce
           module: input.module,
           config: (input.config ?? {}) as unknown as Prisma.InputJsonValue,
           cron: input.cron,
-          isActive: input.isActive ?? true,
+          isActive: input.kind === 'IMPORT' && crmModule(input.module) ? false : input.isActive ?? true,
           nextRunAt: computeNextRun(input.cron, now),
         },
       });
@@ -248,6 +261,9 @@ export function createDataJobService(prisma: DataPrisma, producer?: NexusProduce
       if (patch.kind !== undefined) data.kind = patch.kind;
       if (patch.isActive !== undefined) data.isActive = patch.isActive;
       if (patch.config !== undefined) data.config = patch.config as unknown as Prisma.InputJsonValue;
+      if ((patch.kind ?? existing.kind) === 'IMPORT' && crmModule(patch.module ?? existing.module)) {
+        data.isActive = false;
+      }
       if (patch.cron !== undefined) {
         data.cron = patch.cron;
         // Recompute the next fire time whenever the cadence changes.
@@ -284,6 +300,7 @@ export function createDataJobService(prisma: DataPrisma, producer?: NexusProduce
         {
           id: job.id,
           tenantId: job.tenantId,
+          createdBy: job.createdBy,
           kind: job.kind as DataJobKind,
           module: job.module,
           config: job.config,
@@ -300,7 +317,10 @@ export function createDataJobService(prisma: DataPrisma, producer?: NexusProduce
      */
     async runDue(now: Date = new Date()): Promise<number> {
       const due = await prisma.scheduledDataJob.findMany({
-        where: { isActive: true, nextRunAt: { lte: now } },
+        where: {
+          isActive: true, nextRunAt: { lte: now },
+          NOT: { kind: 'IMPORT', module: { in: crmImports, mode: 'insensitive' } },
+        },
         orderBy: { nextRunAt: 'asc' },
         take: RUN_BATCH,
       });
@@ -309,6 +329,7 @@ export function createDataJobService(prisma: DataPrisma, producer?: NexusProduce
           await runOne({
             id: job.id,
             tenantId: job.tenantId,
+            createdBy: job.createdBy,
             kind: job.kind as DataJobKind,
             module: job.module,
             config: job.config,

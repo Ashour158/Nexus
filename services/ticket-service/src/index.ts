@@ -1,3 +1,4 @@
+import { registerPublicObjectReads } from './routes/public-object-reads.js';
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
 import {
@@ -78,6 +79,7 @@ await app.register(rateLimit, {
 registerHealthRoutes(app, 'ticket-service', [() => checkDatabase(prisma as any)]);
 app.setErrorHandler(globalErrorHandler);
 
+await registerPublicObjectReads(app, prisma);
 await registerTicketRoutes(app, tickets);
 await registerSlaRoutes(app, tickets);
 await registerEntitlementRoutes(app, tickets);

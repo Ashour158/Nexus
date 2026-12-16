@@ -1,0 +1,67 @@
+import { parseCsv } from '../lib/csv.js';
+import { readCrm, type CrmImport } from './import-crm.js';
+
+type Row = Record<string, unknown>;
+type Duplicate = { row: number; reason: string; originalRow?: number };
+const text = (value: unknown) => String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+// Suggestions, never automatic merges. A company can have multiple deals,
+// while a shared switchboard is not a reliable contact identifier.
+function identity(module: string, row: Row) {
+  const name = text(row.name);
+  if (module === 'contacts') {
+    const email = text(row.email);
+    if (email) return { key: 'email:' + email, reason: 'Same email' };
+    const phone = text(row.phone).replace(/[ ()-]/g, '');
+    if (phone.length >= 8 && row.accountId) return {
+      key: JSON.stringify([row.accountId, phone, text(row.lastName)]), reason: 'Same company, surname and phone',
+    };
+  }
+  if (module === 'accounts' && name) return { key: name, reason: 'Same company name' };
+  if (module === 'deals' && name && row.accountId) return {
+    key: JSON.stringify([row.accountId, name]), reason: 'Same deal name and company',
+  };
+  return null;
+}
+
+export async function previewCrm(
+  job: CrmImport, authorization: string | undefined, buffer: Buffer, mapping: Record<string, string>
+) {
+  const { rows, headers } = parseCsv(new TextDecoder('utf-8', { fatal: true }).decode(buffer));
+  if (rows.length > 5000) throw new Error('Upload up to 5,000 rows at a time.');
+  const entries = Object.entries(mapping);
+  if (!entries.length || entries.some(([name, field]) => !headers.includes(name) || !field) ||
+    new Set(Object.values(mapping)).size !== entries.length) throw new Error('Check each source and destination column.');
+  const duplicates: Duplicate[] = [];
+  const first = new Map<string, number>();
+  const pending = new Map<string, Duplicate>();
+  rows.forEach((source, i) => {
+    const row = Object.fromEntries(entries.map(([column, target]) => [target, source[column]]));
+    const id = identity(job.module, row);
+    if (!id) return;
+    const originalRow = first.get(id.key);
+    if (originalRow) duplicates.push({ row: i + 2, reason: id.reason, originalRow });
+    else {
+      first.set(id.key, i + 2);
+      pending.set(id.key, { row: i + 2, reason: id.reason });
+    }
+  });
+  // Only read records visible to this actor. Return row numbers, never CRM PII.
+  for (let page = 1; pending.size; page++) {
+    const result = await readCrm(job, authorization, job.module + '?limit=100&page=' + page);
+    if (!Array.isArray(result.data) || !Number.isInteger(result.totalPages) || result.totalPages < 0) {
+      throw new Error('Could not verify existing CRM records.');
+    }
+    for (const record of result.data) {
+      if (record.tenantId && record.tenantId !== job.tenantId) throw new Error('CRM returned an invalid workspace.');
+      const id = identity(job.module, record);
+      const entry = id && pending.get(id.key);
+      if (entry && id) {
+        duplicates.push(entry);
+        pending.delete(id.key);
+      }
+    }
+    if (page >= result.totalPages) break;
+  }
+  return { totalRows: rows.length, duplicates: duplicates.sort((a, b) => a.row - b.row) };
+}

@@ -75,6 +75,11 @@ model ApiToken {
   /// Set when a rotation replaced this token; the replacement carries rotatedFrom.
   rotatedAt   DateTime?
   rotatedFrom String?
+  oauthClientId String?
+  oauthCodeId   String?
+  oauthClient   PublicOAuthClient? @relation(fields: [oauthClientId, tenantId], references: [id, tenantId], onDelete: Restrict)
+
+  @@index([tenantId, oauthClientId])
   createdAt   DateTime  @default(now())
 
   @@index([tenantId])
@@ -210,4 +215,40 @@ model ErpSyncEntry {
   @@unique([tenantId, legalEntityId, provider, kind, sourceKey], map: "ErpSyncEntry_source")
   @@unique([tenantId, legalEntityId, provider, kind, externalId], map: "ErpSyncEntry_external")
   @@index([tenantId, status, nextAttemptAt])
+}
+
+model PublicOAuthClient {
+  id           String   @id @default(cuid())
+  tenantId     String
+  name         String
+  secretHash   String   @unique
+  scopes       String[] @default([])
+  grantTypes   String[] @default([])
+  redirectUris String[] @default([])
+  createdBy    String
+  createdAt    DateTime @default(now())
+  revokedAt    DateTime?
+  codes        PublicAuthorizationCode[]
+  tokens       ApiToken[]
+
+  @@unique([id, tenantId])
+  @@index([tenantId, revokedAt])
+}
+
+model PublicAuthorizationCode {
+  id            String   @id @default(cuid())
+  tenantId      String
+  clientId      String
+  client        PublicOAuthClient @relation(fields: [clientId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  codeHash      String   @unique
+  challenge     String
+  redirectUri   String
+  scopes        String[] @default([])
+  authorizedBy  String
+  createdAt     DateTime @default(now())
+  expiresAt     DateTime
+  usedAt        DateTime?
+
+  @@unique([id, tenantId])
+  @@index([tenantId, clientId, expiresAt])
 }

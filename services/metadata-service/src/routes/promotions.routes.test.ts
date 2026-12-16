@@ -10,10 +10,10 @@
  * way the real service fills it from the JWT. Needs METADATA_DATABASE_URL; skips
  * without it so a database-less CI job does not pretend to have tested this.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { vi, describe, it, expect, beforeAll, afterAll } from 'vitest';
 import Fastify, { type FastifyInstance, type LightMyRequestResponse } from 'fastify';
 import { createMetadataPrisma } from '../prisma.js';
-import { enterTenantScope, runInTenantScope } from '@nexus/service-utils';
+import { usageGuard, enterTenantScope, runInTenantScope } from '@nexus/service-utils';
 import { registerEnvironmentsRoutes } from './environments.routes.js';
 import { registerPromotionsRoutes } from './promotions.routes.js';
 import type { PromotionPrisma } from '../services/promotion.service.js';
@@ -76,6 +76,7 @@ function call(opts: InjectOptions): Promise<LightMyRequestResponse> {
 }
 
 beforeAll(async () => {
+  vi.spyOn(usageGuard, 'check').mockResolvedValue({ allowed: true, limit: 1, used: 1, replay: false, warning: false });
   if (!hasDb) return;
   prisma = createMetadataPrisma();
   tenantId = `test-routes-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;

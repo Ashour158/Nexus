@@ -132,16 +132,6 @@
       "added_in": "bc7d128f"
     },
     {
-      "file": "services/integration-service/src/api-tokens/store.ts",
-      "site": "apiToken.updateMany",
-      "occurrence": 1,
-      "line": 226,
-      "reason": "The gate cannot resolve this receiver (is raw (createPrismaApiTokenStore(...) is called with a client that is const pinClient = new PrismaClient(...))); recorded rather than guessed safe.",
-      "owner": "tenant-binding campaign (Instinct agent)",
-      "added": "2026-12-16",
-      "added_in": "bc7d128f"
-    },
-    {
       "file": "services/integration-service/src/services/webhooks.service.ts",
       "site": "webhookDelivery.updateMany",
       "occurrence": 1,

@@ -1,3 +1,4 @@
+import { usageGuard } from '@nexus/service-utils';
 /**
  * Environments: every tenant has exactly one production environment and at
  * least one non-production environment. Metadata is only ever edited in a
@@ -50,9 +51,9 @@ export async function ensureEnvironments(
   }
   if (!existing.some((e) => e.kind === 'non_production') && !has(DEFAULT_SANDBOX_ENV)) {
     created.push(
-      await prisma.environment.create({
+      await usageGuard.allocate(tenantId, 'sandboxes', DEFAULT_SANDBOX_ENV, () => prisma.environment.create({
         data: { tenantId, name: DEFAULT_SANDBOX_ENV, kind: 'non_production', isDefault: false },
-      })
+      }))
     );
   }
 

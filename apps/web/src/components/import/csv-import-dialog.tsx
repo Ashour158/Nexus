@@ -2,6 +2,7 @@
 
 import { useCallback, useState } from 'react';
 import { CheckCircle2, FileSpreadsheet, X } from 'lucide-react';
+import { readCsv, uploadCsv } from '@/lib/migration';
 import { ImportProgress } from '@/components/data/ImportProgress';
 
 interface FieldMapping {
@@ -34,13 +35,6 @@ export function CsvImportDialog({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState('');
   const [importJobId, setImportJobId] = useState<string | null>(null);
 
-  function parseCSV(text: string) {
-    const lines = text.trim().split('\n');
-    const headers = lines[0].split(',').map((h) => h.replace(/"/g, '').trim());
-    const rows = lines.slice(1).map((line) => line.split(',').map((cell) => cell.replace(/"/g, '').trim()));
-    return { headers, rows };
-  }
-
   function autoMap(headers: string[]): FieldMapping[] {
     const aliases: Record<string, string> = {
       'first name': 'firstName', firstname: 'firstName', first: 'firstName',
@@ -63,12 +57,18 @@ export function CsvImportDialog({ onClose }: { onClose: () => void }) {
     const reader = new FileReader();
     reader.onload = (e) => {
       const text = e.target?.result as string;
-      const { headers, rows } = parseCSV(text);
-      setCsvHeaders(headers);
-      setCsvRows(rows);
-      setMappings(autoMap(headers));
-      setStep('map');
+      try {
+        const { headers, rows } = readCsv(text);
+        setError('');
+        setCsvHeaders(headers);
+        setCsvRows(rows);
+        setMappings(autoMap(headers));
+        setStep('map');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Choose a valid CSV file.');
+      }
     };
+    reader.onerror = () => setError('Could not read the CSV file.');
     reader.readAsText(file);
   }, []);
 
@@ -90,14 +90,7 @@ export function CsvImportDialog({ onClose }: { onClose: () => void }) {
     setStep('importing');
     setError('');
     try {
-      const blob = new Blob(
-        [
-          `${csvHeaders.join(',')}\n${csvRows
-            .map((row) => row.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
-            .join('\n')}`,
-        ],
-        { type: 'text/csv' }
-      );
+      const blob = new Blob([uploadCsv({ headers: csvHeaders, rows: csvRows })], { type: 'text/csv' });
       const file = new File([blob], fileName || 'contacts.csv', { type: 'text/csv' });
       const formData = new FormData();
       formData.append('file', file);
@@ -147,6 +140,7 @@ export function CsvImportDialog({ onClose }: { onClose: () => void }) {
               onDragOver={(e) => e.preventDefault()}
               className="rounded-xl border-2 border-dashed border-outline-variant p-12 text-center transition-colors hover:border-primary"
             >
+              {error && <p role="alert" className="mb-3 text-sm text-error">{error}</p>}
               <FileSpreadsheet className="mx-auto mb-4 h-12 w-12 text-outline" />
               <p className="mb-1 font-medium text-on-surface">Drop your CSV file here</p>
               <p className="mb-4 text-sm text-on-surface-variant">or</p>
@@ -158,6 +152,7 @@ export function CsvImportDialog({ onClose }: { onClose: () => void }) {
                   className="hidden"
                   onChange={(e) => {
                     const file = e.target.files?.[0];
+                    e.target.value = '';
                     if (file) readFile(file);
                   }}
                 />

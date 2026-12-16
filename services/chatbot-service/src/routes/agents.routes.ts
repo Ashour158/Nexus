@@ -1,3 +1,5 @@
+import { usageGuard } from '@nexus/service-utils';
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -182,6 +184,7 @@ export async function registerAgentsRoutes(
           }
 
           const policy = await resolvePolicy(prisma, jwt.tenantId, agentParsed.data);
+          await usageGuard.check(jwt.tenantId, 'ai_agent_runs', randomUUID());
           const result = await runGroundedAgent({
             agentId: agentParsed.data,
             input: bodyParsed.data.input,

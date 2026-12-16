@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { NotFoundError, ValidationError } from '@nexus/service-utils';
 import { apiPrincipal, requireApiToken, type ApiAuthOptions } from '../api-tokens/plugin.js';
@@ -7,24 +7,14 @@ import { createIdempotencyStore, idempotencyKeyFrom, type IdempotencyStore } fro
 import type { FinanceGateway } from '../services/finance-gateway.js';
 import type { createWebhooksService } from '../services/webhooks.service.js';
 
-/**
- * The external API: `/api/v1/ext/...`, authenticated by a scoped token.
- *
- * Mounted under its own prefix with its own guard, so an external token cannot
- * reach the internal user routes and a user session cannot reach this surface.
- *
- * What it can do: read quotes, invoices and the price list; create draft quotes
- * and draft invoices; manage its own webhook subscriptions; replay deliveries.
- *
- * What it cannot do, structurally: send anything to a customer, approve a
- * discount, capture or refund money. There is no gateway method for those and no
- * route. The two "send"/"capture" endpoints below exist so an integration gets a
- * clear answer instead of a 404 — they return 202 with a pending-approval record
- * and call nothing.
- */
+import { registerPublicV1 } from './public-v1.routes.js';
+import type { publicObjectRequest } from '../services/public-objects.js';
+import type { PublicRedis } from '../lib/public-write.js';
 
 export interface PublicApiDeps {
   auth: ApiAuthOptions;
+  redis?: PublicRedis;
+  objects?: typeof publicObjectRequest;
   finance: FinanceGateway;
   webhooks: ReturnType<typeof createWebhooksService>;
   idempotency?: IdempotencyStore;
@@ -75,33 +65,8 @@ const CreateInvoiceBody = z.object({
 
 const IdParam = z.object({ id: z.string().min(1) });
 
-function pendingApproval(
-  request: FastifyRequest,
-  action: string,
-  entityId: string,
-  humanActionRequired: string
-) {
-  const principal = apiPrincipal(request);
-  return {
-    success: true,
-    status: 'PENDING_HUMAN_APPROVAL',
-    data: {
-      status: 'PENDING_HUMAN_APPROVAL',
-      action,
-      entityId,
-      tenantId: principal.tenantId,
-      requestedBy: 'api-token:' + principal.tokenId,
-      requestedAt: new Date().toISOString(),
-      reasons: [
-        action + ' leaves the building on your behalf and is never executed by a token',
-        'No human approval is attached to this request',
-      ],
-      humanActionRequired,
-    },
-  };
-}
-
 export async function registerPublicApiRoutes(app: FastifyInstance, deps: PublicApiDeps): Promise<void> {
+  await registerPublicV1(app, deps, { quotes: CreateQuoteBody, invoices: CreateInvoiceBody });
   const idempotency = deps.idempotency ?? createIdempotencyStore();
   const now = deps.now ?? (() => new Date());
 
@@ -191,26 +156,6 @@ export async function registerPublicApiRoutes(app: FastifyInstance, deps: Public
       }
     );
 
-    // Sending is a human action. This endpoint exists to say so.
-    r.post(
-      '/ext/quotes/:id/send',
-      { preHandler: requireApiToken(['quotes:write'], deps.auth) },
-      async (request, reply) => {
-        const params = IdParam.safeParse(request.params);
-        if (!params.success) throw new ValidationError('Invalid params', params.error.flatten());
-        return reply
-          .code(202)
-          .send(
-            pendingApproval(
-              request,
-              'quote.send',
-              params.data.id,
-              'A person must review and send this quotation from the Nexus app'
-            )
-          );
-      }
-    );
-
     // ── Invoices ─────────────────────────────────────────────────────────────
     r.get(
       '/ext/invoices',
@@ -267,26 +212,6 @@ export async function registerPublicApiRoutes(app: FastifyInstance, deps: Public
           );
         }
         return reply.code(201).send(body);
-      }
-    );
-
-    // Money never moves from this surface.
-    r.post(
-      '/ext/invoices/:id/capture',
-      { preHandler: requireApiToken(['invoices:write'], deps.auth) },
-      async (request, reply) => {
-        const params = IdParam.safeParse(request.params);
-        if (!params.success) throw new ValidationError('Invalid params', params.error.flatten());
-        return reply
-          .code(202)
-          .send(
-            pendingApproval(
-              request,
-              'invoice.payment.capture',
-              params.data.id,
-              'A person with payment rights must record or capture this payment in Nexus'
-            )
-          );
       }
     );
 

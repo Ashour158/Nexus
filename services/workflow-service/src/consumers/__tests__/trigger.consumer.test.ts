@@ -1,3 +1,4 @@
+import { usageGuard } from '@nexus/service-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -249,6 +250,7 @@ describe('trigger consumer idempotency (defect 1)', () => {
   let state: State;
 
   beforeEach(() => {
+    vi.spyOn(usageGuard, 'check').mockResolvedValue({ allowed: true, limit: 5, used: 1, replay: false, warning: false });
     state = createState();
     kafka.FakeNexusConsumer.instances.length = 0;
   });

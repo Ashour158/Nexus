@@ -44,6 +44,7 @@ jobs:
         # new entry needs nothing else.
         service:
           - ticket-service
+          - integration-service
     services:
       postgres:
         image: postgres:16
@@ -111,6 +112,18 @@ jobs:
           # The service's own migrations, in order, as the owner. A service with no
           # migrations directory fails here rather than running against an empty
           # database and skipping.
+          # The application role and the tenant session functions, before any service
+          # migration - the same two files and the same order a deploy uses
+          # (scripts/migrate-all.sh). A service migration that writes a policy TO
+          # nexus_app fails without the role, which is what integration-service's
+          # public-surface migration did here:
+          #   ERROR: role "nexus_app" does not exist ... CREATE POLICY
+          #   integration_api_token_pin ON "ApiToken" TO nexus_app
+          for f in infrastructure/postgres/migrations/20261210120200_app_role.sql \
+                   infrastructure/postgres/migrations/20261210110000_tenant_functions.sql; do
+            psql -q -v ON_ERROR_STOP=1 -d "$db" -f "$f" >/dev/null
+          done
+
           shopt -s nullglob
           files=("services/$svc"/prisma/migrations/*/migration.sql)
           if [ ${#files[@]} -eq 0 ]; then

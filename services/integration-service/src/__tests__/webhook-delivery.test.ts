@@ -25,6 +25,10 @@ vi.mock('node:dns/promises', () => ({
 
 const KEY = '12345678901234567890123456789012';
 const crypto = createFieldCrypto(KEY);
+// The drain runs inside one tenant's scope, so every call here names the tenant its
+// rows belong to. An unbound call is asserted to do nothing in
+// webhooks.service.test.ts; these cases are about what happens inside a tenant.
+const TENANT = 'tenant_1';
 const SECRET = 'b'.repeat(64);
 const ENC_SECRET = crypto.encrypt(SECRET);
 
@@ -229,7 +233,10 @@ afterEach(() => {
 
 function serviceWith(db: ReturnType<typeof makeDb>, workerId = 'worker-a') {
   return createWebhooksService({
-    prisma: {} as never,
+    // The scoped client is what the drain reads and writes with; against an in-memory
+    // store both names point at the same rows, and which client is which is the
+    // isolation suite's job against a real database.
+    prisma: db.raw as never,
     raw: db.raw as never,
     crypto,
     now: () => clock,
@@ -280,7 +287,7 @@ describe('delivery', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const processed = await webhooks.processDeliveryQueue(10);
+    const processed = await webhooks.processDeliveryQueue(10, TENANT);
     expect(processed).toBe(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const init = fetchMock.mock.calls[0]?.[1] as { headers: Record<string, string>; body: string };
@@ -310,7 +317,7 @@ describe('delivery', () => {
 
     const workerA = serviceWith(db, 'worker-a');
     const workerB = serviceWith(db, 'worker-b');
-    await Promise.all([workerA.processDeliveryQueue(10), workerB.processDeliveryQueue(10)]);
+    await Promise.all([workerA.processDeliveryQueue(10, TENANT), workerB.processDeliveryQueue(10, TENANT)]);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(db.deliveries[0]!.status).toBe('DELIVERED');
@@ -334,7 +341,7 @@ describe('delivery', () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => 'ok' });
     vi.stubGlobal('fetch', fetchMock);
 
-    const processed = await webhooks.processDeliveryQueue(10);
+    const processed = await webhooks.processDeliveryQueue(10, TENANT);
     expect(processed).toBe(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(db.deliveries[0]!.status).toBe('DELIVERED');
@@ -354,7 +361,7 @@ describe('delivery', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
-    const processed = await webhooks.processDeliveryQueue(10);
+    const processed = await webhooks.processDeliveryQueue(10, TENANT);
     expect(processed).toBe(0);
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -369,7 +376,7 @@ describe('retry policy', () => {
     const failing = vi.fn().mockResolvedValue({ ok: false, status: 500, text: async () => 'boom' });
     vi.stubGlobal('fetch', failing);
 
-    await webhooks.processDeliveryQueue(10);
+    await webhooks.processDeliveryQueue(10, TENANT);
     const row = db.deliveries[0]!;
     expect(row.status).toBe('RETRYING');
     expect(row.httpStatus).toBe(500);
@@ -377,12 +384,12 @@ describe('retry policy', () => {
     expect(row.lockedUntil).toBeNull();
 
     // Still inside the backoff window: the queue must not pick it up.
-    expect(await webhooks.processDeliveryQueue(10)).toBe(0);
+    expect(await webhooks.processDeliveryQueue(10, TENANT)).toBe(0);
 
     clock = new Date(clock.getTime() + 1000);
     const ok = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => 'ok' });
     vi.stubGlobal('fetch', ok);
-    expect(await webhooks.processDeliveryQueue(10)).toBe(1);
+    expect(await webhooks.processDeliveryQueue(10, TENANT)).toBe(1);
     expect(db.deliveries[0]!.status).toBe('DELIVERED');
     expect(db.deliveries[0]!.attemptCount).toBe(2);
   });
@@ -399,14 +406,14 @@ describe('retry policy', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    await webhooks.processDeliveryQueue(10);
+    await webhooks.processDeliveryQueue(10, TENANT);
     const row = db.deliveries[0]!;
     expect(row.status).toBe('DEAD');
     expect(row.nextRetryAt).toBeNull();
     expect(row.responseBody).toContain('bad payload');
 
     // No further attempts.
-    expect(await webhooks.processDeliveryQueue(10)).toBe(0);
+    expect(await webhooks.processDeliveryQueue(10, TENANT)).toBe(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -418,7 +425,7 @@ describe('retry policy', () => {
       'fetch',
       vi.fn().mockResolvedValue({ ok: false, status: 429, text: async () => 'slow down' })
     );
-    await webhooks.processDeliveryQueue(10);
+    await webhooks.processDeliveryQueue(10, TENANT);
     expect(db.deliveries[0]!.status).toBe('RETRYING');
   });
 
@@ -432,7 +439,7 @@ describe('retry policy', () => {
     );
 
     for (let attempt = 0; attempt < WEBHOOK_MAX_ATTEMPTS; attempt += 1) {
-      await webhooks.processDeliveryQueue(10);
+      await webhooks.processDeliveryQueue(10, TENANT);
       clock = new Date(clock.getTime() + 120_000);
     }
 
@@ -449,7 +456,7 @@ describe('retry policy', () => {
     await webhooks.enqueueFromDomainEvent(event('evt_1'));
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('ECONNREFUSED')));
 
-    await webhooks.processDeliveryQueue(10);
+    await webhooks.processDeliveryQueue(10, TENANT);
     const row = db.deliveries[0]!;
     expect(row.status).toBe('RETRYING');
     expect(row.responseBody).toBe('ECONNREFUSED');
@@ -466,7 +473,7 @@ describe('replay', () => {
       'fetch',
       vi.fn().mockResolvedValue({ ok: false, status: 400, text: async () => 'nope' })
     );
-    await webhooks.processDeliveryQueue(10);
+    await webhooks.processDeliveryQueue(10, TENANT);
     expect(db.deliveries[0]!.status).toBe('DEAD');
 
     const replayed = await webhooks.replayDelivery('d1');
@@ -476,7 +483,7 @@ describe('replay', () => {
     expect(db.deliveries[0]!.lockedUntil).toBeNull();
 
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => 'ok' }));
-    expect(await webhooks.processDeliveryQueue(10)).toBe(1);
+    expect(await webhooks.processDeliveryQueue(10, TENANT)).toBe(1);
     expect(db.deliveries[0]!.status).toBe('DELIVERED');
   });
 

@@ -70,6 +70,16 @@ jobs:
           - notes-service
           - search-service
           - storage-service
+          # Batch two, 2026-12-16: the nine with two migrations.
+          - activities-service
+          - approval-service
+          - chatbot-service
+          - document-service
+          - email-sync-service
+          - incentive-service
+          - knowledge-service
+          - portal-service
+          - reporting-service
     services:
       postgres:
         image: postgres:16

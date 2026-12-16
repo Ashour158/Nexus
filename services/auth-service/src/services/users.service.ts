@@ -260,13 +260,16 @@ export function createUsersService(prisma: AuthPrisma) {
 
       if (localInviteMode() || row.keycloakId.startsWith('local:')) {
         const passwordHash = await hashPassword(temporaryPassword);
-        await prisma.$transaction([
-          prisma.user.update({
+        // Callback form: on the tenant-scoped client an array of delegate calls
+        // commits each element before the batch is rejected, which here would set
+        // the password and leave the old sessions alive (A10).
+        await prisma.$transaction(async (tx) => {
+          await tx.user.update({
             where: { id_tenantId: { id, tenantId } },
             data: { passwordHash, mustChangePassword: true },
-          }),
-          prisma.session.deleteMany({ where: { userId: id } }),
-        ]);
+          });
+          await tx.session.deleteMany({ where: { userId: id } });
+        });
         return { temporaryPassword };
       }
 
@@ -297,13 +300,16 @@ export function createUsersService(prisma: AuthPrisma) {
       if (!row.keycloakId.startsWith('pending:')) {
         await setKeycloakRealmUserEnabled(row.keycloakId, false);
       }
-      await prisma.$transaction([
-        prisma.user.update({
+      // Callback form: on the tenant-scoped client an array of delegate calls
+      // commits each element before the batch is rejected, which here would
+      // deactivate the user and leave the sessions alive (A10).
+      await prisma.$transaction(async (tx) => {
+        await tx.user.update({
           where: { id_tenantId: { id, tenantId } },
           data: { isActive: false },
-        }),
-        prisma.session.deleteMany({ where: { userId: id } }),
-      ]);
+        });
+        await tx.session.deleteMany({ where: { userId: id } });
+      });
     },
 
     /**
@@ -322,12 +328,15 @@ export function createUsersService(prisma: AuthPrisma) {
         where: { userId, user: { tenantId } },
         select: { id: true },
       });
-      await prisma.$transaction([
-        prisma.userRole.deleteMany({ where: { id: { in: existingRoles.map((r) => r.id) } } }),
-        prisma.userRole.createMany({
+      // Callback form: on the tenant-scoped client an array of delegate calls
+      // commits each element before the batch is rejected, which here would strip
+      // every role and then throw on the re-grant (A10).
+      await prisma.$transaction(async (tx) => {
+        await tx.userRole.deleteMany({ where: { id: { in: existingRoles.map((r) => r.id) } } });
+        await tx.userRole.createMany({
           data: uniqueRoleIds.map((roleId) => ({ userId, roleId })),
-        }),
-      ]);
+        });
+      });
     },
 
     /**

@@ -427,13 +427,17 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
           (mergedData as Record<string, unknown>)[field] = (secondary as Record<string, unknown>)[field];
         }
       }
-      await prisma.$transaction([
-        prisma.activity.updateMany({ where: { contactId: secondaryId, tenantId }, data: { contactId: primaryId } }),
-        prisma.note.updateMany({ where: { contactId: secondaryId, tenantId }, data: { contactId: primaryId } }),
-        prisma.dealContact.updateMany({ where: { contactId: secondaryId }, data: { contactId: primaryId } }),
-        prisma.contact.update({ where: { id: primaryId }, data: mergedData }),
-        prisma.contact.update({ where: { id: secondaryId }, data: { deletedAt: new Date(), isActive: false } }),
-      ]);
+      // Callback form: on the tenant-scoped client an array of delegate calls
+      // commits each element before the batch is rejected, so a merge that threw
+      // on the last statement would have moved the activities and notes already
+      // (A10).
+      await prisma.$transaction(async (tx) => {
+        await tx.activity.updateMany({ where: { contactId: secondaryId, tenantId }, data: { contactId: primaryId } });
+        await tx.note.updateMany({ where: { contactId: secondaryId, tenantId }, data: { contactId: primaryId } });
+        await tx.dealContact.updateMany({ where: { contactId: secondaryId }, data: { contactId: primaryId } });
+        await tx.contact.update({ where: { id: primaryId }, data: mergedData });
+        await tx.contact.update({ where: { id: secondaryId }, data: { deletedAt: new Date(), isActive: false } });
+      });
       // Full history: mark the merge on the surviving (primary) record.
       await recordSingleChange(
         prisma,
@@ -539,8 +543,10 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
       const limit = Math.min(100, opts.limit ?? 25);
       const skip = (page - 1) * limit;
 
-      const [items, total] = await prisma.$transaction([
-        prisma.deal.findMany({
+      // Callback form: on the tenant-scoped client an array of delegate calls
+      // commits each element before the batch is rejected (A10).
+      const [items, total] = await prisma.$transaction(async (tx) => {
+        const items = await tx.deal.findMany({
           where: {
             tenantId,
             contacts: { some: { contactId } },
@@ -552,11 +558,12 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
           skip,
           take: limit,
           orderBy: { updatedAt: 'desc' },
-        }),
-        prisma.deal.count({
+        });
+        const total = await tx.deal.count({
           where: { tenantId, contacts: { some: { contactId } } },
-        }),
-      ]);
+        });
+        return [items, total] as const;
+      });
       return { data: items, total };
     },
 

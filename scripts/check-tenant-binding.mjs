@@ -23,6 +23,7 @@
  *   A6  the client is actually wrapped in createTenantScopedClient
  *   A7  the cross-tenant client is constructed only in a declared file
  *   A9  a many-write goes through the scoped client, or names the tenant itself
+ *   A10 no array-form `$transaction` on the scoped client: it is not one transaction
  *
  * The allowlist is a debt register, not a permission. Every entry names the
  * class the service was in and what converting it means, so the next person
@@ -958,6 +959,73 @@ function a9ManyWrites(services, allowlist, outOfPath) {
   return { problems, counts, offenders, register };
 }
 
+/**
+ * A10: an array-form `$transaction` on the tenant-scoped client.
+ *
+ * `prisma.$transaction([prisma.a.create(...), prisma.b.update(...)])` reads as one
+ * transaction and is not one on the scoped client: each delegate call opens and
+ * commits its own transaction the moment it is called, and the array handed to
+ * Prisma afterwards is rejected with "All elements of the array need to be Prisma
+ * Client promises". Measured on a real database with a NOT NULL violation in the
+ * second statement: the call threw and the first statement's row was still there,
+ * so a caller that catches the error keeps the partial write.
+ *
+ * The callback form is the one that is atomic, so this refuses the array form
+ * wherever the receiver resolves to the scoped client. A raw or cross-tenant
+ * client is left alone: there the elements really are Prisma promises and the
+ * batch really is one transaction.
+ */
+const ARRAY_TRANSACTION = /([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\.\s*\$transaction\s*\(\s*\[/g;
+
+function arrayTransactionSites(service) {
+  const sites = [];
+  for (const [file, code] of serviceSources(service)) {
+    ARRAY_TRANSACTION.lastIndex = 0;
+    let m;
+    while ((m = ARRAY_TRANSACTION.exec(code))) {
+      sites.push({
+        service,
+        file: relative(ROOT, file),
+        line: lineAt(code, m.index),
+        receiver: m[1].replace(/\s+/g, ''),
+        at: m.index,
+      });
+    }
+  }
+  return sites.sort((a, b) => (a.file === b.file ? a.line - b.line : a.file.localeCompare(b.file)));
+}
+
+function a10ArrayTransactions(services, allowlist, outOfPath) {
+  const problems = [];
+  const counts = { measured: 0, other: 0, scoped: 0, unresolved: 0 };
+  for (const service of services) {
+    if (!existsSync(join(ROOT, 'services', service, 'prisma', 'schema.prisma'))) continue;
+    if (allowlist[service] || outOfPath.has(service)) continue;
+    for (const site of arrayTransactionSites(service)) {
+      counts.measured += 1;
+      const resolution = resolveExpr(service, join(ROOT, site.file), site.receiver, 0, new Set(), site.at);
+      if (resolution.kind === 'scoped') {
+        counts.scoped += 1;
+        problems.push(
+          `${service}: A10 ${site.file}:${site.line} \`${site.receiver}.$transaction([...])\` runs on the tenant-scoped client, ` +
+            `where each element commits on its own before the batch is rejected; use the callback form`
+        );
+        continue;
+      }
+      if (resolution.kind === 'unresolved') {
+        counts.unresolved += 1;
+        problems.push(
+          `${service}: A10 ${site.file}:${site.line} \`${site.receiver}.$transaction([...])\` could not be resolved ` +
+            `(${resolution.why}), so whether it is one transaction is unknown`
+        );
+        continue;
+      }
+      counts.other += 1;
+    }
+  }
+  return { problems, counts };
+}
+
 function census(service) {
   const files = sourceFiles(service);
   const seeding = a3Seeding(service);
@@ -1216,6 +1284,10 @@ for (const result of results) {
 const manyWrites = a9ManyWrites(services, allowlist, outOfPath);
 problems.push(...manyWrites.problems);
 
+// A10 is the same shape as A9: the statement, not the service's class, decides.
+const arrayTransactions = a10ArrayTransactions(services, allowlist, outOfPath);
+problems.push(...arrayTransactions.problems);
+
 // Anti-rot: an entry whose service is gone is a lie about the fleet.
 for (const name of Object.keys(allowlist)) {
   if (!services.includes(name)) {
@@ -1307,6 +1379,10 @@ console.log(`  converted:   ${converted.length}`);
 console.log(`  allowlisted: ${stillAllowlisted.length}`);
 console.log(`  violations:  ${problems.length}`);
 console.log(`  cross-tenant markers: ${markerCount} (baseline ${markerPolicy.baseline}, may only fall)`);
+console.log(
+  `  array-form $transaction: ${arrayTransactions.counts.measured} measured, ${arrayTransactions.counts.other} on a client that is not scoped, ` +
+    `${arrayTransactions.counts.scoped} on the scoped client, ${arrayTransactions.counts.unresolved} unresolved`
+);
 console.log(
   `  many-writes: ${manyWrites.counts.measured} measured, ${manyWrites.counts.scoped} through the scoped client, ` +
     `${manyWrites.counts.predicated} name the tenant, ${manyWrites.counts.registered} registered, ` +

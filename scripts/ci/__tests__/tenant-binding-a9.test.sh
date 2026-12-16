@@ -174,6 +174,52 @@ JSON
 out="$(run_gate "$D")"
 expect "an entry whose site is fixed fails the gate" 1 "$out" "no longer an offender"
 
+# 6. A10: an array-form $transaction on the scoped client is refused, and the
+#    callback form on the same client passes.
+fixture "$D"
+cat > "$D/services/fixture-service/src/writes.ts" <<'TS'
+export async function batched(prisma: any, id: string) {
+  return prisma.$transaction([
+    prisma.ticket.updateMany({ where: { id }, data: { status: 'OPEN' } }),
+    prisma.ticket.updateMany({ where: { id }, data: { status: 'CLOSED' } }),
+  ]);
+}
+TS
+cat > "$D/services/fixture-service/src/index.ts" <<'TS'
+import { enterTenantScope } from '@nexus/service-utils';
+import { prisma } from './db.js';
+import { batched } from './writes.js';
+
+export async function handle(id: string, tenantId: string) {
+  enterTenantScope(tenantId);
+  await batched(prisma, id);
+}
+TS
+out="$(run_gate "$D")"
+expect "array-form transaction on the scoped client fails" 1 "$out" "A10 services/fixture-service/src/writes.ts"
+
+fixture "$D"
+cat > "$D/services/fixture-service/src/writes.ts" <<'TS'
+export async function batched(prisma: any, id: string) {
+  return prisma.$transaction(async (tx) => {
+    await tx.ticket.updateMany({ where: { id }, data: { status: 'OPEN' } });
+    await tx.ticket.updateMany({ where: { id }, data: { status: 'CLOSED' } });
+  });
+}
+TS
+cat > "$D/services/fixture-service/src/index.ts" <<'TS'
+import { enterTenantScope } from '@nexus/service-utils';
+import { prisma } from './db.js';
+import { batched } from './writes.js';
+
+export async function handle(id: string, tenantId: string) {
+  enterTenantScope(tenantId);
+  await batched(prisma, id);
+}
+TS
+out="$(run_gate "$D")"
+expect "callback-form transaction on the scoped client passes" 0 "$out" "0 on the scoped client"
+
 echo
 if [ "$fails" -eq 0 ]; then echo "all cases behaved"; exit 0; fi
 echo "$fails case(s) did not behave"

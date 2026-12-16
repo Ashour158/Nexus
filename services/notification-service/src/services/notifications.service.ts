@@ -53,15 +53,19 @@ export function createNotificationsService(prisma: NotificationPrisma) {
       const page = Math.max(1, pagination.page);
       const limit = Math.min(100, Math.max(1, pagination.limit));
       const skip = (page - 1) * limit;
-      const [total, rows] = await prisma.$transaction([
-        prisma.notification.count({ where }),
-        prisma.notification.findMany({
+      // Callback form: on the tenant-scoped client an array of delegate calls
+      // commits each element before the batch is rejected, so it is not one
+      // transaction at all (A10).
+      const [total, rows] = await prisma.$transaction(async (tx) => {
+        const total = await tx.notification.count({ where });
+        const rows = await tx.notification.findMany({
           where,
           skip,
           take: limit,
           orderBy: [{ isRead: 'asc' }, { createdAt: 'desc' }],
-        }),
-      ]);
+        });
+        return [total, rows] as const;
+      });
       const totalPages = Math.max(1, Math.ceil(total / limit));
       return {
         data: rows,

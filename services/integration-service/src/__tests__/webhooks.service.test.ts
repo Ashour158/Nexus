@@ -29,7 +29,6 @@ describe('integration webhooks', () => {
 
     const row = {
       id: 'd1',
-      tenantId: 'tenant_1',
       attemptCount: 1, // claimed: the claim increments the attempt counter
       eventType: 'deal.created',
       payload: { x: 1 },
@@ -43,9 +42,7 @@ describe('integration webhooks', () => {
 
     const raw = {
       webhookDelivery: {
-        // The queue read selects the row's tenant as well as its id: everything
-        // after the read runs inside that tenant.
-        findMany: vi.fn().mockResolvedValue([{ id: 'd1', tenantId: 'tenant_1' }]),
+        findMany: vi.fn().mockResolvedValue([{ id: 'd1' }]),
         // Atomic claim: this worker took the row.
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
         findUnique: vi.fn().mockResolvedValue(row),
@@ -53,10 +50,8 @@ describe('integration webhooks', () => {
       },
     };
 
-    // One fake, both clients: `sweep` finds the due row across tenants and
-    // `prisma` does the claim, the send and the write inside the row's tenant.
-    const prisma = raw as never;
-    const webhooks = createWebhooksService({ prisma, sweep: raw as never, crypto });
+    const prisma = {} as never;
+    const webhooks = createWebhooksService({ prisma, raw: raw as never, crypto });
 
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,

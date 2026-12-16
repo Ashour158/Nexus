@@ -11,7 +11,6 @@ import type {
   UpdateWebhookSubscriptionInput,
 } from '@nexus/validation';
 import { alsStore } from '../request-context.js';
-import { runWithTenant } from '@nexus/service-utils/request-context';
 
 type Crypto = ReturnType<typeof createFieldCrypto>;
 
@@ -70,17 +69,10 @@ export const WEBHOOK_CLAIM_LEASE_MS = 60_000;
 
 export function createWebhooksService(deps: {
   prisma: IntegrationPrisma;
-  /**
-   * Reads the delivery queue's candidates across tenants. The queue is the one
-   * thing here that cannot be asked per tenant: the poller has no tenant, and a
-   * tenant-scoped query would have to guess which tenant to look in. It reads as
-   * nexus_sweeper (SELECT on "WebhookDelivery" and nothing else) and then does
-   * every claim, send and write inside the row's own tenant through runWithTenant.
-   */
-  sweep: IntegrationPrisma;
+  raw: PrismaClient;
   crypto: Crypto;
 } & WebhookServiceOptions) {
-  const { prisma, sweep, crypto } = deps;
+  const { prisma, raw, crypto } = deps;
   const clock = deps.now ?? (() => new Date());
   const random = deps.random ?? Math.random;
   const workerId = deps.workerId ?? 'worker-' + process.pid;
@@ -124,7 +116,7 @@ export function createWebhooksService(deps: {
 
   /** Clears the delivery lease; every terminal or retry write goes through it. */
   async function finishDelivery(id: string, data: Record<string, unknown>): Promise<void> {
-    await prisma.webhookDelivery.update({
+    await raw.webhookDelivery.update({
       where: { id },
       data: { ...data, lockedAt: null, lockedUntil: null, lockedBy: null },
     });
@@ -303,7 +295,7 @@ export function createWebhooksService(deps: {
 
     async enqueueFromDomainEvent(event: NexusKafkaEvent): Promise<void> {
       const eventType = event.type;
-      const subs = await prisma.webhookSubscription.findMany({
+      const subs = await raw.webhookSubscription.findMany({
         where: {
           tenantId: event.tenantId,
           isActive: true,
@@ -317,7 +309,7 @@ export function createWebhooksService(deps: {
       // index on (subscriptionId, idempotencyKey) makes the second insert a no-op
       // instead of a second POST to the customer's endpoint.
       const eventId = String((event as { eventId?: string }).eventId ?? '') || hashPayload(event);
-      await prisma.webhookDelivery.createMany({
+      await raw.webhookDelivery.createMany({
         data: subs.map((s) => ({
           subscriptionId: s.id,
           tenantId: event.tenantId,
@@ -396,12 +388,12 @@ export function createWebhooksService(deps: {
     },
 
     async replayDelivery(deliveryId: string): Promise<boolean> {
-      const row = await prisma.webhookDelivery.findFirst({
+      const row = await raw.webhookDelivery.findFirst({
         where: { id: deliveryId },
         include: { subscription: true },
       });
       if (!row || !row.subscription?.isActive) return false;
-      await prisma.webhookDelivery.update({
+      await raw.webhookDelivery.update({
         where: { id: deliveryId },
         data: {
           status: 'PENDING',
@@ -453,7 +445,7 @@ export function createWebhooksService(deps: {
         },
         take: batch,
         orderBy: { createdAt: 'asc' },
-        select: { id: true, tenantId: true },
+        select: { id: true },
       });
 
       // Bounded concurrency: claim one row at a time, then deliver. A row that

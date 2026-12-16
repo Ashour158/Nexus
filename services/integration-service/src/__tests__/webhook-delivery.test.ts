@@ -110,7 +110,9 @@ function makeDb(subs: Sub[]) {
     }
   };
 
-  const fake = {
+  const db = {
+    deliveries,
+    raw: {
       webhookSubscription: {
         findMany: vi.fn(async ({ where }: { where: Where }) =>
           subs.filter((sub) => matches(sub as unknown as Record<string, unknown>, where))
@@ -182,14 +184,8 @@ function makeDb(subs: Sub[]) {
           return { ...row };
         }),
       },
+    },
   };
-  // The service now takes two clients: `prisma` is the tenant-scoped one that
-  // does the claim, the send and every write, and `sweep` is the nexus_sweeper
-  // read of the queue that finds candidates across tenants. Against an in-memory
-  // store they are the same rows, so both names point at one fake. The tenant
-  // scoping is runWithTenant's and is real here; that the database enforces the
-  // same rule is isolation.test.ts's job, not this suite's.
-  const db = { deliveries, prisma: fake, sweep: fake };
   return db;
 }
 
@@ -233,8 +229,8 @@ afterEach(() => {
 
 function serviceWith(db: ReturnType<typeof makeDb>, workerId = 'worker-a') {
   return createWebhooksService({
-    prisma: db.prisma as never,
-    sweep: db.sweep as never,
+    prisma: {} as never,
+    raw: db.raw as never,
     crypto,
     now: () => clock,
     random: () => 0,
@@ -494,10 +490,10 @@ describe('replay', () => {
 });
 
 function subs_deactivate(db: ReturnType<typeof makeDb>) {
-  db.sweep.webhookSubscription.findMany.mockResolvedValue([]);
+  db.raw.webhookSubscription.findMany.mockResolvedValue([]);
   // The replay path reads the delivery with its subscription included.
   const row = db.deliveries[0]!;
-  db.sweep.webhookDelivery.findFirst.mockResolvedValue({
+  db.raw.webhookDelivery.findFirst.mockResolvedValue({
     ...row,
     subscription: {
       id: row.subscriptionId,

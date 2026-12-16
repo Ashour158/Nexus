@@ -190,17 +190,16 @@ function a6Wrapped(files) {
  * this array, visible in a diff, rather than a call site nobody noticed.
  */
 const CROSS_TENANT_CONSTRUCTION_SITES = [
-  'services/blueprint-service/src/workers/sla-poller.ts',
-  // comm-service's two sweeps: the outbox drain and the sequence-step advance.
-  // Each declares SELECT on one table (CommOutbox, SequenceEnrollment) and reads
-  // only to find which tenants have work.
-  'services/comm-service/src/lib/outbox.poller.ts',
-  'services/comm-service/src/lib/sequence.poller.ts',
-  // Billing's subscription sweep: one SELECT of the distinct tenant id as the
-  // sweeper role, then every read and write inside that tenant's scope through
-  // the tenant-scoped client. The reason is recorded in the allowlist JSON under
-  // markers.raises, next to the baseline it raised.
-  'services/billing-service/src/workers/subscription-sweep.ts',
+  // Empty on purpose, and it should stay that way. Every sweep now asks
+  // nexus_active_tenants() which tenants have work and then reads and writes inside
+  // each tenant's scope; the last caller of createCrossTenantClient was blueprint's
+  // SLA poller, converted on 2026-12-16, and the helper was deleted with it.
+  //
+  // The list and the check stay as a tripwire rather than being removed: an empty
+  // allowlist means any construction at all is a violation, which is the answer we
+  // want if someone reintroduces a cross-tenant client. If that is ever the right
+  // call, it is a line here, in a diff, with the reason next to it - not a call site
+  // nobody noticed.
 ];
 
 function a7ConstructionSites(files) {

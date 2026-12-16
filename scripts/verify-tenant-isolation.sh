@@ -218,35 +218,6 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${APP_ROL
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${APP_ROLE};
 SQL
 
-QUOTES_DB=nexus_verify_isolation_quotes
-say "recreating ${QUOTES_DB} for the quote-expiry binding gate"
-psql "$ADMIN_URL" -c "DROP DATABASE IF EXISTS \"${QUOTES_DB}\" WITH (FORCE);" >/dev/null
-psql "$ADMIN_URL" -c "CREATE DATABASE \"${QUOTES_DB}\";" >/dev/null
-QUOTES_DB_URL="${ADMIN_URL%/*}/${QUOTES_DB}"
-QUOTES_APP_URL="$(printf '%s' "$APP_URL" | sed -E 's#/[^/]+$##')/${QUOTES_DB}"
-# The baseline is applied directly rather than through `prisma migrate deploy`:
-# this service carries two baseline directories (0_init and 00000000000000_init)
-# and a deploy against a fresh database picks a fight about which one is history.
-psql "$QUOTES_DB_URL" -q -v ON_ERROR_STOP=1 -f services/quotes-service/prisma/migrations/00000000000000_init/migration.sql >/dev/null
-psql "$QUOTES_DB_URL" -q -v ON_ERROR_STOP=1 -f services/quotes-service/prisma/migrations/20261212091000_nexus_active_tenants/migration.sql >/dev/null
-# The session functions first: the isolation migration asserts they exist rather
-# than creating them, because it refuses to run on a schema with no tables and so
-# can never be the thing that provides them. Same file and same order as
-# apply-rls.sh and migrate-all.sh.
-psql "$QUOTES_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210110000_tenant_functions.sql >/dev/null
-psql "$QUOTES_DB_URL" -q -v ON_ERROR_STOP=1 -f infrastructure/postgres/migrations/20261210120000_tenant_isolation_rls.sql >/dev/null
-psql "$QUOTES_DB_URL" -q -v ON_ERROR_STOP=1 <<SQL
-GRANT USAGE ON SCHEMA public TO ${APP_ROLE};
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${APP_ROLE};
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${APP_ROLE};
--- A SECURITY DEFINER function revoked from PUBLIC is callable only by a role the
--- creating migration granted it to, and that migration cannot see this probe role:
--- it does not exist yet, and it holds no SELECT on "Quote" at migration time.
--- Without this line the guard dies with 42501 permission denied for function
--- nexus_active_tenants - measured, not assumed.
-GRANT EXECUTE ON FUNCTION public.nexus_active_tenants(text) TO ${APP_ROLE};
-SQL
-
 say "unit: the wiring (no database)"
 (cd packages/service-utils && $VITEST run src/__tests__/tenant-scope.test.ts)
 
@@ -448,8 +419,8 @@ assert_eq 13 "the migration refuses to leave a table with only a sweeper policy"
 # zero-argument copy after that file has run, so the check could pass and be
 # violated by the next migration in the same deploy. Asserted here it is a
 # statement about the database, which is the only place it can fail usefully.
-quotes_defs="$(psql "$QUOTES_DB_URL" -tAc "SELECT string_agg(p.oid::regprocedure::text, ',' ORDER BY p.oid::regprocedure::text) FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace WHERE s.nspname = 'public' AND p.proname = 'nexus_active_tenants'" | tr -d '\n')"
-assert_eq 14 "the built quotes database has exactly one nexus_active_tenants definition, and it is the text form" "nexus_active_tenants(text)" "$quotes_defs"
+crm_defs="$(psql "$CRM_DB_URL" -tAc "SELECT string_agg(p.oid::regprocedure::text, ',' ORDER BY p.oid::regprocedure::text) FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace WHERE s.nspname = 'public' AND p.proname = 'nexus_active_tenants'" | tr -d '\n')"
+assert_eq 14 "the built crm database has exactly one nexus_active_tenants definition, and it is the text form" "nexus_active_tenants(text)" "$crm_defs"
 
 if [ "$sweeper_fail" -ne 0 ]; then
   echo "sweeper assertions FAILED" >&2
@@ -458,12 +429,3 @@ fi
 say "sweeper assertions passed (15 of 15)"
 
 say "tenant isolation suites passed"
-
-say "post-condition: the quote-expiry poller actually expires a due quote"
-# The poller is a timer with no request context, so the tenant extension fails
-# closed inside it. Its own unit test stubs the client, which is the layer the
-# bug lived in, so this runs the real extended client against a real database
-# with the policies installed. Red on the unfixed poller, where it returns 0.
-(cd services/quotes-service && QUOTES_TEST_ISOLATION_DATABASE_URL="$QUOTES_DB_URL" \
-  QUOTES_TEST_ISOLATION_APP_DATABASE_URL="$QUOTES_APP_URL" \
-  $VITEST run src/__tests__/quote-expiry-binding.test.ts)

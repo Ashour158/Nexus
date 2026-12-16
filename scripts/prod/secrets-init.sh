@@ -191,7 +191,9 @@ POSTGRES_RELAY_PASSWORD=$(rand)
 # shared URL would give one service's sweep every other service's tables.
 # scripts/db/apply-rls.sh creates the role in every posture that installs roles
 # and sets this password on it in the same run; a role with no password is a
-# sweep that cannot log in, and all five sweeps catch that and only log it.
+# sweep that cannot log in, and the four sweeps still using it catch that and only
+# log it. comm-service came off this role on 2026-12-16 (#368) when its pollers
+# became a tenant walk; the count falls as the rest convert.
 POSTGRES_SWEEPER_USER=nexus_sweeper
 POSTGRES_SWEEPER_PASSWORD=$(rand)
 REDIS_PASSWORD=$(rand)

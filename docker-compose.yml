@@ -778,13 +778,12 @@ services:
     environment:
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_comm
-      # The sweeper's own URL for this service's database. One per service, never
-      # shared: a single URL across services would give one service's sweep every
-      # other service's tables, and the grant checks would still pass because the
-      # role really does hold every grant ever made to it. The password default is
-      # a literal that cannot authenticate; scripts/prod/secrets-init.sh always
-      # writes the real value.
-      SWEEPER_DATABASE_URL: postgresql://${POSTGRES_SWEEPER_USER:-nexus_sweeper}:${POSTGRES_SWEEPER_PASSWORD:-unset}@pgbouncer:6432/nexus_comm
+      # No SWEEPER_DATABASE_URL here, and it should not come back: this service's
+      # sequence and outbox pollers walk tenants and bind each one on the
+      # tenant-scoped client, so nothing in comm builds a cross-tenant client and
+      # the nexus_sweeper role has no grant to make on this database. Adding the URL
+      # back would hand the service a credential for a sweep it does not run, and
+      # scripts/check-db-url-roles.mjs fails the build when it does.
       KAFKA_BROKERS: kafka:29092
       AUTH_JWKS_URL: http://auth-service:3000/.well-known/jwks.json
       JWT_SECRET: ${JWT_SECRET}

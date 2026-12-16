@@ -291,7 +291,7 @@ SWEEPER_PASSWORD="${NEXUS_SWEEPER_DB_PASSWORD:-}"
 # sweeper role fail open, so that
 # would be a log line rather than a stopped container.
 if [ "$NEEDS_ROLE" -eq 1 ] && [ -z "$SWEEPER_PASSWORD" ]; then
-  die "NEXUS_SWEEPER_DB_PASSWORD is empty. nexus_sweeper would be created with no password, so every cross-tenant sweep would fail to authenticate: billing's renewal poller, blueprint's SLA poller, comm's two pollers, approval's escalation worker and cadence's step runner all catch it and only log. The deploy passes POSTGRES_SWEEPER_PASSWORD from the environment file; set the same value here."
+  die "NEXUS_SWEEPER_DB_PASSWORD is empty. nexus_sweeper would be created with no password, so every cross-tenant sweep would fail to authenticate: billing's renewal poller, blueprint's SLA poller, approval's escalation worker and cadence's step runner all catch it and only log. The deploy passes POSTGRES_SWEEPER_PASSWORD from the environment file; set the same value here."
 fi
 
 if [ "$NEEDS_ROLE" -eq 1 ] && [ -z "$RELAY_PASSWORD" ]; then

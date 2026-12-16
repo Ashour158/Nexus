@@ -114,54 +114,66 @@ export async function registerRegionalPaymentsRoutes(
     const invoiceId = verified.invoiceId;
     const gatewayRef = `${provider.toLowerCase()}:${verified.externalPaymentId}`;
 
-    const outcome = await enterTenantScope(tenantId, async () => {
-      // Idempotency check: ignore redelivered webhooks for the same gatewayRef.
-      const existing = await prisma.payment.findFirst({
-        where: { tenantId, gatewayRef },
-        select: { id: true, status: true },
-      });
-      if (existing) {
-        return { duplicate: true as const, paymentId: existing.id };
-      }
+    enterTenantScope({ tenantId });
 
-      const invoice = await prisma.invoice.findFirst({
-        where: { id: invoiceId, tenantId },
-        select: { id: true, status: true, currency: true },
-      });
-      if (!invoice) {
-        return { notFound: true as const };
-      }
-      if (invoice.status === 'PAID') {
-        return { duplicate: true as const, alreadyPaid: true };
-      }
-
-      const payment = await invoices.recordPayment(tenantId, invoiceId, {
-        amount: verified.amount,
-        currency: verified.currency || invoice.currency,
-        method: 'CREDIT_CARD',
-        reference: verified.reference ?? verified.externalPaymentId,
-        gateway: provider,
-        gatewayRef,
-        notes: `Reconciled via ${provider} webhook (${verified.paymentMethod ?? provider})`,
-      });
-      return { duplicate: false as const, paymentId: payment.id };
+    // Idempotency check: ignore redelivered webhooks for the same gatewayRef.
+    const existing = await prisma.payment.findFirst({
+      where: { tenantId, gatewayRef },
+      select: { id: true, status: true },
     });
+    if (existing) {
+      return reply.send({
+        success: true,
+        data: {
+          reconciled: false,
+          duplicate: true,
+          provider,
+          eventId: verified.eventId,
+          paymentId: existing.id,
+        },
+      });
+    }
 
-    if ('notFound' in outcome && outcome.notFound) {
+    const invoice = await prisma.invoice.findFirst({
+      where: { id: invoiceId, tenantId },
+      select: { id: true, status: true, currency: true },
+    });
+    if (!invoice) {
       return reply.code(404).send({
         success: false,
         error: { code: 'NOT_FOUND', message: 'Invoice not found for webhook metadata' },
       });
     }
+    if (invoice.status === 'PAID') {
+      return reply.send({
+        success: true,
+        data: {
+          reconciled: false,
+          duplicate: true,
+          provider,
+          eventId: verified.eventId,
+        },
+      });
+    }
+
+    const payment = await invoices.recordPayment(tenantId, invoiceId, {
+      amount: verified.amount,
+      currency: verified.currency || invoice.currency,
+      method: 'CREDIT_CARD',
+      reference: verified.reference ?? verified.externalPaymentId,
+      gateway: provider,
+      gatewayRef,
+      notes: `Reconciled via ${provider} webhook (${verified.paymentMethod ?? provider})`,
+    });
 
     return reply.send({
       success: true,
       data: {
-        reconciled: !outcome.duplicate,
-        duplicate: outcome.duplicate,
+        reconciled: true,
+        duplicate: false,
         provider,
         eventId: verified.eventId,
-        paymentId: 'paymentId' in outcome ? outcome.paymentId : undefined,
+        paymentId: payment.id,
       },
     });
   }

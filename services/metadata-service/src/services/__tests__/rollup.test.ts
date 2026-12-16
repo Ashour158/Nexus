@@ -8,14 +8,14 @@ import {
 describe('Rollup Summary Fields engine', () => {
   it('computes exact SUM and AVG without binary floating-point drift', () => {
     const sum = computeRollup(
-      { childEntity: 'deal', childField: 'amount', function: 'SUM' },
+      { childModule: 'deal', childField: 'amount', linkField: 'accountId', function: 'SUM' },
       [{ amount: 0.1 }, { amount: 0.2 }, { amount: '100.35' }]
     );
     expect(sum.value).toBe(100.65);
     expect(sum.count).toBe(3);
 
     const avg = computeRollupFromValues(
-      { childEntity: 'deal', childField: 'amount', function: 'AVG' },
+      { childModule: 'deal', childField: 'amount', linkField: 'accountId', function: 'AVG' },
       [0.1, 0.2, 0.3]
     );
     expect(avg.value).toBe(0.2);
@@ -31,8 +31,9 @@ describe('Rollup Summary Fields engine', () => {
 
     const wonLarge = computeRollup(
       {
-        childEntity: 'deal',
+        childModule: 'deal',
         childField: 'amount',
+        linkField: 'accountId',
         function: 'SUM',
         filter: { stage: { in: ['WON', 'OPEN'] }, amount: { gte: 1000 } },
       },
@@ -43,7 +44,8 @@ describe('Rollup Summary Fields engine', () => {
 
     const notLostCount = computeRollup(
       {
-        childEntity: 'deal',
+        childModule: 'deal',
+        linkField: 'accountId',
         function: 'COUNT',
         filter: { stage: { ne: 'LOST' } },
       },
@@ -57,11 +59,22 @@ describe('Rollup Summary Fields engine', () => {
       [
         {
           apiKey: 'total_won_arr',
-          config: { childEntity: 'deal', childField: 'amount', function: 'SUM', filter: { stage: 'WON' } },
+          config: {
+            childModule: 'deal',
+            childField: 'amount',
+            linkField: 'accountId',
+            function: 'SUM',
+            filter: { stage: 'WON' },
+          },
         },
         {
           apiKey: 'open_tickets',
-          config: { childEntity: 'ticket', function: 'COUNT', filter: { status: { ne: 'CLOSED' } } },
+          config: {
+            childModule: 'ticket',
+            linkField: 'accountId',
+            function: 'COUNT',
+            filter: { status: { ne: 'CLOSED' } },
+          },
         },
       ],
       {

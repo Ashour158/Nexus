@@ -176,15 +176,15 @@ export function computeRollupFromValues(config: RollupConfig, values: number[]):
  */
 export function evaluateRollupsBatch(
   definitions: RollupDefinitionInput[],
-  rowsByChildEntity: Record<string, Array<Record<string, unknown>>>
+  rowsByChildModule: Record<string, Array<Record<string, unknown>>>
 ): Record<string, RollupResult> {
   const out: Record<string, RollupResult> = {};
   for (const def of definitions) {
-    const childKey = def.config.childEntity ?? '';
+    const childKey = def.config.childModule ?? '';
     const rows =
-      rowsByChildEntity[childKey] ??
-      rowsByChildEntity[childKey.toLowerCase()] ??
-      rowsByChildEntity[childKey.toUpperCase()] ??
+      rowsByChildModule[childKey] ??
+      rowsByChildModule[childKey.toLowerCase()] ??
+      rowsByChildModule[childKey.toUpperCase()] ??
       [];
     out[def.apiKey] = computeRollup(def.config, rows);
   }

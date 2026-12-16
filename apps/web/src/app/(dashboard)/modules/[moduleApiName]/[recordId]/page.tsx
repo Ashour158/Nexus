@@ -47,7 +47,7 @@ export default function CustomModuleRecordDetailPage() {
   });
 
   const record = useMemo(
-    () => (recordsData?.items ?? []).find((r) => r.id === recordId) ?? null,
+    () => (recordsData?.data ?? []).find((r) => r.id === recordId) ?? null,
     [recordsData, recordId]
   );
 

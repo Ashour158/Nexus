@@ -142,7 +142,6 @@ export const EVENT_CONTRACTS = {
   'note.mentioned': { type: 'note.mentioned', topics: ['nexus.platform.notifications'], version: 1, payload: 'envelope' },
   'notification.created': { type: 'notification.created', topics: ['nexus.platform.notifications'], version: 1, payload: 'envelope' },
   'notification.requested': { type: 'notification.requested', topics: ['nexus.platform.notifications'], version: 1, payload: 'envelope' },
-  'order.requested': { type: 'order.requested', topics: ['nexus.finance.contracts'], version: 1, payload: 'envelope' },
   'payment.received': { type: 'payment.received', topics: ['nexus.finance.payments'], version: 1, payload: 'envelope' },
   'portal.case.commented': { type: 'portal.case.commented', topics: ['nexus.crm.activities'], version: 1, payload: 'envelope' },
   'portal.case.submitted': { type: 'portal.case.submitted', topics: ['nexus.crm.activities'], version: 1, payload: 'envelope' },

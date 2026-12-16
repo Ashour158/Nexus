@@ -5,6 +5,7 @@ import {
   MeshCapabilityError,
   meshKeysetUrl,
   verifyMeshCapabilityToken,
+  meshKidBelongsToIssuer,
   type MeshCapabilityErrorCode,
 } from '../mesh-capability.js';
 import { MESH_CAPABILITY_POLICY } from '../mesh-capability-policy.js';
@@ -19,7 +20,6 @@ import { MESH_CAPABILITY_POLICY } from '../mesh-capability-policy.js';
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const PUBLIC_PEM = publicKey.export({ type: 'spki', format: 'pem' }).toString();
-const KID = 'mesh-test-key';
 
 /** The one entry in the table that names an issuer, used as the happy path. */
 const OPEN_ENTRY = MESH_CAPABILITY_POLICY.find((entry) => entry.issuers.length > 0)!;
@@ -34,7 +34,7 @@ function mint(
   options: { kid?: string | null; alg?: string; tamper?: boolean } = {}
 ): string {
   const header: Record<string, unknown> = { alg: options.alg ?? 'RS256', typ: 'JWT' };
-  if (options.kid !== null) header.kid = options.kid ?? KID;
+  if (options.kid !== null) header.kid = options.kid ?? String(claims.iss);
   const headerB64 = b64url(JSON.stringify(header));
   const payloadB64 = b64url(JSON.stringify(claims));
   const signature = cryptoSign('RSA-SHA256', Buffer.from(`${headerB64}.${payloadB64}`), privateKey).toString(
@@ -295,5 +295,37 @@ describe('header constant', () => {
 
   it('publishes a key the test can derive from the private key', () => {
     expect(createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString()).toBe(PUBLIC_PEM);
+  });
+});
+
+describe('key id to issuer binding', () => {
+  const entry = {
+    service: OPEN_ENTRY.service,
+    method: OPEN_ENTRY.method,
+    path: OPEN_ENTRY.path,
+    resolveKey,
+  };
+  const other = MESH_CAPABILITY_POLICY.flatMap((e) => e.issuers).find((i) => i !== OPEN_ENTRY.issuers[0]);
+
+  it('refuses a token signed under one service key that claims another service as issuer', async () => {
+    // The signature is valid and the claimed issuer is allowed for this route.
+    // Only the key id says the token came from somebody else.
+    const token = mint(claimsFor(), { kid: 'some-other-service' });
+    await expectCode(verifyMeshCapabilityToken(token, entry), 'MESH_KEY_ISSUER_MISMATCH');
+    if (other) {
+      const swapped = mint(claimsFor(), { kid: other });
+      await expectCode(verifyMeshCapabilityToken(swapped, entry), 'MESH_KEY_ISSUER_MISMATCH');
+    }
+  });
+
+  it('accepts the issuer name and a rotation suffix, and nothing that merely starts with it', async () => {
+    const issuer = String(OPEN_ENTRY.issuers[0]);
+    await expect(verifyMeshCapabilityToken(mint(claimsFor(), { kid: issuer }), entry)).resolves.toBeTruthy();
+    await expect(verifyMeshCapabilityToken(mint(claimsFor(), { kid: `${issuer}:2` }), entry)).resolves.toBeTruthy();
+    await expectCode(
+      verifyMeshCapabilityToken(mint(claimsFor(), { kid: `${issuer}-evil` }), entry),
+      'MESH_KEY_ISSUER_MISMATCH'
+    );
+    expect(meshKidBelongsToIssuer('a', '')).toBe(false);
   });
 });

@@ -9,10 +9,15 @@
 #   sudo scripts/prod/secrets-init.sh --domain crm.example.com
 #   sudo scripts/prod/secrets-init.sh --domain crm.example.com --public-ip $NEXUS_HOST
 #   sudo scripts/prod/secrets-init.sh --from-sops secrets/prod.env.sops.env
+#   sudo scripts/prod/secrets-init.sh --mesh-keys-only     # existing host: add the mesh signing keys, touch nothing else
 #
 # After it runs, encrypt a copy into the repository so a replacement host can be
 # rebuilt (optional but recommended):
 #   scripts/sops-encrypt.sh secrets/prod.env secrets/prod.env.sops.env
+#
+# The same run also generates the internal-mesh signing keys (one RSA keypair per
+# issuing service) as files next to the dotenv, via scripts/prod/mesh-keys.sh:
+# private keys never travel, they are made on the host that uses them.
 #
 # Exit codes: 0 written, 1 refused or failed.
 set -euo pipefail
@@ -26,8 +31,10 @@ DOMAIN=""
 PUBLIC_IP=""
 FROM_SOPS=""
 FORCE=0
+MESH_ONLY=0
+MESH_DIR=""
 
-usage() { sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -36,6 +43,8 @@ while [ "$#" -gt 0 ]; do
     --from-sops) FROM_SOPS="${2:-}"; shift 2 ;;
     --target) TARGET="${2:-}"; shift 2 ;;
     --force) FORCE=1; shift ;;
+    --mesh-keys-only) MESH_ONLY=1; shift ;;
+    --mesh-dir) MESH_DIR="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1 (try --help)" ;;
   esac
@@ -43,6 +52,12 @@ done
 
 nexus_cd_repo
 REPO_ROOT="$(pwd)"
+
+[ -n "$MESH_DIR" ] || MESH_DIR="$(dirname "$TARGET")/mesh"
+if [ "$MESH_ONLY" -eq 1 ]; then
+  # Additive: an existing host keeps its dotenv and every key it already has.
+  exec "$HERE/mesh-keys.sh" --out "$MESH_DIR"
+fi
 
 case "$TARGET" in
   /*) ;;
@@ -317,6 +332,8 @@ done
 mv "$tmp" "$TARGET"
 chmod 600 "$TARGET"
 trap - EXIT
+
+"$HERE/mesh-keys.sh" --out "$MESH_DIR" || die "mesh signing keys could not be generated; the dotenv was written and is intact, rerun with --mesh-keys-only after fixing the cause"
 
 step "runtime dotenv written"
 printf '  path: %s\n' "$TARGET" >&2

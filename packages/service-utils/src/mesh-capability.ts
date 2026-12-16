@@ -19,8 +19,10 @@ import {
  *
  * WHAT A CALLEE CHECKS, IN ORDER
  *   1. Shape and algorithm: three segments, RS256. Anything else is refused.
- *   2. Signature against the issuer's published key, resolved by `kid` from the
- *      mesh keyset. No keyset configured is a refusal, never a fallback.
+ *   2. The key id belongs to the claimed issuer (`kid` is the issuer name, or
+ *      `<issuer>:<anything>` for a rotation), then the signature against that
+ *      key, resolved by `kid` from the mesh keyset. No keyset configured is a
+ *      refusal, never a fallback.
  *   3. `aud` is this service, and `exp`/`nbf` hold within a 5 second skew.
  *   4. The route resolves in `mesh-capability-policy.ts`, the token's `cap`
  *      matches that entry, and the token's `iss` is listed as an allowed issuer
@@ -46,6 +48,17 @@ export const MESH_CAPABILITY_HEADER = 'x-mesh-capability';
 /** Algorithm a capability token must use. Symmetric algorithms are refused: see the header note. */
 const MESH_CAPABILITY_ALG = 'RS256';
 
+/**
+ * Whether a key id belongs to an issuer. A keyset holds one key per issuing
+ * service, named by the service: `finance-service`, or `finance-service:2` while
+ * a rotation has two keys live. Without this check any key in the keyset would
+ * verify a token claiming any issuer, and separate keys would buy nothing: a
+ * compromised service could mint as every other one.
+ */
+export function meshKidBelongsToIssuer(kid: string, issuer: string): boolean {
+  return issuer.length > 0 && (kid === issuer || kid.startsWith(`${issuer}:`));
+}
+
 /** Tolerated clock difference between the minting service and the callee. */
 const CLOCK_SKEW_SECONDS = 5;
 
@@ -53,6 +66,7 @@ export type MeshCapabilityErrorCode =
   | 'MESH_KEY_UNCONFIGURED'
   | 'MESH_TOKEN_MALFORMED'
   | 'MESH_SIGNATURE_INVALID'
+  | 'MESH_KEY_ISSUER_MISMATCH'
   | 'MESH_AUDIENCE_MISMATCH'
   | 'MESH_TOKEN_EXPIRED'
   | 'MESH_ROUTE_UNMAPPED'
@@ -179,6 +193,13 @@ export async function verifyMeshCapabilityToken(
   }
   if (typeof header.kid !== 'string' || header.kid.length === 0) {
     throw new MeshCapabilityError('MESH_SIGNATURE_INVALID', 'Capability token carries no key id');
+  }
+
+  if (typeof claims.iss === 'string' && claims.iss.length > 0 && !meshKidBelongsToIssuer(header.kid, claims.iss)) {
+    throw new MeshCapabilityError(
+      'MESH_KEY_ISSUER_MISMATCH',
+      `Capability token claims issuer ${claims.iss} but is signed under key ${header.kid}`
+    );
   }
 
   const resolveKey = options.resolveKey ?? defaultResolveKey;

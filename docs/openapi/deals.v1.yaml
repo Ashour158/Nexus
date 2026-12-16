@@ -6,7 +6,7 @@
 # answers, or a route in scope that this document never mentions.
 #
 # Deals, pipelines and the quote projections the deal view reads.
-openapi: 3.0.3
+openapi: 3.1.0
 info:
   title: Nexus Deals API
   version: v1
@@ -553,10 +553,10 @@ components:
         id: { type: string }
         firstName: { type: string }
         lastName: { type: string }
-        email: { type: string, nullable: true }
-        phone: { type: string, nullable: true }
-        accountId: { type: string, nullable: true }
-        ownerId: { type: string, nullable: true }
+        email: { type: [string, 'null'] }
+        phone: { type: [string, 'null'] }
+        accountId: { type: [string, 'null'] }
+        ownerId: { type: [string, 'null'] }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     ContactInput:
@@ -565,10 +565,10 @@ components:
       properties:
         firstName: { type: string }
         lastName: { type: string }
-        email: { type: string, nullable: true }
-        phone: { type: string, nullable: true }
-        accountId: { type: string, nullable: true }
-        ownerId: { type: string, nullable: true }
+        email: { type: [string, 'null'] }
+        phone: { type: [string, 'null'] }
+        accountId: { type: [string, 'null'] }
+        ownerId: { type: [string, 'null'] }
     Activity:
       type: object
       properties:
@@ -576,10 +576,10 @@ components:
         type: { type: string, description: "CALL, EMAIL, MEETING, NOTE, TASK" }
         subject: { type: string }
         occurredAt: { type: string, format: date-time }
-        contactId: { type: string, nullable: true }
-        dealId: { type: string, nullable: true }
-        accountId: { type: string, nullable: true }
-        ownerId: { type: string, nullable: true }
+        contactId: { type: [string, 'null'] }
+        dealId: { type: [string, 'null'] }
+        accountId: { type: [string, 'null'] }
+        ownerId: { type: [string, 'null'] }
         status: { type: string }
     ActivityInput:
       type: object
@@ -597,9 +597,9 @@ components:
       properties:
         id: { type: string }
         title: { type: string }
-        dueAt: { type: string, format: date-time, nullable: true }
+        dueAt: { type: [string, 'null'], format: date-time }
         status: { type: string }
-        assigneeId: { type: string, nullable: true }
+        assigneeId: { type: [string, 'null'] }
     TaskInput:
       type: object
       properties:
@@ -613,8 +613,8 @@ components:
         title: { type: string }
         startsAt: { type: string, format: date-time }
         endsAt: { type: string, format: date-time }
-        location: { type: string, nullable: true }
-        calendarEventId: { type: string, nullable: true }
+        location: { type: [string, 'null'] }
+        calendarEventId: { type: [string, 'null'] }
     MeetingInput:
       type: object
       properties:
@@ -628,11 +628,11 @@ components:
         name: { type: string }
         amount: { type: number }
         currency: { type: string }
-        stageId: { type: string, nullable: true }
-        pipelineId: { type: string, nullable: true }
-        accountId: { type: string, nullable: true }
-        ownerId: { type: string, nullable: true }
-        closedAt: { type: string, format: date-time, nullable: true }
+        stageId: { type: [string, 'null'] }
+        pipelineId: { type: [string, 'null'] }
+        accountId: { type: [string, 'null'] }
+        ownerId: { type: [string, 'null'] }
+        closedAt: { type: [string, 'null'], format: date-time }
     DealInput:
       type: object
       required: [name]
@@ -689,8 +689,8 @@ components:
       properties:
         module: { type: string }
         recordId: { type: string }
-        lockedBy: { type: string, nullable: true }
-        lockedAt: { type: string, format: date-time, nullable: true }
+        lockedBy: { type: [string, 'null'] }
+        lockedAt: { type: [string, 'null'], format: date-time }
     Forecast:
       type: object
       properties:

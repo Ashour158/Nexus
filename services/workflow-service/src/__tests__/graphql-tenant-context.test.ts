@@ -12,6 +12,7 @@
  * conversion work.
  */
 import { describe, expect, it } from 'vitest';
+import { VERIFIED_USER_HEADER } from '@nexus/service-utils';
 import { buildContext, VERIFIED_TENANT_HEADER } from '../graphql/context.js';
 
 const create = () => buildContext({} as any);
@@ -24,11 +25,19 @@ describe('workflow-service GraphQL context', () => {
     await expect(create()({ request })).rejects.toThrow(/no verified tenant/);
   });
 
+  it('refuses a tenant without a verified user', async () => {
+    const request = new Request('http://workflow/graphql', {
+      headers: { [VERIFIED_TENANT_HEADER]: 'tenant-a', 'x-user-id': 'untrusted' },
+    });
+    await expect(create()({ request })).rejects.toThrow(/no verified user/);
+  });
+
   it('uses the server-verified tenant and ignores the caller header', async () => {
     const request = new Request('http://workflow/graphql', {
-      headers: { 'x-tenant-id': 'tenant-b', [VERIFIED_TENANT_HEADER]: 'tenant-a' },
+      headers: { 'x-tenant-id': 'tenant-b', [VERIFIED_USER_HEADER]: 'user-a', [VERIFIED_TENANT_HEADER]: 'tenant-a' },
     });
     const ctx = await create()({ request });
+    expect(ctx.userId).toBe('user-a');
     expect(ctx.tenantId).toBe('tenant-a');
   });
 });

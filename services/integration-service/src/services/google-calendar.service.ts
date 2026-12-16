@@ -17,11 +17,11 @@ function authHeader(accessToken: string): Record<string, string> {
 
 export function createGoogleCalendarService(prisma: IntegrationPrisma, crypto: FieldCrypto) {
   return {
-    async syncGoogleCalendar(tenantId: string, userId: string) {
+    async syncGoogleCalendar(tenantId: string, userId: string, connectionId?: string) {
       const conn = await prisma.oAuthConnection.findFirst({
-        where: { tenantId, userId, provider: 'google' },
+        where: { tenantId, userId, provider: 'google', id: connectionId },
       });
-      if (!conn) return { synced: 0 };
+      if (!conn) throw new Error('No Google connection');
       const timeMin = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
       try {
         const accessToken = crypto.decrypt(conn.accessToken);
@@ -36,7 +36,7 @@ export function createGoogleCalendarService(prisma: IntegrationPrisma, crypto: F
           const activityId = e.description?.match(/activityId:([a-zA-Z0-9]+)/)?.[1];
           if (!activityId) continue;
           await prisma.syncedCalendarEvent.upsert({
-            where: { activityId },
+            where: { activityId, tenantId, provider: 'google' },
             update: { externalId: e.id, etag: e.etag ?? null, syncedAt: new Date() },
             create: {
               tenantId,
@@ -49,7 +49,8 @@ export function createGoogleCalendarService(prisma: IntegrationPrisma, crypto: F
           synced += 1;
         }
         return { synced };
-      } catch {
+      } catch (error) {
+        if (connectionId) throw error;
         return { synced: 0 };
       }
     },

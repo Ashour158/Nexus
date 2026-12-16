@@ -17,6 +17,7 @@
     "dev": "tsc --project tsconfig.json --watch"
   },
   "dependencies": {
+    "@nexus/shared-types": "workspace:*",
     "zod": "^3.23.8"
   },
   "devDependencies": {

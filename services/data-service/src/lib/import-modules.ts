@@ -31,6 +31,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * Known import targets. Field maps translate CSV columns to these target field
  * names before validation runs.
  */
+const IMPORT_FALLBACK_EVENT = 'import.record.created';
 export const MODULE_CONFIGS: Record<string, ModuleConfig> = {
   leads: {
     topic: TOPICS.LEADS,
@@ -72,9 +73,9 @@ export const MODULE_CONFIGS: Record<string, ModuleConfig> = {
  */
 export function getModuleConfig(module: string): ModuleConfig {
   return (
-    MODULE_CONFIGS[module] ?? {
+    (Object.hasOwn(MODULE_CONFIGS, module) ? MODULE_CONFIGS[module] : undefined) ?? {
       topic: TOPICS.INTEGRATION,
-      eventType: `${module}.created`,
+      eventType: IMPORT_FALLBACK_EVENT,
       fields: {},
     }
   );

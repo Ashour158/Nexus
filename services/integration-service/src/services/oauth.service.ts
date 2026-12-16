@@ -128,10 +128,11 @@ export function createOauthService(prisma: IntegrationPrisma, crypto: FieldCrypt
     async refreshAccessToken(
       tenantId: string,
       userId: string,
-      provider: OAuthProvider
+      provider: OAuthProvider,
+      connectionId?: string
     ): Promise<string | null> {
       const conn = await prisma.oAuthConnection.findFirst({
-        where: { tenantId, userId, provider },
+        where: { tenantId, userId, provider, id: connectionId },
       });
       if (!conn) return null;
       if (!conn.refreshToken) {

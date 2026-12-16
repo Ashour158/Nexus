@@ -138,13 +138,14 @@ export function createBulkRecordsUseCase(deps: BulkRecordsUseCaseDeps) {
       count += 1;
     }
 
-    await deps.producer.publish(`${input.entityType}.bulk.updated`, {
+    await deps.producer.publish(REASSIGN_TOPICS[input.entityType], {
       type: `${input.entityType}.bulk.updated`,
       tenantId: actor(ctx).tenantId,
       userId: actor(ctx).userId,
       entityType: input.entityType,
       ids: allowed,
       updates: safeUpdates,
+      payload: { entityType: input.entityType, ids: allowed, updates: safeUpdates, count },
       count,
     });
 
@@ -168,13 +169,14 @@ export function createBulkRecordsUseCase(deps: BulkRecordsUseCaseDeps) {
       count += 1;
     }
 
-    await deps.producer.publish(`${input.entityType}.bulk.deleted`, {
+    await deps.producer.publish(REASSIGN_TOPICS[input.entityType], {
       type: `${input.entityType}.bulk.deleted`,
       tenantId: actor(ctx).tenantId,
       userId: actor(ctx).userId,
       entityType: input.entityType,
       ids: allowed,
       hard: false,
+      payload: { entityType: input.entityType, ids: allowed, hard: false, count },
       count,
     });
 

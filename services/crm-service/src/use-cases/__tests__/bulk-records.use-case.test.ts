@@ -56,7 +56,10 @@ describe('bulk records use-case', () => {
     expect(result.updated).toBe(2);
     expect(deps.services.contact.update).toHaveBeenCalledTimes(2);
     expect(deps.services.contact.update).toHaveBeenCalledWith('tenant_test', 'contact_1', { ownerId: 'usr_owner' }, 'usr_test');
-    expect(deps.producer.publish).toHaveBeenCalledWith('contact.bulk.updated', expect.objectContaining({ count: 2 }));
+    expect(deps.producer.publish).toHaveBeenCalledWith('nexus.crm.contacts', expect.objectContaining({
+      type: 'contact.bulk.updated', tenantId: 'tenant_test', count: 2,
+      payload: expect.objectContaining({ ids: ['contact_1', 'contact_2'], count: 2 }),
+    }));
   });
 
   it('requires target user to belong to the tenant for bulk reassign', async () => {

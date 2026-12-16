@@ -75,7 +75,7 @@ await producer.connect().catch(() => undefined);
 await consumer.subscribe([TOPICS.EMAILS, TOPICS.DEALS]).catch(() => undefined);
 
 // Inbound email engagement → CampaignMember status + timestamps.
-for (const t of ['email.sent', 'email.opened', 'email.clicked', 'email.bounced', 'email.unsubscribed'] as const) {
+for (const t of ['email.sent', 'email.opened', 'email.clicked'] as const) {
   consumer.on(t, tenantBound(t, (event) => engagement.handleEmailEvent(t, event as any)));
 }
 // Deal attribution → mark member CONVERTED + stamp convertedDealId.

@@ -26,6 +26,7 @@ import { createService, createTenantScopedClient, enterTenantScope, globalErrorH
 import { registerDealRoomRoutes } from '../routes/deal-room.routes.js';
 import { registerContactsRoutes } from '../routes/contacts.routes.js';
 import { registerDealsRoutes } from '../routes/deals.routes.js';
+import { registerStakeholderRoutes } from '../routes/stakeholders.routes.js';
 import { registerAccountsRoutes } from '../routes/accounts.routes.js';
 import { registerLeadsRoutes } from '../routes/leads.routes.js';
 import { registerActivitiesRoutes } from '../routes/activities.routes.js';
@@ -104,6 +105,7 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
     // that is not registered answers Fastify's own "Route ... not found", which is
     // also a 404, so a status-only assertion would pass for the wrong reason.
     await registerDealsRoutes(app, scoped as never, producer as never);
+    await registerStakeholderRoutes(app, scoped as never);
     await registerAccountsRoutes(app, scoped as never, producer as never);
     await registerLeadsRoutes(app, scoped as never, producer as never);
     await registerActivitiesRoutes(app, scoped as never, producer as never);
@@ -154,6 +156,25 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
       data: { tenantId, dealId: deal.id, title: `Room ${tenantId}`, slug, isPublished } as never,
     });
   }
+
+  it('round-trips a stakeholder without granting another tenant read or edit access', async () => {
+    const room = await seedRoom('tenant-a', slugA, true);
+    const contact = await seedParentContact('tenant-a', 'buyer');
+    const url = '/api/v1/deals/' + room.dealId + '/stakeholders';
+    const headers = { authorization: tokenFor('tenant-a') };
+    const other = { authorization: tokenFor('tenant-b') };
+    const add = () => app.inject({ method: 'POST', url, headers, payload: { contactId: contact.id, role: 'Champion' } });
+    const created = await add();
+    expect(created.statusCode).toBe(201);
+    const item = url + '/' + created.json().data.id;
+    const payload = { role: 'Coach', influence: 95 };
+    expect((await app.inject({ method: 'GET', url, headers: other })).json().data).toEqual([]);
+    expect((await app.inject({ method: 'PATCH', url: item, headers: other, payload })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'PATCH', url: item, headers, payload })).json().data).toMatchObject(payload);
+    expect((await app.inject({ method: 'DELETE', url: item, headers })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url, headers })).json().data).toEqual([]);
+    expect((await add()).statusCode).toBe(201);
+  });
 
   // A route that was never registered answers with Fastify's own 404, whose body is
   // {"message":"Route GET:/api/... not found"}. That is a 404 too, so a status-only

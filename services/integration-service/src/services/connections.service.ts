@@ -34,15 +34,17 @@ export function createConnectionsService(prisma: IntegrationPrisma, crypto: Fiel
     },
 
     async upsertConnection(input: UpsertConnectionInput) {
+      const tid = alsStore.get('tenantId') as string;
+      const uid = alsStore.get('userId') as string;
       const existing = await prisma.oAuthConnection.findFirst({
         where: {
+          tenantId: tid,
+          userId: uid,
           provider: input.provider,
           scope: input.scopes.join(',') || 'calendar,email',
         },
       });
       const expiresAt = input.expiresAt ? new Date(input.expiresAt) : null;
-      const tid = alsStore.get('tenantId') as string;
-      const uid = alsStore.get('userId') as string;
       const base: {
         accessToken: string;
         refreshToken: string | null;

@@ -277,6 +277,32 @@ describeWithDb('public portal surfaces under row-level security', PORTAL_APP_URL
   });
 
   // ── authenticated routes still work (tenantScopeMiddleware) ───────────────
+  it('persists branding and disables and restores only the linked portal login', async () => {
+    const permissions = ['settings:read', 'settings:update'];
+    const headers = { authorization: 'Bearer ' + jwtFor(ctx.app, TENANT_A, permissions) };
+    const branding = '/api/v1/portal/branding';
+    const fields = { primaryColor: '#123456', companyName: 'Alpha' };
+    expect((await ctx.app.inject({ method: 'PATCH', url: branding, headers, payload: fields })).statusCode).toBe(200);
+    expect((await ctx.app.inject({ method: 'GET', url: branding, headers })).json().data).toMatchObject(fields);
+    const url = '/api/v1/portal/users';
+    const payload = { accountId: 'a', contactId: 'c', email: 'buyer@example.com', password: 'portal-test-password' };
+    const provision = () => ctx.app.inject({ method: 'POST', url, headers, payload });
+    const login = () => ctx.app.inject({ method: 'POST', url: '/portal/auth/login', payload });
+    const created = await provision();
+    expect(created.statusCode).toBe(201);
+    const id = created.json().data.id;
+    const disable = (tenant: string) => ctx.app.inject({
+      method: 'DELETE', url: url + '/' + id,
+      headers: { authorization: 'Bearer ' + jwtFor(ctx.app, tenant, permissions) },
+    });
+    await disable(TENANT_B);
+    expect((await login()).statusCode).toBe(200);
+    await disable(TENANT_A);
+    expect((await login()).statusCode).toBe(401);
+    expect((await provision()).json().data.id).toBe(id);
+    expect((await login()).statusCode).toBe(200);
+  });
+
   it('keeps an authenticated request inside its own tenant', async () => {
     await seedToken(TENANT_A, { token: 'tok-tenant-a' });
     await seedToken(TENANT_B, { token: 'tok-tenant-b' });

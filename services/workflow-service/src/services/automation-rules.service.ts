@@ -210,7 +210,7 @@ export function evaluateConditions(
  * UI renders pickers from.
  */
 export const AUTOMATION_MODULES: Record<string, string[]> = {
-  lead: [
+  lead: ['lead.bulk.deleted', 'lead.bulk.updated', 'lead.routed',
     'lead.created',
     'lead.updated',
     'lead.assigned',
@@ -219,9 +219,9 @@ export const AUTOMATION_MODULES: Record<string, string[]> = {
     'lead.archived',
     'lead.restored',
   ],
-  contact: ['contact.created', 'contact.updated', 'contact.archived', 'contact.merged', 'contact.restored'],
-  account: ['account.created', 'account.updated', 'account.archived', 'account.merged', 'account.restored'],
-  deal: [
+  contact: ['contact.bulk.deleted', 'contact.bulk.updated', 'contact.created', 'contact.updated', 'contact.archived', 'contact.merged', 'contact.restored'],
+  account: ['account.bulk.deleted', 'account.bulk.updated', 'account.routed', 'account.created', 'account.updated', 'account.archived', 'account.merged', 'account.restored'],
+  deal: ['deal.bulk.deleted', 'deal.bulk.updated', 'deal.meddic_updated',
     'deal.created',
     'deal.updated',
     'deal.stage_changed',
@@ -236,7 +236,7 @@ export const AUTOMATION_MODULES: Record<string, string[]> = {
     'deal.team.updated',
   ],
   activity: ['activity.created', 'activity.completed', 'activity.overdue'],
-  quote: [
+  quote: ['quote.approval.advanced', 'quote.restored', 'quote.revised_from_drq', 'quote.superseded', 'quote.version.snapshotted',
     'quote.created',
     'quote.updated',
     'quote.sent',
@@ -248,11 +248,11 @@ export const AUTOMATION_MODULES: Record<string, string[]> = {
     'quote.signed',
     'quote.voided',
   ],
-  rfq: ['rfq.created', 'rfq.submitted_for_review', 'rfq.ready_for_quote', 'rfq.converted_to_quote', 'rfq.cancelled'],
+  rfq: ['rfq.deleted', 'rfq.updated', 'rfq.created', 'rfq.submitted_for_review', 'rfq.ready_for_quote', 'rfq.converted_to_quote', 'rfq.cancelled'],
   invoice: ['invoice.created', 'invoice.sent', 'invoice.paid'],
   payment: ['payment.received'],
-  contract: ['contract.created', 'contract.signed', 'contract.terminated'],
-  subscription: [
+  contract: ['contract.deleted', 'contract.created', 'contract.signed', 'contract.terminated'],
+  subscription: ['subscription.creation_failed',
     'subscription.created',
     'subscription.renewed',
     'subscription.cancelled',
@@ -260,7 +260,7 @@ export const AUTOMATION_MODULES: Record<string, string[]> = {
     'subscription.dunning',
   ],
   commission: ['commission.calculated', 'commission.approved', 'commission.clawback'],
-  ticket: [
+  ticket: ['ticket.csat.requested', 'ticket.routed',
     'ticket.created',
     'ticket.updated',
     'ticket.assigned',
@@ -278,13 +278,28 @@ export const AUTOMATION_MODULES: Record<string, string[]> = {
     'campaign.status_changed',
     'campaign.member_added',
   ],
-  approval: [
+  approval: ['approval.step.advanced', 'approval.step.delegated',
     'approval.request.created',
     'approval.request.approved',
     'approval.request.rejected',
     'approval.request.escalated',
   ],
   sla: ['sla.breached'],
+  blueprint: ['blueprint.playbook.created', 'blueprint.playbook.updated', 'blueprint.stage.upserted', 'blueprint.sweep.degraded', 'blueprint.transition.completed', 'blueprint.transition.created', 'blueprint.transition.function'],
+  cadence: ['cadence.enrolled', 'cadence.step.failed', 'cadence.step.processed'],
+  credit_note: ['credit_note.issued'],
+  customfield: ['customfield.created', 'customfield.deleted', 'customfield.updated'],
+  forecast: ['forecast.reviewed', 'forecast.submitted'],
+  journey: ['journey.completed', 'journey.enrolled', 'journey.failed', 'journey.step'],
+  kit: ['kit.created', 'kit.deleted', 'kit.updated'],
+  note: ['note.created', 'note.deleted', 'note.updated'],
+  order: ['order.cancelled', 'order.fulfillment.created', 'order.fulfillment.progressed', 'order.fulfillment.updated'],
+  pipeline: ['pipeline.created', 'pipeline.deleted', 'pipeline.updated'],
+  portal: ['portal.case.commented', 'portal.case.submitted', 'portal.deal.registered'],
+  pricebook: ['pricebook.created', 'pricebook.deleted', 'pricebook.updated'],
+  record: ['record.reassigned'],
+  records: ['records.bulk.reassigned'],
+  stage: ['stage.created', 'stage.deleted', 'stage.updated'],
 };
 
 export function buildMetaCatalog() {

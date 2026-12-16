@@ -1,0 +1,94 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+import { parse } from 'yaml';
+
+const methods = /^(get|head|post|put|patch|delete|options|trace)$/;
+const metadata = new Set(['description', 'summary', 'example', 'examples', 'title', 'tags', 'externalDocs']);
+const types = (schema) => [...new Set([].concat(schema.type ?? [], schema.nullable ? ['null'] : []))].sort();
+
+// Conservative same-version compatibility: adding paths, operations, optional
+// fields or response codes is safe. Keep existing wire shapes stable. A new
+// major ships beside the old document, not by overwriting its info.version.
+export function breakingChanges(base, head) {
+  const issues = [];
+  function visit(before, after, path) {
+    const fail = (message) => issues.push(path + ': ' + message);
+    if (isDeepStrictEqual(before, after)) return;
+    if (after === undefined) return fail('removed');
+    if (Array.isArray(before) && Array.isArray(after) && /\/(allOf|anyOf|oneOf)$/.test(path)) {
+      if (before.length !== after.length) return fail('composition changed');
+      return before.forEach((entry, i) => visit(entry, after[i], path + '/' + i));
+    }
+    if (!before || !after || typeof before !== 'object' || typeof after !== 'object'
+        || Array.isArray(before) || Array.isArray(after)) return fail('changed');
+    const isMap = /\/(properties|schemas|responses|paths|headers|content|securitySchemes)$/.test(path);
+    if (!isMap && !isDeepStrictEqual(types(before), types(after))) fail('type or nullability changed');
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      const a = before[key], b = after[key];
+      if (isMap) {
+        if (a !== undefined) visit(a, b, path + '/' + key);
+        continue;
+      }
+      if (metadata.has(key) || ['type', 'nullable', 'openapi'].includes(key)) continue;
+      if (key === 'parameters' && Array.isArray(a ?? b)) {
+        const params = (items = []) => new Map(items.map((p) => [p.$ref ?? p.in + ':' + p.name, p]));
+        const old = params(a), next = params(b);
+        for (const [name, value] of old) visit(value, next.get(name), path + '/' + name);
+        for (const [name, value] of next) {
+          if (!old.has(name) && (value.required || value.$ref)) fail('new required parameter ' + name);
+        }
+        continue;
+      }
+      if (key === 'required' && Array.isArray(a ?? b)) {
+        if (!isDeepStrictEqual([...(a ?? [])].sort(), [...(b ?? [])].sort())) fail('required fields changed');
+        continue;
+      }
+      if (a === undefined && (methods.test(key) || key === 'properties' || key === 'components'
+        || (key === 'requestBody' && !b?.required && !b?.$ref))) continue;
+      visit(a, b, path + '/' + key);
+    }
+  }
+  visit(base, head, '#');
+  return issues;
+}
+
+export function readSpec(source, name, current = true) {
+  const spec = parse(source);
+  if (!spec?.info?.version || !spec?.paths || !Object.keys(spec.paths).length ||
+      !/^3\.[01]\.\d+$/.test(spec.openapi) || (current && !spec.openapi.startsWith('3.1.'))) {
+    throw new Error(name + ': expected nonempty versioned OpenAPI ' + (current ? '3.1' : '3.x') + ' specification');
+  }
+  for (const [path, item] of Object.entries(spec.paths)) {
+    if (!path.startsWith('/') || !Object.keys(item).some((k) => methods.test(k))) throw new Error('Invalid path ' + path);
+    for (const [method, operation] of Object.entries(item)) {
+      if (methods.test(method) && !Object.keys(operation.responses ?? {}).length) throw new Error('Missing responses ' + path);
+    }
+  }
+  return spec;
+}
+
+function main() {
+  const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+  const ref = process.argv[2] || process.env.OPENAPI_BASE || 'origin/main';
+  const base = git('rev-parse', '--verify', '--end-of-options', (/^0+$/.test(ref) ? 'HEAD^' : ref) + '^{commit}');
+  const dir = 'docs/openapi/';
+  const spec = (name) => /\.(?:ya?ml|json)$/.test(name);
+  const previous = git('ls-tree', '-r', '--name-only', base, dir).split('\n').filter(spec);
+  const current = readdirSync(dir, { recursive: true }).filter(spec).map((f) => dir + f.replaceAll('\\', '/'));
+  if (!previous.length || !current.length) throw new Error('Missing OpenAPI baseline or current specifications');
+  const errors = previous.filter((name) => !current.includes(name)).map((name) => name + ': removed');
+  for (const name of current) {
+    const next = readSpec(readFileSync(name, 'utf8'), name);
+    if (!previous.includes(name)) continue;
+    const prior = readSpec(git('show', base + ':' + name), name, false);
+    errors.push(...breakingChanges(prior, next).map((issue) => name + ' ' + issue));
+  }
+  if (errors.length) throw new Error('Breaking OpenAPI changes:\n' + errors.join('\n'));
+  console.log('OpenAPI: ' + current.length + ' specifications compatible with ' + base);
+}
+
+if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) main();

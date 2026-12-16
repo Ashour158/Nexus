@@ -164,4 +164,23 @@ describeWithDb('webhook drain under RLS', OWNER_URL && APP_URL, () => {
     });
     expect(both.map((row) => row.id)).toEqual(['del-a', 'del-b']);
   });
+
+  it('enqueues a sync failure once for its own tenant under nexus_app', async () => {
+    await owner.webhookSubscription.updateMany({
+      where: { id: { in: ['sub-a', 'sub-b'] } }, data: { events: ['integration.sync.failed'] },
+    });
+    const enqueue = () => runInTenantScope({ tenantId: 'tenant-a' }, () =>
+      webhooks.enqueueFromDomainEvent({
+        eventId: 'evt-sync', type: 'integration.sync.failed', tenantId: 'tenant-a',
+        version: 1, timestamp: new Date().toISOString(), source: 'integration-service',
+        payload: { jobId: 'job', tenantId: 'tenant-a', error: 'CONNECTOR_NOT_IMPLEMENTED' },
+      })
+    );
+    await enqueue();
+    await enqueue();
+    const rows = await owner.webhookDelivery.findMany({
+      where: { eventType: 'integration.sync.failed' }, select: { tenantId: true, subscriptionId: true },
+    });
+    expect(rows).toEqual([{ tenantId: 'tenant-a', subscriptionId: 'sub-a' }]);
+  });
 });

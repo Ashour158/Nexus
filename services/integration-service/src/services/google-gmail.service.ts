@@ -40,17 +40,17 @@ export function createGoogleGmailService(
   }
 
   return {
-    async syncGmailThreads(tenantId: string, userId: string) {
+    async syncGmailThreads(tenantId: string, userId: string, connectionId?: string) {
       const conn = await prisma.oAuthConnection.findFirst({
-        where: { tenantId, userId, provider: 'google' },
+        where: { tenantId, userId, provider: 'google', id: connectionId },
       });
-      if (!conn) return { synced: 0 };
+      if (!conn) throw new Error('No Google connection');
 
       let accessToken = readAccessToken(conn.accessToken);
 
       // Proactive refresh when the token is at/near expiry.
       if (oauth && nearExpiry(conn.expiresAt)) {
-        const refreshed = await oauth.refreshAccessToken(tenantId, userId, 'google');
+        const refreshed = await oauth.refreshAccessToken(tenantId, userId, 'google', conn.id);
         if (refreshed) accessToken = refreshed;
       }
 
@@ -66,17 +66,13 @@ export function createGoogleGmailService(
       } catch (err) {
         // Reactive refresh + single retry on 401.
         if (oauth && isAuthError(err)) {
-          const refreshed = await oauth.refreshAccessToken(tenantId, userId, 'google');
+          const refreshed = await oauth.refreshAccessToken(tenantId, userId, 'google', conn.id);
           if (refreshed) {
-            try {
-              const body = await doList(refreshed);
-              return { synced: body.threads?.length ?? 0 };
-            } catch {
-              return { synced: 0 };
-            }
+            const body = await doList(refreshed);
+            return { synced: body.threads?.length ?? 0 };
           }
         }
-        return { synced: 0 };
+        throw err;
       }
     },
 

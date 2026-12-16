@@ -31,6 +31,8 @@ const harness = vi.hoisted(() => {
     startDealConsumer: vi.fn().mockResolvedValue(undefined),
     startNotificationConsumer: vi.fn().mockResolvedValue(undefined),
     startActivityConsumer: vi.fn().mockResolvedValue(undefined),
+    startLeadConsumer: vi.fn().mockResolvedValue(undefined),
+    startCrmEntityConsumer: vi.fn().mockResolvedValue(undefined),
     startQuoteConsumer: vi.fn().mockResolvedValue(undefined),
   };
 });
@@ -102,6 +104,14 @@ vi.mock('../consumers/quote.consumer.js', () => ({
   startQuoteConsumer: harness.startQuoteConsumer,
 }));
 
+vi.mock('../consumers/lead.consumer.js', () => ({
+  startLeadConsumer: harness.startLeadConsumer,
+}));
+
+vi.mock('../consumers/crm-entity.consumer.js', () => ({
+  startCrmEntityConsumer: harness.startCrmEntityConsumer,
+}));
+
 vi.mock('../graphql/index.js', () => ({
   registerGraphQL: vi.fn().mockResolvedValue(undefined),
 }));
@@ -130,5 +140,7 @@ describe('realtime-service', () => {
     });
     expect(harness.pubClient.ping).toHaveBeenCalled();
     expect(harness.startDealConsumer).toHaveBeenCalled();
+    expect(harness.startLeadConsumer).toHaveBeenCalledOnce();
+    expect(harness.startCrmEntityConsumer).toHaveBeenCalledOnce();
   });
 });

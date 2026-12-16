@@ -8,7 +8,7 @@ import type { CrmPrisma } from '../prisma.js';
 const CreateStakeholderSchema = z.object({
   contactId: z.string().min(1),
   role: z.string().min(1),
-  influence: z.number().optional(),
+  influence: z.number().int().min(0).max(100).optional(),
   sentiment: z.string().optional(),
   reportsToId: z.string().min(1).nullish(),
   notes: z.string().optional(),
@@ -16,7 +16,7 @@ const CreateStakeholderSchema = z.object({
 
 const UpdateStakeholderSchema = z.object({
   role: z.string().min(1).optional(),
-  influence: z.number().optional(),
+  influence: z.number().int().min(0).max(100).optional(),
   sentiment: z.string().optional(),
   reportsToId: z.string().min(1).nullish(),
   notes: z.string().optional(),
@@ -56,7 +56,7 @@ export async function registerStakeholderRoutes(app: FastifyInstance, prisma: Cr
           const jwt = request.user as JwtPayload;
           const { dealId } = request.params as { dealId: string };
           const stakeholders = await prisma.dealStakeholder.findMany({
-            where: { tenantId: jwt.tenantId, dealId },
+            where: { tenantId: jwt.tenantId, dealId, deletedAt: null },
             include: {
               contact: { select: contactStakeholderSelect() },
               reportsTo: {
@@ -66,6 +66,7 @@ export async function registerStakeholderRoutes(app: FastifyInstance, prisma: Cr
                 },
               },
               reports: {
+                where: { deletedAt: null },
                 select: {
                   id: true,
                   contact: { select: { firstName: true, lastName: true } },
@@ -132,27 +133,28 @@ export async function registerStakeholderRoutes(app: FastifyInstance, prisma: Cr
                 id: body.reportsToId,
                 tenantId: jwt.tenantId,
                 dealId,
+                deletedAt: null,
               },
             });
             if (!supervisor)
               return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid reportsToId', requestId: request.id } });
           }
 
-          const stakeholder = await prisma.dealStakeholder.create({
-            data: {
-              tenantId: jwt.tenantId,
-              dealId,
-              contactId: body.contactId,
-              role: body.role,
-              influence: body.influence ?? 50,
-              sentiment: resolvedSentiment,
-              reportsToId: body.reportsToId ?? undefined,
-              notes: body.notes,
-            },
-            include: {
-              contact: { select: contactStakeholderSelect() },
-            },
+          const identity = { tenantId: jwt.tenantId, dealId, contactId: body.contactId };
+          const fields = {
+            role: body.role, influence: body.influence ?? 50, sentiment: resolvedSentiment,
+            reportsToId: body.reportsToId ?? null, notes: body.notes ?? null,
+          };
+          const include = { contact: { select: contactStakeholderSelect() } };
+          const prior = await prisma.dealStakeholder.findFirst({
+            where: { ...identity, deletedAt: { not: null } },
           });
+          const stakeholder = prior
+            ? await prisma.dealStakeholder.update({
+                where: { id: prior.id, ...identity, deletedAt: { not: null } },
+                data: { ...fields, deletedAt: null }, include,
+              })
+            : await prisma.dealStakeholder.create({ data: { ...identity, ...fields }, include });
           const withTitle = stakeholder.contact
             ? {
                 ...stakeholder,
@@ -179,7 +181,7 @@ export async function registerStakeholderRoutes(app: FastifyInstance, prisma: Cr
           const body = parsedBody.data;
 
           const existing = await prisma.dealStakeholder.findFirst({
-            where: { id, tenantId: jwt.tenantId, dealId },
+            where: { id, tenantId: jwt.tenantId, dealId, deletedAt: null },
           });
           if (!existing)
             return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Stakeholder not found', requestId: request.id } });
@@ -202,7 +204,7 @@ export async function registerStakeholderRoutes(app: FastifyInstance, prisma: Cr
 
           if (body.reportsToId) {
             const supervisor = await prisma.dealStakeholder.findFirst({
-              where: { id: body.reportsToId, tenantId: jwt.tenantId, dealId },
+              where: { id: body.reportsToId, tenantId: jwt.tenantId, dealId, deletedAt: null },
             });
             if (!supervisor)
               return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid reportsToId', requestId: request.id } });
@@ -242,12 +244,13 @@ export async function registerStakeholderRoutes(app: FastifyInstance, prisma: Cr
           const jwt = request.user as JwtPayload;
           const { dealId, id } = request.params as { dealId: string; id: string };
           const existing = await prisma.dealStakeholder.findFirst({
-            where: { id, tenantId: jwt.tenantId, dealId },
+            where: { id, tenantId: jwt.tenantId, dealId, deletedAt: null },
           });
           if (!existing)
             return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Stakeholder not found', requestId: request.id } });
 
-          await prisma.dealStakeholder.update({ where: { id }, data: { deletedAt: new Date() } });
+          await prisma.dealStakeholder.update({ where: { id, tenantId: jwt.tenantId, dealId },
+            data: { deletedAt: new Date(), reportsToId: null, reports: { set: [] } } });
           return reply.send({ success: true });
         }
       );

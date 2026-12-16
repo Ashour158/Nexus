@@ -18,7 +18,7 @@ function getTenantId(event: EventWithPayload): string | undefined {
 
 export async function startScoringConsumer(prisma: CrmPrisma): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('crm-scoring-group');
-  await consumer.subscribe([TOPICS.ACTIVITIES, TOPICS.LEADS, TOPICS.DEALS]);
+  await consumer.subscribe([TOPICS.ACTIVITIES, TOPICS.LEADS, TOPICS.DEALS, TOPICS.EMAILS]);
 
   consumer.on('activity.created', tenantBound(async (event) => {
     const e = event as unknown as EventWithPayload;
@@ -94,26 +94,6 @@ export async function startScoringConsumer(prisma: CrmPrisma): Promise<NexusCons
 
   // New event handlers for enhanced scoring triggers
   consumer.on('email.opened', tenantBound(async (event) => {
-    const e = event as unknown as EventWithPayload;
-    const tenantId = getTenantId(e);
-    const leadId = e.payload?.leadId as string;
-    if (!tenantId || !leadId) return;
-
-    const scoringEngine = new DeterministicScoringEngine(prisma, tenantId);
-    await scoringEngine.recalculateScoreRealTime(leadId);
-  }));
-
-  consumer.on('page.viewed', tenantBound(async (event) => {
-    const e = event as unknown as EventWithPayload;
-    const tenantId = getTenantId(e);
-    const leadId = e.payload?.leadId as string;
-    if (!tenantId || !leadId) return;
-
-    const scoringEngine = new DeterministicScoringEngine(prisma, tenantId);
-    await scoringEngine.recalculateScoreRealTime(leadId);
-  }));
-
-  consumer.on('content.downloaded', tenantBound(async (event) => {
     const e = event as unknown as EventWithPayload;
     const tenantId = getTenantId(e);
     const leadId = e.payload?.leadId as string;

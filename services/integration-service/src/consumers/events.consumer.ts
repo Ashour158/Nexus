@@ -64,8 +64,9 @@ function registerCrmFanOut(
   // geocode) are registered separately below and forward internally — they are
   // intentionally EXCLUDED here to avoid double-enqueue.
   const FORWARD_EVENT_TYPES = [
+    'integration.sync.started', 'integration.sync.completed', 'integration.sync.failed',
     // leads
-    'lead.created', 'lead.updated', 'lead.deleted', 'lead.qualified',
+    'lead.created', 'lead.updated', 'lead.archived', 'lead.restored', 'lead.qualified',
     'lead.converted', 'lead.assigned',
     // deals
     'deal.created', 'deal.updated', 'deal.deleted', 'deal.stage_changed',
@@ -98,6 +99,7 @@ export async function startIntegrationEventsConsumer(
   const consumer = new NexusConsumer('integration-service.crm-fanout');
   registerCrmFanOut(consumer, webhooks, calendar, geocoding);
   await consumer.subscribe([
+    TOPICS.INTEGRATION,
     TOPICS.DEALS,
     TOPICS.CONTACTS,
     TOPICS.LEADS,

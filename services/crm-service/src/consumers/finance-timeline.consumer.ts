@@ -3,11 +3,10 @@ import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { CrmPrisma } from '../prisma.js';
 import { tenantBound } from './tenant-bound.js';
 
-const FINANCE_TIMELINE_EVENTS = [
+const LIVE_FINANCE_EVENTS = [
   'rfq.created',
   'rfq.submitted_for_review',
   'rfq.review_started',
-  'rfq.reviewed',
   'rfq.returned',
   'rfq.ready_for_quote',
   'rfq.responded',
@@ -30,9 +29,10 @@ const FINANCE_TIMELINE_EVENTS = [
   'drq.rejected',
   'quote.discount_request.created',
   'order.created',
-  'order.created_from_quote',
 ] as const;
 
+// Replay still understands historical names, but no live producer emits them.
+const FINANCE_TIMELINE_EVENTS = [...LIVE_FINANCE_EVENTS, 'rfq.reviewed', 'order.created_from_quote'] as const;
 type FinanceTimelineEventType = (typeof FINANCE_TIMELINE_EVENTS)[number];
 
 type FinanceTimelineEvent = {
@@ -725,7 +725,7 @@ export async function startFinanceTimelineConsumer(prisma: CrmPrisma): Promise<N
   const consumer = new NexusConsumer('crm-service.finance-timeline');
   await consumer.subscribe([TOPICS.QUOTES]);
 
-  for (const eventType of FINANCE_TIMELINE_EVENTS) {
+  for (const eventType of LIVE_FINANCE_EVENTS) {
     consumer.on(eventType, tenantBound(async (event) => {
       await projectFinanceTimelineEvent(prisma, event as FinanceTimelineEvent);
     }));

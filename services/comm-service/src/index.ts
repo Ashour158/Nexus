@@ -145,23 +145,9 @@ const gdprConsumer = await startGdprConsumer(prisma).catch((err) => {
 
 // Sequence-step poller: advances enrolled contacts through due steps on schedule.
 // Fail-open — a start failure must never break the service.
-// The sweep reads across tenants through nexus_sweeper, so it gets its own
-// connection factory and its own URL. SWEEPER_DATABASE_URL must point at THIS
-// service's database: one URL shared between services gives the first service's
-// sweep every other service's tables, which is the reach the per-database split
-// exists to prevent.
-const sweeperClient = () =>
-  new PrismaClient({
-    datasources: {
-      db: {
-        url: buildDatabaseUrl({ connectionLimit: 2, poolTimeout: 10, databaseUrl: process.env.SWEEPER_DATABASE_URL }),
-      },
-    },
-  });
-
 let sequencePoller: Awaited<ReturnType<typeof startSequencePoller>> | null = null;
 try {
-  sequencePoller = await startSequencePoller(sweeperClient, sequences, app.log);
+  sequencePoller = await startSequencePoller(sequences, app.log);
   app.log.info('comm-service sequence poller running');
 } catch (err) {
   app.log.warn({ err }, 'Sequence poller start failed; continuing');

@@ -346,6 +346,8 @@ export interface InvoiceCreatedEvent extends KafkaEventBase {
   payload: { invoiceId: string; accountId: string; total: number; dueDate: string };
 }
 
+export type InvoiceClearedEvent = import('zod').infer<typeof import('./event-schemas.js').invoiceClearedEventSchema>;
+
 export interface InvoicePaidEvent extends KafkaEventBase {
   type: 'invoice.paid';
   payload: { invoiceId: string; accountId: string; amount: number };
@@ -422,6 +424,7 @@ export type NexusKafkaEvent =
   | CommissionApprovedEvent
   | CommissionClawbackEvent
   | InvoiceCreatedEvent
+  | InvoiceClearedEvent
   | InvoicePaidEvent
   | WorkflowBranchStartEvent
   | IntegrationSyncStartedEvent

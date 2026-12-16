@@ -118,6 +118,24 @@ describe('contacts service hardening', () => {
     ).rejects.toBeInstanceOf(ConflictError);
   });
 
+  it('indexes both phones, then clears the obsolete keys on phone removal', async () => {
+    const row = makeContact({ phone: '010 1234 5678', mobile: '+966 055 123 4567' });
+    ctx.prisma.account.findFirst.mockResolvedValue({ id: 'account_1' });
+    ctx.prisma.contact.create.mockResolvedValue(row);
+    ctx.prisma.contact.findUnique.mockResolvedValue(row);
+    ctx.prisma.contact.findFirst.mockResolvedValueOnce(null).mockResolvedValue(row);
+    ctx.prisma.contact.update.mockResolvedValue(row);
+    await ctx.service.createContact(TENANT, row as never);
+    expect(ctx.prisma.contact.create.mock.calls[0]?.[0].data).toMatchObject({
+      phoneRaw: row.phone, phoneE164: '+201012345678', mobileE164: '+966551234567',
+      phoneHash: expect.any(String), mobileHash: expect.any(String),
+    });
+    await ctx.service.updateContact(TENANT, row.id, { phone: null } as never);
+    expect(ctx.prisma.contact.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ phone: null, phoneRaw: null, phoneE164: null, phoneHash: null }),
+    }));
+  });
+
   it('creates primary email records and publishes contact.created', async () => {
     const created = makeContact();
     ctx.prisma.account.findFirst.mockResolvedValue({ id: 'account_1', tenantId: TENANT });

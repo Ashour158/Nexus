@@ -12,7 +12,7 @@ type LeadServiceAdapter = {
   convert: (tenantId: string, id: string, data: Record<string, unknown>) => Promise<unknown>;
   findDuplicates: (
     tenantId: string,
-    data: { email?: string | null; firstName?: string; lastName?: string; company?: string | null }
+    data: { excludeId?: string; phone?: string | null; country?: string | null; email?: string | null; firstName?: string; lastName?: string; company?: string | null }
   ) => Promise<Array<Record<string, unknown> & { id: string }>>;
 };
 
@@ -176,6 +176,9 @@ export function createSalesRecordsUseCase(deps: SalesRecordsUseCaseDeps) {
     const lead = await deps.leads.get(actor(ctx).tenantId, input.leadId);
     const duplicates = await deps.leads.findDuplicates(actor(ctx).tenantId, {
       email: typeof lead.email === 'string' ? lead.email : null,
+      excludeId: input.leadId,
+      phone: typeof lead.phone === 'string' ? lead.phone : null,
+      country: typeof lead.country === 'string' ? lead.country : null,
       firstName: typeof lead.firstName === 'string' ? lead.firstName : undefined,
       lastName: typeof lead.lastName === 'string' ? lead.lastName : undefined,
       company: typeof lead.company === 'string' ? lead.company : null,

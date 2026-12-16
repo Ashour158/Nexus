@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { erpRuntime } from './erp/runtime.js';
 import { startTracing } from '@nexus/service-utils/tracing';
 import rateLimit from '@fastify/rate-limit';
 import {
@@ -112,6 +113,7 @@ const financeGateway = createHttpFinanceGateway();
 const connections = createConnectionsService(scopedPrisma, crypto);
 const catalog = createCatalogService(scopedPrisma);
 const sync = createSyncService(scopedPrisma, producer, crypto);
+const erp = erpRuntime(scopedPrisma, producer, message => app.log.warn(message));
 const oauth = createOauthService(scopedPrisma, crypto);
 const calendar = createGoogleCalendarService(scopedPrisma, crypto);
 const microsoftCalendar = createMicrosoftCalendarService(scopedPrisma, crypto, oauth);
@@ -134,6 +136,8 @@ try {
   app.log.warn({ err }, 'Kafka consumer start failed');
 }
 
+await erp.start().catch(() => app.log.error('ERP consumer start failed'));
+
 const domainMetrics = await startDomainMetrics().catch((err) => {
   app.log.error({ err }, 'Domain event metrics unavailable');
   return null;
@@ -151,6 +155,7 @@ try {
 
 app.addHook('onClose', async () => {
   try { webhookDeliveryPoller?.stop(); } catch { /* ignore */ }
+  await erp.stop().catch(() => app.log.warn('ERP consumer disconnect failed'));
   await domainMetrics?.disconnect().catch((err) => app.log.warn({ err }, 'Domain metrics disconnect failed'));
   try { await eventsConsumer?.disconnect(); } catch { /* ignore */ }
   try { await producer.disconnect(); } catch { /* ignore */ }
@@ -163,7 +168,7 @@ await startService(app, port, async (a) => {
   await registerWebhooksRoutes(a, webhooks);
   await registerConnectionsRoutes(a, connections);
   await registerCatalogRoutes(a, catalog);
-  await registerSyncRoutes(a, sync);
+  await registerSyncRoutes(a, sync, erp);
   await registerOauthRoutes(a, oauth);
   await registerCalendarRoutes(a, scopedPrisma, calendar, crypto, microsoftCalendar);
   await registerEmailRoutes(a, gmail);

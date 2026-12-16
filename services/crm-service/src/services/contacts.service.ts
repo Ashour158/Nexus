@@ -1,3 +1,4 @@
+import { canonicalFields, indexPhonePatch } from '../lib/phone.js';
 import type { PaginatedResult, TimelineEvent } from '@nexus/shared-types';
 import { BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
 import type {
@@ -221,6 +222,7 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
           email: data.email ?? null,
           emailHash,
           phone: data.phone ?? null,
+          ...canonicalFields(tenantId, data, true),
           mobile: data.mobile ?? null,
           jobTitle: data.jobTitle ?? null,
           department: data.department ?? null,
@@ -363,6 +365,7 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
         roles
       );
       const safeUpdate = permResult.update as Prisma.ContactUpdateInput;
+      indexPhonePatch(tenantId, existing, safeUpdate as Record<string, unknown>, true);
 
       // Keep the blind index in lockstep with the (possibly permission-stripped)
       // email write: only persist emailHash if `email` actually survived to the

@@ -163,13 +163,14 @@ export async function registerContactsRoutes(
         const {
           email,
           phone,
+          country,
           firstName,
           lastName,
           type = 'contact',
         } = request.query as Record<string, string>;
 
         const results = type === 'contact' || type === 'lead'
-          ? await customerRecords.checkPersonDuplicates(engineContextFromJwt(request.id, jwt), { type, email, phone, firstName, lastName })
+          ? await customerRecords.checkPersonDuplicates(engineContextFromJwt(request.id, jwt), { type, email, phone, country, firstName, lastName })
           : [];
 
         return reply.send({ success: true, data: { duplicates: results } });

@@ -18,7 +18,7 @@
  *   node scripts/check-internal-calls.mjs --list    # print the allowlist
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
 
 const ROOT = process.cwd();
 /**
@@ -179,7 +179,7 @@ for (const root of roots) {
     if (file.endsWith('.test.ts') || file.endsWith('.test.tsx')) continue;
     const offenders = findOffenders(file);
     if (offenders.length === 0) continue;
-    findings.push({ file: relative(ROOT, file), offenders });
+    findings.push({ file: relative(ROOT, file).split(sep).join('/'), offenders });
   }
 }
 

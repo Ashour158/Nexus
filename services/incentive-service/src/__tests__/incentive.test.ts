@@ -44,12 +44,12 @@ describeIfService('incentive-service integration', () => {
     expect([200, 403]).toContain(r.status);
   });
 
-  it('POST /api/v1/badges with empty body returns 400/422', async () => {
+  it('POST /api/v1/contests with empty body returns 400/422', async () => {
     // No token in the environment: these need a signed-in caller, and the
     // report should say so rather than count a silent pass.
     if (!token) return;
     const r = await request
-      .post('/api/v1/badges')
+      .post('/api/v1/contests')
       .set('Authorization', `Bearer ${token}`)
       .send({});
     expect([400, 422, 403]).toContain(r.status);

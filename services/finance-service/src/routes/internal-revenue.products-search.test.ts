@@ -3,8 +3,7 @@ import Fastify from 'fastify';
 import { registerInternalRevenueRoutes } from './internal-revenue.routes.js';
 
 /**
- * GET /internal/revenue/products?search=  (this service mounts its internal
- * revenue routes without the /api/v1 prefix - see registerInternalRevenueRoutes)
+ * GET /api/v1/internal/revenue/products?search=
  *
  * chatbot-service searches the price list through this route. It used to have no
  * search parameter at all, so the caller got the first page of every product and
@@ -48,13 +47,13 @@ async function buildApp() {
 
 const headers = { 'x-tenant-id': TENANT, 'x-service-token': SERVICE_TOKEN };
 
-describe('GET /internal/revenue/products', () => {
+describe('GET /api/v1/internal/revenue/products', () => {
   it('filters by the search term instead of returning the first page', async () => {
     const { app, prisma } = await buildApp();
 
     const res = await app.inject({
       method: 'GET',
-      url: '/internal/revenue/products?search=widget',
+      url: '/api/v1/internal/revenue/products?search=widget',
       headers,
     });
 
@@ -73,7 +72,7 @@ describe('GET /internal/revenue/products', () => {
 
     const res = await app.inject({
       method: 'GET',
-      url: '/internal/revenue/products',
+      url: '/api/v1/internal/revenue/products',
       headers,
     });
 

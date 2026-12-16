@@ -43,7 +43,10 @@
  *   node scripts/check-tenant-binding.mjs --list     # print the allowlist
  */
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative as nativeRelative, sep } from 'node:path';
+
+// Service registries and source/test patterns use repository paths on every OS.
+const relative = (from, to) => nativeRelative(from, to).split(sep).join('/');
 
 const ROOT = process.cwd();
 const ALLOWLIST = 'scripts/tenant-binding-allowlist.json';

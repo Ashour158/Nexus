@@ -25,3 +25,4 @@ outbox-relay :: its outbox is the one table whose cross-tenant read is the point
 # --- Excluded because nothing deploys it ---
 leads-service :: decommissioned; an orphaned duplicate of crm-service (services/leads-service/DEPRECATED.md, docker-compose.yml keeps a comment where its block was). A suite proof for a service nothing deploys is the same mistake as an image build for one.
 deals-service :: decommissioned; recorded as gone in docker-compose.yml alongside accounts and contacts.
+quotes-service :: retired in V2; finance-service owns quotes. Remove this exclusion when the legacy schema is deleted.

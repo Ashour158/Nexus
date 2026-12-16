@@ -22,37 +22,37 @@ describeIfService('knowledge-service integration', () => {
     expect(r.body).toMatchObject({ status: 'healthy', service: 'knowledge-service' });
   });
 
-  it('GET /api/v1/knowledge without auth returns 401', async () => {
-    const r = await request.get('/api/v1/knowledge');
+  it('GET /api/v1/knowledge/articles without auth returns 401', async () => {
+    const r = await request.get('/api/v1/knowledge/articles');
     expect(r.status).toBe(401);
   });
 
-  it('GET /api/v1/knowledge with auth returns articles', async () => {
+  it('GET /api/v1/knowledge/articles with auth returns articles', async () => {
     // No token in the environment: these need a signed-in caller, and the
     // report should say so rather than count a silent pass.
     if (!token) return;
-    const r = await request.get('/api/v1/knowledge').set('Authorization', `Bearer ${token}`);
+    const r = await request.get('/api/v1/knowledge/articles').set('Authorization', `Bearer ${token}`);
     expect([200, 403]).toContain(r.status);
     if (r.status === 200) expect(Array.isArray(r.body.data ?? r.body)).toBe(true);
   });
 
-  it('POST /api/v1/knowledge creates article', async () => {
+  it('POST /api/v1/knowledge/articles creates article', async () => {
     // No token in the environment: these need a signed-in caller, and the
     // report should say so rather than count a silent pass.
     if (!token) return;
     const r = await request
-      .post('/api/v1/knowledge')
+      .post('/api/v1/knowledge/articles')
       .set('Authorization', `Bearer ${token}`)
       .send({ title: 'Test Article', content: 'Test content body', category: 'general' });
     expect([201, 400, 403, 422]).toContain(r.status);
   });
 
-  it('POST /api/v1/knowledge with empty body returns 400/422', async () => {
+  it('POST /api/v1/knowledge/articles with empty body returns 400/422', async () => {
     // No token in the environment: these need a signed-in caller, and the
     // report should say so rather than count a silent pass.
     if (!token) return;
     const r = await request
-      .post('/api/v1/knowledge')
+      .post('/api/v1/knowledge/articles')
       .set('Authorization', `Bearer ${token}`)
       .send({});
     expect([400, 422, 403]).toContain(r.status);

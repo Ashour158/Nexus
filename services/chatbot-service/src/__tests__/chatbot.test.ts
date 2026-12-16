@@ -36,12 +36,12 @@ describeIfService('chatbot-service integration', () => {
     if (r.status === 200) expect(Array.isArray(r.body.data ?? r.body)).toBe(true);
   });
 
-  it('POST /api/v1/conversations with empty body returns 400/422', async () => {
+  it('POST /api/v1/chat/session with empty body returns 400/422', async () => {
     // No token in the environment: these need a signed-in caller, and the
     // report should say so rather than count a silent pass.
     if (!token) return;
     const r = await request
-      .post('/api/v1/conversations')
+      .post('/api/v1/chat/session')
       .set('Authorization', `Bearer ${token}`)
       .send({});
     expect([400, 422, 403]).toContain(r.status);

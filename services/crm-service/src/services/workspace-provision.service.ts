@@ -18,6 +18,7 @@
  */
 
 import type { CrmPrisma } from '../prisma.js';
+import { computeBlindIndex } from '@nexus/security';
 import { createPipelinesService } from './pipelines.service.js';
 
 /** Tag every seeded record carries. Well-known, greppable, safe to filter on. */
@@ -153,9 +154,10 @@ export function createWorkspaceProvisionService(prisma: CrmPrisma) {
     for (const contact of spec.samples?.contacts ?? []) {
       const accountId = accountIds[contact.accountIndex];
       if (!accountId) continue;
-      const found = contact.email
+      const emailHash = contact.email ? computeBlindIndex(contact.email) : null;
+      const found = emailHash
         ? await prisma.contact.findFirst({
-            where: { tenantId, email: contact.email, tags: { has: SAMPLE_TAG } },
+            where: { tenantId, emailHash, tags: { has: SAMPLE_TAG } },
             select: { id: true },
           })
         : null;
@@ -168,6 +170,7 @@ export function createWorkspaceProvisionService(prisma: CrmPrisma) {
             firstName: contact.firstName,
             lastName: contact.lastName,
             email: contact.email,
+            emailHash,
             tags: [SAMPLE_TAG],
           },
         });

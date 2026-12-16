@@ -193,7 +193,7 @@ async function runQuoteFsm(
         }>({
           service: 'finance-service',
           baseUrl: process.env.FINANCE_SERVICE_URL,
-          path: '/internal/revenue/products',
+          path: '/api/v1/internal/revenue/products',
           tenantId: conversation.tenantId,
           query: { search: message, limit: 5 },
         });

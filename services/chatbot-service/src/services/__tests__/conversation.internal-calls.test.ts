@@ -55,7 +55,7 @@ function installFetch(opts: { productsStatus?: number } = {}): Call[] {
       if (url.includes('/api/v1/internal/contacts/lookup')) {
         return jsonResponse(200, { success: true, data: { id: 'contact-1', email: 'visitor@example.com' } });
       }
-      if (url.includes('/internal/revenue/products')) {
+      if (url.includes('/api/v1/internal/revenue/products')) {
         const status = opts.productsStatus ?? 200;
         if (status >= 400) return jsonResponse(status, { success: false, error: { code: 'BOOM' } });
         return jsonResponse(200, {
@@ -137,13 +137,9 @@ describe('chatbot outbound calls go through the internal API', () => {
     );
 
     expect(result.newState).toBe('QUOTE_BUILDING');
-    const search = calls.find((c) => c.url.includes('/internal/revenue/products'));
+    const search = calls.find((c) => c.url.includes('/api/v1/internal/revenue/products'));
     expect(search?.url).toContain('search=widget');
-    // finance-service mounts its internal revenue routes without the /api/v1
-    // prefix (see registerInternalRevenueRoutes), so the path must be the bare
-    // /internal/revenue/... one; with /api/v1 in front this call 404s.
-    expect(search?.url).toContain('/internal/revenue/products');
-    expect(search?.url).not.toContain('/api/v1/internal/revenue');
+    expect(new URL(search!.url).pathname).toBe('/api/v1/internal/revenue/products');
     expect(search?.headers['x-service-token']).toBe(SERVICE_TOKEN);
     noAuthorizationHeader(calls);
   });

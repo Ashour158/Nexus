@@ -1,0 +1,207 @@
+import type { DatabaseSync as NativeDatabase } from 'node:sqlite';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SyncError, operationKey, versionChanged, type Capture, type QueueItem } from './model';
+import { openQueue, type Database } from './queue';
+import { crmSender } from './transport';
+
+// Vite 5 strips the node: prefix from newer builtins during resolution.
+const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
+const scope = { tenantId: 'workspace-a', userId: 'seller' };
+const note: Capture = { id: 'n1', entity: 'deal', entityId: 'deal1', createdAt: 100, kind: 'note', text: 'Reviewed pricing' };
+const photo: Capture = {
+  ...note, id: 'm2', kind: 'photo', fileSize: 3, mimeType: 'image/jpeg', uri: 'file:///docs/field-captures/m2.jpg',
+};
+const connection = { baseUrl: 'https://crm.example.test', token: 'test-only' };
+const dbs: NativeDatabase[] = [];
+afterEach(() => { for (const db of dbs.splice(0)) db.close(); });
+
+async function setup() {
+  const native = new DatabaseSync(':memory:');
+  dbs.push(native);
+  const db: Database = {
+    async execAsync(sql) { native.exec(sql); },
+    async runAsync(sql, ...args) { return { changes: Number(native.prepare(sql).run(...args).changes) }; },
+    async getFirstAsync<T>(sql: string, ...args: (number | string | null)[]) {
+      return (native.prepare(sql).get(...args) ?? null) as T | null;
+    },
+    async getAllAsync<T>(sql: string, ...args: (number | string | null)[]) {
+      return native.prepare(sql).all(...args) as T[];
+    },
+  };
+  let time = 1000;
+  const cleanup = vi.fn(async (_item: Capture) => {});
+  const reopen = () => openQueue(db, cleanup, () => time);
+  return { queue: await reopen(), reopen, advance: (ms: number) => { time += ms; }, cleanup };
+}
+const ok = (data: unknown) => new Response(JSON.stringify({ success: true, data }));
+const transport = (mock: (url: string, init: RequestInit) => Response | Promise<Response>) =>
+  crmSender(connection, async () => 'YWJj', async (url, init) => mock(String(url), init!));
+
+describe('durable capture queue on SQLite', () => {
+  it('deduplicates a local ID, drains by time then ID and isolates workspace and user', async () => {
+    const { queue, reopen } = await setup();
+    const user = { ...scope, userId: 'other' };
+    const tenant = { ...scope, tenantId: 'other' };
+    await queue.enqueue(scope, note);
+    const duplicate = { ...note, secret: 'must not persist' };
+    await queue.enqueue(scope, duplicate);
+    expect((await queue.listQueue(scope))[0]).not.toHaveProperty('secret');
+    await expect(queue.enqueue(scope, { ...note, text: 'different' })).rejects.toThrow('already');
+    await queue.enqueue(user, note);
+    await queue.enqueue(tenant, note);
+    await queue.enqueue(scope, { ...note, id: 'a' });
+    await queue.enqueue(scope, { ...note, id: 'z', createdAt: 1 });
+    const sent: string[] = [];
+    const reopened = await reopen();
+    await reopened.sync(scope, async (_s, item) => { sent.push(item.id); return item.id; });
+    expect(sent).toEqual(['z', 'a', 'n1']);
+    expect((await queue.listQueue(user))[0].status).toBe('queued');
+    expect((await queue.listQueue(tenant))[0].status).toBe('queued');
+    expect((await queue.listQueue(scope)).every(r => r.status === 'synced')).toBe(true);
+    await expect(queue.retry(user, 'z')).rejects.toThrow();
+  });
+
+  it('serializes concurrent claims and fences an expired sender after a crash', async () => {
+    const { queue, advance, reopen } = await setup();
+    const other = await reopen();
+    await queue.enqueue(scope, note);
+    let release!: () => void;
+    let started!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const ready = new Promise<void>(resolve => { started = resolve; });
+    const first = queue.sync(scope, async () => { started(); await wait; return 'stale'; });
+    await ready;
+    const write = vi.fn(async () => 'current');
+    expect((await other.sync(scope, write)).synced).toBe(0);
+    advance(121000);
+    await other.sync(scope, write);
+    release();
+    await first;
+    expect(write).toHaveBeenCalledTimes(1);
+    expect((await queue.listQueue(scope))[0].remoteId).toBe('current');
+  });
+
+  it('persists backoff and honors Retry-After without spending attempts offline between runs', async () => {
+    const { queue, advance } = await setup();
+    await queue.enqueue(scope, note);
+    const throttled = transport(() => new Response('', { status: 429, headers: { 'Retry-After': '90' } }));
+    await queue.sync(scope, throttled);
+    const write = vi.fn(async () => 'note-id');
+    advance(89999);
+    await queue.sync(scope, write);
+    expect(write).not.toHaveBeenCalled();
+    expect((await queue.listQueue(scope))[0]).toMatchObject({ attempts: 1, nextAttemptAt: 91000 });
+    advance(1);
+    expect((await queue.sync(scope, write)).synced).toBe(1);
+  });
+
+  it('retains failed media, retries cleanup after a crash and only discards on explicit choice', async () => {
+    const { queue, cleanup } = await setup();
+    await queue.enqueue(scope, photo);
+    await queue.sync(scope, async () => { throw new SyncError('Access denied', 'failed'); });
+    expect(cleanup).not.toHaveBeenCalled();
+    await queue.retry(scope, photo.id);
+    cleanup.mockRejectedValueOnce(new Error('busy'));
+    await queue.resolveConflict(scope, photo.id, 'use-server');
+    const send = vi.fn(async () => 'x');
+    await queue.sync(scope, send);
+    expect(cleanup).toHaveBeenCalledTimes(2);
+    expect(send).not.toHaveBeenCalled();
+    expect((await queue.listQueue(scope))[0].status).toBe('discarded');
+  });
+});
+
+describe('CRM reconciliation', () => {
+  it('requires review of each new parent version before appending a note', async () => {
+    expect(versionChanged('2026-05-01T10:00:00+01:00', '2026-05-01T09:00:00Z')).toBe(false);
+    const { queue } = await setup();
+    await queue.enqueue(scope, { ...note, baseUpdatedAt: '2026-01-01T00:00:00Z' });
+    let day = 2;
+    const writes: RequestInit[] = [];
+    const send = transport((_url, init) => {
+      if (init.method === 'GET') return ok({ id: 'deal1', updatedAt: '2026-01-0' + day + 'T00:00:00Z' });
+      writes.push(init);
+      return ok({ id: 'remote' });
+    });
+    for (; day <= 3; day++) {
+      expect((await queue.sync(scope, send)).conflicts).toBe(1);
+      await queue.resolveConflict(scope, note.id, 'keep-local');
+    }
+    day = 3;
+    await queue.sync(scope, send);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].credentials).toBe('omit');
+    expect(writes[0].headers).toMatchObject({ 'Idempotency-Key': operationKey(note, 'note') });
+    expect(JSON.parse(String(writes[0].body))).toMatchObject({ dealId: 'deal1' });
+  });
+
+  it('recovers a committed note after response loss using the marker and all pages', async () => {
+    const { queue, advance } = await setup();
+    await queue.enqueue(scope, note);
+    const writes: string[] = [];
+    const send = transport((url, init) => {
+      if (url.endsWith('/deals/deal1')) return ok({ id: 'deal1' });
+      if (init.method === 'POST') {
+        writes.push(JSON.parse(String(init.body)).content);
+        throw Error('timed out after commit');
+      }
+      if (url.includes('page=1')) return ok({ data: [], hasNextPage: true });
+      return ok({ data: [{ id: 'record', content: writes[0], authorId: scope.userId, dealId: note.entityId }], hasNextPage: false });
+    });
+    await queue.sync(scope, send);
+    advance(16000);
+    await queue.sync(scope, send);
+    expect(writes).toHaveLength(1);
+    expect((await queue.listQueue(scope))[0]).toMatchObject({ status: 'synced', remoteId: 'record' });
+  });
+
+  it('blocks a blind second create when a previous write cannot be verified', async () => {
+    const { queue, advance } = await setup();
+    await queue.enqueue(scope, note);
+    const write = vi.fn(() => new Response('', { status: 500 }));
+    const send = transport((url, init) => init.method === 'POST' ? write() :
+      url.endsWith('/deals/deal1') ? ok({ id: 'deal1' }) : ok({ data: [], hasNextPage: false }));
+    await queue.sync(scope, send);
+    advance(16000);
+    expect((await queue.sync(scope, send)).conflicts).toBe(1);
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['photo', 'voice'] as const)('resumes %s captions without sending the file twice', async kind => {
+    const { queue, cleanup } = await setup();
+    await queue.enqueue(scope, kind === 'photo' ? photo : { ...photo, kind, mimeType: 'audio/mp4', uri: 'file:///docs/field-captures/m2.m4a' });
+    const files: object[] = [];
+    let blocked = true;
+    const send = transport((url, init) => {
+      if (init.method === 'GET') return ok({ id: 'deal1' });
+      if (url.endsWith('/attachments')) {
+        files.push(JSON.parse(String(init.body)));
+        return ok({ id: 'attachment' });
+      }
+      return blocked ? new Response('', { status: 403 }) : ok({ id: 'caption' });
+    });
+    await queue.sync(scope, send);
+    expect(cleanup).not.toHaveBeenCalled();
+    blocked = false;
+    await queue.retry(scope, photo.id);
+    await queue.sync(scope, send);
+    expect(files).toEqual([expect.objectContaining({ contentBase64: 'YWJj', fileSize: 3 })]);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect((await queue.listQueue(scope))[0].remoteId).toBe('attachment');
+  });
+
+  it('records a completed meeting and preserves visit time and marker', async () => {
+    const { queue } = await setup();
+    await queue.enqueue(scope, { ...note, kind: 'visit' });
+    const calls: { url: string; data: unknown }[] = [];
+    await queue.sync(scope, transport((url, init) => {
+      if (init.method === 'GET') return ok({ id: 'deal1' });
+      calls.push({ url, data: JSON.parse(String(init.body)) });
+      return ok({ id: 'meeting' });
+    }));
+    expect(calls[0]).toMatchObject({ data: { type: 'MEETING', ownerId: scope.userId, dealId: note.entityId,
+      customFields: { fieldCaptureId: note.id }, startDate: new Date(note.createdAt).toISOString() } });
+    expect(calls[1].url).toMatch(/activities\/meeting\/complete$/);
+    expect((await queue.listQueue(scope))[0]).toMatchObject<Partial<QueueItem>>({ remoteId: 'meeting', status: 'synced' });
+  });
+});

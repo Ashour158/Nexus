@@ -1093,6 +1093,95 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
   }
 
   /**
+   * The minimum a person needs to decide "same person or not", for the
+   * create-time warning: a name and one contact point. Nothing else, and the
+   * limits are deliberate.
+   *
+   * WHY IT LIVES HERE. The warning used to be fed by
+   * GET /contacts/duplicates/check, which returned whole records, so the client
+   * could name the match. That route is gone (it was ungated); the surviving
+   * POST returns { recordId, score, ruleId, ruleName }, which is a puzzle rather
+   * than a warning: a user cannot tell whether "3 possible duplicates" is the
+   * same person without being shown who it is.
+   *
+   * THE RULE, in one line: the name, plus the one thing that distinguishes this
+   * record from its namesake, and never anything that lets the response be read
+   * as a record. For a person that is a name and the contact point the rule
+   * matched on. For a deal it is the name, the amount and the stage, because two
+   * deals called "Acme renewal" are distinguishable only by what they are worth
+   * and where they are, and a warning that shows the same name twice is a
+   * warning the user cannot act on.
+   *
+   * WHAT IT MUST NEVER CARRY: no owner, no timestamps, no ids beyond the
+   * recordId the link needs, no notes, no custom fields. This is a recognition
+   * aid, not a second record page, and it must not become a way to read a record
+   * the caller was refused. The caller's own read filter decides which matches
+   * survive; this projection is only ever built for records that already passed
+   * it, so a hidden record contributes its existence to hasUnreadableMatches and
+   * no display field of it appears anywhere in the response.
+   */
+  function displayFor(
+    module: DedupModule,
+    rec: Record<string, unknown>,
+    matchedFields: readonly string[]
+  ): { name: string | null; detail: string | null } {
+    const str = (key: string): string | null => {
+      const value = rec[key];
+      return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
+    };
+
+    // Whichever contact point the rule actually matched on, so the warning shows
+    // the value the user can recognise: a phone match shows the phone even when
+    // the record also has an email.
+    const CONTACT_FIELDS = ['email', 'phone', 'mobile'];
+    const matched = CONTACT_FIELDS.find((f) => matchedFields.includes(f));
+    const detail = (matched ? str(matched) : null) ?? str('email') ?? str('phone');
+
+    if (module === 'account' || module === 'deal') {
+      return { name: str('name'), detail };
+    }
+
+    const name = [str('firstName'), str('lastName')].filter(Boolean).join(' ') || null;
+    return { name, detail };
+  }
+
+  /**
+   * What a deal is worth and where it is, formatted the way the record page
+   * shows them: the amount through the same Intl options the web formatter uses
+   * (apps/web/src/lib/format.ts formatCurrency: en-US, the record's own currency,
+   * no minimum fraction digits, at most two) and the stage by name.
+   *
+   * Mirrored rather than imported because the web formatter lives in the web
+   * app's package. If that formatter's options change, this follows; the two must
+   * not drift into showing the same deal two different ways.
+   */
+  function dealDetail(rec: Record<string, unknown>, stageNames: Map<string, string>): string | null {
+    const rawAmount = rec.amount;
+    const amount = rawAmount == null ? null : Number(String(rawAmount));
+    const currency = typeof rec.currency === 'string' && rec.currency.trim() !== '' ? rec.currency.trim() : 'USD';
+
+    let money: string | null = null;
+    if (amount !== null && Number.isFinite(amount)) {
+      try {
+        money = new Intl.NumberFormat('en-US', {
+          style: 'currency',
+          currency,
+          minimumFractionDigits: 0,
+          maximumFractionDigits: 2,
+        }).format(amount);
+      } catch {
+        // An unknown currency code must not blank the warning.
+        money = `${amount} ${currency}`;
+      }
+    }
+
+    const stageId = typeof rec.stageId === 'string' ? rec.stageId : null;
+    const stage = stageId ? stageNames.get(stageId) ?? null : null;
+
+    return [money, stage].filter(Boolean).join(' · ') || null;
+  }
+
+  /**
    * Create-time duplicate warn: returns the records that a module's active rules
    * consider a potential match for `recordData` (best score per record). Does not
    * persist — callers use it to warn before inserting a new record.
@@ -1107,7 +1196,15 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
     const rules = await p.duplicateRule.findMany({ where: { tenantId, module, isActive: true } }) as Array<{
       id: string; name: string; matchFields: string[]; matchType: string; threshold: number | null;
     }>;
-    if (rules.length === 0) return [] as Array<{ recordId: string; score: number; ruleId: string; ruleName: string }>;
+    if (rules.length === 0) {
+      return [] as Array<{
+        recordId: string;
+        score: number;
+        ruleId: string;
+        ruleName: string;
+        display: { name: string | null; detail: string | null };
+      }>;
+    }
 
     const excludeId = typeof recordData.id === 'string' ? recordData.id : undefined;
     const records = await p[cfg.model].findMany({
@@ -1117,19 +1214,70 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
       orderBy: { createdAt: 'desc' },
     }) as Array<Record<string, unknown> & { id: string }>;
 
-    const best = new Map<string, { recordId: string; score: number; ruleId: string; ruleName: string }>();
+    const best = new Map<
+      string,
+      {
+        recordId: string;
+        score: number;
+        ruleId: string;
+        ruleName: string;
+        display: { name: string | null; detail: string | null };
+      }
+    >();
+    // Kept so the deal pass below can read amount and stageId without a second
+    // query for the records it already scored.
+    const matchedRec = new Map<string, Record<string, unknown>>();
+
     for (const rec of records) {
       for (const rule of rules) {
         const m = ruleMatch(rule, recordData, rec);
         if (m) {
           const prev = best.get(rec.id);
           if (!prev || m.score > prev.score) {
-            best.set(rec.id, { recordId: rec.id, score: m.score, ruleId: rule.id, ruleName: rule.name });
+            best.set(rec.id, {
+              recordId: rec.id,
+              score: m.score,
+              ruleId: rule.id,
+              ruleName: rule.name,
+              // Named so the warning is usable; see displayFor's note on limits.
+              display: displayFor(module, rec, rule.matchFields),
+            });
+            matchedRec.set(rec.id, rec);
           }
         }
       }
     }
-    return [...best.values()].sort((x, y) => y.score - x.score);
+    const matches = [...best.values()].sort((x, y) => y.score - x.score);
+
+    // Deals carry no contact point, so their detail is amount and stage. Stage
+    // names are resolved in one query for the matches only, not for the page of
+    // records that was scored.
+    if (module === 'deal' && matches.length > 0) {
+      const stageIds = [
+        ...new Set(
+          matches
+            .map((m) => matchedRec.get(m.recordId)?.stageId)
+            .filter((id): id is string => typeof id === 'string' && id !== '')
+        ),
+      ];
+      const stages = stageIds.length
+        ? (await p.stage.findMany({
+            where: { id: { in: stageIds }, tenantId },
+            select: { id: true, name: true },
+          })) as Array<{ id: string; name: string }>
+        : [];
+      const stageNames = new Map(stages.map((s) => [s.id, s.name]));
+
+      return matches.map((m) => ({
+        ...m,
+        display: {
+          ...m.display,
+          detail: dealDetail(matchedRec.get(m.recordId) ?? {}, stageNames),
+        },
+      }));
+    }
+
+    return matches;
   }
 
   /**

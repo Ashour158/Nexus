@@ -5,6 +5,7 @@ import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-
 import type { CrmPrisma } from '../prisma.js';
 import type { createDedupService } from '../services/dedup.service.js';
 import { DEDUP_MODULES, type DedupModule } from '../services/dedup.service.js';
+import { filterReadableRecords } from '../lib/sharing.js';
 
 type DedupService = ReturnType<typeof createDedupService>;
 
@@ -14,6 +15,9 @@ const IdParam = z.object({ id: z.string().cuid() });
 // Per-module permission map for the dynamic surfaces (`/duplicates`,
 // `/duplicates/check`, `/:module/merge`). READ gates surfacing/checking; DELETE
 // gates the destructive merge (parity with the existing `/deals/merge` gate).
+/** Modules whose model carries a territoryId column; contact and activity do not. */
+const TERRITORY_MODULES = new Set<DedupModule>(['lead', 'deal', 'account']);
+
 const MODULE_PERMS: Record<DedupModule, { READ: string; DELETE: string }> = {
   lead: { READ: PERMISSIONS.LEADS.READ, DELETE: PERMISSIONS.LEADS.DELETE },
   contact: { READ: PERMISSIONS.CONTACTS.READ, DELETE: PERMISSIONS.CONTACTS.DELETE },
@@ -191,8 +195,43 @@ export async function registerDuplicateRulesRoutes(
           const parsed = CheckBody.safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
-          const matches = await dedupService.checkRecord(jwt.tenantId, parsed.data.module, parsed.data.recordData);
-          return reply.send({ success: true, data: { module: parsed.data.module, isDuplicate: matches.length > 0, matches } });
+          const { module, recordData } = parsed.data;
+          const matches = await dedupService.checkRecord(jwt.tenantId, module, recordData);
+
+          // The module permission above stops a caller who may not read this
+          // module at all. It does not stop a permitted caller from learning the
+          // ids of records that record-level sharing says are private to someone
+          // else, so the matches are bounded to the caller's readable records.
+          // FAIL-CLOSED: filterReadableRecords throws if access cannot be
+          // resolved, so the request fails rather than returning every match.
+          const ids = matches.map((match) => match.recordId);
+          // Contact and Activity have no territoryId column (prisma/schema.prisma),
+          // so the select is per module: asking Prisma for a column the model does
+          // not have is a validation error, not an empty result.
+          const accessSelect = TERRITORY_MODULES.has(module)
+            ? { id: true, ownerId: true, territoryId: true }
+            : { id: true, ownerId: true };
+          const rows = ids.length === 0
+            ? []
+            : (await p[module].findMany({
+                where: { tenantId: jwt.tenantId, id: { in: ids } },
+                select: accessSelect,
+              })) as Array<{ id: string; ownerId: string | null; territoryId?: string | null }>;
+          const readable = await filterReadableRecords(prisma, jwt.tenantId, jwt, module, rows);
+          const readableIds = new Set(readable.map((row) => row.id));
+          const visible = matches.filter((match) => readableIds.has(match.recordId));
+
+          return reply.send({
+            success: true,
+            data: {
+              module,
+              isDuplicate: matches.length > 0,
+              matches: visible,
+              // A bare boolean on purpose: no id, no name, no email, no count.
+              // "A match exists that you cannot see" is all this may ever say.
+              hasUnreadableMatches: visible.length < matches.length,
+            },
+          });
         }
       );
 

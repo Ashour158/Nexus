@@ -13,9 +13,7 @@ import type { FinanceGateway } from '../services/finance-gateway.js';
  *
  * Two things are being proven here. First, that a scoped token — not a user
  * session — is what opens this surface, and that the scope list is enforced per
- * route. Second, that the routes which would send a document or move money stop
- * at a human: they answer 202 with a pending-approval record and the finance
- * gateway is never called.
+ * route. Legacy draft-only grants cannot authorize outbound actions.
  */
 
 function fakeGateway() {
@@ -264,35 +262,11 @@ describe('writes', () => {
   });
 });
 
-describe('the stop point', () => {
-  it('answers a quote send with 202 pending approval and touches nothing', async () => {
-    const { app, token, calls } = await harness(['quotes:write']);
-    const res = await app.inject({
-      method: 'POST',
-      url: '/ext/quotes/q1/send',
-      headers: auth(token),
-    });
-    expect(res.statusCode).toBe(202);
-    const body = res.json();
-    expect(body.status).toBe('PENDING_HUMAN_APPROVAL');
-    expect(body.data.action).toBe('quote.send');
-    expect(body.data.entityId).toBe('q1');
-    expect(body.data.humanActionRequired).toContain('A person must review and send');
-    expect(body.data.reasons.join(' ')).toContain('never executed by a token');
-    expect(calls).toHaveLength(0);
-    await app.close();
-  });
-
-  it('answers an invoice capture with 202 pending approval and moves no money', async () => {
-    const { app, token, calls } = await harness(['invoices:write']);
-    const res = await app.inject({
-      method: 'POST',
-      url: '/ext/invoices/inv1/capture',
-      headers: auth(token),
-    });
-    expect(res.statusCode).toBe(202);
-    expect(res.json().data.action).toBe('invoice.payment.capture');
-    expect(res.json().data.humanActionRequired).toContain('payment rights');
+describe('draft-only grants', () => {
+  it.each([['quotes','send'],['invoices','capture']])('does not elevate old %s write grants', async (resource, action) => {
+    const { app, token, calls } = await harness([resource + ':write']);
+    const response = await app.inject({ method: 'POST', url: '/ext/' + resource + '/q1/' + action, headers: auth(token) });
+    expect(response.statusCode).toBe(403);
     expect(calls).toHaveLength(0);
     await app.close();
   });

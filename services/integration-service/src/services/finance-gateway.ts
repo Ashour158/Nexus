@@ -1,14 +1,6 @@
-import { ServiceUnavailableError, ValidationError } from '@nexus/service-utils';
+import { currentInternalServiceToken, ServiceUnavailableError, ValidationError } from '@nexus/service-utils';
 
-/**
- * The only door between the external API and the finance service.
- *
- * The interface is deliberately smaller than finance's own API: there is no
- * `sendQuote`, no `capturePayment`, no `refund`. Not "we don't call it" — it is
- * not expressible. An integration can create drafts and read state; sending to a
- * customer and moving money happen in a human session, and this port gives an
- * external token no way to reach them.
- */
+/** Legacy reads and draft creation. The v1 approvals bridge handles outbound actions. */
 
 export interface FinanceGateway {
   listQuotes(tenantId: string, opts: { limit: number; status?: string }): Promise<unknown>;
@@ -35,7 +27,6 @@ interface FinanceEnvelope {
 
 export function createHttpFinanceGateway(opts: HttpFinanceGatewayOptions = {}): FinanceGateway {
   const baseUrl = (opts.baseUrl ?? process.env.FINANCE_SERVICE_URL ?? 'http://localhost:3002').replace(/\/$/, '');
-  const serviceToken = opts.serviceToken ?? process.env.INTERNAL_SERVICE_TOKEN ?? '';
   const doFetch = opts.fetchImpl ?? fetch;
   const timeoutMs = opts.timeoutMs ?? 5000;
 
@@ -44,6 +35,7 @@ export function createHttpFinanceGateway(opts: HttpFinanceGatewayOptions = {}): 
     path: string,
     ctx: { tenantId: string; tokenId: string; idempotencyKey?: string; body?: unknown }
   ): Promise<FinanceEnvelope | null> {
+    const serviceToken = opts.serviceToken ?? currentInternalServiceToken();
     if (!serviceToken) {
       throw new ServiceUnavailableError(
         'finance-service (INTERNAL_SERVICE_TOKEN is not configured)'

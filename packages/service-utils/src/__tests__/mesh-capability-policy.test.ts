@@ -94,7 +94,7 @@ describe('every internal route in the tree has a policy entry', () => {
     const routes: Array<{ service: string; method: string; path: string; file: string }> = [];
     for (const file of files) {
       const source = readFileSync(file, 'utf8');
-      const service = file.slice(root.length + 1).split('/')[1]!;
+      const service = file.slice(root.length + 1).replaceAll('\\', '/').split('/')[1]!;
       registration.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = registration.exec(source))) {

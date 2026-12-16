@@ -1,3 +1,4 @@
+import { usageGuard } from '@nexus/service-utils';
 /**
  * Environment promotion, against a real Postgres.
  *
@@ -13,7 +14,7 @@
  * They need METADATA_DATABASE_URL. Without it they skip, so a CI job with no
  * database still passes instead of pretending to have tested this.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { vi, describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { createMetadataPrisma } from '../prisma.js';
 import { runInTenantScope } from '@nexus/service-utils';
 import {
@@ -37,6 +38,7 @@ let db: PromotionPrisma;
 let tenantId: string;
 
 beforeAll(() => {
+    vi.spyOn(usageGuard, 'check').mockResolvedValue({ allowed: true, limit: 5, used: 1, replay: false, warning: false });
   if (!hasDb) return;
   prisma = createMetadataPrisma();
   db = prisma as unknown as PromotionPrisma;

@@ -1,3 +1,4 @@
+import { usageGuard, currentTenantScope } from '@nexus/service-utils';
 import type { FastifyBaseLogger } from 'fastify';
 import { createHttpClient } from '@nexus/service-utils';
 
@@ -100,6 +101,8 @@ export function createWhatsAppChannel(log: FastifyBaseLogger): WhatsAppChannel {
           throw new Error(`Unsupported WhatsApp message type: ${(msg as WhatsAppMessage).type}`);
       }
 
+      const tenantId = currentTenantScope()?.tenantId;
+      await usageGuard.check(tenantId ?? '', 'whatsapp_conversations', phoneNumberId + ':' + msg.to.replace(/\D/g, ''));
       const result = await client.post<{ messages?: Array<{ id: string }> }>('/messages', payload);
       const messageId = result.messages?.[0]?.id ?? 'unknown';
       log.info({ to: msg.to, messageId }, 'WhatsApp message sent');

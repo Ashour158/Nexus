@@ -462,6 +462,13 @@ export function createInvoicesService(
       }
 
       const { payment } = await prisma.$transaction(async (tx) => {
+        if (data.gateway === 'PUBLIC_API') {
+          await tx.$queryRaw`SELECT id FROM "Invoice" WHERE "tenantId"=${tenantId} AND id=${invoiceId} FOR UPDATE`;
+          const current = await tx.invoice.findFirstOrThrow({ where: { tenantId, id: invoiceId } });
+          const due = new Decimal(current.total.toString()).minus(current.paidAmount?.toString() ?? 0);
+          if (!['SENT', 'OVERDUE', 'PARTIAL'].includes(current.status) || current.currency !== data.currency ||
+              due.lt(data.amount)) throw new BusinessRuleError('Capture exceeds the outstanding invoice balance');
+        }
         // Idempotency: a retried request carrying the same external payment
         // reference must not record a SECOND payment (transport retries, a
         // double-clicked "mark paid"). If a prior COMPLETED payment already

@@ -1,3 +1,5 @@
+import { usageGuard } from '@nexus/service-utils';
+import { randomUUID } from 'node:crypto';
 import { NotFoundError } from '@nexus/service-utils';
 import type { WorkflowPrisma } from '../prisma.js';
 import { WorkflowExecutor } from '../engine/executor.js';
@@ -25,6 +27,7 @@ export function createExecutionsService(prisma: WorkflowPrisma, producer: NexusP
       triggerPayload: Record<string, unknown>,
       options: CreateExecutionOptions = {}
     ) {
+      await usageGuard.check(tenantId, 'workflow_runs', workflowId + ':' + (options.triggerEventId?.trim() || randomUUID()));
       return prisma.workflowExecution.create({
         data: {
           tenantId,
@@ -71,6 +74,7 @@ export function createExecutionsService(prisma: WorkflowPrisma, producer: NexusP
       // No event id means no identity to dedupe on (the framework falls back to
       // the Kafka offset, which the handler does not receive). Create as before
       // rather than drop the trigger; the caller logs the gap.
+      await usageGuard.check(tenantId, 'workflow_runs', workflowId + ':' + (triggerEventId || randomUUID()));
       if (triggerEventId.length === 0) {
         return prisma.workflowExecution.create({
           data: {

@@ -1,0 +1,126 @@
+import { readImportCsv as readCsv } from '@nexus/validation';
+export { readCsv };
+
+export const targets = {
+  contacts: ['firstName', 'lastName', 'email', 'phone', 'accountId'],
+  deals: ['name', 'accountId', 'amount', 'currency', 'expectedCloseDate', 'probability', 'pipelineId', 'stageId'],
+  accounts: ['name', 'website', 'industry', 'phone'],
+};
+export type EntityType = keyof typeof targets;
+export type ImportJob = {
+  status: 'PENDING' | 'PROCESSING' | 'FAILED' | 'COMPLETED';
+  totalRows: number;
+  imported: number;
+  failed: number;
+  errors: { row: number; error: string }[];
+};
+
+export function mappingError(entity: EntityType, fields: string[]) {
+  const names = fields.filter(Boolean);
+  if (entity === 'deals' && names.includes('pipelineId') !== names.includes('stageId')) return 'Map both pipelineId and stageId, or skip both.';
+  const required = entity === 'deals' ? ['name', 'accountId', 'amount', 'currency'] : entity === 'contacts' ? ['lastName', 'firstName', 'accountId'] : ['name'];
+  if (names.some(field => !targets[entity].includes(field))) return 'Unsupported destination field.';
+  const missing = required.filter(field => !names.includes(field));
+  if (missing.length) return 'Map ' + missing.join(', ') + ' to continue.';
+  if (new Set(names).size !== names.length) return 'Choose each destination field only once.';
+  return '';
+}
+
+export function suggestTarget(entity: EntityType, header: string) {
+  const key = header.toLowerCase().replace(/[\s_-]/g, '');
+  const exact = targets[entity].find(name => name.toLowerCase() === key);
+  if (exact) return exact;
+  if (entity === 'deals') {
+    if (['opportunity', 'opportunityname', 'deal', 'dealname'].includes(key)) return 'name';
+    if (['value', 'dealvalue', 'contractvalue'].includes(key)) return 'amount';
+    if (['closedate', 'expectedclose'].includes(key)) return 'expectedCloseDate';
+  }
+  if (entity === 'accounts' && ['company', 'companyname', 'account', 'accountname'].includes(key)) return 'name';
+  return '';
+}
+
+export function importState(job: ImportJob) {
+  if (job.status === 'FAILED' || (job.status === 'COMPLETED' && !job.imported)) return 'failed';
+  if (job.status !== 'COMPLETED') return 'running';
+  return job.failed || job.imported !== job.totalRows ? 'partial' : 'complete';
+}
+
+export function rejectedCsv(file: ReturnType<typeof readCsv>, job: ImportJob) {
+  const indices = new Set(job.errors.map(e => e.row - 2));
+  const rejected = file.rows.filter((_, i) => indices.has(i));
+  if (rejected.length !== job.failed || !rejected.length) return null;
+  return spreadsheetCsv([file.headers, ...rejected]);
+}
+
+function spreadsheetCsv(rows: string[][]) {
+  return rows.map(row => row.map(cell => {
+    const safe = /^\s*[=+@-]/.test(cell) ? "'" + cell : cell;
+    return '"' + safe.replaceAll('"', '""') + '"';
+  }).join(',')).join('\r\n');
+}
+
+
+/** Keep the exported file spreadsheet-safe. Undo only the protective quote on a
+ * mapped international phone before preview and upload, never on formulas. */
+export function restorePhones(file: ReturnType<typeof readCsv>, fields: string[]) {
+  const phone = fields.indexOf('phone');
+  if (phone < 0) return file;
+  let changed = false;
+  const rows = file.rows.map(row => {
+    const value = row[phone] ?? '';
+    if (!/^'\+[0-9][0-9 ().-]*$/.test(value)) return row;
+    changed = true;
+    const copy = [...row];
+    copy[phone] = value.slice(1);
+    return copy;
+  });
+  return changed ? { headers: file.headers, rows } : file;
+}
+
+// For transport to the import API only. Downloaded files use spreadsheetCsv.
+export function uploadCsv(file: ReturnType<typeof readCsv>) {
+  return [file.headers, ...file.rows].map(row => row.map(cell =>
+    '"' + cell.replaceAll('"', '""') + '"'
+  ).join(',')).join('\r\n');
+}
+
+export type AccountRef = { id: string; name?: string | null; website?: string | null };
+
+export async function accountDirectory(
+  fetchPage: (page: number) => Promise<{ data: AccountRef[]; totalPages: number }>
+) {
+  const companies = new Map<string, string[]>();
+  for (let page = 1; ; page++) {
+    const result = await fetchPage(page);
+    if (!Array.isArray(result?.data) || !Number.isInteger(result.totalPages)) {
+      throw new Error('Could not load the full company list. Try again.');
+    }
+    for (const company of result.data) {
+      if (company.id) companies.set(company.id, [company.name ?? '', company.website ?? '', company.id]);
+    }
+    if (page >= result.totalPages) break;
+    if (!result.data.length) throw new Error('Company list changed. Try again.');
+  }
+  if (!companies.size) throw new Error('No companies found. Import accounts first or check your access.');
+  return spreadsheetCsv([['Company', 'Website', 'accountId'], ...companies.values()]);
+}
+
+export const starters = [
+  { label: 'B2B SaaS', deal: 'Annual platform subscription', account: 'Northwind Software', industry: 'Technology', amount: '24000.00' },
+  { label: 'Industrial / Distribution', deal: 'Warehouse equipment order', account: 'Atlas Distribution', industry: 'Manufacturing', amount: '87500.00' },
+  { label: 'Professional Services', deal: 'Advisory engagement', account: 'Cedar Advisory', industry: 'Consulting', amount: '12000.00' },
+];
+
+export function starterCsv(entity: EntityType, example: typeof starters[number]) {
+  const accountId = 'REPLACE_WITH_ACCOUNT_ID';
+  if (entity === 'accounts') return spreadsheetCsv([
+    ['name', 'industry', 'website'], [example.account, example.industry, 'https://example.test'],
+  ]);
+  if (entity === 'contacts') return spreadsheetCsv([
+    ['firstName', 'lastName', 'email', 'accountId'], ['Alex', example.industry, 'buyer@example.test', accountId],
+  ]);
+  return spreadsheetCsv([
+    ['name', 'accountId', 'amount', 'currency', 'expectedCloseDate', 'probability'],
+    [example.deal, accountId, example.amount, 'USD', '2027-12-01', '50'],
+  ]);
+}

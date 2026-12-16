@@ -83,6 +83,7 @@ interface HookableApp {
 export interface BodyGuardOptions {
   /** Paths that legitimately accept non-JSON bodies (multipart uploads, webhooks). */
   skipPrefixes?: string[];
+  oauthTokenForm?: boolean;
   logger?: BodyGuardLogger;
 }
 
@@ -107,7 +108,8 @@ export function registerBodyGuards(app: HookableApp, options: BodyGuardOptions =
     if (skipPrefixes.some((prefix) => path.startsWith(prefix))) return;
 
     const contentType = String(request.headers?.['content-type'] ?? '').toLowerCase();
-    if (contentType.startsWith('application/x-www-form-urlencoded')) {
+    const oauthForm = options.oauthTokenForm && method === 'POST' && path === '/api/v1/ext/v1/oauth/token';
+    if (!oauthForm && contentType.startsWith('application/x-www-form-urlencoded')) {
       options.logger?.warn?.({ path, method }, 'rejected form-encoded body on a mutating route');
       return reply.code(415).send({
         success: false,

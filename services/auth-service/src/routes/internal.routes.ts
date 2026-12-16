@@ -1,3 +1,5 @@
+import { usageService, commandInput, planInput } from '../services/usage.service.js';
+import { runInTenantScope } from '@nexus/service-utils';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { verifyInternalServiceToken } from '@nexus/service-utils';
@@ -68,6 +70,33 @@ export async function registerInternalRoutes(
 ): Promise<void> {
   await app.register(
     async (r) => {
+      const usage = usageService(prisma);
+      const tenant = (request: FastifyRequest) => {
+        const id = request.headers['x-tenant-id'];
+        return verifyServiceToken(request) && typeof id === 'string' && id.trim() ? id.trim() : null;
+      };
+      r.post('/internal/usage', async (request, reply) => {
+        const tenantId = tenant(request);
+        if (!tenantId) return reply.code(403).send({ success: false });
+        const command = commandInput.safeParse(request.body);
+        if (!command.success) return reply.code(400).send({ success: false });
+        const data = await runInTenantScope({ tenantId }, () => usage.apply(tenantId, command.data));
+        return { success: true, data };
+      });
+      r.get('/internal/usage', async (request, reply) => {
+        const tenantId = tenant(request);
+        if (!tenantId) return reply.code(403).send({ success: false });
+        const data = await runInTenantScope({ tenantId }, () => usage.summary(tenantId));
+        return { success: true, data };
+      });
+      r.put('/internal/usage/plan', async (request, reply) => {
+        const tenantId = tenant(request);
+        if (!tenantId) return reply.code(403).send({ success: false });
+        const value = planInput.safeParse(request.body);
+        if (!value.success) return reply.code(400).send({ success: false });
+        await runInTenantScope({ tenantId }, () => usage.provision(tenantId, value.data));
+        return { success: true };
+      });
       /**
        * GET /api/v1/internal/users/:id/reports[?recursive=true]
        *

@@ -1,3 +1,4 @@
+import { registerPublicObjectReads } from './public-object-reads.js';
 import type { FastifyInstance } from 'fastify';
 import type { NexusProducer } from '@nexus/kafka';
 import type { CrmPrisma } from '../prisma.js';
@@ -85,6 +86,7 @@ export async function registerAllRoutes(
   await registerForecastRoutes(app, prisma);
   await registerEnrichmentRoutes(app, prisma, producer);
   await registerInternalReportingRoutes(app, prisma);
+  await registerPublicObjectReads(app, prisma);
   await registerCrmInternalRoutes(app, prisma, producer);
   registerInternalWorkspaceProvisionRoutes(app, prisma);
 

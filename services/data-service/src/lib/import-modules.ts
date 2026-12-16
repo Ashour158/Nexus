@@ -55,6 +55,17 @@ export const MODULE_CONFIGS: Record<string, ModuleConfig> = {
       accountId: { type: 'string' },
     },
   },
+  deals: {
+    topic: TOPICS.DEALS,
+    eventType: 'deal.created',
+    fields: {
+      name: { required: true },
+      accountId: { required: true },
+      amount: { required: true },
+      currency: { required: true },
+      probability: {}, expectedCloseDate: {}, pipelineId: {}, stageId: {},
+    },
+  },
   accounts: {
     topic: TOPICS.ACCOUNTS,
     eventType: 'account.created',
@@ -127,7 +138,7 @@ export function validateRow(
 
   for (const [field, rule] of Object.entries(config.fields)) {
     const raw = mapped[field];
-    const present = raw !== undefined && raw !== '';
+    const present = raw !== undefined && raw.trim() !== '';
 
     if (!present) {
       if (rule.required) problems.push(`${field} is required`);

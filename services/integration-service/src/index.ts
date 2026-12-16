@@ -1,9 +1,13 @@
 import 'dotenv/config';
+import { registerPublicOAuth } from './api-tokens/oauth.routes.js';
+import { usesTokenLimit } from './api-tokens/plugin.js';
+import { slidingWindow } from './api-tokens/rate-limit.js';
 import { startTracing } from '@nexus/service-utils/tracing';
 import rateLimit from '@fastify/rate-limit';
 import {
   checkDatabase,
   createService,
+  createRedisClient,
   createTenantScopedClient,
   enterTenantScope,
   globalErrorHandler,
@@ -69,20 +73,30 @@ if (!jwtSecret || jwtSecret.length < 32) {
   throw new Error('JWT_SECRET must be set to at least 32 characters.');
 }
 
+const apiTokenStore = createPrismaApiTokenStore(
+  prisma as unknown as Parameters<typeof createPrismaApiTokenStore>[0],
+  pinClient
+);
+const externalRedis = createRedisClient({ enableOfflineQueue: false, maxRetriesPerRequest: 1, commandTimeout: 1500 });
+externalRedis.on('error', () => { /* the token guard reports unavailability as 503 */ });
+const usesExternalTokenLimit = usesTokenLimit(apiTokenStore);
+
 const app = await createService({
+  usesExternalTokenLimit,
   name: 'integration-service',
   port,
   jwtSecret,
   corsOrigins: (process.env.CORS_ORIGINS ?? 'http://localhost:3000,http://localhost:3100')
     .split(',')
     .map((s) => s.trim()),
-  // The external API authenticates a scoped API token, not a user session, so it
-  // must bypass the end-user JWT preHandler. Every route under this prefix
-  // carries its own `requireApiToken` guard; nothing else lives here.
+  // External object routes verify a scoped bearer. The token exchange
+  // authenticates a confidential client using HTTP Basic. Both stay outside
+  // user JWT handling. Registration and consent still require a user JWT.
   publicPrefixes: ['/api/v1/ext/'],
 });
 await app.register(rateLimit, {
   global: true,
+  allowList: usesExternalTokenLimit,
   max: 300,
   timeWindow: '1 minute',
   errorResponseBuilder: (_req, context) => ({
@@ -105,9 +119,6 @@ app.addHook('preHandler', async (request) => {
 });
 
 const webhooks = createWebhooksService({ prisma: scopedPrisma, raw: pinClient, crypto });
-const apiTokenStore = createPrismaApiTokenStore(
-  pinClient as unknown as Parameters<typeof createPrismaApiTokenStore>[0]
-);
 const financeGateway = createHttpFinanceGateway();
 const connections = createConnectionsService(scopedPrisma, crypto);
 const catalog = createCatalogService(scopedPrisma);
@@ -154,6 +165,7 @@ app.addHook('onClose', async () => {
   await domainMetrics?.disconnect().catch((err) => app.log.warn({ err }, 'Domain metrics disconnect failed'));
   try { await eventsConsumer?.disconnect(); } catch { /* ignore */ }
   try { await producer.disconnect(); } catch { /* ignore */ }
+  externalRedis.disconnect();
   await pinClient.$disconnect();
 });
 
@@ -170,8 +182,10 @@ await startService(app, port, async (a) => {
   // Enforced before any external request reaches a handler or a token lookup.
   await registerApiVersionPolicy(a);
   await registerApiTokenRoutes(a, apiTokenStore);
+  await registerPublicOAuth(a, prisma, pinClient);
   await registerPublicApiRoutes(a, {
-    auth: { store: apiTokenStore },
+    auth: { store: apiTokenStore, limiter: slidingWindow(externalRedis) },
+    redis: externalRedis,
     finance: financeGateway,
     webhooks,
   });

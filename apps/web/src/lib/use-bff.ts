@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
 import { useAuthStore } from '@/stores/auth.store';
 
 /**
@@ -25,6 +25,8 @@ export interface BffResult<T = unknown> {
   data: T | null;
   /** Raw parsed JSON envelope (for endpoints with a non-standard shape). */
   raw: unknown;
+  /** True on 401/403, so a single-object read can say "not allowed" rather than "missing". */
+  forbidden: boolean;
   error?: string;
 }
 
@@ -75,6 +77,7 @@ export function useBff() {
           status: res.status,
           data: res.ok ? (unwrap(json) as T) : null,
           raw: json,
+          forbidden: res.status === 401 || res.status === 403,
           error: res.ok ? undefined : messageFrom(json, res.status),
         };
       } catch (err) {
@@ -83,6 +86,7 @@ export function useBff() {
           status: 0,
           data: null,
           raw: null,
+          forbidden: false,
           error: err instanceof Error ? err.message : 'Network error',
         };
       }
@@ -105,38 +109,101 @@ export function useBff() {
   );
 }
 
-export type ListState = 'loading' | 'ready' | 'error';
+/**
+ * What a list load actually is.
+ *
+ * Five states, and they are not interchangeable: a 403 is not an empty list, a
+ * 404 is not an empty list, and a service that never answered is not an empty
+ * list either. Three separate bugs in this app came from collapsing them, so the
+ * hook reports which one happened and the shared table card renders each one
+ * differently.
+ */
+/**
+ * How a write ended.
+ *
+ * Reads were the first half of the problem: a 403 that rendered as an empty
+ * table. Writes are the second: a refused save that cleared the form and looked
+ * successful. So a mutation result is classified once, here, and a caller has to
+ * name the refusal instead of falling through to its happy path.
+ */
+export type WriteOutcome = 'ok' | 'refused' | 'failed';
+
+export function writeOutcome<T>(res: BffResult<T>): { outcome: WriteOutcome; message: string } {
+  if (res.ok) return { outcome: 'ok', message: '' };
+  const message = res.error ?? (res.forbidden ? 'You do not have permission to do that.' : 'Request failed');
+  return { outcome: res.forbidden ? 'refused' : 'failed', message };
+}
+
+export type ListState = 'loading' | 'ready' | 'empty' | 'forbidden' | 'error';
+
+interface ListBase<T> {
+  /** Records. Empty unless `state` is 'ready'; never a stand-in for a failure. */
+  rows: T[];
+  reload: () => Promise<void>;
+  setRows: Dispatch<SetStateAction<T[]>>;
+}
+
+/**
+ * A discriminated union: `message` only exists on the two failure states, so a
+ * caller that wants to show why it failed has to narrow on `state` first. There
+ * is deliberately no way to read a failure as `rows.length === 0`.
+ */
+export type BffListResult<T> =
+  | (ListBase<T> & { state: 'loading'; message?: undefined })
+  | (ListBase<T> & { state: 'ready'; message?: undefined })
+  | (ListBase<T> & { state: 'empty'; message?: undefined })
+  | (ListBase<T> & { state: 'forbidden'; message: string })
+  | (ListBase<T> & { state: 'error'; message: string });
 
 /**
  * Load an array from a `{ success, data }` (or paginated `{ data: { data } }`)
- * BFF endpoint. Degrades to an empty list on 404 / unreachable backend, and to
- * `error` only on a genuine network failure — never throws.
+ * BFF endpoint. Never throws; every outcome lands in a named state.
+ *
+ *  200 + rows -> 'ready'      200 + [] -> 'empty'     401/403 -> 'forbidden'
+ *  any other non-2xx -> 'error'      network failure -> 'error'
  */
-export function useBffList<T = Record<string, unknown>>(endpoint: string | null) {
+export function useBffList<T = Record<string, unknown>>(endpoint: string | null): BffListResult<T> {
   const { get } = useBff();
   const [rows, setRows] = useState<T[]>([]);
-  const [state, setState] = useState<ListState>('loading');
+  const [state, setState] = useState<{ state: ListState; message?: string }>({ state: 'loading' });
 
   const reload = useCallback(async () => {
     if (!endpoint) {
       setRows([]);
-      setState('ready');
+      setState({ state: 'empty' });
       return;
     }
-    setState('loading');
+    setState({ state: 'loading' });
     const res = await get<T[]>(endpoint);
     if (res.status === 0) {
       setRows([]);
-      setState('error');
+      setState({ state: 'error', message: res.error ?? 'Network error' });
       return;
     }
-    setRows(Array.isArray(res.data) ? res.data : []);
-    setState('ready');
+    if (res.status === 401 || res.status === 403) {
+      setRows([]);
+      setState({
+        state: 'forbidden',
+        message: res.error ?? 'You do not have permission to view this.',
+      });
+      return;
+    }
+    if (!res.ok) {
+      setRows([]);
+      setState({ state: 'error', message: res.error ?? `Request failed (${res.status})` });
+      return;
+    }
+    const next = Array.isArray(res.data) ? res.data : [];
+    setRows(next);
+    setState({ state: next.length === 0 ? 'empty' : 'ready' });
   }, [endpoint, get]);
 
   useEffect(() => {
     void reload();
   }, [reload]);
 
-  return { rows, state, reload, setRows };
+  // The spread is what makes the union above honest: the object is assembled from
+  // the state the hook actually reached, so `message` is present exactly when the
+  // state carries one.
+  return { ...state, rows, reload, setRows } as BffListResult<T>;
 }

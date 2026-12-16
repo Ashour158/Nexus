@@ -211,7 +211,7 @@ export const CRM_MODULE_GROUPS: CrmModuleGroup[] = [
         href: '/contacts',
         icon: Users,
         status: 'wired',
-        service: 'contacts-service, crm-service',
+        service: 'crm-service',
         description: 'Contact records, duplicate checks, consent records, portal links, and communication history.',
         depth: ['duplicate warnings', 'consent manager', 'portal access', 'WhatsApp thread'],
         sidebar: true,
@@ -222,7 +222,7 @@ export const CRM_MODULE_GROUPS: CrmModuleGroup[] = [
         href: '/accounts',
         icon: Building2,
         status: 'wired',
-        service: 'accounts-service, crm-service',
+        service: 'crm-service',
         description: 'Account hierarchy, health, parent-child structure, and map view.',
         depth: ['hierarchy tree', 'account health', 'map view', 'related contacts/deals'],
         sidebar: true,
@@ -921,8 +921,16 @@ export const CRM_MODULES = (() => {
   );
 })();
 
+/**
+ * Services this UI can talk to, for the System Map's service count.
+ *
+ * Decommissioned services are NOT listed. `accounts-service` and
+ * `contacts-service` were emptied to a DEPRECATED.md stub (their routes moved to
+ * crm-service, which is what apps/web/src/lib/api-client.ts points at), so naming
+ * them here made the System Map advertise services that do not run. The
+ * registry test below keeps this list honest against the filesystem.
+ */
 export const CRM_SERVICE_NAMES = [
-  'accounts-service',
   'activities-service',
   'analytics-service',
   'approval-service',
@@ -931,7 +939,6 @@ export const CRM_SERVICE_NAMES = [
   'cadence-service',
   'chatbot-service',
   'comm-service',
-  'contacts-service',
   'crm-service',
   'data-service',
   'deals-service',

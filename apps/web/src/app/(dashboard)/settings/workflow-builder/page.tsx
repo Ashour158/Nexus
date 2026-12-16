@@ -13,7 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { notify } from '@/lib/toast';
-import { useBff } from '@/lib/use-bff';
+import { useBff, type ListState } from '@/lib/use-bff';
 import { useConfirm } from '@/hooks/use-confirm';
 import { SetupHeader } from '@/components/settings/setup-ui';
 import {
@@ -215,7 +215,7 @@ export default function WorkflowBuilderPage() {
   const [meta, setMeta] = useState<BuilderMeta | null>(null);
   const [metaState, setMetaState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [rules, setRules] = useState<Rule[]>([]);
-  const [rulesState, setRulesState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [rulesState, setRulesState] = useState<ListState>('loading');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -237,8 +237,21 @@ export default function WorkflowBuilderPage() {
       setRulesState('error');
       return;
     }
-    setRules(Array.isArray(res.data) ? res.data : []);
-    setRulesState('ready');
+    // A 403 is not an empty rule list: it means this role cannot read automation
+    // rules at all, and showing "No rules yet" invites the user to create one.
+    if (res.forbidden) {
+      setRules([]);
+      setRulesState('forbidden');
+      return;
+    }
+    if (!res.ok) {
+      setRules([]);
+      setRulesState('error');
+      return;
+    }
+    const next = Array.isArray(res.data) ? res.data : [];
+    setRules(next);
+    setRulesState(next.length === 0 ? 'empty' : 'ready');
   }, [get]);
 
   useEffect(() => {
@@ -412,7 +425,7 @@ function RuleRail({
   canCreate,
 }: {
   rules: Rule[];
-  state: 'loading' | 'ready' | 'error';
+  state: ListState;
   activeId?: string;
   onSelect: (r: Rule) => void;
   onNew: () => void;
@@ -431,6 +444,10 @@ function RuleRail({
         <div className="flex items-center justify-center gap-2 p-8 text-xs text-on-surface-variant">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading…
         </div>
+      ) : state === 'forbidden' ? (
+        <p className="p-6 text-center text-xs text-on-surface-variant">
+          You don&apos;t have permission to view automation rules.
+        </p>
       ) : state === 'error' ? (
         <p className="p-6 text-center text-xs text-on-surface-variant">Service unreachable.</p>
       ) : rules.length === 0 ? (

@@ -9,6 +9,7 @@ function forwardHeaders(req: NextRequest): HeadersInit {
   };
 }
 
+/** Adds one item to a deal's mutual action plan. */
 export async function POST(req: NextRequest, { params }: { params: { dealId: string } }) {
   const body = await req.json();
   const res = await fetch(`${CRM_SERVICE}/api/v1/deals/${params.dealId}/room/items`, {

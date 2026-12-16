@@ -179,18 +179,47 @@ jobs:
             echo "database $db_name already exists"
           fi
 
-          # The pooler authenticates the client against its own userlist and then opens a
-          # backend connection as the same role, so the role's password in Postgres has to
-          # be the one the userlist was written from. When they differ the service sees
+          # The application role is installed by the same script production runs, not by
+          # hand. apply-rls.sh creates nexus_app, its attributes and its grants, and sets
+          # its password from NEXUS_APP_DB_PASSWORD, which is the dotenv value the pooler's
+          # userlist is written from. A hand-written ALTER ROLE here was wrong twice over:
+          # on a fresh database the role does not exist yet ('ERROR: role "nexus_app" does
+          # not exist'), and a role created without its grants is not the role production
+          # runs. When the role's password and the userlist disagree the service reports
           # "Authentication failed ... the provided database credentials for nexus_app are
           # not valid", which reads like a service bug and is a harness inconsistency.
-          app_pw="$(grep -E '^POSTGRES_APP_PASSWORD=' "$NEXUS_RUNTIME_ENV" | head -1 | cut -d= -f2-)"
-          if [ -z "$app_pw" ]; then
-            echo "::error::POSTGRES_APP_PASSWORD is not in the generated dotenv, so the pooler's userlist and the app role cannot be made to agree" >&2
+          #
+          # Role-only posture: this job asks whether the image starts and answers /health.
+          # Whether tenant isolation is installed is the cold start gate's question, and
+          # answering it in two places is how the two answers drift apart.
+          dotenv_value() {
+            grep -E "^$1=" "$NEXUS_RUNTIME_ENV" | head -1 | cut -d= -f2-
+          }
+          app_pw="$(dotenv_value POSTGRES_APP_PASSWORD)"
+          relay_pw="$(dotenv_value POSTGRES_RELAY_PASSWORD)"
+          sweeper_pw="$(dotenv_value POSTGRES_SWEEPER_PASSWORD)"
+          owner_pw="$(dotenv_value POSTGRES_PASSWORD)"
+          for name in POSTGRES_APP_PASSWORD POSTGRES_RELAY_PASSWORD POSTGRES_SWEEPER_PASSWORD POSTGRES_PASSWORD; do
+            if [ -z "$(dotenv_value "$name")" ]; then
+              echo "::error::$name is empty in the generated dotenv, so the roles the services authenticate as cannot be installed and every failure after this point would be the harness's" >&2
+              exit 1
+            fi
+          done
+          # The published loopback port, read from compose rather than assumed: the prod
+          # overlay rebinds it, and a guessed port connects to nothing.
+          pg_addr="$("${compose[@]}" port postgres 5432)"
+          pg_port="${pg_addr##*:}"
+          if [ -z "$pg_port" ]; then
+            echo "::error::postgres publishes no host port, so apply-rls.sh cannot reach it as the owner" >&2
             exit 1
           fi
-          "${compose[@]}" exec -T postgres psql -U nexus -d nexus -v ON_ERROR_STOP=1 \
-            -c "ALTER ROLE nexus_app WITH PASSWORD '$app_pw'" >/dev/null
+          owner_url="postgresql://nexus:${owner_pw}@127.0.0.1:${pg_port}/${db_name}"
+          if ! NEXUS_APP_DB_PASSWORD="$app_pw" NEXUS_RELAY_DB_PASSWORD="$relay_pw" \
+               NEXUS_SWEEPER_DB_PASSWORD="$sweeper_pw" \
+               bash scripts/db/apply-rls.sh --posture role-only --database "$owner_url"; then
+            echo "::error::apply-rls.sh could not install nexus_app on $db_name, so the service would fail to authenticate for the harness's reason and not its own" >&2
+            exit 1
+          fi
 
           # Only now the pooler and the cache, with the database in place.
           "${compose[@]}" up -d --no-deps redis pgbouncer

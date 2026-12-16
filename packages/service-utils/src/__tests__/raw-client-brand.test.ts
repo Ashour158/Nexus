@@ -13,9 +13,19 @@ import { createTenantScopedClient, isTenantScopedClient, rawClientOf } from '../
 import { checkDatabase } from '../health.js';
 import { activeTenants } from '../prisma-tenant.js';
 
+/**
+ * The fake's $queryRaw reads `this`, on purpose. Prisma's own $queryRaw does
+ * (`this._createPrismaPromise`), so a version of activeTenants that detaches the method
+ * from the client passes a fake whose method is a closure and crash-loops the real
+ * service - which is exactly what happened on the 98f548e1 cold start. Any fake here has
+ * to be able to fail for that.
+ */
 function fakeRawPrisma() {
   const client = {
-    $queryRaw: async () => [{ tenant_id: 'tenant-a' }],
+    $queryRaw: async function (this: unknown) {
+      if (this !== client) throw new TypeError("Cannot read properties of undefined (reading '_createPrismaPromise')");
+      return [{ tenant_id: 'tenant-a' }];
+    },
     $executeRawUnsafe: async () => 0,
     $queryRawUnsafe: async () => [{ ok: true }],
     $transaction: async (arg: unknown) =>

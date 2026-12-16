@@ -170,6 +170,26 @@ jobs:
           fi
           db_name="$(printf '%s' "$db_url" | sed -E 's#.*/([^/?]+)(\?.*)?$#\1#')"
           echo "$svc uses database $db_name ($url_var)"
+          # The postgres image runs a temporary server while it applies
+          # /docker-entrypoint-initdb.d, stops it, and starts the real one. The healthcheck
+          # answers on the container's socket during that window, so "datastores healthy"
+          # can be true of a server that is already shutting down: one run got here and
+          # died with "FATAL: the database system is shutting down" five seconds after the
+          # poll said healthy. Retry a plain connection, not the work that follows it.
+          ready=0
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if out="$("${compose[@]}" exec -T postgres psql -U nexus -d nexus -tAc 'select 1' 2>&1)"; then
+              ready=1
+              break
+            fi
+            echo "postgres is not accepting connections yet (attempt $attempt): $out" >&2
+            sleep 5
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "::error::postgres never accepted a connection after the datastores reported healthy, so nothing after this line would be testing the service" >&2
+            "${compose[@]}" ps >&2 || true
+            exit 1
+          fi
           exists="$("${compose[@]}" exec -T postgres psql -U nexus -d nexus -tAc \
                      "select 1 from pg_database where datname = '$db_name'")"
           if [ "$exists" != "1" ]; then
@@ -238,7 +258,17 @@ jobs:
           # failure here is the pooler's, not the service's. Proving it from the host side
           # separates "the network/port is wrong" from "the service cannot connect".
           pw="$(grep -E '^POSTGRES_PASSWORD=' "$NEXUS_RUNTIME_ENV" | head -1 | cut -d= -f2-)"
-          if ! PGPASSWORD="$pw" psql "postgresql://nexus@127.0.0.1:6432/${db_name}" -tAc 'select 1' >/dev/null; then
+          # Same reason as above: give the pooler a few seconds to finish coming up before
+          # its failure is reported as the pooler's.
+          served=0
+          for attempt in 1 2 3 4 5 6; do
+            if PGPASSWORD="$pw" psql "postgresql://nexus@127.0.0.1:6432/${db_name}" -tAc 'select 1' >/dev/null 2>&1; then
+              served=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$served" -ne 1 ]; then
             echo "::error::the pooler does not serve database $db_name on 127.0.0.1:6432, so the service could not connect either" >&2
             PGPASSWORD="$pw" psql "postgresql://nexus@127.0.0.1:6432/${db_name}" -tAc 'select 1' >&2 || true
             "${compose[@]}" logs --no-color --tail 40 pgbouncer >&2 || true

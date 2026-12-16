@@ -129,10 +129,24 @@ jobs:
           # "service redis has neither an image nor a build context".
           compose=(docker compose -f docker-compose.yml -f docker-compose.prod.yml \
                      --env-file "$NEXUS_RUNTIME_ENV" --profile prod)
-          "${compose[@]}" up -d --no-deps --wait --wait-timeout 300 postgres redis kafka pgbouncer || {
+          # No --wait: compose treats the first "unhealthy" as final, and the broker's
+          # healthcheck is unhealthy for its first few polls while it formats storage.
+          # The cold-start gate polls instead of waiting for exactly this reason.
+          "${compose[@]}" up -d --no-deps postgres redis kafka pgbouncer
+          deadline=$((SECONDS + 300))
+          while [ $SECONDS -lt $deadline ]; do
+            unhealthy="$("${compose[@]}" ps --format json | jq -r 'select(.Health == "starting" or .Health == "unhealthy" or .State != "running") | .Service' | sort -u | paste -sd' ' -)"
+            if [ -z "$unhealthy" ]; then
+              echo "datastores healthy"
+              break
+            fi
+            sleep 5
+          done
+          if [ -n "${unhealthy:-}" ]; then
+            echo "::error::datastores never became healthy: $unhealthy" >&2
             "${compose[@]}" ps >&2
             exit 1
-          }
+          fi
           "${compose[@]}" up -d --no-build "$svc"
       - name: Require the service's own healthcheck to pass
         # The image's healthcheck already asks /health on the port the service listens

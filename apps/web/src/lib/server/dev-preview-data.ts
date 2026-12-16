@@ -753,9 +753,9 @@ function createInitialState(): DevPreviewState {
       { id: 'tax-zone-uae', name: 'UAE VAT', country: 'AE' },
     ],
     taxRates: [
-      { id: 'tax-rate-us-standard', zoneId: 'tax-zone-us', name: 'Standard Sales Tax', code: 'US_STANDARD', rate: 8.25 },
-      { id: 'tax-rate-ksa-vat', zoneId: 'tax-zone-ksa', name: 'Standard VAT', code: 'KSA_VAT_STANDARD', rate: 15 },
-      { id: 'tax-rate-uae-vat', zoneId: 'tax-zone-uae', name: 'Standard VAT', code: 'UAE_VAT_STANDARD', rate: 5 },
+      { id: 'tax-rate-us-standard', zoneId: 'tax-zone-us', name: 'Standard Sales Tax', code: 'US_STANDARD', rate: 0.0825 },
+      { id: 'tax-rate-ksa-vat', zoneId: 'tax-zone-ksa', name: 'Standard VAT', code: 'KSA_VAT_STANDARD', rate: 0.15 },
+      { id: 'tax-rate-uae-vat', zoneId: 'tax-zone-uae', name: 'Standard VAT', code: 'UAE_VAT_STANDARD', rate: 0.05 },
     ],
     accounts: createPreviewAccounts(),
     deals: createPreviewDeals(),

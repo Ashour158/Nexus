@@ -878,6 +878,10 @@ model TaxRate {
   zone      TaxZone  @relation(fields: [zoneId], references: [id], onDelete: Cascade)
   name      String
   code      String
+  /// A FRACTION, not a percentage: 0.15 means 15%. Zero is a real rate (zero-rated
+  /// supply); an absent row means no rate configured. Read as `rate * 100` by the
+  /// pricing engine and the invoice issuer; bounded to [0, 1] by the CHECK
+  /// "TaxRate_rate_fraction_check" (migration 20261216180000) and by every writer.
   rate      Float
   taxType   String   @default("VAT")
   isDefault Boolean  @default(false)

@@ -1,4 +1,8 @@
 {
   "extends": "./tsconfig.json",
+  // rootDir lives here, not in tsconfig.json: the typecheck (tsc --noEmit) also reads
+  // test files that import the web app's tax-rate helper, which is outside src. Only
+  // the emitting build needs the layout fixed, and it excludes tests.
+  "compilerOptions": { "rootDir": "src" },
   "exclude": ["src/**/*.test.ts", "src/**/__tests__/**"]
 }

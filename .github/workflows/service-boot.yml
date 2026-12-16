@@ -1,0 +1,349 @@
+name: Service boot
+
+# Does the service this PR changes still start and answer /health?
+#
+# Twice tonight a change that passed every unit test left a service unable to run: the
+# planning health probe answered 503 because it was handed the tenant-scoped client, and
+# activities-service crash-looped on `Cannot read properties of undefined (reading
+# '_createPrismaPromise')` because a method was called detached from its client. Both were
+# on the surface a tenant-binding conversion changes - does the service start, with the
+# client it now builds, and answer /health - and only the cold start could see either.
+#
+# A full cold start per pull request is too expensive: it builds thirty-three images and
+# walks every service's migrations. This is the cheap version of the same question, and it
+# is deliberately narrow: the services whose own files this PR changes, one image each,
+# started with the datastores they depend on, and /health must answer 200 inside the
+# timeout. It does not prove migrations, it does not prove the routes, and it does not
+# replace the cold start that runs on the merge. It answers one question earlier: does
+# this service come up.
+#
+# WHY ONLY DIRECTLY CHANGED SERVICES: a change to a shared package marks every service
+# affected, which is thirty images and the serialised job we are avoiding. A package
+# change that breaks one service is caught here whenever that service's own files are
+# part of the same change - which is how both of tonight's breaks arrived - and by the
+# cold start on the merge otherwise.
+
+on:
+  pull_request:
+
+concurrency:
+  group: service-boot-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  select:
+    name: Services to boot
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      services: ${{ steps.pick.outputs.services }}
+      count: ${{ steps.pick.outputs.count }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: pick
+        name: Pick the services this PR changes
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "${{ github.base_ref }}" >/dev/null 2>&1 || true
+          changed="$(git diff --name-only "$BASE"...HEAD | grep '^services/' | cut -d/ -f2 | sort -u || true)"
+          # Only services that build an image: the compose file is the list.
+          bootable=""
+          for svc in $changed; do
+            if grep -q "^  $svc:" docker-compose.prod.yml; then
+              bootable="$bootable $svc"
+            fi
+          done
+          # Capped: past four services the honest answer is the merge gate, not a
+          # fifteen-minute job dressed up as a quick check.
+          list="$(printf '%s\n' $bootable | head -4 | paste -sd, -)"
+          count="$(printf '%s\n' $bootable | sed '/^$/d' | wc -l | tr -d ' ')"
+          echo "changed services: ${changed:-none}"
+          echo "booting: ${list:-none} (of $count that build an image)"
+          json="$(printf '%s' "$list" | awk -F, '{printf "["; for(i=1;i<=NF;i++){printf "%s\"%s\"", (i>1?",":""), $i}; printf "]"}')"
+          echo "services=${json:-[]}" >> "$GITHUB_OUTPUT"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          if [ -z "$list" ]; then
+            echo "nothing to boot: this PR changes no service that builds an image" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  boot:
+    name: ${{ matrix.service }}
+    needs: select
+    if: needs.select.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.select.outputs.services) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '9.1.0'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Generate Prisma clients
+        run: pnpm db:generate
+      - name: Write a real runtime dotenv
+        # The same generator the cold start uses: no placeholder secret, because a
+        # JWT_SECRET too short to parse fails the service for the harness's reason.
+        run: |
+          set -euo pipefail
+          bash scripts/prod/secrets-init.sh \
+            --domain bootcheck.nexus.internal \
+            --target "$RUNNER_TEMP/runtime.env" --force
+          echo "NEXUS_RUNTIME_ENV=$RUNNER_TEMP/runtime.env" >> "$GITHUB_ENV"
+      - name: Build the one image
+        # The same context and file ci.yml's image matrix uses, so this builds what the
+        # cold start will run, not a lookalike.
+        run: |
+          set -euo pipefail
+          svc="${{ matrix.service }}"
+          docker buildx build --load \
+            --platform linux/amd64 \
+            --file "./services/$svc/Dockerfile" \
+            --tag "nexus-boot/local/nexus-$svc:ci" \
+            .
+      - name: Start it with the datastores it needs, and wait for /health
+        run: |
+          set -euo pipefail
+          svc="${{ matrix.service }}"
+          # The compose file names images ${REGISTRY}/${GHCR_OWNER}/nexus-<svc>:${IMAGE_TAG};
+          # these three make that the image just built, and nothing is pulled.
+          export IMAGE_TAG=ci REGISTRY=nexus-boot GHCR_OWNER=local
+          # The service's own image is the one just built; compose's depends_on pulls in
+          # the datastores (postgres, redis, kafka, pgbouncer) and nothing else, because
+          # no service in this file depends on another service.
+          # The production project is TWO files plus a profile, exactly as
+          # scripts/prod/lib.sh composes it: the base file supplies the datastores'
+          # images and the overlay the services. With the overlay alone, compose reports
+          # "service redis has neither an image nor a build context".
+          compose=(docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+                     --env-file "$NEXUS_RUNTIME_ENV" --profile prod)
+          # No --wait: compose treats the first "unhealthy" as final, so this polls
+          # instead. And no broker: every service here connects to Kafka fail-open (it
+          # logs "Kafka producer connect failed; continuing"), so a broker in a restart
+          # loop says nothing about whether the service starts, which is the question
+          # this job asks. The cold start still proves the broker path on the merge.
+          # Postgres first and on its own: the pooler builds its database list at start,
+          # so a database created after it is up is one the pooler does not know about,
+          # and the service then fails with "Can't reach database server at pgbouncer".
+          "${compose[@]}" up -d --no-deps postgres
+          deadline=$((SECONDS + 300))
+          while [ $SECONDS -lt $deadline ]; do
+            unhealthy="$("${compose[@]}" ps --format json | jq -r 'select(.Health == "starting" or .Health == "unhealthy" or .State != "running") | .Service' | sort -u | paste -sd' ' -)"
+            if [ -z "$unhealthy" ]; then
+              echo "datastores healthy"
+              break
+            fi
+            sleep 5
+          done
+          if [ -n "${unhealthy:-}" ]; then
+            echo "::error::datastores never became healthy: $unhealthy" >&2
+            "${compose[@]}" ps >&2
+            exit 1
+          fi
+          # /health pings the database, so the service's own database has to exist or the
+          # probe answers 503 for a reason that is the harness's fault, not the service's.
+          # The name comes from the URL the deploy gives the service, not from a
+          # convention invented here, so a service whose database is not nexus_<base>
+          # fails loudly instead of quietly probing the wrong one.
+          #
+          # NO `|| true` on the create: a harness that swallows its own setup failure
+          # reports clean and surfaces three steps later as a 503 that reads like a
+          # service problem. If this cannot create the database, the job stops here with
+          # psql's error.
+          url_var="$(echo "${svc%-service}" | tr 'a-z-' 'A-Z_')_DATABASE_URL"
+          db_url="$(grep -E "^${url_var}=" "$NEXUS_RUNTIME_ENV" | head -1 | cut -d= -f2- || true)"
+          if [ -z "$db_url" ]; then
+            echo "::error::$url_var is not in the generated dotenv, so this job does not know which database $svc uses" >&2
+            exit 1
+          fi
+          db_name="$(printf '%s' "$db_url" | sed -E 's#.*/([^/?]+)(\?.*)?$#\1#')"
+          echo "$svc uses database $db_name ($url_var)"
+          # The postgres image runs a temporary server while it applies
+          # /docker-entrypoint-initdb.d, stops it, and starts the real one. The healthcheck
+          # answers on the container's socket during that window, so "datastores healthy"
+          # can be true of a server that is already shutting down: one run got here and
+          # died with "FATAL: the database system is shutting down" five seconds after the
+          # poll said healthy. Retry a plain connection, not the work that follows it.
+          ready=0
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if out="$("${compose[@]}" exec -T postgres psql -U nexus -d nexus -tAc 'select 1' 2>&1)"; then
+              ready=1
+              break
+            fi
+            echo "postgres is not accepting connections yet (attempt $attempt): $out" >&2
+            sleep 5
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "::error::postgres never accepted a connection after the datastores reported healthy, so nothing after this line would be testing the service" >&2
+            "${compose[@]}" ps >&2 || true
+            exit 1
+          fi
+          exists="$("${compose[@]}" exec -T postgres psql -U nexus -d nexus -tAc \
+                     "select 1 from pg_database where datname = '$db_name'")"
+          if [ "$exists" != "1" ]; then
+            "${compose[@]}" exec -T postgres psql -U nexus -d nexus -v ON_ERROR_STOP=1 \
+              -c "CREATE DATABASE \"$db_name\""
+          else
+            echo "database $db_name already exists"
+          fi
+
+          # The application role is installed by the same script production runs, not by
+          # hand. apply-rls.sh creates nexus_app, its attributes and its grants, and sets
+          # its password from NEXUS_APP_DB_PASSWORD, which is the dotenv value the pooler's
+          # userlist is written from. A hand-written ALTER ROLE here was wrong twice over:
+          # on a fresh database the role does not exist yet ('ERROR: role "nexus_app" does
+          # not exist'), and a role created without its grants is not the role production
+          # runs. When the role's password and the userlist disagree the service reports
+          # "Authentication failed ... the provided database credentials for nexus_app are
+          # not valid", which reads like a service bug and is a harness inconsistency.
+          #
+          # Role-only posture: this job asks whether the image starts and answers /health.
+          # Whether tenant isolation is installed is the cold start gate's question, and
+          # answering it in two places is how the two answers drift apart.
+          dotenv_value() {
+            grep -E "^$1=" "$NEXUS_RUNTIME_ENV" | head -1 | cut -d= -f2-
+          }
+          app_pw="$(dotenv_value POSTGRES_APP_PASSWORD)"
+          relay_pw="$(dotenv_value POSTGRES_RELAY_PASSWORD)"
+          sweeper_pw="$(dotenv_value POSTGRES_SWEEPER_PASSWORD)"
+          owner_pw="$(dotenv_value POSTGRES_PASSWORD)"
+          for name in POSTGRES_APP_PASSWORD POSTGRES_RELAY_PASSWORD POSTGRES_SWEEPER_PASSWORD POSTGRES_PASSWORD; do
+            if [ -z "$(dotenv_value "$name")" ]; then
+              echo "::error::$name is empty in the generated dotenv, so the roles the services authenticate as cannot be installed and every failure after this point would be the harness's" >&2
+              exit 1
+            fi
+          done
+          # The published loopback port, read from compose rather than assumed: the prod
+          # overlay rebinds it, and a guessed port connects to nothing.
+          pg_addr="$("${compose[@]}" port postgres 5432)"
+          pg_port="${pg_addr##*:}"
+          if [ -z "$pg_port" ]; then
+            echo "::error::postgres publishes no host port, so apply-rls.sh cannot reach it as the owner" >&2
+            exit 1
+          fi
+          owner_url="postgresql://nexus:${owner_pw}@127.0.0.1:${pg_port}/${db_name}"
+
+          # The schema before the role: the order a deploy runs in (migrate.sh, then
+          # apply-rls.sh). Without it the service is handed an empty database, which is
+          # something production never gives it: activities-service's first poller tick
+          # died on "nexus_active_tenants: table public.Activity does not exist" and the
+          # container restarted, and the hold below reported that as a crash loop on code
+          # that was correct. One service's own chain, as the owner, through the env var
+          # its schema declares and the command the Tests job uses.
+          if [ -d "services/$svc/prisma/migrations" ]; then
+            if ! env "$url_var=$owner_url" pnpm --filter "@nexus/$svc" exec prisma migrate deploy; then
+              echo "::error::$svc's own migrations did not apply to $db_name, so this job would be testing a schema no deploy would create" >&2
+              exit 1
+            fi
+          else
+            echo "$svc has no prisma/migrations directory; there is no schema to apply"
+          fi
+
+          if ! NEXUS_APP_DB_PASSWORD="$app_pw" NEXUS_RELAY_DB_PASSWORD="$relay_pw" \
+               NEXUS_SWEEPER_DB_PASSWORD="$sweeper_pw" \
+               bash scripts/db/apply-rls.sh --posture role-only --database "$owner_url"; then
+            echo "::error::apply-rls.sh could not install nexus_app on $db_name, so the service would fail to authenticate for the harness's reason and not its own" >&2
+            exit 1
+          fi
+
+          # Only now the pooler and the cache, with the database in place.
+          "${compose[@]}" up -d --no-deps redis pgbouncer
+          deadline=$((SECONDS + 120))
+          while [ $SECONDS -lt $deadline ]; do
+            pending="$("${compose[@]}" ps --format json | jq -r 'select(.Health == "starting" or .Health == "unhealthy" or .State != "running") | .Service' | sort -u | paste -sd' ' -)"
+            [ -z "$pending" ] && break
+            sleep 5
+          done
+          if [ -n "${pending:-}" ]; then
+            echo "::error::redis/pgbouncer never became healthy: $pending" >&2
+            exit 1
+          fi
+
+          # The pooler has to serve this database before the service asks for it, and a
+          # failure here is the pooler's, not the service's. Proving it from the host side
+          # separates "the network/port is wrong" from "the service cannot connect".
+          pw="$(grep -E '^POSTGRES_PASSWORD=' "$NEXUS_RUNTIME_ENV" | head -1 | cut -d= -f2-)"
+          # Same reason as above: give the pooler a few seconds to finish coming up before
+          # its failure is reported as the pooler's.
+          served=0
+          for attempt in 1 2 3 4 5 6; do
+            if PGPASSWORD="$pw" psql "postgresql://nexus@127.0.0.1:6432/${db_name}" -tAc 'select 1' >/dev/null 2>&1; then
+              served=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$served" -ne 1 ]; then
+            echo "::error::the pooler does not serve database $db_name on 127.0.0.1:6432, so the service could not connect either" >&2
+            PGPASSWORD="$pw" psql "postgresql://nexus@127.0.0.1:6432/${db_name}" -tAc 'select 1' >&2 || true
+            "${compose[@]}" logs --no-color --tail 40 pgbouncer >&2 || true
+            exit 1
+          fi
+          echo "the pooler serves $db_name"
+
+          "${compose[@]}" up -d --no-build "$svc"
+      - name: Require the service's own healthcheck to pass
+        # The image's healthcheck already asks /health on the port the service listens
+        # on, and it is the same probe the cold start waits on. Waiting on it here
+        # avoids duplicating thirty-three port numbers in this file, and it cannot drift
+        # from the thing production runs.
+        run: |
+          set -euo pipefail
+          svc="${{ matrix.service }}"
+          compose=(docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file "$NEXUS_RUNTIME_ENV" --profile prod)
+          cid="$("${compose[@]}" ps -q "$svc")"
+          if [ -z "$cid" ]; then
+            echo "::error::$svc has no container" >&2
+            exit 1
+          fi
+          # Healthy once is not the question. On 01819e5d activities-service answered
+          # /health 200 five seconds in and then died on its first poller tick sixty
+          # seconds later, restarted, and answered 200 again: one probe called that green
+          # while the cold start called it "running but restarted 1 time(s) - the crash
+          # loop, not a slow start". So after the probe passes, hold for one poll interval
+          # and require the process to have stayed up. 90s covers the 60s default of
+          # ACTIVITIES_REMINDER_POLL_MS; a service that fails later than that is the cold
+          # start gate's to catch, and this check does not pretend to cover it.
+          hold="${NEXUS_BOOT_HOLD_SECONDS:-90}"
+          deadline=$((SECONDS + 240))
+          while [ $SECONDS -lt $deadline ]; do
+            state="$("${compose[@]}" ps --format json "$svc" | jq -r '.Health // .State // "unknown"')"
+            case "$state" in
+              healthy)
+                echo "$svc: healthy (its own healthcheck passed); holding ${hold}s to require it stays up"
+                sleep "$hold"
+                restarts="$(docker inspect -f '{{.RestartCount}}' "$cid")"
+                state="$("${compose[@]}" ps --format json "$svc" | jq -r '.Health // .State // "unknown"')"
+                if [ "${restarts:-0}" -ne 0 ] || [ "$state" != "healthy" ]; then
+                  echo "::error::$svc restarted ${restarts:-?} time(s) and is now '$state' - the process did not stay up, which is the crash loop and not a slow start" >&2
+                  "${compose[@]}" logs --no-color --tail 80 "$svc" >&2 || true
+                  exit 1
+                fi
+                echo "$svc: still healthy after ${hold}s, 0 restarts"
+                exit 0
+                ;;
+              unhealthy) break ;;
+            esac
+            sleep 3
+          done
+          echo "::error::$svc never became healthy (last state: ${state:-unknown}) - it is either crash-looping or never answering /health" >&2
+          "${compose[@]}" ps >&2
+          "${compose[@]}" logs --no-color --tail 100 "$svc" >&2
+          exit 1
+      - name: Stop everything
+        if: always()
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+            --env-file "$NEXUS_RUNTIME_ENV" --profile prod down -v --remove-orphans || true

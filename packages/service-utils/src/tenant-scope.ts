@@ -224,6 +224,45 @@ function assertNoForeignTenant(
   }
 }
 
+declare const scopedClientBrand: unique symbol;
+
+/**
+ * A client whose every query runs inside a transaction bound to the current tenant.
+ *
+ * The brand is what makes it unassignable to {@link UnscopedClient}. A sink that must run
+ * with no tenant bound — the health probe's `SELECT 1`, `nexus_active_tenants()` — takes
+ * an `UnscopedClient`, so handing it the scoped client is a build error. At runtime the
+ * same mistake is quiet: the probe answers 503 and a sweep's tick catches the throw,
+ * warns, and finds nothing while the service reports healthy.
+ */
+export type TenantScopedClient<T> = T & { readonly [scopedClientBrand]: true };
+
+/**
+ * A client that is not tenant-scoped: one that can run with no tenant bound.
+ *
+ * An ordinary client satisfies this. A {@link TenantScopedClient} does not, which is the
+ * whole point: the health probe, the cross-tenant id read and anything else that runs
+ * outside a tenant scope must be given the raw client, and the compiler says so.
+ */
+export type UnscopedClient<T> = T & { readonly [scopedClientBrand]?: never };
+
+/**
+ * Every client this module has wrapped, so a sink that must run with no tenant bound can
+ * refuse one at the moment it is called.
+ *
+ * The type brand below catches the mistake wherever the scoped type survives. A service
+ * that casts its getter back to its own client type (`as unknown as PrismaClient`, which
+ * most of them do) erases it, and that is the shape the mistake actually ships in: the
+ * health probe then answers 503 and a sweep's tick warns and finds nothing. This set is
+ * how those call sites fail with a message that names the cause instead.
+ */
+const scopedClients = new WeakSet<object>();
+
+/** True when this exact client object was produced by {@link createTenantScopedClient}. */
+export function isTenantScopedClient(client: unknown): boolean {
+  return typeof client === 'object' && client !== null && scopedClients.has(client as object);
+}
+
 /** Everything else is passed straight through (`$connect`, `$disconnect`, `$extends`, ...). */
 export interface TenantScopedClientOptions {
   /**
@@ -279,9 +318,9 @@ function isModelDelegate(value: unknown): boolean {
  * empty. (Found by tests/ticket-service/.../tenant-isolation.test.ts.)
  */
 export function createTenantScopedClient<T extends object>(
-  prisma: T,
+  prisma: UnscopedClient<T>,
   options: TenantScopedClientOptions = {}
-): T {
+): TenantScopedClient<T> {
   const onMissingTenant = options.onMissingTenant ?? 'throw';
   // Explicit, because Prisma's interactive-transaction default (maxWait 2000)
   // is shorter than the pool timeout the raw client honours, which turns pool
@@ -382,7 +421,7 @@ export function createTenantScopedClient<T extends object>(
     return raw.$transaction(arg as never, ...(rest as never[]));
   };
 
-  return new Proxy(prisma as Record<string | symbol, unknown>, {
+  const scopedClient = new Proxy(prisma as Record<string | symbol, unknown>, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
       // The raw client behind the scoped one. Only for work that has no tenant
@@ -399,7 +438,9 @@ export function createTenantScopedClient<T extends object>(
       if (isModelDelegate(value)) return wrapDelegate(prop as string, value as Record<string, unknown>);
       return typeof value === 'function' ? value.bind(target) : value;
     },
-  }) as unknown as T;
+  });
+  scopedClients.add(scopedClient);
+  return scopedClient as unknown as TenantScopedClient<T>;
 }
 
 /**
@@ -415,9 +456,9 @@ export function createTenantScopedClient<T extends object>(
 export const RAW_CLIENT = Symbol.for('nexus.rawPrismaClient');
 
 /** The raw client behind a scoped one; the client itself when it is already raw. */
-export function rawClientOf<T extends object>(client: T): T {
+export function rawClientOf<T extends object>(client: T): UnscopedClient<T> {
   const raw = (client as unknown as Record<symbol, unknown>)[RAW_CLIENT];
-  return (raw as T | undefined) ?? client;
+  return ((raw as T | undefined) ?? client) as UnscopedClient<T>;
 }
 
 /**

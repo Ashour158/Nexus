@@ -1,4 +1,4 @@
-import { runInTenantScope } from '@nexus/service-utils';
+import { rawClientOf, runInTenantScope, type UnscopedClient } from '@nexus/service-utils';
 import { activeTenants } from '@nexus/service-utils/prisma-tenant';
 import type { CrmPrisma } from '../prisma.js';
 import type { NexusProducer } from '@nexus/kafka';
@@ -112,7 +112,7 @@ async function reEnrichBatch(
 export function startStaleEnrichmentPoller(
   prisma: CrmPrisma,
   producer: NexusProducer,
-  opts: { intervalMs?: number; staleDays?: number; rawPrisma?: unknown } = {}
+  opts: { intervalMs?: number; staleDays?: number; rawPrisma?: UnscopedClient<object> } = {}
 ): StaleEnrichmentPoller {
   const intervalMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS;
   const staleDays = opts.staleDays ?? DEFAULT_STALE_DAYS;
@@ -137,7 +137,7 @@ export function startStaleEnrichmentPoller(
   const sweep = async (): Promise<{ accounts: number; contacts: number }> => {
     // The raw client, not the scoped one: nexus_active_tenants is the deliberate
     // cross-tenant read, and the scoped client would refuse to run outside a scope.
-    const tenants = await activeTenants((opts.rawPrisma ?? prisma) as never, 'Account');
+    const tenants = await activeTenants(rawClientOf(opts.rawPrisma ?? (prisma as object)), 'Account');
     const total = { accounts: 0, contacts: 0 };
     for (const tenantId of tenants) {
       const res = await runInTenantScope({ tenantId }, () => runOnce(tenantId));

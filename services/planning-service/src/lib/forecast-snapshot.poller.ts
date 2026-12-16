@@ -1,4 +1,4 @@
-import { runInTenantScope } from '@nexus/service-utils';
+import { rawClientOf, runInTenantScope, type UnscopedClient } from '@nexus/service-utils';
 import { activeTenants } from '@nexus/service-utils/prisma-tenant';
 import type { PlanningPrisma } from '../prisma.js';
 import { createForecastRollupService } from '../services/forecast-rollup.service.js';
@@ -23,7 +23,7 @@ interface LoggerLike {
 export function startForecastSnapshotPoller(
   prisma: PlanningPrisma,
   log: LoggerLike,
-  opts: { rawPrisma?: unknown } = {}
+  opts: { rawPrisma?: UnscopedClient<object> } = {}
 ): { stop: () => void } {
   const rollup = createForecastRollupService(prisma);
   const intervalMs = Number(process.env.FORECAST_SNAPSHOT_INTERVAL_MS ?? 24 * 60 * 60 * 1000);
@@ -41,7 +41,7 @@ export function startForecastSnapshotPoller(
     try {
       // The raw client: nexus_active_tenants is the deliberate cross-tenant read, and the
       // scoped client refuses to run outside a tenant scope.
-      const tenants = await activeTenants((opts.rawPrisma ?? prisma) as never, 'ForecastAggregate');
+      const tenants = await activeTenants(rawClientOf(opts.rawPrisma ?? (prisma as object)), 'ForecastAggregate');
       let owners = 0;
       let teams = 0;
       for (const tenantId of tenants) {

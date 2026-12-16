@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isTenantScopedClient, type UnscopedClient } from './tenant-scope.js';
 
 /**
  * Structural stand-in for a generated Prisma client.
@@ -114,11 +115,28 @@ export function runCrossTenant<T>(reason: string, fn: () => Promise<T>): Promise
  * rows there needs no pass, and a fixed source would miss tenants or make every
  * service depend on a table it does not own.
  */
+/**
+ * The tenant ids that have rows in `sourceTable`, read through `nexus_active_tenants()`.
+ *
+ * The one deliberate cross-tenant read a sweep makes. It runs with no tenant bound, so it
+ * must be given the raw client: the scoped client refuses it, and inside a sweep's tick
+ * that refusal is caught and only warned about, leaving the sweep finding nothing.
+ */
 export async function activeTenants(
-  rawClient: { $queryRaw: (query: TemplateStringsArray, ...values: unknown[]) => Promise<unknown> },
+  rawClient: UnscopedClient<object>,
   sourceTable: string
 ): Promise<string[]> {
-  const rows = (await rawClient.$queryRaw`
+  if (isTenantScopedClient(rawClient)) {
+    throw new Error(
+      `nexus_active_tenants('${sourceTable}') was given the tenant-scoped client. It runs with no ` +
+        'tenant bound, so the scoped client refuses it and the sweep would find nothing and report ' +
+        'healthy. Pass the raw client (getRawPrisma(), or rawClientOf() on the scoped one).'
+    );
+  }
+  const query = (rawClient as unknown as {
+    $queryRaw: (query: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
+  }).$queryRaw;
+  const rows = (await query`
     SELECT tenant_id FROM nexus_active_tenants(${sourceTable})
   `) as Array<{ tenant_id: string }>;
   return rows.map((row) => row.tenant_id);

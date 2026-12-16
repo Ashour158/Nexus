@@ -7,6 +7,7 @@ import {
   Histogram,
 } from 'prom-client';
 import type { EffectProbeRegistry } from './effect-probes.js';
+import { isTenantScopedClient, type UnscopedClient } from './tenant-scope.js';
 
 collectDefaultMetrics({ prefix: 'nexus_' });
 
@@ -85,8 +86,23 @@ export type SqlPingClient = {
 /**
  * Section 48 — readiness probe for PostgreSQL via Prisma (or any SQL client).
  */
-export async function checkDatabase(prisma: SqlPingClient): Promise<HealthCheck> {
+/**
+ * `UnscopedClient`, not any client with a `$queryRaw`: the probe runs with no tenant
+ * bound, so the tenant-scoped client refuses it and /health answers 503. Passing the
+ * scoped client here is now a build error.
+ */
+export async function checkDatabase(prisma: UnscopedClient<SqlPingClient>): Promise<HealthCheck> {
   const start = Date.now();
+  if (isTenantScopedClient(prisma)) {
+    return {
+      name: 'database',
+      ok: false,
+      message:
+        'the health probe was given the tenant-scoped client. It runs with no tenant bound, so the ' +
+        'scoped client refuses it and /health answers 503. Pass the raw client (getRawPrisma(), or ' +
+        'rawClientOf() on the scoped one).',
+    };
+  }
   try {
     await prisma.$queryRaw`SELECT 1`;
     return { name: 'database', ok: true, latencyMs: Date.now() - start };

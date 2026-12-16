@@ -1,4 +1,4 @@
-import { runInTenantScope } from '@nexus/service-utils';
+import { rawClientOf, runInTenantScope, type UnscopedClient } from '@nexus/service-utils';
 import { activeTenants } from '@nexus/service-utils/prisma-tenant';
 import type { ActivitiesPrisma } from '../prisma.js';
 import { ActivityStatus } from '../../../../node_modules/.prisma/activities-client/index.js';
@@ -176,7 +176,7 @@ async function emitOverdue(
 export function startRemindersPoller(
   prisma: ActivitiesPrisma,
   producer: NexusProducer,
-  opts: { intervalMs?: number; leadMs?: number; rawPrisma?: unknown } = {}
+  opts: { intervalMs?: number; leadMs?: number; rawPrisma?: UnscopedClient<object> } = {}
 ): RemindersPoller {
   const intervalMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS;
   const leadMs = opts.leadMs ?? DEFAULT_LEAD_MS;
@@ -206,7 +206,7 @@ export function startRemindersPoller(
   const sweep = async (): Promise<{ reminded: number; overdue: number }> => {
     // The raw client: nexus_active_tenants is the deliberate cross-tenant read, and the
     // scoped client refuses to run outside a tenant scope.
-    const tenants = await activeTenants((opts.rawPrisma ?? prisma) as never, 'Activity');
+    const tenants = await activeTenants(rawClientOf(opts.rawPrisma ?? (prisma as object)), 'Activity');
     const total = { reminded: 0, overdue: 0 };
     for (const tenantId of tenants) {
       const res = await runInTenantScope({ tenantId }, () => runOnce(tenantId));

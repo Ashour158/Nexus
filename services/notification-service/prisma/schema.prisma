@@ -86,3 +86,44 @@ model OutboxMessage {
   @@index([aggregateId])
   @@index([tenantId])
 }
+
+/// Tenant-level configurable reminder policy for every reminder-capable domain event
+/// (tasks, meetings, follow-ups, quotes, invoices, approvals, SLA, renewals, leads).
+/// Optional ON/OFF switch + channel selection (IN_APP, EMAIL, WHATSAPP, SMS) + timing + quiet hours.
+model ReminderPolicy {
+  id              String   @id @default(cuid())
+  tenantId        String
+  reminderKey     String
+  enabled         Boolean  @default(true)
+  channels        String[] @default(["IN_APP", "EMAIL"])
+  leadTimeMinutes Int      @default(60)
+  repeatMinutes   Int?
+  quietHoursStart String?
+  quietHoursEnd   String?
+  templateId      String?
+  customSubject   String?
+  customMessage   String?
+  updatedBy       String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([tenantId, reminderKey])
+  @@unique([id, tenantId])
+  @@index([tenantId, enabled])
+}
+
+/// Per-user, per-category, per-channel notification opt-out/opt-in.
+model NotificationCategoryPreference {
+  id        String              @id @default(cuid())
+  tenantId  String
+  userId    String
+  category  String
+  channel   NotificationChannel
+  enabled   Boolean             @default(true)
+  createdAt DateTime            @default(now())
+  updatedAt DateTime            @updatedAt
+
+  @@unique([tenantId, userId, category, channel])
+  @@unique([id, tenantId])
+  @@index([tenantId, userId])
+}

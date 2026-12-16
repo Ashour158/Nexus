@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bold,
+  Copy,
   FileText,
   Italic,
   LayoutTemplate,
@@ -13,6 +14,7 @@ import {
   MessageSquare,
   Plus,
   Save,
+  Sparkles,
   Trash2,
   Underline,
 } from 'lucide-react';
@@ -47,7 +49,52 @@ const TYPES: { value: TemplateType; label: string; icon: typeof Mail }[] = [
   { value: 'DOCUMENT', label: 'Document', icon: FileText },
 ];
 
-const MODULES = ['deal', 'lead', 'account', 'contact', 'quote', 'ticket'];
+const MODULES = ['deal', 'lead', 'account', 'contact', 'quote', 'invoice', 'ticket'];
+
+const STARTER_TEMPLATES: Array<Omit<TemplateDetail, 'id' | 'updatedAt'>> = [
+  {
+    name: 'Quote Proposal Sent',
+    type: 'EMAIL',
+    module: 'quote',
+    subject: 'Proposal {{quote.number}} for {{account.name}}',
+    body: '<p>Hi {{contact.firstName}},</p><p>Please find your proposal <strong>{{quote.number}}</strong> totalling <strong>{{quote.total}}</strong>.</p><p>You can review and approve it online before {{quote.validUntil}}.</p><p>Best regards,<br/>{{user.name}}</p>',
+  },
+  {
+    name: 'Quote Expiring Reminder',
+    type: 'EMAIL',
+    module: 'quote',
+    subject: 'Reminder: Quote {{quote.number}} expires on {{quote.validUntil}}',
+    body: '<p>Hi {{contact.firstName}},</p><p>Just a quick reminder that quote <strong>{{quote.number}}</strong> ({{quote.total}}) is valid until <strong>{{quote.validUntil}}</strong>.</p><p>Reply to this email if you need any adjustments.</p>',
+  },
+  {
+    name: 'Invoice Payment Reminder',
+    type: 'EMAIL',
+    module: 'invoice',
+    subject: 'Payment Reminder: Invoice {{invoice.number}} due {{invoice.dueDate}}',
+    body: '<p>Dear {{account.name}} Billing Team,</p><p>Invoice <strong>{{invoice.number}}</strong> for <strong>{{invoice.total}}</strong> is due on <strong>{{invoice.dueDate}}</strong>.</p><p>Pay securely using your online payment link or reply with wire confirmation.</p>',
+  },
+  {
+    name: 'Deal Follow-Up Check-In',
+    type: 'EMAIL',
+    module: 'deal',
+    subject: 'Following up on {{deal.name}}',
+    body: '<p>Hi {{contact.firstName}},</p><p>Checking in on <strong>{{deal.name}}</strong>. Are there any open questions I can help resolve so we stay on track for {{deal.closeDate}}?</p><p>Best,<br/>{{user.name}}</p>',
+  },
+  {
+    name: 'Upcoming Meeting SMS Reminder',
+    type: 'SMS',
+    module: 'contact',
+    subject: null,
+    body: 'Hi {{contact.firstName}}, reminder for our meeting "{{meeting.title}}" starting soon. Reply if you need to reschedule.',
+  },
+  {
+    name: 'Invoice Overdue SMS Alert',
+    type: 'SMS',
+    module: 'invoice',
+    subject: null,
+    body: 'Reminder: Invoice {{invoice.number}} ({{invoice.total}}) is past due. Please complete payment or contact billing.',
+  },
+];
 
 const TYPE_ICON: Record<TemplateType, typeof Mail> = {
   EMAIL: Mail,
@@ -226,14 +273,33 @@ export default function TemplatesPage() {
     void reload();
   };
 
+  const cloneCurrent = () => {
+    if (!draft) return;
+    setDraft({
+      ...draft,
+      id: '',
+      name: `${draft.name || 'Template'} (Copy)`,
+    });
+    notify.info('Cloned into new draft — click Save to create');
+  };
+
   return (
     <div className="space-y-6 p-4 sm:p-6">
       <SetupHeader
         icon={LayoutTemplate}
-        title="Templates"
+        title="Mail & Message Templates"
         description="Design reusable email, SMS, and document templates with merge fields and a live preview. Insert {{tokens}} that resolve against each record at send time."
         onRefresh={() => void reload()}
       >
+        {draft && !isNew && (
+          <button
+            type="button"
+            onClick={cloneCurrent}
+            className="flex items-center gap-1.5 rounded-lg border border-outline-variant bg-surface px-3 py-2 text-sm font-medium text-on-surface transition-colors hover:bg-surface-container-high"
+          >
+            <Copy className="h-4 w-4" aria-hidden /> Clone
+          </button>
+        )}
         <button
           type="button"
           onClick={startNew}
@@ -242,6 +308,40 @@ export default function TemplatesPage() {
           <Plus className="h-4 w-4" aria-hidden /> New template
         </button>
       </SetupHeader>
+
+      {/* 1-Click Starter Mail & Reminder Template Library */}
+      <section className="rounded-xl border border-outline-variant bg-surface p-4">
+        <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+          <Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden /> 1-Click Starter Mail &amp; Reminder Templates
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {STARTER_TEMPLATES.map((tpl) => (
+            <button
+              key={tpl.name}
+              type="button"
+              onClick={() => {
+                setDraft({
+                  id: '',
+                  name: tpl.name,
+                  type: tpl.type,
+                  module: tpl.module ?? 'deal',
+                  subject: tpl.subject ?? '',
+                  body: tpl.body ?? '',
+                });
+                notify.info(`Loaded "${tpl.name}" starter — edit and click Save`);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-outline-variant bg-surface-container-low/60 px-3 py-1.5 text-xs font-medium text-on-surface transition-colors hover:border-primary/50 hover:bg-primary-container/30"
+            >
+              {tpl.type === 'EMAIL' ? (
+                <Mail className="h-3.5 w-3.5 text-primary" aria-hidden />
+              ) : (
+                <MessageSquare className="h-3.5 w-3.5 text-tertiary" aria-hidden />
+              )}
+              {tpl.name}
+            </button>
+          ))}
+        </div>
+      </section>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
         {/* ---- Left: template list ---- */}

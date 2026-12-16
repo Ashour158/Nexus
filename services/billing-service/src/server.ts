@@ -86,12 +86,12 @@ export async function buildServer(): Promise<{
   try {
     const sweepTenants = await createTenantSweep(app.log);
     subscriptionPoller = startSubscriptionPoller(prisma, producer, sweepTenants, { log: app.log });
-    // The parenthetical is the point, as it is for the other four sweeps:
-    // createTenantSweep has already connected as nexus_sweeper and asserted its
-    // declared privilege, so this line means "connected and verified", not
-    // "a timer was created". A plain started line cannot tell those apart, and
-    // four lines that say it beside one that does not invites the wrong reading.
-    app.log.info('Subscription renewal/dunning poller started (sweeper role verified)');
+    // No sweeper role is involved any more: the tenant list comes from
+    // nexus_active_tenants('Subscription') on the application role, and every
+    // read and write after it runs inside that tenant's scope. The line says
+    // which mechanism is in play rather than borrowing the other sweeps'
+    // wording, which would now be untrue here.
+    app.log.info('Subscription renewal/dunning poller started (tenant walk via nexus_active_tenants)');
   } catch (err) {
     app.log.warn({ err }, 'Subscription poller failed to start; continuing without renewals/dunning');
   }

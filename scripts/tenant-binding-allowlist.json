@@ -36,7 +36,7 @@
     }
   },
   "markers": {
-    "baseline": 2,
+    "baseline": 1,
     "note": "Each `tenant-binding: cross-tenant <reason>` line in a service file is an escape from A4/A5. This number may only fall. Adding a marker without raising it fails the gate; removing one without lowering it also fails, so the reduction is recorded.",
     "raises": [
       {
@@ -44,12 +44,6 @@
         "service": "cadence-service",
         "file": "services/cadence-service/src/workers/step-runner.ts",
         "why": "The step runner must find the executions that are due across every tenant before it can scope any of them, so it reads the due ids and their owning tenant as nexus_sweeper (SELECT on the one table it needs) and then does every read and write that follows inside that tenant's scope through the tenant-scoped client. The marker marks the enumeration, not an unscoped access."
-      },
-      {
-        "count": 1,
-        "service": "billing-service",
-        "file": "services/billing-service/src/workers/subscription-sweep.ts",
-        "why": "The sweep reads through nexus_sweeper, not the application role: a SELECT on Subscription only, of one column, the distinct tenant id. That is the enumeration step a fleet-wide sweep needs, and it cannot be done through a tenant-scoped client because there is no tenant yet. Every read and write that follows runs inside that tenant's scope through the tenant-scoped client, so the marker marks the enumeration and nothing else."
       }
     ]
   }

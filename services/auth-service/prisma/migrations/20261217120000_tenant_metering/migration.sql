@@ -73,4 +73,13 @@ CREATE POLICY tenant_isolation ON "UsageClaim"
   USING ("tenantId" = NULLIF(current_setting('app.current_tenant_id', true), ''))
   WITH CHECK ("tenantId" = NULLIF(current_setting('app.current_tenant_id', true), ''));
 
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_app') THEN
+    ALTER POLICY tenant_isolation ON "TenantEntitlement" TO nexus_app;
+    ALTER POLICY tenant_isolation ON "UsageCounter" TO nexus_app;
+    ALTER POLICY tenant_isolation ON "UsageClaim" TO nexus_app;
+  END IF;
+END $$;
+
 COMMIT;

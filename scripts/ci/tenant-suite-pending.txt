@@ -1,0 +1,40 @@
+# Services that are not in the tenant-suites matrix yet. One per line, no reason needed:
+#
+#   <service>
+#
+# This is a to-do list, not a set of decisions. A service belongs here only while its batch
+# has not landed; when it enters the matrix its line goes, and the coverage check fails if it
+# lingers. Anything that cannot have a line at all belongs in tenant-suite-exclusions.txt with
+# the reason, so the two files never blur into one "not covered" number.
+#
+# Order is the batch order: smallest blast radius first, by migration count.
+
+# batch two (two migrations)
+activities-service
+approval-service
+chatbot-service
+document-service
+email-sync-service
+incentive-service
+knowledge-service
+portal-service
+reporting-service
+
+# batch three (three migrations)
+billing-service
+cadence-service
+comm-service
+quotes-service
+
+# batch four (four migrations)
+territory-service
+
+# batch five (five and six migrations)
+metadata-service
+planning-service
+finance-service
+workflow-service
+
+# batch six (last: the other services copy them)
+auth-service
+crm-service

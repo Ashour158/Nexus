@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 /**
- * Every service with a prisma schema is either in the tenant-suites matrix or named in
- * scripts/ci/tenant-suite-exclusions.txt with a reason.
+ * Every service with a prisma schema is in the tenant-suites matrix, or named in
+ * scripts/ci/tenant-suite-exclusions.txt with a reason it cannot be, or listed in
+ * scripts/ci/tenant-suite-pending.txt as work not yet done.
+ *
+ * The three numbers are printed separately and mean different things: proved, excluded for a
+ * reason, pending. A single "not covered" count would let a to-do list read as a decision.
  *
  * WHY: the matrix covered 2 of the 33 services with a schema, and nothing failed. A check
  * that can only report what it looks at cannot report its own absence, which is the same
@@ -19,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const WORKFLOW = join(root, '.github/workflows/tenant-suites.yml');
 const EXCLUSIONS = join(root, 'scripts/ci/tenant-suite-exclusions.txt');
+const PENDING = join(root, 'scripts/ci/tenant-suite-pending.txt');
 
 /** The matrix's service list, read from the workflow that runs it. */
 export function matrixServices(workflowText) {
@@ -48,6 +53,19 @@ export function schemaServices(servicesDir) {
     .sort();
 }
 
+/** One service per line, comments and blanks ignored. */
+export function parsePending(text) {
+  const out = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line.includes('::')) throw new Error(`pending: a reason belongs in the exclusions file: ${line}`);
+    if (out.includes(line)) throw new Error(`pending: ${line} is listed twice`);
+    out.push(line);
+  }
+  return out;
+}
+
 /** `<service> :: <reason>` lines, comments and blanks ignored. */
 export function parseExclusions(text) {
   const out = new Map();
@@ -65,16 +83,19 @@ export function parseExclusions(text) {
   return out;
 }
 
-export function check({ matrix, schema, exclusions }) {
+export function check({ matrix, schema, exclusions, pending = [] }) {
   const inMatrix = new Set(matrix);
+  const pendingSet = new Set(pending);
   const problems = [];
 
-  const uncovered = schema.filter((s) => !inMatrix.has(s) && !exclusions.has(s));
+  const uncovered = schema.filter(
+    (s) => !inMatrix.has(s) && !exclusions.has(s) && !pendingSet.has(s)
+  );
   for (const s of uncovered) {
     problems.push(
-      `${s} has a prisma schema but is neither in the tenant-suites matrix nor named in ` +
-        'scripts/ci/tenant-suite-exclusions.txt. Add it to the matrix once its suites pass, ' +
-        'or name it here with a reason.'
+      `${s} has a prisma schema but is in none of: the tenant-suites matrix, ` +
+        'scripts/ci/tenant-suite-exclusions.txt (a reason it cannot be), ' +
+        'scripts/ci/tenant-suite-pending.txt (work not yet done). Add it where it belongs.'
     );
   }
 
@@ -92,13 +113,35 @@ export function check({ matrix, schema, exclusions }) {
     }
   }
 
+  for (const s of pending) {
+    if (inMatrix.has(s)) {
+      problems.push(
+        `${s} is pending and also in the tenant-suites matrix. Remove the pending line: a ` +
+          'to-do that is already done makes the count of what is left wrong.'
+      );
+    } else if (!schema.includes(s)) {
+      problems.push(`${s} is pending but has no prisma schema any more. Remove the pending line.`);
+    } else if (exclusions.has(s)) {
+      problems.push(
+        `${s} is both pending and excluded. One of the two is wrong: pending is work not yet ` +
+          'done, excluded is a decision that it cannot be.'
+      );
+    }
+  }
+
   for (const s of matrix) {
     if (!schema.includes(s)) {
       problems.push(`${s} is in the tenant-suites matrix but has no prisma schema.`);
     }
   }
 
-  return { problems, uncovered, covered: schema.filter((s) => inMatrix.has(s)).length };
+  return {
+    problems,
+    uncovered,
+    covered: schema.filter((s) => inMatrix.has(s)).length,
+    excluded: [...exclusions.keys()].filter((s) => schema.includes(s)).length,
+    pending: [...pendingSet].filter((s) => schema.includes(s)).length,
+  };
 }
 
 function main() {
@@ -106,12 +149,13 @@ function main() {
   const matrix = matrixServices(workflow);
   const schema = schemaServices(join(root, 'services'));
   const exclusions = parseExclusions(readFileSync(EXCLUSIONS, 'utf8'));
-  const { problems, covered } = check({ matrix, schema, exclusions });
+  const pending = parsePending(readFileSync(PENDING, 'utf8'));
+  const { problems, covered, excluded } = check({ matrix, schema, exclusions, pending });
 
-  const pending = [...exclusions.keys()].filter((s) => schema.includes(s)).length;
   console.log(
-    `Tenant-suite coverage: ${covered} of ${schema.length} schema services in the matrix, ` +
-      `${pending} named in the exclusions file, ${schema.length - covered - pending} unaccounted.`
+    `Tenant-suite coverage of ${schema.length} services with a schema: ` +
+      `${covered} proved in the matrix, ${excluded} excluded for a reason, ` +
+      `${pending.length} pending, ${schema.length - covered - excluded - pending.length} unaccounted.`
   );
 
   if (problems.length > 0) {

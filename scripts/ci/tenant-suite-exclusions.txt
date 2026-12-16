@@ -1,4 +1,5 @@
-# Services that are NOT in the tenant-suites matrix, one per line, with the reason:
+# Services that are NOT in the tenant-suites matrix and cannot have a line, one per line,
+# with the reason:
 #
 #   <service> :: <reason>
 #
@@ -6,6 +7,9 @@
 # it and not named here fails scripts/ci/check-tenant-suite-coverage.mjs, which runs in the
 # same workflow: a matrix that silently misses a service is a check that cannot report its
 # own absence, and that is the defect this file exists to stop repeating.
+#
+# These are decisions, not work in progress. A service that is merely not wired yet belongs
+# in scripts/ci/tenant-suite-pending.txt, so that "excluded" never reads as "handled".
 #
 # An entry that has become stale fails the check too - a service that is now in the matrix
 # must leave this file, and a service that no longer exists must leave it as well. Same rule
@@ -21,28 +25,3 @@ outbox-relay :: its outbox is the one table whose cross-tenant read is the point
 # --- Excluded because nothing deploys it ---
 leads-service :: decommissioned; an orphaned duplicate of crm-service (services/leads-service/DEPRECATED.md, docker-compose.yml keeps a comment where its block was). A suite proof for a service nothing deploys is the same mistake as an image build for one.
 deals-service :: decommissioned; recorded as gone in docker-compose.yml alongside accounts and contacts.
-
-# --- Not yet in the matrix: pending, by batch ---
-# These are named so the coverage check is honest today rather than red on arrival. Each line
-# goes when its batch lands, and the check fails if one lingers after its service enters the
-# matrix.
-activities-service :: pending batch two (two migrations)
-approval-service :: pending batch two (two migrations)
-chatbot-service :: pending batch two (two migrations)
-document-service :: pending batch two (two migrations)
-email-sync-service :: pending batch two (two migrations)
-incentive-service :: pending batch two (two migrations)
-knowledge-service :: pending batch two (two migrations)
-portal-service :: pending batch two (two migrations)
-reporting-service :: pending batch two (two migrations)
-billing-service :: pending batch three (three migrations)
-cadence-service :: pending batch three (three migrations)
-comm-service :: pending batch three (three migrations)
-quotes-service :: pending batch three (three migrations)
-territory-service :: pending batch four (four migrations)
-metadata-service :: pending batch five (five migrations)
-planning-service :: pending batch five (five migrations)
-finance-service :: pending batch five (six migrations)
-workflow-service :: pending batch five (six migrations)
-auth-service :: pending batch six (fourteen migrations; last because the other services copy it)
-crm-service :: pending batch six (fifteen migrations; last for the same reason)

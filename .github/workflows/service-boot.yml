@@ -234,6 +234,23 @@ jobs:
             exit 1
           fi
           owner_url="postgresql://nexus:${owner_pw}@127.0.0.1:${pg_port}/${db_name}"
+
+          # The schema before the role: the order a deploy runs in (migrate.sh, then
+          # apply-rls.sh). Without it the service is handed an empty database, which is
+          # something production never gives it: activities-service's first poller tick
+          # died on "nexus_active_tenants: table public.Activity does not exist" and the
+          # container restarted, and the hold below reported that as a crash loop on code
+          # that was correct. One service's own chain, as the owner, through the env var
+          # its schema declares and the command the Tests job uses.
+          if [ -d "services/$svc/prisma/migrations" ]; then
+            if ! env "$url_var=$owner_url" pnpm --filter "@nexus/$svc" exec prisma migrate deploy; then
+              echo "::error::$svc's own migrations did not apply to $db_name, so this job would be testing a schema no deploy would create" >&2
+              exit 1
+            fi
+          else
+            echo "$svc has no prisma/migrations directory; there is no schema to apply"
+          fi
+
           if ! NEXUS_APP_DB_PASSWORD="$app_pw" NEXUS_RELAY_DB_PASSWORD="$relay_pw" \
                NEXUS_SWEEPER_DB_PASSWORD="$sweeper_pw" \
                bash scripts/db/apply-rls.sh --posture role-only --database "$owner_url"; then

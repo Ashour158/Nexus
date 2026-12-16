@@ -17,7 +17,7 @@
 1. **Logical Packing First, Physical DB Merge Later:** Instead of risky 33-schema DB merge surgery during Week 1, immediately delete dead sprawl (`leads-service`, `deals-service`, `quotes-service`, `graphql-gateway`, `router-coprocessor`, phantom Helm/K8s) and pack the surviving stack into a lean **≤16-container / ≤8 GiB RAM** self-hosted compose profile (Redpanda instead of Zookeeper+Kafka; drop OpenSearch/Keycloak). Keep existing green migration chains intact.
 2. **Plug-In Frameworks + Flagship Drivers First:**
    - **E-Invoicing:** `TaxComplianceAdapter` + full fixed **Saudi ZATCA Phase 2** + **Egypt ETA v1.0** + **UAE FTA Peppol** contract.
-   - **ERP Sync:** Full bi-directional `ErpAdapter` + **2 flagship MENA ERPs (Odoo + Qoyod/Daftra)**; remaining 5 plug into the exact same contract post-Day 7.
+   - **ERP Sync:** Full bi-directional `ErpAdapter` + **2 flagship MENA ERPs (Odoo + Daftra)**; remaining 5 plug into the exact same contract post-Day 7.
    - **AI & Mobile:** Complete `services/agents` governance engine (`VPC_ONLY_AI`, PII proxy, autonomy caps, 1-click undo) + **Top 3 Agents** (WhatsApp Quote, Follow-Up, Data Hygiene) + **Expo React Native Mobile MVP** with offline SQLite sync queue.
 3. **Zero-Conflict Swimlane Discipline:** Antigravity and Codex **never touch the same service or directory on the same day**. Every PR stays focused (<1,000 LOC) so CI (~18 min) merges green twice daily.
 
@@ -67,7 +67,7 @@
 - **Codex (`services/comm-service`, `services/crm-service`, `services/integration-service`):**
   - Add **E.164 phone canonicalizer** (`libphonenumber-js`) to contact/lead/WhatsApp matching & dedupe.
   - Build **WhatsApp Business Operational Engine**: 24-hour Meta session window FSM, HSM template sync/picker, opt-in/opt-out ledger, per-tenant WABA routing, auditable **Quote → Hash/OTP Approve → Order → Cleared Invoice + Payment Link** end-to-end.
-  - Build **`ErpAdapter`** bi-directional sync + **Odoo + Qoyod/Daftra** drivers (Customer/Invoice push + Payment/AR Aging pull feeding Credit Holds & cash-collected commissions).
+  - Build **`ErpAdapter`** bi-directional sync + **Odoo + Daftra** drivers (Customer/Invoice push + Payment/AR Aging pull feeding Credit Holds & cash-collected commissions).
 - **Day 4 Exit Gate:** Full WhatsApp Quote → Approve → ZATCA/ETA Invoice → Payment Link → ERP sync proven end-to-end.
 
 ### Day 5 — Platform Moat, Public REST API & Day-1 Onboarding
@@ -139,7 +139,7 @@ Read docs/architecture/NERVOUS_SYSTEM_V2.md (§4 & §5) and docs/WAR_ROOM_7DAY_P
 Deliver:
 1. E.164 phone canonicalizer (`libphonenumber-js`) wired into `services/crm-service` contact/lead writes + deduplication and `services/comm-service` inbound sender resolution.
 2. WhatsApp Business Operational Engine in `services/comm-service`: 24-hour Meta session-window FSM (`NoConsent | TemplateOnly | SessionOpen24h | OptedOut`), HSM template sync/selection, opt-in/opt-out ledger, per-tenant WABA routing, and interactive Quote → Hash/OTP Auditable Approval → Order → Cleared Invoice + Payment Link webhook handler.
-3. Bi-directional `ErpAdapter` framework in `services/integration-service` with **Odoo** and **Qoyod/Daftra** drivers (outbound Customer/Cleared Invoice/CreditNote push + inbound Payment/AR Aging pull feeding `AccountCreditProfile` & cash-collected commissions).
+3. Bi-directional `ErpAdapter` framework in `services/integration-service` with **Odoo** and **Daftra** drivers (outbound Customer/Cleared Invoice/CreditNote push + inbound Payment/AR Aging pull feeding `AccountCreditProfile` & cash-collected commissions).
 ```
 
 ### Codex Day 5 Prompt (Object Public API + Metering + Day-1 Onboarding)

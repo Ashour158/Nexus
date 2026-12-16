@@ -151,11 +151,30 @@ jobs:
           fi
           # /health pings the database, so the service's own database has to exist or the
           # probe answers 503 for a reason that is the harness's fault, not the service's.
-          # The name follows the deploy's convention (nexus_<base>); the schema is not
-          # created, because the question here is whether the process starts and answers.
-          base="$(echo "${svc%-service}" | tr '-' '_')"
-          "${compose[@]}" exec -T postgres psql -U nexus -d nexus \
-            -c "CREATE DATABASE \"nexus_${base}\"" >/dev/null 2>&1 || true
+          # The name comes from the URL the deploy gives the service, not from a
+          # convention invented here, so a service whose database is not nexus_<base>
+          # fails loudly instead of quietly probing the wrong one.
+          #
+          # NO `|| true` on the create: a harness that swallows its own setup failure
+          # reports clean and surfaces three steps later as a 503 that reads like a
+          # service problem. If this cannot create the database, the job stops here with
+          # psql's error.
+          url_var="$(echo "${svc%-service}" | tr 'a-z-' 'A-Z_')_DATABASE_URL"
+          db_url="$(grep -E "^${url_var}=" "$NEXUS_RUNTIME_ENV" | head -1 | cut -d= -f2- || true)"
+          if [ -z "$db_url" ]; then
+            echo "::error::$url_var is not in the generated dotenv, so this job does not know which database $svc uses" >&2
+            exit 1
+          fi
+          db_name="$(printf '%s' "$db_url" | sed -E 's#.*/([^/?]+)(\?.*)?$#\1#')"
+          echo "$svc uses database $db_name ($url_var)"
+          exists="$("${compose[@]}" exec -T postgres psql -U nexus -d nexus -tAc \
+                     "select 1 from pg_database where datname = '$db_name'")"
+          if [ "$exists" != "1" ]; then
+            "${compose[@]}" exec -T postgres psql -U nexus -d nexus -v ON_ERROR_STOP=1 \
+              -c "CREATE DATABASE \"$db_name\""
+          else
+            echo "database $db_name already exists"
+          fi
 
           "${compose[@]}" up -d --no-build "$svc"
       - name: Require the service's own healthcheck to pass

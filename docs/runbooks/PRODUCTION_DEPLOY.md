@@ -332,67 +332,27 @@ that service's own directory, not a claim about how it queries.
 | `nexus_planning` | `planning-service` | **no** |
 | `nexus_portal` | `portal-service` | yes |
 
-### Sweeper credentials: one URL per database
+### Sweeper credentials: the role outlives its callers
 
-A service whose background work has to read across tenants (`blueprint-service`'s
-SLA poller today) connects with a second, distinct role, `nexus_sweeper`, using
-`SWEEPER_DATABASE_URL`. Three rules about it:
+No service connects as `nexus_sweeper` any more. Every background sweep that used to
+read across tenants now asks `nexus_active_tenants(<table>)` which tenants have work
+and does all of its reading and writing inside that tenant's scope on the
+tenant-scoped client, so none of them is handed a `SWEEPER_DATABASE_URL` and none
+needs one. The last one converted on 2026-12-16.
 
-- **One `SWEEPER_DATABASE_URL` per service, pointing at that service's own
-  database.** The role is a cluster-wide object; a single URL shared between
-  services would let one service's sweep read every other service's tables, which
-  is the exact reach the per-database split exists to prevent. It is also silent:
-  both sweeps start, both pass their grant checks, and the only symptom is that a
-  service can read tables it never declared. The accessor cannot catch it, because
-  each service declares its own tables against the same role and the role genuinely
-  holds every grant that was ever made to it. The only control is that a second
-  sweeper mints a second URL against that service's own database, in a second
-  migration that declares its grants.
-- **It never falls back to `DATABASE_URL`.** `createCrossTenantClient` refuses to
-  start without it, and asserts that the connection actually authenticated as the
-  role named in the URL. A sweep that silently ran as `nexus_app` would read every
-  tenant with no policy in front of it.
-- **The role's grants are declared in code and verified at startup.** The sweep
-  names its tables and privileges; the client checks each against
-  `has_table_privilege` / `has_column_privilege` before returning, so a missing
-  grant stops the service instead of producing a sweep that breaches nothing and
-  reports nothing. `BlueprintRecordState` is granted `UPDATE` on three columns
-  only (`slaBreached`, `slaBreachedAt`, `updatedAt`); a table-wide grant would let
-  a sweep rewrite a record's stage, playbook or tenant.
+The role itself, `POSTGRES_SWEEPER_PASSWORD`, and the gates that prove them stay:
 
-Each sweep logs one line per run carrying its declared purpose, so a reader of
-the logs can tell which cross-tenant read happened and why.
-| `nexus_reporting` | `reporting-service` | **no** |
-| `nexus_search` | `search-service` | **no** |
-| `nexus_storage` | `storage-service` | yes |
-| `nexus_territory` | `territory-service` | **no** |
-| `nexus_ticket` | `ticket-service` | yes |
-| `nexus_workflow` | `workflow-service` | **no** |
+- `scripts/db/apply-rls.sh` creates the role and sets the password in the same run.
+- `scripts/prod/deploy.sh` hard-fails when `POSTGRES_SWEEPER_PASSWORD` is absent from
+  the env file.
+- `scripts/prod/verify-rls-posture.sh` logs in as the role and asserts its grants.
 
-Two properties of that list matter more than the rows.
+Removing the role is a later change, and it takes that login and grant block with it:
+a gate that fails a deploy over a credential no longer issued is worse than one that is
+gone, and a deploy that still demands a password for a role nothing connects as is the
+state to avoid.
 
-**The migration is catalog-derived.** `20261210120000_tenant_isolation_rls.sql`
-builds its table list from `pg_class` and `pg_attribute`, not from a list anybody
-wrote, so every table in a listed database that has a `tenantId` column gets a
-policy. There is no per-table opt-in to review, and no way to be in the list for
-one table and out for another: being in the list is the whole act.
-
-**Being in the list is the compose path only.** The helm and Argo CD path
-(`.github/workflows/deploy-argocd.yml`, `infrastructure/helm/`) never runs
-`apply-rls.sh`, so a host deployed that way has no policies and no list at all.
-Three services in the tree, `deals-service`, `quotes-service` and
-`leads-service`, are in neither compose file, so their databases are not in the
-table above even though their charts exist; nothing in the compose path covers
-them if they are ever deployed some other way.
-
-CI exercises the migration against five databases and no more: `apply-rls.sh` is
-run against the test database `nexus_auth`, and
-`scripts/verify-tenant-isolation.sh` applies the raw migration to four scratch
-databases it creates (the base one, which carries the ticket schema, plus auth,
-crm and quotes). The other twenty-eight are never under policies until a real
-deploy puts them there.
-
-#### Precondition on any posture change: every listed service binds a tenant
+### Precondition on any posture change: every listed service binds a tenant
 
 Raising any database in that table to `policies` or `enforced` is refused unless
 the service that owns it binds a tenant on its request path. Run this first; the

@@ -114,6 +114,13 @@ mechanism is settled; what remains is declaring each sweep, not designing anothe
 one. `blueprint-service`'s SLA poller is the reference, and this is what a
 declaration consists of.
 
+**History: the accessor this section described is gone.** `createCrossTenantClient` was
+deleted on 2026-12-16 when the last sweep converted (#374), and no service is handed a
+`SWEEPER_DATABASE_URL` any more. What a sweep does instead is in the section on the tenant
+walk: ask `nexus_active_tenants(<table>)` for the tenants that have work and bind each one
+with `runInTenantScope`. The rules below are kept because they explain what the role was
+for and why it is still in the deploy with no callers.
+
 **One accessor.** `createCrossTenantClient(createClient, { purpose, tables })` from
 `@nexus/service-utils/cross-tenant` connects as `nexus_sweeper` and resolves only
 after proving it can do the work it declares. It refuses, rather than warns, when:

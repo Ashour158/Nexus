@@ -120,7 +120,7 @@ try {
 } catch (err) {
   app.log.error(
     { err },
-    'Blueprint SLA poller NOT started: no cross-tenant access. SLA breaches will not be detected or escalated until this is fixed.'
+    'Blueprint SLA poller NOT started: the tenant enumeration failed. SLA breaches will not be detected or escalated until this is fixed.'
   );
 }
 

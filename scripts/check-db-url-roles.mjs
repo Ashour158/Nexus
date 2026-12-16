@@ -62,10 +62,14 @@ export const SWEEPING_SERVICES = {
   // asks nexus_active_tenants() which tenants have work and binds the tenant it names,
   // so none of them builds a cross-tenant client and none needs a sweeper credential.
   //
-  // The deploy still hands the converted services a SWEEPER_DATABASE_URL; VAR_ROLE
-  // below keeps that from reading as a violation until the role itself leaves the
-  // deploy, which is the last item in this workstream. When it does, VAR_ROLE empties
-  // too and this check retires with the role it was written for.
+  // The deploy no longer hands any service a SWEEPER_DATABASE_URL (2026-12-16, the
+  // last step of this workstream), so the sweeper half of this check has no subject
+  // left: SWEEPING_SERVICES stays empty, VAR_ROLE no longer names nexus_sweeper, and
+  // the sweeper fixtures are gone. The check itself stays, because it was always two
+  // checks in one costume: ticket-service must still carry
+  // TICKET_SLA_SWEEP_DATABASE_URL naming nexus_sla_sweep, and that role has a live
+  // caller. The role, its password and the deploy gates that prove it stay in the
+  // deploy; only the services' credential left.
 };
 
 const SWEEPER_ROLE = 'nexus_sweeper';
@@ -73,13 +77,12 @@ const SWEEPER_VARIABLE = 'SWEEPER_DATABASE_URL';
 
 /** Variables inside a service that legitimately name a different role. */
 const VAR_ROLE = {
+  // The only second role a service is still handed on 2026-12-16, and it is not the
+  // sweeper: ticket-service's SLA breach sweep reads across tenants through
+  // nexus_sla_sweep, a role with a caller and a pgbouncer entry of its own. The four
+  // SWEEPER_DATABASE_URL entries came out when that URL left the deploy, which was the
+  // last step of the sweep conversion.
   'ticket-service': { TICKET_SLA_SWEEP_DATABASE_URL: 'nexus_sla_sweep' },
-  'billing-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
-  'blueprint-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
-  // comm-service is not here on 2026-12-16 (#368): it no longer sweeps on a
-  // cross-tenant client, so it is not handed a sweeper URL to name a role for.
-  'approval-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
-  'cadence-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
 };
 
 /**

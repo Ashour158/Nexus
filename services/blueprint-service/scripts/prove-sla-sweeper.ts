@@ -11,7 +11,6 @@
  * What it needs:
  *   ADMIN_DATABASE_URL      a role that can seed rows and change grants (postgres)
  *   BLUEPRINT_DATABASE_URL  the application database, schema already migrated
- *   SWEEPER_DATABASE_URL    the same database as the nexus_sweeper role
  * and the sweeper migration applied to that database:
  *   psql "$BLUEPRINT_DATABASE_URL" -f infrastructure/postgres/migrations/20261212000000_sweeper_role.sql
  *   psql "$BLUEPRINT_DATABASE_URL" -f infrastructure/postgres/migrations/20261212000010_sweeper_table_grants.sql
@@ -25,10 +24,11 @@ import { Client } from 'pg';
 import { PrismaClient } from '../../../node_modules/.prisma/blueprint-client/index.js';
 import { startSlaPoller } from '../src/workers/sla-poller.js';
 
+// ADMIN_DATABASE_URL seeds rows and changes grants. There is no SWEEPER_DATABASE_URL
+// here any more: it was required and never read, and the sweep it was named for now
+// runs on the application role inside each tenant's scope.
 const ADMIN = process.env.ADMIN_DATABASE_URL;
-const SWEEPER = process.env.SWEEPER_DATABASE_URL;
 if (!ADMIN) throw new Error('ADMIN_DATABASE_URL is required');
-if (!SWEEPER) throw new Error('SWEEPER_DATABASE_URL is required');
 
 const TENANT = 'proof-tenant-0001';
 const MODULE = 'DEAL';

@@ -129,10 +129,12 @@ jobs:
           # "service redis has neither an image nor a build context".
           compose=(docker compose -f docker-compose.yml -f docker-compose.prod.yml \
                      --env-file "$NEXUS_RUNTIME_ENV" --profile prod)
-          # No --wait: compose treats the first "unhealthy" as final, and the broker's
-          # healthcheck is unhealthy for its first few polls while it formats storage.
-          # The cold-start gate polls instead of waiting for exactly this reason.
-          "${compose[@]}" up -d --no-deps postgres redis kafka pgbouncer
+          # No --wait: compose treats the first "unhealthy" as final, so this polls
+          # instead. And no broker: every service here connects to Kafka fail-open (it
+          # logs "Kafka producer connect failed; continuing"), so a broker in a restart
+          # loop says nothing about whether the service starts, which is the question
+          # this job asks. The cold start still proves the broker path on the merge.
+          "${compose[@]}" up -d --no-deps postgres redis pgbouncer
           deadline=$((SECONDS + 300))
           while [ $SECONDS -lt $deadline ]; do
             unhealthy="$("${compose[@]}" ps --format json | jq -r 'select(.Health == "starting" or .Health == "unhealthy" or .State != "running") | .Service' | sort -u | paste -sd' ' -)"

@@ -176,17 +176,31 @@ jobs:
           # can be true of a server that is already shutting down: one run got here and
           # died with "FATAL: the database system is shutting down" five seconds after the
           # poll said healthy. Retry a plain connection, not the work that follows it.
-          ready=0
-          for attempt in 1 2 3 4 5 6 7 8 9 10; do
-            if out="$("${compose[@]}" exec -T postgres psql -U nexus -d nexus -tAc 'select 1' 2>&1)"; then
-              ready=1
+          # Answering once is not the same as being settled. The temporary server
+          # answers and then stops, and a connection that lands in the stop is
+          # "server closed the connection unexpectedly" - which is what killed the
+          # app-role migration in two runs (nexus_approval and nexus_billing) five
+          # seconds after the probe had said the connection worked.
+          #
+          # pg_postmaster_start_time() is the identity of the server process. Two
+          # probes five seconds apart that agree mean the same server answered both
+          # times, so the entrypoint has finished swapping and the migration below
+          # is not racing it. A retry on the migration would only survive the
+          # window; this removes it.
+          settled=0
+          for attempt in $(seq 1 12); do
+            first="$("${compose[@]}" exec -T postgres psql -U nexus -d nexus -tAc 'select pg_postmaster_start_time()' 2>/dev/null || true)"
+            sleep 5
+            second="$("${compose[@]}" exec -T postgres psql -U nexus -d nexus -tAc 'select pg_postmaster_start_time()' 2>/dev/null || true)"
+            if [ -n "$first" ] && [ "$first" = "$second" ]; then
+              settled=1
+              echo "postgres settled: the same server (started $first) answered two probes five seconds apart"
               break
             fi
-            echo "postgres is not accepting connections yet (attempt $attempt): $out" >&2
-            sleep 5
+            echo "postgres is not settled yet (attempt $attempt): first='${first}' second='${second}'" >&2
           done
-          if [ "$ready" -ne 1 ]; then
-            echo "::error::postgres never accepted a connection after the datastores reported healthy, so nothing after this line would be testing the service" >&2
+          if [ "$settled" -ne 1 ]; then
+            echo "::error::postgres never held the same server process across two probes, so the migration below would race the entrypoint's restart and the failure would read like a migration fault" >&2
             "${compose[@]}" ps >&2 || true
             exit 1
           fi

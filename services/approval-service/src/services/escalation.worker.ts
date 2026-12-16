@@ -1,6 +1,6 @@
 import type { NexusProducer } from '@nexus/kafka';
-import type { PrismaClient } from '../../../../node_modules/.prisma/approval-client/index.js';
-import { createCrossTenantClient } from '@nexus/service-utils/cross-tenant';
+import { activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
+import { getPrisma } from '../prisma.js';
 import { escalatePendingRequests } from './requests.service.js';
 
 interface LoggerLike {
@@ -17,22 +17,25 @@ const SWEEP_PURPOSE =
  * requests older than `APPROVAL_ESCALATION_HOURS` (default 48) and marks them
  * ESCALATED, with their still-pending steps SKIPPED.
  *
- * This is a cross-tenant sweep: it runs on the sweeper role, not on the bound
- * client, and it says so at startup. `createCrossTenantClient` verifies the
- * declared tables and columns against the database before this function returns,
- * so a missing grant stops the worker here instead of producing a sweep that
- * escalates nothing and reports nothing.
+ * It is a tenant walk, not a cross-tenant client. A sweep cannot ask "which
+ * tenants have stale requests" through the scoped client, because a worker has no
+ * tenant bound and the policy would match nothing and report success; so it asks
+ * that one question through `nexus_active_tenants('ApprovalRequest')`, a SECURITY
+ * DEFINER function that returns tenant ids and nothing else, on the application
+ * role's raw client. Every read and write that follows runs inside that tenant's
+ * scope through the tenant-scoped client, so the update cannot reach another
+ * tenant's steps and cannot silently match zero rows either.
  *
- * The role's URL is per service. `SWEEPER_DATABASE_URL` for this service points at
- * this service's own database: one URL shared with another service would give this
- * sweep that service's tables too.
+ * It used to run on a sweeper-role client built with createCrossTenantClient and
+ * hand it to the escalation body, which then wrote many rows with no tenant
+ * predicate. That is deleted rather than narrowed: the enumeration is the only
+ * cross-tenant question this sweep has, and the function answers it.
  *
  * Fully guarded: the sweep itself never throws (see escalatePendingRequests), and
  * the tick is wrapped so a stray error can never crash the process or stop the
  * interval.
  */
 export async function startEscalationWorker(
-  createClient: (url: string) => PrismaClient,
   producer: NexusProducer,
   log: LoggerLike
 ): Promise<{ stop: () => void }> {
@@ -45,25 +48,24 @@ export async function startEscalationWorker(
     return { stop: () => undefined };
   }
 
-  const sweeper = await createCrossTenantClient(createClient, {
-    purpose: SWEEP_PURPOSE,
-    tables: [
-      { table: 'ApprovalRequest', privileges: ['SELECT'], updateColumns: ['status', 'updatedAt'] },
-      { table: 'ApprovalStep', privileges: ['SELECT'], updateColumns: ['status'] },
-    ],
-    log,
-  });
-
   const tick = async () => {
     try {
       const olderThan = new Date(Date.now() - hours * 60 * 60 * 1000);
-      const count = await escalatePendingRequests(sweeper, producer, olderThan);
+      // The raw client behind the scoped one: nexus_active_tenants runs with no
+      // tenant bound, and the scoped client refuses that on purpose.
+      const tenants = await activeTenants(rawClientOf(getPrisma()), 'ApprovalRequest');
+      let count = 0;
+      for (const tenantId of tenants) {
+        count += await runInTenantScope({ tenantId }, () =>
+          escalatePendingRequests(getPrisma(), producer, olderThan)
+        );
+      }
       // One audit line per sweep, whether or not it found anything: the declared
       // purpose travels with the result, so a reader of the logs can tell which
-      // sweep read across tenants and why.
+      // sweep enumerated tenants and why.
       log.info(
-        { purpose: SWEEP_PURPOSE, escalated: count, olderThan, intervalMs },
-        'approval escalation sweep completed (cross-tenant read)'
+        { purpose: SWEEP_PURPOSE, escalated: count, tenants: tenants.length, olderThan, intervalMs },
+        'approval escalation sweep completed (tenant walk)'
       );
     } catch (err) {
       // Never let the poller die on a DB/Kafka hiccup.
@@ -77,7 +79,7 @@ export async function startEscalationWorker(
   // Don't keep the event loop alive solely for this timer.
   if (typeof timer.unref === 'function') timer.unref();
 
-  log.info({ intervalMs, hours }, 'approval escalation worker started (sweeper role verified)');
+  log.info({ intervalMs, hours }, 'approval escalation worker started (tenant walk)');
 
   return { stop: () => clearInterval(timer) };
 }

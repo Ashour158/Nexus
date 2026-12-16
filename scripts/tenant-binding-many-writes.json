@@ -2,26 +2,6 @@
   "note": "Every entry is a many-write that A9 cannot prove is bound to a tenant. It is a debt with an owner, not a permission: the gate prints the count on every run, an entry whose site stops being an offender fails the build until it is deleted, and the list is expected to shrink in the fix PRs that follow the gate. `line` is where the site was when the entry was written and is not checked, because it drifts.",
   "sites": [
     {
-      "file": "services/approval-service/src/services/requests.service.ts",
-      "site": "approvalStep.updateMany",
-      "occurrence": 1,
-      "line": 56,
-      "reason": "A cross-tenant client writes many rows here with no tenant predicate. This is a finding, not a resolution gap: the client was built to see every tenant and the statement does not narrow it. Named rather than fixed, because the fix is a decision about how the sweep should scope each tenant.",
-      "owner": "tenant-binding campaign (Instinct agent)",
-      "added": "2026-12-16",
-      "added_in": "bc7d128f"
-    },
-    {
-      "file": "services/approval-service/src/services/requests.service.ts",
-      "site": "approvalStep.createMany",
-      "occurrence": 1,
-      "line": 244,
-      "reason": "The gate cannot follow this receiver yet (could not be resolved: `prisma` is a parameter of 2 declarations in services/approval-service/src/services/requests.service.ts (getRequestInternal, createRequestsService) and no enclosing declaration before this point has it). Carried here as the gate's own debt: the next fix is to make the resolver follow this client, and the site is then judged on what it finds.",
-      "owner": "tenant-binding campaign (Instinct agent)",
-      "added": "2026-12-16",
-      "added_in": "bc7d128f"
-    },
-    {
       "file": "services/auth-service/src/lib/email-scope.ts",
       "site": "$executeRawUnsafe",
       "occurrence": 1,

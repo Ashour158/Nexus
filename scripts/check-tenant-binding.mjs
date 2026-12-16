@@ -191,7 +191,6 @@ function a6Wrapped(files) {
  */
 const CROSS_TENANT_CONSTRUCTION_SITES = [
   'services/blueprint-service/src/workers/sla-poller.ts',
-  'services/approval-service/src/services/escalation.worker.ts',
   // comm-service's two sweeps: the outbox drain and the sequence-step advance.
   // Each declares SELECT on one table (CommOutbox, SequenceEnrollment) and reads
   // only to find which tenants have work.
@@ -602,6 +601,19 @@ function resolveFactory(service, file, expression, depth, seen) {
   const body = moduleCode.slice(declaration.index, declaration.index + 4000);
   if (/createTenantScopedClient\s*\(|create[A-Za-z]*Scoped[A-Za-z]*\s*\(/.test(body)) {
     return { kind: 'scoped', how: `${name}(...) returns createTenantScopedClient(...)` };
+  }
+  // A factory that builds its client with the service's own scoped-constructing
+  // helper is the scoped client one hop further out: prisma.ts keeps
+  // `const scope = (base) => createTenantScopedClient(base)` and getPrisma()
+  // returns `scope(base)`, so reading only getPrisma's body would call a scoped
+  // client opaque. Checked before the PrismaClient test, because that getter also
+  // constructs the base client it then wraps.
+  const helper = [...localBindings(moduleCode)]
+    .filter(([, bound]) => bound.kind === 'scoped')
+    .map(([bindingName]) => bindingName)
+    .find((bindingName) => new RegExp(`\\b${bindingName}\\s*\\(`).test(body));
+  if (helper) {
+    return { kind: 'scoped', how: `${name}(...) builds its client with ${helper}(...), which is the scoped client` };
   }
   if (/new\s+PrismaClient\s*\(/.test(body)) return { kind: 'raw', how: `${name}(...) builds a PrismaClient with no tenant bound` };
   // `function getPrisma() { return scopedPrisma; }` is a factory whose answer is

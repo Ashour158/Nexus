@@ -24,6 +24,7 @@ const env = {
 if (base === 'ACTIVITIES') env.ACTIVITIES_TEST_POOL_DATABASE_URL = app + '?connection_limit=5&pool_timeout=10';
 if (base === 'FINANCE') env.FINANCE_TEST_DATABASE_URL = owner;
 if (base === 'CRM') env.OUTBOX_TEST_DATABASE_URL = owner;
+if (base === 'METADATA') env.METADATA_DATABASE_URL = app;
 if (base === 'REPORTING') {
   env.CRM_REPORTING_TEST_URL = owner;
   env.CRM_REPORTING_BENCH_URL = owner;

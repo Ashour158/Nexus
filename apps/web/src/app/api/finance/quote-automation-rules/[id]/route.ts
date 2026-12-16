@@ -10,8 +10,9 @@ const FINANCE_URL = `${process.env.FINANCE_SERVICE_URL ?? 'http://finance-servic
 
 export async function PATCH(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params: pendingParams }: { params: Promise<{ id: string }> }
 ) {
+  const params = await pendingParams;
   const auth = req.headers.get('authorization');
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   const body = await req.text();
@@ -39,8 +40,9 @@ export async function PATCH(
 
 export async function DELETE(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params: pendingParams }: { params: Promise<{ id: string }> }
 ) {
+  const params = await pendingParams;
   const auth = req.headers.get('authorization');
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 

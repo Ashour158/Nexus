@@ -24,7 +24,7 @@ describe('deal notes preview BFF route', () => {
 
     const response = await route.GET(
       request('/api/deals/deal-nova-proposal/notes?page=1&limit=50'),
-      { params: { path: ['deal-nova-proposal', 'notes'] } }
+      { params: Promise.resolve({ path: ['deal-nova-proposal', 'notes'] }) }
     );
     const body = await response.json();
 
@@ -46,7 +46,7 @@ describe('deal notes preview BFF route', () => {
 
     const response = await route.GET(
       request('/api/deals/deal-nova-proposal/notes?page=2&limit=10'),
-      { params: { path: ['deal-nova-proposal', 'notes'] } }
+      { params: Promise.resolve({ path: ['deal-nova-proposal', 'notes'] }) }
     );
     const body = await response.json();
 
@@ -68,7 +68,7 @@ describe('deal notes preview BFF route', () => {
 
     const response = await route.GET(
       request('/api/deals/deal-nova-proposal/notes?page=1&limit=50'),
-      { params: { path: ['deal-nova-proposal', 'notes'] } }
+      { params: Promise.resolve({ path: ['deal-nova-proposal', 'notes'] }) }
     );
     const body = await response.json();
 

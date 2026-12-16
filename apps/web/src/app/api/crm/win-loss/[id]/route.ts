@@ -10,7 +10,8 @@ function fwd(req: NextRequest): HeadersInit {
   };
 }
 
-export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
+export async function PATCH(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   const body = await req.text();
   const res = await fetch(`${C}/api/v1/win-loss-reasons/${params.id}`, {
     method: 'PATCH',
@@ -20,7 +21,8 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   return NextResponse.json(await res.json(), { status: res.status });
 }
 
-export async function DELETE(req: NextRequest, { params }: { params: { id: string } }) {
+export async function DELETE(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   const res = await fetch(`${C}/api/v1/win-loss-reasons/${params.id}`, {
     method: 'DELETE',
     headers: fwd(req),

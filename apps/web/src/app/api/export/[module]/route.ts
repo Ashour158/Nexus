@@ -7,7 +7,8 @@ import { NextRequest, NextResponse } from 'next/server';
 // back. leads/deals keep their richer dedicated CRM export routes.
 const DATA_SERVICE = process.env.DATA_SERVICE_URL || 'http://localhost:3015';
 
-export async function POST(req: NextRequest, { params }: { params: { module: string } }) {
+export async function POST(req: NextRequest, { params: pendingParams }: { params: Promise<{ module: string }> }) {
+  const params = await pendingParams;
   const auth = req.headers.get('authorization');
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 

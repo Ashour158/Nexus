@@ -6,7 +6,8 @@ const AUTH_URL = process.env.AUTH_SERVICE_URL
   ? `${process.env.AUTH_SERVICE_URL}/api/v1`
   : process.env.NEXT_PUBLIC_AUTH_URL ?? 'http://localhost:3000/api/v1';
 
-async function proxy(req: NextRequest, { params }: { params: { path?: string[] } }, method: string) {
+async function proxy(req: NextRequest, { params: pendingParams }: { params: Promise<{ path?: string[] }> }, method: string) {
+  const params = await pendingParams;
   const auth = req.headers.get('authorization');
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
@@ -23,7 +24,7 @@ async function proxy(req: NextRequest, { params }: { params: { path?: string[] }
   return NextResponse.json(data, { status: res.status });
 }
 
-export const GET = (req: NextRequest, ctx: { params: { path?: string[] } }) => proxy(req, ctx, 'GET');
-export const POST = (req: NextRequest, ctx: { params: { path?: string[] } }) => proxy(req, ctx, 'POST');
-export const PATCH = (req: NextRequest, ctx: { params: { path?: string[] } }) => proxy(req, ctx, 'PATCH');
-export const DELETE = (req: NextRequest, ctx: { params: { path?: string[] } }) => proxy(req, ctx, 'DELETE');
+export const GET = (req: NextRequest, ctx: { params: Promise<{ path?: string[] }> }) => proxy(req, ctx, 'GET');
+export const POST = (req: NextRequest, ctx: { params: Promise<{ path?: string[] }> }) => proxy(req, ctx, 'POST');
+export const PATCH = (req: NextRequest, ctx: { params: Promise<{ path?: string[] }> }) => proxy(req, ctx, 'PATCH');
+export const DELETE = (req: NextRequest, ctx: { params: Promise<{ path?: string[] }> }) => proxy(req, ctx, 'DELETE');

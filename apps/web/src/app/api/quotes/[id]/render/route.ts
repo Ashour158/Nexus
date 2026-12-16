@@ -4,7 +4,8 @@ import { buildPreviewDocxBuffer, buildPreviewPdfBuffer } from '@/lib/server/quot
 
 const FINANCE_URL = `${process.env.FINANCE_SERVICE_URL ?? 'http://finance-service:3002'}/api/v1`;
 
-export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
+export async function POST(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   const auth = req.headers.get('authorization');
   if (!auth && !DEV_PREVIEW_ENABLED) return NextResponse.json(apiError('Unauthorized'), { status: 401 });
   const body = await req.json().catch(() => ({}));

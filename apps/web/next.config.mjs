@@ -27,8 +27,9 @@ const nextConfig = {
       { protocol: 'https', hostname: 'storage.googleapis.com' },
     ],
   },
+  serverExternalPackages: ['@prisma/client'],
   experimental: {
-    serverComponentsExternalPackages: ['@prisma/client'],
+    ...(process.env.NEXT_BUILD_CPUS ? { cpus: Number(process.env.NEXT_BUILD_CPUS) } : {}),
     optimizePackageImports: ['lucide-react', '@nexus/shared-types'],
   },
   // Admin consolidation: retire confirmed duplicate twins by redirecting the

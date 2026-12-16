@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 
 const CRM_SERVICE = process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
 
-export async function POST(req: NextRequest, { params }: { params: { dealId: string } }) {
+export async function POST(req: NextRequest, { params: pendingParams }: { params: Promise<{ dealId: string }> }) {
+  const params = await pendingParams;
   const auth = req.headers.get('authorization');
   if (!auth) {
     return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });

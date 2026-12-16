@@ -17,7 +17,8 @@ function fwd(req: NextRequest): HeadersInit {
   };
 }
 
-export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
+export async function GET(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   if (DEV_PREVIEW_ENABLED) {
     const pipeline = getDevPreviewState().pipelines.find((candidate) => candidate.id === params.id);
     if (!pipeline) return NextResponse.json(apiError('Pipeline not found', 'NOT_FOUND'), { status: 404 });
@@ -36,7 +37,8 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   }
 }
 
-export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
+export async function POST(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   const body = await req.text();
   if (DEV_PREVIEW_ENABLED) {
     const pipeline = getDevPreviewState().pipelines.find((candidate) => candidate.id === params.id);

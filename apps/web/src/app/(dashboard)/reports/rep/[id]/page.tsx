@@ -30,7 +30,8 @@ async function getRepStats(id: string) {
   }
 }
 
-export default async function RepDetailPage({ params }: { params: { id: string } }) {
+export default async function RepDetailPage({ params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   const stats = await getRepStats(params.id);
   if (!stats) notFound();
 

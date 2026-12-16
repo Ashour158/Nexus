@@ -23,7 +23,7 @@ describe('RFQ preview BFF routes', () => {
     const route = await import('./[id]/route');
 
     const response = await route.GET(request('/api/finance/rfqs/rfq-nova-cx'), {
-      params: { id: 'rfq-nova-cx' },
+      params: Promise.resolve({ id: 'rfq-nova-cx' }),
     });
     const body = await response.json();
 
@@ -37,7 +37,7 @@ describe('RFQ preview BFF routes', () => {
     const route = await import('./[id]/route');
 
     const response = await route.GET(request('/api/finance/rfqs/missing-rfq'), {
-      params: { id: 'missing-rfq' },
+      params: Promise.resolve({ id: 'missing-rfq' }),
     });
     const body = await response.json();
 

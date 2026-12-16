@@ -8,7 +8,8 @@ import {
 
 const CRM_SERVICE = process.env.CRM_SERVICE_URL || 'http://localhost:3001';
 
-export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
+export async function PATCH(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   const body = await req.json();
   if (DEV_PREVIEW_ENABLED) {
     const rule = getDevPreviewState().scoringRules.find((candidate) => candidate.id === params.id);
@@ -32,7 +33,8 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   }
 }
 
-export async function DELETE(req: NextRequest, { params }: { params: { id: string } }) {
+export async function DELETE(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   if (DEV_PREVIEW_ENABLED) {
     const state = getDevPreviewState();
     state.scoringRules = state.scoringRules.filter((rule) => rule.id !== params.id);

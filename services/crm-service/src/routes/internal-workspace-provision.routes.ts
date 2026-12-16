@@ -30,6 +30,7 @@ import { alsStore } from '../request-context.js';
 import type { CrmPrisma } from '../prisma.js';
 import {
   createWorkspaceProvisionService,
+  DEFAULT_WORKSPACE_SPEC,
   type ProvisionSpec,
 } from '../services/workspace-provision.service.js';
 
@@ -97,10 +98,20 @@ export function registerInternalWorkspaceProvisionRoutes(app: FastifyInstance, p
       return refuse(reply, 400, 'TENANT_INVALID', 'tenantId is not a tenant id', requestId);
     }
 
-    const spec = body.spec as ProvisionSpec | undefined;
-    if (!spec || typeof spec !== 'object' || !spec.pipeline || !Array.isArray(spec.pipeline.stages)) {
-      return refuse(reply, 400, 'SPEC_INVALID', 'spec.pipeline.stages is required', requestId);
+    // The spec is optional. auth-service, at signup, sends none and gets the
+    // default workspace (one sales pipeline, five stages with their required
+    // fields, and the tagged sample records); a caller that wants something else
+    // sends its own. A supplied spec is still validated, because a caller that
+    // takes the trouble to describe a workspace should hear about a malformed one
+    // rather than silently get the default.
+    const supplied = body.spec as ProvisionSpec | undefined;
+    if (
+      supplied !== undefined &&
+      (typeof supplied !== 'object' || !supplied.pipeline || !Array.isArray(supplied.pipeline.stages))
+    ) {
+      return refuse(reply, 400, 'SPEC_INVALID', 'spec.pipeline.stages is required when a spec is supplied', requestId);
     }
+    const spec: ProvisionSpec = supplied ?? ({ ...DEFAULT_WORKSPACE_SPEC, ownerId: '' } as ProvisionSpec);
     const ownerId = typeof body.ownerId === 'string' && body.ownerId.length > 0 ? body.ownerId : spec.ownerId;
     if (!ownerId) {
       return refuse(reply, 400, 'OWNER_REQUIRED', 'ownerId is required', requestId);

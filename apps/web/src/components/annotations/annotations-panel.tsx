@@ -47,6 +47,23 @@ function timeAgo(iso: string): string {
   return `${Math.floor(s / 86400)}d ago`;
 }
 
+/**
+ * A refused write has to say so. This panel used to clear the composer and reload
+ * as if the comment had posted, which is the same defect as a 403 that renders as
+ * an empty table, on the write side.
+ */
+async function failureMessage(res: Response): Promise<string> {
+  const json = (await res.json().catch(() => null)) as { error?: unknown } | null;
+  const err = json?.error;
+  if (typeof err === 'string') return err;
+  if (err && typeof err === 'object' && 'message' in err) {
+    return String((err as { message: unknown }).message);
+  }
+  return res.status === 401 || res.status === 403
+    ? 'You do not have permission to do that.'
+    : `Request failed (${res.status})`;
+}
+
 export function AnnotationsPanel({
   targetType,
   targetId,
@@ -62,6 +79,7 @@ export function AnnotationsPanel({
   const [links, setLinks] = useState<DataLink[]>([]);
   const [loading, setLoading] = useState(false);
   const [draft, setDraft] = useState('');
+  const [writeError, setWriteError] = useState<string | null>(null);
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const [replyText, setReplyText] = useState('');
   const [showResolved, setShowResolved] = useState(false);
@@ -104,7 +122,12 @@ export function AnnotationsPanel({
 
   const post = useCallback(
     async (body: Record<string, unknown>) => {
-      await fetch('/api/reporting/annotations', { method: 'POST', headers, body: JSON.stringify(body) });
+      const res = await fetch('/api/reporting/annotations', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw new Error(await failureMessage(res));
       await load();
     },
     [headers, load],
@@ -129,26 +152,43 @@ export function AnnotationsPanel({
   const addComment = async () => {
     const body = draft.trim();
     if (!body) return;
-    setDraft('');
-    await post({ targetType, targetId, body });
+    try {
+      await post({ targetType, targetId, body });
+      setDraft('');
+      setWriteError(null);
+    } catch (err) {
+      // Clear the box only once the server took it: a refused comment must not
+      // look posted, and the user's text must not be thrown away.
+      setWriteError(err instanceof Error ? err.message : 'Could not post the comment.');
+    }
   };
   const addReply = async (parentId: string) => {
     const body = replyText.trim();
     if (!body) return;
-    setReplyText('');
-    setReplyTo(null);
-    await post({ targetType, targetId, parentId, body });
+    try {
+      await post({ targetType, targetId, parentId, body });
+      setReplyText('');
+      setReplyTo(null);
+      setWriteError(null);
+    } catch (err) {
+      setWriteError(err instanceof Error ? err.message : 'Could not post the reply.');
+    }
   };
 
   const addLink = async () => {
     const id = linkId.trim();
     if (!id) return;
-    setLinkId('');
-    await fetch('/api/reporting/links', {
+    const res = await fetch('/api/reporting/links', {
       method: 'POST',
       headers,
       body: JSON.stringify({ fromType: targetType, fromId: targetId, toType: linkType, toId: id, relation: linkRelation }),
     });
+    if (!res.ok) {
+      setWriteError(await failureMessage(res));
+      return;
+    }
+    setLinkId('');
+    setWriteError(null);
     await load();
   };
   const removeLink = async (id: string) => {
@@ -223,6 +263,11 @@ export function AnnotationsPanel({
               <Input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={`Comment on ${targetLabel ?? targetType}…`} onKeyDown={(e) => { if (e.key === 'Enter') void addComment(); }} />
               <Button type="button" onClick={addComment} disabled={!draft.trim()}>Post</Button>
             </div>
+            {writeError ? (
+              <p role="alert" className="text-xs text-error">
+                {writeError}
+              </p>
+            ) : null}
             <label className="flex items-center gap-1.5 text-xs text-on-surface-variant">
               <input type="checkbox" checked={showResolved} onChange={(e) => setShowResolved(e.target.checked)} /> Show resolved
             </label>

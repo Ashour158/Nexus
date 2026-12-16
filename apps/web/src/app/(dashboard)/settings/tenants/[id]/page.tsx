@@ -1,5 +1,6 @@
 'use client';
 
+import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { useAuthStore } from '@/stores/auth.store';
 import { useConfirm } from '@/hooks/use-confirm';
@@ -16,7 +17,8 @@ type TenantDetail = {
   limits: { maxUsers: number; maxContacts: number; maxStorageGb: number; maxApiCallsPerDay: number };
 };
 
-export default function AdminTenantDetailPage({ params }: { params: { id: string } }) {
+export default function AdminTenantDetailPage() {
+  const params = useParams<{ id: string }>();
   const accessToken = useAuthStore((s) => s.accessToken);
   const { confirm: confirmDialog, ConfirmDialog } = useConfirm();
   const [data, setData] = useState<TenantDetail | null>(null);

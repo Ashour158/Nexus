@@ -3,7 +3,8 @@ import { serviceApiBase } from '@/lib/server/service-url';
 
 const CRM_URL = serviceApiBase(process.env.CRM_SERVICE_URL, 'http://crm-service:3001');
 
-export async function GET(req: NextRequest, { params }: { params: { path: string[] } }) {
+export async function GET(req: NextRequest, { params: pendingParams }: { params: Promise<{ path: string[] }> }) {
+  const params = await pendingParams;
   const auth = req.headers.get('authorization');
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
@@ -15,7 +16,8 @@ export async function GET(req: NextRequest, { params }: { params: { path: string
   return NextResponse.json(data, { status: res.status });
 }
 
-export async function POST(req: NextRequest, { params }: { params: { path: string[] } }) {
+export async function POST(req: NextRequest, { params: pendingParams }: { params: Promise<{ path: string[] }> }) {
+  const params = await pendingParams;
   const auth = req.headers.get('authorization');
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 

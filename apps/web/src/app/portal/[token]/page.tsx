@@ -46,7 +46,8 @@ async function getContext(token: string): Promise<PortalContext | null> {
   return body.data ?? null;
 }
 
-export default async function PortalPage({ params }: { params: { token: string } }) {
+export default async function PortalPage({ params: pendingParams }: { params: Promise<{ token: string }> }) {
+  const params = await pendingParams;
   const ctx = await getContext(params.token);
   if (!ctx) {
     return (

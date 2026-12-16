@@ -4,8 +4,9 @@ const CRM = process.env.CRM_SERVICE_URL || 'http://localhost:3001';
 
 export async function GET(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params: pendingParams }: { params: Promise<{ id: string }> }
 ) {
+  const params = await pendingParams;
   const tenantId = req.headers.get('x-tenant-id') ?? 'default';
   const authorization = req.headers.get('authorization') ?? '';
   const res = await fetch(`${CRM}/api/v1/contacts/${params.id}/consents`, {
@@ -19,8 +20,9 @@ export async function GET(
 
 export async function POST(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params: pendingParams }: { params: Promise<{ id: string }> }
 ) {
+  const params = await pendingParams;
   const tenantId = req.headers.get('x-tenant-id') ?? 'default';
   const authorization = req.headers.get('authorization') ?? '';
   const res = await fetch(`${CRM}/api/v1/contacts/${params.id}/consents`, {

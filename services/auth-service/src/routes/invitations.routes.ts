@@ -4,6 +4,7 @@ import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-
 import { z } from 'zod';
 import type { AuthPrisma } from '../prisma.js';
 import type { JwksKeyStore } from '../lib/jwt.js';
+import { invitationTokenEchoEnabled } from '../lib/invitation-token-echo.js';
 import {
   createInvitationsService,
   type InvitationStatus,
@@ -60,6 +61,29 @@ export async function registerInvitationsRoutes(
           const jwt = request.user as JwtPayload;
           const result = await invitations.createInvitation(jwt.tenantId, jwt.sub, parsed.data);
           return reply.code(result.resent ? 200 : 201).send({ success: true, data: result });
+        }
+      );
+
+      // Test-only: rotate the token and return it, so a deployment that has to
+      // drive the invite flow end to end can do it without reading mail. Refuses
+      // with a bare 404 unless NEXUS_EXPOSE_INVITATION_TOKEN is set server-side
+      // and this is not production; the 404 rather than a 403 keeps the route
+      // from advertising itself on a deployment that does not have it.
+      r.post(
+        '/invitations/:id/dev-token',
+        { preHandler: requirePermission(PERMISSIONS.USERS.INVITE) },
+        async (request, reply) => {
+          if (!invitationTokenEchoEnabled()) {
+            return reply.code(404).send({
+              success: false,
+              error: { code: 'NOT_FOUND', message: 'Route not found', requestId: request.id },
+            });
+          }
+          const { id } = request.params as { id?: string };
+          if (!id) throw new ValidationError('Invitation id is required');
+          const jwt = request.user as JwtPayload;
+          const data = await invitations.rotateInvitationToken(jwt.tenantId, jwt.sub, id);
+          return reply.send({ success: true, data });
         }
       );
 

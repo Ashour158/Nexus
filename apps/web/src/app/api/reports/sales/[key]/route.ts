@@ -6,7 +6,8 @@ const R = process.env.REPORTING_SERVICE_URL;
  * Proxy for the sales reports. The reporting service resolves the tenant from
  * the verified JWT, so the browser never gets to choose it.
  */
-export async function GET(req: NextRequest, { params }: { params: { key: string } }) {
+export async function GET(req: NextRequest, { params: pendingParams }: { params: Promise<{ key: string }> }) {
+  const params = await pendingParams;
   if (!R) {
     return NextResponse.json(
       {

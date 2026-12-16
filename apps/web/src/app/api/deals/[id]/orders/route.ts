@@ -6,7 +6,8 @@ import { DEV_PREVIEW_ENABLED, apiSuccess, getDevPreviewState, paginated } from '
 // serve orders -> 404 on the deal 360 Orders tab.
 const FINANCE_SERVICE_URL = process.env.FINANCE_SERVICE_URL || 'http://localhost:3002';
 
-export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
+export async function GET(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   const auth = req.headers.get('authorization');
   if (!auth && !DEV_PREVIEW_ENABLED) return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
   if (DEV_PREVIEW_ENABLED) {

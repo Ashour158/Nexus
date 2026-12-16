@@ -61,6 +61,10 @@ export async function provisionTenantTable(
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table)) {
     throw new Error(`provisionTenantTable: '${table}' is not a usable table name`);
   }
+  // The tenant matrix runs against a migrated service database. Never replace
+  // its policy with a fixture policy: the real grants and predicates are what
+  // the suite must exercise. Only the shared probe database needs provisioning.
+  if (role === 'nexus_app') return;
   // A policy is an AND of two conditions on purpose: USING decides which rows a
   // read may see, WITH CHECK decides which rows a write may create or leave. A
   // policy with only USING lets an unbound write land in any tenant, which is the

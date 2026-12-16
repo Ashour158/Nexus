@@ -4,8 +4,9 @@ const FINANCE = process.env.FINANCE_SERVICE_URL || 'http://localhost:3002';
 
 export async function GET(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params: pendingParams }: { params: Promise<{ id: string }> }
 ) {
+  const params = await pendingParams;
   const tenantId = req.headers.get('x-tenant-id') || 'default';
   const auth = req.headers.get('authorization');
   const headers: Record<string, string> = { 'x-tenant-id': tenantId };

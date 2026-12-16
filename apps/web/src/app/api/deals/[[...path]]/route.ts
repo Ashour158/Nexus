@@ -30,9 +30,10 @@ function pushCustomItem(record: PreviewRecord, key: string, item: Record<string,
 
 async function proxy(
   req: NextRequest,
-  { params }: { params: { path?: string[] } },
+  { params: pendingParams }: { params: Promise<{ path?: string[] }> },
   method: string
 ) {
+  const params = await pendingParams;
   const auth = req.headers.get('authorization');
   if (!auth && !DEV_PREVIEW_ENABLED) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
@@ -565,11 +566,11 @@ async function proxy(
   }
 }
 
-export const GET = (req: NextRequest, ctx: { params: { path?: string[] } }) =>
+export const GET = (req: NextRequest, ctx: { params: Promise<{ path?: string[] }> }) =>
   proxy(req, ctx, 'GET');
-export const POST = (req: NextRequest, ctx: { params: { path?: string[] } }) =>
+export const POST = (req: NextRequest, ctx: { params: Promise<{ path?: string[] }> }) =>
   proxy(req, ctx, 'POST');
-export const PATCH = (req: NextRequest, ctx: { params: { path?: string[] } }) =>
+export const PATCH = (req: NextRequest, ctx: { params: Promise<{ path?: string[] }> }) =>
   proxy(req, ctx, 'PATCH');
-export const DELETE = (req: NextRequest, ctx: { params: { path?: string[] } }) =>
+export const DELETE = (req: NextRequest, ctx: { params: Promise<{ path?: string[] }> }) =>
   proxy(req, ctx, 'DELETE');

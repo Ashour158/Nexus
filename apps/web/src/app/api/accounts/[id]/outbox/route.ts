@@ -3,7 +3,8 @@ import { DEV_PREVIEW_ENABLED, apiError, apiSuccess, getDevPreviewState } from '@
 
 const CRM_SERVICE_URL = process.env.CRM_SERVICE_URL || 'http://localhost:3001';
 
-export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
+export async function GET(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   const auth = req.headers.get('authorization');
   if (!auth && !DEV_PREVIEW_ENABLED) return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
 

@@ -3,7 +3,8 @@ import { getImportJob } from '@/lib/server/import-jobs';
 
 const DATA_SERVICE = process.env.DATA_SERVICE_URL || 'http://localhost:3015';
 
-export async function GET(req: NextRequest, { params }: { params: { jobId: string } }) {
+export async function GET(req: NextRequest, { params: pendingParams }: { params: Promise<{ jobId: string }> }) {
+  const params = await pendingParams;
   // CRM imports run synchronously and keep their result in process; everything
   // else is still a data-service job.
   const local = getImportJob(params.jobId);

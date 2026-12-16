@@ -70,12 +70,29 @@ jobs:
           - notes-service
           - search-service
           - storage-service
-          # Batch two, 2026-12-16: three of the nine with two migrations. The other six
-          # failed their first run and are back in tenant-suite-pending.txt with the reason
-          # each one skipped; see the PR body.
+          # Batch two
           - approval-service
           - document-service
           - email-sync-service
+          - activities-service
+          - reporting-service
+          - portal-service
+          - chatbot-service
+          - incentive-service
+          - knowledge-service
+          # Batches three and four
+          - billing-service
+          - cadence-service
+          - comm-service
+          - territory-service
+          # Batch five
+          - metadata-service
+          - planning-service
+          - finance-service
+          - workflow-service
+          # Batch six
+          - auth-service
+          - crm-service
     services:
       postgres:
         image: postgres:16
@@ -131,12 +148,6 @@ jobs:
           svc="${{ matrix.service }}"
           db="nexus_suite_$(echo "$svc" | tr '-' '_')"
           echo "SUITE_DB=$db" >> "$GITHUB_ENV"
-          # The service's own depth suites read NEXUS_TEST_<BASE>_DATABASE_URL (the
-          # ticket harness reads NEXUS_TEST_TICKET_DATABASE_URL). Same database, owner
-          # connection: those suites are not the RLS assertion, they are the service
-          # running against real SQL.
-          base="$(echo "${svc%-service}" | tr 'a-z-' 'A-Z_')"
-          echo "NEXUS_TEST_${base}_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/$db" >> "$GITHUB_ENV"
           psql -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE IF EXISTS \"$db\""
           psql -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE \"$db\""
 
@@ -166,8 +177,10 @@ jobs:
             psql -q -v ON_ERROR_STOP=1 -d "$db" -f "$f" >/dev/null
           done
 
-          # The policies at the posture production launches at, bound to the app role.
-          bash scripts/db/apply-rls.sh --database "postgresql://postgres:postgres@127.0.0.1:5432/$db=policies"
+          # Prove auth's own migrations enforce isolation without a later posture repair.
+          if [ "$svc" != auth-service ]; then
+            bash scripts/db/apply-rls.sh --database "postgresql://postgres:postgres@127.0.0.1:5432/$db=policies"
+          fi
 
           psql -v ON_ERROR_STOP=1 -d "$db" -c "ALTER ROLE $SUITE_APP_ROLE WITH PASSWORD '$SUITE_APP_PASSWORD'"
 
@@ -187,13 +200,13 @@ jobs:
           set -euo pipefail
           svc="${{ matrix.service }}"
           out="$(mktemp)"
+          psql "$NEXUS_TEST_ISOLATION_APP_DATABASE_URL" -v ON_ERROR_STOP=1 \
+            -f scripts/ci/assert-tenant-policies.sql
           # Run the service's own config, not the workspace list: the shared Tests job
           # still owns the projects it can prove, and this job owns the database these
           # suites need. Running both would run them twice against two different
           # databases, one of which is wrong.
-          ( cd "services/$svc" && ../../node_modules/.bin/vitest run \
-              --config vitest.config.ts \
-              --reporter=json --outputFile="$out" ) || {
+          node scripts/ci/run-tenant-suite.mjs "$svc" "$out" || {
             echo "::error::$svc tenant suites failed" >&2
             cat "$out" 2>/dev/null || true
             exit 1

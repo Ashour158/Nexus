@@ -22,21 +22,21 @@ describeIfService('portal-service integration', () => {
     expect(r.body).toMatchObject({ status: 'healthy', service: 'portal-service' });
   });
 
-  it('GET /api/v1/portal without auth returns 401', async () => {
-    const r = await request.get('/api/v1/portal');
+  it('GET /api/v1/portal/tokens without auth returns 401', async () => {
+    const r = await request.get('/api/v1/portal/tokens');
     expect(r.status).toBe(401);
   });
 
-  it('GET /api/v1/portal with auth returns data', async () => {
+  it('GET /api/v1/portal/tokens enforces settings permissions', async () => {
     // No token in the environment: these need a signed-in caller, and the
     // report should say so rather than count a silent pass.
     if (!token) return;
-    const r = await request.get('/api/v1/portal').set('Authorization', `Bearer ${token}`);
+    const r = await request.get('/api/v1/portal/tokens').set('Authorization', `Bearer ${token}`);
     expect([200, 403]).toContain(r.status);
   });
 
   it('Error shape is { success: false }', async () => {
-    const r = await request.get('/api/v1/portal');
+    const r = await request.get('/api/v1/portal/tokens');
     expect(r.body).toHaveProperty('success', false);
   });
 });

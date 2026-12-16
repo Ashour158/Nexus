@@ -1,5 +1,6 @@
 'use client';
 
+import { RecordTab } from '@/components/layout/record-tabs';
 import { useState, type JSX } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -69,6 +70,7 @@ export default function OrderDetailPage(): JSX.Element {
           <header className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <div className="flex items-center gap-3">
+                <RecordTab title={order.name} />
                 <h1 className="text-xl font-semibold text-on-surface">{order.name}</h1>
                 <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${STATUS_STYLES[order.status] ?? ''}`}>
                   {order.status.replace('_', ' ')}

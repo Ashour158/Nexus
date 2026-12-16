@@ -185,6 +185,13 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // Only customer-facing pages bypass the CRM login. The shared-record
+  // services still validate each link, including expiration and revocation.
+  if (/^\/(?:portal|deal-room|schedule|book)\/[^/]+\/?$/.test(pathname) ||
+      /^\/legal\/(?:privacy|terms)\/?$/.test(pathname)) {
+    return NextResponse.next();
+  }
+
   // Allow public assets and API routes unconditionally
   if (PUBLIC_PATHS.some((p) => pathname.startsWith(p))) {
     return NextResponse.next();

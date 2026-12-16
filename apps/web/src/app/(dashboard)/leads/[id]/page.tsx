@@ -1,5 +1,6 @@
 'use client';
 
+import { RecordTab } from '@/components/layout/record-tabs';
 import { useParams, useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -12,7 +13,8 @@ import { AiPredictionPanel } from '@/components/crm/AiPredictionPanel';
 import { DynamicRecordLayout } from '@/components/crm/DynamicRecordLayout';
 import { useLeadNotes } from '@/hooks/use-notes';
 import { useActivities } from '@/hooks/use-activities';
-import { usePipelines } from '@/hooks/use-pipelines';
+import { useAccounts } from '@/hooks/use-accounts';
+import { usePipelines, useStages } from '@/hooks/use-pipelines';
 import { api } from '@/lib/api-client';
 import { formatDate } from '@/lib/format';
 import { cn } from '@/lib/cn';
@@ -45,6 +47,7 @@ export default function LeadDetailPage() {
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const isDevPreview = process.env.NODE_ENV === 'development';
   const canRead = isDevPreview || hasPermission('leads:read') || hasPermission('leads:*');
+  const canConvert = isDevPreview || hasPermission('leads:convert') || hasPermission('leads:*');
   const canUpdate = isDevPreview || hasPermission('leads:update') || hasPermission('leads:*');
   const leadQuery = useLead(leadId);
   const notesQuery = useLeadNotes(leadId);
@@ -155,9 +158,10 @@ export default function LeadDetailPage() {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+      <div className="crm-header mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-3xl font-bold text-on-surface">
+          <RecordTab title={[lead.firstName, lead.lastName].filter(Boolean).join(' ')} />
+          <h1 className="text-2xl font-semibold text-on-surface">
             {lead.firstName} {lead.lastName}
           </h1>
           <p className="mt-1 text-sm text-on-surface-variant">
@@ -165,7 +169,7 @@ export default function LeadDetailPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {canUpdate && (
+          {canConvert && (
             <Button
               onClick={() => setTab('conversion')}
               disabled={alreadyConverted || !isReady}
@@ -186,7 +190,7 @@ export default function LeadDetailPage() {
         </div>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-3">
+      <div className="grid gap-3 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-1">
           <DynamicRecordLayout
             module="lead"
@@ -283,7 +287,7 @@ export default function LeadDetailPage() {
             <ConversionTab
               leadId={leadId}
               lead={lead as unknown as AnyRecord}
-              canUpdate={canUpdate}
+              canUpdate={canConvert}
               isReady={isReady}
             />
           )}
@@ -488,7 +492,8 @@ function ConversionTab({
 }) {
   const router = useRouter();
   const convert = useConvertLead();
-  const { data: pipelines } = usePipelines();
+  const pipelinesQuery = usePipelines();
+  const pipelines = (pipelinesQuery.data ?? []).filter(p => p.isActive !== false);
 
   const converted = Boolean(lead.convertedAt);
   const defaultAccount = String(lead.company ?? `${lead.firstName ?? ''} ${lead.lastName ?? ''}`.trim());
@@ -500,12 +505,22 @@ function ConversionTab({
   const [pipelineId, setPipelineId] = useState('');
   const [error, setError] = useState<string | null>(null);
 
+  const [accountId, setAccountId] = useState('');
+  const accounts = useAccounts({ search: accountName.trim() || undefined, limit: 10 });
+  const [stageId, setStageId] = useState('');
+  const pipeline = pipelines.find(p => p.id === pipelineId) ?? pipelines.find(p => p.isDefault) ?? pipelines[0];
+  const stagesQuery = useStages(createDeal && !converted ? pipeline?.id : null);
+  const stages = [...(stagesQuery.data ?? pipeline?.stages ?? [])]
+    .filter(s => !s.isWon && !s.isLost && (!s.pipelineId || s.pipelineId === pipeline?.id))
+    .sort((a, b) => a.order - b.order);
+  const stage = stages.find(s => s.id === stageId) ?? stages[0];
+
   // Already-converted: show the resulting record links (read-only).
   if (converted) {
     const rows = [
-      ['Account', lead.convertedToAccountId ?? lead.convertedToId ?? '—'],
-      ['Contact', lead.convertedToContactId ?? '—'],
-      ['Deal', lead.convertedToDealId ?? 'No deal created'],
+      { label: 'Company', id: lead.convertedToAccountId ?? lead.convertedToId, path: 'accounts' },
+      { label: 'Contact', id: lead.convertedToContactId, path: 'contacts' },
+      { label: 'Deal', id: lead.convertedToDealId, path: 'deals' },
     ];
     return (
       <div className="rounded-xl border border-outline-variant bg-surface p-5">
@@ -517,18 +532,15 @@ function ConversionTab({
           <span className="rounded-full bg-success-container px-2 py-0.5 text-[11px] font-semibold text-success">Converted</span>
         </div>
         <dl className="mt-4 grid gap-3 sm:grid-cols-3">
-          {rows.map(([label, value]) => (
-            <div key={String(label)} className="rounded-lg bg-surface-container-low p-3">
-              <dt className="text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant">{String(label)}</dt>
-              <dd className="mt-1 text-sm font-medium text-on-surface">{String(value)}</dd>
+          {rows.map(({ label, id, path }) => (
+            <div key={label} className="rounded-lg bg-surface-container-low p-3">
+              <dt className="text-xs text-on-surface-variant">{label}</dt>
+              <dd className="mt-1 text-sm font-medium text-on-surface">
+                {id ? <button type="button" className="text-primary underline" onClick={() => router.push('/' + path + '/' + String(id))}>Open {label.toLowerCase()}</button> : 'No linked record'}
+              </dd>
             </div>
           ))}
         </dl>
-        {lead.convertedToDealId ? (
-          <Button className="mt-4" onClick={() => router.push(`/deals/${String(lead.convertedToDealId)}`)}>
-            Open deal
-          </Button>
-        ) : null}
       </div>
     );
   }
@@ -536,18 +548,22 @@ function ConversionTab({
   async function onConvert(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!accountName.trim()) {
+    if (convert.isPending || !isReady || !canUpdate) return;
+    if (createDeal && (!stage || !pipeline)) { setError('Choose an active pipeline with an open stage.'); return; }
+    if (!accountId && !accountName.trim()) {
       setError('An account name is required.');
       return;
     }
     try {
       const result = await convert.mutateAsync({
         id: leadId,
-        accountName: accountName.trim(),
+        accountId: accountId || undefined,
+        accountName: accountId ? undefined : accountName.trim(),
         createDeal,
         dealName: createDeal ? dealName.trim() || `${accountName.trim()} Opportunity` : undefined,
         dealAmount: createDeal && dealAmount ? Number(dealAmount) : undefined,
-        pipelineId: createDeal && pipelineId ? pipelineId : undefined,
+        pipelineId: createDeal ? pipeline?.id : undefined,
+        stageId: createDeal ? stage?.id : undefined,
       });
       if (result.dealId) router.push(`/deals/${result.dealId}`);
       else if (result.accountId) router.push(`/accounts/${result.accountId}`);
@@ -582,17 +598,25 @@ function ConversionTab({
         <p className="mt-4 rounded-lg bg-error-container px-3 py-2 text-xs text-error">{error}</p>
       ) : null}
 
-      <fieldset disabled={!canUpdate || !isReady} className="mt-4 space-y-4 disabled:opacity-60">
+      <fieldset disabled={!canUpdate || !isReady || convert.isPending} className="mt-4 space-y-4 disabled:opacity-60">
         <label className="block">
-          <span className="mb-1 block text-xs font-medium text-on-surface-variant">Account name</span>
+          <span className="mb-1 block text-xs font-medium text-on-surface-variant">Company name or search</span>
           <input
             className={inputClass}
             value={accountName}
-            onChange={(e) => setAccountName(e.target.value)}
-            placeholder="Account to create or link"
+            onChange={(e) => { setAccountName(e.target.value); setAccountId(''); }}
+            placeholder="Find a company or enter a new name"
           />
         </label>
 
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-on-surface-variant">Link company</span>
+          <select className={inputClass} value={accountId} disabled={accounts.isPlaceholderData} onChange={e => setAccountId(e.target.value)}>
+            <option value="">Create a new company</option>
+            {accounts.data?.data.map(account => <option value={account.id} key={account.id}>{account.name}{account.website ? ' · ' + account.website : ''}</option>)}
+          </select>
+          {accounts.isError && <span className="text-xs text-warning">Existing companies couldn’t be loaded.</span>}
+        </label>
         <label className="flex items-center gap-2 text-sm text-on-surface">
           <input type="checkbox" checked={createDeal} onChange={(e) => setCreateDeal(e.target.checked)} />
           Create a deal from this conversion
@@ -605,35 +629,40 @@ function ConversionTab({
               <input className={inputClass} value={dealName} onChange={(e) => setDealName(e.target.value)} />
             </label>
             <label className="block">
-              <span className="mb-1 block text-xs font-medium text-on-surface-variant">Deal amount</span>
+              <span className="mb-1 block text-xs font-medium text-on-surface-variant">Deal amount {pipeline?.currency}</span>
               <input
                 className={inputClass}
                 type="number"
                 min="0"
+                step="0.01"
                 value={dealAmount}
                 onChange={(e) => setDealAmount(e.target.value)}
                 placeholder="0"
               />
             </label>
-            {pipelines && pipelines.length > 0 ? (
-              <label className="block sm:col-span-2">
-                <span className="mb-1 block text-xs font-medium text-on-surface-variant">Pipeline</span>
-                <select className={inputClass} value={pipelineId} onChange={(e) => setPipelineId(e.target.value)}>
-                  <option value="">Default pipeline</option>
-                  {pipelines.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-on-surface-variant">Pipeline</span>
+              <select required className={inputClass} value={pipeline?.id ?? ''} onChange={e => { setPipelineId(e.target.value); setStageId(''); }}>
+                {pipelines.map(p => <option value={p.id} key={p.id}>{p.name} · {p.currency}</option>)}
+              </select>
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-on-surface-variant">Starting stage</span>
+              <select required className={inputClass} value={stage?.id ?? ''} onChange={e => setStageId(e.target.value)}>
+                {stages.map(s => <option value={s.id} key={s.id}>{s.name}</option>)}
+              </select>
+            </label>
+            {!stage && !pipelinesQuery.isLoading && !stagesQuery.isLoading && (
+              <p role="alert" className="text-sm text-warning sm:col-span-2">
+                {pipelinesQuery.isError || stagesQuery.isError ? 'Couldn’t load pipeline stages.' : 'Select an active pipeline with an open stage, or convert without a deal.'}
+              </p>
+            )}
           </div>
         ) : null}
       </fieldset>
 
       <div className="mt-6 flex items-center justify-end">
-        <Button type="submit" disabled={!canUpdate || !isReady || convert.isPending} isLoading={convert.isPending}>
+        <Button type="submit" disabled={!canUpdate || !isReady || convert.isPending || (createDeal && !stage)} isLoading={convert.isPending}>
           Convert lead
         </Button>
       </div>

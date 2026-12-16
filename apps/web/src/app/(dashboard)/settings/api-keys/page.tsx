@@ -98,7 +98,7 @@ export default function ApiKeysAdminPage() {
           <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.24em] text-primary">
             <KeyRound className="h-4 w-4" /> Programmatic access
           </p>
-          <h1 className="mt-1 text-2xl font-bold text-on-surface">API Keys</h1>
+          <h1 className="mt-1 text-2xl font-semibold text-on-surface">API Keys</h1>
           <p className="mt-1 text-sm text-on-surface-variant">
             Issue scoped keys for programmatic access. The secret is shown only once at creation.
           </p>

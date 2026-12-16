@@ -60,7 +60,7 @@ function DeliveryDetailDialog({
             <Skeleton className="h-24" />
           </div>
         ) : detail.isError || !detail.data ? (
-          <EmptyState icon="⚠️" compact title="Couldn't load delivery detail" />
+          <EmptyState icon="AlertTriangle" compact title="Couldn't load delivery detail" />
         ) : (
           <div className="mt-4 space-y-4 text-sm">
             <div className="grid grid-cols-2 gap-2 text-xs">
@@ -147,7 +147,7 @@ export function DeliveryLog({
         </div>
       ) : deliveries.isError ? (
         <EmptyState
-          icon="⚠️"
+          icon="AlertTriangle"
           compact
           title="Couldn't load deliveries"
           cta={{ label: 'Retry', onClick: () => deliveries.refetch() }}

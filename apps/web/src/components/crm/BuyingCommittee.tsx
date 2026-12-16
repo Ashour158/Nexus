@@ -120,7 +120,7 @@ export function BuyingCommittee({
 
       {relations.length === 0 ? (
         <EmptyState
-          icon="👥"
+          icon="Users"
           title="No related contacts"
           description="Map the buying committee by adding the contacts who influence this account."
         />

@@ -51,7 +51,7 @@ export default function SlaPoliciesPage() {
     return (
       <main className="min-h-screen px-4 py-6 sm:px-6 lg:px-8" style={{ backgroundColor: 'var(--bg-secondary)' }}>
         <EmptyState
-          icon="🔒"
+          icon="Lock"
           title="Admins only"
           description="You do not have permission to manage SLA policies."
           cta={{ label: 'Back to tickets', href: '/tickets' }}
@@ -72,7 +72,7 @@ export default function SlaPoliciesPage() {
 
       <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold" style={{ color: 'var(--text-primary)' }}>
+          <h1 className="text-2xl font-semibold" style={{ color: 'var(--text-primary)' }}>
             SLA policies
           </h1>
           <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
@@ -187,7 +187,7 @@ export default function SlaPoliciesPage() {
         ]}
         emptyState={
           <EmptyState
-            icon="⏱️"
+            icon="Timer"
             title="No SLA policies yet"
             description="Create a policy to start enforcing response and resolution targets."
             cta={{

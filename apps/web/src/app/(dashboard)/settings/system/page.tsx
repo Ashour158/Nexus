@@ -81,7 +81,7 @@ export default function AdminSettingsPage() {
   if (loading) {
     return (
       <div className="space-y-4">
-        <h2 className="text-2xl font-bold">System Settings</h2>
+        <h1 className="text-2xl font-semibold">System Settings</h1>
         <div className="h-72 animate-pulse rounded-xl bg-surface-container-highest" />
       </div>
     );
@@ -90,7 +90,7 @@ export default function AdminSettingsPage() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h2 className="text-2xl font-bold">System Settings</h2>
+        <h1 className="text-2xl font-semibold">System Settings</h1>
         {saving ? <span className="text-xs text-on-surface-variant">Saving…</span> : null}
       </div>
 

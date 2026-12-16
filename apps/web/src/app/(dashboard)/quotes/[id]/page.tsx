@@ -1,5 +1,6 @@
 'use client';
 
+import { RecordTab } from '@/components/layout/record-tabs';
 import Link from 'next/link';
 import { useEffect, useState, type FormEvent, type JSX } from 'react';
 import { useParams, useRouter } from 'next/navigation';
@@ -123,11 +124,7 @@ export default function QuoteDetailPage(): JSX.Element {
     convertQuoteToOrder.mutate(
       quote.id,
       {
-        onSuccess: () => {
-          notify.success('Converted to order');
-          router.push(`/accounts/${quote.accountId}`);
-        },
-        onError: (err) => notify.error('Conversion failed', err.message),
+        onSuccess: (order) => router.push(`/orders/${order.id}`),
       }
     );
   }
@@ -232,7 +229,8 @@ export default function QuoteDetailPage(): JSX.Element {
             <span> / </span>
             <span className="font-mono text-xs">{quote.quoteNumber}</span>
           </div>
-          <h1 className="mt-1 text-2xl font-bold text-on-surface">{quote.name}</h1>
+          <RecordTab title={quote.name} />
+          <h1 className="mt-1 text-2xl font-semibold text-on-surface">{quote.name}</h1>
           <p className="text-sm text-on-surface-variant">
             Status: <strong>{quote.status}</strong> · v{quote.version} ·{' '}
             {quote.currency}

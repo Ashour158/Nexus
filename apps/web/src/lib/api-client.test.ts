@@ -67,6 +67,9 @@ describe('apiClients', () => {
       } as any);
 
     server.use(
+      // This session has no valid refresh cookie. Model both calls in the sign-out flow.
+      http.post('*/api/auth/session/refresh', () => new HttpResponse(null, { status: 401 })),
+      http.delete('*/api/auth/session', () => new HttpResponse(null, { status: 204 })),
       http.get('http://localhost:3001/api/v1/test', () =>
         new HttpResponse(null, { status: 401 })
       )

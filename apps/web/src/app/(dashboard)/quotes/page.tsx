@@ -134,7 +134,7 @@ export default function QuotesPage(): JSX.Element {
         eyebrow="Commercial"
         icon={FileSignature}
         title="Quotes"
-        description="The finance quote lifecycle — approve, send, duplicate, and void priced offers."
+        description="Review pricing, approvals and delivery status."
         badges={
           view === 'archived' ? (
             <span className="rounded-lg bg-surface-container-high px-3 py-2 text-xs font-semibold text-on-surface-variant">

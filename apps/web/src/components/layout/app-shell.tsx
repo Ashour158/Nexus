@@ -1,44 +1,94 @@
 'use client';
 
-import type { ReactElement, ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { RecordWorkspace } from './record-tabs';
+import { NavigationLocale } from './navigation-locale';
+import { usePathname } from 'next/navigation';
+import { useAuthStore } from '@/stores/auth.store';
 import { Sidebar } from './sidebar';
-import { Topbar } from './topbar';
+import { GlobalSearch } from '@/components/search/global-search';
 import { MobileNav } from './mobile-nav';
 import { cn } from '@/lib/cn';
 import { useUiStore } from '@/stores/ui.store';
+import '@/styles/navigation.css';
 
 export interface AppShellProps {
   children: ReactNode;
+  locale?: string;
   /** Extra classes applied to the scrollable `<main>` content area. */
   className?: string;
 }
 
-/**
- * Authenticated shell: Sidebar + Topbar wrap `children`. Uses a CSS transition
- * on `padding-left` to animate the content area as the sidebar collapses from
- * 240px to 64px. Mobile: sidebar becomes an overlay drawer so `<main>` keeps
- * its full width.
- */
-export function AppShell({ children, className }: AppShellProps): ReactElement {
+export function AppShell({ children, className, locale = 'en' }: AppShellProps): ReactElement {
+  const pathname = usePathname();
+  const moduleName = pathname?.split('/')[1];
+  const identity = useAuthStore((s) => [s.tenantId, s.userId].join('/'));
+  const collapsed = useUiStore((s) => s.sidebarCollapsed);
   const mobileOpen = useUiStore((s) => s.sidebarOpenOnMobile);
   const setMobileOpen = useUiStore((s) => s.setSidebarOpenOnMobile);
+  const toggle = useUiStore((s) => s.toggleSidebar);
+  const [mobile, setMobile] = useState(false);
+  const [search, setSearch] = useState(false);
+  const content = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 767px)');
+    const sync = () => {
+      setMobile(media.matches);
+      if (!media.matches) setMobileOpen(false);
+    };
+    sync();
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, [setMobileOpen]);
+
+  useEffect(() => {
+    setMobileOpen(false);
+    setSearch(false);
+  }, [pathname, setMobileOpen]);
+
+  useEffect(() => {
+    if (content.current) content.current.inert = mobileOpen;
+  }, [mobileOpen]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+      if (document.querySelector('[aria-modal="true"]:not([aria-hidden="true"])')) return;
+      const key = event.key.toLowerCase();
+      if (key === 'k') {
+        event.preventDefault();
+        setSearch(true);
+      } else if (key === 'b' && !(event.target as HTMLElement)?.isContentEditable) {
+        event.preventDefault();
+        if (mobile) setMobileOpen(!mobileOpen);
+        else toggle();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [mobile, mobileOpen, setMobileOpen, toggle]);
+
+  const openSearch = () => setSearch(true);
 
   return (
-    <div
-      className="min-h-screen bg-background text-on-surface"
-    >
-      <Sidebar mobileOpen={mobileOpen} onMobileClose={() => setMobileOpen(false)} />
+    <NavigationLocale.Provider value={locale}>
       <div
-        className={cn(
-          'flex min-h-screen flex-col transition-[padding] duration-200 md:ps-80'
-        )}
+        className="crm-shell min-h-screen bg-background text-sm text-on-surface"
+        data-module={moduleName}
+        data-collapsed={collapsed}
       >
-        <Topbar />
-        <main className={cn('flex-1 px-4 py-6 pb-24 sm:px-6 md:pb-6 lg:px-8', className)}>
-          {children}
-        </main>
-        <MobileNav />
+        <Sidebar onSearch={openSearch} />
+        <div ref={content} className="crm-content flex min-h-screen min-w-0 flex-col">
+          <RecordWorkspace key={identity}>
+            <main className={cn('crm-page min-w-0 flex-1 p-3 pb-24 md:p-4', className)}>
+              {children}
+            </main>
+          </RecordWorkspace>
+          {mobile && <MobileNav onSearch={openSearch} />}
+        </div>
+        {search && <GlobalSearch onOpenChange={setSearch} />}
       </div>
-    </div>
+    </NavigationLocale.Provider>
   );
 }

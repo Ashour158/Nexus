@@ -243,9 +243,38 @@ async function convertLead(req: NextRequest, id: string) {
   const body = (await req.json().catch(() => ({}))) as LeadPatch;
   const lead = state.leads[index];
   const convertedAt = new Date().toISOString();
-  const contactId = lead.convertedToContactId ?? createId('contact');
-  const accountId = lead.convertedToAccountId ?? createId('account');
-  const dealId = body.createDeal === false ? undefined : lead.convertedToDealId ?? createId('deal');
+  if (lead.convertedAt) return NextResponse.json(apiSuccess({
+    leadId: id, contactId: lead.convertedToContactId, accountId: lead.convertedToAccountId, dealId: lead.convertedToDealId,
+  }));
+  const pipeline = state.pipelines.find(p => p.id === body.pipelineId && p.isActive);
+  const stage = pipeline?.stages.find(s => s.id === body.stageId && !s.isWon && !s.isLost);
+  if (body.createDeal && (!pipeline || !stage)) {
+    return NextResponse.json(apiError('Select an open stage in an active pipeline.'), { status: 422 });
+  }
+  const existing = state.accounts.find(a => a.id === body.accountId);
+  if (body.accountId && !existing) return NextResponse.json(apiError('Company not found.'), { status: 404 });
+  const contact = lead.email && state.contacts.find(c => c.email === lead.email);
+  if (contact && contact.accountId !== existing?.id) {
+    return NextResponse.json(apiError('Select the existing company to reuse this contact.'), { status: 409 });
+  }
+  const accountId = existing?.id ?? createId('account');
+  const contactId = (contact && contact.id) || createId('contact');
+  const dealId = body.createDeal ? createId('deal') : undefined;
+  const accountName = existing?.name ?? String(body.accountName || lead.company || lead.firstName);
+  const common = {
+    tenantId: String(lead.tenantId ?? 'default'), ownerId: lead.ownerId ?? 'dev-admin',
+    customFields: { sourceLeadId: id }, tags: [], createdAt: convertedAt, updatedAt: convertedAt,
+  };
+  if (!existing) state.accounts.unshift({
+    ...common, id: accountId, code: 'ACC-' + (state.accounts.length + 1), name: accountName,
+    type: 'PROSPECT', tier: 'SMB', status: 'ACTIVE',
+  });
+  if (dealId && pipeline && stage) state.deals.unshift({
+    ...common, id: dealId, code: 'OPP-' + (state.deals.length + 1), accountId, accountName,
+    stageId: stage.id, stage, pipelineId: pipeline.id, name: String(body.dealName || accountName + ' Opportunity'),
+    amount: String(body.dealAmount ?? 0), currency: pipeline.currency, probability: stage.probability,
+    status: 'OPEN', forecastCategory: 'PIPELINE', version: 1, contacts: [{ contactId, isPrimary: true }],
+  });
 
   state.leads[index] = {
     ...lead,
@@ -280,8 +309,8 @@ async function convertLead(req: NextRequest, id: string) {
       preferredChannel: 'email',
       doNotEmail: false,
       doNotCall: false,
-      gdprConsent: true,
-      gdprConsentAt: convertedAt,
+      gdprConsent: Boolean(lead.gdprConsent),
+      gdprConsentAt: lead.gdprConsentAt ?? null,
       customFields: { sourceLeadId: lead.id },
       tags: lead.tags,
       isActive: true,

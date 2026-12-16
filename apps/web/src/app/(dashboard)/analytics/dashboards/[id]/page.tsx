@@ -70,7 +70,7 @@ export default function DashboardDetailPage(): ReactElement {
           <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <div className="flex items-center gap-2">
-                <h1 className="text-2xl font-bold text-on-surface">{dashboard.name}</h1>
+                <h1 className="text-2xl font-semibold text-on-surface">{dashboard.name}</h1>
                 {dashboard.shared && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-success-container px-2 py-0.5 text-xs font-semibold text-success">
                     <Share2 className="h-3 w-3" /> Shared

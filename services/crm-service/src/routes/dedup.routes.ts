@@ -44,6 +44,15 @@ export async function registerDedupRoutes(
       return reply.send({ success: true, message: 'Duplicate scan started. Results will be available within 2 minutes.' });
     });
 
+    r.post('/dedup/scan/contacts', async (req, reply) => {
+      const { tenantId, roles } = (req as any).user as { tenantId: string; roles: string[] };
+      if (!canManageDuplicates(roles)) {
+        return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Forbidden', requestId: req.id } });
+      }
+      const result = await dedupService.runContactScan(tenantId);
+      return reply.send({ success: true, data: result });
+    });
+
     r.get('/dedup/groups', async (req, reply) => {
       const { tenantId, roles } = (req as any).user as { tenantId: string; roles: string[] };
       if (!canManageDuplicates(roles)) {
@@ -174,13 +183,13 @@ export async function registerDedupRoutes(
     });
 
     r.post('/dedup/groups/:id/dismiss', async (req, reply) => {
-      const { sub: userId, roles } = (req as any).user as { sub: string; roles: string[] };
+      const { tenantId, sub: userId, roles } = (req as any).user as { tenantId: string; sub: string; roles: string[] };
       if (!canManageDuplicates(roles)) {
         return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Forbidden', requestId: req.id } });
       }
       const { id } = req.params as { id: string };
-      await (prisma as any).duplicateGroup.update({
-        where: { id },
+      await prisma.duplicateGroup.update({
+        where: { id, tenantId, status: 'pending' },
         data: { status: 'dismissed', resolvedAt: new Date(), resolvedBy: userId },
       });
       return reply.send({ success: true });

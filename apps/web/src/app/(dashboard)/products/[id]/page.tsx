@@ -1,5 +1,6 @@
 'use client';
 
+import { RecordTab } from '@/components/layout/record-tabs';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
@@ -99,7 +100,8 @@ export default function ProductDetailPage() {
             <span> / </span>
             <span className="font-mono text-xs">{p.sku}</span>
           </div>
-          <h1 className="mt-1 text-2xl font-bold text-on-surface">{p.name}</h1>
+          <RecordTab title={p.name} />
+          <h1 className="mt-1 text-2xl font-semibold text-on-surface">{p.name}</h1>
           <p className="text-sm text-on-surface-variant">
             {p.category ?? 'Uncategorized'} · {p.currency}
           </p>

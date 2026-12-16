@@ -1,5 +1,6 @@
 'use client';
 
+import { RecordTab } from '@/components/layout/record-tabs';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
@@ -237,9 +238,9 @@ export default function ContactDetailPage() {
   ];
 
   return (
-    <div className="space-y-6 bg-surface-container-low px-4 py-6 sm:px-6">
+    <div className="space-y-3">
       <section className="overflow-hidden rounded-2xl border border-outline-variant bg-surface shadow-sm">
-        <div className="border-b border-outline-variant bg-surface px-6 py-5">
+        <div className="border-b border-outline-variant bg-surface px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <button
               type="button"
@@ -302,7 +303,7 @@ export default function ContactDetailPage() {
         <div className="grid gap-6 p-6 lg:grid-cols-[280px_minmax(0,1fr)]">
           <div className="space-y-4">
             <div className="flex flex-col items-center rounded-xl border border-outline-variant bg-surface p-5 text-center">
-              <div className="flex h-32 w-32 items-center justify-center overflow-hidden rounded-2xl bg-primary-container text-3xl font-bold text-primary ring-1 ring-primary/30">
+              <div className="flex h-32 w-32 items-center justify-center overflow-hidden rounded-2xl bg-primary-container text-2xl font-semibold text-primary ring-1 ring-primary/30">
                 {photo ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img src={photo} alt={`${contact.firstName} ${contact.lastName}`} className="h-full w-full object-cover" />
@@ -310,7 +311,8 @@ export default function ContactDetailPage() {
                   <UserRound className="h-12 w-12" />
                 )}
               </div>
-              <h1 className="mt-4 text-2xl font-bold text-on-surface">
+              <RecordTab title={[contact.firstName, contact.lastName].filter(Boolean).join(' ')} />
+              <h1 className="mt-1 text-2xl font-semibold text-on-surface">
                 {contact.firstName} {contact.lastName}
               </h1>
               <p className="mt-1 text-sm text-on-surface-variant">{contact.jobTitle ?? 'Stakeholder'}</p>
@@ -1053,7 +1055,7 @@ function RelatedAccountsTab({
   if (relations.length === 0) {
     return (
       <EmptyState
-        icon="🏢"
+        icon="Building2"
         title="No related accounts"
         description="This contact is not linked to any account through the buying-committee layer."
       />

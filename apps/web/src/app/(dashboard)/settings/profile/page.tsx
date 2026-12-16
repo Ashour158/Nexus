@@ -260,7 +260,7 @@ export default function ProfileSettingsPage() {
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-6">
-      <h1 className="text-2xl font-bold text-on-surface">My Profile</h1>
+      <h1 className="text-2xl font-semibold text-on-surface">My Profile</h1>
       <div className="mt-6 overflow-hidden rounded-2xl border border-outline-variant bg-surface shadow-sm">
         <div className="flex items-center gap-6 bg-gradient-to-r from-primary to-primary px-8 py-6">
           <AvatarUpload avatarUrl={user.avatarUrl as string | undefined} onUpload={(url) => uploadAvatar.mutate(url)} />

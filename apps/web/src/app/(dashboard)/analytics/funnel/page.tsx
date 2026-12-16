@@ -28,7 +28,7 @@ export default function FunnelPage() {
   });
   const [to, setTo] = useState(() => new Date().toISOString().split('T')[0]);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['funnel', from, to],
     queryFn: async () => {
       const res = await fetch(
@@ -44,19 +44,19 @@ export default function FunnelPage() {
   return (
     <div className="p-4 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold text-on-surface ">Sales Funnel</h1>
-        <div className="flex gap-2 items-center text-sm">
-          <label className="text-on-surface-variant">From</label>
+        <h1 className="text-2xl font-semibold text-on-surface ">Sales Funnel</h1>
+        <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2 text-sm sm:flex">
+          <label htmlFor="from" className="text-on-surface-variant">From</label>
           <input
             type="date"
-            value={from}
+            id="from" value={from}
             onChange={(e) => setFrom(e.target.value)}
             className="rounded-lg border border-outline-variant dark:border-outline-variant bg-surface dark:bg-surface px-2 py-1 text-on-surface "
           />
-          <label className="text-on-surface-variant">To</label>
+          <label htmlFor="to" className="text-on-surface-variant">To</label>
           <input
             type="date"
-            value={to}
+            id="to" value={to}
             onChange={(e) => setTo(e.target.value)}
             className="rounded-lg border border-outline-variant dark:border-outline-variant bg-surface dark:bg-surface px-2 py-1 text-on-surface "
           />
@@ -64,7 +64,7 @@ export default function FunnelPage() {
       </div>
 
       {data && (
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-4">
           {[
             { label: 'Total Deals', value: data.totalDeals },
             { label: 'Deals Won', value: data.totalWon },
@@ -80,6 +80,7 @@ export default function FunnelPage() {
         </div>
       )}
 
+      {isError && <p role="alert">Couldn’t load the funnel. <button onClick={() => void refetch()} className="text-primary underline">Retry</button></p>}
       {isLoading && <div className="text-center py-12 text-on-surface-variant">Loading funnel data…</div>}
 
       {data && (

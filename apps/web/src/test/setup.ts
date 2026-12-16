@@ -47,6 +47,7 @@ vi.mock('@/stores/auth.store', () => {
     // Permission gate used by many pages; default-allow in tests so page bodies
     // (not just the "no access" branch) render for accessibility scanning.
     hasPermission: () => true,
+    isAdmin: () => true,
     hasRole: () => true,
   };
   const useAuthStore = (selector?: (s: typeof state) => unknown) =>

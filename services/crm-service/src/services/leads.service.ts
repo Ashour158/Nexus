@@ -1,3 +1,4 @@
+import { computeBlindIndex } from '@nexus/security';
 import type { PaginatedResult } from '@nexus/shared-types';
 import { BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
 import type {
@@ -53,6 +54,11 @@ export interface LeadConversionResult {
   contact: Contact;
   deal: Deal | null;
 }
+
+// Use the transaction's durable receipt to recover links after an interrupted
+// response. Store only identifiers, never a second copy of personal data.
+const conversionKey = (leadId: string) => 'lead-conversion/' + leadId;
+type ConversionLinks = { accountId: string; contactId: string; dealId: string | null };
 
 function buildWhere(
   tenantId: string,
@@ -198,6 +204,14 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
 
     async getLeadById(tenantId: string, id: string, access?: ReadAccessContext): Promise<Lead> {
       const row = await loadOrThrow(tenantId, id);
+      const receipt = row.convertedAt ? await prisma.idempotencyKey.findFirst({
+        where: { tenantId, key: conversionKey(id) }, select: { response: true },
+      }) : null;
+      const links = receipt?.response as ConversionLinks | undefined;
+      if (links) Object.assign(row, {
+        convertedToAccountId: links.accountId, convertedToContactId: links.contactId,
+        convertedToDealId: links.dealId,
+      });
       return (await maskFieldPermissions(
         prisma,
         tenantId,
@@ -636,22 +650,35 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       input: ConvertLeadInput
     ): Promise<LeadConversionResult> {
       const lead = await loadOrThrow(tenantId, id);
-      if (lead.status === 'CONVERTED') {
-        throw new BusinessRuleError('Lead already converted');
-      }
-
-      if (input.createDeal && (!input.pipelineId || !input.stageId)) {
-        throw new BusinessRuleError('pipelineId and stageId required to create a deal');
-      }
-
-      if (input.accountId) {
-        const existing = await prisma.account.findFirst({
-          where: { id: input.accountId, tenantId },
-        });
-        if (!existing) throw new NotFoundError('Account', input.accountId);
-      }
-
+      const key = conversionKey(id);
       const result = await prisma.$transaction(async (tx) => {
+        // A conditional write serializes concurrent submissions. On rollback
+        // the status change and every new record roll back together.
+        const claim = await tx.lead.updateMany({
+          where: { tenantId, id, status: { not: 'CONVERTED' }, deletedAt: null },
+          data: { status: 'CONVERTED', convertedAt: new Date() },
+        });
+        if (!claim.count) {
+          const receipt = await tx.idempotencyKey.findFirst({ where: { tenantId, key } });
+          if (!receipt) throw new BusinessRuleError('Lead already converted. Open the linked account.');
+          const links = receipt.response as ConversionLinks;
+          const refreshed = await tx.lead.findFirstOrThrow({ where: { tenantId, id } });
+          const account = await tx.account.findFirstOrThrow({ where: { tenantId, id: links.accountId } });
+          const contact = await tx.contact.findFirstOrThrow({ where: { tenantId, id: links.contactId } });
+          const deal = links.dealId ? await tx.deal.findFirstOrThrow({ where: { tenantId, id: links.dealId } }) : null;
+          return { lead: refreshed, account, contact, deal, replay: true };
+        }
+        if (input.createDeal && (!input.pipelineId || !input.stageId)) {
+          throw new BusinessRuleError('Select a pipeline and starting stage to create a deal.');
+        }
+        if (input.accountId && !await tx.account.findFirst({ where: { tenantId, id: input.accountId } })) {
+          throw new NotFoundError('Account', input.accountId);
+        }
+        const emailHash = lead.email ? computeBlindIndex(lead.email) : null;
+        const existingContact = emailHash ? await tx.contact.findFirst({ where: { tenantId, emailHash } }) : null;
+        if (existingContact && existingContact.accountId !== input.accountId) {
+          throw new BusinessRuleError('A contact with this email already exists. Select their existing company to reuse the contact.');
+        }
         const account =
           input.accountId !== undefined
             ? await tx.account.update({
@@ -677,7 +704,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
                 },
               });
 
-        const contact = await tx.contact.create({
+        const contact = existingContact ?? await tx.contact.create({
           data: {
             tenantId,
             ownerId: lead.ownerId,
@@ -685,6 +712,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
             firstName: lead.firstName,
             lastName: lead.lastName,
             email: lead.email,
+            emailHash,
             phone: lead.phone,
             jobTitle: lead.jobTitle,
             linkedInUrl: lead.linkedInUrl,
@@ -701,8 +729,12 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         if (input.createDeal) {
           const stage = await tx.stage.findFirst({
             where: { id: input.stageId as string, tenantId },
+            include: { pipeline: true },
           });
           if (!stage) throw new NotFoundError('Stage', input.stageId as string);
+          if (!stage.pipeline.isActive || stage.pipeline.tenantId !== tenantId || stage.isWon || stage.isLost) {
+            throw new BusinessRuleError('Choose an open stage in an active pipeline.');
+          }
           if (stage.pipelineId !== input.pipelineId) {
             throw new BusinessRuleError(
               'Stage does not belong to the given pipeline'
@@ -717,7 +749,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
               stageId: input.stageId as string,
               name: input.dealName ?? `${account.name} Opportunity`,
               amount: new Prisma.Decimal(input.dealAmount ?? 0),
-              currency: 'USD',
+              currency: stage.pipeline.currency,
               probability: stage.probability,
               contacts: { create: [{ tenantId, contactId: contact.id, isPrimary: true }] },
             },
@@ -734,8 +766,13 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         });
 
         const refreshed = await tx.lead.findFirstOrThrow({ where: { id } });
-        return { lead: refreshed, account, contact, deal };
+        await tx.idempotencyKey.create({
+          data: { tenantId, key, statusCode: 200, response: { accountId: account.id, contactId: contact.id, dealId: deal?.id ?? null } },
+        });
+        return { lead: refreshed, account, contact, deal, replay: false };
       });
+
+      if (result.replay) return result;
 
       // Publish explicit conversion event for downstream listeners
       await producer

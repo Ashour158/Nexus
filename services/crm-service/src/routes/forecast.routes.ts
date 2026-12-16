@@ -74,6 +74,15 @@ export function resolveForecastWindow(periodKey: string): { start: Date; end: Da
     const end = new Date(Date.UTC(year, qi * 3 + 3, 0, 23, 59, 59, 999));
     return { start, end };
   }
+  const absolute = /^(\d{4})(?:-(0[1-9]|1[0-2]))?$/.exec(trimmed);
+  if (absolute) {
+    const year = Number(absolute[1]);
+    const month = absolute[2] ? Number(absolute[2]) - 1 : 0;
+    return {
+      start: new Date(Date.UTC(year, month, 1)),
+      end: new Date(Date.UTC(year, month + (absolute[2] ? 1 : 12), 1) - 1),
+    };
+  }
   return getPeriodDates(trimmed);
 }
 
@@ -156,7 +165,14 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
       const tenantId = jwt.tenantId;
       if (!tenantId) return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
       const { period = 'this_quarter' } = req.query as { period?: string };
-      const { start, end } = getPeriodDates(period);
+      const { start, end } = resolveForecastWindow(period);
+      const baseCurrency = await ratesService.getBaseCurrency(tenantId);
+      let ratesIncomplete = false;
+      async function convert(amount: unknown, currency: string) {
+        const conversion = await ratesService.convertToBase(tenantId, Number(amount), currency);
+        if (conversion.baseCurrency !== baseCurrency || conversion.unavailable) ratesIncomplete = true;
+        return conversion.baseAmount;
+      }
 
       const openDeals = await prisma.deal.findMany({
         where: { tenantId, status: { in: ['OPEN', 'DORMANT'] }, expectedCloseDate: { gte: start, lte: end } },
@@ -165,7 +181,7 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
       const baseAmountByDeal = new Map<string, number>();
       await Promise.all(
         openDeals.map(async (d) => {
-          baseAmountByDeal.set(d.id, await toBaseAmount(tenantId, d.amount, d.currency));
+          baseAmountByDeal.set(d.id, await convert(d.amount, d.currency));
         })
       );
 
@@ -204,7 +220,7 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
         select: { amount: true, currency: true },
       });
       const closedBaseAmounts = await Promise.all(
-        closedDeals.map((d) => toBaseAmount(tenantId, d.amount, d.currency))
+        closedDeals.map((d) => convert(d.amount, d.currency))
       );
       const closed = closedBaseAmounts.reduce((s, a) => s + a, 0);
 
@@ -217,6 +233,8 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
       return reply.send({
         success: true,
         data: {
+          baseCurrency,
+          ratesIncomplete,
           pipeline,
           weighted,
           aiWeighted,

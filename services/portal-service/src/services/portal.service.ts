@@ -4,12 +4,7 @@ import { emitPortalEngagement } from './portal-events.js';
 
 type EntityType = 'QUOTE' | 'CONTRACT' | 'INVOICE' | 'ACCOUNT';
 
-/**
- * Terminal decisions a portal recipient can make on a shared entity. Once an
- * entity has been accepted or rejected, the opposite (or a repeat) decision is
- * an illegal transition and must be rejected — this is derived from the
- * existing `PortalAuditLog` history so no schema change is required.
- */
+// A repeated decision retries the same Finance transition. An opposite decision is never a retry.
 type PortalDecision = 'accepted' | 'rejected';
 
 export class IllegalPortalTransitionError extends Error {
@@ -24,7 +19,7 @@ export class IllegalPortalTransitionError extends Error {
 
 function serviceFor(entityType: EntityType): string {
   if (entityType === 'ACCOUNT') return process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
-  return process.env.FINANCE_SERVICE_URL ?? 'http://localhost:3003';
+  return process.env.FINANCE_SERVICE_URL ?? 'http://localhost:3002';
 }
 
 /**
@@ -49,7 +44,7 @@ async function markQuoteViewedInFinance(
   quoteId: string,
   token: string
 ): Promise<void> {
-  const base = process.env.FINANCE_SERVICE_URL ?? 'http://localhost:3003';
+  const base = process.env.FINANCE_SERVICE_URL ?? 'http://localhost:3002';
   const serviceToken = process.env.INTERNAL_SERVICE_TOKEN ?? '';
   try {
     const res = await fetch(`${base}/api/v1/internal/quotes/${quoteId}/mark-viewed`, {
@@ -73,51 +68,60 @@ async function markQuoteViewedInFinance(
   }
 }
 
-/**
- * Forwards a portal accept/reject decision to finance-service (the quote
- * authority). Returns `true` only when finance confirms the status flip.
- * Never throws (a finance outage must not roll back the recorded portal
- * decision), but ALWAYS logs a clear warning on failure so a swallowed flip is
- * diagnosable — the caller returns `statusFlipped` to the route so the portal
- * response reflects reality instead of a false success.
- */
-async function forwardDecisionToFinance(
-  entityType: EntityType,
-  entityId: string,
-  decision: 'accept' | 'reject',
-  tenantId: string,
-  token: string,
-  reason?: string
-): Promise<boolean> {
-  const base = serviceFor(entityType);
-  const serviceToken = process.env.INTERNAL_SERVICE_TOKEN ?? '';
+interface QuoteSnapshot {
+  id: string;
+  status: string;
+  currency: string;
+  version: number;
+  total: number;
+  subtotal: number;
+  expiresAt?: string;
+  validUntil?: string;
+  lineItems: unknown[];
+}
+
+export class PortalQuoteChangedError extends Error {}
+
+function serviceHeaders(tenantId: string) {
+  return { 'x-service-token': process.env.INTERNAL_SERVICE_TOKEN ?? '', 'x-tenant-id': tenantId };
+}
+
+async function readQuote(tenantId: string, id: string): Promise<QuoteSnapshot | null> {
+  const url = serviceFor('QUOTE') + '/api/v1/internal/quotes/' + encodeURIComponent(id);
   try {
-    const res = await fetch(`${base}/api/v1/quotes/${entityId}/${decision}`, {
+    const response = await fetch(url, { headers: serviceHeaders(tenantId), signal: AbortSignal.timeout(8000) });
+    if (!response.ok) return null;
+    const { data } = await response.json() as { data?: QuoteSnapshot };
+    if (!data || data.id !== id || !Number.isFinite(data.total) || !Number.isFinite(data.subtotal) ||
+        !/^[A-Z]{3}$/.test(data.currency) || !Number.isInteger(data.version) ||
+        !Array.isArray(data.lineItems) || !data.lineItems.length) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function confirmed(status: string, action: PortalDecision) {
+  return action === 'accepted' ? ['ACCEPTED', 'CONVERTED'].includes(status) : status === 'REJECTED';
+}
+
+async function forwardDecisionToFinance(
+  tenantId: string, quote: QuoteSnapshot, action: PortalDecision, reason?: string
+): Promise<boolean> {
+  const url = serviceFor('QUOTE') + '/api/v1/internal/quotes/' + encodeURIComponent(quote.id) + '/decision';
+  try {
+    const res = await fetch(url, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${serviceToken}`,
-        'x-service-token': serviceToken,
-        'x-tenant-id': tenantId,
-        'x-correlation-id': token,
-        'Content-Type': 'application/json',
-      },
-      body: decision === 'reject' ? JSON.stringify({ reason }) : undefined,
+      headers: { ...serviceHeaders(tenantId), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision: action === 'accepted' ? 'accept' : 'reject', version: quote.version, reason }),
+      signal: AbortSignal.timeout(10000),
     });
-    if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      // eslint-disable-next-line no-console
-      console.warn(
-        `[portal-service] finance ${decision} failed for quote ${entityId}: HTTP ${res.status} ${body} — quote status NOT flipped`
-      );
-      return false;
-    }
-    return true;
+    if (res.status === 409) throw new PortalQuoteChangedError();
+    if (!res.ok) return false;
+    const result = await res.json() as { success?: boolean; data?: { status?: string } };
+    return result.success === true && confirmed(result.data?.status ?? '', action);
   } catch (err) {
-    // eslint-disable-next-line no-console
-    console.warn(
-      `[portal-service] finance ${decision} request errored for quote ${entityId} — quote status NOT flipped:`,
-      err
-    );
+    if (err instanceof PortalQuoteChangedError) throw err;
     return false;
   }
 }
@@ -176,7 +180,7 @@ export function createPortalService(prisma: PortalPrisma, producer?: NexusProduc
             : row.entityType === 'ACCOUNT'
               ? `/api/v1/accounts/${row.entityId}`
               : `/api/v1/contracts/${row.entityId}`;
-      const entityData = await fetch(`${base}${path}`, {
+      const entityData = row.entityType === 'QUOTE' ? await readQuote(row.tenantId, row.entityId) : await fetch(`${base}${path}`, {
         headers: { Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}` },
       })
         .then((res) => (res.ok ? res.json() : { data: null }))
@@ -202,6 +206,7 @@ export function createPortalService(prisma: PortalPrisma, producer?: NexusProduc
         entityType: row.entityType,
         entityId: row.entityId,
         entityData,
+        decision: row.entityType === 'QUOTE' ? await service.priorDecision(token) : null,
         branding,
       };
     },
@@ -235,60 +240,66 @@ export function createPortalService(prisma: PortalPrisma, producer?: NexusProduc
       return log;
     },
 
-    /**
-     * Determine whether a token's entity already has a terminal decision by
-     * inspecting the existing audit-log history. Fail-open: if the lookup
-     * throws, we return null (no known decision) so we never block the action.
-     */
     async priorDecision(token: string): Promise<PortalDecision | null> {
-      try {
-        const last = await (prisma as any).portalAuditLog.findFirst({
-          where: { token, action: { in: ['accepted', 'rejected'] } },
+      const last = await prisma.portalAuditLog.findFirst({
+        where: { token, action: { in: ['accepted', 'rejected', 'pending_accepted', 'pending_rejected'] } },
+        orderBy: { createdAt: 'desc' },
+      });
+      return last ? last.action.endsWith('accepted') ? 'accepted' : 'rejected' : null;
+    },
+
+    async decide(token: string, action: PortalDecision, reqCtx: PortalRequestContext, reason?: string, version?: number) {
+      const row = await prisma.portalToken.findUnique({ where: { token } });
+      if (!row || row.expiresAt <= new Date() || row.entityType !== 'QUOTE') return null;
+      const quote = await readQuote(row.tenantId, row.entityId);
+      if (!quote) throw new PortalQuoteChangedError();
+      const done = confirmed(quote.status, action);
+      if (!done && (!['SENT', 'VIEWED'].includes(quote.status) ||
+          (version !== undefined && version !== quote.version) ||
+          [quote.expiresAt, quote.validUntil].some(d => d && !(Date.parse(d) > Date.now())))) {
+        throw new PortalQuoteChangedError();
+      }
+      const reserve = async (final: boolean) => prisma.$transaction(async tx => {
+        // Serialize decisions for one token without holding a lock over a network request.
+        const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "PortalToken"
+          WHERE id = ${row.id} AND "expiresAt" > NOW() FOR UPDATE`;
+        if (!locked.length) throw new PortalQuoteChangedError();
+        const prior = await tx.portalAuditLog.findFirst({
+          where: { token, action: { in: ['accepted', 'rejected', 'pending_accepted', 'pending_rejected'] } },
           orderBy: { createdAt: 'desc' },
         });
-        return (last?.action as PortalDecision | undefined) ?? null;
-      } catch {
-        return null;
+        if (prior) {
+          const previous = prior.action.endsWith('accepted') ? 'accepted' : 'rejected';
+          if (previous !== action) throw new IllegalPortalTransitionError(previous, action);
+          if (!final || prior.action === action) return false;
+        } else if (done) {
+          return false;
+        }
+        await tx.portalAuditLog.create({
+          data: { tenantId: row.tenantId, entityType: row.entityType, entityId: row.entityId, token,
+            action: final ? action : 'pending_' + action,
+            ipAddress: reqCtx.ipAddress ?? null, userAgent: reqCtx.userAgent ?? null },
+        });
+        return true;
+      });
+      await reserve(false);
+      const statusFlipped = done || await forwardDecisionToFinance(row.tenantId, quote, action, reason);
+      if (statusFlipped && await reserve(true)) {
+        await emitPortalEngagement(producer, {
+          tenantId: row.tenantId, entityType: row.entityType, entityId: row.entityId, action, token, reason,
+        });
       }
+      return statusFlipped;
     },
 
-    async accept(token: string, reqCtx: PortalRequestContext = {}) {
-      const row = await prisma.portalToken.findUnique({ where: { token } });
-      if (!row) return null;
-      const prior = await service.priorDecision(token);
-      // Guarded transition: only allow accept from a fresh (no-decision) state.
-      if (prior && prior !== 'accepted') throw new IllegalPortalTransitionError(prior, 'accepted');
-      await service.recordAction(token, 'accepted', row.tenantId, row.entityType, row.entityId, reqCtx);
-      await emitPortalEngagement(producer, {
-        tenantId: row.tenantId,
-        entityType: row.entityType,
-        entityId: row.entityId,
-        action: 'accepted',
-        token,
-      });
-      // Flip the quote status in finance (authority). Surface failures: do NOT
-      // report success to the portal while the status flip silently failed.
-      const statusFlipped = await forwardDecisionToFinance(row.entityType, row.entityId, 'accept', row.tenantId, row.token);
-      return { accepted: true, statusFlipped };
+    async accept(token: string, reqCtx: PortalRequestContext = {}, version?: number) {
+      const statusFlipped = await service.decide(token, 'accepted', reqCtx, undefined, version);
+      return statusFlipped === null ? null : { accepted: statusFlipped, statusFlipped };
     },
 
-    async reject(token: string, reason?: string, reqCtx: PortalRequestContext = {}) {
-      const row = await prisma.portalToken.findUnique({ where: { token } });
-      if (!row) return null;
-      const prior = await service.priorDecision(token);
-      // Guarded transition: only allow reject from a fresh (no-decision) state.
-      if (prior && prior !== 'rejected') throw new IllegalPortalTransitionError(prior, 'rejected');
-      await service.recordAction(token, 'rejected', row.tenantId, row.entityType, row.entityId, reqCtx);
-      await emitPortalEngagement(producer, {
-        tenantId: row.tenantId,
-        entityType: row.entityType,
-        entityId: row.entityId,
-        action: 'rejected',
-        token,
-        reason,
-      });
-      const statusFlipped = await forwardDecisionToFinance(row.entityType, row.entityId, 'reject', row.tenantId, row.token, reason);
-      return { rejected: true, statusFlipped };
+    async reject(token: string, reason?: string, reqCtx: PortalRequestContext = {}, version?: number) {
+      const statusFlipped = await service.decide(token, 'rejected', reqCtx, reason, version);
+      return statusFlipped === null ? null : { rejected: statusFlipped, statusFlipped };
     },
 
     async getBranding(tenantId: string) {

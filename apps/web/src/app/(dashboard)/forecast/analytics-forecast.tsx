@@ -9,16 +9,17 @@
 
 import { useForecast } from '@/hooks/use-analytics';
 
-const fmt = (value: string | number) => {
-  const n = typeof value === 'string' ? Number(value) : value;
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: 0,
-  }).format(Number.isFinite(n) ? n : 0);
-};
+export function AnalyticsForecastSection({ currency }: { currency?: string }) {
+  const fmt = (value: string | number) => {
+    if (!currency || !/^[A-Z]{3}$/.test(currency)) return '—';
+    const n = typeof value === 'string' ? Number(value) : value;
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency,
+      maximumFractionDigits: 0,
+    }).format(Number.isFinite(n) ? n : 0);
+  };
 
-export function AnalyticsForecastSection() {
   const { data, isLoading, isError } = useForecast();
   const forecastByMonth = Array.isArray(data?.forecastByMonth) ? data.forecastByMonth : [];
 

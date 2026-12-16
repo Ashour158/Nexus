@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useMemo, useState, type ReactElement } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth.store';
@@ -70,8 +71,9 @@ export default function ReportsPage(): ReactElement {
 
   const accessToken = useAuthStore((s) => s.accessToken);
 
+  const tenantId = useAuthStore((s) => s.tenantId);
   const { data: reportData, isLoading, error } = useQuery({
-    queryKey: ['reports', 'performance', { template, dateRange, team, user, stage }],
+    queryKey: ['reports', 'performance', tenantId, { template, dateRange, team, user, stage }],
     queryFn: async () => {
       const params = new URLSearchParams();
       if (template) params.set('template', template);
@@ -81,13 +83,17 @@ export default function ReportsPage(): ReactElement {
       if (stage !== 'all') params.set('stage', stage);
       const query = params.toString();
       const res = await fetch(`/api/reports/performance${query ? `?${query}` : ''}`, {
-        headers: { Authorization: `Bearer ${accessToken ?? ''}` },
+        headers: {
+          ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        },
       });
+      if (res.status === 403) throw new Error('Your role cannot view this report.');
+      if (res.status === 401) throw new Error('Your session has expired. Sign in to view reports.');
       if (!res.ok) throw new Error('Reports data not yet available');
       return res.json();
     },
     retry: false,
-    enabled: !!accessToken,
   });
 
   const performanceData = useMemo<PerformanceRow[]>(() => reportData?.performance ?? [], [reportData]);
@@ -123,24 +129,31 @@ export default function ReportsPage(): ReactElement {
     [filteredRows]
   );
 
-  if (isLoading) {
-    return <div className="rounded-xl border border-outline-variant bg-surface p-10 text-center text-sm text-on-surface-variant">Loading sales performance report...</div>;
-  }
-
-  if (error || performanceData.length === 0) {
+  if (isLoading || error || performanceData.length === 0) {
     return (
-      <CRMEmptyState
-        icon={BarChart3}
-        title="Reports data not yet available"
-        description="The reporting service is not configured or returned no data."
-      />
+      <CRMModuleShell>
+        <CRMPageHeader
+          title="Reports"
+          icon={BarChart3}
+          actions={<Link href="/reports/builder" className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-on-primary">Build report</Link>}
+        />
+        {isLoading ? (
+          <p role="status" className="py-6 text-sm text-on-surface-variant">Loading sales performance…</p>
+        ) : (
+          <CRMEmptyState
+            icon={BarChart3}
+            title={error ? 'Couldn’t load sales performance' : 'No sales performance records'}
+            description={error ? error.message : 'Use the report builder to choose a different date range or data source.'}
+          />
+        )}
+      </CRMModuleShell>
     );
   }
 
   return (
     <CRMModuleShell
       sidebar={
-      <CRMSidePanel title="Create Report" description="Report builder" className="xl:sticky xl:top-24">
+      <CRMSidePanel title="Create Report" description="Report builder" className="xl:sticky xl:top-4">
         <div className="flex items-center gap-3">
           <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-primary-container text-primary">
             <FileBarChart className="h-5 w-5" />
@@ -225,9 +238,9 @@ export default function ReportsPage(): ReactElement {
           }
           metrics={
             <CRMMetricGrid>
-              <CRMMetricCard icon={TrendingUp} label="Total Sales" value={formatCurrency(totalSales)} note="12.5% vs last quarter" tone="emerald" />
-              <CRMMetricCard icon={TrendingDown} label="Average Deal Size" value={formatCurrency(averageDealSize)} note="-2.1% vs last quarter" tone="rose" />
-              <CRMMetricCard icon={BarChart3} label="Closed Deals" value={closedDeals} note="8 more than last quarter" tone="blue" />
+              <CRMMetricCard icon={TrendingUp} label="Total Sales" value={formatCurrency(totalSales)} tone="emerald" />
+              <CRMMetricCard icon={TrendingDown} label="Average Deal Size" value={formatCurrency(averageDealSize)} tone="rose" />
+              <CRMMetricCard icon={BarChart3} label="Closed Deals" value={closedDeals} tone="blue" />
             </CRMMetricGrid>
           }
         />

@@ -1,8 +1,9 @@
 'use client';
 
+import { sendMessageRequest } from '@/lib/send-message';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronLeft, Inbox, Mail, Paperclip, RefreshCw, Search, Send, X } from 'lucide-react';
+import { ChevronLeft, Inbox, Mail, RefreshCw, Search, Send, X } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth.store';
 import DOMPurify from 'dompurify';
 import { RichTextEditor } from '@/components/ui/rich-text-editor';
@@ -59,7 +60,10 @@ export default function InboxPage() {
   const [selectedThread, setSelectedThread] = useState<Thread | null>(null);
   const [showCompose, setShowCompose] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [replyBody, setReplyBody] = useState('');
+  const [replies, setReplies] = useState<Record<string, string>>({});
+  const [editorKey, setEditorKey] = useState(0);
+  const [composeKey, setComposeKey] = useState(0);
+  const replyBody = selectedThread ? replies[selectedThread.id] ?? '' : '';
   const [composeBody, setComposeBody] = useState('');
   const [composeSubject, setComposeSubject] = useState('');
   const [composeTo, setComposeTo] = useState('');
@@ -101,20 +105,21 @@ export default function InboxPage() {
   });
 
   const sendMutation = useMutation({
-    mutationFn: (payload: { threadId: string; body: string; to: string; subject: string }) =>
-      fetch('/api/email/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).then((r) => r.json()),
-    onSuccess: () => {
-      setReplyBody('');
-      void qc.invalidateQueries({ queryKey: ['thread', selectedThread?.id] });
+    retry: false,
+    mutationFn: (payload: { threadId: string; body: string; to: string; subject: string; dealId?: string; contactId?: string }) =>
+      sendMessageRequest('/api/email/send', payload),
+    onSuccess: (_, sent) => {
+      if (sent.threadId) {
+        setReplies((current) => ({ ...current, [sent.threadId]: '' }));
+        setEditorKey((key) => key + 1);
+        void qc.invalidateQueries({ queryKey: ['thread', sent.threadId] });
+      }
       void qc.invalidateQueries({ queryKey: ['inbox', userId] });
     },
   });
 
   const applyTemplate = (template: EmailTemplate) => {
+    setComposeKey((k) => k + 1);
     setComposeSubject(template.subject);
     setComposeBody(template.htmlBody);
   };
@@ -186,17 +191,19 @@ export default function InboxPage() {
           </div>
           <div className="border-t border-outline-variant p-4">
             <RichTextEditor
+              key={selectedThread.id + ':' + editorKey}
+              disabled={sendMutation.isPending}
               content={replyBody}
-              onChange={setReplyBody}
+              onChange={(text) => setReplies((prev) => ({ ...prev, [selectedThread.id]: text }))}
               placeholder="Write your reply..."
               minHeight="100px"
             />
             <div className="flex items-center justify-between mt-2">
-              <button className="rounded p-1.5 hover:bg-surface-container-highest" title="Attach file" aria-label="Attach file"><Paperclip className="h-4 w-4 text-on-surface-variant" /></button>
+              <span role="status" className="text-sm text-error">{sendMutation.variables?.threadId === selectedThread.id && sendMutation.error?.message}</span>
               <button onClick={() => {
-                if (!selectedThread || !replyBody.trim()) return;
-                sendMutation.mutate({ threadId: selectedThread.id, to: selectedThread.from, subject: `Re: ${selectedThread.subject}`, body: replyBody });
-              }} disabled={!replyBody.trim() || sendMutation.isPending} className="flex items-center gap-1.5 rounded-lg bg-primary px-4 py-1.5 text-sm font-medium text-on-primary hover:bg-primary/90 disabled:opacity-50"><Send className="h-3.5 w-3.5" />{sendMutation.isPending ? 'Sending...' : 'Send'}</button>
+                if (!selectedThread || !replyBody.trim() || !messages.length || sendMutation.isPending) return;
+                sendMutation.mutate({ threadId: selectedThread.id, dealId: selectedThread.dealId, contactId: selectedThread.contactId, to: [...messages].reverse().find(m => m.isInbound)?.from ?? (messages.at(-1)?.to || selectedThread.from), subject: `Re: ${selectedThread.subject}`, body: replyBody });
+              }} disabled={!replyBody.trim() || !messages.length || sendMutation.isPending} className="flex items-center gap-1.5 rounded-lg bg-primary px-4 py-1.5 text-sm font-medium text-on-primary hover:bg-primary/90 disabled:opacity-50"><Send className="h-3.5 w-3.5" />{sendMutation.isPending ? 'Sending...' : 'Send'}</button>
             </div>
           </div>
         </div>
@@ -211,7 +218,7 @@ export default function InboxPage() {
               <span className="text-sm font-medium text-on-surface">New Email</span>
               <button onClick={() => setShowCompose(false)} className="rounded p-1 hover:bg-surface-container-high" aria-label="Close compose"><X className="h-4 w-4 text-on-surface-variant" /></button>
             </div>
-            <div className="space-y-3 p-4">
+            <fieldset disabled={sendMutation.isPending} className="space-y-3 p-4">
               <input value={composeTo} onChange={(e) => setComposeTo(e.target.value)} placeholder="To" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
               <div className="flex gap-2">
                 <input value={composeSubject} onChange={(e) => setComposeSubject(e.target.value)} placeholder="Subject" className="flex-1 rounded-lg border border-outline-variant px-3 py-2 text-sm" />
@@ -234,16 +241,19 @@ export default function InboxPage() {
                 ) : null}
               </div>
               <RichTextEditor
+                key={composeKey}
+                disabled={sendMutation.isPending}
                 content={composeBody}
                 onChange={setComposeBody}
                 placeholder="Write your message..."
                 minHeight="200px"
               />
+              {sendMutation.variables?.threadId === '' && sendMutation.error && <p role="alert" className="text-sm text-error">{sendMutation.error.message}</p>}
               <div className="flex justify-end gap-2">
-                <button onClick={() => { setShowCompose(false); setComposeBody(''); setComposeSubject(''); setComposeTo(''); }} className="rounded-lg border border-outline-variant px-4 py-2 text-sm text-on-surface-variant hover:bg-surface-container-low">Discard</button>
+                <button onClick={() => { sendMutation.reset(); setShowCompose(false); setComposeBody(''); setComposeSubject(''); setComposeTo(''); }} className="rounded-lg border border-outline-variant px-4 py-2 text-sm text-on-surface-variant hover:bg-surface-container-low">Discard</button>
                 <button
                   onClick={() => {
-                    if (!composeTo.trim() || !composeBody.trim()) return;
+                    if (!composeTo.trim() || !composeSubject.trim() || !composeBody.trim()) return;
                     // New emails have no thread yet; the send API opens a thread when threadId is empty.
                     sendMutation.mutate(
                       { threadId: '', to: composeTo.trim(), subject: composeSubject, body: composeBody },
@@ -257,11 +267,11 @@ export default function InboxPage() {
                       }
                     );
                   }}
-                  disabled={!composeTo.trim() || !composeBody.trim() || sendMutation.isPending}
+                  disabled={!composeTo.trim() || !composeSubject.trim() || !composeBody.trim() || sendMutation.isPending}
                   className="flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary hover:bg-primary/90 disabled:opacity-50"
                 ><Send className="h-3.5 w-3.5" />{sendMutation.isPending ? 'Sending...' : 'Send'}</button>
               </div>
-            </div>
+            </fieldset>
           </div>
         </div>
       ) : null}

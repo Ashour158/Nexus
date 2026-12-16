@@ -79,7 +79,7 @@ export default function TaxSettingsPage(): JSX.Element {
 
   return (
     <main className="space-y-4 p-6">
-      <h1 className="text-2xl font-bold text-on-surface ">Tax Settings</h1>
+      <h1 className="text-2xl font-semibold text-on-surface ">Tax Settings</h1>
 
       <section className="rounded-lg border bg-surface p-4 dark:border-outline-variant dark:bg-surface">
         <h2 className="mb-2 text-sm font-semibold dark:text-outline">Add Tax Zone</h2>

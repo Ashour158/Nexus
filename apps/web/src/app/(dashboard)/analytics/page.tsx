@@ -1,16 +1,12 @@
 'use client';
 
+import Link from 'next/link';
 import { useMemo, useState, type ReactElement } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  ChevronLeft,
-  ChevronRight,
-  Filter,
   HelpCircle,
-  MoreVertical,
   RefreshCw,
   Search,
-  Share2,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
@@ -92,6 +88,7 @@ export default function AnalyticsPage(): ReactElement {
   const [dateRange, setDateRange] = useState('last-30');
   const [team, setTeam] = useState('all');
   const [user, setUser] = useState('all');
+  const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const { data: usersData } = useUsers();
 
@@ -124,6 +121,8 @@ export default function AnalyticsPage(): ReactElement {
     });
   }, [data?.performance, search]);
 
+  const pages = Math.max(1, Math.ceil(rows.length / 25));
+  const current = Math.min(page, pages);
   const maxTerritory = Math.max(...(data?.territory ?? []).map((row) => row.value), 1);
 
   if (isLoading) {
@@ -146,24 +145,8 @@ export default function AnalyticsPage(): ReactElement {
         icon={TrendingUp}
         title="Detailed Performance Log"
         description={`Showing ${rows.length.toLocaleString()} transactions across ${(data.territory ?? []).length} territories`}
-        actions={
-          <>
-            <button className="hidden items-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 py-2 text-sm font-semibold text-on-surface transition hover:bg-surface-container-low sm:inline-flex">
-              <Share2 className="h-4 w-4" />
-              Share
-            </button>
-            <button className="hidden items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary transition hover:bg-primary/90 sm:inline-flex">
-              Export
-            </button>
-          </>
-        }
+        actions={<Link className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-on-primary" href="/reports/builder">Build report</Link>}
         metrics={
-          // SparkMetric, not CRMMetricCard: these four tiles carry trend
-          // sparklines and CRMMetricCard has no sparkline slot. Swapping them
-          // for the generic primitive silently dropped the trend data, which is
-          // most of the value of an analytics KPI row — consistency is not worth
-          // deleting information. This is exactly the "leave it bespoke rather
-          // than force a bad fit" case.
           <CRMMetricGrid>
             <SparkMetric label="Won Revenue" value={metricCurrency(data.wonAmount)} tone="blue" sparkline={data.kpis?.revenueSparkline ?? []} />
             <SparkMetric label="Win Rate" value={`${finite(data.winRatePct).toFixed(1)}%`} tone="emerald" sparkline={data.kpis?.conversionSparkline ?? []} />
@@ -193,9 +176,6 @@ export default function AnalyticsPage(): ReactElement {
         </div>
 
         <div className="flex items-center gap-2">
-          <button className="rounded-lg border border-outline-variant bg-surface p-2 text-on-surface-variant transition hover:border-primary/40 hover:text-primary" title="More filters">
-            <Filter className="h-5 w-5" />
-          </button>
           <button
             className="rounded-lg border border-outline-variant bg-surface p-2 text-on-surface-variant transition hover:border-primary/40 hover:text-primary"
             title="Refresh"
@@ -217,20 +197,11 @@ export default function AnalyticsPage(): ReactElement {
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
               <input
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
+                aria-label="Search performance" onChange={(event) => { setSearch(event.target.value); setPage(1); }}
                 className="h-10 w-full rounded-lg border border-outline-variant bg-surface-container-high pl-9 pr-3 text-sm outline-none focus:border-primary/40 focus:bg-surface focus:ring-2 focus:ring-primary/30 sm:w-64"
                 placeholder="Search performance..."
               />
             </label>
-            <span className="text-xs font-semibold text-on-surface-variant">Rows per page: 25</span>
-            <div className="flex rounded-lg border border-outline-variant">
-              <button className="border-r border-outline-variant p-2 hover:bg-surface-container-low" title="Previous">
-                <ChevronLeft className="h-4 w-4 text-on-surface-variant" />
-              </button>
-              <button className="p-2 hover:bg-surface-container-low" title="Next">
-                <ChevronRight className="h-4 w-4 text-on-surface-variant" />
-              </button>
-            </div>
           </div>
         </div>
 
@@ -243,11 +214,11 @@ export default function AnalyticsPage(): ReactElement {
                 <TableHead>Owner</TableHead>
                 <TableHead>Deal Value</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-variant">
-              {rows.map((row, index) => (
+              {!rows.length && <tr><td colSpan={5} className="p-6 text-center text-on-surface-variant">No matching transactions</td></tr>}
+              {rows.slice((current - 1) * 25, current * 25).map((row, index) => (
                 <tr key={row.id} className="transition-colors hover:bg-surface-container-low/80">
                   <td className="p-4 text-sm font-medium text-on-surface-variant">{formatDate(row.date)}</td>
                   <td className="p-4">
@@ -275,11 +246,6 @@ export default function AnalyticsPage(): ReactElement {
                       {row.status}
                     </span>
                   </td>
-                  <td className="p-4 text-right">
-                    <button className="text-on-surface-variant hover:text-primary" title="Actions">
-                      <MoreVertical className="h-5 w-5" />
-                    </button>
-                  </td>
                 </tr>
               ))}
             </tbody>
@@ -287,24 +253,19 @@ export default function AnalyticsPage(): ReactElement {
         </div>
 
         <div className="flex flex-col gap-3 border-t border-outline-variant bg-surface-container-low p-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-xs font-medium text-on-surface-variant">Page 1 of 1</p>
-          <div className="flex items-center gap-2">
-            <button className="rounded border border-outline-variant bg-surface px-3 py-1 text-xs font-bold text-on-surface-variant opacity-50" disabled>
-              Previous
-            </button>
-            <button className="h-6 w-6 rounded bg-primary text-[10px] font-bold text-on-primary">1</button>
-            <button className="rounded border border-outline-variant bg-surface px-3 py-1 text-xs font-bold text-on-surface-variant hover:bg-surface-container-low">
-              Next
-            </button>
+          <p className="text-xs font-medium text-on-surface-variant">Page {current} of {pages}</p>
+          <div className="flex items-center gap-3">
+            <button className="text-primary disabled:text-on-surface-variant disabled:opacity-60" disabled={current <= 1} onClick={() => setPage(current - 1)}>Previous</button>
+            <button className="text-primary disabled:text-on-surface-variant disabled:opacity-60" disabled={current >= pages} onClick={() => setPage(current + 1)}>Next</button>
           </div>
         </div>
       </CRMTableShell>
 
       <section className="grid grid-cols-1 gap-8 lg:grid-cols-3">
         <div className="rounded-xl border border-outline-variant bg-surface p-6 shadow-sm lg:col-span-2">
-          <div className="mb-6 flex items-center justify-between">
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-lg font-bold text-on-surface">Revenue by Territory</h2>
-            <span className="text-xs font-bold text-primary">View Map</span>
+            <Link className="text-sm text-primary hover:underline" href="/territories">Territories</Link>
           </div>
           <div className="space-y-5">
             {(data.territory ?? []).map((territory) => {
@@ -344,9 +305,7 @@ export default function AnalyticsPage(): ReactElement {
               </div>
             ))}
           </div>
-          <button className="mt-6 w-full rounded-lg bg-surface-container-highest py-2 text-xs font-bold text-outline transition-colors hover:bg-surface-container-high">
-            View Audit Log
-          </button>
+          <Link className="mt-6 block rounded-md bg-surface px-3 py-2 text-center text-sm text-primary" href="/settings/audit">View audit log</Link>
         </div>
       </section>
     </CRMModuleShell>
@@ -397,24 +356,24 @@ function SparkMetric({
     amber: 'bg-warning-container from-warning/20 to-warning/40',
     indigo: 'bg-primary-container from-primary/20 to-primary/40',
   }[tone];
-  const points = sparkline.length ? sparkline : [10, 20, 16, 32, 24, 40];
+  const points = sparkline.filter(Number.isFinite);
   const max = Math.max(...points, 1);
   const polygon = points
     .map((point, index) => `${Math.round((index / Math.max(points.length - 1, 1)) * 100)}% ${Math.round(100 - (point / max) * 85)}%`)
     .join(', ');
 
   return (
-    <div className="flex h-32 flex-col justify-between rounded-xl border border-outline-variant bg-surface p-6 shadow-sm">
+    <div className="crm-metric grid min-w-0 content-between gap-2">
       <div>
-        <p className="text-xs font-bold uppercase tracking-wider text-on-surface-variant">{label}</p>
-        <h3 className="mt-1 text-2xl font-bold text-on-surface">{value}</h3>
+        <p className="text-xs font-medium text-on-surface-variant">{label}</p>
+        <h3 className="mt-1 text-lg font-semibold text-on-surface">{value}</h3>
       </div>
-      <div className={cn('relative h-8 w-full overflow-hidden rounded', colors.split(' ')[0])}>
+      {points.length > 1 && <div aria-hidden className={cn('relative h-8 w-full overflow-hidden rounded', colors.split(' ')[0])}>
         <div
           className={cn('absolute inset-0 bg-gradient-to-r', colors.split(' ').slice(1).join(' '))}
           style={{ clipPath: `polygon(${polygon}, 100% 100%, 0% 100%)` }}
         />
-      </div>
+      </div>}
     </div>
   );
 }

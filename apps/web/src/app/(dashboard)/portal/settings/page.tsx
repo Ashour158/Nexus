@@ -10,7 +10,7 @@ export default function PortalSettingsPage() {
   return (
     <div className="mx-auto max-w-2xl space-y-8 p-6">
       <div>
-        <h1 className="text-2xl font-bold text-on-surface">Portal Settings</h1>
+        <h1 className="text-2xl font-semibold text-on-surface">Portal Settings</h1>
         <p className="mt-1 text-sm text-on-surface-variant">Customize what your customers see in their portal.</p>
       </div>
 

@@ -49,7 +49,7 @@ export default function KnowledgeArticlePage() {
 
   if (articleQuery.isLoading) {
     return (
-      <main className="grid gap-4 p-4 lg:grid-cols-12">
+      <main className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <article className="space-y-4 rounded-xl border border-outline-variant bg-surface p-4 lg:col-span-8">
           <TableSkeleton rows={6} cols={1} />
         </article>
@@ -91,7 +91,7 @@ export default function KnowledgeArticlePage() {
   }
 
   return (
-    <main className="grid gap-4 p-4 lg:grid-cols-12">
+    <main className="grid grid-cols-1 gap-4 lg:grid-cols-12">
       <article className="space-y-4 rounded-xl border border-outline-variant bg-surface p-4 lg:col-span-8">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -109,7 +109,7 @@ export default function KnowledgeArticlePage() {
                 className="mt-1 w-full rounded border border-outline-variant px-3 py-2 text-xl font-bold text-on-surface"
               />
             ) : (
-              <h1 className="mt-1 text-2xl font-bold text-on-surface">{art.title}</h1>
+              <h1 className="mt-1 text-2xl font-semibold text-on-surface">{art.title}</h1>
             )}
             <p className="text-sm text-on-surface-variant">
               Author: {article.authorId ?? 'N/A'} · Last updated:{' '}

@@ -61,7 +61,7 @@ export async function registerImportRoutes(
 
     const job = await service.createJob(user.tenantId, module, body.fileName, createdBy, fieldMap);
     const buffer = Buffer.from(body.csvBase64, 'base64');
-    void service.processJob(job.id, buffer, transforms);
+    void service.processJob(job.id, buffer, transforms, request.headers.authorization);
     return reply.code(202).send({ success: true, data: job });
   });
 

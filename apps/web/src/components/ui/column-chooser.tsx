@@ -130,7 +130,7 @@ export function ColumnChooser({
         <>
           <div className="fixed inset-0 z-10" aria-hidden="true" onClick={() => setOpen(false)} />
           <div
-            className="absolute end-0 z-20 mt-1 w-56 rounded-lg border py-2 shadow-lg"
+            className="absolute start-0 z-20 mt-1 w-56 rounded-lg border py-2 shadow-lg"
             style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border-color)' }}
           >
             <div className="px-3 pb-2 text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>

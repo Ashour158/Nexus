@@ -79,6 +79,7 @@ export function renderQuoteHtml(quote: QuoteData): string {
     <div class="meta">
       <div><strong>Quote #:</strong> ${esc(quote.quoteNumber)}</div>
       <div><strong>Date:</strong> ${new Date().toISOString().slice(0, 10)}</div>
+      <div><strong>Currency:</strong> ${esc(quote.currency)}</div>
       <div><strong>Valid Until:</strong> ${esc(quote.validUntil ?? '-')}</div>
     </div>
   </div>

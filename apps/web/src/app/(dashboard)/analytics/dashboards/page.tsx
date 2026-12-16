@@ -28,7 +28,7 @@ export default function DashboardsListPage(): ReactElement {
     <main className="space-y-6">
       <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-on-surface">Dashboards</h1>
+          <h1 className="text-2xl font-semibold text-on-surface">Dashboards</h1>
           <p className="text-sm text-on-surface-variant">
             Build your own analytics with custom widgets, charts, and filters.
           </p>

@@ -103,6 +103,35 @@ function buildWhere(
   return where;
 }
 
+interface CurrencyBalance {
+  currency: string;
+  outstanding: string;
+  collected: string;
+}
+
+// Group before pagination so the KPIs and invoice count always share a filter.
+// Fully paid legacy invoices may have a null paidAmount.
+export function summarizeInvoices(groups: Array<{
+  currency: string;
+  status: string;
+  _sum: { total: { toString(): string } | null; paidAmount: { toString(): string } | null };
+}>): CurrencyBalance[] {
+  const balances = new Map<string, CurrencyBalance>();
+  for (const { currency, status, _sum } of groups) {
+    const balance = balances.get(currency) ?? { currency, outstanding: '0.00', collected: '0.00' };
+    const gross = new Decimal(_sum.total?.toString() ?? '0');
+    const paid = status === 'PAID' ? gross : new Decimal(_sum.paidAmount?.toString() ?? '0');
+    if (status !== 'VOID' && status !== 'DRAFT') {
+      balance.collected = paid.plus(balance.collected).toFixed(2);
+    }
+    if (['SENT', 'OVERDUE', 'PARTIAL'].includes(status)) {
+      balance.outstanding = gross.minus(paid).plus(balance.outstanding).toFixed(2);
+    }
+    balances.set(currency, balance);
+  }
+  return [...balances.values()].sort((a, b) => a.currency.localeCompare(b.currency));
+}
+
 export function createInvoicesService(
   prisma: FinancePrisma,
   producer: NexusProducer
@@ -129,18 +158,23 @@ export function createInvoicesService(
       tenantId: string,
       filters: InvoiceListFilters,
       pagination: ListPagination
-    ): Promise<PaginatedResult<Invoice>> {
+    ): Promise<PaginatedResult<Invoice> & { balances: CurrencyBalance[] }> {
       const where = buildWhere(tenantId, filters);
-      const [total, rows] = await Promise.all([
+      const [total, rows, groups] = await Promise.all([
         prisma.invoice.count({ where }),
         prisma.invoice.findMany({
           where,
           skip: (pagination.page - 1) * pagination.limit,
           take: pagination.limit,
-          orderBy: { createdAt: pagination.sortDir },
+          orderBy: [{ createdAt: pagination.sortDir }, { id: pagination.sortDir }],
+        }),
+        prisma.invoice.groupBy({
+          by: ['currency', 'status'],
+          where,
+          _sum: { total: true, paidAmount: true },
         }),
       ]);
-      return toPaginatedResult(rows, total, pagination.page, pagination.limit);
+      return { ...toPaginatedResult(rows, total, pagination.page, pagination.limit), balances: summarizeInvoices(groups) };
     },
 
     async getInvoiceById(tenantId: string, id: string) {

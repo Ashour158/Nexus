@@ -1,5 +1,6 @@
 'use client';
 
+import { RecordTab } from '@/components/layout/record-tabs';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
@@ -87,7 +88,8 @@ export default function RFQDetailPage() {
             <span> / </span>
             <span className="font-mono text-xs">{rfq.rfqNumber}</span>
           </div>
-          <h1 className="mt-1 text-2xl font-bold text-on-surface">{rfq.title}</h1>
+          <RecordTab title={rfq.title} />
+          <h1 className="mt-1 text-2xl font-semibold text-on-surface">{rfq.title}</h1>
           <p className="text-sm text-on-surface-variant">
             Status: <strong>{rfq.status}</strong> · {rfq.currency}
           </p>

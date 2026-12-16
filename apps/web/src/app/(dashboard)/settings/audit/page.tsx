@@ -279,7 +279,7 @@ export default function AuditLogPage() {
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="text-2xl font-bold">Audit Log</h2>
+        <h1 className="text-2xl font-semibold">Audit Log</h1>
         <p className="mt-1 text-sm text-on-surface-variant">
           Internal replay and reconciliation operation records from the durable audit stream.
         </p>
@@ -298,7 +298,7 @@ export default function AuditLogPage() {
         ))}
       </div>
 
-      <div className="grid gap-2 rounded-xl border border-outline-variant bg-surface p-3 md:grid-cols-4">
+      <div className="grid gap-2 rounded-xl border border-outline-variant bg-surface p-3 sm:grid-cols-2 xl:grid-cols-4">
         <label className="flex flex-col gap-1 text-xs text-on-surface-variant">
           Search
           <input
@@ -406,7 +406,7 @@ export default function AuditLogPage() {
         </button>
       </div>
 
-      <div className="grid gap-2 md:grid-cols-4">
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-lg border border-outline-variant bg-surface p-3">
           <p className="text-xs text-on-surface-variant">Current results</p>
           <p className="text-xl font-semibold text-on-surface">{summary.total}</p>

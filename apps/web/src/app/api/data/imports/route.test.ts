@@ -1,0 +1,34 @@
+// @vitest-environment node
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+import { POST } from './route';
+
+function upload(entity: string, mapping: unknown) {
+  const form = new FormData();
+  form.append('entityType', entity);
+  form.append('mapping', JSON.stringify(mapping));
+  form.append('file', new Blob(['Company\nNile Foods']), 'test.csv');
+  return POST(new NextRequest('http://local.test/api/data/imports', { method: 'POST', body: form }));
+}
+
+afterEach(() => { vi.unstubAllGlobals(); });
+
+describe('Data import proxy', () => {
+  it('uses the selected module and preserves the CSV column map', async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({ data: { id: 'job' } }, { status: 202 }));
+    vi.stubGlobal('fetch', fetch);
+    const res = await upload('accounts', { Company: 'name' });
+    expect(await res.json()).toMatchObject({ jobId: 'job' });
+    expect(fetch.mock.calls[0][0]).toMatch(/\/import\/accounts$/);
+    expect(JSON.parse(fetch.mock.calls[0][1].body).fieldMap).toEqual({ Company: 'name' });
+  });
+
+  it('does not post wrong columns or acknowledge jobs with no ID', async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({ success: false }));
+    vi.stubGlobal('fetch', fetch);
+    expect((await upload('contacts', { Company: 'name' })).status).toBe(400);
+    expect(fetch).not.toHaveBeenCalled();
+    expect((await upload('contacts', { Surname: 'lastName', Name: 'firstName', Company: 'accountId' })).status).toBe(502);
+    expect(fetch.mock.calls[0][0]).toMatch(/\/import\/contacts$/);
+  });
+});

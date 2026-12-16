@@ -1,10 +1,12 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import QuoteDetailPage from './page';
 
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
+  status: 'DRAFT',
+  convert: vi.fn(),
   useQuoteTemplates: vi.fn(),
 }));
 
@@ -43,7 +45,7 @@ vi.mock('@/hooks/use-quotes', async () => {
         accountId: 'account-nova',
         quoteNumber: 'Q-2026-000003',
         name: 'Nova Retail Customer 360 and CPQ Rollout',
-        status: 'DRAFT',
+        status: mocks.status,
         version: 1,
         currency: 'USD',
         subtotal: '67500',
@@ -65,7 +67,7 @@ vi.mock('@/hooks/use-quotes', async () => {
       data: { data: [], total: 0, page: 1, limit: 25, totalPages: 1 },
     }),
     useDiscountReasons: () => ({ data: [{ code: 'COMPETITIVE_MATCH', label: 'Competitive match' }] }),
-    useConvertQuoteToOrder: () => ({ mutate: vi.fn(), isPending: false }),
+    useConvertQuoteToOrder: () => ({ mutate: mocks.convert, isPending: false }),
     useQuoteDocuments: () => ({ isLoading: false, data: [] }),
     useQuoteESignEnvelopes: () => ({ isLoading: false, data: [] }),
     useQuoteRevisions: () => ({
@@ -122,4 +124,16 @@ describe('QuoteDetailPage CPQ surface separation', () => {
       await screen.findByText('DRQ applies to current quote revision v1 (qrev-nova-v1).')
     ).toBeInTheDocument();
   });
+});
+
+it('opens the created order after quote conversion', () => {
+  mocks.status = 'ACCEPTED';
+  mocks.convert.mockImplementationOnce((_id, options) => options.onSuccess({ id: 'order-1' }));
+  try {
+    renderWithClient();
+    fireEvent.click(screen.getByText('Convert to order'));
+    expect(mocks.push).toHaveBeenCalledWith('/orders/order-1');
+  } finally {
+    mocks.status = 'DRAFT';
+  }
 });

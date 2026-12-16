@@ -43,7 +43,7 @@ export default function DocumentDetailPage() {
 
   if (isLoading) {
     return (
-      <main className="grid gap-4 p-4 lg:grid-cols-12">
+      <main className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <section className="space-y-3 lg:col-span-8">
           <TableSkeleton rows={4} cols={1} />
         </section>
@@ -55,7 +55,7 @@ export default function DocumentDetailPage() {
   }
 
   return (
-    <main className="grid gap-4 p-4 lg:grid-cols-12">
+    <main className="grid grid-cols-1 gap-4 lg:grid-cols-12">
       <section className="space-y-3 lg:col-span-8 rounded-xl border border-outline-variant bg-surface p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -66,7 +66,7 @@ export default function DocumentDetailPage() {
               <span> / </span>
               <span className="font-mono text-xs">{id.slice(0, 8)}</span>
             </div>
-            <h1 className="mt-1 text-2xl font-bold text-on-surface">{meta.name}</h1>
+            <h1 className="mt-1 text-2xl font-semibold text-on-surface">{meta.name}</h1>
           </div>
           {hasUrl && (
             <a

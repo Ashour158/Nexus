@@ -61,7 +61,7 @@ export default function PerformanceDashboardPage() {
     return (
       <main className="space-y-6">
         <header className="space-y-3">
-          <h1 className="text-2xl font-bold text-on-surface">Sales Performance</h1>
+          <h1 className="text-2xl font-semibold text-on-surface">Sales Performance</h1>
         </header>
         <div className="py-12 text-center text-on-surface-variant">Loading reports...</div>
       </main>
@@ -72,7 +72,7 @@ export default function PerformanceDashboardPage() {
     return (
       <main className="space-y-6">
         <header className="space-y-3">
-          <h1 className="text-2xl font-bold text-on-surface">Sales Performance</h1>
+          <h1 className="text-2xl font-semibold text-on-surface">Sales Performance</h1>
         </header>
         <EmptyState
           icon={<BarChart3 className="h-5 w-5" />}
@@ -86,7 +86,7 @@ export default function PerformanceDashboardPage() {
   return (
     <main className="space-y-6">
       <header className="space-y-3">
-        <h1 className="text-2xl font-bold text-on-surface">Sales Performance</h1>
+        <h1 className="text-2xl font-semibold text-on-surface">Sales Performance</h1>
         <div className="grid gap-2 md:grid-cols-4">
           <DateRangePicker />
           <select

@@ -24,6 +24,7 @@ const FETCH_TIMEOUT_MS = 5_000;
 const DEFAULT_BASE_CURRENCY = (process.env.CRM_DEFAULT_BASE_CURRENCY ?? 'USD').toUpperCase();
 
 export interface ConvertResult {
+  unavailable?: boolean;
   /** amount expressed in the tenant base currency */
   baseAmount: number;
   /** the tenant base currency code, e.g. "USD" */
@@ -121,7 +122,7 @@ export class RatesService {
       from,
       base,
     });
-    return { baseAmount: amt, baseCurrency: base };
+    return { baseAmount: amt, baseCurrency: base, unavailable: true };
   }
 
   /** Returns cached rates when fresh; otherwise fetches (de-duped) from finance. */

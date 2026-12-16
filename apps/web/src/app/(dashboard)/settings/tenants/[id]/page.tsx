@@ -77,7 +77,7 @@ export default function AdminTenantDetailPage({ params }: { params: { id: string
 
   return (
     <div className="space-y-6">
-      <h2 className="text-2xl font-bold">{data?.name ?? `Tenant #${params.id}`}</h2>
+      <h1 className="text-2xl font-semibold">{data?.name ?? `Tenant #${params.id}`}</h1>
       {banner ? <div className="rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-outline">{banner}</div> : null}
       <section className="grid gap-3 md:grid-cols-4">
         <Card label="Users" value={String(data?.users ?? 0)} />

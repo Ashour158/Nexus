@@ -19,14 +19,14 @@ export function SetupHeader({
   children?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-start justify-between gap-4">
+    <div className="setup-title flex flex-wrap items-center justify-between gap-4">
       <div>
-        <h1 className="flex items-center gap-2 text-2xl font-bold text-on-surface">
+        <h1 className="flex items-center gap-2 text-2xl font-semibold text-on-surface">
           <Icon className="h-6 w-6 text-primary" aria-hidden /> {title}
         </h1>
         <p className="mt-1 max-w-2xl text-sm text-on-surface-variant">{description}</p>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {children}
         {onRefresh ? (
           <button
@@ -45,7 +45,7 @@ export function SetupHeader({
 /** A framed section — used for "New …" create forms. */
 export function SetupPanel({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="space-y-4 rounded-xl border border-primary/40 bg-primary-container p-5">
+    <div className="space-y-4 rounded-lg border border-outline-variant border-s-4 border-s-primary bg-surface p-4 sm:p-5">
       <h3 className="font-semibold text-on-primary-container">{title}</h3>
       {children}
     </div>

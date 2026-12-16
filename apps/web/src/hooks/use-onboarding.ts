@@ -35,13 +35,14 @@ function useHeaders(): Record<string, string> {
 export function useOnboarding() {
   const h = useHeaders();
   return useQuery<OnboardingState>({
-    queryKey: onboardingKeys.state,
+    queryKey: [...onboardingKeys.state, h['x-tenant-id']],
     queryFn: async () => {
       const res = await fetch('/api/onboarding', { headers: h });
       if (!res.ok) throw new Error('Failed to load onboarding state');
       return (await res.json()) as OnboardingState;
     },
-    staleTime: 30_000,
+    refetchOnWindowFocus: 'always',
+    refetchOnMount: 'always',
   });
 }
 
@@ -61,6 +62,6 @@ export function useUpdateOnboarding() {
       }
       return (await res.json()) as OnboardingState;
     },
-    onSuccess: (data) => qc.setQueryData(onboardingKeys.state, data),
+    onSuccess: (data) => qc.setQueryData([...onboardingKeys.state, h['x-tenant-id']], data),
   });
 }

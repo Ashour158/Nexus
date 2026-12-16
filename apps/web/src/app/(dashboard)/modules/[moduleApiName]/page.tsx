@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import { Plus, Trash2, Pencil, Settings2, Search } from 'lucide-react';
+import { Plus, Trash2, Pencil, Settings2, Search, Boxes } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Modal } from '@/components/ui/modal';
@@ -106,7 +106,7 @@ export default function ModuleRecordsPage() {
   if (!mod) {
     return (
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-        <EmptyState icon="🔍" title="Module not found" description={`No module with API name "${apiName}".`} cta={{ label: 'Module Builder', href: '/settings/modules' }} />
+        <EmptyState icon="Search" title="Module not found" description={`No module with API name "${apiName}".`} cta={{ label: 'Module Builder', href: '/settings/modules' }} />
       </main>
     );
   }
@@ -119,8 +119,8 @@ export default function ModuleRecordsPage() {
     <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="flex items-center gap-2 text-2xl font-bold text-on-surface">
-            <span>{mod.icon ?? '📦'}</span> {mod.pluralLabel}
+          <h1 className="flex items-center gap-2 text-2xl font-semibold text-on-surface">
+            <span>{mod.icon || <Boxes className="text-primary" aria-hidden="true" />}</span> {mod.pluralLabel}
           </h1>
           {mod.description && <p className="mt-1 text-sm text-on-surface-variant">{mod.description}</p>}
         </div>
@@ -134,15 +134,15 @@ export default function ModuleRecordsPage() {
 
       <div className="mb-4 flex items-center gap-2">
         <div className="relative max-w-xs flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
-          <Input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Search records…" className="pl-8" />
+          <Search className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
+          <Input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} aria-label="Search records" placeholder="Search records…" className="ps-8" />
         </div>
       </div>
 
       {recordsLoading ? (
         <TableSkeleton rows={5} cols={Math.max(2, columns.length)} />
       ) : rows.length === 0 ? (
-        <EmptyState icon="📄" title="No records" description="Create the first record for this module." cta={{ label: `New ${mod.label.toLowerCase()}`, onClick: openCreate }} />
+        <EmptyState icon="FileText" title="No records" description="Create the first record for this module." cta={{ label: `New ${mod.label.toLowerCase()}`, onClick: openCreate }} />
       ) : (
         <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface">
           <table className="w-full text-sm">

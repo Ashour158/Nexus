@@ -120,7 +120,7 @@ export default function ReportBuilderPage(): ReactElement {
       </Link>
 
       <header>
-        <h1 className="text-2xl font-bold text-on-surface">Report builder</h1>
+        <h1 className="text-2xl font-semibold text-on-surface">Report builder</h1>
         <p className="text-sm text-on-surface-variant">Build an ad-hoc report, run it into a table, and save it.</p>
       </header>
 

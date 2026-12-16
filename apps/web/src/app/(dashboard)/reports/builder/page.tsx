@@ -64,7 +64,7 @@ export default function ReportBuilderPage() {
   return (
     <div className="min-h-screen bg-surface-container-low dark:bg-surface p-4 space-y-4">
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-on-surface ">Report Builder</h1>
+        <h1 className="text-2xl font-semibold text-on-surface ">Report Builder</h1>
         <div className="flex gap-2">
           {scheduleReportId && (
             <button

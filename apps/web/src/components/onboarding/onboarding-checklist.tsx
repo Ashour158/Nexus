@@ -30,7 +30,7 @@ const ITEMS: ChecklistItem[] = [
 
 export function OnboardingChecklist() {
   const { data: state, isLoading } = useOnboarding();
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(true);
   const [dismissed, setDismissed] = useState(false);
 
   const steps = state?.steps ?? {};
@@ -41,13 +41,13 @@ export function OnboardingChecklist() {
   if (isLoading || dismissed || state?.completed) return null;
 
   return (
-    <div className="mb-6 overflow-hidden rounded-xl border border-primary/40 bg-surface shadow-sm">
+    <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface shadow-sm">
       <div
-        className="flex cursor-pointer items-center justify-between px-5 py-4 transition-colors hover:bg-primary-container/30"
+        className="flex cursor-pointer items-center justify-between px-4 py-2 transition-colors hover:bg-primary-container/30"
         onClick={() => setCollapsed((c) => !c)}
       >
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary text-sm font-bold text-white">
+          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary-container text-xs font-semibold text-on-primary-container">
             {progress}%
           </div>
           <div>
@@ -94,7 +94,7 @@ export function OnboardingChecklist() {
             return (
               <Link
                 key={item.id}
-                href="/onboarding"
+                href={'/onboarding?step=' + item.id}
                 className="flex items-start gap-3 px-5 py-3 transition-colors hover:bg-surface-container-low"
               >
                 <span className="mt-0.5 flex-shrink-0">

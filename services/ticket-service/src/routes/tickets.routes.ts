@@ -68,7 +68,7 @@ const SlaStatusQuery = z.object({
 });
 
 const CommentBody = z.object({
-  body: z.string().min(1),
+  body: z.string().trim().min(1),
   isInternal: z.boolean().default(false),
 });
 

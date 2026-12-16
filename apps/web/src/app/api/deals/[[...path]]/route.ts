@@ -400,6 +400,14 @@ async function proxy(
         proposed.stageId = String(parsed.stageId ?? deal.stageId);
         const stage = state.pipelines.flatMap((pipeline) => pipeline.stages).find((candidate) => candidate.id === proposed.stageId);
         proposed.stage = stage ? { id: stage.id, name: stage.name } : deal.stage;
+        if (stage) {
+          proposed.status = stage.isLost ? 'LOST' : stage.isWon ? 'WON' : 'OPEN';
+          proposed.actualCloseDate = stage.isLost || stage.isWon ? now : null;
+          proposed.probability = stage.probability;
+          proposed.forecastCategory = stage.isLost ? 'OMITTED' : stage.isWon ? 'CLOSED' : 'PIPELINE';
+          proposed.lostReason = stage.isLost ? parsed.loss?.reason ?? 'Moved to lost stage' : null;
+          proposed.lostDetail = stage.isLost ? parsed.loss?.detail ?? null : null;
+        }
       } else {
         Object.assign(proposed, parsed);
       }

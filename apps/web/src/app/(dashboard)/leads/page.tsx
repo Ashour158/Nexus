@@ -122,7 +122,7 @@ function LeadCard({ lead }: { lead: Lead }): ReactElement {
       )}
     >
       <div className="flex items-start gap-3">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-container text-xs font-black text-primary">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-container text-xs font-semibold text-primary">
           {initials(lead)}
         </div>
         <div className="min-w-0 flex-1">
@@ -132,7 +132,7 @@ function LeadCard({ lead }: { lead: Lead }): ReactElement {
         <GripVertical className="h-4 w-4 shrink-0 text-outline" />
       </div>
       <div className="mt-4 flex items-center justify-between gap-2">
-        <span className={cn('inline-flex h-7 min-w-9 items-center justify-center rounded px-2 text-xs font-black', scoreColor(lead.score))}>
+        <span className={cn('inline-flex h-7 min-w-9 items-center justify-center rounded px-2 text-xs font-semibold', scoreColor(lead.score))}>
           {lead.score}
         </span>
         <span className="truncate text-xs font-medium text-on-surface-variant">{lead.source ?? 'OTHER'}</span>
@@ -165,14 +165,14 @@ function KanbanColumn({
     >
       <div className="mb-3 flex items-start justify-between gap-3 px-1">
         <div>
-          <div className="text-sm font-black text-on-surface">{label}</div>
+          <div className="text-sm font-semibold text-on-surface">{label}</div>
           <div className="mt-0.5 text-xs text-on-surface-variant">{hint}</div>
         </div>
         <span className="rounded-lg bg-surface px-2.5 py-1 text-xs font-bold text-on-surface-variant shadow-card">
           {leads.length}
         </span>
       </div>
-      <div className="flex flex-1 flex-col gap-3 overflow-y-auto pr-1">
+      <div className="flex flex-1 flex-col gap-3 overflow-y-auto pe-1">
         {leads.length === 0 ? (
           <div className="rounded-lg border border-dashed border-outline-variant bg-surface/70 p-6 text-center text-xs text-on-surface-variant">
             Drop leads here
@@ -338,7 +338,7 @@ export default function LeadsPage(): ReactElement {
   return (
     <div className="space-y-6">
       <CRMPageHeader
-        eyebrow="Lead command center"
+        eyebrow="Sales"
         icon={Target}
         title="Leads"
         description="Capture prospects, qualify intent, assign ownership, and convert cleanly into accounts, contacts, and deals."
@@ -350,7 +350,7 @@ export default function LeadsPage(): ReactElement {
         actions={
           <Link
             href="/leads/new"
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition hover:opacity-90"
+            className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition hover:opacity-90"
           >
             <UserPlus className="h-4 w-4" />
             New Lead
@@ -458,14 +458,14 @@ export default function LeadsPage(): ReactElement {
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     <Link
                       href="/leads/new"
-                      className="inline-flex h-11 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition hover:opacity-90"
+                      className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition hover:opacity-90"
                     >
                       <UserPlus className="h-4 w-4" />
                       Add Lead
                     </Link>
                     <Link
                       href="/settings/migration"
-                      className="inline-flex h-11 items-center rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface transition hover:bg-surface-container-low"
+                      className="inline-flex h-9 items-center rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface transition hover:bg-surface-container-low"
                     >
                       Import CSV
                     </Link>
@@ -516,7 +516,7 @@ export default function LeadsPage(): ReactElement {
             <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-primary-container text-primary">
               <Briefcase className="h-5 w-5" />
             </div>
-            <h2 className="mt-4 text-xl font-black text-on-surface">Convert lead?</h2>
+            <h2 className="mt-4 text-xl font-semibold text-on-surface">Convert lead?</h2>
             <p className="mt-2 text-sm leading-6 text-on-surface-variant">
               This will create linked CRM records for <span className="font-bold">{displayName(convertTarget)}</span> and mark the lead as converted.
             </p>
@@ -643,7 +643,7 @@ function LeadTable({
                   {visibleColumns.includes('name') ? (
                     <td className="px-5 py-4">
                       <div className="flex items-center gap-3">
-                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-container text-xs font-black text-primary">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-container text-xs font-semibold text-primary">
                           {initials(lead)}
                         </div>
                         <div className="min-w-0">
@@ -671,7 +671,7 @@ function LeadTable({
                           if (!Number.isNaN(next)) updateLead(lead.id, { score: next });
                         }}
                       >
-                        <span className={cn('inline-flex h-7 min-w-9 items-center justify-center rounded px-2 text-xs font-black', scoreColor(lead.score))}>
+                        <span className={cn('inline-flex h-7 min-w-9 items-center justify-center rounded px-2 text-xs font-semibold', scoreColor(lead.score))}>
                           {lead.score}
                         </span>
                       </EditableCell>

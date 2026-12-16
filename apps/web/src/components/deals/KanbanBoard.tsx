@@ -4,7 +4,8 @@ import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import type { Deal, Stage } from '@nexus/shared-types';
 import { Avatar } from '@/components/ui/avatar';
-import { formatCurrency, parseDecimal } from '@/lib/format';
+import { dealTotals } from './deal-totals';
+import { formatCurrency } from '@/lib/format';
 import { cn } from '@/lib/cn';
 
 /**
@@ -57,9 +58,7 @@ export function KanbanBoard({ stages, deals, owners, onMove, canMove = true }: K
       .sort((a, b) => a.order - b.order)
       .map((stage) => {
         const columnDeals = byStage.get(stage.id) ?? [];
-        const sum = columnDeals.reduce((acc, d) => acc + parseDecimal(d.amount), 0);
-        const currency = columnDeals[0]?.currency ?? deals[0]?.currency ?? 'USD';
-        return { stage, deals: columnDeals, sum, currency };
+        return { stage, deals: columnDeals };
       });
   }, [stages, deals]);
 
@@ -75,10 +74,10 @@ export function KanbanBoard({ stages, deals, owners, onMove, canMove = true }: K
   return (
     <div
       data-testid="kanban-board"
-      className="-mx-4 flex gap-3 overflow-x-auto px-4 pb-4 rtl:flex-row-reverse"
+      className="flex gap-3 overflow-x-auto pb-4"
       style={{ direction: 'inherit' }}
     >
-      {columns.map(({ stage, deals: columnDeals, sum, currency }) => {
+      {columns.map(({ stage, deals: columnDeals }) => {
         const isOver = overStageId === stage.id;
         return (
           <section
@@ -109,7 +108,7 @@ export function KanbanBoard({ stages, deals, owners, onMove, canMove = true }: K
               isOver ? 'border-primary ring-2 ring-primary/40' : 'border-outline-variant'
             )}
           >
-            <header className="flex items-center justify-between gap-2 border-b border-outline-variant px-3 py-2.5">
+            <header className="flex flex-wrap items-center justify-between gap-2 border-b border-outline-variant px-3 py-2.5">
               <div className="flex min-w-0 items-center gap-2">
                 <span
                   className="h-2.5 w-2.5 shrink-0 rounded-full"
@@ -122,7 +121,7 @@ export function KanbanBoard({ stages, deals, owners, onMove, canMove = true }: K
                 </span>
               </div>
               <span className="shrink-0 text-xs font-medium tabular-nums text-on-surface-variant">
-                {formatCurrency(sum, currency)}
+                {dealTotals(columnDeals)}
               </span>
             </header>
 

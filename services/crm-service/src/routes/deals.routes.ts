@@ -105,7 +105,7 @@ export async function registerDealsRoutes(
       update: (tenantId, id, data, actor, roles) => deals.updateDeal(tenantId, id, data as never, actor, roles),
       archive: (tenantId, id, deletedBy, deletedByName) => deals.deleteDeal(tenantId, id, deletedBy, deletedByName),
       restore: (tenantId, id) => deals.restoreDeal(tenantId, id),
-      moveStage: (tenantId, id, stageId) => deals.moveDealToStage(tenantId, id, stageId),
+      moveStage: (tenantId, id, stageId, loss) => deals.moveDealToStage(tenantId, id, stageId, loss),
       markWon: (tenantId, id) => deals.markDealWon(tenantId, id),
       markLost: (tenantId, id, reason, detail) => deals.markDealLost(tenantId, id, reason, detail),
     },
@@ -150,6 +150,43 @@ export async function registerDealsRoutes(
           const jwt = request.user as JwtPayload;
           const q = parsed.data;
           const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization);
+          // Complete dashboard source. Reuse ownership, field masking and sharing
+          // from the normal register before including any record in an aggregate.
+          if ((request.query as { view?: string }).view === 'salesSnapshot') {
+            const rows: Record<string, unknown>[] = [];
+            const ids = new Set<string>();
+            const totals = new Map<string, number>();
+            let page = 1;
+            let expected: number | undefined;
+            while (true) {
+              const batch = await deals.listDeals(jwt.tenantId, {}, {
+                page, limit: 100, sortBy: 'updatedAt', sortDir: 'desc',
+              }, access);
+              expected ??= batch.total;
+              if (batch.total !== expected || batch.data.some((row) => ids.has(row.id))) {
+                return reply.code(409).send({ success: false, error: { message: 'Deals changed. Refresh the dashboard.' } });
+              }
+              batch.data.forEach((row) => ids.add(row.id));
+              const visible = await filterReadableRecords(prisma, jwt.tenantId, jwt, 'deal',
+                batch.data as unknown as Record<string, unknown>[]);
+              for (const row of visible) {
+                const currency = String(row.currency ?? '');
+                if (row.status === 'OPEN' && currency && row.amount != null) {
+                  totals.set(currency, (totals.get(currency) ?? 0) + Number(row.amount));
+                }
+                const fields = ['id','accountId','accountName','name','code','pipelineId','stageId','ownerId',
+                  'currency','amount','status','version','expectedCloseDate','actualCloseDate','contractEndDate',
+                  'isRenewal','createdAt','updatedAt','nextStep','probability','forecastCategory'];
+                rows.push(Object.fromEntries(fields.map(key => [key, row[key]])));
+              }
+              if (page * 100 >= batch.total) break;
+              page++;
+            }
+            return reply.send({ success: true, data: {
+              data: rows, total: rows.length, page: 1, limit: rows.length, totalPages: 1,
+              hasNextPage: false, hasPrevPage: false, openTotals: Object.fromEntries(totals),
+            } });
+          }
           const result = await deals.listDeals(jwt.tenantId, {
             pipelineId: q.pipelineId,
             stageId: q.stageId,
@@ -519,7 +556,7 @@ export async function registerDealsRoutes(
         { preHandler: requirePermission(PERMISSIONS.DEALS.UPDATE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
-          const parsed = MoveDealStageSchema.safeParse(request.body);
+          const parsed = MoveDealStageSchema.extend({ loss: MarkDealLostSchema.optional() }).safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
@@ -527,6 +564,7 @@ export async function registerDealsRoutes(
           const deal = await salesRecords.moveDealStage(engineContextFromJwt(request.id, jwt), {
             dealId: id,
             stageId: parsed.data.stageId,
+            loss: parsed.data.loss,
           });
           return reply.send({ success: true, data: deal });
         }

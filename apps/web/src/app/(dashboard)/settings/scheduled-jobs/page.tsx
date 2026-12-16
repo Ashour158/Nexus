@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState } from 'react';
 import { CalendarClock, Play, Plus, Trash2 } from 'lucide-react';
 import { notify } from '@/lib/toast';
@@ -23,6 +24,9 @@ interface DataJob {
   isActive: boolean;
 }
 
+const manualImport = (kind: string, module: string) =>
+  kind === 'IMPORT' && /^(contacts?|accounts?)$/i.test(module.trim());
+
 export default function ScheduledJobsPage() {
   const { post, del } = useBff();
   const { rows, state, reload } = useBffList<DataJob>('/bff/data/data-jobs');
@@ -32,8 +36,11 @@ export default function ScheduledJobsPage() {
   const [module, setModule] = useState('account');
   const [cron, setCron] = useState('0 2 * * *');
   const [saving, setSaving] = useState(false);
+  const [running, setRunning] = useState('');
+  const manual = manualImport(kind, module);
 
   const create = async () => {
+    if (manual) return;
     if (!name.trim() || !cron.trim() || !module.trim()) return notify.error('Name, module and cron are required');
     setSaving(true);
     const res = await post('/bff/data/data-jobs', {
@@ -51,9 +58,16 @@ export default function ScheduledJobsPage() {
   };
 
   const runNow = async (job: DataJob) => {
-    const res = await post(`/bff/data/data-jobs/${job.id}/run`, {});
+    if (running) return;
+    setRunning(job.id);
+    const res = await post<{ status: string; rowCount?: number; error?: string }>('/bff/data/data-jobs/' + job.id + '/run', {});
+    setRunning('');
+    void reload();
     if (!res.ok) return notify.error('Failed to run job', res.error);
-    notify.success(`Ran "${job.name}"`);
+    if (res.data?.status !== 'SUCCESS') {
+      return notify.error('Job did not complete', res.data?.error || 'Check the job settings and try again.');
+    }
+    notify.success(job.name + ' · ' + (res.data.rowCount ?? 0) + ' rows processed');
   };
 
   const remove = async (id: string) => {
@@ -68,7 +82,7 @@ export default function ScheduledJobsPage() {
       <SetupHeader
         icon={CalendarClock}
         title="Scheduled Jobs"
-        description="Recurring import and export jobs that run on a cron schedule. Trigger any job on demand with Run now."
+        description="Run scheduled jobs or start one on demand. Contact and company imports require a signed-in user. Choose Run now for an existing import."
         onRefresh={() => void reload()}
       />
 
@@ -82,11 +96,18 @@ export default function ScheduledJobsPage() {
           <SetupInput label="Module" value={module} onChange={(e) => setModule(e.target.value)} placeholder="e.g. account" className="font-mono" />
           <SetupInput label="Cron" value={cron} onChange={(e) => setCron(e.target.value)} className="font-mono" hint="Standard 5-field cron." />
         </div>
+        {manual ? (
+          <p className="mt-3 text-sm text-on-surface-variant">
+            For a new contact or company import, upload a CSV and review the field mapping.
+            {' '}<Link href="/settings/migration" className="font-medium text-primary underline">Open migration wizard</Link>
+          </p>
+        ) : (
         <div className="flex justify-end">
           <PrimaryButton onClick={create} disabled={saving || !name.trim() || !cron.trim()}>
             <Plus className="h-4 w-4" aria-hidden /> {saving ? 'Creating…' : 'Add job'}
           </PrimaryButton>
         </div>
+        )}
       </SetupPanel>
 
       <SetupTableCard
@@ -115,18 +136,20 @@ export default function ScheduledJobsPage() {
                   <Pill tone={job.kind === 'IMPORT' ? 'warning' : 'primary'}>{job.kind}</Pill>
                 </td>
                 <td className="px-5 py-3 text-on-surface-variant">{job.module}</td>
-                <td className="px-5 py-3 font-mono text-xs text-on-surface-variant">{job.cron}</td>
+                <td className="px-5 py-3 font-mono text-xs text-on-surface-variant">{manualImport(job.kind, job.module) ? '—' : job.cron}</td>
                 <td className="px-5 py-3 text-center">
-                  <Pill tone={job.isActive ? 'success' : 'neutral'}>{job.isActive ? 'On' : 'Off'}</Pill>
+                  {manualImport(job.kind, job.module) ? <Pill tone="warning">Manual only</Pill> :
+                    <Pill tone={job.isActive ? 'success' : 'neutral'}>{job.isActive ? 'On' : 'Off'}</Pill>}
                 </td>
                 <td className="px-5 py-3">
                   <div className="flex items-center gap-1.5">
                     <button
+                      disabled={Boolean(running)}
                       onClick={() => runNow(job)}
-                      className="rounded p-1.5 text-on-surface-variant hover:bg-primary-container hover:text-on-primary-container focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                      className="inline-flex items-center gap-1 whitespace-nowrap rounded p-1.5 text-on-surface-variant hover:bg-primary-container hover:text-on-primary-container focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                       aria-label={`Run ${job.name} now`}
                     >
-                      <Play className="h-4 w-4" aria-hidden />
+                      <Play className="h-4 w-4" aria-hidden /> {running === job.id ? 'Running…' : 'Run now'}
                     </button>
                     <button
                       onClick={() => remove(job.id)}

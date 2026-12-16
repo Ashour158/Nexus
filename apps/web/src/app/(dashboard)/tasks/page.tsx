@@ -406,7 +406,7 @@ export default function TasksPage(): ReactElement {
         <CRMSidePanel
           title="Selected task"
           description="Inspect and edit the task highlighted in the queue."
-          className="xl:sticky xl:top-24 xl:self-start"
+          className="xl:sticky xl:top-4 xl:self-start"
         >
           {selectedTask ? (
             <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void handleSave(); }}>

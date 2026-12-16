@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { DEV_PREVIEW_ENABLED, apiError, apiSuccess, getDevPreviewState } from '@/lib/server/dev-preview-data';
+import { DEV_PREVIEW_ENABLED, apiError, apiSuccess, createId, getDevPreviewState } from '@/lib/server/dev-preview-data';
 
 const CRM_SERVICE_URL = process.env.CRM_SERVICE_URL || 'http://localhost:3001';
 
@@ -18,6 +18,14 @@ export async function POST(
     if (!activity) return NextResponse.json(apiError('Activity not found'), { status: 404 });
 
     const completedAt = new Date().toISOString();
+    if (body.followUp && activity.status !== 'COMPLETED') {
+      state.activities.unshift({
+        ...activity, id: createId('act'), code: 'ACT-' + (state.activities.length + 1),
+        type: 'TASK', status: 'PLANNED', subject: body.followUp.subject, dueDate: body.followUp.dueDate,
+        completedAt: null, startDate: null, endDate: null, description: null, outcome: null,
+        version: 1, createdAt: completedAt, updatedAt: completedAt,
+      });
+    }
     activity.status = 'COMPLETED';
     activity.completedAt = completedAt;
     activity.outcome = typeof body.outcome === 'string' ? body.outcome : 'Completed';

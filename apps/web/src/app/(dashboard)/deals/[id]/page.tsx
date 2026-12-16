@@ -1,5 +1,8 @@
 'use client';
 
+import { Trophy } from 'lucide-react';
+import { RecordTab } from '@/components/layout/record-tabs';
+import { DealStagePath } from '@/components/deals/deal-stage-path';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
@@ -77,7 +80,7 @@ export default function DealDetailPage() {
   const params = useParams();
   const router = useRouter();
   const dealId = params.id as string;
-  const [tab, setTab] = useState<DealTab>('health');
+  const [tab, setTab] = useState<DealTab>('journey');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const queryClient = useQueryClient();
   const hasPermission = useAuthStore((s) => s.hasPermission);
@@ -185,8 +188,8 @@ export default function DealDetailPage() {
   }
 
   const tabs: { id: DealTab; label: string }[] = [
-    { id: 'health', label: 'Health' },
     { id: 'journey', label: 'Journey' },
+    { id: 'health', label: 'Health' },
     { id: 'timeline', label: 'Timeline' },
     { id: 'notes', label: 'Notes' },
     { id: 'products', label: 'Products' },
@@ -200,6 +203,7 @@ export default function DealDetailPage() {
     { id: 'competitors', label: 'Competitors' },
   ];
 
+  const primaryTabs: DealTab[] = ['journey', 'notes', 'cpq', 'health'];
   const dealRecord = deal as unknown as AnyRecord;
   const stageRecord = dealRecord.stage && typeof dealRecord.stage === 'object' ? dealRecord.stage as AnyRecord : {};
   const accountRecord = dealRecord.account && typeof dealRecord.account === 'object' ? dealRecord.account as AnyRecord : {};
@@ -218,35 +222,44 @@ export default function DealDetailPage() {
   );
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold text-on-surface">{deal.name}</h1>
-          <p className="mt-1 text-sm text-on-surface-variant">
-            {deal.status} | {stageName} | {formatCurrency(deal.amount, deal.currency)}
-          </p>
+    <div className="space-y-3">
+      <RecordTab title={deal.name} />
+      <section className="overflow-hidden rounded-xl border border-outline-variant bg-surface shadow-card">
+        <div className="flex flex-wrap items-center gap-3 border-b border-outline-variant bg-surface-container-low px-4 py-3">
+          <span className="crm-object"><Trophy size={20} /></span>
+          <div className="min-w-0 flex-1 basis-56">
+            <p className="text-xs text-on-surface-variant">Deal</p>
+            <h1 className="text-2xl font-semibold">{deal.name}</h1>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" onClick={() => router.push('/deals')}>Back</Button>
+            <FollowButton entityType="deal" entityId={dealId} />
+            <CallButton dealId={dealId} accountId={deal.accountId ?? undefined} />
+            {canUpdate && !deal.isRenewal ? (
+              <ConvertToRenewalButton dealId={dealId} />
+            ) : null}
+            {canUpdate && <Button onClick={() => router.push(`/deals/${dealId}/edit`)}>Edit</Button>}
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" onClick={() => router.push('/deals')}>Back</Button>
-          <FollowButton entityType="deal" entityId={dealId} />
-          <CallButton dealId={dealId} accountId={deal.accountId ?? undefined} />
-          {canUpdate && !deal.isRenewal ? (
-            <ConvertToRenewalButton dealId={dealId} />
-          ) : null}
-          {canUpdate && <Button onClick={() => router.push(`/deals/${dealId}/edit`)}>Edit</Button>}
-        </div>
-      </div>
-
-      <div className="grid gap-6 lg:grid-cols-3">
-        <div className="space-y-4 lg:col-span-1">
+        <dl className="grid grid-cols-2 gap-3 px-4 py-3 md:grid-cols-3 xl:grid-cols-5">
+          <DetailItem label="Account" value={deal.accountId ? <Link className="text-primary hover:underline" href={`/accounts/${deal.accountId}`}>{accountName}</Link> : '—'} />
+          <DetailItem label="Amount" value={formatCurrency(deal.amount, deal.currency)} />
+          <DetailItem label="Close date" value={deal.expectedCloseDate ? formatDate(deal.expectedCloseDate) : '—'} />
+          <DetailItem label="Deal owner" value={ownerName} />
+          <DetailItem label="Status" value={<StatusBadge status={deal.status} />} />
+        </dl>
+      </section>
+      <DealStagePath deal={deal} fallback={stageName} />
+      <div className="grid min-w-0 gap-3 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+        <div className="min-w-0 space-y-3">
           <DynamicRecordLayout
             module="deal"
             record={dealRecord}
             labels={{ meddicicScore: 'MEDDIC', expectedCloseDate: 'Close Date', pipelineId: 'Pipeline' }}
             fallback={
               <div className="rounded-xl border border-outline-variant bg-surface p-5">
-                <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-on-surface-variant">Deal Control</h2>
-                <dl className="space-y-2 text-sm">
+                <h2 className="mb-3 rounded bg-surface-container-low px-3 py-2 text-sm font-semibold">Deal information</h2>
+                <dl className="grid grid-cols-2 gap-x-5 gap-y-3 text-sm">
                   <DetailItem label="Code" value={String(dealRecord.code ?? '-')} />
                   <DetailItem label="Value" value={formatCurrency(deal.amount, deal.currency)} />
                   <DetailItem label="Stage" value={stageName} />
@@ -264,7 +277,7 @@ export default function DealDetailPage() {
           />
           <RenewalPanel deal={deal} canEdit={canUpdate} />
           <div className="rounded-xl border border-outline-variant bg-surface p-5">
-            <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-on-surface-variant">Stage Hardening</h2>
+            <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-on-surface-variant">Stage readiness</h2>
             <div className="space-y-3 text-sm">
               <ReadinessItem label="Account linked" ok={Boolean(deal.accountId)} />
               <ReadinessItem label="Pipeline active" ok={Boolean(deal.pipelineId && deal.stageId)} />
@@ -274,23 +287,23 @@ export default function DealDetailPage() {
           </div>
         </div>
 
-        <div className="lg:col-span-2">
-          <div className="mb-4 flex gap-1 overflow-x-auto border-b border-outline-variant">
-            {tabs.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
-                className={cn(
-                  '-mb-px shrink-0 border-b-2 px-3 py-2 text-sm font-medium',
-                  tab === t.id
-                    ? 'border-outline text-on-surface'
-                    : 'border-transparent text-on-surface-variant hover:text-on-surface'
-                )}
-              >
+        <div className="min-w-0">
+          <div className="mb-3 flex flex-wrap items-center gap-1 rounded-xl border border-outline-variant bg-surface px-2">
+            {tabs.filter((t) => primaryTabs.includes(t.id)).map((t) => (
+              <button key={t.id} type="button" aria-pressed={tab === t.id} onClick={() => setTab(t.id)}
+                className={cn('border-b-[3px] px-2 py-2.5 text-sm font-medium',
+                  tab === t.id ? 'border-primary text-primary' : 'border-transparent text-on-surface-variant hover:text-primary')}>
                 {t.label}
               </button>
             ))}
+            <select value={primaryTabs.includes(tab) ? '' : tab}
+              aria-label="More deal sections" className="ms-auto max-w-full rounded border border-outline-variant bg-surface px-2 py-1.5"
+              onChange={(event) => setTab(event.target.value as DealTab)}>
+              <option value="" disabled>More</option>
+              {tabs.filter((t) => !primaryTabs.includes(t.id)).map((t) => (
+                <option key={t.id} value={t.id}>{t.label}</option>
+              ))}
+            </select>
           </div>
 
           {tab === 'health' && (
@@ -389,9 +402,9 @@ export default function DealDetailPage() {
 
 function DetailItem({ label, value }: { label: string; value: React.ReactNode }) {
   return (
-    <div className="flex items-start gap-2">
-      <dt className="w-28 shrink-0 text-xs uppercase tracking-wider text-on-surface-variant">{label}</dt>
-      <dd className="flex-1 text-on-surface">{value}</dd>
+    <div className="min-w-0">
+      <dt className="mb-1 text-xs text-on-surface-variant">{label}</dt>
+      <dd className="font-medium text-on-surface">{value}</dd>
     </div>
   );
 }

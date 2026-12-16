@@ -87,7 +87,7 @@ export default function AdminTenantsPage() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h2 className="text-2xl font-bold">Tenants</h2>
+        <h1 className="text-2xl font-semibold">Tenants</h1>
         <button onClick={() => setOpen(true)} className="rounded bg-primary px-3 py-2 text-sm font-medium">Create tenant</button>
       </div>
       {banner ? <div className="rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-outline">{banner}</div> : null}

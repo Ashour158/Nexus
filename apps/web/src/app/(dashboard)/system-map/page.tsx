@@ -38,7 +38,7 @@ export default function SystemMapPage() {
         <p className="text-xs font-semibold uppercase tracking-wide text-on-surface-variant">Nexus CRM operating map</p>
         <div className="mt-2 flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-bold text-on-surface">System Map</h1>
+            <h1 className="text-3xl font-semibold text-on-surface">System Map</h1>
             <p className="mt-2 max-w-3xl text-sm text-on-surface-variant">
               The full module registry for the CRM: every major feature area and the service that powers
               it. Modules marked <span className="font-semibold text-on-surface">Preview</span> are not

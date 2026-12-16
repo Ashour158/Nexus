@@ -21,6 +21,7 @@ import { startAutoQuoteConsumer } from './consumers/auto-quote.consumer.js';
 import { startGdprConsumer } from './consumers/gdpr.consumer.js';
 import { startApprovalConsumer } from './consumers/approval.consumer.js';
 import { startPaymentReceivedConsumer } from './consumers/payment-received.consumer.js';
+import { startBillingInvoiceIssuerConsumer } from './consumers/billing-invoice-issuer.consumer.js';
 
 startTracing({ serviceName: 'finance-service' });
 const prismaHealth = new PrismaClient({
@@ -124,6 +125,13 @@ const approvalConsumer = await startApprovalConsumer(prisma, app.log).catch((err
   return null;
 });
 
+// billing's subscription invoice.created -> the AR invoice finance issues for that
+// billing period, taxed by finance. Without it nothing sets externalInvoiceId and
+// every payment.received parks as unapplied cash.
+const billingInvoiceIssuerConsumer = await startBillingInvoiceIssuerConsumer(prisma, app.log).catch((err) => {
+  app.log.warn({ err }, 'Billing invoice issuer consumer failed to start; continuing');
+  return null;
+});
 // Money billing collected, recorded against finance's own invoices. Before this
 // there was no reader for payment.received at all, so payments a customer made
 // through Stripe were invisible in finance (docs/EVENTS.md carried it as an
@@ -137,6 +145,7 @@ app.addHook('onClose', async () => {
   try { await producer.disconnect(); } catch { /* ignore */ }
   try { await autoQuoteConsumer?.disconnect(); } catch { /* ignore */ }
   try { await paymentReceivedConsumer?.disconnect(); } catch { /* ignore */ }
+  try { await billingInvoiceIssuerConsumer?.disconnect(); } catch { /* ignore */ }
   try { await gdprConsumer?.disconnect(); } catch { /* ignore */ }
   try { await approvalConsumer?.disconnect(); } catch { /* ignore */ }
 });

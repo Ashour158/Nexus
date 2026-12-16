@@ -158,6 +158,11 @@ async function detectPastDue(
 }
 
 // Minimal shape the invoice issuer needs from a subscription+plan row.
+function financeSubscriptionIdOf(sub: { metadata?: unknown }): string | undefined {
+  const m = sub.metadata as { financeSubscriptionId?: unknown } | null | undefined;
+  return typeof m?.financeSubscriptionId === 'string' && m.financeSubscriptionId ? m.financeSubscriptionId : undefined;
+}
+
 interface SubscriptionForInvoice {
   id: string;
   tenantId: string;
@@ -361,6 +366,9 @@ async function convertTrials(
             customerId: sub.customerId,
             amount: issued.amount,
             currency: issued.currency,
+            // finance's own subscription id (the mirror's metadata), so finance can
+            // issue the AR invoice from its own record instead of guessing by account.
+            financeSubscriptionId: financeSubscriptionIdOf(sub),
             source: 'subscription.trial_conversion',
           },
         });
@@ -457,6 +465,9 @@ async function renewDue(
             customerId: sub.customerId,
             amount: issued.amount,
             currency: issued.currency,
+            // finance's own subscription id (the mirror's metadata), so finance can
+            // issue the AR invoice from its own record instead of guessing by account.
+            financeSubscriptionId: financeSubscriptionIdOf(sub),
             source: 'subscription.renewal',
           },
         });

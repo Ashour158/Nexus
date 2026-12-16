@@ -92,3 +92,42 @@ describe('the context reads only what the handler put on the request', () => {
     expect(requireVerifiedUser(ctx)).toBe('user-a');
   });
 });
+
+/**
+ * The two request shapes a caller can hand these helpers: a Fetch request (Headers with `.get`)
+ * and a Fastify request (a plain IncomingHttpHeaders map). They disagree about case in a way that
+ * is silent - `Headers.get` is case-insensitive, Fastify's keys are lowercased - so the same
+ * token has to produce the same principal through both, and a mixed-case header has to be found
+ * in the plain map.
+ */
+function fastifyRequest(headers: Record<string, string>) {
+  // Fastify lowercases header names on the way in; this models that, not a caller's choice.
+  const map: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) map[k.toLowerCase()] = v;
+  return { headers: map };
+}
+
+describe('one helper, both request shapes', () => {
+  const token = sign({ sub: 'user-1', tenantId: 'tenant-b' });
+
+  it('resolves the same principal from a Fetch-shaped and a Fastify-shaped request', async () => {
+    const viaFetch = await requireGraphQLPrincipal(request({ authorization: `Bearer ${token}` }));
+    const viaFastify = await requireGraphQLPrincipal(fastifyRequest({ Authorization: `Bearer ${token}` }));
+    expect(viaFastify).toEqual(viaFetch);
+    expect(viaFastify).toEqual({ userId: 'user-1', tenantId: 'tenant-b' });
+  });
+
+  it('finds a header written in another case in the plain map', () => {
+    const plain = { headers: { 'X-Nexus-Verified-Tenant': 'tenant-b' } };
+    expect(requireVerifiedTenant(plain)).toBe('tenant-b');
+    expect(requireVerifiedTenant({ headers: { [VERIFIED_TENANT_HEADER]: 'tenant-b' } })).toBe('tenant-b');
+  });
+
+  it('refuses a missing header the same way in both shapes', async () => {
+    const code = (e: unknown) => (e as { extensions?: { code?: string } }).extensions?.code;
+    await expect(requireGraphQLPrincipal(request({}))).rejects.toMatchObject({ extensions: { code: 'UNAUTHENTICATED' } });
+    await expect(requireGraphQLPrincipal(fastifyRequest({}))).rejects.toMatchObject({ extensions: { code: 'UNAUTHENTICATED' } });
+    expect(() => requireVerifiedTenant({ headers: {} })).toThrow(/no verified tenant/);
+    expect(code(new Error('x'))).toBeUndefined();
+  });
+});

@@ -48,15 +48,59 @@ function unauthenticated(message: string): GraphQLError {
 }
 
 /**
+ * A request the helpers below can read a header from: either a Fetch-shaped request, whose
+ * `headers` is a `Headers` with `.get`, or a Fastify request, whose `headers` is a plain
+ * `IncomingHttpHeaders` map. Structural on purpose, so no service has to import Fastify's or
+ * undici's types to call a shared helper.
+ */
+export type HeaderSource =
+  | { headers: { get: (name: string) => string | null } }
+  | { headers: Record<string, string | string[] | undefined> };
+
+/**
+ * One header by name, from either shape.
+ *
+ * The contract is a case-insensitive lookup, because HTTP header field names are case-insensitive
+ * by spec: a helper that only answers when the producer happened to lowercase the name is the
+ * buggy version, not the simple one. `Headers.get` already honours that. Fastify's map is keyed by
+ * the lowercased name, so lowercasing the name first is the fast path for it - an optimisation
+ * inside the contract, not the contract itself. The scan behind it is what makes the lookup
+ * case-insensitive for a map that was not normalised (a test, a proxy, a hand-built object), and
+ * deleting it as redundant is how `Authorization` stops reading on one shape and not the other.
+ */
+export function headerOf(source: HeaderSource, name: string): string | null {
+  const headers = source?.headers as unknown;
+  if (!headers || typeof headers !== 'object') return null;
+  const getter = (headers as { get?: unknown }).get;
+  if (typeof getter === 'function') {
+    return (getter as (n: string) => string | null).call(headers, name);
+  }
+  const map = headers as Record<string, string | string[] | undefined>;
+  const lower = name.toLowerCase();
+  // Fastify's map is keyed by the lowercased name, so the direct lookup is the normal path. The
+  // scan is the fallback for a map built by hand (a test, or a proxy that did not normalise),
+  // because a header that is present must not read as absent.
+  let value = map[lower] ?? map[name];
+  if (value === undefined) {
+    for (const key of Object.keys(map)) {
+      if (key.toLowerCase() === lower) {
+        value = map[key];
+        break;
+      }
+    }
+  }
+  if (Array.isArray(value)) return value[0] ?? null;
+  return value ?? null;
+}
+
+/**
  * The verified principal for this request, or a refusal.
  *
  * Verification is `verifyBearerToken` (RS256 via AUTH_JWKS_URL, else HS256 via JWT_SECRET), the
  * same call the REST bootstrap makes, so a token this accepts is one the REST routes would accept.
  */
-export async function requireGraphQLPrincipal(request: {
-  headers: { get: (name: string) => string | null };
-}): Promise<GraphQLPrincipal> {
-  const payload = await verifyBearerToken(request.headers.get('authorization'));
+export async function requireGraphQLPrincipal(request: HeaderSource): Promise<GraphQLPrincipal> {
+  const payload = await verifyBearerToken(headerOf(request, 'authorization'));
   const userId = typeof payload?.sub === 'string' ? payload.sub : '';
   const tenantId = typeof payload?.tenantId === 'string' ? payload.tenantId : '';
   if (!userId || !tenantId) {
@@ -103,8 +147,8 @@ export function applyVerifiedPrincipal(
 }
 
 /** The user this process verified for the request, or a refusal. */
-export function requireVerifiedUser(request: { headers: { get: (name: string) => string | null } }): string {
-  const userId = request.headers.get(VERIFIED_USER_HEADER);
+export function requireVerifiedUser(request: HeaderSource): string {
+  const userId = headerOf(request, VERIFIED_USER_HEADER);
   if (typeof userId !== 'string' || userId.length === 0) {
     throw new Error(
       'GraphQL refused: no verified user on the request. The user is set by the server from the ' +
@@ -115,8 +159,8 @@ export function requireVerifiedUser(request: { headers: { get: (name: string) =>
 }
 
 /** The tenant this process verified for the request, or a refusal. */
-export function requireVerifiedTenant(request: { headers: { get: (name: string) => string | null } }): string {
-  const tenantId = request.headers.get(VERIFIED_TENANT_HEADER);
+export function requireVerifiedTenant(request: HeaderSource): string {
+  const tenantId = headerOf(request, VERIFIED_TENANT_HEADER);
   if (typeof tenantId !== 'string' || tenantId.length === 0) {
     throw new Error(
       'GraphQL refused: no verified tenant on the request. The tenant is set by the server from the ' +

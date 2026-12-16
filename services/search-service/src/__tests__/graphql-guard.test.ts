@@ -14,13 +14,11 @@ import { describe, expect, it } from 'vitest';
 import Fastify from 'fastify';
 import { registerGraphQL } from '../graphql/index.js';
 
-/** Prisma stand-in: no resolver runs in this test, the request never gets that far. */
-const prisma = new Proxy({}, { get: () => () => [] }) as any;
 
 describe('search-service: /graphql refuses an unauthenticated caller at the route', () => {
   it('answers 401 without an Authorization header', async () => {
     const app = Fastify({ logger: false });
-    registerGraphQL(app, prisma);
+    registerGraphQL(app);
     await app.ready();
     const res = await app.inject({ method: 'POST', url: '/graphql', payload: { query: '{ __typename }' } });
     expect(res.statusCode).toBe(401);
@@ -30,7 +28,7 @@ describe('search-service: /graphql refuses an unauthenticated caller at the rout
 
   it('does not answer 401 once a token is present (it gets past the guard)', async () => {
     const app = Fastify({ logger: false });
-    registerGraphQL(app, prisma);
+    registerGraphQL(app);
     await app.ready();
     const res = await app.inject({
       method: 'POST',

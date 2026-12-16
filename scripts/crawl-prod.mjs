@@ -22,7 +22,11 @@ import { createRequire } from 'module';
 const require = createRequire(new URL('../apps/web/package.json', import.meta.url));
 const { chromium } = require('@playwright/test');
 
-const BASE = process.argv[2] ?? 'https://159-65-32-72.sslip.io';
+const BASE = process.argv[2] ?? process.env.NEXUS_BASE_URL;
+if (!BASE) {
+  console.error('Usage: node scripts/crawl-prod.mjs <baseUrl> (or set NEXUS_BASE_URL)');
+  process.exit(1);
+}
 const EMAIL = process.env.CRAWL_EMAIL ?? 'admin@demo.com';
 const PASSWORD = process.env.CRAWL_PASSWORD ?? 'Demo1234!';
 

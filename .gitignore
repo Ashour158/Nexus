@@ -83,3 +83,8 @@ deploy/target-managed.yml
 
 # desloppify local scan state
 .desloppify/
+
+# Runtime cold-start gate logs & Office temp lock files
+.gate-logs/
+~$*
+**/~$*

@@ -322,7 +322,12 @@ jobs:
           fi
           echo "the pooler serves $db_name"
 
-          "${compose[@]}" up -d --no-build "$svc"
+          # Start Kafka so services with multiple consumers connect promptly instead of
+          # spending 60s+ in sequential KafkaJS retry loops, while still starting `$svc`
+          # with `--no-deps` so app-to-app depends_on (e.g. document -> finance) never
+          # tries to pull an unbuilt sibling image.
+          "${compose[@]}" up -d --no-deps zookeeper kafka
+          "${compose[@]}" up -d --no-deps --no-build "$svc"
       - name: Require the service's own healthcheck to pass
         # The image's healthcheck already asks /health on the port the service listens
         # on, and it is the same probe the cold start waits on. Waiting on it here

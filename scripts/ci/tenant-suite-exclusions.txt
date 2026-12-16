@@ -21,7 +21,3 @@ notification-service :: same shape as data-service: its integration suite is gat
 
 # --- Excluded for good: this job's model does not fit the service ---
 outbox-relay :: its outbox is the one table whose cross-tenant read is the point, its policy is bound to nexus_relay rather than nexus_app, and this job asserts as the policy-bound app role after installing tenant policies, so there is nothing here for it to assert. Its coverage belongs to a check of its own, not to a line in this matrix.
-
-# --- Excluded because nothing deploys it ---
-leads-service :: decommissioned; an orphaned duplicate of crm-service (services/leads-service/DEPRECATED.md, docker-compose.yml keeps a comment where its block was). A suite proof for a service nothing deploys is the same mistake as an image build for one.
-deals-service :: decommissioned; recorded as gone in docker-compose.yml alongside accounts and contacts.

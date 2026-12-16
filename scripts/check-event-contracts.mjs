@@ -484,6 +484,19 @@ function extractFile(root, file, source, topics, serviceConstants = new Map()) {
     recordPublisher(topicExpression, typeExpression, site.offset, 'transactional outbox write');
   }
 
+  for (const match of clean.matchAll(/\bOUTBOX_MUTATION_PUBLISHES\s*=\s*\[/g)) {
+    const open = clean.indexOf('[', match.index);
+    const close = matchingEnd(clean, open);
+    if (close === -1) continue;
+    for (const entry of splitTopLevel(clean.slice(open + 1, close))) {
+      const inner = entry.trim().replace(/^\{/, '').replace(/\}$/, '');
+      const topicExpression = propertyExpression(inner, 'topic');
+      const typeExpression = propertyExpression(inner, 'eventType');
+      if (!topicExpression || !typeExpression) continue;
+      recordPublisher(topicExpression, typeExpression, match.index, 'prisma outbox extension');
+    }
+  }
+
   const instances = new Map();
   for (const match of clean.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+NexusConsumer\s*\(/g)) {
     const scope = scopeAt(scopes, match.index, file);

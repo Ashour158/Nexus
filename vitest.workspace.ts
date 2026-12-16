@@ -414,21 +414,6 @@ export default defineWorkspace([
     },
   },
   {
-    extends: 'services/graphql-gateway/vitest.config.ts',
-    test: {
-      setupFiles: [CRASH_ATTRIBUTION_SETUP],
-      // Generous limits: the whole 130+-file workspace runs in parallel on a
-      // developer machine, and suites that import a full service graph can
-      // spend >10s in transform under CPU contention. Not a license for
-      // infra waits — infra is mocked; see the per-suite mocks.
-      hookTimeout: 120_000,
-      testTimeout: 60_000,
-      name: 'graphql-gateway',
-      root: './services/graphql-gateway',
-      include: ['src/**/*.test.ts'],
-    },
-  },
-  {
     extends: 'services/activities-service/vitest.config.ts',
     test: {
       setupFiles: [CRASH_ATTRIBUTION_SETUP],
@@ -458,8 +443,6 @@ export default defineWorkspace([
       include: ['src/**/*.test.ts'],
     },
   },
-  // services/leads-service is decommissioned (see its DEPRECATED.md) — its
-  // suites are excluded from the workspace test gate rather than repaired.
   {
     extends: 'services/metadata-service/vitest.config.ts',
     test: {
@@ -490,23 +473,6 @@ export default defineWorkspace([
       include: ['src/**/*.test.ts'],
     },
   },
-  {
-    extends: 'services/quotes-service/vitest.config.ts',
-    test: {
-      setupFiles: [CRASH_ATTRIBUTION_SETUP],
-      // Generous limits: the whole 130+-file workspace runs in parallel on a
-      // developer machine, and suites that import a full service graph can
-      // spend >10s in transform under CPU contention. Not a license for
-      // infra waits — infra is mocked; see the per-suite mocks.
-      hookTimeout: 120_000,
-      testTimeout: 60_000,
-      name: 'quotes-service',
-      root: './services/quotes-service',
-      include: ['src/**/*.test.ts'],
-    },
-  },
-  // services/deals-service is decommissioned (see its DEPRECATED.md) — its
-  // suites are excluded from the workspace test gate rather than repaired.
   {
     extends: 'services/billing-service/vitest.config.ts',
     test: {

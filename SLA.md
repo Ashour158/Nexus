@@ -84,22 +84,22 @@ channel until it ships.)
 | **RPO (max data loss)** | ≤ 24h | Nightly `pg_dump` (`scripts/backup.sh`). Shorten with more frequent dumps or WAL/PITR. |
 | **RTO (restore time)** | Best-effort within the P1 target | Assumes images already built; single-DB restore per PRODUCTION.md §8. |
 | Backup retention | 14 dumps (`BACKUP_RETAIN`) | Copy off-box to survive host loss. |
-| Tenant isolation | Enforced | `tenantId` auto-injected from verified JWT; verified live. |
+| Tenant isolation | Per-DB RLS posture (`verify-rls-posture.sh`) | Application-level `tenantId` scoping + PostgreSQL RLS rolled out per database as proven in `tenant-suites.yml`. |
 
 ## 6. Scope & Exclusions
 
-**In scope:** the Nexus CRM application (34 services), its datastores, and the
+**In scope:** the Nexus CRM application, its datastores, and the
 operational tooling in this repo (backups, healthchecks, monitoring, DR
 runbooks) running on the agreed environment.
 
 **Out of scope / no commitment:** customer-side network or devices; third-party
-integrations and their providers (Gmail/Twilio/WhatsApp/Stripe/SAML IdP/
+integrations and their providers (Gmail/Twilio/WhatsApp/Stripe/Moyasar/SAML IdP/
 Let's Encrypt/the provider); custom code or configuration the customer supplies;
 any environment other than the designated production deployment; and features
 explicitly marked pilot/beta. During the current **🟠 Pilot Only** phase these
 targets are objectives (SLO), not contractual guarantees — see
-[RELEASE_READINESS_AUDIT_2026-07-08.md](./RELEASE_READINESS_AUDIT_2026-07-08.md)
-and the [Go-Live Checklist](./GO_LIVE_CHECKLIST.md).
+[docs/ULTIMATE-GOALS.md](./docs/ULTIMATE-GOALS.md) and
+[docs/architecture/SYSTEM_ARCHITECTURE_V2.md](./docs/architecture/SYSTEM_ARCHITECTURE_V2.md).
 
 ---
 
@@ -112,3 +112,4 @@ each revision.
 | Version | Date | Change | Owner |
 |---------|------|--------|-------|
 | 0.1 (draft) | 2026-07-09 | Initial template grounded in single-node deployment. | |
+| 0.2 (draft) | 2026-12-16 | Aligned RLS posture description and replaced removed audit link with v2 architecture docs. | |

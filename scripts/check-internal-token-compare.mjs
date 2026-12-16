@@ -65,7 +65,7 @@ const seen = new Set();
 for (const abs of walk(ROOT)) {
   const rel = relative(ROOT, abs);
   if (rel === SHARED || SELF.has(rel)) continue;
-  if (rel.includes('.test.') || rel.includes('__tests__') || rel.includes('/test/')) continue;
+  if (rel.startsWith('tests/') || rel.includes('.test.') || rel.includes('__tests__') || rel.includes('/test/')) continue;
   const src = readFileSync(abs, 'utf8');
   if (!src.includes('INTERNAL_SERVICE_TOKEN')) continue;
   // Only a read of the environment counts. Comments and prose mention the name harmlessly.

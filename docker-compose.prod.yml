@@ -227,27 +227,7 @@ services:
       resources:
         limits: { cpus: '0.25', memory: 256M }
 
-  # Legacy: not part of the CRM go-live path (no client code calls it) and its
-  # image build is broken. Kept in the file, excluded from the default stack by
-  # profile so a deploy never tries to pull an image that cannot exist.
-  graphql-gateway:
-    depends_on:
-      redis:
-        condition: service_healthy
-      kafka:
-        condition: service_healthy
-    image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-graphql-gateway:${IMAGE_TAG:-release-tag-required}
-    profiles: ['legacy']
-    restart: always
-    ports:
-      - '127.0.0.1:4000:4000'
-      - '127.0.0.1:8088:8088'
-    environment:
-      <<: *release-metadata
-      APOLLO_KEY: ${APOLLO_KEY}
-    deploy:
-      resources:
-        limits: { cpus: '0.5', memory: 512M }
+  # graphql-gateway RETIRED (v2.0 REST + OpenAPI 3.1 architecture).
 
   # ─── App Services ────────────────────────────────────────────────────────
   auth-service:
@@ -731,24 +711,8 @@ services:
       resources:
         limits: { cpus: '0.5', memory: 512M }
 
-  # quotes-service DECOMMISSIONED — merged into finance-service (see
-  # services/quotes-service/DEPRECATED.md). Removed from the stack.
-
-  # Legacy: see graphql-gateway above. Profile-gated so the deploy does not
-  # depend on an image that is not built.
-  router-coprocessor:
-    depends_on:
-      redis:
-        condition: service_healthy
-      kafka:
-        condition: service_healthy
-    image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-router-coprocessor:${IMAGE_TAG:-release-tag-required}
-    profiles: ['legacy']
-    restart: always
-    environment: *release-metadata
-    deploy:
-      resources:
-        limits: { cpus: '0.5', memory: 512M }
+  # quotes-service DECOMMISSIONED — merged into finance-service and removed from repo.
+  # router-coprocessor RETIRED alongside graphql-gateway (v2.0 REST + OpenAPI 3.1 architecture).
 
   web:
     depends_on:

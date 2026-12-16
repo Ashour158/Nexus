@@ -20,12 +20,6 @@ import { enterTenantScope, verifyInternalServiceToken } from '@nexus/service-uti
  * Trust model: `x-service-token`, the same header the other internal routes use,
  * with the tenant from `x-tenant-id`. It cannot choose a tenant from the body.
  */
-function serviceTokenOk(request: FastifyRequest): boolean {
-  const expected = process.env.INTERNAL_SERVICE_TOKEN;
-  const presented = request.headers['x-service-token'];
-  return Boolean(expected && typeof presented === 'string' && presented === expected);
-}
-
 function tenantIdFromRequest(request: FastifyRequest): string | undefined {
   const header = request.headers['x-tenant-id'];
   return typeof header === 'string' && header.length > 0 ? header : undefined;
@@ -57,7 +51,7 @@ export async function registerInternalRatesRoutes(
       });
 
       r.get('/internal/rates/currencies', async (request, reply) => {
-        if (!serviceTokenOk(request)) {
+        if (!verifyInternalServiceToken(request.headers['x-service-token'])) {
           return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: request.id } });
         }
         const tenantId = tenantIdFromRequest(request);
@@ -72,7 +66,7 @@ export async function registerInternalRatesRoutes(
       });
 
       r.get('/internal/rates/exchange-rates', async (request, reply) => {
-        if (!serviceTokenOk(request)) {
+        if (!verifyInternalServiceToken(request.headers['x-service-token'])) {
           return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: request.id } });
         }
         const tenantId = tenantIdFromRequest(request);

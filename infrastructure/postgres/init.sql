@@ -127,45 +127,15 @@ GRANT ALL PRIVILEGES ON DATABASE nexus_metadata TO nexus;
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 \c postgres;
-CREATE DATABASE nexus_deals;
-GRANT ALL PRIVILEGES ON DATABASE nexus_deals TO nexus;
-\c nexus_deals;
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-
-\c postgres;
-CREATE DATABASE nexus_contacts;
-GRANT ALL PRIVILEGES ON DATABASE nexus_contacts TO nexus;
-\c nexus_contacts;
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-
-\c postgres;
 CREATE DATABASE nexus_activities;
 GRANT ALL PRIVILEGES ON DATABASE nexus_activities TO nexus;
 \c nexus_activities;
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 \c postgres;
-CREATE DATABASE nexus_leads;
-GRANT ALL PRIVILEGES ON DATABASE nexus_leads TO nexus;
-\c nexus_leads;
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-
-\c postgres;
 CREATE DATABASE nexus_notes;
 GRANT ALL PRIVILEGES ON DATABASE nexus_notes TO nexus;
 \c nexus_notes;
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-
-\c postgres;
-CREATE DATABASE nexus_accounts;
-GRANT ALL PRIVILEGES ON DATABASE nexus_accounts TO nexus;
-\c nexus_accounts;
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-
-\c postgres;
-CREATE DATABASE nexus_quotes;
-GRANT ALL PRIVILEGES ON DATABASE nexus_quotes TO nexus;
-\c nexus_quotes;
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 \c postgres;

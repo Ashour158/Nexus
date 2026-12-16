@@ -1441,3 +1441,67 @@ model GuidedSellingRule {
   @@index([tenantId, flowId, isActive])
   @@unique([id, tenantId])
 }
+
+// ─── Multi-Entity Legal & Regional E-Invoicing Compliance (v2.0 Engine 7) ───
+
+enum TaxComplianceDriver {
+  NONE
+  ZATCA_SA_V2
+  ETA_EG_V1
+  FTA_AE_PEPPOL
+}
+
+/// Operating subsidiary / legal entity per tenant. Carries its own CR, VAT/TRN,
+/// base currency, bank details, compliance driver credentials, and monotonic
+/// ZATCA ICV + PIH hash chain so multi-country groups operate in one tenant.
+model LegalEntity {
+  id                   String              @id @default(cuid())
+  tenantId             String
+  code                 String
+  legalName            String
+  commercialRegNo      String?
+  taxRegistrationNo    String
+  countryCode          String              @default("SA")
+  baseCurrency         String              @default("SAR")
+  addressJson          Json?
+  bankIban             String?
+  bankSwift            String?
+  complianceDriver     TaxComplianceDriver @default(NONE)
+  complianceConfig     Json?
+  encryptedCredentials String?
+  icvCounter           Int                 @default(0)
+  lastInvoiceHash      String?
+  isDefault            Boolean             @default(false)
+  isActive             Boolean             @default(true)
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  @@unique([tenantId, code])
+  @@unique([id, tenantId])
+  @@index([tenantId, isActive])
+  @@index([tenantId, isDefault])
+}
+
+/// Tenant-, entity-, price-book-, category-, or product-scoped margin floor
+/// guardrail (v2.0 Engine 4). Replaces the global MIN_MARGIN_PCT env fallback.
+model MarginRule {
+  id              String   @id @default(cuid())
+  tenantId        String
+  name            String
+  legalEntityId   String?
+  priceBookId     String?
+  productCategory String?
+  productId       String?
+  minMarginPct    Decimal  @db.Decimal(7, 4)
+  warnMarginPct   Decimal? @db.Decimal(7, 4)
+  approverRole    String?
+  priority        Int      @default(0)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([id, tenantId])
+  @@index([tenantId, isActive])
+  @@index([tenantId, productId])
+  @@index([tenantId, productCategory])
+}

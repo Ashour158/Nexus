@@ -168,6 +168,8 @@ export const SETUP_CATEGORIES: SetupCategory[] = [
       { id: 'duplicate-rules', label: 'Duplicate Rules', href: '/settings/duplicate-rules', icon: CopyCheck, description: 'Per-module duplicate detection rules and on-demand scans.', isNew: true },
       { id: 'scheduled-jobs', label: 'Scheduled Jobs', href: '/settings/scheduled-jobs', icon: CalendarClock, description: 'Recurring import/export jobs on a cron schedule.', isNew: true },
       { id: 'mapping-templates', label: 'Mapping Templates', href: '/settings/mapping-templates', icon: Columns3, description: 'Reusable column-to-field mappings for CSV imports.', isNew: true },
+      { id: 'sandbox-promotions', label: 'Sandbox & Promotions', href: '/settings/sandbox-promotions', icon: GitMerge, description: 'Promote custom modules, fields, layouts, and rules from sandbox to production with 2-person approval.', isNew: true },
+      { id: 'setup-audit', label: 'Setup Audit Trail', href: '/settings/setup-audit', icon: CalendarClock, description: 'Immutable governance log of metadata promotions, approvals, and rollbacks.', isNew: true },
       { id: 'notifications', label: 'Notifications', href: '/settings/notifications', icon: Bell, description: 'Per-channel notification preferences and delivery rules.' },
     ],
   },

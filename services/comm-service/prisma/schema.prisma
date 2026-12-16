@@ -258,3 +258,55 @@ model MailAccount {
   @@unique([tenantId, userId, fromEmail])
   @@unique([id, tenantId])
 }
+model WhatsAppConsent {
+  id String @id @default(cuid())
+  tenantId String
+  phoneNumberId String
+  recipient String
+  granted Boolean
+  evidence String
+  actor String
+  occurredAt DateTime
+  createdAt DateTime @default(now())
+  @@unique([id, tenantId])
+  @@index([tenantId, phoneNumberId, recipient, occurredAt])
+}
+
+model WhatsAppTemplate {
+  id String @id @default(cuid())
+  tenantId String
+  wabaId String
+  name String
+  language String
+  category String
+  body String
+  syncedAt DateTime
+  @@unique([id, tenantId])
+  @@unique([tenantId, wabaId, name, language])
+}
+
+model WhatsAppQuoteApproval {
+  id String @id @default(cuid())
+  tenantId String
+  phoneNumberId String
+  recipient String
+  quoteId String
+  quoteHash String
+  requestedBy String
+  provider String?
+  legalEntityId String?
+  expiresAt DateTime
+  otpHash String?
+  otpExpiresAt DateTime?
+  attempts Int @default(0)
+  status String @default("OFFERED")
+  approvedAt DateTime?
+  messageId String?
+  result Json?
+  deliveredAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([id, tenantId])
+  @@unique([tenantId, messageId])
+  @@index([tenantId, phoneNumberId, recipient, status])
+}

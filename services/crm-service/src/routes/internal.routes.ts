@@ -1,3 +1,5 @@
+import { canonicalFields, normalizePhone } from '../lib/phone.js';
+import { lookupSender } from '../lib/sender-lookup.js';
 /**
  * Service-to-service internal routes for CRM.
  * No end-user JWT — protected by `x-service-token`.
@@ -620,6 +622,19 @@ export async function registerCrmInternalRoutes(
         return reply.send({ success: true, data: account });
       });
 
+      r.post('/internal/contacts/resolve-sender', async (req, reply) => {
+        if (!verifyServiceToken(req)) {
+          return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', requestId: req.id } });
+        }
+        const tenantId = tenantIdFromRequest(req);
+        if (!tenantId?.trim()) return validationError(reply, req.id, 'Missing X-Tenant-Id header');
+        const phone = (req.body as { phoneE164?: unknown } | undefined)?.phoneE164;
+        if (typeof phone !== 'string' || !phone.startsWith('+') || normalizePhone(phone) !== phone) {
+          return validationError(reply, req.id, 'Expected a canonical E.164 sender');
+        }
+        return reply.send({ success: true, data: await lookupSender(prisma, tenantId, phone) });
+      });
+
       r.get('/internal/contacts/:id', async (req, reply) => {
         if (!verifyServiceToken(req)) {
           return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: req.id } });
@@ -630,7 +645,7 @@ export async function registerCrmInternalRoutes(
         }
         const { id } = req.params as { id: string };
         const contact = await prisma.contact.findFirst({
-          where: { id, tenantId },
+          where: { id, tenantId, deletedAt: null, isActive: true },
           include: { emails: true },
         });
         if (!contact) {
@@ -643,7 +658,11 @@ export async function registerCrmInternalRoutes(
           null;
         return reply.send({
           success: true,
-          data: { id: contact.id, email: primaryEmail },
+          data: {
+            id: contact.id, email: primaryEmail, accountId: contact.accountId,
+            phoneE164: contact.phoneE164 ?? canonicalFields(tenantId, contact, true).phoneE164,
+            mobileE164: contact.mobileE164 ?? canonicalFields(tenantId, contact, true).mobileE164,
+          },
         });
       });
 

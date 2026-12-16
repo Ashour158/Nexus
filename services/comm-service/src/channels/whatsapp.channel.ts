@@ -3,8 +3,9 @@ import { createHttpClient } from '@nexus/service-utils';
 
 export type WhatsAppMessage = {
   to: string;
-  type: 'text' | 'template' | 'document' | 'image';
+  type: 'text' | 'template' | 'document' | 'image' | 'interactive';
   text?: string;
+  buttons?: Array<{ id: string; title: string }>;
   templateName?: string;
   templateLanguage?: string;
   templateComponents?: unknown[];
@@ -19,10 +20,10 @@ export type WhatsAppChannel = {
   isConfigured(): boolean;
 };
 
-export function createWhatsAppChannel(log: FastifyBaseLogger): WhatsAppChannel {
-  const token = process.env.WHATSAPP_ACCESS_TOKEN;
-  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-  const apiVersion = process.env.WHATSAPP_API_VERSION ?? 'v19.0';
+export function createWhatsAppChannel(log: FastifyBaseLogger, route?: { token: string; phoneNumberId: string }): WhatsAppChannel {
+  const token = route?.token ?? process.env.WHATSAPP_ACCESS_TOKEN;
+  const phoneNumberId = route?.phoneNumberId ?? process.env.WHATSAPP_PHONE_NUMBER_ID;
+  const apiVersion = process.env.WHATSAPP_API_VERSION ?? 'v26.0';
   const client = createHttpClient({
     baseURL: `https://graph.facebook.com/${apiVersion}/${phoneNumberId}`,
     headers: {
@@ -30,7 +31,7 @@ export function createWhatsAppChannel(log: FastifyBaseLogger): WhatsAppChannel {
       'Content-Type': 'application/json',
     },
     timeoutMs: 10_000,
-    maxRetries: 3,
+    maxRetries: 0,
     circuitBreaker: { failureThreshold: 5, resetTimeoutMs: 30_000 },
   });
 
@@ -49,6 +50,15 @@ export function createWhatsAppChannel(log: FastifyBaseLogger): WhatsAppChannel {
       let payload: Record<string, unknown>;
 
       switch (msg.type) {
+        case 'interactive':
+          payload = {
+            messaging_product: 'whatsapp', to: msg.to, type: 'interactive',
+            interactive: {
+              type: 'button', body: { text: msg.text },
+              action: { buttons: msg.buttons?.map(reply => ({ type: 'reply', reply })) },
+            },
+          };
+          break;
         case 'text':
           payload = {
             messaging_product: 'whatsapp',
@@ -101,8 +111,9 @@ export function createWhatsAppChannel(log: FastifyBaseLogger): WhatsAppChannel {
       }
 
       const result = await client.post<{ messages?: Array<{ id: string }> }>('/messages', payload);
-      const messageId = result.messages?.[0]?.id ?? 'unknown';
-      log.info({ to: msg.to, messageId }, 'WhatsApp message sent');
+      const messageId = result.messages?.[0]?.id;
+      if (!messageId) throw Error('Meta did not confirm the message');
+      log.info({ messageId }, 'WhatsApp message sent');
       return { messageId };
     },
   };

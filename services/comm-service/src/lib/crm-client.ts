@@ -1,3 +1,4 @@
+import { normalizePhone, phoneCountry } from './phone.js';
 import { serviceAuthHeaders } from './http.js';
 
 export interface ContactLookup {
@@ -115,4 +116,38 @@ export async function fetchDealPrimaryContactEmail(
   } catch {
     return undefined;
   }
+}
+
+export interface SenderResolution {
+  outcome: 'found' | 'unknown' | 'ambiguous' | 'invalid' | 'unavailable';
+  phoneE164: string | null;
+  contactId?: string;
+  leadId?: string;
+}
+
+export async function resolveInboundSender(
+  tenantId: string, raw: string, channel: 'WHATSAPP' | 'SMS', country?: string
+): Promise<SenderResolution> {
+  // Meta sends the international wa_id without a leading plus.
+  const value = channel === 'WHATSAPP' && /^[1-9]\d+$/.test(raw) ? '+' + raw : raw;
+  const phoneE164 = normalizePhone(value, phoneCountry(tenantId, country));
+  if (!tenantId.trim() || !phoneE164) return { outcome: 'invalid', phoneE164: null };
+  const unavailable = { outcome: 'unavailable', phoneE164 } as const;
+  try {
+    const result = await fetch(crmInternalBase() + '/internal/contacts/resolve-sender', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { ...serviceAuthHeaders(tenantId), 'content-type': 'application/json' },
+      body: JSON.stringify({ phoneE164 }),
+    });
+    if (!result.ok) return unavailable;
+    const response = await result.json();
+    if (response?.success !== true || !response.data) return unavailable;
+    const { outcome, contactId, leadId } = response.data;
+    if (outcome === 'unknown' || outcome === 'ambiguous') return { outcome, phoneE164 };
+    if (outcome === 'found') {
+      if (typeof contactId === 'string' && contactId && !leadId) return { outcome, phoneE164, contactId };
+      if (typeof leadId === 'string' && leadId && !contactId) return { outcome, phoneE164, leadId };
+    }
+    return unavailable;
+  } catch { return unavailable; }
 }

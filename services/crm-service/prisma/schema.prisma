@@ -16,6 +16,9 @@ model Lead {
   lastName         String
   email            String?
   phone            String?
+  phoneRaw         String?
+  phoneE164        String?
+  phoneHash        String? // tenant-scoped blind index of encrypted phoneE164
   company          String?
   jobTitle         String?
   source           LeadSource         @default(MANUAL)
@@ -70,6 +73,7 @@ model Lead {
 
   @@unique([id, tenantId])
   @@index([tenantId])
+  @@index([tenantId, phoneHash])
   @@index([tenantId, status])
   @@index([tenantId, ownerId])
   @@index([tenantId, email])
@@ -124,6 +128,11 @@ model Contact {
   // randomized AES-GCM ciphertext (see packages/security computeBlindIndex).
   emailHash        String?
   phone            String?
+  phoneRaw         String?
+  phoneE164        String?
+  phoneHash        String? // tenant-scoped blind index of encrypted phoneE164
+  mobileE164       String?
+  mobileHash       String?
   mobile           String?
   jobTitle         String?
   department       String?
@@ -164,6 +173,8 @@ model Contact {
   @@unique([tenantId, emailHash])
   @@unique([id, tenantId])
   @@index([tenantId])
+  @@index([tenantId, phoneHash])
+  @@index([tenantId, mobileHash])
   @@index([tenantId, accountId])
   @@index([tenantId, ownerId])
   @@index([tenantId, isActive])

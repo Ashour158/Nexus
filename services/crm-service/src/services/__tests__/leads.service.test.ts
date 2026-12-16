@@ -106,6 +106,15 @@ describe('leads service hardening', () => {
     ctx = makeService();
   });
 
+  it('detects duplicate leads by exact phone without matching a shared suffix', async () => {
+    ctx.prisma.lead.findFirst.mockResolvedValue(makeLead());
+    const matches = await ctx.service.findDuplicateLeads(TENANT, { phone: '010 1234 5678', country: 'EG' });
+    expect(matches[0]?.matchReason).toBe('phone');
+    expect(ctx.prisma.lead.findFirst).toHaveBeenCalledWith({
+      where: { tenantId: TENANT, phoneHash: expect.any(String), deletedAt: null, convertedAt: null },
+    });
+  });
+
   it('rejects duplicate leads by email unless force is enabled', async () => {
     ctx.prisma.lead.findFirst.mockResolvedValueOnce(makeLead());
 

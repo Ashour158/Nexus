@@ -93,7 +93,7 @@ export class GdprRetentionPipeline {
 
   private anonymizeField(fieldName: string, value: unknown): unknown {
     const piiFields = new Set([
-      'email', 'phone', 'mobile', 'firstName', 'lastName', 'fullName',
+      'email', 'phone', 'phoneRaw', 'phoneE164', 'phoneHash', 'mobile', 'mobileE164', 'mobileHash', 'firstName', 'lastName', 'fullName',
       'address', 'street', 'city', 'state', 'zip', 'postalCode',
       'ssn', 'sin', 'nationalId', 'passport', 'driversLicense',
       'dateOfBirth', 'dob', 'birthDate', 'nationality',

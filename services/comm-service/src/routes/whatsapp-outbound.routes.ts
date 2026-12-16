@@ -1,3 +1,7 @@
+import { createWhatsAppChannel } from '../channels/whatsapp.channel.js';
+import { operations, destination } from '../whatsapp/operations.js';
+import { routing, canSend } from '../whatsapp/business.js';
+import { inbound, receive } from '../whatsapp/inbound.js';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission, runInTenantScope } from '@nexus/service-utils';
@@ -23,9 +27,20 @@ export async function registerWhatsAppOutboundRoutes(
   app: FastifyInstance,
   prisma: CommPrisma,
   pinPrisma: CommPrisma,
-  whatsapp: WhatsAppChannel,
+  _whatsapp: WhatsAppChannel,
   producer: NexusProducer | null
 ): Promise<void> {
+  operations(app, prisma);
+  app.get('/api/v1/whatsapp/webhook/status', async (req, reply) => {
+    const query = req.query as Record<string, string>;
+    const token = Buffer.from(process.env.WHATSAPP_VERIFY_TOKEN ?? '');
+    const provided = Buffer.from(String(query['hub.verify_token'] ?? ''));
+    if (!token.length || token.length !== provided.length || !timingSafeEqual(token, provided)
+        || query['hub.mode'] !== 'subscribe' || !/^\d+$/.test(query['hub.challenge'] ?? '')) {
+      return reply.code(403).send({ success: false });
+    }
+    return reply.type('text/plain').send(query['hub.challenge']);
+  });
   app.post(
     '/api/v1/whatsapp/send',
     { preHandler: requirePermission(PERMISSIONS.CONTACTS.UPDATE) },
@@ -49,17 +64,16 @@ export async function registerWhatsAppOutboundRoutes(
         accountId?: string;
       };
 
-      if (!whatsapp.isConfigured()) {
-        return reply.code(503).send({
-          success: false,
-          error: 'WhatsApp Business API not configured',
-          requiresConfig: true,
-          hint: 'Set WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID in comm-service environment',
-        });
+      const { business, to } = destination(req, body?.to);
+      if (!business?.token) return reply.code(503).send({ success: false, requiresConfig: true, error: 'Configure your WABA first' });
+      if (!to || !['text', 'template', 'document', 'image'].includes(body.type)) {
+        return reply.code(422).send({ success: false, error: 'Invalid WhatsApp destination or message' });
       }
-
-      const result = await whatsapp.sendMessage({
-        to: body.to,
+      if (!await canSend(prisma, business, to, body.type, body.templateName, body.templateLanguage)) {
+        return reply.code(409).send({ success: false, error: 'Check consent, session or template approval' });
+      }
+      const result = await createWhatsAppChannel(app.log, business).sendMessage({
+        to,
         type: body.type,
         text: body.text,
         templateName: body.templateName,
@@ -81,8 +95,8 @@ export async function registerWhatsAppOutboundRoutes(
           contactId: body.contactId,
           dealId: body.dealId,
           direction: 'OUTBOUND',
-          from: process.env.WHATSAPP_PHONE_NUMBER_ID ?? 'system',
-          to: body.to,
+          from: business.phoneNumberId,
+          to,
           body: messageBody,
           status: 'SENT',
           externalId: result.messageId,
@@ -106,7 +120,7 @@ export async function registerWhatsAppOutboundRoutes(
                 contactId: body.contactId,
                 dealId: body.dealId,
                 accountId: body.accountId,
-                toNumber: body.to,
+                toNumber: to,
                 body: messageBody,
                 messageId,
                 direction: 'outbound',
@@ -155,7 +169,20 @@ export async function registerWhatsAppOutboundRoutes(
    * delivery status was silently dropped.
    */
   app.post('/api/v1/whatsapp/webhook/status', async (req, reply) => {
-    const appSecret = process.env.WHATSAPP_APP_SECRET?.trim();
+    type Change = { value?: { metadata?: { phone_number_id?: string }; messages?: unknown[];
+      statuses?: Array<{ id: string; status: string; timestamp: string }> } };
+    const entries = (req.body as { entry?: Array<{ id?: string; changes?: Change[] }> })?.entry ?? [];
+    const routes = routing();
+    const changes = entries.flatMap(entry => (entry.changes ?? []).map(change => {
+      const phone = change.value?.metadata?.phone_number_id;
+      return { value: change.value, route: routes.find(b => b.phoneNumberId === phone && b.wabaId === entry.id) };
+    }));
+    const multi = routes.length > 0 || changes.some(c => c.value?.messages?.length);
+    const first = changes[0]?.route;
+    if (multi && (!first || changes.some(c => c.route?.tenantId !== first.tenantId))) {
+      return reply.code(403).send({ success: false, error: 'Unrecognized or mixed WhatsApp accounts' });
+    }
+    const appSecret = process.env[first?.secretEnv ?? 'WHATSAPP_APP_SECRET']?.trim();
     if (!appSecret) {
       req.log.error(
         '[whatsapp-status] WHATSAPP_APP_SECRET is not set; refusing delivery-status updates. ' +
@@ -181,22 +208,20 @@ export async function registerWhatsAppOutboundRoutes(
       });
     }
 
-    const body = req.body as {
-      entry?: Array<{
-        changes?: Array<{
-          value?: {
-            statuses?: Array<{ id: string; status: string; timestamp: string }>;
-          };
-        }>;
-      }>;
-    };
-
-    const statuses = body.entry?.[0]?.changes?.[0]?.value?.statuses ?? [];
-    for (const status of statuses) {
+    if (first) {
+      if (!first.token) return reply.code(503).send({ success: false, error: 'WABA token unavailable' });
+      await runInTenantScope({ tenantId: first.tenantId }, async () => {
+        const channel = createWhatsAppChannel(app.log, first);
+        for (const { value } of changes) for (const msg of value?.messages ?? []) {
+          await receive(prisma, first, channel, inbound.parse(msg));
+        }
+      });
+    }
+    for (const status of changes.flatMap(c => c.value?.statuses ?? [])) {
       // The wamid names the row; the pin admits exactly that row and nothing else.
       const row = await findWhatsAppMessageByWamid(pinPrisma, status.id);
       // Defensive: skip unknown ids rather than performing an unscoped write.
-      if (!row) continue;
+      if (!row || (first && first.tenantId !== row.tenantId)) continue;
       await runInTenantScope({ tenantId: row.tenantId }, () =>
         prisma.whatsAppMessage.updateMany({
           where: { externalId: status.id, tenantId: row.tenantId },
@@ -206,82 +231,4 @@ export async function registerWhatsAppOutboundRoutes(
     }
     return reply.send({ success: true });
   });
-
-  app.post(
-    '/api/v1/whatsapp/send-quote/:quoteId',
-    { preHandler: requirePermission(PERMISSIONS.CONTACTS.UPDATE) },
-    async (req, reply) => {
-      const jwt = (req as any).user as JwtPayload;
-      const tenantId = jwt.tenantId ?? 'default';
-      const { quoteId } = req.params as { quoteId: string };
-      const body = req.body as {
-        to: string;
-        contactId?: string;
-        dealId?: string;
-        message?: string;
-      };
-
-      if (!whatsapp.isConfigured()) {
-        return reply.code(503).send({ success: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'WhatsApp not configured', requestId: req.id } });
-      }
-
-      const financeBase = process.env.FINANCE_SERVICE_URL ?? 'http://localhost:3002';
-      const token = process.env.INTERNAL_SERVICE_TOKEN ?? '';
-      const quoteRes = await fetch(`${financeBase}/api/v1/quotes/${quoteId}`, {
-        headers: {
-          'x-tenant-id': tenantId,
-          Authorization: token ? `Bearer ${token}` : '',
-        },
-      });
-      if (!quoteRes.ok) {
-        return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Quote not found', requestId: req.id } });
-      }
-      const envelope = (await quoteRes.json()) as {
-        success?: boolean;
-        data?: { name: string; quoteNumber?: string; total?: unknown; currency?: string };
-      };
-      const quote = envelope.data;
-      if (!quote) {
-        return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Quote not found', requestId: req.id } });
-      }
-
-      const caption =
-        body.message ??
-        `Please find your quote ${quote.quoteNumber ?? quoteId}. Reply with any questions.`;
-
-      /** Meta requires a publicly reachable HTTPS URL for documents; fallback to plain text when unset. */
-      const docUrl =
-        process.env.WHATSAPP_QUOTE_DOCUMENT_URL_TEMPLATE?.replace('{quoteId}', quoteId) ?? '';
-
-      const result = docUrl
-        ? await whatsapp.sendMessage({
-            to: body.to,
-            type: 'document',
-            documentUrl: docUrl,
-            documentName: `Quote_${quote.quoteNumber ?? quoteId}.pdf`,
-            caption,
-          })
-        : await whatsapp.sendMessage({
-            to: body.to,
-            type: 'text',
-            text: `${caption}\n\n${quote.name} — Total: ${String(quote.total ?? '')} ${quote.currency ?? ''}`.trim(),
-          });
-
-      await prisma.whatsAppMessage.create({
-        data: {
-          tenantId,
-          contactId: body.contactId,
-          dealId: body.dealId,
-          direction: 'OUTBOUND',
-          from: process.env.WHATSAPP_PHONE_NUMBER_ID ?? 'system',
-          to: body.to,
-          body: `[Quote sent: ${quote.name}]`,
-          status: 'SENT',
-          externalId: result.messageId,
-        },
-      });
-
-      return reply.send({ success: true, data: { messageId: result.messageId } });
-    }
-  );
 }

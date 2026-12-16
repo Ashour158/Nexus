@@ -1,3 +1,4 @@
+import { canonicalFields } from '../lib/phone.js';
 import { ValidationDomainError, type EngineContext } from '@nexus/domain-core';
 import { NexusError } from '@nexus/service-utils';
 
@@ -186,7 +187,7 @@ export function createCustomerRecordsUseCase(deps: CustomerRecordsUseCaseDeps) {
 
   async function checkPersonDuplicates(
     ctx: EngineContext,
-    input: { type: 'contact' | 'lead'; email?: string; phone?: string; firstName?: string; lastName?: string }
+    input: { type: 'contact' | 'lead'; email?: string; phone?: string; country?: string; firstName?: string; lastName?: string }
   ): Promise<CustomerDuplicateResult[]> {
     const results: CustomerDuplicateResult[] = [];
     const repository = input.type === 'contact' ? deps.repositories.contact : deps.leadRepository;
@@ -209,9 +210,14 @@ export function createCustomerRecordsUseCase(deps: CustomerRecordsUseCaseDeps) {
       }
     }
 
-    if (input.phone && results.length < 3) {
+    const tenantId = actor(ctx).tenantId;
+    const hash = input.phone && canonicalFields(tenantId, input, input.type === 'contact').phoneHash;
+    if (hash && results.length < 3) {
       const matches = await repository.findMany({
-        where: { tenantId: actor(ctx).tenantId, phone: { contains: input.phone.slice(-8) } },
+        where: {
+          tenantId, deletedAt: null,
+          ...(input.type === 'contact' ? { OR: [{ phoneHash: hash }, { mobileHash: hash }] } : { phoneHash: hash }),
+        },
         take: 3,
         select: { id: true, firstName: true, lastName: true, email: true },
       }) as Array<{ id: string; firstName: string; lastName: string; email: string | null }>;

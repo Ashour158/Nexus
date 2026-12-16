@@ -1,3 +1,4 @@
+import { indexPhonePatch } from './phone.js';
 import type { CrmPrisma } from '../prisma.js';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
 import {
@@ -169,6 +170,7 @@ async function runEnrichment(
         ownerId: true,
         linkedInUrl: true,
         phone: true,
+        mobile: true,
         city: true,
         country: true,
       },
@@ -214,7 +216,9 @@ async function runEnrichment(
       });
 
       if (Object.keys(updates).length > 0) {
-        await prisma.contact.update({ where: { id: entityId }, data: updates as never });
+        const indexed = { ...updates };
+        indexPhonePatch(tenantId, contact, indexed, true);
+        await prisma.contact.update({ where: { id: entityId }, data: indexed as never });
         if (producer) {
           await producer
             .publish(TOPICS.CONTACTS, {

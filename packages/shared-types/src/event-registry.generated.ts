@@ -106,6 +106,7 @@ export const EVENT_CONTRACTS = {
   'integration.sync.failed': { type: 'integration.sync.failed', topics: ["nexus.integration.events"], version: 1, payload: 'typed', canonical: 'content.integration.sync.failed.v1' },
   'integration.sync.started': { type: 'integration.sync.started', topics: ["nexus.integration.events"], version: 1, payload: 'typed', canonical: 'content.integration.sync.started.v1' },
   'invoice.created': { type: 'invoice.created', topics: ["nexus.finance.invoices"], version: 1, payload: 'typed', canonical: 'revenue.invoice.created.v1' },
+  'invoice.cleared': { type: 'invoice.cleared', topics: ["nexus.finance.invoices"], version: 1, payload: 'typed', canonical: 'revenue.invoice.cleared.v1' },
   'invoice.paid': { type: 'invoice.paid', topics: ["nexus.finance.payments"], version: 1, payload: 'typed', canonical: 'revenue.invoice.paid.v1' },
   'invoice.sent': { type: 'invoice.sent', topics: ["nexus.finance.invoices"], version: 1, payload: 'envelope', canonical: 'revenue.invoice.sent.v1' },
   'journey.completed': { type: 'journey.completed', topics: ["nexus.automation.workflows"], version: 1, payload: 'envelope', canonical: 'automation.journey.completed.v1' },

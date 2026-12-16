@@ -187,3 +187,27 @@ model OutboxMessage {
   @@index([aggregateId])
   @@index([tenantId])
 }
+
+/// Durable intent and reconciliation mapping. The remote id is assigned only
+/// after the driver verifies the corresponding provider-side document.
+model ErpSyncEntry {
+  id            String    @id @default(cuid())
+  tenantId      String
+  legalEntityId String
+  provider      String
+  kind          String
+  sourceKey     String
+  externalId    String?
+  payload       Json
+  status        String    @default("PENDING")
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now())
+  lastError     String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([id, tenantId])
+  @@unique([tenantId, legalEntityId, provider, kind, sourceKey], map: "ErpSyncEntry_source")
+  @@unique([tenantId, legalEntityId, provider, kind, externalId], map: "ErpSyncEntry_external")
+  @@index([tenantId, status, nextAttemptAt])
+}

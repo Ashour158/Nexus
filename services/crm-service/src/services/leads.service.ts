@@ -1,3 +1,4 @@
+import { canonicalFields, indexPhonePatch } from '../lib/phone.js';
 import type { PaginatedResult } from '@nexus/shared-types';
 import { BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
 import type {
@@ -209,7 +210,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
 
     async findDuplicateLeads(
       tenantId: string,
-      data: { email?: string | null; firstName?: string; lastName?: string; company?: string | null }
+      data: { excludeId?: string; email?: string | null; phone?: string | null; country?: string | null; firstName?: string; lastName?: string; company?: string | null }
     ): Promise<Array<{ id: string; firstName: string; lastName: string; email: string | null; matchReason: string }>> {
       const duplicates: Array<{ id: string; firstName: string; lastName: string; email: string | null; matchReason: string }> = [];
       if (data.email) {
@@ -218,6 +219,15 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         });
         if (byEmail) {
           duplicates.push({ id: byEmail.id, firstName: byEmail.firstName, lastName: byEmail.lastName, email: byEmail.email, matchReason: 'email' });
+        }
+      }
+      const hash = canonicalFields(tenantId, data, false).phoneHash;
+      if (hash) {
+        const byPhone = await prisma.lead.findFirst({
+          where: { tenantId, phoneHash: hash, deletedAt: null, convertedAt: null, ...(data.excludeId ? { id: { not: data.excludeId } } : {}) },
+        });
+        if (byPhone && !duplicates.some(d => d.id === byPhone.id)) {
+          duplicates.push({ id: byPhone.id, firstName: byPhone.firstName, lastName: byPhone.lastName, email: byPhone.email, matchReason: 'phone' });
         }
       }
       if (data.firstName && data.lastName && data.company) {
@@ -241,6 +251,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       if (!force) {
         const duplicates = await this.findDuplicateLeads(tenantId, {
           email: data.email ?? null,
+          phone: data.phone, country: data.country,
           firstName: data.firstName,
           lastName: data.lastName,
           company: data.company ?? null,
@@ -263,6 +274,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
           lastName: data.lastName,
           email: data.email ?? null,
           phone: data.phone ?? null,
+          ...canonicalFields(tenantId, data, false),
           company: data.company ?? null,
           jobTitle: data.jobTitle ?? null,
           source: data.source,
@@ -492,6 +504,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         roles
       );
       const safeUpdate = permResult.update as Prisma.LeadUpdateInput;
+      indexPhonePatch(tenantId, existing, safeUpdate as Record<string, unknown>, false);
 
       // Validation rules run against the post-write record (existing + patch).
       await enforceValidationRules(
@@ -706,6 +719,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
             lastName: lead.lastName,
             email: lead.email,
             phone: lead.phone,
+            ...canonicalFields(tenantId, lead, true),
             jobTitle: lead.jobTitle,
             linkedInUrl: lead.linkedInUrl,
             country: lead.country,

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { currentTenantScope } from '@nexus/service-utils';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const harness = vi.hoisted(() => {
@@ -68,7 +69,12 @@ vi.mock('../lib/snapshot.job.js', () => ({
   startSnapshotScheduler: harness.startSnapshotScheduler,
 }));
 
-vi.mock('../lib/schedule-runner.js', () => ({
+// The real module, with only the interval runner stubbed. Spreading the actual module
+// keeps one way of faking it - the tenant-walk case below needs runDueSchedules itself,
+// and a mock that replaced the whole module would make that function unavailable here
+// and force a second, competing fake somewhere else.
+vi.mock('../lib/schedule-runner.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/schedule-runner.js')>()),
   startScheduleRunner: harness.startScheduleRunner,
 }));
 
@@ -122,5 +128,53 @@ describe('reporting-service', () => {
       include: { widgets: { orderBy: { position: 'asc' } } },
       orderBy: [{ isPinned: 'desc' }, { updatedAt: 'desc' }],
     });
+  });
+});
+
+describe('the schedule runner walks tenants', () => {
+  /**
+   * runDueSchedules used to read all three schedule tables on the plain client with no
+   * tenant predicate. A plain client returns rows, so nothing ever said the scan was
+   * wrong: every tick walked the whole estate, filtered nothing, and reported healthy.
+   *
+   * No module is mocked for this. runInTenantScope is an AsyncLocalStorage binding and
+   * activeTenants is one tagged-template query, so a fake client can be handed to the
+   * real runner and the calls it makes are the evidence: each table is asked once per
+   * tenant, and every ask happens inside that tenant's scope.
+   */
+  function fakeClient() {
+    const seen: string[] = [];
+    const rows = [{ tenant_id: 'tenant-a' }, { tenant_id: 'tenant-b' }];
+    const model = (name: string) => ({
+      findMany: vi.fn(async () => {
+        seen.push(`${name}:${currentTenantScope()?.tenantId ?? 'no-tenant'}`);
+        return [];
+      }),
+      update: vi.fn(async () => ({})),
+    });
+    return {
+      seen,
+      client: {
+        $queryRaw: vi.fn(async () => rows),
+        reportSchedule: model('ReportSchedule'),
+        definitionReportSchedule: model('DefinitionReportSchedule'),
+        biReportSchedule: model('BiReportSchedule'),
+      },
+    };
+  }
+
+  it('asks each table once per tenant, inside that tenant scope', async () => {
+    const { runDueSchedules } = await import('../lib/schedule-runner.js');
+    const { seen, client } = fakeClient();
+
+    await runDueSchedules(client as never);
+
+    expect(seen.filter((entry) => entry.endsWith(':no-tenant'))).toEqual([]);
+    for (const table of ['ReportSchedule', 'DefinitionReportSchedule', 'BiReportSchedule']) {
+      expect(seen.filter((entry) => entry.startsWith(`${table}:`))).toEqual([
+        `${table}:tenant-a`,
+        `${table}:tenant-b`,
+      ]);
+    }
   });
 });

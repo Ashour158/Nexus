@@ -9,7 +9,7 @@
       "reason": "The gate cannot resolve this receiver (is cross (escalatePendingRequests(...) is called with a client that is const sweeper = createCrossTenantClient(...))); recorded rather than guessed safe.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/approval-service/src/services/requests.service.ts",
@@ -19,7 +19,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: `prisma` is a parameter of 2 declarations in services/approval-service/src/services/requests.service.ts (getRequestInternal, createRequestsService) and no enclosing declaration before this point has it). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/auth-service/src/lib/email-scope.ts",
@@ -29,7 +29,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: `pinClient` is a parameter of 9 declarations in services/auth-service/src/lib/email-scope.ts (withLookupSetting, withAuthEmail, withAuthUserId, withInviteToken, withResetToken, withSessionToken, withWorkspaceSlug, withBoundSettings, withPersonContext) and no enclosing declaration before this point has it). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/auth-service/src/lib/email-scope.ts",
@@ -39,7 +39,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: `pinClient` is a parameter of 9 declarations in services/auth-service/src/lib/email-scope.ts (withLookupSetting, withAuthEmail, withAuthUserId, withInviteToken, withResetToken, withSessionToken, withWorkspaceSlug, withBoundSettings, withPersonContext) and no enclosing declaration before this point has it). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/auth-service/src/services/invitations.service.ts",
@@ -49,7 +49,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: `deps.prisma` is not a client this gate can follow). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/auth-service/src/services/session-auth.ts",
@@ -59,7 +59,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: cycle resolving `prisma`). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/auth-service/src/services/session-auth.ts",
@@ -69,7 +69,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: cycle resolving `prisma`). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/auth-service/src/services/users.service.ts",
@@ -79,7 +79,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: cycle resolving `scopedPrisma`). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/auth-service/src/services/users.service.ts",
@@ -89,7 +89,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: cycle resolving `scopedPrisma`). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/auth-service/src/services/users.service.ts",
@@ -99,7 +99,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: cycle resolving `scopedPrisma`). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/auth-service/src/services/users.service.ts",
@@ -109,7 +109,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: cycle resolving `scopedPrisma`). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/auth-service/src/services/users.service.ts",
@@ -119,7 +119,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: cycle resolving `scopedPrisma`). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/billing-service/src/lib/subscription.poller.ts",
@@ -129,7 +129,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: cycle resolving `prisma`). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/cadence-service/src/services/cadences.service.ts",
@@ -139,7 +139,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: getPrisma(...) in services/cadence-service/src/prisma.ts neither binds a tenant nor builds a client this gate can name). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/comm-service/src/services/outbox.service.ts",
@@ -149,7 +149,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: `client: any = prisma` is not a name or a known constructor). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/comm-service/src/services/outbox.service.ts",
@@ -159,7 +159,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: `client: any = prisma` is not a name or a known constructor). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/crm-service/src/lib/field-history.ts",
@@ -169,7 +169,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: cycle resolving `scopedPrisma`). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/crm-service/src/lib/field-history.ts",
@@ -179,7 +179,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: cycle resolving `scopedPrisma`). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/crm-service/src/services/contacts.service.ts",
@@ -189,7 +189,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: cycle resolving `scopedPrisma`). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/crm-service/src/services/deals.service.ts",
@@ -199,7 +199,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: cycle resolving `scopedPrisma`). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/crm-service/src/services/deals.service.ts",
@@ -209,7 +209,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: cycle resolving `scopedPrisma`). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/crm-service/src/services/deals.service.ts",
@@ -219,7 +219,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: cycle resolving `scopedPrisma`). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/crm-service/src/services/recycle.service.ts",
@@ -229,7 +229,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: `prisma` is not bound, imported or a parameter in services/crm-service/src/services/recycle.service.ts). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/crm-service/src/services/recycle.service.ts",
@@ -239,7 +239,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: `prisma` is not bound, imported or a parameter in services/crm-service/src/services/recycle.service.ts). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/email-sync-service/src/services/calendar.service.ts",
@@ -249,7 +249,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: `prisma` is not bound, imported or a parameter in services/email-sync-service/src/routes/calendar.routes.ts). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/email-sync-service/src/services/template.service.ts",
@@ -259,7 +259,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: `prisma` is not bound, imported or a parameter in services/email-sync-service/src/routes/templates.routes.ts). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/integration-service/src/api-tokens/store.ts",
@@ -269,7 +269,7 @@
       "reason": "The gate cannot resolve this receiver (is raw (createPrismaApiTokenStore(...) is called with a client that is const pinClient = new PrismaClient(...))); recorded rather than guessed safe.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/integration-service/src/services/webhooks.service.ts",
@@ -279,7 +279,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: `prisma` is not bound, imported or a parameter in services/integration-service/src/services/webhooks.service.ts). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/metadata-service/src/services/promotion.service.ts",
@@ -289,7 +289,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: `prisma` is not bound, imported or a parameter in services/metadata-service/src/index.ts). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/search-service/src/routes/saved-search.routes.ts",
@@ -299,7 +299,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: `prisma` is not bound, imported or a parameter in services/search-service/src/routes/search.routes.ts). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/territory-service/src/services/territories.service.ts",
@@ -309,7 +309,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: getPrisma(...) in services/territory-service/src/prisma.ts neither binds a tenant nor builds a client this gate can name). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/territory-service/src/services/territories.service.ts",
@@ -319,7 +319,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: getPrisma(...) in services/territory-service/src/prisma.ts neither binds a tenant nor builds a client this gate can name). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/territory-service/src/services/territories.service.ts",
@@ -329,7 +329,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: getPrisma(...) in services/territory-service/src/prisma.ts neither binds a tenant nor builds a client this gate can name). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/ticket-service/src/services/csat.service.ts",
@@ -339,7 +339,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: getPinClient(...) in services/ticket-service/src/prisma.ts neither binds a tenant nor builds a client this gate can name). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/workflow-service/src/engine/executor.ts",
@@ -349,7 +349,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: `this.prisma` is never assigned in services/workflow-service/src/engine/executor.ts). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/workflow-service/src/services/journey-engine.ts",
@@ -359,7 +359,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: cycle resolving `prisma`). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     },
     {
       "file": "services/workflow-service/src/services/rule-scheduler.ts",
@@ -369,7 +369,7 @@
       "reason": "The gate cannot follow this receiver yet (could not be resolved: `deps.prisma` is not a client this gate can follow). Carried here as the gate's own debt: the first fix is to make the resolver follow this client, and the site is then judged on what it finds.",
       "owner": "tenant-binding campaign (Instinct agent)",
       "added": "2026-12-16",
-      "added_in": "44127683"
+      "added_in": "894a6c74"
     }
   ]
 }

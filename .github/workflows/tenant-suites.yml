@@ -52,10 +52,7 @@ jobs:
           - audit-consumer
           - blueprint-service
           - campaign-service
-          - data-service
           - notes-service
-          - notification-service
-          - outbox-relay
           - search-service
           - storage-service
     services:

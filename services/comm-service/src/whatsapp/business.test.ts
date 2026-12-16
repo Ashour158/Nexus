@@ -29,11 +29,11 @@ it('replaces the HSM catalog only after paginating and filtering by status', asy
     .mockResolvedValueOnce(Response.json({ data: [{ ...template, status: 'PAUSED' }], paging: { next: 'untrusted', cursors: { after: 'abc' } } }))
     .mockResolvedValueOnce(Response.json({ data: [{ ...template, status: 'APPROVED' }] })));
   const db = { $transaction: (handler: (tx: unknown) => unknown) => handler(db),
-    whatsAppTemplate: { deleteMany: vi.fn(), createMany: vi.fn() } };
+    whatsAppTemplate: { deleteMany: vi.fn(), create: vi.fn() } };
   const list = await syncTemplates(db as unknown as CommPrisma, { ...route, token: 'abc' });
   expect(list).toHaveLength(1);
   expect(list[0]?.body).toBe('Hello {{1}}');
-  expect(db.whatsAppTemplate.createMany).toHaveBeenCalledWith({ data: list });
+  expect(db.whatsAppTemplate.create).toHaveBeenCalledWith({ data: list[0] });
 });
 
 describeWithDb('WhatsApp buyer session', COMM_APP_URL, () => {

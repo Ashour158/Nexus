@@ -68,7 +68,7 @@ export async function syncTemplates(db: CommPrisma, { tenantId, wabaId, token }:
   }
   await db.$transaction(async tx => {
     await tx.whatsAppTemplate.deleteMany({ where: { tenantId, wabaId } });
-    if (approved.length) await tx.whatsAppTemplate.createMany({ data: approved });
+    for (const template of approved) await tx.whatsAppTemplate.create({ data: { ...template, tenantId } });
   });
   return approved;
 }

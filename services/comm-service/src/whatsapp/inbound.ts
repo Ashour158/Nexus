@@ -25,7 +25,7 @@ async function settle(db: CommPrisma, business: Business, channel: WhatsAppChann
   const where = { id, tenantId };
   if (await windowState(db, business, recipient) !== 'SessionOpen24h') return;
   const claim = await db.whatsAppQuoteApproval.updateMany({
-    where: { ...where, deliveredAt: null, OR: [
+    where: { ...where, tenantId, deliveredAt: null, OR: [
       { status: { in: ['VERIFIED', 'RETRY', 'CLEARED'] } },
       { status: 'PROCESSING', updatedAt: { lt: new Date(Date.now() - 120000) } },
     ] },
@@ -38,9 +38,9 @@ async function settle(db: CommPrisma, business: Business, channel: WhatsAppChann
       messageId, approvedAt: approvedAt.toISOString(), otpVerified: true,
       provider: row.provider as 'MOYASAR' | 'TAP' | undefined ?? undefined, legalEntityId: row.legalEntityId ?? undefined,
     });
-    await db.whatsAppQuoteApproval.updateMany({ where, data: { result: { ...result } } });
+    await db.whatsAppQuoteApproval.updateMany({ where: { ...where, tenantId }, data: { result: { ...result } } });
     if (await windowState(db, business, recipient) !== 'SessionOpen24h') {
-      await db.whatsAppQuoteApproval.updateMany({ where, data: { status: 'CLEARED' } });
+      await db.whatsAppQuoteApproval.updateMany({ where: { ...where, tenantId }, data: { status: 'CLEARED' } });
       return;
     }
     const text = 'Invoice ' + result.invoiceNumber + ' cleared. Pay securely at ' + result.paymentUrl;
@@ -49,14 +49,14 @@ async function settle(db: CommPrisma, business: Business, channel: WhatsAppChann
       ? { to: recipient, type: 'document', documentUrl, caption: text, documentName: result.invoiceNumber + '.pdf' }
       : { to: recipient, type: 'text', text });
     await db.$transaction(async tx => {
-      await tx.whatsAppQuoteApproval.updateMany({ where, data: { status: 'COMPLETED', deliveredAt: new Date() } });
+      await tx.whatsAppQuoteApproval.updateMany({ where: { ...where, tenantId }, data: { status: 'COMPLETED', deliveredAt: new Date() } });
       await tx.whatsAppMessage.create({ data: {
         tenantId, from: business.phoneNumberId, to: recipient, direction: 'OUTBOUND',
         body: 'Invoice ' + result.invoiceNumber + ' and payment link sent', status: 'SENT', externalId: sent.messageId,
       } });
     });
   } catch (error) {
-    await db.whatsAppQuoteApproval.updateMany({ where, data: { status: 'RETRY' } });
+    await db.whatsAppQuoteApproval.updateMany({ where: { ...where, tenantId }, data: { status: 'RETRY' } });
     throw error;
   }
 }
@@ -86,7 +86,7 @@ export async function receive(db: CommPrisma, business: Business, channel: Whats
       ...key, granted: opt, evidence: msg.id, actor: recipient, occurredAt,
     } });
     if (stop) await tx.whatsAppQuoteApproval.updateMany({
-      where: { ...key, status: { in: ['OFFERED', 'CHALLENGE'] } }, data: { status: 'CANCELLED', otpHash: null },
+      where: { ...key, tenantId, status: { in: ['OFFERED', 'CHALLENGE'] } }, data: { status: 'CANCELLED', otpHash: null },
     });
     return true;
   });
@@ -101,17 +101,17 @@ export async function receive(db: CommPrisma, business: Business, channel: Whats
   if (vote) {
     const where = { ...key, id: vote[2], status: 'OFFERED', expiresAt: { gt: now } };
     if (vote[1] === 'changes') {
-      await db.whatsAppQuoteApproval.updateMany({ where, data: { status: 'CHANGES_REQUESTED' } });
+      await db.whatsAppQuoteApproval.updateMany({ where: { ...where, tenantId }, data: { status: 'CHANGES_REQUESTED' } });
       return;
     }
     const otp = String(randomInt(100000, 1000000));
     const claimed = await db.$transaction(async tx => {
       const result = await tx.whatsAppQuoteApproval.updateMany({
-        where, data: { status: 'CHALLENGE', otpHash: digest(process.env[secretEnv]!, vote[2]!, otp).toString('hex'),
+        where: { ...where, tenantId }, data: { status: 'CHALLENGE', otpHash: digest(process.env[secretEnv]!, vote[2]!, otp).toString('hex'),
           otpExpiresAt: new Date(Date.now() + 300000) },
       });
       if (result.count) await tx.whatsAppQuoteApproval.updateMany({
-        where: { ...key, status: 'CHALLENGE', id: { not: vote[2] } },
+        where: { ...key, tenantId, status: 'CHALLENGE', id: { not: vote[2] } },
         data: { status: 'SUPERSEDED', otpHash: null },
       });
       return result.count;
@@ -124,10 +124,10 @@ export async function receive(db: CommPrisma, business: Business, channel: Whats
   if (!challenge?.otpHash) return;
   const where = { ...eligible, id: challenge.id, otpHash: challenge.otpHash };
   if (!timingSafeEqual(digest(process.env[secretEnv]!, challenge.id, text), Buffer.from(challenge.otpHash, 'hex'))) {
-    await db.whatsAppQuoteApproval.updateMany({ where, data: { attempts: { increment: 1 } } });
+    await db.whatsAppQuoteApproval.updateMany({ where: { ...where, tenantId }, data: { attempts: { increment: 1 } } });
     return;
   }
   const decision = { status: 'VERIFIED', otpHash: null, approvedAt: now, messageId: msg.id };
-  const verified = await db.whatsAppQuoteApproval.updateMany({ where, data: decision });
+  const verified = await db.whatsAppQuoteApproval.updateMany({ where: { ...where, tenantId }, data: decision });
   if (verified.count) await settle(db, business, channel, { ...challenge, ...decision });
 }

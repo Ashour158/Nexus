@@ -8,8 +8,8 @@ const sender = z.object({ from: z.string().trim().min(1).max(128) }).strict();
 // Provider gateways authenticate the original SMS before forwarding its sender.
 // This internal route accepts only the mesh token and a bound tenant header.
 export async function registerInboundSmsRoutes(app: FastifyInstance) {
-  await app.register(async routes => {
-    routes.post('/internal/sms/resolve-sender', async (req, reply) => {
+  await app.register(async r => {
+    r.post('/internal/sms/resolve-sender', async (req, reply) => {
       if (!verifyInternalServiceToken(req.headers['x-service-token'])) {
         return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED' } });
       }

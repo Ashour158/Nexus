@@ -85,7 +85,7 @@ function toPrismaDecimal(d: Decimal): Prisma.Decimal {
 // let concurrent creates read the same last number and collide on the unique
 // constraint. Accepts any SqlRunner so the caller can allocate inside the same
 // transaction as the invoice insert.
-async function generateInvoiceNumber(
+export async function generateInvoiceNumber(
   client: SqlRunner,
   tenantId: string
 ): Promise<string> {

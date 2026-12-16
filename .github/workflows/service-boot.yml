@@ -192,6 +192,18 @@ jobs:
             exit 1
           fi
 
+          # The pooler has to serve this database before the service asks for it, and a
+          # failure here is the pooler's, not the service's. Proving it from the host side
+          # separates "the network/port is wrong" from "the service cannot connect".
+          pw="$(grep -E '^POSTGRES_PASSWORD=' "$NEXUS_RUNTIME_ENV" | head -1 | cut -d= -f2-)"
+          if ! PGPASSWORD="$pw" psql "postgresql://nexus@127.0.0.1:6432/${db_name}" -tAc 'select 1' >/dev/null; then
+            echo "::error::the pooler does not serve database $db_name on 127.0.0.1:6432, so the service could not connect either" >&2
+            PGPASSWORD="$pw" psql "postgresql://nexus@127.0.0.1:6432/${db_name}" -tAc 'select 1' >&2 || true
+            "${compose[@]}" logs --no-color --tail 40 pgbouncer >&2 || true
+            exit 1
+          fi
+          echo "the pooler serves $db_name"
+
           "${compose[@]}" up -d --no-build "$svc"
       - name: Require the service's own healthcheck to pass
         # The image's healthcheck already asks /health on the port the service listens

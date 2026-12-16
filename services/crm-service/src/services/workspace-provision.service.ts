@@ -54,12 +54,157 @@ export interface ProvisionSpec {
   };
 }
 
+export interface ProvisionSampleCounts {
+  accounts: number;
+  contacts: number;
+  deals: number;
+}
+
 export type ProvisionOutcome =
-  | { status: 'provisioned'; pipelineId: string; accounts: number; contacts: number; deals: number }
-  | { status: 'already-provisioned'; pipelineId: string };
+  | ({ status: 'provisioned'; pipelineId: string } & ProvisionSampleCounts)
+  | ({ status: 'already-provisioned'; pipelineId: string } & ProvisionSampleCounts);
+
+/**
+ * What a brand-new workspace starts with.
+ *
+ * One sales pipeline with five stages, each carrying the fields a deal must have
+ * before it may enter that stage, plus a handful of sample records so the product
+ * shows something on the first screen instead of an empty table. The samples are
+ * tagged with {@link SAMPLE_TAG} and can be removed in one call
+ * (`/internal/workspace-provision/samples/remove`), so turning them on is the
+ * reversible choice; a workspace with no data is not a product a person can
+ * evaluate.
+ *
+ * This is a default, not a template system. A caller that wants something else
+ * sends its own spec; auth-service, at signup, sends none and gets this.
+ */
+export const DEFAULT_WORKSPACE_SPEC: Omit<ProvisionSpec, 'ownerId'> = {
+  pipeline: {
+    name: 'Sales Pipeline',
+    type: 'sales',
+    currency: 'USD',
+    description: 'The pipeline a new workspace starts with. Rename it, or edit its stages, in Settings -> Pipelines.',
+    stages: [
+      { name: 'Qualification', order: 0, probability: 10, rottenDays: 14, color: '#94a3b8', requiredFields: ['amount', 'closeDate'] },
+      { name: 'Needs Analysis', order: 1, probability: 25, rottenDays: 14, color: '#60a5fa', requiredFields: ['amount', 'closeDate', 'accountId'] },
+      { name: 'Proposal', order: 2, probability: 50, rottenDays: 10, color: '#a78bfa', requiredFields: ['amount', 'closeDate', 'accountId'] },
+      { name: 'Negotiation', order: 3, probability: 75, rottenDays: 7, color: '#fbbf24', requiredFields: ['amount', 'closeDate', 'accountId'] },
+      { name: 'Closed Won', order: 4, probability: 100, rottenDays: 0, color: '#34d399', requiredFields: ['amount'], isWon: true },
+    ],
+  },
+  samples: {
+    accounts: [
+      { name: 'Northwind Trading', industry: 'Distribution' },
+      { name: 'Cedar & Co', industry: 'Retail' },
+    ],
+    contacts: [
+      { firstName: 'Layla', lastName: 'Hassan', email: 'layla.hassan@northwind.example', accountIndex: 0 },
+      { firstName: 'Omar', lastName: 'Farouk', email: 'omar.farouk@cedar.example', accountIndex: 1 },
+    ],
+    deals: [
+      { name: 'Northwind renewal', amount: 48000, accountIndex: 0, stageIndex: 2 },
+      { name: 'Cedar rollout', amount: 12500, accountIndex: 1, stageIndex: 1 },
+      { name: 'Northwind expansion', amount: 9000, accountIndex: 0, stageIndex: 0 },
+    ],
+  },
+};
 
 export function createWorkspaceProvisionService(prisma: CrmPrisma) {
   const pipelines = createPipelinesService(prisma);
+
+  /**
+   * Create the sample records that are missing, and leave the ones already there.
+   *
+   * Matched by a stable natural key inside the tenant and the SAMPLE_TAG (account
+   * name, contact email, deal name), so a retry after a partial run converges: it
+   * adds what the previous attempt did not reach and never duplicates what it did.
+   * The counts returned are what exists afterwards, not what this call created.
+   */
+  async function ensureSamples(
+    tenantId: string,
+    spec: ProvisionSpec,
+    pipelineId: string,
+    stageRows: Array<{ id: string; order: number }>
+  ): Promise<ProvisionSampleCounts> {
+    const accountIds: string[] = [];
+    let accounts = 0;
+    for (const account of spec.samples?.accounts ?? []) {
+      const found = await prisma.account.findFirst({
+        where: { tenantId, name: account.name, tags: { has: SAMPLE_TAG } },
+        select: { id: true },
+      });
+      const row =
+        found ??
+        (await prisma.account.create({
+          data: {
+            tenantId,
+            ownerId: spec.ownerId,
+            name: account.name,
+            industry: account.industry,
+            tags: [SAMPLE_TAG],
+          },
+          select: { id: true },
+        }));
+      accountIds.push(row.id);
+      accounts += 1;
+    }
+
+    let contacts = 0;
+    for (const contact of spec.samples?.contacts ?? []) {
+      const accountId = accountIds[contact.accountIndex];
+      if (!accountId) continue;
+      const found = contact.email
+        ? await prisma.contact.findFirst({
+            where: { tenantId, email: contact.email, tags: { has: SAMPLE_TAG } },
+            select: { id: true },
+          })
+        : null;
+      if (!found) {
+        await prisma.contact.create({
+          data: {
+            tenantId,
+            ownerId: spec.ownerId,
+            accountId,
+            firstName: contact.firstName,
+            lastName: contact.lastName,
+            email: contact.email,
+            tags: [SAMPLE_TAG],
+          },
+        });
+      }
+      contacts += 1;
+    }
+
+    let deals = 0;
+    for (const deal of spec.samples?.deals ?? []) {
+      const accountId = accountIds[deal.accountIndex];
+      const stage = stageRows[deal.stageIndex];
+      if (!accountId || !stage) continue;
+      const found = await prisma.deal.findFirst({
+        where: { tenantId, name: deal.name, source: SAMPLE_TAG },
+        select: { id: true },
+      });
+      if (!found) {
+        await prisma.deal.create({
+          data: {
+            tenantId,
+            ownerId: spec.ownerId,
+            accountId,
+            pipelineId,
+            stageId: stage.id,
+            name: deal.name,
+            amount: deal.amount,
+            currency: spec.pipeline.currency ?? 'USD',
+            source: SAMPLE_TAG,
+            tags: [SAMPLE_TAG],
+          },
+        });
+      }
+      deals += 1;
+    }
+
+    return { accounts, contacts, deals };
+  }
 
   return {
     /**
@@ -72,7 +217,21 @@ export function createWorkspaceProvisionService(prisma: CrmPrisma) {
         where: { tenantId, name: spec.pipeline.name },
         select: { id: true },
       });
-      if (existing) return { status: 'already-provisioned', pipelineId: existing.id };
+      if (existing) {
+        // A retry must converge, not stop. The first run can die after the
+        // pipeline and before the samples, and returning early would leave that
+        // tenant half-provisioned for ever: the pipeline exists, so every later
+        // call would short-circuit on it. Ensure the samples instead; each row is
+        // matched by name (or email for a contact) before it is created, so
+        // running this twice adds nothing twice.
+        const pipelineRow = await prisma.pipeline.findFirst({
+          where: { tenantId, id: existing.id },
+          select: { id: true, stages: { select: { id: true, order: true } } },
+        });
+        const existingStages = [...(pipelineRow?.stages ?? [])].sort((a, b) => a.order - b.order);
+        const ensured = await ensureSamples(tenantId, spec, existing.id, existingStages);
+        return { status: 'already-provisioned', pipelineId: existing.id, ...ensured };
+      }
 
       const pipeline = await pipelines.createPipeline(tenantId, {
         name: spec.pipeline.name,
@@ -94,67 +253,12 @@ export function createWorkspaceProvisionService(prisma: CrmPrisma) {
       });
 
       const stageRows = [...(pipeline.stages ?? [])].sort((a, b) => a.order - b.order);
-      const accounts: string[] = [];
-      for (const account of spec.samples?.accounts ?? []) {
-        const row = await prisma.account.create({
-          data: {
-            tenantId,
-            ownerId: spec.ownerId,
-            name: account.name,
-            industry: account.industry,
-            tags: [SAMPLE_TAG],
-          },
-          select: { id: true },
-        });
-        accounts.push(row.id);
-      }
-
-      let contacts = 0;
-      for (const contact of spec.samples?.contacts ?? []) {
-        const accountId = accounts[contact.accountIndex];
-        if (!accountId) continue;
-        await prisma.contact.create({
-          data: {
-            tenantId,
-            ownerId: spec.ownerId,
-            accountId,
-            firstName: contact.firstName,
-            lastName: contact.lastName,
-            email: contact.email,
-            tags: [SAMPLE_TAG],
-          },
-        });
-        contacts += 1;
-      }
-
-      let deals = 0;
-      for (const deal of spec.samples?.deals ?? []) {
-        const accountId = accounts[deal.accountIndex];
-        const stage = stageRows[deal.stageIndex];
-        if (!accountId || !stage) continue;
-        await prisma.deal.create({
-          data: {
-            tenantId,
-            ownerId: spec.ownerId,
-            accountId,
-            pipelineId: pipeline.id,
-            stageId: stage.id,
-            name: deal.name,
-            amount: deal.amount,
-            currency: spec.pipeline.currency ?? 'USD',
-            source: SAMPLE_TAG,
-            tags: [SAMPLE_TAG],
-          },
-        });
-        deals += 1;
-      }
+      const ensured = await ensureSamples(tenantId, spec, pipeline.id, stageRows);
 
       return {
         status: 'provisioned',
         pipelineId: pipeline.id,
-        accounts: accounts.length,
-        contacts,
-        deals,
+        ...ensured,
       };
     },
 

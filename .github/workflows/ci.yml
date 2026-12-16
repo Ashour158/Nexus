@@ -117,6 +117,14 @@ jobs:
       # shown by removing the /sharing/org-defaults route and watching the run fail.
       - name: Tenant smoke harness
         run: bash scripts/prod/testdata/tenant-smoke-harness.sh
+      # A9 is the many-write assertion: a write that runs with no tenant bound
+      # matches nothing under the policies and reports success. This runs the
+      # real gate against a fixture tree and requires it to fail on a many-write
+      # through a client with no tenant bound, pass on the same statement with a
+      # tenant predicate, pass through the scoped client, and fail again when a
+      # register entry outlives the site it names.
+      - name: Tenant binding A9 test
+        run: bash scripts/ci/__tests__/tenant-binding-a9.test.sh
 
   a11y:
     name: Accessibility (jsx-a11y)

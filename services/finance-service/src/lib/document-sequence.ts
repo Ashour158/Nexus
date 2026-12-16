@@ -41,3 +41,30 @@ export async function allocateDocumentNumber(
   const stored = Number(rows[0]?.nextSequence ?? 2);
   return stored - 1;
 }
+
+/**
+ * Gap-free statutory sequence scoped to `(tenantId, legalEntityId, docType, period)`.
+ * Used for ZATCA Phase 2 monotonic ICV counters and per-subsidiary legal invoice series.
+ */
+export async function allocateLegalEntitySequence(
+  client: SqlRunner,
+  tenantId: string,
+  legalEntityId: string,
+  docType: string,
+  period: string = 'GLOBAL'
+): Promise<number> {
+  return allocateDocumentNumber(client, tenantId, `LE:${legalEntityId}:${docType}`, period);
+}
+
+/** Format a gap-free legal document number, e.g. `INV-KSA-2026-000042`. */
+export function formatLegalDocumentNumber(
+  prefix: string,
+  entityCode: string,
+  year: number,
+  sequence: number,
+  padWidth = 6
+): string {
+  const cleanCode = entityCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const seq = String(sequence).padStart(padWidth, '0');
+  return `${prefix.toUpperCase()}-${cleanCode}-${year}-${seq}`;
+}

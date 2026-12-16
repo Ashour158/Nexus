@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
@@ -48,6 +48,16 @@ type TeamSummaryPayload = {
   totals: { repTotal: number; managerTotal: number };
 };
 
+interface ForecastSubmissionEntry {
+  id: string;
+  weekOf: string;
+  commit: number;
+  bestCase: number;
+  pipeline: number;
+  notes: string | null;
+  submittedAt: string;
+}
+
 export default function ForecastPage() {
   const accessToken = useAuthStore((s) => s.accessToken);
   const tenantId = useAuthStore((s) => s.tenantId);
@@ -60,6 +70,13 @@ export default function ForecastPage() {
   const [teamLoading, setTeamLoading] = useState(false);
   const [period, setPeriod] = useState('this_quarter');
   const [, setDraftOverrides] = useState<Record<string, string>>({});
+  const [submissions, setSubmissions] = useState<ForecastSubmissionEntry[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [submitCommit, setSubmitCommit] = useState('');
+  const [submitBestCase, setSubmitBestCase] = useState('');
+  const [submitPipeline, setSubmitPipeline] = useState('');
+  const [submitNotes, setSubmitNotes] = useState('');
 
   const authHeaders = useMemo(() => {
     const h: Record<string, string> = {};
@@ -166,6 +183,65 @@ export default function ForecastPage() {
     },
     onSuccess: () => notify.success('Override saved'),
     onError: () => notify.error('Failed to save override'),
+  });
+
+  useEffect(() => {
+    if (!accessToken) {
+      setSubmissions([]);
+      setHistoryError(null);
+      return;
+    }
+    let cancelled = false;
+    setHistoryLoading(true);
+    setHistoryError(null);
+    fetch(`/api/forecast/history?period=${encodeURIComponent(period)}`, { headers: authHeaders })
+      .then(async (r) => {
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(typeof body?.error === 'string' ? body.error : 'Could not load submission history');
+        return Array.isArray(body) ? (body as ForecastSubmissionEntry[]) : [];
+      })
+      .then((rows) => {
+        if (!cancelled) setSubmissions(rows);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setHistoryError(err instanceof Error ? err.message : 'Could not load submission history');
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [period, accessToken, authHeaders]);
+
+  const submitMutation = useMutation({
+    mutationFn: async () => {
+      const commitAmount = submitCommit.trim() ? Number(submitCommit) : Number(data?.committed ?? 0);
+      const bestCaseAmount = submitBestCase.trim() ? Number(submitBestCase) : Number(data?.weighted ?? 0);
+      const pipelineAmount = submitPipeline.trim() ? Number(submitPipeline) : Number(data?.pipeline ?? 0);
+      const res = await fetch('/api/forecast/submit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({
+          weekOf: period,
+          commitAmount,
+          bestCaseAmount,
+          pipelineAmount,
+          notes: submitNotes.trim() || null,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof body?.error === 'string' ? body.error : 'Failed to submit forecast');
+      return body as ForecastSubmissionEntry;
+    },
+    onSuccess: (created) => {
+      setSubmissions((prev) => [created, ...prev]);
+      setSubmitNotes('');
+      notify.success('Forecast submitted and recorded in audit history');
+    },
+    onError: (err: unknown) => {
+      notify.error(err instanceof Error ? err.message : 'Failed to submit forecast');
+    },
   });
 
   return (
@@ -309,6 +385,115 @@ export default function ForecastPage() {
           ) : null}
         </CRMCard>
       )}
+
+      {accessToken ? (
+        <CRMCard
+          className="mt-10"
+          title="Submit forecast & audit history"
+          description="Record an auditable commit snapshot for this period. Blank numeric fields default to the live CRM totals above."
+        >
+          <form
+            className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              submitMutation.mutate();
+            }}
+          >
+            <label className="text-xs text-on-surface-variant">
+              Commit ($)
+              <input
+                type="number"
+                min={0}
+                step="any"
+                value={submitCommit}
+                onChange={(e) => setSubmitCommit(e.target.value)}
+                placeholder={String(Math.round(data?.committed ?? 0))}
+                className="mt-1 w-full rounded border border-outline-variant bg-surface px-2.5 py-1.5 text-sm text-on-surface"
+              />
+            </label>
+            <label className="text-xs text-on-surface-variant">
+              Best case ($)
+              <input
+                type="number"
+                min={0}
+                step="any"
+                value={submitBestCase}
+                onChange={(e) => setSubmitBestCase(e.target.value)}
+                placeholder={String(Math.round(data?.weighted ?? 0))}
+                className="mt-1 w-full rounded border border-outline-variant bg-surface px-2.5 py-1.5 text-sm text-on-surface"
+              />
+            </label>
+            <label className="text-xs text-on-surface-variant">
+              Pipeline ($)
+              <input
+                type="number"
+                min={0}
+                step="any"
+                value={submitPipeline}
+                onChange={(e) => setSubmitPipeline(e.target.value)}
+                placeholder={String(Math.round(data?.pipeline ?? 0))}
+                className="mt-1 w-full rounded border border-outline-variant bg-surface px-2.5 py-1.5 text-sm text-on-surface"
+              />
+            </label>
+            <label className="text-xs text-on-surface-variant">
+              Commentary
+              <input
+                type="text"
+                value={submitNotes}
+                onChange={(e) => setSubmitNotes(e.target.value)}
+                placeholder="Key upside / risk notes"
+                className="mt-1 w-full rounded border border-outline-variant bg-surface px-2.5 py-1.5 text-sm text-on-surface"
+              />
+            </label>
+            <div className="sm:col-span-4 flex justify-end">
+              <button
+                type="submit"
+                disabled={submitMutation.isPending}
+                className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {submitMutation.isPending ? 'Submitting…' : 'Submit Forecast'}
+              </button>
+            </div>
+          </form>
+
+          {historyLoading ? (
+            <div className="mt-4 h-24 animate-pulse rounded-xl bg-surface-container-high" />
+          ) : historyError ? (
+            <p className="mt-4 text-sm text-warning">{historyError}</p>
+          ) : submissions.length === 0 ? (
+            <p className="mt-4 text-sm text-on-surface-variant">No forecast submissions recorded for this period yet.</p>
+          ) : (
+            <CRMTableShell className="mt-4">
+              <table className="w-full text-sm">
+                <thead className="border-b border-outline-variant bg-surface-container-low">
+                  <tr>
+                    <th className="px-4 py-2.5 text-start font-medium text-on-surface-variant">Period</th>
+                    <th className="px-4 py-2.5 text-end font-medium text-on-surface-variant">Commit</th>
+                    <th className="px-4 py-2.5 text-end font-medium text-on-surface-variant">Best Case</th>
+                    <th className="px-4 py-2.5 text-end font-medium text-on-surface-variant">Pipeline</th>
+                    <th className="px-4 py-2.5 text-start font-medium text-on-surface-variant">Notes</th>
+                    <th className="px-4 py-2.5 text-end font-medium text-on-surface-variant">Submitted</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-outline-variant">
+                  {submissions.map((s) => (
+                    <tr key={s.id} className="hover:bg-surface-container-low">
+                      <td className="px-4 py-2.5 font-medium text-on-surface">{s.weekOf}</td>
+                      <td className="px-4 py-2.5 text-end text-on-surface">{fmt(s.commit)}</td>
+                      <td className="px-4 py-2.5 text-end text-on-surface">{fmt(s.bestCase)}</td>
+                      <td className="px-4 py-2.5 text-end text-on-surface">{fmt(s.pipeline)}</td>
+                      <td className="px-4 py-2.5 text-on-surface-variant">{s.notes ?? '—'}</td>
+                      <td className="px-4 py-2.5 text-end text-xs text-on-surface-variant">
+                        {s.submittedAt ? new Date(s.submittedAt).toLocaleString() : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </CRMTableShell>
+          )}
+        </CRMCard>
+      ) : null}
 
       <AnalyticsForecastSection />
     </CRMModuleShell>

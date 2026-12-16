@@ -12,8 +12,11 @@
  * conversion work.
  */
 import { describe, expect, it } from 'vitest';
-import { buildContext, VERIFIED_TENANT_HEADER } from '../graphql/context.js';
-import { VERIFIED_USER_HEADER } from '@nexus/service-utils';
+import {
+  buildContext,
+  VERIFIED_TENANT_HEADER,
+  VERIFIED_USER_HEADER,
+} from '../graphql/context.js';
 
 const create = () => buildContext({} as any);
 
@@ -25,9 +28,9 @@ describe('workflow-service GraphQL context', () => {
     await expect(create()({ request })).rejects.toThrow(/no verified tenant/);
   });
 
-  it('requires a verified user even when the tenant has been verified', async () => {
+  it('refuses a request whose user the server did not verify', async () => {
     const request = new Request('http://workflow/graphql', {
-      headers: { 'x-user-id': 'user-b', [VERIFIED_TENANT_HEADER]: 'tenant-a' },
+      headers: { [VERIFIED_TENANT_HEADER]: 'tenant-a', 'x-user-id': 'spoofed-user' },
     });
     await expect(create()({ request })).rejects.toThrow(/no verified user/);
   });
@@ -35,8 +38,10 @@ describe('workflow-service GraphQL context', () => {
   it('uses the server-verified tenant and user and ignores caller headers', async () => {
     const request = new Request('http://workflow/graphql', {
       headers: {
-        'x-tenant-id': 'tenant-b', 'x-user-id': 'user-b',
-        [VERIFIED_TENANT_HEADER]: 'tenant-a', [VERIFIED_USER_HEADER]: 'user-a',
+        'x-tenant-id': 'tenant-b',
+        'x-user-id': 'spoofed-user',
+        [VERIFIED_TENANT_HEADER]: 'tenant-a',
+        [VERIFIED_USER_HEADER]: 'user-a',
       },
     });
     const ctx = await create()({ request });

@@ -125,23 +125,37 @@ function decodeSegment<T>(segment: string): T {
   return JSON.parse(Buffer.from(segment, 'base64url').toString('utf8')) as T;
 }
 
-/** The configured mesh keyset URL, or empty when unset. */
+/** The configured mesh keyset URL or file path, or empty when unset. */
 export function meshKeysetUrl(): string {
   return (process.env.MESH_JWKS_URL ?? '').trim();
 }
 
+/** Local mounted JWKS file path (preferred over HTTP hop inside single-host/VPC stacks). */
+export function meshKeysetFile(): string {
+  return (process.env.MESH_JWKS_FILE ?? '').trim();
+}
+
 /**
- * Resolve the issuer's public key. An unconfigured keyset refuses here, before
- * any network call, so a deployment that forgot the variable fails with a named
- * code instead of a timeout.
+ * Resolve the issuer's public key. Checks a mounted local `MESH_JWKS_FILE` (or
+ * `file://` `MESH_JWKS_URL`) first, then falls back to HTTP `MESH_JWKS_URL`.
+ * An unconfigured keyset refuses here before any network call.
  */
 async function defaultResolveKey(token: string): Promise<string> {
+  const localFile = meshKeysetFile();
+  if (localFile) {
+    const { resolveLocalJwksPublicKey } = await import('./mesh-minter.js');
+    return resolveLocalJwksPublicKey(localFile, token);
+  }
   const url = meshKeysetUrl();
   if (!url) {
     throw new MeshCapabilityError(
       'MESH_KEY_UNCONFIGURED',
-      'MESH_JWKS_URL is not set. A capability token cannot be verified without the mesh keyset, and the shared service token is not accepted in its place.'
+      'MESH_JWKS_FILE / MESH_JWKS_URL is not set. A capability token cannot be verified without the mesh keyset, and the shared service token is not accepted in its place.'
     );
+  }
+  if (url.startsWith('file://')) {
+    const { resolveLocalJwksPublicKey } = await import('./mesh-minter.js');
+    return resolveLocalJwksPublicKey(url, token);
   }
   try {
     return await resolveJwksPublicKey(url, token);

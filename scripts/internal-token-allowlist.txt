@@ -33,7 +33,6 @@ services/integration-service/src/services/finance-gateway.ts | sends the header 
 services/integration-service/src/services/geocoding.service.ts | sends the header to another service
 services/planning-service/src/lib/org-subtree.ts | sends the header to another service
 services/planning-service/src/routes/forecast-override.routes.ts | route gate; converts to verifyInternalServiceToken()
-services/planning-service/src/services/forecast-hierarchy.service.ts | sends the header to another service
 services/planning-service/src/services/quotas.service.ts | sends the header to another service
 services/portal-service/src/routes/portal.routes.ts | route gate; converts to verifyInternalServiceToken()
 services/portal-service/src/services/portal-account.service.ts | sends the header to another service

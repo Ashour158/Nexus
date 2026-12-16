@@ -128,12 +128,14 @@ prepare_database nexus_verify_portal portal-service >/dev/null
 prepare_database nexus_verify_chatbot chatbot-service >/dev/null
 prepare_database nexus_verify_comm comm-service >/dev/null
 
-run_suite portal-service nexus_verify_portal \
-  NEXUS_TEST_PORTAL_APP_DATABASE_URL NEXUS_TEST_PORTAL_OWNER_DATABASE_URL
-run_suite chatbot-service nexus_verify_chatbot \
-  NEXUS_TEST_CHATBOT_APP_DATABASE_URL NEXUS_TEST_CHATBOT_OWNER_DATABASE_URL
-run_suite comm-service nexus_verify_comm \
-  NEXUS_TEST_COMM_APP_DATABASE_URL NEXUS_TEST_COMM_OWNER_DATABASE_URL
+# Every suite reads the same canonical pair, the one the Tenant suites job exports:
+# NEXUS_TEST_ISOLATION_APP_DATABASE_URL for the app role and NEXUS_TEST_ISOLATION_DATABASE_URL
+# for the owner. Per-service names were four idiosyncratic spellings of one idea, and a suite
+# that reads the wrong one skips instead of failing.
+for pair in "portal-service nexus_verify_portal" "chatbot-service nexus_verify_chatbot" "comm-service nexus_verify_comm"; do
+  set -- $pair
+  run_suite "$1" "$2" NEXUS_TEST_ISOLATION_APP_DATABASE_URL NEXUS_TEST_ISOLATION_DATABASE_URL
+done
 
 say "summary"
 overall=0

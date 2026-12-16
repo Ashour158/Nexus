@@ -11,18 +11,19 @@
 
 
 # batch two, returned: their suites skip in the matrix job
-#   activities-service: its isolation suite reads ACTIVITIES_TEST_ISOLATION_DATABASE_URL,
-#     the job exports NEXUS_TEST_ISOLATION_DATABASE_URL - a name, not a database, away
-#   reporting-service: its live-db suite reads CRM_REPORTING_TEST_URL, same gap
-#   portal-service, chatbot-service: same name gap for the public-surface suites, plus
-#     integration suites that need a running service
+#   portal-service, chatbot-service: their public-surface suites now read the canonical pair,
+#     but their integration suites still need a running service and no job provides one
 #   incentive-service, knowledge-service: integration suites that need a running service
-activities-service
-reporting-service
 portal-service
 chatbot-service
 incentive-service
 knowledge-service
+#   activities-service: its isolation suite now runs; its pool-pressure suite needs a URL with
+#     the pool pinned (?connection_limit=5&pool_timeout=10), which the job does not export
+#   reporting-service: its isolation suite now runs; its perf suite (100000 deals, 300000
+#     activities) is gated on a benchmark URL and skips in any per-PR run
+activities-service
+reporting-service
 
 # batch three (three migrations)
 billing-service

@@ -78,9 +78,9 @@ check_sweeps() {
   done <<'SWEEPS'
 billing-service|Subscription renewal/dunning poller started (tenant walk via nexus_active_tenants)|Subscription poller failed to start; continuing without renewals/dunning|any
 blueprint-service|Blueprint SLA poller started (tenant walk via nexus_active_tenants)|Blueprint SLA poller NOT started: no cross-tenant access|any
-comm-service|comm-service sequence poller running|Sequence poller start failed; continuing
-approval-service|approval escalation worker started (sweeper role verified)|Escalation worker NOT started: no cross-tenant access
-cadence-service|cadence step runner started (sweeper role verified)|cadence step runner NOT started: no cross-tenant access
+comm-service|comm-service sequence poller running|Sequence poller start failed; continuing|any
+approval-service|approval escalation worker started (tenant walk)|Escalation worker NOT started: no cross-tenant access|any
+cadence-service|cadence step runner started (tenant walk via nexus_active_tenants)|cadence step runner NOT started: no cross-tenant access|any
 ticket-service|SLA breach poller started (tenant enumeration verified)|SLA breach poller NOT started: nexus_active_tenants('Ticket') is not callable|any
 SWEEPS
   return "$rc"

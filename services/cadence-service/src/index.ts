@@ -35,8 +35,8 @@ const cadences = createCadencesService(prisma);
 const enrollments = createEnrollmentsService(prisma, producer);
 //
 // The step runner is the service's only cross-tenant worker: it has to find the
-// executions that are due before it can scope any of them, so it connects as
-// nexus_sweeper and refuses to start without SWEEPER_DATABASE_URL.
+// executions that are due before it can scope any of them, so it asks
+// nexus_active_tenants('StepExecution') and then binds each tenant it names.
 //
 // It is optional here, exactly as blueprint's SLA poller and comm's pollers are: a
 // service that cannot build its sweeper client still serves HTTP, and crashing
@@ -47,11 +47,11 @@ let stopStepRunner: (() => Promise<void> | void) | null = null;
 try {
   const started = await startStepRunner(prisma, producer, app.log);
   stopStepRunner = started.stop;
-  app.log.info('cadence step runner started (sweeper role verified)');
+  app.log.info('cadence step runner started (tenant walk via nexus_active_tenants)');
 } catch (err) {
   app.log.error(
     { err },
-    'cadence step runner NOT started: no cross-tenant access. Due steps will not advance and enrollments will stall until SWEEPER_DATABASE_URL is set for this service.'
+    'cadence step runner NOT started: it could not enumerate the tenants with due executions. Due steps will not advance and enrollments will stall until this is fixed.'
   );
 }
 

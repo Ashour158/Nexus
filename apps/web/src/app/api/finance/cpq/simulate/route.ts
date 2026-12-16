@@ -1,0 +1,25 @@
+import { NextRequest, NextResponse } from 'next/server';
+
+const FINANCE_URL = `${process.env.FINANCE_SERVICE_URL ?? 'http://finance-service:3002'}/api/v1`;
+
+export async function POST(req: NextRequest) {
+  const auth = req.headers.get('authorization');
+  if (!auth) {
+    return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+  }
+  const body = await req.json().catch(() => ({}));
+  try {
+    const res = await fetch(`${FINANCE_URL}/cpq/simulate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: auth },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({ success: false, error: 'Invalid upstream response' }));
+    return NextResponse.json(data, { status: res.status });
+  } catch (err) {
+    return NextResponse.json(
+      { success: false, error: err instanceof Error ? err.message : 'Finance service unreachable' },
+      { status: 502 }
+    );
+  }
+}

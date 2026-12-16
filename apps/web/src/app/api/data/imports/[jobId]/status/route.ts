@@ -14,7 +14,8 @@ function sseResponse(payload: unknown): Response {
   });
 }
 
-export async function GET(req: NextRequest, { params }: { params: { jobId: string } }) {
+export async function GET(req: NextRequest, { params: pendingParams }: { params: Promise<{ jobId: string }> }) {
+  const params = await pendingParams;
   // A CRM import has already finished by the time the client subscribes, so
   // emit the terminal event straight away instead of proxying a job id the
   // data-service has never seen.

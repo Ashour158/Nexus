@@ -62,7 +62,7 @@ async function renderPortal(overrides: Record<string, unknown> = {}) {
     'fetch',
     vi.fn(async () => ({ ok: true, status: 200, json: async () => context }))
   );
-  const ui = await PortalPage({ params: { token: 'test-token' } });
+  const ui = await PortalPage({ params: Promise.resolve({ token: 'test-token' }) });
   return render(ui);
 }
 

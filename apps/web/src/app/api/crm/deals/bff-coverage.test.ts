@@ -15,7 +15,6 @@ const SRC = path.resolve(process.cwd(), 'src');
 
 const SURFACES = [
   'components/crm/DealRoomPanel.tsx',
-  'components/crm/StakeholderOrgChart.tsx',
   'app/(dashboard)/deals/[id]/page.tsx',
   'app/(dashboard)/settings/setup/page.tsx',
 ];

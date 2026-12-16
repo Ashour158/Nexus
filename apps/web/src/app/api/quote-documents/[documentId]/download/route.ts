@@ -3,7 +3,8 @@ import { DEV_PREVIEW_ENABLED, apiError, getDevPreviewState } from '@/lib/server/
 
 const FINANCE_URL = `${process.env.FINANCE_SERVICE_URL ?? 'http://finance-service:3002'}/api/v1`;
 
-export async function GET(req: NextRequest, { params }: { params: { documentId: string } }) {
+export async function GET(req: NextRequest, { params: pendingParams }: { params: Promise<{ documentId: string }> }) {
+  const params = await pendingParams;
   const auth = req.headers.get('authorization');
   if (!auth && !DEV_PREVIEW_ENABLED) return NextResponse.json(apiError('Unauthorized'), { status: 401 });
 

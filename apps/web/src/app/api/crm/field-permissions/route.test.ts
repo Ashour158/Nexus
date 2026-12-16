@@ -82,7 +82,7 @@ describe('/api/crm/field-permissions', () => {
   it('soft-deletes one grant by id', async () => {
     fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ success: true, data: { id: 'fp-1' } }) });
 
-    const res = await DELETE(req('/api/crm/field-permissions/fp-1', { method: 'DELETE' }), { params: { id: 'fp-1' } });
+    const res = await DELETE(req('/api/crm/field-permissions/fp-1', { method: 'DELETE' }), { params: Promise.resolve({ id: 'fp-1' }) });
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
 
     expect(url).toBe(`${CRM}/api/v1/field-permissions/fp-1`);

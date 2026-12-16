@@ -35,7 +35,7 @@ describe('360 quote tab BFF routes', () => {
     const route = await import('./accounts/[id]/quotes/route');
 
     const response = await route.GET(request('/api/accounts/acct-1/quotes?page=2&limit=5'), {
-      params: { id: 'acct-1' },
+      params: Promise.resolve({ id: 'acct-1' }),
     });
 
     expect(response.status).toBe(200);
@@ -50,7 +50,7 @@ describe('360 quote tab BFF routes', () => {
     const route = await import('./contacts/[id]/quotes/route');
 
     const response = await route.GET(request('/api/contacts/contact-1/quotes?limit=10'), {
-      params: { id: 'contact-1' },
+      params: Promise.resolve({ id: 'contact-1' }),
     });
 
     expect(response.status).toBe(200);
@@ -65,7 +65,7 @@ describe('360 quote tab BFF routes', () => {
     const route = await import('./deals/[[...path]]/route');
 
     const response = await route.GET(request('/api/deals/deal-1/quotes?limit=10'), {
-      params: { path: ['deal-1', 'quotes'] },
+      params: Promise.resolve({ path: ['deal-1', 'quotes'] }),
     });
 
     expect(response.status).toBe(200);

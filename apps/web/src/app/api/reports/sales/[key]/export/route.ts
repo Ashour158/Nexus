@@ -3,7 +3,8 @@ import { NextRequest, NextResponse } from 'next/server';
 const R = process.env.REPORTING_SERVICE_URL;
 
 /** Streams a CSV or XLSX export from the reporting service, unchanged. */
-export async function GET(req: NextRequest, { params }: { params: { key: string } }) {
+export async function GET(req: NextRequest, { params: pendingParams }: { params: Promise<{ key: string }> }) {
+  const params = await pendingParams;
   if (!R) {
     return NextResponse.json(
       { error: 'SERVICE_UNAVAILABLE', message: 'Reporting service is not configured.' },

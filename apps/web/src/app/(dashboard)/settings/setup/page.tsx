@@ -1,12 +1,13 @@
 'use client';
 
+import Link from 'next/link';
+
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { CheckCircle2, Layers, ListChecks, Loader2, Sparkles } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth.store';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/EmptyState';
-import { ErrorState } from '@/components/ui/error-state';
 import { PermissionDenied } from '@/components/ui/permission-denied';
 
 /**
@@ -96,10 +97,10 @@ export default function SetupPage() {
 
   if (templatesQuery.isError) {
     return (
-      <ErrorState
+      <EmptyState
         title="Setup templates could not be loaded"
         description={(templatesQuery.error as Error).message}
-        onRetry={() => void templatesQuery.refetch()}
+        cta={{ label: 'Retry', onClick: () => void templatesQuery.refetch() }}
       />
     );
   }
@@ -236,12 +237,12 @@ export default function SetupPage() {
               </li>
             ))}
           </ul>
-          <a
+          <Link
             href="/deals"
             className="mt-4 inline-block text-sm font-semibold text-primary underline-offset-4 hover:underline"
           >
             Open the pipeline
-          </a>
+          </Link>
         </section>
       ) : null}
     </main>

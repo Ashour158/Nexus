@@ -20,7 +20,8 @@ function forwardHeaders(req: NextRequest): HeadersInit {
   };
 }
 
-export async function GET(req: NextRequest, { params }: { params: { dealId: string } }) {
+export async function GET(req: NextRequest, { params: pendingParams }: { params: Promise<{ dealId: string }> }) {
+  const params = await pendingParams;
   const res = await fetch(`${CRM_SERVICE}/api/v1/deals/${params.dealId}/room`, {
     headers: forwardHeaders(req),
     cache: 'no-store',
@@ -29,7 +30,8 @@ export async function GET(req: NextRequest, { params }: { params: { dealId: stri
   return NextResponse.json(data, { status: res.status });
 }
 
-export async function PATCH(req: NextRequest, { params }: { params: { dealId: string } }) {
+export async function PATCH(req: NextRequest, { params: pendingParams }: { params: Promise<{ dealId: string }> }) {
+  const params = await pendingParams;
   const body = await req.json();
   const res = await fetch(`${CRM_SERVICE}/api/v1/deals/${params.dealId}/room`, {
     method: 'PATCH',

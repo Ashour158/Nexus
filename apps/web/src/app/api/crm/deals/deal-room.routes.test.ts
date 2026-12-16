@@ -106,12 +106,12 @@ describe('deal room BFF routes', () => {
         method: 'POST',
         body: { contactId: 'contact-9', role: 'Champion', influence: 80, sentiment: 'Positive' },
       }),
-      { params: { dealId: 'deal-1' } }
+      { params: Promise.resolve({ dealId: 'deal-1' }) }
     );
     expect(created.status).toBe(201);
 
     const listed = await route.GET(req('/api/crm/deals/deal-1/stakeholders'), {
-      params: { dealId: 'deal-1' },
+      params: Promise.resolve({ dealId: 'deal-1' }),
     });
     const payload = (await listed.json()) as { data: Array<Record<string, unknown>> };
 
@@ -139,11 +139,11 @@ describe('deal room BFF routes', () => {
         method: 'POST',
         body: { title: 'Send security questionnaire', owner: 'buyer', dueDate: '2026-12-18' },
       }),
-      { params: { dealId: 'deal-2' } }
+      { params: Promise.resolve({ dealId: 'deal-2' }) }
     );
     expect(added.status).toBe(201);
 
-    const read = await room.GET(req('/api/crm/deals/deal-2/room'), { params: { dealId: 'deal-2' } });
+    const read = await room.GET(req('/api/crm/deals/deal-2/room'), { params: Promise.resolve({ dealId: 'deal-2' }) });
     const payload = (await read.json()) as { data: { items: Array<Record<string, unknown>> } };
     expect(payload.data.items).toHaveLength(1);
     expect(payload.data.items[0]).toMatchObject({
@@ -165,7 +165,7 @@ describe('deal room BFF routes', () => {
         method: 'POST',
         body: { title: 'Legal review', owner: 'rep' },
       }),
-      { params: { dealId: 'deal-3' } }
+      { params: Promise.resolve({ dealId: 'deal-3' }) }
     );
     const created = (await added.json()) as { data: { id: string } };
 
@@ -174,7 +174,7 @@ describe('deal room BFF routes', () => {
         method: 'PATCH',
         body: { completedAt: '2026-12-11T09:00:00.000Z' },
       }),
-      { params: { dealId: 'deal-3', id: created.data.id } }
+      { params: Promise.resolve({ dealId: 'deal-3', id: created.data.id }) }
     );
 
     expect(patched.status).toBe(200);
@@ -186,7 +186,7 @@ describe('deal room BFF routes', () => {
     vi.stubGlobal('fetch', crmSimulator(emptyStore()));
     const room = await import('./[dealId]/room/route');
 
-    const res = await room.GET(req('/api/crm/deals/unknown/room'), { params: { dealId: 'unknown' } });
+    const res = await room.GET(req('/api/crm/deals/unknown/room'), { params: Promise.resolve({ dealId: 'unknown' }) });
     expect(res.status).toBe(404);
   });
 
@@ -196,7 +196,7 @@ describe('deal room BFF routes', () => {
     vi.stubGlobal('fetch', fetchMock);
     const route = await import('./[dealId]/room/route');
 
-    await route.GET(req('/api/crm/deals/deal-4/room'), { params: { dealId: 'deal-4' } });
+    await route.GET(req('/api/crm/deals/deal-4/room'), { params: Promise.resolve({ dealId: 'deal-4' }) });
 
     const init = fetchMock.mock.calls[0][1] as RequestInit;
     expect(init.headers).toMatchObject({

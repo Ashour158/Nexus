@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 
 const PLANNING_SERVICE = process.env.PLANNING_SERVICE_URL || 'http://localhost:3020';
 
-export async function DELETE(req: NextRequest, { params }: { params: { id: string } }) {
+export async function DELETE(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   const auth = req.headers.get('authorization');
   const tenantId = req.headers.get('x-tenant-id') || 'default';
   if (!auth) {

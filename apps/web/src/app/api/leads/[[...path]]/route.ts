@@ -13,14 +13,14 @@ const CRM_URL = process.env.CRM_SERVICE_URL
   ? `${process.env.CRM_SERVICE_URL}/api/v1`
   : process.env.NEXT_PUBLIC_CRM_URL ?? 'http://localhost:3001/api/v1';
 
-type RouteContext = { params: { path?: string[] } };
+type RouteContext = { params: Promise<{ path?: string[] }> };
 type LeadPatch = Record<string, unknown>;
 type PreviewRecord = Record<string, unknown> & {
   customFields?: Record<string, unknown>;
   updatedAt?: string;
 };
 
-function normalizePath(params: RouteContext['params']) {
+function normalizePath(params: Awaited<RouteContext['params']>) {
   return params.path ?? [];
 }
 
@@ -49,7 +49,8 @@ function pushCustomItem(record: PreviewRecord, key: string, item: Record<string,
   record.updatedAt = new Date().toISOString();
 }
 
-async function proxy(req: NextRequest, { params }: RouteContext, method: string) {
+async function proxy(req: NextRequest, { params: pendingParams }: RouteContext, method: string) {
+  const params = await pendingParams;
   const auth = req.headers.get('authorization');
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
@@ -483,7 +484,7 @@ function leadAiPrediction(id: string) {
 }
 
 async function handleDev(req: NextRequest, ctx: RouteContext, method: string) {
-  const path = normalizePath(ctx.params);
+  const path = normalizePath(await ctx.params);
   const [id, action] = path;
 
   if (method === 'GET' && path.length === 0) return listLeads(req);

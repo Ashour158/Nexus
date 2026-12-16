@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 
 const CRM_SERVICE = process.env.CRM_SERVICE_URL || 'http://localhost:3001';
 
-export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
+export async function PATCH(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   const tenantId = req.headers.get('x-tenant-id') || 'default';
   const authorization = req.headers.get('authorization') ?? '';
   const body = await req.json();

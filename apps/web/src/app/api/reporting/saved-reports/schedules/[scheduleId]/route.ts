@@ -4,8 +4,9 @@ const R = process.env.REPORTING_SERVICE_URL || 'http://localhost:3021';
 
 export async function DELETE(
   req: NextRequest,
-  { params }: { params: { scheduleId: string } }
+  { params: pendingParams }: { params: Promise<{ scheduleId: string }> }
 ) {
+  const params = await pendingParams;
   const res = await fetch(`${R}/api/v1/saved-reports/schedules/${params.scheduleId}`, {
     method: 'DELETE',
     headers: {

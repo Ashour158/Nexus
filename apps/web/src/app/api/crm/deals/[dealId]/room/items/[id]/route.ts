@@ -12,8 +12,9 @@ function forwardHeaders(req: NextRequest): HeadersInit {
 /** Ticks a mutual action item off (or reopens it) by setting completedAt. */
 export async function PATCH(
   req: NextRequest,
-  { params }: { params: { dealId: string; id: string } }
+  { params: pendingParams }: { params: Promise<{ dealId: string; id: string }> }
 ) {
+  const params = await pendingParams;
   const body = await req.json();
   const res = await fetch(
     `${CRM_SERVICE}/api/v1/deals/${params.dealId}/room/items/${params.id}`,
@@ -29,8 +30,9 @@ export async function PATCH(
 
 export async function DELETE(
   req: NextRequest,
-  { params }: { params: { dealId: string; id: string } }
+  { params: pendingParams }: { params: Promise<{ dealId: string; id: string }> }
 ) {
+  const params = await pendingParams;
   const res = await fetch(
     `${CRM_SERVICE}/api/v1/deals/${params.dealId}/room/items/${params.id}`,
     { method: 'DELETE', headers: forwardHeaders(req) }

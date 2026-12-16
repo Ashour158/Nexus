@@ -20,11 +20,13 @@ function getValue(id: string) {
   return initial;
 }
 
-export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
+export async function GET(_req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   return NextResponse.json(getValue(params.id));
 }
 
-export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
+export async function PATCH(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   const body = (await req.json()) as { enabled?: boolean };
   const current = getValue(params.id);
   const next = { ...current, enabled: body.enabled ?? current.enabled };

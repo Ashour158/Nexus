@@ -9,16 +9,27 @@ import { ValidationError } from '@nexus/service-utils';
  * key, and which fields make up the payload a diff compares.
  */
 
-export type PromotableObjectType = 'customField' | 'validationRule' | 'pageLayout' | 'layoutRule';
+export type PromotableObjectType =
+  | 'customField'
+  | 'validationRule'
+  | 'pageLayout'
+  | 'layoutRule'
+  | 'customModule'
+  | 'globalSet'
+  | 'relatedList';
 
 export interface ObjectAdapter {
   readonly type: PromotableObjectType;
   /** Prisma delegate name on the client, e.g. `customFieldDefinition`. */
   readonly model: string;
-  /** Fields that identify the object; must match a unique index in the schema. */
+  /** Fields that identify the object; uniquely scopes the row within a tenant. */
   readonly keyFields: readonly string[];
-  /** Prisma's name for the compound unique index (tenantId + keyFields). */
-  readonly compoundKey: string;
+  /**
+   * Prisma's generated name for the compound unique index (`tenantId` + `keyFields`),
+   * when one exists in the schema. Adapters without a compound unique index fall back
+   * to natural-key `findFirst` → `update`/`create`.
+   */
+  readonly compoundKey?: string;
   /** Fields a promotion writes and a diff compares. */
   readonly payloadFields: readonly string[];
 }
@@ -54,6 +65,29 @@ export const OBJECT_ADAPTERS: Record<PromotableObjectType, ObjectAdapter> = {
     keyFields: ['layoutId', 'name'],
     compoundKey: 'tenantId_layoutId_name',
     payloadFields: ['layoutId', 'name', 'triggerField', 'operator', 'triggerValue', 'actions', 'position', 'isActive'],
+  },
+  customModule: {
+    type: 'customModule',
+    model: 'customModule',
+    keyFields: ['apiName'],
+    compoundKey: 'tenantId_apiName',
+    payloadFields: ['apiName', 'label', 'pluralLabel', 'description', 'icon', 'isActive'],
+  },
+  globalSet: {
+    type: 'globalSet',
+    model: 'globalPicklistSet',
+    keyFields: ['name'],
+    compoundKey: 'tenantId_name',
+    payloadFields: ['name', 'options', 'isActive'],
+  },
+  relatedList: {
+    type: 'relatedList',
+    model: 'relatedListConfig',
+    keyFields: ['module', 'name'],
+    payloadFields: [
+      'module', 'name', 'relatedModule', 'displayFields', 'sortBy',
+      'visibleToProfiles', 'sortOrder', 'isActive',
+    ],
   },
 };
 

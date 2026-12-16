@@ -101,6 +101,7 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps): ReactEleme
   const t = useT();
   const pathname = usePathname() ?? '/';
   const toggle = useUiStore((s) => s.toggleSidebar);
+  const accessToken = useAuthStore((s) => s.accessToken);
   const displayName = useAuthStore((s) => s.displayName);
   const email = useAuthStore((s) => s.email);
   const tenantId = useAuthStore((s) => s.tenantId);
@@ -109,6 +110,61 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps): ReactEleme
   // Admin nav visibility must accept SUPER_ADMIN (and the `*` permission), not
   // just a literal 'admin' role — otherwise the super admin loses admin nav.
   const userIsAdmin = useAuthStore((s) => s.isAdmin)();
+
+  const [customModules, setCustomModules] = useState<
+    Array<{ id: string; apiName: string; pluralLabel: string; label: string }>
+  >([]);
+
+  useEffect(() => {
+    if (!accessToken) {
+      setCustomModules([]);
+      return;
+    }
+    const controller = new AbortController();
+    fetch('/bff/metadata/custom-modules', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        const list = Array.isArray(json?.data) ? json.data : Array.isArray(json) ? json : [];
+        const active = list.filter(
+          (m: Record<string, unknown>) =>
+            m && typeof m.apiName === 'string' && m.isActive !== false
+        );
+        setCustomModules(
+          active.map((m: Record<string, unknown>) => ({
+            id: String(m.id ?? m.apiName),
+            apiName: String(m.apiName),
+            label: String(m.label ?? m.apiName),
+            pluralLabel: String(m.pluralLabel ?? m.label ?? m.apiName),
+          }))
+        );
+      })
+      .catch(() => {
+        // Ignore abort / unauthenticated preview errors; static nav remains intact.
+      });
+    return () => controller.abort();
+  }, [accessToken]);
+
+  const navGroups: NavGroup[] =
+    customModules.length > 0
+      ? [
+          ...NAV_GROUPS.slice(0, -1),
+          {
+            id: 'custom-modules',
+            label: 'Custom Modules',
+            icon: Database,
+            items: customModules.map((mod) => ({
+              id: `custom-${mod.apiName}`,
+              href: `/modules/${mod.apiName}`,
+              label: mod.pluralLabel,
+              icon: Database,
+            })),
+          },
+          ...NAV_GROUPS.slice(-1),
+        ]
+      : NAV_GROUPS;
 
   const isActive = (href: string) =>
     pathname === href || (href !== '/' && pathname.startsWith(`${href}/`));
@@ -143,7 +199,7 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps): ReactEleme
   useEffect(() => {
     setExpandedGroups((prev) => {
       const next = { ...prev };
-      NAV_GROUPS.forEach((g) => {
+      navGroups.forEach((g) => {
         if (g.items.some((item) => isActive(item.href))) {
           next[g.label] = true;
         }
@@ -151,7 +207,7 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps): ReactEleme
       return next;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pathname]);
+  }, [pathname, customModules.length]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -213,7 +269,7 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps): ReactEleme
           className="flex-1 space-y-1 overflow-y-auto px-4 py-1"
           aria-label={t('shell.mainNavigation', undefined, 'Main navigation')}
         >
-          {NAV_GROUPS.map((group) => {
+          {navGroups.map((group) => {
             const GroupIcon = group.icon;
             const isExpanded = expandedGroups[group.label] ?? false;
 

@@ -185,6 +185,151 @@ export interface RequestPromotionInput {
   changeIds?: string[];
 }
 
+/**
+ * Extract field apiKeys referenced by a PageLayout's `sections` JSON.
+ * Handles both string entries (`"region_tier"`) and object entries (`{ apiKey: "region_tier" }` / `{ field: "region_tier" }`).
+ */
+function extractSectionFieldKeys(sections: unknown): Set<string> {
+  const keys = new Set<string>();
+  if (!Array.isArray(sections)) return keys;
+  for (const sec of sections) {
+    if (!sec || typeof sec !== 'object') continue;
+    const fields = (sec as Record<string, unknown>).fields;
+    if (!Array.isArray(fields)) continue;
+    for (const f of fields) {
+      if (typeof f === 'string' && f.trim()) {
+        keys.add(f.trim());
+      } else if (f && typeof f === 'object') {
+        const rec = f as Record<string, unknown>;
+        const candidate = rec.apiKey ?? rec.field ?? rec.name;
+        if (typeof candidate === 'string' && candidate.trim()) {
+          keys.add(candidate.trim());
+        }
+      }
+    }
+  }
+  return keys;
+}
+
+/**
+ * Layout-Breakage Guard (v2.0 Engine 1 / Day 5):
+ * Checks every `customField` deletion or deactivation (`isActive: false`) in a
+ * promotion against active `PageLayout` sections and active `LayoutRule` triggers/actions,
+ * taking into account any companion `pageLayout` or `layoutRule` updates/deletes
+ * included in the SAME promotion. Returns a list of human-readable breaking references.
+ */
+export async function checkLayoutBreakageGuard(
+  prisma: PromotionPrisma,
+  tenantId: string,
+  changes: Row[]
+): Promise<string[]> {
+  const removedFields: Array<{ entityType: string; apiKey: string }> = [];
+  for (const change of changes) {
+    if (String(change.objectType) !== 'customField') continue;
+    const op = String(change.operation);
+    const before = (change.before ?? null) as Row | null;
+    const after = (change.after ?? null) as Row | null;
+    const isDelete = op === 'delete';
+    const isDeactivate = op === 'update' && after?.isActive === false;
+    if (!isDelete && !isDeactivate) continue;
+
+    const source = (isDelete ? before : after ?? before) ?? {};
+    const entityType = typeof source.entityType === 'string' ? source.entityType.trim() : '';
+    const apiKey = typeof source.apiKey === 'string' ? source.apiKey.trim() : '';
+    if (entityType && apiKey) {
+      removedFields.push({ entityType: entityType.toLowerCase(), apiKey });
+    }
+  }
+
+  if (removedFields.length === 0) return [];
+
+  const pageLayoutDelegate = prisma.pageLayout as Delegate | undefined;
+  const layoutRuleDelegate = prisma.layoutRule as Delegate | undefined;
+  const existingLayouts = pageLayoutDelegate?.findMany
+    ? await pageLayoutDelegate.findMany({ where: { tenantId, isActive: true } })
+    : [];
+  const existingRules = layoutRuleDelegate?.findMany
+    ? await layoutRuleDelegate.findMany({ where: { tenantId, isActive: true } })
+    : [];
+
+  // Overlay companion pageLayout changes in this same promotion.
+  const layoutByKey = new Map<string, Row>();
+  for (const l of existingLayouts) {
+    const k = `${String(l.module ?? '').toLowerCase()}::${String(l.name ?? '')}`;
+    layoutByKey.set(k, l);
+  }
+  for (const change of changes) {
+    if (String(change.objectType) !== 'pageLayout') continue;
+    const op = String(change.operation);
+    const payload = ((op === 'delete' ? change.before : change.after ?? change.before) ?? {}) as Row;
+    const k = `${String(payload.module ?? '').toLowerCase()}::${String(payload.name ?? '')}`;
+    if (op === 'delete' || payload.isActive === false) {
+      layoutByKey.delete(k);
+    } else {
+      layoutByKey.set(k, { ...(layoutByKey.get(k) ?? {}), ...payload, isActive: true });
+    }
+  }
+
+  // Overlay companion layoutRule changes in this same promotion.
+  const ruleByKey = new Map<string, Row>();
+  for (const r of existingRules) {
+    const k = `${String(r.layoutId ?? '')}::${String(r.name ?? '')}`;
+    ruleByKey.set(k, r);
+  }
+  for (const change of changes) {
+    if (String(change.objectType) !== 'layoutRule') continue;
+    const op = String(change.operation);
+    const payload = ((op === 'delete' ? change.before : change.after ?? change.before) ?? {}) as Row;
+    const k = `${String(payload.layoutId ?? '')}::${String(payload.name ?? '')}`;
+    if (op === 'delete' || payload.isActive === false) {
+      ruleByKey.delete(k);
+    } else {
+      ruleByKey.set(k, { ...(ruleByKey.get(k) ?? {}), ...payload, isActive: true });
+    }
+  }
+
+  const layoutModuleById = new Map<string, string>();
+  for (const l of existingLayouts) {
+    if (typeof l.id === 'string') {
+      layoutModuleById.set(l.id, String(l.module ?? '').toLowerCase());
+    }
+  }
+
+  const violations: string[] = [];
+
+  for (const removed of removedFields) {
+    for (const layout of layoutByKey.values()) {
+      const mod = String(layout.module ?? '').toLowerCase();
+      if (mod !== removed.entityType) continue;
+      const fields = extractSectionFieldKeys(layout.sections);
+      if (fields.has(removed.apiKey)) {
+        violations.push(
+          `PageLayout "${String(layout.name ?? 'unnamed')}" (${mod}) still renders field "${removed.apiKey}"`
+        );
+      }
+    }
+
+    for (const rule of ruleByKey.values()) {
+      const layoutId = String(rule.layoutId ?? '');
+      const ruleModule = layoutModuleById.get(layoutId);
+      if (ruleModule && ruleModule !== removed.entityType) continue;
+
+      const triggerMatches = String(rule.triggerField ?? '') === removed.apiKey;
+      const actions = Array.isArray(rule.actions) ? rule.actions : [];
+      const actionMatches = actions.some(
+        (a) => a && typeof a === 'object' && String((a as Record<string, unknown>).target ?? '') === removed.apiKey
+      );
+      if (triggerMatches || actionMatches) {
+        violations.push(
+          `LayoutRule "${String(rule.name ?? 'unnamed')}" still references field "${removed.apiKey}"`
+        );
+      }
+    }
+  }
+
+  return violations;
+}
+
 export async function requestPromotion(prisma: PromotionPrisma, input: RequestPromotionInput): Promise<Row> {
   const source = await resolveEnv(prisma, input.tenantId, input.source);
   if (source.kind === 'production') {
@@ -203,6 +348,14 @@ export async function requestPromotion(prisma: PromotionPrisma, input: RequestPr
   const diff = await computeDiff(prisma, input.tenantId, changes);
   if (diff.every((d) => d.noop)) {
     throw new PromotionRefusedError('nothing to promote: every pending change is already what production holds');
+  }
+
+  const layoutBreakages = await checkLayoutBreakageGuard(prisma, input.tenantId, changes);
+  if (layoutBreakages.length > 0) {
+    throw new PromotionRefusedError(
+      `layout-breakage guard refused promotion: ${layoutBreakages.join('; ')}. Update or remove referencing layouts/rules in the same promotion.`,
+      { code: 'LAYOUT_BREAKAGE_GUARD', violations: layoutBreakages }
+    );
   }
 
   const promotion = await prisma.metadataPromotion.create({
@@ -298,13 +451,24 @@ async function applyEntry(
   const createData = { ...writable, tenantId } as Row;
   const updateData = { ...writable } as Row;
   delete updateData.tenantId;
-  await delegate.upsert({
-    // Prisma addresses a compound unique index by its generated name, which the
-    // registry carries next to the key fields.
-    where: { [adapter.compoundKey]: { ...key, tenantId } } as never,
-    create: createData as never,
-    update: updateData as never,
-  });
+
+  if (adapter.compoundKey) {
+    await delegate.upsert({
+      // Prisma addresses a compound unique index by its generated name, which the
+      // registry carries next to the key fields.
+      where: { [adapter.compoundKey]: { ...key, tenantId } } as never,
+      create: createData as never,
+      update: updateData as never,
+    });
+    return;
+  }
+
+  const existing = await delegate.findFirst({ where: { tenantId, ...key } });
+  if (existing && typeof existing.id === 'string') {
+    await delegate.update({ where: { id: existing.id }, data: updateData as never });
+  } else {
+    await delegate.create({ data: createData as never });
+  }
 }
 
 /** Apply an approved promotion to production, refusing if production drifted. */
@@ -341,6 +505,14 @@ export async function applyPromotion(
     throw new PromotionRefusedError(
       `production changed since this promotion was reviewed; refusing to apply over it: ${drifted.join(', ')}. ` +
         'Request a fresh promotion.'
+    );
+  }
+
+  const layoutBreakages = await checkLayoutBreakageGuard(prisma, tenantId, changes);
+  if (layoutBreakages.length > 0) {
+    throw new PromotionRefusedError(
+      `layout-breakage guard refused apply: ${layoutBreakages.join('; ')}.`,
+      { code: 'LAYOUT_BREAKAGE_GUARD', violations: layoutBreakages }
     );
   }
 

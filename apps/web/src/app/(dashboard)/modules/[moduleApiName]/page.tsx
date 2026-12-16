@@ -157,9 +157,18 @@ export default function ModuleRecordsPage() {
             <tbody className="divide-y divide-outline-variant">
               {rows.map((record) => (
                 <tr key={record.id} className="hover:bg-surface-container-low">
-                  {columns.map((f) => (
+                  {columns.map((f, idx) => (
                     <td key={f.id} className="px-4 py-3 text-on-surface">
-                      {formatCell(record.values[f.apiName])}
+                      {idx === 0 ? (
+                        <Link
+                          href={`/modules/${apiName}/${record.id}`}
+                          className="font-medium text-primary hover:underline"
+                        >
+                          {formatCell(record.values[f.apiName])}
+                        </Link>
+                      ) : (
+                        formatCell(record.values[f.apiName])
+                      )}
                     </td>
                   ))}
                   <td className="px-4 py-3 text-right">

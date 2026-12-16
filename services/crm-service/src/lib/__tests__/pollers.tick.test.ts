@@ -42,7 +42,7 @@ const failingRaw = () => {
   const queryRaw = vi.fn(() =>
     Promise.reject(new Error('nexus_active_tenants: table public.Deal does not exist'))
   );
-  return { queryRaw, rawPrisma: { $queryRaw: queryRaw } as never };
+  return { queryRaw, pinClient: { $queryRaw: queryRaw } as never };
 };
 
 const cases = [
@@ -53,8 +53,8 @@ const cases = [
 
 describe.each(cases)('%s poller: a tick whose cross-tenant read throws', (_name, start, tag) => {
   it('logs the failure, leaves the process alive, and the next tick still runs', async () => {
-    const { queryRaw, rawPrisma } = failingRaw();
-    const poller = start({} as never, {} as never, { intervalMs: 5, rawPrisma });
+    const { queryRaw, pinClient } = failingRaw();
+    const poller = start({} as never, {} as never, { intervalMs: 5, pinClient });
 
     await new Promise((resolve) => setTimeout(resolve, 100));
     poller.stop();

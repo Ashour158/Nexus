@@ -89,7 +89,7 @@ export async function buildServer(): Promise<{ app: FastifyInstance; prismaHealt
     const intervalRaw = optionalEnv('ROTTEN_DEALS_INTERVAL_MS', '');
     const intervalMs = intervalRaw ? Number(intervalRaw) : undefined;
     rottenDealsPoller = startRottenDealsPoller(scopedPrisma, producer, {
-      rawPrisma: prisma,
+      pinClient: prisma,
       intervalMs: intervalMs && Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : undefined,
     });
     app.log.info('Rotten-deals poller started');
@@ -105,7 +105,7 @@ export async function buildServer(): Promise<{ app: FastifyInstance; prismaHealt
     const aiIntervalMs = aiIntervalRaw ? Number(aiIntervalRaw) : undefined;
     if (aiIntervalMs !== 0) {
       aiScoringPoller = startAiScoringPoller(scopedPrisma, producer, {
-        rawPrisma: prisma,
+        pinClient: prisma,
         intervalMs:
           aiIntervalMs && Number.isFinite(aiIntervalMs) && aiIntervalMs > 0 ? aiIntervalMs : undefined,
       });
@@ -126,7 +126,7 @@ export async function buildServer(): Promise<{ app: FastifyInstance; prismaHealt
     const seStaleDays = seStaleRaw ? Number(seStaleRaw) : undefined;
     if (seIntervalMs !== 0) {
       staleEnrichmentPoller = startStaleEnrichmentPoller(scopedPrisma, producer, {
-        rawPrisma: prisma,
+        pinClient: prisma,
         intervalMs:
           seIntervalMs && Number.isFinite(seIntervalMs) && seIntervalMs > 0 ? seIntervalMs : undefined,
         staleDays:

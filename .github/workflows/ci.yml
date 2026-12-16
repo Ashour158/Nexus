@@ -103,6 +103,8 @@ jobs:
       # is the first day that has been true, so wiring it cannot turn main red.
       - name: Tenant binding gate
         run: pnpm tenant:check
+      - name: Internal service token guard
+        run: pnpm internal-token:check
       # The tenant-smoke harness. Eight cases that prove scripts/prod/tenant-smoke.sh
       # fails the way it is documented to fail and passes only when it should, against
       # a stub stack and a stub docker: no host, no database, no network. It needs

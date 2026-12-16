@@ -12,4 +12,3 @@
 # Format: <path> | <reason> | <slice that removes it>
 services/auth-service/src/routes/internal.routes.ts | its own fail-closed slice owns this file, and the conversion rides with the shared-verifier adoption for auth-service rather than inside a refactor of it | nexus-auth-internal-token-failclosed-93a0959.sh
 services/comm-service/src/lib/http.ts | comm-service is out of scope by instruction; reported as a defect, not fixed | not scheduled, parent owns the decision
-services/comm-service/src/routes/internal-outbox.routes.ts | comm-service is out of scope by instruction; reported as a defect, not fixed | not scheduled, parent owns the decision

@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { NexusError, ValidationError, runInTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
+import { NexusError, ValidationError, currentInternalServiceToken, runInTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 import { htmlToPdf } from '../services/pdf.service.js';
 import { renderQuoteHtml } from '../services/templates/quote.template.js';
 import { quoteToTemplateData } from './documents.routes.js';
@@ -95,7 +95,7 @@ export async function registerInternalDocumentRoutes(app: FastifyInstance): Prom
           `${financeBase}/api/v1/internal/revenue/quotes/${encodeURIComponent(params.data.quoteId)}`,
           {
             headers: {
-              'x-service-token': process.env.INTERNAL_SERVICE_TOKEN ?? '',
+              'x-service-token': currentInternalServiceToken(),
               'x-tenant-id': tenantId,
             },
           }

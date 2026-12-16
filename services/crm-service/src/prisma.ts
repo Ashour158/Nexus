@@ -55,6 +55,15 @@ export const MODEL_TOPIC_MAP: Record<string, string> = {
   CustomFieldDefinition: 'nexus.crm.custom-fields',
 };
 
+/**
+ * Static declaration of mutation-extension outbox events whose sole publisher
+ * is this Prisma extension rather than an explicit service-layer `.publish()`
+ * call (preventing duplicate events; see deals.service.ts and outbox-deal-topic.test.ts).
+ */
+export const OUTBOX_MUTATION_PUBLISHES = [
+  { topic: TOPICS.DEALS, eventType: 'deal.created' },
+] as const;
+
 export function getEventType(model: string, operation: string): string | null {
   const base = model.toLowerCase().replace(/definition$/, '');
   switch (operation) {

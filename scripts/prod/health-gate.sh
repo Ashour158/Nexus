@@ -125,7 +125,7 @@ if grep -qx 'blueprint-service' <<< "$expected"; then
   case "$BP" in
     "running healthy") ok "blueprint-service is healthy (deal stage validation depends on it)" ;;
     "running ")
-      if nexus_compose exec -T blueprint-service wget -qO- http://localhost:3013/health >/dev/null 2>&1; then
+      if nexus_compose exec -T blueprint-service wget -qO- http://127.0.0.1:3013/health >/dev/null 2>&1; then
         ok "blueprint-service answers /health (deal stage validation depends on it)"
       else
         fail "blueprint-service is running but does not answer /health. Every deal stage move validates against it: won/lost moves would be refused, and other moves refused unless a 45s cache knows the transition needs no blueprint."

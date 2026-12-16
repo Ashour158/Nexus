@@ -1,220 +1,89 @@
-# Nexus CRM Canonical Architecture
+# Nexus CRM Canonical Architecture (v2.0)
 
-Date: 2026-05-19
+**Version:** 2.0 (Updated 16 December 2026 — aligned with Blueprint v2.0 & Architecture Suite)  
+**Detailed Specifications:**
+- [Nexus CRM Blueprint v2.0](../nexus-crm-blueprint.md)
+- [System Architecture v2.0](./SYSTEM_ARCHITECTURE_V2.md) — 10 Bounded Contexts, DB Consolidation, REST/OpenAPI 3.1, Topology
+- [Domain Brains v2.0](./DOMAIN_BRAINS_V2.md) — `@nexus/domain-core`, Use Cases, 12 Deterministic Engines + Private-AI Autonomy Engine
+- [Wiring & Nervous System v2.0](./NERVOUS_SYSTEM_V2.md) — Transactional Outbox, Closed Events, Projections, WhatsApp WABA, MENA ERP Sync, Mesh D2
 
-## Principle
+---
 
-The UI is organized by user workflow. Business logic is organized by domain ownership.
+## Core Principle
 
-Frontend routes can remain feature-oriented because users think in screens: leads, contacts, accounts, deals, quotes, cadences, reports, settings. Backend logic must not be screen-oriented. It must live in use cases and engines that express the business action being performed.
+The UI is organized by user workflow. Business logic is organized by **bounded-context ownership** and **deterministic engines**.
 
-## Canonical Domains
+- **Single API Surface:** REST + generated, CI-diffed **OpenAPI 3.1** (`graphql-gateway` and `router-coprocessor` are retired).
+- **English-First Core:** Launch English-first with clean i18n boundaries; Arabic/RTL, Hijri, and Arabic linguistic normalization activate in Wave 4 (Post-Launch Internationalization).
+- **Zero-Trust Multi-Tenancy:** Every bounded context runs as non-owner `nexus_app` with PostgreSQL RLS enforced, and east-west calls authenticate via Mesh D2 signed tokens (`kid === iss`).
 
-### Identity Domain
+---
 
-Owns authentication, sessions, tenants, users, roles, permissions, SSO, MFA, profile, data ownership, and access policy.
+## The 10 Canonical Bounded Contexts (≤10 Databases)
 
-Current primary service:
+| # | Context | Owns | Absorbs from Legacy 37-Service Split |
+|---|---|---|---|
+| 1 | **`identity`** | Tenants, users, roles, sessions, SAML/OIDC SSO, SCIM, MFA, IP rules, scoped API keys, **per-tenant usage & entitlement metering** | `auth-service`, `@nexus/security`, metering from `billing-service` |
+| 2 | **`platform`** | Custom modules/fields, formulas, **rollup summary fields**, layouts, validation, sharing/FLS, Sandbox & Promotions (with layout-breakage guard), Setup Audit Trail, immutable audit log | `metadata-service`, `audit-consumer`, `@nexus/feature-flags` |
+| 3 | **`customer`** | Accounts, contacts, hierarchies, buying committees, activities, notes, **E.164 phone canonicalization & deduplication**, consent | `crm-service` (customer subset), `activities-service`, `notes-service` |
+| 4 | **`revenue`** | Leads, deals, pipelines, deal velocity/hygiene, CPQ waterfall, **tenant margin guardrails**, **credit holds**, **`LegalEntity`**, **milestones/PDC/WHT**, **co-terming/renewals**, **`TaxComplianceAdapter` (ZATCA/ETA/FTA)**, invoices, payments, commissions | `crm-service` (sales subset), `finance-service`, `incentive-service`, `billing-service` (subscriptions) — *retires `leads`/`deals`/`quotes`-service* |
+| 5 | **`automation`** | Workflows (18+ nodes), N-of-M approvals, blueprint stage gates, cadences, territories/routing, campaigns, SLA escalations | `workflow-service`, `approval-service`, `blueprint-service`, `cadence-service`, `territory-service`, `campaign-service` |
+| 6 | **`engagement`** | **WhatsApp Business operational engine (24h session window, HSM templates, opt-in ledger, auditable Quote→Approve→Pay)**, email sync, shared inbox, notifications, realtime sockets | `comm-service`, `email-sync-service`, `notification-service`, `realtime-service`, `chatbot-service` |
+| 7 | **`intelligence`** | ClickHouse tenant-guarded projections, report engine, executive KPIs, forecasts & submissions, quotas, Meilisearch (standard + custom objects), CSV/migration import & export | `analytics-service`, `reporting-service`, `planning-service`, `search-service`, `data-service` |
+| 8 | **`service`** | Tickets, SLAs, escalations, knowledge base, CSAT, token-pinned Customer Portal & Deal Rooms | `ticket-service`, `knowledge-service`, `portal-service` |
+| 9 | **`content`** | PDF documents, object storage, e-sign, **Object-Level Public REST API**, webhooks, **MENA ERP bi-directional sync** (Odoo, Qoyod, Daftra, Wafeq, Zoho Books, SAP B1, Dynamics BC) | `document-service`, `storage-service`, `integration-service` |
+| 10 | **`agents`** *(Wave 3)* | VPC-private LLM gateway, `VPC_ONLY_AI` hard policy, PII redaction proxy, RBAC/RLS tool registry, Per-Tenant Autonomy Matrix, `AgentActionLog` with 1-click undo | *(New)* |
 
-- `services/auth-service`
+---
 
-### Customer Domain
+## The 12+1 Canonical Engines
 
-Owns customer master data: accounts, contacts, companies, customer hierarchy, consent, customer documents, customer deduplication, customer field history, customer lifecycle and archival.
+Engines live as shared deterministic domain modules invoked by `@nexus/domain-core` use cases—never copied into routes and never bypassed by AI agents:
 
-Current implementation sources:
+1. **Validation & Field-Governance Engine** (`platform`) — validation rules, record locks, fail-closed sharing & FLS across standard + custom objects.
+2. **Legal Coding & Auto-Numbering Engine** (`platform`/`revenue`) — gap-free per-`LegalEntity` document/ICV sequences.
+3. **Formula, Rollup Summary & Promotion Engine** (`platform`) — synchronous formulas, Account/Deal rollup fields, Sandbox diffs with layout-breakage guards.
+4. **CPQ Pricing & Margin Guardrail Engine** (`revenue`) — Decimal.js 10-rule waterfall, tenant/category floor margins, live margin simulation.
+5. **Credit Limit & AR Aging Hold Engine** (`revenue`) — exposure math (`openAR + pendingOrders + quote`), overdue checks, Finance credit-hold routing.
+6. **Settlement, Milestone, PDC, WHT & Co-Terming Engine** (`revenue`) — installment schedules, wire proofs, post-dated cheque lifecycle, withholding tax, subscription proration & uplift renewals.
+7. **Multi-Entity & `TaxComplianceAdapter` Engine** (`revenue`) — `LegalEntity` ledger + pluggable ZATCA Phase 2 (fixed TLV/UBL/XAdES/PIH), Egypt ETA v1.0, UAE FTA/Peppol.
+8. **Blueprint State-Machine & Deal Velocity Engine** (`automation`/`revenue`) — mandatory stage transition gates + stale-deal hygiene.
+9. **Quorum Approval Engine** (`automation`) — multi-step N-of-M approvals wired to discounts/margins, credit holds, metadata promotions, and Wave 3 agent tasks.
+10. **Workflow Automation Engine** (`automation`) — idempotent DAG execution, cycle cap, pause/resume, fork/join, versioning.
+11. **Assignment, Territory & Entitlement Metering Engine** (`automation`/`identity`) — deterministic routing + per-tenant usage/quota enforcement.
+12. **Deduplication & E.164 Canonicalization Engine** (`customer`) — E.164 phone normalization, deterministic/fuzzy dedupe, reversible merges (with Wave 4 Arabic text-normalizer hook).
+13. **Private-AI Governance & Autonomy Engine** (`agents`, Wave 3) — VPC-first model routing, PII redaction, autonomy caps, grounded tool execution, 1-click undo.
 
-- `services/crm-service/src/services/accounts.service.ts`
-- `services/crm-service/src/services/contacts.service.ts`
-- `services/metadata-service`
-- `services/data-service`
+---
 
-Target ownership:
-
-- CRM-service remains the compatibility API during migration.
-- Customer domain use cases become canonical.
-- Standalone accounts/contacts services are data or read-model services unless promoted to domain owners.
-
-### Sales Domain
-
-Owns leads, lead conversion, deals, pipeline stages, deal transitions, assignment, routing, forecast signals, sales activities, cadences, notes, and sales playbooks.
-
-Current implementation sources:
-
-- `services/crm-service/src/services/leads.service.ts`
-- `services/crm-service/src/services/deals.service.ts`
-- `services/leads-service`
-- `services/deals-service`
-- `services/cadence-service`
-- `services/activities-service`
-- `services/notes-service`
-- `services/territory-service`
-- `services/planning-service`
-
-Target ownership:
-
-- Sales use cases orchestrate lead/deal workflows.
-- Pipeline transitions, assignment, SLA, and conversion call shared engines.
-- Legacy service routes become thin adapters or data services.
-
-### Commercial Domain
-
-Owns RFQ, CPQ, quote, quote revision, DRQ, commercial approval, quote template, quote document, expiry, e-sign, order conversion, invoices where linked to quote/order lifecycle, tax/currency/price book references.
-
-Current implementation sources:
-
-- `services/finance-service`
-- `services/quotes-service`
-- `services/document-service`
-- `services/approval-service`
-- `services/crm-service` for deal linkage
-
-Target ownership:
-
-- Finance/commercial use cases own CPQ and quote lifecycle.
-- Approval, documents, and outbox are engines called by commercial use cases.
-
-### Engagement Domain
-
-Owns communication channels, inbox, email sync, WhatsApp/Telegram, templates, sequences, notifications, and external integrations.
-
-Current implementation sources:
-
-- `services/comm-service`
-- `services/email-sync-service`
-- `services/integration-service`
-- `services/notification-service`
-- `services/chatbot-service`
-
-Target ownership:
-
-- Engagement use cases connect communication events to customer and sales timelines.
-
-### Reporting Domain
-
-Owns read models, analytics, reports, dashboards, snapshots, projections, search, and export views.
-
-Current implementation sources:
-
-- `services/reporting-service`
-- `services/analytics-service`
-- `services/search-service`
-- `services/data-service`
-
-Target ownership:
-
-- Reporting consumes domain events and read models.
-- Reporting never owns transactional business logic.
-
-## Canonical Engines
-
-Engines are shared business infrastructure. They should be called by domain use cases, not copied into routes.
-
-- Validation Engine: required fields, low-code validation policies, transition guards.
-- Coding Engine: admin-controlled reference numbers for accounts, contacts, leads, deals, quotes, products, orders, documents.
-- Approval Engine: approval policies, hierarchy, escalation, DRQ/quote/deal/account approval workflows.
-- Workflow Engine: low-code triggers, actions, scheduled jobs, SLA actions.
-- Assignment Engine: owner routing, territory routing, reassignment, load balancing.
-- Deduplication Engine: duplicate detection, merge policy, survivorship.
-- Audit Engine: immutable user/system action log and field history.
-- Outbox/Event Engine: domain event publication, idempotency, replay, projection.
-- Document Engine: templates, render, export, signatures, attachments.
-- Import/Export Engine: module import, validation, mapping, export, rollback.
-- Reporting Projection Engine: read-model updates from domain events.
-
-## Target Request Flow
-
-Example: lead conversion.
+## Target Request & Event Flow
 
 ```mermaid
 flowchart TD
-  UI["Leads UI"] --> Route["CRM API Route"]
-  Route --> UseCase["ConvertLeadUseCase"]
-  UseCase --> Validation["Validation Engine"]
-  UseCase --> Coding["Coding Engine"]
-  UseCase --> Assignment["Assignment Engine"]
-  UseCase --> Customer["Customer Domain"]
-  UseCase --> Sales["Sales Domain"]
-  UseCase --> Audit["Audit Engine"]
-  UseCase --> Outbox["Outbox/Event Engine"]
-  Outbox --> Reporting["Reporting Projection Engine"]
-  Outbox --> Realtime["Realtime UI Updates"]
+  Caller["Web UI / Public REST / WhatsApp / Agent"] --> Route["REST Route (Auth + RBAC + Zod DTO)"]
+  Route --> UseCase["@nexus/domain-core BusinessUseCase"]
+  UseCase --> Validation["Engine 1: Validation & FLS"]
+  UseCase --> Engines["Engines 2-12: Pricing / Credit / Tax / Settlement / Blueprint"]
+  UseCase --> TX["Tenant-Scoped Prisma $transaction (nexus_app + RLS)"]
+  TX --> DB[("Context PostgreSQL DB")]
+  TX --> Audit["Immutable Audit & Setup Trail"]
+  TX --> Outbox["Transactional OutboxMessage"]
+  Outbox --> Kafka["Kafka / Redpanda (Closed Event Catalog)"]
+  Kafka --> Intelligence["ClickHouse + Meilisearch + Forecasts"]
+  Kafka --> Automation["Workflows + Approvals + SLAs"]
+  Kafka --> Engagement["WhatsApp WABA + Timeline + Realtime + Notifications"]
+  Kafka --> ERP["MENA ERP Bi-Directional Sync + Webhooks"]
 ```
 
-## Route Rule
+---
 
-Routes are controllers only. A route may:
+## Route & Compatibility Rules
 
-- authenticate
-- authorize
-- parse input
-- call one use case or domain service
-- serialize the response
+### Route Rule
+Routes are controllers only. A route may: authenticate, authorize, parse/validate input DTO, construct `ExecutionContext`, call **one** `BusinessUseCase`, and serialize `DomainResult<T>`. A route must **never** compute money/tax/credit math, orchestrate multiple aggregates directly, write raw tables outside use cases, or publish directly to Kafka.
 
-A route must not:
-
-- duplicate validation logic
-- perform multi-entity orchestration
-- write directly to tables for business workflows
-- publish events without the domain use case owning the business result
-
-## Compatibility Rule
-
-Existing frontend and public API paths should stay stable until replacement paths are proven.
-
-During migration:
-
-- keep compatibility routes
-- route them to canonical use cases
-- mark duplicate standalone APIs as data/internal prefixes
-- delete old paths only after tests and callers prove no dependency remains
-
-## Phase Roadmap
-
-### Phase 1: Cleanup And Inventory
-
-Clean obsolete artifacts, map service ownership, stabilize builds, and define canonical architecture.
-
-### Phase 2: Domain Core Package
-
-Create shared domain primitives:
-
-- `DomainResult`
-- `DomainError`
-- `BusinessUseCase`
-- `DomainEvent`
-- `AuditContext`
-- `EngineContext`
-- use-case test helpers
-
-### Phase 3: Customer And Sales Use Cases
-
-Move highest-risk workflows under canonical use cases:
-
-- convert lead
-- create/update/archive account
-- create/update/archive contact
-- move deal stage
-- bulk update records
-- import/export customer records
-
-### Phase 4: Commercial Use Cases
-
-Move CPQ and quote workflows under canonical use cases:
-
-- create RFQ
-- create quote from RFQ/deal
-- submit DRQ
-- approve/reject quote and DRQ
-- render/export quote template
-- expire quote
-- convert quote to order
-
-### Phase 5: Event And Reporting Projections
-
-Make outbox events the nervous system for timelines, reporting, realtime UI, search, and audit.
-
-### Phase 6: Delete Compatibility Paths
-
-Remove duplicate route/service code after all callers move to canonical use cases.
-
+### Consolidation & Compatibility Rule
+During Wave 1 consolidation (37 → 10 contexts):
+- Consolidate one bounded context per PR series.
+- Keep existing frontend and public URL prefixes routed through the single REST edge during transition; delete compatibility routes only after contract + E2E tests confirm zero callers remain.
+- Delete absorbed service directories (`leads-service`, `deals-service`, `quotes-service`, `graphql-gateway`, `router-coprocessor`) and phantom Helm/K8s/DB artifacts once each target context passes `migration-replay-gate.sh` and `tenant-suites.yml`.

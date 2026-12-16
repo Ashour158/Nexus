@@ -133,10 +133,14 @@ export async function activeTenants(
         'healthy. Pass the raw client (getRawPrisma(), or rawClientOf() on the scoped one).'
     );
   }
-  const query = (rawClient as unknown as {
+  // Called as a member, never through a detached reference: Prisma's $queryRaw is a
+  // method that reads `this._createPrismaPromise`, so `const q = client.$queryRaw; q\`...\``
+  // throws "Cannot read properties of undefined (reading '_createPrismaPromise')" at the
+  // first tick. That is how activities-service crash-looped on the 98f548e1 cold start.
+  const client = rawClient as unknown as {
     $queryRaw: (query: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
-  }).$queryRaw;
-  const rows = (await query`
+  };
+  const rows = (await client.$queryRaw`
     SELECT tenant_id FROM nexus_active_tenants(${sourceTable})
   `) as Array<{ tenant_id: string }>;
   return rows.map((row) => row.tenant_id);

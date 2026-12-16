@@ -1,0 +1,168 @@
+name: Tenant suites
+
+# The suites that prove a service binds its tenant, run against a database that can
+# actually prove it.
+#
+# WHY THIS IS NOT IN ci.yml's Tests job: that job runs every project against a handful
+# of shared databases, and a suite whose schema or policies are not in the database it
+# was pointed at skips itself and reports the same green as a suite that passed. There
+# are ninety-five of those skips today. The ticket-service isolation suite is the worked
+# example: its first run, once it was wired into the shared workspace, failed with
+# `relation "Ticket" does not exist` and `The table public.SlaPolicy does not exist`,
+# because the isolation database the Tests job provides has no ticket schema in it and
+# its probe role is not a role the ticket policies are bound to.
+#
+# So each service in the matrix gets its own database: created here, migrated here, given
+# its policies at the posture production launches at, and then run as the role those
+# policies are bound to. Separate databases because a shared one is exactly how the
+# suites came to be pointed at a schema that was not theirs.
+#
+# THE RULE THAT MATTERS MOST: a suite that skips itself fails this job. The URLs are
+# supplied, so a skip means the wiring is wrong. That is what turns a silent skip from a
+# number in a document into a check.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+concurrency:
+  group: tenant-suites-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  suite:
+    name: ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        # Services with prisma migrations and a suite that asserts tenant binding.
+        # Add a service here when its isolation suite is wired; the job is written so a
+        # new entry needs nothing else.
+        service:
+          - ticket-service
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      # apply-rls.sh refuses to run without these: it creates the sweeper and relay
+      # roles and will not leave either without a password, because a role that cannot
+      # log in makes every sweep and every outbox event stop silently.
+      NEXUS_SWEEPER_DB_PASSWORD: suite-sweeper-password
+      NEXUS_RELAY_DB_PASSWORD: suite-relay-password
+      # The role the tenant_isolation policies are bound to, and the password the
+      # suite connects with. Named once here so the two cannot drift apart.
+      SUITE_APP_ROLE: nexus_app
+      SUITE_APP_PASSWORD: suite-app-password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Generate Prisma clients
+        run: pnpm db:generate
+
+      - name: Create the service's own database, migrate it, and install its policies
+        run: |
+          set -euo pipefail
+          svc="${{ matrix.service }}"
+          db="nexus_suite_$(echo "$svc" | tr '-' '_')"
+          echo "SUITE_DB=$db" >> "$GITHUB_ENV"
+          # The service's own depth suites read NEXUS_TEST_<BASE>_DATABASE_URL (the
+          # ticket harness reads NEXUS_TEST_TICKET_DATABASE_URL). Same database, owner
+          # connection: those suites are not the RLS assertion, they are the service
+          # running against real SQL.
+          base="$(echo "${svc%-service}" | tr 'a-z-' 'A-Z_')"
+          echo "NEXUS_TEST_${base}_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/$db" >> "$GITHUB_ENV"
+          psql -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE IF EXISTS \"$db\""
+          psql -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE \"$db\""
+
+          # The service's own migrations, in order, as the owner. A service with no
+          # migrations directory fails here rather than running against an empty
+          # database and skipping.
+          shopt -s nullglob
+          files=("services/$svc"/prisma/migrations/*/migration.sql)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::$svc has no prisma migrations; this matrix entry cannot be proved" >&2
+            exit 1
+          fi
+          for f in "${files[@]}"; do
+            echo "applying $f"
+            psql -q -v ON_ERROR_STOP=1 -d "$db" -f "$f" >/dev/null
+          done
+
+          # The policies at the posture production launches at, bound to the app role.
+          bash scripts/db/apply-rls.sh --database "postgresql://postgres:postgres@127.0.0.1:5432/$db=policies"
+
+          psql -v ON_ERROR_STOP=1 -d "$db" -c "ALTER ROLE $SUITE_APP_ROLE WITH PASSWORD '$SUITE_APP_PASSWORD'"
+
+      - name: Run the project as the policy-bound app role, and fail on any skip
+        env:
+          NODE_ENV: test
+          JWT_SECRET: tenant-suites-secret-value-long-enough-32
+          AUDIT_TRAIL: 'off'
+          LOG_LEVEL: silent
+          # The owner connection creates and truncates; the app role asserts. The app
+          # role is the one the policies are bound to, not the isolation probe role:
+          # a role outside the binding matches no policy and RLS denies every row.
+          NEXUS_TEST_ISOLATION_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/${{ env.SUITE_DB }}
+          NEXUS_TEST_ISOLATION_APP_DATABASE_URL: postgresql://nexus_app:suite-app-password@127.0.0.1:5432/${{ env.SUITE_DB }}
+          NEXUS_TEST_ISOLATION_APP_PASSWORD: suite-app-password
+        run: |
+          set -euo pipefail
+          svc="${{ matrix.service }}"
+          out="$(mktemp)"
+          # Run the service's own config, not the workspace list: the shared Tests job
+          # still owns the projects it can prove, and this job owns the database these
+          # suites need. Running both would run them twice against two different
+          # databases, one of which is wrong.
+          ( cd "services/$svc" && ../../node_modules/.bin/vitest run \
+              --config vitest.config.ts \
+              --reporter=json --outputFile="$out" ) || {
+            echo "::error::$svc tenant suites failed" >&2
+            cat "$out" 2>/dev/null || true
+            exit 1
+          }
+
+          # A suite that skipped itself is a failure here: the URLs are supplied, so a
+          # skip means the wiring is wrong, not that the database was missing.
+          # A suite that skips itself reports status "passed" at file level with every
+          # assertion marked skipped, so the file-level status cannot see it. Count the
+          # assertions: "skipped", "pending" and "todo" are all a suite that did not run.
+          skipped_files="$(jq '[.testResults[] | select([.assertionResults[] | select(.status == "passed" or .status == "failed")] | length == 0)] | length' "$out")"
+          skipped_tests="$(jq '[.testResults[].assertionResults[] | select(.status == "skipped" or .status == "pending" or .status == "todo")] | length' "$out")"
+          ran="$(jq '[.testResults[] | select([.assertionResults[] | select(.status == "passed" or .status == "failed")] | length > 0)] | length' "$out")"
+          echo "$svc: $ran suite file(s) ran, $skipped_files file(s) ran nothing, $skipped_tests test(s) skipped"
+          if [ "$skipped_files" != "0" ] || [ "$skipped_tests" != "0" ]; then
+            echo "::error::$svc: $skipped_files suite file(s) ran no test and $skipped_tests test(s) skipped themselves. The URLs are supplied in this job, so a skip is a wiring mistake, and a skip reports the same green as a pass." >&2
+            jq -r '.testResults[] | select([.assertionResults[] | select(.status == "passed" or .status == "failed")] | length == 0) | .name' "$out" >&2 || true
+            exit 1
+          fi
+          if [ "$ran" = "0" ]; then
+            echo "::error::$svc: no suite file ran at all" >&2
+            exit 1
+          fi

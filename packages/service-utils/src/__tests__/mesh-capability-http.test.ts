@@ -31,7 +31,7 @@ const ROUTE = `/api/v1${ENTRY.path}`;
 const SHARED_SECRET = 'shared-service-token-for-test';
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-const KID = 'mesh-http-test-key';
+const KID = String(ENTRY.issuers[0]);
 
 function b64url(value: string): string {
   return Buffer.from(value).toString('base64url');

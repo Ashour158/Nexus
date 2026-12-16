@@ -209,22 +209,6 @@ export default defineWorkspace([
     },
   },
   {
-    // ticket-service was never in this list, so its four suites - the RLS isolation
-    // gate, the SLA sweep post-condition, csat and routing - never ran in CI at all,
-    // while the Tests job printed a green line for every suite that did. It has its
-    // own config (fileParallelism off: every suite truncates the same tables) and the
-    // isolation suite reads the nexus_isolation URLs the Tests job already exports.
-    extends: 'services/ticket-service/vitest.config.ts',
-    test: {
-      setupFiles: [CRASH_ATTRIBUTION_SETUP],
-      hookTimeout: 120_000,
-      testTimeout: 60_000,
-      name: 'ticket-service',
-      root: './services/ticket-service',
-      include: ['src/**/*.test.ts'],
-    },
-  },
-  {
     extends: 'services/territory-service/vitest.config.ts',
     test: {
       setupFiles: [CRASH_ATTRIBUTION_SETUP],

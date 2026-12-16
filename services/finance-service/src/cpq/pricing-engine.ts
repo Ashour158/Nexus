@@ -12,6 +12,14 @@ import {
   type TaxProvider,
 } from './tax-engine.js';
 import {
+  evaluateMarginGuardrails,
+  getFallbackMinMarginPct,
+  loadTenantMarginRules,
+  type LineMarginEvaluation,
+  type MarginLineInput,
+  type MarginRuleMatchSummary,
+} from './margin-guardrails.js';
+import {
   Prisma,
   type PrismaClient,
   type Product as PrismaProduct,
@@ -31,6 +39,8 @@ export type EnginePrisma = PrismaClient | FinancePrisma;
 export type CpqPricingRequestEx = CpqPricingRequest & {
   /** Price Books — when present, `PriceBookEntry` prices override list price (Rule 1). */
   priceBookId?: string | null;
+  /** Optional operating LegalEntity ID used for entity-scoped `MarginRule` resolution. */
+  legalEntityId?: string | null;
   /**
    * Tax jurisdiction for this quote (ISO country or region, e.g. `EG`,
    * `EG-CAIRO`, `DE`). When omitted the account's billing country is used, and
@@ -62,6 +72,14 @@ export type CpqPricingResultEx = CpqPricingResult & {
   marginTotal?: number;
   /** Total margin as a percentage of revenue; undefined when no cost data. */
   marginPercent?: number;
+  /** Effective margin floor rule applied from `MarginRule`, if configured. */
+  marginRuleApplied?: MarginRuleMatchSummary;
+  /** Advisory warnings when margin falls below `warnMarginPct` without breaching the floor. */
+  marginWarnings?: string[];
+  /** Highest-priority approver role required when a `MarginRule` floor is breached. */
+  marginApproverRole?: string;
+  /** Per-line margin breakdown for live rep simulator and approval reviewers. */
+  lineMargins?: LineMarginEvaluation[];
   /** Tenant base currency, when it differs from the quote currency. */
   baseCurrency?: string;
   /**
@@ -146,6 +164,7 @@ interface ProductWithTiers {
   id: string;
   sku: string;
   name: string;
+  category: string | null;
   listPrice: Decimal;
   billingType: string;
   taxable: boolean;
@@ -173,16 +192,6 @@ const TIER_DISCOUNTS: Record<string, number> = {
 /** Rule 9 — flat early-payment discount. */
 const EARLY_PAYMENT_DISCOUNT_PERCENT = 2;
 const DEFAULT_TAX_RATE = 0.1;
-
-/**
- * Margin-floor guardrail. When the priced quote's total margin % falls below
- * this threshold, `approvalRequired` is flipped (mirrors the floor-price rule).
- * Configurable via `MIN_MARGIN_PCT`; defaults to 10%.
- */
-function getMinMarginPct(): number {
-  const raw = Number(process.env.MIN_MARGIN_PCT);
-  return Number.isFinite(raw) ? raw : 10;
-}
 
 // ─── Type guards ────────────────────────────────────────────────────────────
 
@@ -244,6 +253,7 @@ function toProductWithTiers(
     id: row.id,
     sku: row.sku,
     name: row.name,
+    category: row.category ?? null,
     listPrice: new Decimal(row.listPrice.toString()),
     billingType: row.billingType,
     taxable: row.taxable,
@@ -326,8 +336,7 @@ export class CpqPricingEngine {
     // Preferred cost is the preferred/active VendorProduct.costPrice; otherwise
     // Product.cost. Missing cost → line contributes no margin (undefined).
     const costMap = await this.loadCostMap(req.tenantId, productIds, productMap);
-    let marginable = false;
-    let costTotal = new Decimal(0);
+    const marginLines: MarginLineInput[] = [];
 
     // ── Load account pricing context ───────────────────────────────────────
     const account = await this.prisma.account.findFirst({
@@ -518,12 +527,16 @@ export class CpqPricingEngine {
       const discountAmount = listPrice.minus(workingPrice);
       const total = workingPrice.times(qty);
 
-      // ── Margin (feature 2) ────────────────────────────────────────────────
+      // ── Margin (feature 2 & v2.0 Engine 4) ────────────────────────────────
       const unitCost = costMap.get(product.id);
-      if (unitCost) {
-        marginable = true;
-        costTotal = costTotal.plus(unitCost.times(qty));
-      }
+      marginLines.push({
+        productId: product.id,
+        productName: product.name,
+        productCategory: product.category,
+        quantity: qty,
+        lineRevenue: total,
+        unitCost: unitCost ?? null,
+      });
 
       lineItems.push({
         productId: product.id,
@@ -608,25 +621,28 @@ export class CpqPricingEngine {
     const total = roundMoney(netSubtotal.plus(taxTotal));
     const taxWarnings = computation.warnings.slice();
 
-    // ── Margin totals + floor guardrail (feature 2) ──────────────────────────
+    // ── Margin totals + tenant/entity/category MarginRule guardrails ─────────
     // Revenue basis for margin is the pre-tax subtotal (sum of line totals).
-    let marginTotal: number | undefined;
-    let marginPercent: number | undefined;
-    if (marginable) {
-      const marginDec = subtotal.minus(costTotal);
-      marginTotal = marginDec.toNumber();
-      const marginPctDec = subtotal.gt(0)
-        ? marginDec.div(subtotal).times(100)
-        : new Decimal(0);
-      marginPercent = marginPctDec.toNumber();
+    const tenantMarginRules = await loadTenantMarginRules(this.prisma, req.tenantId);
+    const marginEval = evaluateMarginGuardrails({
+      rules: tenantMarginRules,
+      subtotal,
+      lines: marginLines,
+      legalEntityId: req.legalEntityId ?? null,
+      priceBookId: resolvedPriceBookId ?? req.priceBookId ?? null,
+      fallbackMinMarginPct: getFallbackMinMarginPct(),
+    });
 
-      const minMarginPct = getMinMarginPct();
-      if (marginPctDec.lt(minMarginPct)) {
-        approvalRequired = true;
-        approvalReasons.push(
-          `Total margin ${marginPctDec.toFixed(2)}% is below the ${minMarginPct}% floor`
-        );
-      }
+    const marginTotal = marginEval.marginTotal;
+    const marginPercent = marginEval.marginPercent;
+    const marginRuleApplied = marginEval.appliedRule;
+    const marginWarnings = marginEval.warnings.length > 0 ? marginEval.warnings : undefined;
+    const marginApproverRole = marginEval.approverRole;
+    const lineMargins = marginEval.marginable ? marginEval.lineBreakdown : undefined;
+
+    if (marginEval.floorBreached) {
+      approvalRequired = true;
+      approvalReasons.push(...marginEval.breachReasons);
     }
 
     // ── Multi-currency (feature 3) ───────────────────────────────────────────
@@ -671,6 +687,10 @@ export class CpqPricingEngine {
       approvalReasons,
       marginTotal,
       marginPercent,
+      marginRuleApplied,
+      marginWarnings,
+      marginApproverRole,
+      lineMargins,
       baseCurrency,
       exchangeRate,
       baseTotal,

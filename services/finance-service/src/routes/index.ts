@@ -10,6 +10,7 @@ import { registerQuotesRoutes } from './quotes.routes.js';
 import { registerCommissionRoutes } from './commission.routes.js';
 import { registerCurrencyRoutes } from './currency.routes.js';
 import { registerTaxRoutes } from './tax.routes.js';
+import { registerLegalEntitiesRoutes } from './legal-entities.routes.js';
 import { registerVendorRoutes } from './vendor.routes.js';
 import { registerKitsRoutes } from './kits.routes.js';
 import { registerPriceBookRoutes } from './pricebook.routes.js';
@@ -55,6 +56,7 @@ export async function registerAllRoutes(
   await registerCommissionRoutes(app, prisma, producer);
   await registerCurrencyRoutes(app, prisma);
   await registerTaxRoutes(app, prisma);
+  await registerLegalEntitiesRoutes(app, prisma);
   await registerVendorRoutes(app, prisma);
   await registerKitsRoutes(app, prisma);
   await registerPriceBookRoutes(app, prisma);

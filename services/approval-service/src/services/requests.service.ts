@@ -32,10 +32,11 @@ type LevelOutcome = 'PENDING' | 'SATISFIED' | 'FAILED';
 /**
  * The escalation sweep's body, taking its client as a parameter.
  *
- * It runs on a different client from everything else in this service: the sweep
- * reads across tenants, so the worker hands it a cross-tenant client while the
- * request path hands it the bound one. Extracted rather than duplicated so the two
- * cannot drift apart in what they escalate.
+ * The worker calls it once per tenant, inside that tenant's scope, with the
+ * tenant-scoped client; the request path hands it the same client. It never sees
+ * a cross-tenant client, so a statement here cannot reach another tenant's rows.
+ * Extracted rather than duplicated so the two cannot drift apart in what they
+ * escalate.
  */
 export type EscalationClient = Pick<ApprovalPrisma, 'approvalRequest' | 'approvalStep' | '$transaction'>;
 
@@ -52,16 +53,20 @@ export async function escalatePendingRequests(
   let escalated = 0;
   for (const req of stale) {
     try {
-      await client.$transaction([
-        client.approvalStep.updateMany({
+      // The callback form, not the array form: on the tenant-scoped client each
+      // delegate call would open its own transaction and commit before the batch
+      // it was passed to, which is not one transaction at all. The callback gets
+      // the bound transaction and both statements commit with it or neither does.
+      await client.$transaction(async (tx) => {
+        await tx.approvalStep.updateMany({
           where: { requestId: req.id, status: 'PENDING' },
           data: { status: 'SKIPPED' },
-        }),
-        client.approvalRequest.update({
+        });
+        await tx.approvalRequest.update({
           where: { id: req.id },
           data: { status: 'ESCALATED' },
-        }),
-      ]);
+        });
+      });
       escalated += 1;
       try {
         await producer.publish(TOPICS.WORKFLOWS, {

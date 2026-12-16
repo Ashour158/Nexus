@@ -4,7 +4,7 @@ import { createService, startService, globalErrorHandler, registerHealthRoutes, 
 import rateLimit from '@fastify/rate-limit';
 import { NexusProducer } from '@nexus/kafka';
 import { enterTenantScope } from '@nexus/service-utils';
-import { createApprovalClient, getHealthPrisma, getPrisma } from './prisma.js';
+import { getHealthPrisma, getPrisma } from './prisma.js';
 import { registerPoliciesRoutes } from './routes/policies.routes.js';
 import { registerRequestsRoutes } from './routes/requests.routes.js';
 import { registerInternalApprovalRoutes } from './routes/internal.routes.js';
@@ -69,7 +69,7 @@ await producer.connect().catch(() => undefined);
 // escalates" is not a warning-shaped fact.
 let escalationWorker: { stop: () => void } | null = null;
 try {
-  escalationWorker = await startEscalationWorker(createApprovalClient, producer, app.log);
+  escalationWorker = await startEscalationWorker(producer, app.log);
 } catch (err) {
   app.log.error(
     { err },

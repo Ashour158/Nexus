@@ -1,4 +1,9 @@
-import { createPublicKey, randomUUID, sign as cryptoSign } from 'node:crypto';
+import {
+  type JsonWebKey as CryptoJsonWebKey,
+  createPublicKey,
+  randomUUID,
+  sign as cryptoSign,
+} from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { MeshCapabilityError, meshKidBelongsToIssuer } from './mesh-capability.js';
@@ -221,7 +226,7 @@ export function resolveLocalJwksPublicKey(filePathOrUrl: string, token: string):
     const keys = new Map<string, string>();
     for (const jwk of parsed.keys ?? []) {
       if (!jwk.kid || jwk.kty !== 'RSA') continue;
-      const pem = createPublicKey({ key: jwk as unknown as JsonWebKey, format: 'jwk' }).export({
+      const pem = createPublicKey({ key: jwk as CryptoJsonWebKey, format: 'jwk' }).export({
         type: 'spki',
         format: 'pem',
       }) as string;

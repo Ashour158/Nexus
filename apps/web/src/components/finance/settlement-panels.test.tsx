@@ -1,0 +1,134 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ReactElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { apiClients } from '@/lib/api-client';
+import { PaymentSchedulePanel } from './PaymentSchedulePanel';
+import { ContractSettlementDialog } from './ContractSettlementDialog';
+
+vi.mock('@/lib/api-client', () => ({
+  apiClients: { finance: { get: vi.fn(), post: vi.fn(), patch: vi.fn() } },
+}));
+vi.mock('@/stores/auth.store', () => ({
+  useAuthStore: (select: (s: unknown) => unknown) => select({ tenantId: 'tenant', hasPermission: () => true }),
+}));
+vi.mock('@/hooks/use-deals', () => ({
+  useDeals: () => ({ data: { data: [
+    { id: 'deal', name: 'Renew annual plan', accountId: 'customer' },
+    { id: 'other', name: 'Different customer', accountId: 'other' },
+  ] } }),
+}));
+vi.mock('@/hooks/use-products', () => ({
+  useProducts: () => ({ data: { data: [
+    { id: 'prod', name: 'Annual license', listPrice: '365.00', currency: 'EGP', sku: 'AL' },
+    { id: 'different', name: 'Different currency', listPrice: '5', currency: 'USD', sku: 'US' },
+  ] } }),
+}));
+
+const doc = { id: 'doc', total: '145.21', currency: 'EGP', status: 'DRAFT' };
+const contract = {
+  id: 'contract', name: 'Annual support', accountId: 'customer', currency: 'EGP', autoRenew: false,
+  startDate: '2027-01-01T00:00:00.000Z', endDate: '2028-01-01T00:00:00.000Z',
+  renewalDealId: null, renewalNoticeDays: 30, annualUpliftPct: '0',
+};
+function mount(node: ReactElement) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
+}
+const button = (name: string) => screen.findByRole('button', { name });
+const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const api = apiClients.finance;
+
+describe('settlement controls', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.mocked(api.get).mockResolvedValue(null);
+  });
+  afterEach(cleanup);
+
+  it('rejects a fractional discrepancy and preserves the entered precision and UTC date', async () => {
+    mount(<PaymentSchedulePanel source="quotes" document={doc} />);
+    fireEvent.click(await button('Split into milestones'));
+    fill('% share 1', '49.9999');
+    expect(await button('Save schedule')).toBeDisabled();
+    fill('% share 2', '50.0001');
+    fill('Trigger 2', 'FIXED_DATE');
+    fill('Due date (UTC) 2', '2027-01-15');
+    fireEvent.click(await button('Save schedule'));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/quotes/doc/payment-schedule', {
+      milestones: [
+        { label: 'Deposit', trigger: 'ON_ACCEPTANCE', percentage: '49.9999' },
+        { label: 'Delivery', trigger: 'FIXED_DATE', percentage: '50.0001', dueAt: '2027-01-15T00:00:00.000Z' },
+      ],
+    }));
+  });
+
+  it('requires fixed amounts to match the original order exactly', async () => {
+    mount(<PaymentSchedulePanel source="orders" document={doc} />);
+    fireEvent.click(await button('Split into milestones'));
+    fill('Split by', 'amount');
+    fill('EGP share 1', '145.11');
+    fill('EGP share 2', '0.09');
+    expect(await button('Save schedule')).toBeDisabled();
+    fill('EGP share 2', '0.10');
+    expect(await button('Save schedule')).toBeEnabled();
+  });
+
+  it('runs a due milestone and links the resulting invoice after refresh', async () => {
+    const schedule = {
+      acceptedAt: '2020-01-01', currency: 'EGP',
+      milestones: [{ id: 'm', label: 'Deposit', amount: '50', trigger: 'ON_ACCEPTANCE', dueAt: '2020-01-01' }],
+    };
+    vi.mocked(api.get).mockResolvedValueOnce(schedule).mockResolvedValue({
+      ...schedule, milestones: [{ ...schedule.milestones[0], invoiceId: 'invoice' }],
+    });
+    mount(<PaymentSchedulePanel source="orders" document={{ ...doc, status: 'CONFIRMED' }} />);
+    fireEvent.click(await button('Invoice due milestones'));
+    expect(await screen.findByRole('link', { name: 'View invoice' })).toHaveAttribute('href', '/invoices/invoice');
+    expect(api.post).toHaveBeenCalledWith('/orders/doc/payment-schedule/run', {});
+    expect(screen.queryByRole('button', { name: 'Invoice due milestones' })).toBeNull();
+  });
+
+  it('limits renewal choices to this account and saves the exact uplift', async () => {
+    mount(<ContractSettlementDialog contract={contract} />);
+    fireEvent.click(await button('Manage renewal'));
+    expect(screen.queryByText('Different customer')).toBeNull();
+    expect(await button('Get renewal quote')).toBeDisabled();
+    fill('Renewal deal', 'deal');
+    fill('Annual uplift (%)', '4.1250');
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(await button('Save terms'));
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/contracts/contract/renewal-terms', {
+      dealId: 'deal', autoRenew: true, renewalNoticeDays: 30, annualUpliftPct: '4.1250',
+    }));
+  });
+
+  it('opens a draft for review only after a successful response', async () => {
+    vi.mocked(api.post).mockRejectedValueOnce(new Error('Outside the renewal notice window.'))
+      .mockResolvedValueOnce({ id: 'renewal', quoteNumber: 'REN-1' });
+    mount(<ContractSettlementDialog contract={{ ...contract, renewalDealId: 'deal' }} />);
+    fireEvent.click(await button('Manage renewal'));
+    fireEvent.click(await button('Get renewal quote'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Outside the renewal notice window.');
+    expect(screen.queryByRole('link')).toBeNull();
+    fireEvent.click(await button('Get renewal quote'));
+    expect(await screen.findByRole('link', { name: 'Review REN-1' })).toHaveAttribute('href', '/quotes/renewal');
+  });
+
+  it('restricts product currency and displays the authoritative prorated charge', async () => {
+    vi.mocked(api.post).mockResolvedValue({ charge: '184.00', remainingDays: 184, billingPeriodDays: 365 });
+    mount(<ContractSettlementDialog contract={contract} />);
+    fireEvent.click(await button('Manage renewal'));
+    fireEvent.click(await button('Add or upgrade product'));
+    expect(screen.queryByText(/Different currency/)).toBeNull();
+    fill('Product', 'prod');
+    fill('Change takes effect', '2027-07-01');
+    fireEvent.click(await button('Apply subscription change'));
+    expect(await screen.findByRole('status')).toHaveTextContent('184 of 365 days EGP 184.00');
+    expect(api.post).toHaveBeenCalledWith('/contracts/contract/co-term', {
+      billingPeriod: 'ANNUAL', productId: 'prod', planName: 'Annual license',
+      unitPrice: '365.00', quantity: 1, billingPeriodStart: contract.startDate,
+      effectiveDate: '2027-07-01T00:00:00.000Z',
+    });
+  });
+});

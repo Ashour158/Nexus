@@ -65,6 +65,9 @@ function registerCrmFanOut(
   // intentionally EXCLUDED here to avoid double-enqueue.
   const FORWARD_EVENT_TYPES = [
     'integration.sync.started', 'integration.sync.completed', 'integration.sync.failed',
+    // Tenant subscriptions for finance decisions and installments.
+    'account.credit_profile_updated', 'credit_hold.opened', 'credit_hold.resolved',
+    'milestone.due', 'pdc.bounced', 'contract.updated', 'contract.renewing',
     // leads
     'lead.created', 'lead.updated', 'lead.archived', 'lead.restored', 'lead.qualified',
     'lead.converted', 'lead.assigned',
@@ -106,6 +109,7 @@ export async function startIntegrationEventsConsumer(
     TOPICS.ACTIVITIES,
     TOPICS.ACCOUNTS,
     TOPICS.QUOTES,
+    TOPICS.INVOICES, TOPICS.CONTRACTS, TOPICS.PAYMENTS,
   ]);
   await consumer.start();
   return consumer;

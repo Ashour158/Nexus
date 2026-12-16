@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, FileText, Loader2, ReceiptText } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { PaymentSchedulePanel, usePaymentSchedule } from '@/components/finance/PaymentSchedulePanel';
 import { CardSkeleton } from '@/components/ui/skeleton';
 import { formatCurrency, formatDate } from '@/lib/format';
 import {
@@ -39,6 +40,7 @@ export default function OrderDetailPage(): JSX.Element {
   const [createdInvoiceId, setCreatedInvoiceId] = useState<string | null>(null);
 
   const order = orderQuery.data;
+  const schedule = usePaymentSchedule('orders', order?.id ?? '');
 
   function handleCreateInvoice() {
     createInvoice.mutate(
@@ -82,7 +84,7 @@ export default function OrderDetailPage(): JSX.Element {
               <Button
                 variant="primary"
                 onClick={handleCreateInvoice}
-                disabled={createInvoice.isPending || !INVOICEABLE.has(order.status)}
+                disabled={createInvoice.isPending || !INVOICEABLE.has(order.status) || schedule.data !== null || schedule.isError}
                 title={INVOICEABLE.has(order.status) ? undefined : 'Order must be confirmed before invoicing'}
               >
                 {createInvoice.isPending ? (
@@ -92,7 +94,8 @@ export default function OrderDetailPage(): JSX.Element {
                 )}
                 Create Invoice
               </Button>
-              {!INVOICEABLE.has(order.status) && (
+              {schedule.data && <span className="text-xs text-on-surface-variant">Billed by milestone</span>}
+              {!schedule.data && !INVOICEABLE.has(order.status) && (
                 <span className="text-xs text-on-surface-variant">Invoiceable once confirmed</span>
               )}
               {createdInvoiceId && (
@@ -102,6 +105,8 @@ export default function OrderDetailPage(): JSX.Element {
               )}
             </div>
           </header>
+
+          <PaymentSchedulePanel key={order.id} source="orders" document={order} />
 
           {/* Links */}
           <section className="grid grid-cols-2 gap-4 sm:grid-cols-4">

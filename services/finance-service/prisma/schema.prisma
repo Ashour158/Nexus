@@ -131,6 +131,9 @@ model Account {
 // ─── Quotes (CPQ persistence — Section 40) ──────────────────────────────────
 
 model Quote {
+  renewalContractId String?
+  renewalFor DateTime?
+  @@unique([tenantId, renewalContractId, renewalFor])
   id               String          @id @default(cuid())
   tenantId         String
   dealId           String
@@ -495,6 +498,9 @@ enum OrderFulfillmentStatus {
 // ─── Contracts & Subscriptions ──────────────────────────────────────────────
 
 model Contract {
+  renewalDealId String?
+  renewalNoticeDays Int @default(30)
+  annualUpliftPct Decimal @default(0) @db.Decimal(7,4)
   id              String         @id @default(cuid())
   tenantId        String
   accountId       String
@@ -583,6 +589,15 @@ enum SubscriptionStatus {
 }
 
 model Invoice {
+  withholdingAmount Decimal @default(0) @db.Decimal(18,2)
+  pendingChequeAmount Decimal @default(0) @db.Decimal(18,2)
+  withholdingRuleId String?
+  withholdingRule WithholdingTaxRule? @relation(fields:[withholdingRuleId,tenantId], references:[id,tenantId],onDelete:Restrict)
+  paymentMilestoneId String?
+  paymentMilestone PaymentMilestone? @relation(fields:[paymentMilestoneId,tenantId], references:[id,tenantId],onDelete:Restrict)
+  proofs PaymentProof[]
+  cheques PdcInstrument[]
+  @@unique([tenantId,paymentMilestoneId])
   id             String        @id @default(cuid())
   tenantId       String
   accountId      String
@@ -623,7 +638,7 @@ model Invoice {
   @@index([tenantId, accountId])
   @@index([tenantId, status])
   // Plain index for lookups. A PARTIAL UNIQUE index
-  // `(tenantId, orderId) WHERE orderId IS NOT NULL AND status <> 'VOID'` also
+  // `(tenantId, orderId) WHERE paymentMilestoneId IS NULL AND orderId IS NOT NULL AND status <> 'VOID'` also
   // exists (migration 20260721000000) to stop one order being invoiced twice
   // while still allowing re-invoicing after a void; Prisma cannot express the
   // filter, so it is migration-only.
@@ -1504,4 +1519,148 @@ model MarginRule {
   @@index([tenantId, isActive])
   @@index([tenantId, productId])
   @@index([tenantId, productCategory])
+}
+
+model AccountCreditProfile {
+  id String @id @default(cuid())
+  tenantId String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  accountId String
+  creditLimit Decimal? @db.Decimal(21,3)
+  currency String @default("USD")
+  maxOverdueDays Int?
+  holdStatus String @default("ACTIVE")
+  overrideUntil DateTime?
+  erpSyncedAt DateTime?
+  externalOpenArBalance Decimal? @db.Decimal(21,3)
+  overdueAmount Decimal? @db.Decimal(21,3)
+  oldestOpenInvoiceDate DateTime?
+  @@unique([tenantId,accountId])
+  @@unique([id, tenantId])
+}
+
+model CreditHoldRecord {
+  id String @id @default(cuid())
+  tenantId String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  accountId String
+  entityType String
+  entityId String
+  reason String
+  exposureSnapshot Json
+  status String @default("OPEN")
+  approvalRequestId String?
+  requestedBy String?
+  resolvedBy String?
+  resolutionNote String?
+  resolvedAt DateTime?
+  @@index([tenantId,accountId,status])
+  @@index([tenantId,status,createdAt])
+  @@unique([id, tenantId])
+}
+
+model PaymentSchedule {
+  id String @id @default(cuid())
+  tenantId String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  quoteId String?
+  orderId String?
+  currency String
+  total Decimal @db.Decimal(18,3)
+  acceptedAt DateTime?
+  deliveredAt DateTime?
+  createdBy String
+  milestones PaymentMilestone[]
+  @@unique([tenantId,quoteId])
+  @@unique([tenantId,orderId])
+  @@unique([id, tenantId])
+}
+
+model PaymentMilestone {
+  id String @id @default(cuid())
+  tenantId String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  scheduleId String
+  schedule PaymentSchedule @relation(fields:[scheduleId,tenantId],references:[id,tenantId],onDelete:Restrict)
+  position Int
+  label String
+  trigger String
+  percentage Decimal? @db.Decimal(7,4)
+  amount Decimal @db.Decimal(18,3)
+  dueAt DateTime?
+  invoiceId String?
+  invoices Invoice[]
+  @@unique([tenantId,scheduleId,position])
+  @@unique([tenantId,invoiceId])
+  @@index([tenantId,dueAt])
+  @@unique([id, tenantId])
+}
+
+model WithholdingTaxRule {
+  id String @id @default(cuid())
+  tenantId String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  legalEntityId String?
+  taxClassification String?
+  category String?
+  ratePercent Decimal @db.Decimal(7,4)
+  active Boolean @default(true)
+  createdBy String
+  invoices Invoice[]
+  @@index([tenantId,active,legalEntityId])
+  @@unique([id, tenantId])
+}
+
+model PaymentProof {
+  id String @id @default(cuid())
+  tenantId String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  invoiceId String
+  invoice Invoice @relation(fields:[invoiceId,tenantId],references:[id,tenantId],onDelete:Restrict)
+  amount Decimal @db.Decimal(18,2)
+  currency String
+  reference String
+  attachment Json
+  status String @default("PENDING_FINANCE_VERIFICATION")
+  submittedBy String
+  reviewedBy String?
+  reviewedAt DateTime?
+  reason String?
+  paymentId String?
+  @@unique([tenantId,reference])
+  @@index([tenantId,invoiceId,status])
+  @@unique([id, tenantId])
+}
+
+model PdcInstrument {
+  id String @id @default(cuid())
+  tenantId String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  invoiceId String
+  invoice Invoice @relation(fields:[invoiceId,tenantId],references:[id,tenantId],onDelete:Restrict)
+  amount Decimal @db.Decimal(18,2)
+  currency String
+  chequeNumber String
+  bankName String
+  drawerName String
+  issueDate DateTime
+  maturityDate DateTime
+  status String @default("RECEIVED")
+  receivedBy String
+  depositedAt DateTime?
+  depositedBy String?
+  resolvedAt DateTime?
+  resolvedBy String?
+  reason String?
+  paymentId String?
+  @@unique([tenantId,bankName,chequeNumber])
+  @@index([tenantId,invoiceId,status])
+  @@unique([id, tenantId])
 }

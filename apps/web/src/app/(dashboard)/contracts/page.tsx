@@ -23,17 +23,13 @@ import { useUiStore } from '@/stores/ui.store';
 import { useAuthStore } from '@/stores/auth.store';
 import { formatCurrency, formatDate } from '@/lib/format';
 import SendForSignature from '@/components/esign/SendForSignature';
+import { ContractSettlementDialog, type RenewalContract } from '@/components/finance/ContractSettlementDialog';
 import { ExportButton } from '@/components/export/ExportButton';
 
-interface Contract {
-  id: string;
-  name: string;
-  accountId: string;
+interface Contract extends RenewalContract {
   status: 'DRAFT' | 'PENDING_SIGNATURE' | 'ACTIVE' | 'EXPIRED' | 'TERMINATED' | 'RENEWED';
   totalValue: string;
   currency: string;
-  startDate: string | null;
-  endDate: string | null;
   createdAt: string;
 }
 
@@ -197,6 +193,7 @@ export default function ContractsPage(): JSX.Element {
                   <td>{contract.endDate ? formatDate(contract.endDate) : '—'}</td>
                   <td className="space-y-2 pe-3 text-end">
                     {contract.status === 'DRAFT' ? <Button variant="secondary" onClick={() => sign.mutate(contract.id)} disabled={sign.isPending}>Sign</Button> : null}
+                    {contract.status === 'ACTIVE' && <ContractSettlementDialog contract={contract} />}
                     <SendForSignature contractId={contract.id} documentName={contract.name} />
                   </td>
                 </tr>

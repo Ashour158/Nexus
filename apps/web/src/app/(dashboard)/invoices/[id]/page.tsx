@@ -17,6 +17,7 @@ import {
 import { formatCurrency } from '@/lib/format';
 import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
+import { InvoiceRegionalActionsPanel } from '@/components/finance/InvoiceRegionalActionsPanel';
 
 export default function InvoiceDetailPage() {
   const params = useParams<{ id: string }>();
@@ -342,6 +343,12 @@ export default function InvoiceDetailPage() {
           </div>
         </aside>
       </section>
+      <InvoiceRegionalActionsPanel
+        invoiceId={inv.id}
+        invoiceNumber={inv.invoiceNumber}
+        currency={inv.currency}
+        status={inv.status}
+      />
       {ConfirmDialog}
     </main>
   );

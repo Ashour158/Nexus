@@ -19,6 +19,7 @@ import { registerQuoteTemplateRoutes } from './quote-templates.routes.js';
 import { registerQuoteAutomationRoutes } from './automation.routes.js';
 import { registerDealRoomsRoutes } from './deal-rooms.routes.js';
 import { registerZatcaRoutes } from './zatca.routes.js';
+import { registerRegionalPaymentsRoutes } from './regional-payments.routes.js';
 import { registerOrdersRoutes } from './orders.routes.js';
 import { registerDiscountRequestRoutes } from './discount-requests.routes.js';
 import { registerQuoteDocumentRoutes } from './quote-documents.routes.js';
@@ -65,6 +66,7 @@ export async function registerAllRoutes(
   await registerQuoteAutomationRoutes(app, prisma);
   await registerDealRoomsRoutes(app, prisma);
   await registerZatcaRoutes(app, prisma);
+  await registerRegionalPaymentsRoutes(app, prisma, producer);
   await registerMoneyTimelineRoutes(app, prisma);
   await registerInternalPortalRoutes(app, prisma, producer);
   await registerConfiguratorRoutes(app, prisma);

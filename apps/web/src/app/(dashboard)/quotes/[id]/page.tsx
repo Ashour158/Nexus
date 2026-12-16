@@ -28,6 +28,8 @@ import {
 } from '@/hooks/use-quotes';
 import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
+import { WhatsAppQuotePanel } from '@/components/finance/WhatsAppQuotePanel';
+import { LiveMarginPreviewCard } from '@/components/finance/LiveMarginPreviewCard';
 
 export default function QuoteDetailPage(): JSX.Element {
   const router = useRouter();
@@ -113,7 +115,7 @@ export default function QuoteDetailPage(): JSX.Element {
     URL.revokeObjectURL(url);
   }
 
-  async function sharePortalLink(): Promise<void> {
+  async function sharePortalLink(): Promise<string> {
     const token = await apiClients.portal.post<{ token: string }>('/api/v1/portal/tokens', {
       entityType: 'QUOTE',
       entityId: quote.id,
@@ -124,6 +126,7 @@ export default function QuoteDetailPage(): JSX.Element {
     setPortalLink(link);
     await navigator.clipboard?.writeText(link).catch(() => undefined);
     notify.success('Portal link copied');
+    return link;
   }
 
   function onConvertToOrder() {
@@ -338,6 +341,28 @@ export default function QuoteDetailPage(): JSX.Element {
         <Metric label="Tax on net" value={formatCurrency(taxValue, quote.currency)} />
         <Metric label="Total" value={formatCurrency(total, quote.currency)} />
       </section>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <WhatsAppQuotePanel
+          quoteId={quote.id}
+          quoteNumber={quote.quoteNumber}
+          quoteName={quote.name}
+          total={total}
+          currency={quote.currency}
+          portalUrl={portalLink || undefined}
+          onGeneratePortalLink={sharePortalLink}
+        />
+        <LiveMarginPreviewCard
+          accountId={quote.accountId}
+          currency={quote.currency}
+          items={(quote.lineItems ?? [])
+            .filter((line: QuoteLine) => Boolean(line.productId))
+            .map((line: QuoteLine) => ({
+              productId: line.productId as string,
+              quantity: Number(line.quantity ?? 1),
+            }))}
+        />
+      </div>
 
       <section className="grid gap-4 lg:grid-cols-3">
         <div className="rounded-lg border border-outline-variant bg-surface p-4">

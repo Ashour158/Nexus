@@ -93,6 +93,8 @@ export const SETUP_CATEGORIES: SetupCategory[] = [
       { id: 'company', label: 'Company Settings', href: '/settings/company', icon: Building2, description: 'Company identity, address, logo, timezone, and localization.' },
       { id: 'currencies', label: 'Currencies', href: '/settings/currencies', icon: Coins, description: 'Currency setup and exchange rates.' },
       { id: 'tax', label: 'Taxes', href: '/settings/tax', icon: Percent, description: 'Tax zones, tax rates, and finance localization.' },
+      { id: 'legal-entities', label: 'Legal Entities & E-Invoicing', href: '/settings/legal-entities', icon: Building2, description: 'Operating subsidiaries, TRN/VAT IDs, ICV counters, and ZATCA/ETA/PINT AE drivers.', isNew: true },
+      { id: 'margin-rules', label: 'CPQ Margin Guardrails', href: '/settings/margin-rules', icon: Percent, description: 'Minimum gross-margin floors by product, category, price book, or legal entity.', isNew: true },
       { id: 'modules', label: 'Modules & Pipelines', href: '/settings/modules', icon: Boxes, description: 'Modules, record models, and Canvas layouts.' },
       { id: 'pipelines', label: 'Pipelines', href: '/settings/pipelines', icon: Layers, description: 'Pipeline definitions, stages, and default pipeline.' },
       { id: 'flags', label: 'Feature Flags', href: '/settings/flags', icon: ToggleLeft, description: 'Runtime feature-flag toggles per tenant/environment.' },

@@ -428,12 +428,19 @@ fi
 # different posture. A sweep that reports its positive line under role-only is
 # claiming cross-tenant access that was never installed, which is the same lie in
 # the other direction.
+#
+# The subject is blueprint-service, not billing-service. Billing's row became
+# `any` on 2026-12-16 (#369): its sweep now enumerates tenants on the application
+# role, so it starts under every posture and has no not-started line to print by
+# mistake. A case whose subject cannot print the wrong line cannot prove the stage
+# catches one, so it moved to a sweep that is still posture-dependent. The verdict
+# it holds is unchanged.
 dir="$(scenario sweep-wrong-line '{"postgres":["running","healthy",0,0],"redis":["running","healthy",0,0],"kafka":["running","healthy",0,0],"outbox-relay":["running","healthy",0,0],"audit-consumer":["running","healthy",0,0],"web":["running","healthy",0,0]}')"
-: > "$dir/positive_billing-service"
+: > "$dir/positive_blueprint-service"
 rc=0; out="$(run_gate "$dir")" || rc=$?
 if [ "$rc" -eq 1 ] \
-   && printf '%s' "$out" | grep -q 'billing-service printed its not-started-wrong line under posture role-only'; then
-  echo "ok   a sweep that prints the other posture's line -> red naming billing-service"
+   && printf '%s' "$out" | grep -q 'blueprint-service printed its not-started-wrong line under posture role-only'; then
+  echo "ok   a sweep that prints the other posture's line -> red naming blueprint-service"
 else
   echo "FAIL case 11: rc=$rc"
   printf '%s\n' "$out" | sed 's/^/     /'

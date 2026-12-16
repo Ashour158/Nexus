@@ -22,6 +22,7 @@
  *   A5  a file that uses a raw query does not construct its own PrismaClient
  *   A6  the client is actually wrapped in createTenantScopedClient
  *   A7  the cross-tenant client is constructed only in a declared file
+ *   A9  a many-write goes through the scoped client, or names the tenant itself
  *
  * The allowlist is a debt register, not a permission. Every entry names the
  * class the service was in and what converting it means, so the next person
@@ -369,7 +370,11 @@ function codeOnly(source) {
     const next = source[i + 1];
     if (c === '/' && next === '*') {
       const end = source.indexOf('*/', i + 2);
-      i = end === -1 ? n : end + 2;
+      const stop = end === -1 ? n : end + 2;
+      // Keep the line count: a gate that reports line 105 of a file whose 105th
+      // line is something else sends the reader to the wrong place.
+      out += source.slice(i, stop).replace(/[^\n]/g, '');
+      i = stop;
       continue;
     }
     if (c === '/' && next === '/') {
@@ -414,6 +419,526 @@ function a5RawQueries(files) {
     offenders.push(relative(ROOT, file));
   }
   return offenders;
+}
+
+/**
+ * A9: a many-write through a client that is not the tenant-scoped one.
+ *
+ * A1-A8 police how the client is built. This one asks what the statement does
+ * with it, because a many-write is where a missing tenant stops being an error
+ * and becomes a success: `updateMany({ where: { status: 'open' } })` with no
+ * tenant bound matches nothing under the policies and returns `{ count: 0 }`,
+ * so the caller believes it worked and the row it meant to change never moved.
+ *
+ * The unit is the call site, not the file. A site passes when its receiver
+ * resolves to `createTenantScopedClient`, or when the statement itself names
+ * `tenantId`. A receiver this cannot resolve is reported with what it could not
+ * resolve rather than guessed either way: a false red on a safe site teaches the
+ * next person to widen the register, and a register nobody believes is a gate
+ * that has been switched off.
+ *
+ * Resolution follows the client out of the file, because that is where the
+ * answer usually is: a service that takes `prisma: CrmPrisma` as a parameter and
+ * is handed `scopedPrisma` by its server is safe, and nothing in the file says
+ * so. So a parameter is resolved through its call sites, an imported accessor
+ * through the module that exports it, and `ctx.prisma` through the argument the
+ * server passes to `buildContext`.
+ */
+const MANY_WRITE_METHODS = 'updateMany|deleteMany|createMany|createManyAndReturn|updateManyAndReturn';
+const MANY_WRITE_CALL = new RegExp(
+  `((?:[A-Za-z_$][\\w$]*\\s*\\.\\s*)+)([A-Za-z_$][\\w$]*)\\s*\\.\\s*(${MANY_WRITE_METHODS})\\s*\\(`,
+  'g'
+);
+const RAW_WRITE_CALL = /([A-Za-z_$][\w$]*)\s*\.\s*(\$executeRaw(?:Unsafe)?)\s*[(`]/g;
+const MANY_WRITE_REGISTER = 'scripts/tenant-binding-many-writes.json';
+const CLIENT_TYPE = /(Prisma|Client|Db\b|Database)/;
+
+const trace = [];
+const sourceCache = new Map();
+// Import specifiers live inside string literals, which codeOnly blanks, so the
+// module graph is read from the raw text and everything else from the code.
+const rawCache = new Map();
+function rawSource(file) {
+  if (!rawCache.has(file)) rawCache.set(file, readFileSync(file, 'utf8'));
+  return rawCache.get(file);
+}
+function serviceSources(service) {
+  if (!sourceCache.has(service)) {
+    const map = new Map();
+    for (const file of sourceFiles(service)) map.set(file, codeOnly(readFileSync(file, 'utf8')));
+    sourceCache.set(service, map);
+  }
+  return sourceCache.get(service);
+}
+
+/** Text from an opening bracket through its match, so a predicate is read from
+ *  the statement and not from the rest of the function. */
+function bracketText(source, openIndex) {
+  let depth = 0;
+  for (let i = openIndex; i < source.length; i += 1) {
+    const c = source[i];
+    if (c === '(' || c === '[' || c === '{') depth += 1;
+    else if (c === ')' || c === ']' || c === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(openIndex, i + 1);
+    }
+  }
+  return source.slice(openIndex);
+}
+
+function lineAt(source, index) {
+  return source.slice(0, index).split('\n').length;
+}
+
+function splitTopLevel(text) {
+  const out = [];
+  let depth = 0;
+  let current = '';
+  for (const c of text) {
+    if (c === '(' || c === '[' || c === '{' || c === '<') depth += 1;
+    else if (c === ')' || c === ']' || c === '}' || c === '>') depth -= 1;
+    if (c === ',' && depth === 0) {
+      out.push(current);
+      current = '';
+    } else current += c;
+  }
+  if (current.trim()) out.push(current);
+  return out.map((s) => s.trim());
+}
+
+function localBindings(code) {
+  const map = new Map();
+  const re = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*([^;\n]+)/g;
+  let m;
+  while ((m = re.exec(code))) {
+    const name = m[1];
+    const rhs = m[2].trim().replace(/\s+as\s+[^=;]+$/, '').trim();
+    if (/createTenantScopedClient\s*\(/.test(rhs) || /create[A-Za-z]*Scoped[A-Za-z]*\s*\(/.test(rhs))
+      map.set(name, { kind: 'scoped', how: `const ${name} = ${/create[A-Za-z]*Scoped[A-Za-z]*|createTenantScopedClient/.exec(rhs)[0]}(...)` });
+    else if (/createCrossTenantClient\s*\(/.test(rhs)) map.set(name, { kind: 'cross', how: `const ${name} = createCrossTenantClient(...)` });
+    else if (/new\s+PrismaClient\s*\(/.test(rhs)) map.set(name, { kind: 'raw', how: `const ${name} = new PrismaClient(...)` });
+    else if (/^[A-Za-z_$][\w$]*\s*\(/.test(rhs)) map.set(name, { factory: rhs });
+    else if (/^[A-Za-z_$][\w$]*$/.test(rhs) && rhs !== name) map.set(name, { alias: rhs });
+  }
+  return map;
+}
+
+function fieldAssignments(code) {
+  const map = new Map();
+  const re = /this\.([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)/g;
+  let m;
+  while ((m = re.exec(code))) map.set(m[1], m[2].trim());
+  return map;
+}
+
+function namedImports(code) {
+  const out = [];
+  const re = /import\s+(?:type\s+)?\{([^}]+)\}\s+from\s+['"]([^'"]+)['"]/g;
+  let m;
+  while ((m = re.exec(code))) {
+    for (const part of m[1].split(',')) {
+      const bits = part.trim().split(/\s+as\s+/);
+      const imported = bits[0].trim();
+      if (!/^[A-Za-z_$][\w$]*$/.test(imported)) continue;
+      out.push({ local: (bits[1] ?? bits[0]).trim(), imported, from: m[2] });
+    }
+  }
+  return out;
+}
+
+function declaredFunctions(code) {
+  const fns = [];
+  const decl = /\b(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(([^)]*)\)/g;
+  const arrow = /\b(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*(?::[^=]+)?=>/g;
+  // A class method holds the client too, and `this.prisma` in a method body is
+  // the field, not a parameter, so the method's parameters are what a call site
+  // has to answer for.
+  const method = /^\s*(?:public\s+|private\s+|protected\s+|static\s+|async\s+)*([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*(?::\s*[^{]+)?\{/gm;
+  let m;
+  while ((m = decl.exec(code))) fns.push({ name: m[1], params: parseParams(m[2]), index: m.index });
+  while ((m = arrow.exec(code))) fns.push({ name: m[1], params: parseParams(m[2]), index: m.index });
+  while ((m = method.exec(code))) {
+    if (['if', 'for', 'while', 'switch', 'catch', 'function', 'constructor'].includes(m[1])) continue;
+    fns.push({ name: m[1], params: parseParams(m[2]), index: m.index });
+  }
+  return fns;
+}
+
+function parseParams(text) {
+  return splitTopLevel(text)
+    .filter(Boolean)
+    .map((p) => {
+      const name = p.split(':')[0].split('=')[0].trim().replace(/^\.\.\./, '');
+      const afterColon = p.includes(':') ? p.slice(p.indexOf(':') + 1).trim() : '';
+      const eq = afterColon.indexOf('=');
+      return {
+        name,
+        type: eq === -1 ? afterColon : afterColon.slice(0, eq).trim(),
+        fallback: eq === -1 ? null : afterColon.slice(eq + 1).trim(),
+      };
+    });
+}
+
+function resolveModuleFile(fromFile, spec) {
+  if (!spec.startsWith('.')) return null;
+  const base = join(fromFile, '..', spec);
+  for (const candidate of [base, `${base}.ts`, `${base}.tsx`, join(base, 'index.ts'), base.replace(/\.js$/, '.ts')]) {
+    if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+  }
+  return null;
+}
+
+/**
+ * A service often builds its client in a factory of its own
+ * (`createFinancePrisma()`), so the answer to "is this the scoped client" is the
+ * factory's body, not its name. Reading the body is the only way to tell: two
+ * services can name their factory the same way and return different clients.
+ */
+function resolveFactory(service, file, expression, depth, seen) {
+  const name = /^([A-Za-z_$][\w$]*)\s*\(/.exec(expression.trim())?.[1];
+  if (!name) return { kind: 'unresolved', why: `\`${expression}\` is not a call this gate can follow` };
+  const code = serviceSources(service).get(file) ?? codeOnly(readFileSync(file, 'utf8'));
+  const imported = namedImports(rawSource(file)).find((entry) => entry.local === name);
+  const moduleFile = imported ? resolveModuleFile(file, imported.from) : file;
+  if (!moduleFile) return { kind: 'unresolved', why: `\`${name}\` is imported from \`${imported.from}\`, outside the service` };
+  const moduleCode = codeOnly(readFileSync(moduleFile, 'utf8'));
+  const declaration = new RegExp(`\\b(?:export\\s+)?(?:async\\s+)?(?:function\\s+${name}\\b|(?:const|let|var)\\s+${name}\\s*=)`).exec(moduleCode);
+  if (!declaration) return { kind: 'unresolved', why: `\`${name}\` is not declared in ${relative(ROOT, moduleFile)}` };
+  const body = moduleCode.slice(declaration.index, declaration.index + 4000);
+  if (/createTenantScopedClient\s*\(|create[A-Za-z]*Scoped[A-Za-z]*\s*\(/.test(body)) {
+    return { kind: 'scoped', how: `${name}(...) returns createTenantScopedClient(...)` };
+  }
+  if (/new\s+PrismaClient\s*\(/.test(body)) return { kind: 'raw', how: `${name}(...) builds a PrismaClient with no tenant bound` };
+  if (/createCrossTenantClient\s*\(/.test(body)) return { kind: 'cross', how: `${name}(...) returns a cross-tenant client` };
+  return { kind: 'unresolved', why: `${name}(...) in ${relative(ROOT, moduleFile)} neither binds a tenant nor builds a client this gate can name` };
+}
+
+/**
+ * Resolve a client expression to the constructor that made it.
+ * Returns { kind: 'scoped' | 'cross' | 'raw' | 'unresolved', how, why }.
+ */
+function resolveExpr(service, file, expr, depth = 0, seen = new Set(), at = -1) {
+  const text = expr
+    .trim()
+    .replace(/^await\s+/, '')
+    .replace(/\s+as\s+[\w$.<>\[\]|\s]+$/, '')
+    .replace(/^\((.*)\)$/s, '$1')
+    .trim();
+  if (depth > 8) return { kind: 'unresolved', why: `gave up after ${depth} hops at \`${text}\`` };
+
+  if (/createTenantScopedClient\s*\(/.test(text)) return { kind: 'scoped', how: 'createTenantScopedClient(...)' };
+  // A service may wrap the shared keeper in its own factory; the name is the
+  // only thing that says so, and `createScoped<Thing>Prisma` is that convention.
+  if (/create[A-Za-z]*Scoped[A-Za-z]*\s*\(/.test(text)) return { kind: 'scoped', how: `${/create[A-Za-z]*Scoped[A-Za-z]*/.exec(text)[0]}(...)` };
+  const factoryCall = /^([A-Za-z_$][\w$]*)\s*\(/.exec(text);
+  if (factoryCall) return resolveFactory(service, file, text, depth, seen);
+  if (/createCrossTenantClient\s*\(/.test(text)) return { kind: 'cross', how: 'createCrossTenantClient(...)' };
+  if (/new\s+PrismaClient\s*\(/.test(text)) return { kind: 'raw', how: 'new PrismaClient(...)' };
+
+  const sources = serviceSources(service);
+  const code = sources.get(file) ?? codeOnly(readFileSync(file, 'utf8'));
+
+  // The cycle key carries the enclosing declaration: two functions in one file
+  // may each take a client called `prisma`, and a key on the name alone called
+  // the second one a cycle and stopped a safe site short.
+  const key = `${file}#${at}#${text}`;
+  if (process.env.A9_TRACE) trace.push(`${relative(ROOT, file)}@${at}#${text}`);
+  if (seen.has(key)) {
+    const chain = process.env.A9_TRACE ? `: ${trace.slice(-6).join(' -> ')}` : '';
+    return { kind: 'unresolved', why: `cycle resolving \`${text}\`${chain}` };
+  }
+  seen.add(key);
+
+  // `this.prisma`, `this.scoped`, ...
+  const thisField = /^this\.([A-Za-z_$][\w$]*)$/.exec(text);
+  if (thisField) {
+    const assigned = fieldAssignments(code).get(thisField[1]);
+    if (!assigned) return { kind: 'unresolved', why: `\`this.${thisField[1]}\` is never assigned in ${relative(ROOT, file)}` };
+    return resolveExpr(service, file, assigned, depth + 1, seen, at);
+  }
+
+  // `ctx.prisma`, `deps.prisma`, ...
+  const member = /^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$/.exec(text);
+  if (member) {
+    const [, root] = member;
+    const bindings = localBindings(code);
+    if (bindings.has(root)) {
+      const resolved = resolveExpr(service, file, root, depth + 1, seen, at);
+      return resolved.kind === 'unresolved' ? resolved : resolved;
+    }
+    if (root === 'ctx') {
+      // The GraphQL context is built by the server: resolve the argument it passes.
+      const call = /buildContext\s*\(([^)]*)\)/.exec([...sources.values()].join('\n'));
+      if (!call) return { kind: 'unresolved', why: 'no buildContext(...) call in the service to resolve ctx from' };
+      for (const [otherFile, otherCode] of sources) {
+        const hit = /buildContext\s*\(([^)]*)\)/.exec(otherCode);
+        if (!hit || /export\s+function\s+buildContext/.test(otherCode)) continue;
+        return resolveExpr(service, otherFile, hit[1], depth + 1, seen);
+      }
+      return { kind: 'unresolved', why: 'ctx is used but the service never calls buildContext(...)' };
+    }
+    return { kind: 'unresolved', why: `\`${text}\` is not a client this gate can follow` };
+  }
+
+  const name = /^[A-Za-z_$][\w$]*$/.exec(text) ? text : null;
+  if (!name) return { kind: 'unresolved', why: `\`${text}\` is not a name or a known constructor` };
+
+  const bindings = localBindings(code);
+  const bound = bindings.get(name);
+  if (bound) {
+    if (bound.kind) return { kind: bound.kind, how: bound.how };
+    if (bound.factory) return resolveFactory(service, file, bound.factory, depth, seen);
+    return resolveExpr(service, file, bound.alias, depth + 1, seen, at);
+  }
+
+  const imported = namedImports(rawSource(file)).find((entry) => entry.local === name);
+  if (imported) {
+    const moduleFile = resolveModuleFile(file, imported.from);
+    if (!moduleFile) return { kind: 'unresolved', why: `\`${name}\` is imported from \`${imported.from}\`, outside the service` };
+    const moduleCode = codeOnly(readFileSync(moduleFile, 'utf8'));
+    const exported = new RegExp(`\\b(?:export\\s+)?(?:const|let|var)\\s+${imported.imported}\\s*(?::[^=\\n]+)?=\\s*([^;\\n]+)`).exec(moduleCode);
+    if (!exported) return { kind: 'unresolved', why: `\`${name}\` is imported from ${relative(ROOT, moduleFile)}, which does not bind it` };
+    return resolveExpr(service, moduleFile, exported[1], depth + 1, seen);
+  }
+
+  // A `$transaction(async (tx) => ...)` callback inherits the client that opened
+  // the transaction, so the receiver is that client's kind.
+  const txn = new RegExp(`([A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)*)\\s*\\.\\s*\\$transaction\\(\\s*(?:async\\s*)?\\(?\\s*${name.replace(/\$/g, '\\$')}\\b`).exec(code);
+  if (txn) {
+    const resolved = resolveExpr(service, file, txn[1], depth + 1, seen);
+    return resolved.kind === 'unresolved' ? resolved : { ...resolved, how: `${name} is the $transaction callback on ${resolved.how}` };
+  }
+
+  // A parameter: follow it to the call sites, which is where the client is
+  // chosen. Only this file's declarations are considered, because a name that is
+  // free here is not the parameter of a function somewhere else in the service,
+  // and treating it as one is how a resolver talks itself into a cycle.
+  // The declaration that holds this reference, not the first one in the file
+  // that happens to use the same parameter name: `handle(prisma)` called from
+  // inside `start(prisma)` refers to start's parameter, and picking handle's
+  // made the resolver follow the name in a circle.
+  const candidates = declaredFunctions(code).filter((candidate) => candidate.params.some((param) => param.name === name));
+  // Innermost enclosing declaration that has this parameter, so a closure reads
+  // the client from the function that built it rather than failing at the name.
+  // The innermost declaration before this reference that has the parameter: that
+  // is lexical scope, and it is what lets a closure read the client its parent
+  // was handed instead of failing at the name.
+  const local =
+    candidates
+      .filter((candidate) => candidate.index < at)
+      .sort((a, b) => b.index - a.index)[0] ?? (candidates.length === 1 ? candidates[0] : null);
+  if (local) {
+    const index = local.params.findIndex((param) => param.name === name);
+    return resolveCallSites(service, file, local, index, depth, seen);
+  }
+
+  return {
+    kind: 'unresolved',
+    why:
+      candidates.length > 1
+        ? `\`${name}\` is a parameter of ${candidates.length} declarations in ${relative(ROOT, file)} (${candidates.map((c) => c.name).join(', ')}) and no enclosing declaration before this point has it`
+        : `\`${name}\` is not bound, imported or a parameter in ${relative(ROOT, file)}`,
+  };
+}
+
+function resolveCallSites(service, file, fn, paramIndex, depth, seen) {
+  const sources = serviceSources(service);
+  const results = [];
+  let calls = 0;
+  const pattern = new RegExp(`\\b${fn.name}\\s*\\(`, 'g');
+  for (const [otherFile, otherCode] of sources) {
+    pattern.lastIndex = 0;
+    let m;
+    while ((m = pattern.exec(otherCode))) {
+      // A `function name(` declaration is not a call site, and reading one as a
+      // call site is how a resolver talks itself into a cycle on the very name
+      // it is trying to resolve. An arrow declaration never matches the call
+      // pattern, so this is the only declaration that needs excluding.
+      const before = otherCode.slice(Math.max(0, m.index - 60), m.index);
+      if (/(?:^|[^\w$.])(?:export\s+)?(?:async\s+)?function\s+$/.test(before)) continue;
+      if (/\bnew\s+$/.test(before)) continue;
+      const open = m.index + m[0].length - 1;
+      const args = splitTopLevel(bracketText(otherCode, open).slice(1, -1));
+      // The argument is resolved in the scope of the function that makes the
+      // call, so two call sites in one file are not mistaken for one another.
+      const callAt = m.index;
+      if (args.length <= paramIndex) {
+        if (!fn.params[paramIndex].fallback) continue;
+        calls += 1;
+        results.push(resolveExpr(service, otherFile, fn.params[paramIndex].fallback, depth + 1, seen, callAt));
+        continue;
+      }
+      calls += 1;
+      results.push(resolveExpr(service, otherFile, args[paramIndex], depth + 1, seen, callAt));
+    }
+  }
+  if (calls === 0) {
+    return {
+      kind: 'unresolved',
+      why: `\`${fn.name}\` takes the client as a parameter and has no call site inside the service`,
+    };
+  }
+  const bad = results.find((result) => result.kind === 'cross' || result.kind === 'raw');
+  if (bad) return { ...bad, how: `${fn.name}(...) is called with a client that is ${bad.how}` };
+  const unresolved = results.find((result) => result.kind === 'unresolved');
+  if (unresolved) return unresolved;
+  return { kind: 'scoped', how: `${fn.name}(...) is called with the scoped client at every call site` };
+}
+
+/** The declaration a call site sits in, so the resolver can tell two clients of
+ *  the same name in one file apart. */
+function enclosingChain(code, index) {
+  const pattern = /\b(?:export\s+)?(?:async\s+)?(?:function\s+([A-Za-z_$][\w$]*)|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function|\()|([A-Za-z_$][\w$]*)\s*:\s*(?:async\s*)?(?:function|\())/g;
+  const chain = [];
+  let m;
+  while ((m = pattern.exec(code)) && m.index < index) {
+    const name = m[1] ?? m[2] ?? m[3];
+    if (name && name !== chain[0]) chain.unshift(name);
+  }
+  return chain;
+}
+
+/** Every many-write call site in one service's source. */
+function manyWriteSites(service) {
+  const sites = [];
+  for (const [file, code] of serviceSources(service)) {
+    for (const [regex, raw] of [
+      [MANY_WRITE_CALL, false],
+      [RAW_WRITE_CALL, true],
+    ]) {
+      regex.lastIndex = 0;
+      let m;
+      while ((m = regex.exec(code))) {
+        const receiver = raw ? m[1] : m[1].replace(/\s+/g, '').replace(/\.$/, '');
+        const statement = raw ? m[2] : `${m[2]}.${m[3]}`;
+        const open = code.indexOf('(', m.index + m[0].length - 1);
+        const text = bracketText(code, open);
+        sites.push({
+          service,
+          file: relative(ROOT, file),
+          line: lineAt(code, m.index),
+          at: m.index,
+          receiver,
+          statement,
+          raw,
+          text,
+        });
+      }
+    }
+  }
+  return sites.sort((a, b) => (a.file === b.file ? a.line - b.line : a.file.localeCompare(b.file)));
+}
+
+function loadManyWriteRegister() {
+  const path = join(ROOT, MANY_WRITE_REGISTER);
+  if (!existsSync(path)) return { note: null, sites: [] };
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'));
+  } catch (err) {
+    console.error(`Fail: ${MANY_WRITE_REGISTER} is not valid JSON: ${err.message}`);
+    process.exit(1);
+  }
+  const entries = Array.isArray(parsed.sites) ? parsed.sites : [];
+  const problems = [];
+  for (const entry of entries) {
+    for (const field of ['file', 'site', 'reason', 'owner', 'added', 'added_in']) {
+      if (typeof entry[field] !== 'string' || entry[field].trim().length === 0) {
+        problems.push(`${entry.file ?? '(no file)'} ${entry.site ?? '(no site)'}: missing ${field}`);
+      }
+    }
+    if (typeof entry.reason === 'string' && entry.reason.trim().length < 20) {
+      problems.push(`${entry.file} ${entry.site}: reason must say why the site is safe or which change fixes it`);
+    }
+  }
+  if (problems.length > 0) {
+    console.error(`Fail: ${MANY_WRITE_REGISTER} has ${problems.length} malformed entr${problems.length === 1 ? 'y' : 'ies'}:`);
+    for (const problem of problems) console.error(`  ${problem}`);
+    console.error('An entry is a debt with an owner, so it has to name the site, the reason and the person.');
+    process.exit(1);
+  }
+  return { note: parsed.note ?? null, sites: entries };
+}
+
+/**
+ * A9 runs over the services A1-A6 already measure: a service still in the
+ * allowlist is unconverted, and its many-writes are the same debt that entry
+ * describes. Counting them here as violations would fail the gate for work it
+ * has already recorded, so they are counted out loud and not failed.
+ */
+function a9ManyWrites(services, allowlist, outOfPath) {
+  const register = loadManyWriteRegister();
+  const key = (file, statement, occurrence) => `${file}|${statement}|${occurrence}`;
+  const registered = new Map(register.sites.map((entry) => [key(entry.file, entry.site, entry.occurrence ?? 1), entry]));
+  const offenders = [];
+  const problems = [];
+  const counts = { measured: 0, scoped: 0, predicated: 0, registered: 0, failed: 0, unmeasured: 0 };
+  const seenSites = new Set();
+  const occurrences = new Map();
+
+  for (const service of services) {
+    if (!existsSync(join(ROOT, 'services', service, 'prisma', 'schema.prisma'))) continue;
+    const sites = manyWriteSites(service);
+    // Same population as A1-A6: a service with no deploy manifest is not
+    // deployed, and a deprecated one is on its way out. Their many-writes are
+    // counted out loud and not failed, so a service that comes back into the
+    // path arrives measured rather than silently exempt.
+    if (allowlist[service] || outOfPath.has(service)) {
+      counts.unmeasured += sites.length;
+      continue;
+    }
+    for (const site of sites) {
+      counts.measured += 1;
+      const resolution = resolveExpr(service, join(ROOT, site.file), site.receiver, 0, new Set(), site.at);
+      if (process.env.A9_DEBUG === service) {
+        console.log(`DBG ${site.file}:${site.line} ${site.receiver}.${site.statement} -> ${resolution.kind} (${resolution.why ?? resolution.how})`);
+      }
+      if (resolution.kind === 'scoped') {
+        counts.scoped += 1;
+        continue;
+      }
+      if (/\btenantId\b|\btenant_id\b/.test(site.text)) {
+        counts.predicated += 1;
+        continue;
+      }
+      // Numbered among the offenders, not among all sites, so a site that
+      // becomes safe does not silently renumber its neighbours in the register.
+      const occurrenceKey = `${site.file}|${site.statement}`;
+      const occurrence = (occurrences.get(occurrenceKey) ?? 0) + 1;
+      occurrences.set(occurrenceKey, occurrence);
+      const id = key(site.file, site.statement, occurrence);
+      seenSites.add(id);
+      if (registered.has(id)) {
+        counts.registered += 1;
+        continue;
+      }
+      counts.failed += 1;
+      offenders.push({ ...site, kind: resolution.kind, why: resolution.why ?? resolution.how });
+    }
+  }
+
+  for (const offender of offenders) {
+    const detail =
+      offender.kind === 'unresolved'
+        ? `client could not be resolved: ${offender.why}`
+        : `client is ${offender.kind} (${offender.why})`;
+    problems.push(
+      `${offender.service}: A9 ${offender.file}:${offender.line} \`${offender.receiver}.${offender.statement}\` writes many rows with no tenant predicate and ${detail}`
+    );
+  }
+
+  // The register is debt, so it may only shrink: an entry that no longer names
+  // an offender is a claim about code that has changed, and leaving it would let
+  // the file drift into a list of things that were true once.
+  for (const entry of register.sites) {
+    if (!seenSites.has(key(entry.file, entry.site, entry.occurrence ?? 1))) {
+      problems.push(
+        `${MANY_WRITE_REGISTER}: ${entry.file} \`${entry.site}\` is registered but no longer an offender; delete the entry so the list keeps meaning something`
+      );
+    }
+  }
+
+  return { problems, counts, offenders, register };
 }
 
 function census(service) {
@@ -669,6 +1194,11 @@ for (const result of results) {
   }
 }
 
+// A9 is fleet-wide for the same reason: the statement, not the service's class,
+// is what decides whether a many-write can reach another tenant's rows.
+const manyWrites = a9ManyWrites(services, allowlist, outOfPath);
+problems.push(...manyWrites.problems);
+
 // Anti-rot: an entry whose service is gone is a lie about the fleet.
 for (const name of Object.keys(allowlist)) {
   if (!services.includes(name)) {
@@ -760,6 +1290,12 @@ console.log(`  converted:   ${converted.length}`);
 console.log(`  allowlisted: ${stillAllowlisted.length}`);
 console.log(`  violations:  ${problems.length}`);
 console.log(`  cross-tenant markers: ${markerCount} (baseline ${markerPolicy.baseline}, may only fall)`);
+console.log(
+  `  many-writes: ${manyWrites.counts.measured} measured, ${manyWrites.counts.scoped} through the scoped client, ` +
+    `${manyWrites.counts.predicated} name the tenant, ${manyWrites.counts.registered} registered, ` +
+    `${manyWrites.counts.failed} failing` +
+    `${manyWrites.counts.unmeasured > 0 ? `, ${manyWrites.counts.unmeasured} in allowlisted services not measured yet` : ''}`
+);
 
 const byAssertion = {};
 for (const result of results) {

@@ -139,6 +139,164 @@ export async function registerDealsRoutes(
 
   await app.register(
     async (r) => {
+      // ─── EXECUTIVE SUMMARY (server-side DB aggregates, no limit cap) ────
+      r.get(
+        '/deals/executive-summary',
+        { preHandler: requirePermission(PERMISSIONS.DEALS.READ) },
+        async (request, reply) => {
+          const jwt = request.user as JwtPayload;
+          const tenantId = jwt.tenantId;
+          const now = new Date();
+          const sixMonthsAgo = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5, 1));
+          const weekAgo = new Date(now.getTime() - 7 * 86_400_000);
+          const startOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+
+          const [
+            statusGroups,
+            stageGroups,
+            stages,
+            recentDeals,
+            contactsTotal,
+            newContactsThisWeek,
+            activitiesToday,
+            overdueActivities,
+          ] = await Promise.all([
+            prisma.deal.groupBy({
+              by: ['status'],
+              where: { tenantId },
+              _count: { _all: true },
+              _sum: { amount: true },
+            }),
+            prisma.deal.groupBy({
+              by: ['stageId'],
+              where: { tenantId, status: 'OPEN' },
+              _count: { _all: true },
+              _sum: { amount: true },
+            }),
+            prisma.stage.findMany({
+              where: { tenantId },
+              select: { id: true, name: true },
+            }),
+            prisma.deal.findMany({
+              where: {
+                tenantId,
+                OR: [
+                  { createdAt: { gte: sixMonthsAgo } },
+                  { status: 'WON', actualCloseDate: { gte: sixMonthsAgo } },
+                  { status: 'WON', updatedAt: { gte: sixMonthsAgo } },
+                ],
+              },
+              select: {
+                status: true,
+                amount: true,
+                createdAt: true,
+                updatedAt: true,
+                actualCloseDate: true,
+              },
+            }),
+            prisma.contact.count({ where: { tenantId } }),
+            prisma.contact.count({ where: { tenantId, createdAt: { gte: weekAgo } } }),
+            prisma.activity.count({ where: { tenantId, createdAt: { gte: startOfToday } } }),
+            prisma.activity.count({
+              where: { tenantId, dueDate: { lt: now }, status: { not: 'COMPLETED' } },
+            }),
+          ]);
+
+          const byStatus = new Map(statusGroups.map((g) => [g.status, g]));
+          const openRow = byStatus.get('OPEN');
+          const wonRow = byStatus.get('WON');
+          const lostRow = byStatus.get('LOST');
+
+          const dealsOpen = openRow?._count._all ?? 0;
+          const dealsWon = wonRow?._count._all ?? 0;
+          const dealsLost = lostRow?._count._all ?? 0;
+          const dealsTotal = statusGroups.reduce((s, g) => s + g._count._all, 0);
+          const pipeline = Number(openRow?._sum.amount ?? 0);
+          const totalRevenue = Number(wonRow?._sum.amount ?? 0);
+          const winRate = dealsTotal > 0 ? Number(((dealsWon / dealsTotal) * 100).toFixed(1)) : 0;
+          const avgDealSize = dealsWon > 0 ? Math.round(totalRevenue / dealsWon) : 0;
+
+          const stageNameMap = new Map(stages.map((s) => [s.id, s.name]));
+          const pipelineByStage = stageGroups
+            .map((g) => ({
+              stageId: g.stageId,
+              name: stageNameMap.get(g.stageId) ?? g.stageId.slice(0, 8),
+              value: Number(g._sum.amount ?? 0),
+              count: g._count._all,
+            }))
+            .sort((a, b) => b.value - a.value);
+
+          const monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+          const buckets = Array.from({ length: 6 }, (_, i) => {
+            const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5 + i, 1));
+            return {
+              key: `${d.getUTCFullYear()}-${d.getUTCMonth()}`,
+              month: monthLabels[d.getUTCMonth()] ?? '',
+              revenue: 0,
+              won: 0,
+              total: 0,
+              open: 0,
+            };
+          });
+          const bucketByKey = new Map(buckets.map((b) => [b.key, b]));
+
+          for (const d of recentDeals) {
+            const created = new Date(d.createdAt);
+            const createdBucket = bucketByKey.get(`${created.getUTCFullYear()}-${created.getUTCMonth()}`);
+            if (createdBucket) {
+              createdBucket.total += 1;
+              if (d.status === 'OPEN') createdBucket.open += 1;
+            }
+            if (d.status === 'WON') {
+              const closed = new Date(d.actualCloseDate ?? d.updatedAt);
+              const closedBucket = bucketByKey.get(`${closed.getUTCFullYear()}-${closed.getUTCMonth()}`);
+              if (closedBucket) {
+                closedBucket.won += 1;
+                closedBucket.revenue += Number(d.amount ?? 0);
+              }
+            }
+          }
+
+          const pctDelta = (cur: number, prev: number) =>
+            prev === 0 ? 0 : Number((((cur - prev) / prev) * 100).toFixed(1));
+          const curM = buckets[5]!;
+          const prevM = buckets[4]!;
+          const curWinRate = curM.total > 0 ? (curM.won / curM.total) * 100 : 0;
+          const prevWinRate = prevM.total > 0 ? (prevM.won / prevM.total) * 100 : 0;
+          const curAvg = curM.won > 0 ? curM.revenue / curM.won : 0;
+          const prevAvg = prevM.won > 0 ? prevM.revenue / prevM.won : 0;
+
+          return reply.send({
+            success: true,
+            data: {
+              tenantId,
+              pipeline,
+              totalRevenue,
+              revenueThisMonth: curM.revenue,
+              dealsOpen,
+              dealsWon,
+              dealsLost,
+              dealsTotal,
+              dealsWonThisMonth: curM.won,
+              winRate,
+              avgDealSize,
+              contacts: contactsTotal,
+              newContactsThisWeek,
+              activitiesToday,
+              overdueActivities,
+              pipelineByStage,
+              revenueByMonth: buckets.map(({ month, revenue }) => ({ month, revenue })),
+              deltas: {
+                revenue: pctDelta(curM.revenue, prevM.revenue),
+                winRate: pctDelta(curWinRate, prevWinRate),
+                activeDeals: pctDelta(curM.open, prevM.open),
+                avgDealSize: pctDelta(curAvg, prevAvg),
+              },
+            },
+          });
+        }
+      );
+
       // ─── LIST ───────────────────────────────────────────────────────────
       r.get(
         '/deals',

@@ -1,4 +1,4 @@
-﻿import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 
 function getUser(req: NextRequest) {
   return {
@@ -10,23 +10,30 @@ function getUser(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { weekOf, dealCategories, notes } = await req.json();
+    const body = await req.json();
+    const { weekOf, dealCategories, notes, commitAmount, bestCaseAmount, pipelineAmount } = body;
     if (!weekOf) return NextResponse.json({ error: 'weekOf is required' }, { status: 400 });
 
     const user = getUser(req);
     const dealIds = Object.keys(dealCategories ?? {});
 
-    let commit = 0;
-    let bestCase = 0;
-    let pipeline = 0;
+    let commit = Number.isFinite(Number(commitAmount)) ? Number(commitAmount) : 0;
+    let bestCase = Number.isFinite(Number(bestCaseAmount)) ? Number(bestCaseAmount) : 0;
+    let pipeline = Number.isFinite(Number(pipelineAmount)) ? Number(pipelineAmount) : 0;
 
     if (dealIds.length > 0) {
+      commit = 0;
+      bestCase = 0;
+      pipeline = 0;
       const dealsRes = await fetch(`${process.env.CRM_SERVICE_URL}/api/v1/deals?limit=500`, {
-        headers: user.auth ? { Authorization: user.auth } : undefined,
+        headers: {
+          ...(user.auth ? { Authorization: user.auth } : {}),
+          ...(user.tenantId ? { 'x-tenant-id': user.tenantId } : {}),
+        },
       });
       if (dealsRes.ok) {
-        const body = await dealsRes.json();
-        const deals = Array.isArray(body?.data) ? body.data.filter((d: any) => dealIds.includes(d.id)) : [];
+        const dealsBody = await dealsRes.json();
+        const deals = Array.isArray(dealsBody?.data) ? dealsBody.data.filter((d: any) => dealIds.includes(d.id)) : [];
         for (const deal of deals) {
           const amount = Number(deal.amount ?? 0);
           const cat = dealCategories[deal.id];
@@ -57,6 +64,7 @@ export async function POST(req: NextRequest) {
       headers: {
         'Content-Type': 'application/json',
         ...(user.auth ? { Authorization: user.auth } : {}),
+        ...(user.tenantId ? { 'x-tenant-id': user.tenantId } : {}),
       },
       body: JSON.stringify(payload),
     });

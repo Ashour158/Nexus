@@ -15,26 +15,30 @@ export async function GET(req: NextRequest) {
     const openDeals = state.deals.filter((deal) => deal.status === 'OPEN');
     const wonDeals = state.deals.filter((deal) => deal.status === 'WON');
     const pipeline = openDeals.reduce((sum, deal) => sum + toNum(deal.amount), 0);
-    const revenueThisMonth = wonDeals.reduce((sum, deal) => sum + toNum(deal.amount), 0);
-    const byStageMap = new Map<string, { name: string; value: number }>();
+    const totalRevenue = wonDeals.reduce((sum, deal) => sum + toNum(deal.amount), 0);
+    const byStageMap = new Map<string, { name: string; value: number; count: number }>();
 
     for (const deal of openDeals) {
       const stageName =
         typeof deal.stage === 'object' && deal.stage !== null && 'name' in deal.stage
           ? String((deal.stage as { name: unknown }).name)
           : 'Unknown';
+      const existing = byStageMap.get(stageName);
       byStageMap.set(stageName, {
         name: stageName,
-        value: (byStageMap.get(stageName)?.value ?? 0) + toNum(deal.amount),
+        value: (existing?.value ?? 0) + toNum(deal.amount),
+        count: (existing?.count ?? 0) + 1,
       });
     }
 
     return NextResponse.json({
       tenantId: tenantId || 'default',
       pipeline,
+      totalRevenue,
       dealsOpen: openDeals.length,
+      dealsWon: wonDeals.length,
       dealsWonThisMonth: wonDeals.length,
-      revenueThisMonth,
+      revenueThisMonth: totalRevenue,
       contacts: state.contacts.length,
       newContactsThisWeek: state.contacts.filter(
         (contact) => Date.now() - new Date(String(contact.createdAt)).getTime() < 7 * 86400000
@@ -49,84 +53,81 @@ export async function GET(req: NextRequest) {
           new Date(String(activity.dueDate)).getTime() < Date.now() &&
           activity.status !== 'COMPLETED'
       ).length,
-      winRate: state.deals.length ? Math.round((wonDeals.length / state.deals.length) * 100) : 0,
-      avgDealSize: wonDeals.length ? Math.round(revenueThisMonth / wonDeals.length) : 0,
+      winRate: state.deals.length ? Number(((wonDeals.length / state.deals.length) * 100).toFixed(1)) : 0,
+      avgDealSize: wonDeals.length ? Math.round(totalRevenue / wonDeals.length) : 0,
+      monthlyTarget: null,
       pipelineByStage: Array.from(byStageMap.values()),
       revenueByMonth: [
         { month: 'Jan', revenue: 82000 },
         { month: 'Feb', revenue: 138000 },
         { month: 'Mar', revenue: 221000 },
         { month: 'Apr', revenue: 298000 },
-        { month: 'May', revenue: revenueThisMonth },
+        { month: 'May', revenue: totalRevenue },
       ],
+      deltas: { revenue: 0, winRate: 0, activeDeals: 0, avgDealSize: 0 },
+      degraded: false,
+      degradedReasons: [],
     });
   }
 
   try {
-    const [dealsRes, contactsRes, activitiesRes] = await Promise.allSettled([
-      fetch(`${process.env.CRM_SERVICE_URL}/api/v1/deals?limit=200`, {
-        headers: auth ? { Authorization: auth } : undefined,
-        cache: 'no-store',
-      }),
-      fetch(`${process.env.CRM_SERVICE_URL}/api/v1/contacts?limit=200`, {
-        headers: auth ? { Authorization: auth } : undefined,
-        cache: 'no-store',
-      }),
-      fetch(`${process.env.CRM_SERVICE_URL}/api/v1/activities?limit=200`, {
-        headers: auth ? { Authorization: auth } : undefined,
-        cache: 'no-store',
-      }),
+    const headers: Record<string, string> = {};
+    if (auth) headers.Authorization = auth;
+    if (tenantId) headers['x-tenant-id'] = tenantId;
+
+    const crmUrl = process.env.CRM_SERVICE_URL;
+    const planningUrl = process.env.PLANNING_SERVICE_URL;
+
+    const [summaryRes, quotaRes] = await Promise.allSettled([
+      fetch(`${crmUrl}/api/v1/deals/executive-summary`, { headers, cache: 'no-store' }),
+      planningUrl
+        ? fetch(`${planningUrl}/api/v1/quotas`, { headers, cache: 'no-store' })
+        : Promise.resolve(null),
     ]);
 
-    const dealsBody = dealsRes.status === 'fulfilled' && dealsRes.value.ok ? await dealsRes.value.json() : { data: [] };
-    const contactsBody = contactsRes.status === 'fulfilled' && contactsRes.value.ok ? await contactsRes.value.json() : { data: [] };
-    const activitiesBody = activitiesRes.status === 'fulfilled' && activitiesRes.value.ok ? await activitiesRes.value.json() : { data: [] };
-
-    const deals = Array.isArray(dealsBody?.data) ? dealsBody.data : [];
-    const contacts = Array.isArray(contactsBody?.data) ? contactsBody.data : [];
-    const activities = Array.isArray(activitiesBody?.data) ? activitiesBody.data : [];
-
-    const openDeals = deals.filter((d: any) => d.status === 'OPEN');
-    const wonDeals = deals.filter((d: any) => d.status === 'WON');
-    const pipeline = openDeals.reduce((sum: number, d: any) => sum + toNum(d.amount), 0);
-    const revenueThisMonth = wonDeals.reduce((sum: number, d: any) => sum + toNum(d.amount), 0);
-    const winRate = deals.length ? Math.round((wonDeals.length / deals.length) * 100) : 0;
-    const avgDealSize = wonDeals.length ? Math.round(revenueThisMonth / wonDeals.length) : 0;
-
-    const byStageMap = new Map<string, { name: string; value: number }>();
-    for (const d of openDeals) {
-      const stageName = d?.stage?.name ?? 'Unknown';
-      byStageMap.set(stageName, { name: stageName, value: (byStageMap.get(stageName)?.value ?? 0) + toNum(d.amount) });
+    if (summaryRes.status !== 'fulfilled' || !summaryRes.value.ok) {
+      const status = summaryRes.status === 'fulfilled' ? summaryRes.value.status : 502;
+      return NextResponse.json(
+        {
+          error: `Executive summary unavailable from crm-service (status ${status})`,
+          degraded: true,
+        },
+        { status: status >= 400 && status < 500 ? status : 502 }
+      );
     }
 
-    const byMonthMap = new Map<string, number>();
-    for (const d of wonDeals) {
-      const dt = d?.actualCloseDate ?? d?.updatedAt ?? d?.createdAt;
-      const key = dt ? new Date(dt).toLocaleDateString(undefined, { month: 'short' }) : 'Unknown';
-      byMonthMap.set(key, (byMonthMap.get(key) ?? 0) + toNum(d.amount));
-    }
+    const summaryBody = await summaryRes.value.json();
+    const summary = summaryBody?.data ?? summaryBody;
 
-    const today = new Date().toDateString();
-    const activitiesToday = activities.filter((a: any) => a?.createdAt && new Date(a.createdAt).toDateString() === today).length;
-    const overdueActivities = activities.filter((a: any) => a?.dueDate && new Date(a.dueDate).getTime() < Date.now() && a?.status !== 'COMPLETED').length;
+    // Resolve real monthly quota target from planning-service when configured;
+    // never fabricate a synthetic `revenue * 1.05` target.
+    let monthlyTarget: number | null = null;
+    const degradedReasons: string[] = [];
+    if (quotaRes.status === 'fulfilled' && quotaRes.value && quotaRes.value.ok) {
+      const qBody = await quotaRes.value.json().catch(() => null);
+      const plans = Array.isArray(qBody?.data) ? qBody.data : [];
+      const activePlan = plans.find((p: any) => p?.isActive) ?? plans[0];
+      if (activePlan) {
+        const annualOrQuarterTotal = Array.isArray(activePlan.targets)
+          ? activePlan.targets.reduce((sum: number, t: any) => sum + toNum(t?.targetValue), 0)
+          : toNum(activePlan.totalTarget ?? activePlan.targetValue);
+        if (annualOrQuarterTotal > 0) {
+          const months = activePlan.quarter ? 3 : 12;
+          monthlyTarget = Math.round(annualOrQuarterTotal / months);
+        }
+      }
+    } else if (planningUrl) {
+      degradedReasons.push('quota targets unavailable from planning-service');
+    }
 
     return NextResponse.json({
-      tenantId,
-      pipeline,
-      dealsOpen: openDeals.length,
-      dealsWonThisMonth: wonDeals.length,
-      revenueThisMonth,
-      contacts: contacts.length,
-      newContactsThisWeek: contacts.filter((c: any) => c?.createdAt && Date.now() - new Date(c.createdAt).getTime() < 7 * 86400000).length,
-      activitiesToday,
-      overdueActivities,
-      winRate,
-      avgDealSize,
-      pipelineByStage: Array.from(byStageMap.values()),
-      revenueByMonth: Array.from(byMonthMap.entries()).map(([month, revenue]) => ({ month, revenue })),
+      ...summary,
+      monthlyTarget,
+      degraded: degradedReasons.length > 0,
+      degradedReasons,
     });
   } catch (err) {
     console.error('[dashboard/stats]', err);
-    return NextResponse.json({ error: 'Failed to load stats' }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to load executive summary', degraded: true }, { status: 502 });
   }
 }

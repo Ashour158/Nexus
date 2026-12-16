@@ -79,6 +79,7 @@ export {
   MESH_CAPABILITY_HEADER,
   MeshCapabilityError,
   meshInternalAuthTotal,
+  meshKeysetFile,
   meshKeysetUrl,
   recordMeshInternalAuth,
   verifyMeshCapabilityToken,
@@ -87,6 +88,16 @@ export {
   type MeshPrincipal,
   type MeshVerifyOptions,
 } from './mesh-capability.js';
+export {
+  DEFAULT_MESH_TOKEN_TTL_SECONDS,
+  clearMeshMinterCaches,
+  createMeshTokenMinter,
+  loadMeshPrivateKeyPem,
+  mintMeshCapabilityToken,
+  resolveLocalJwksPublicKey,
+  type CachedMeshMinterOptions,
+  type MeshMintOptions,
+} from './mesh-minter.js';
 export {
   MESH_CAPABILITY_POLICY,
   normalizeMeshPath,

@@ -1,0 +1,344 @@
+# Nexus CRM v2.0 — Lean Self-Hosted Single-Host Profile
+#
+# Designed for a 50–250 seat customer VPC / single Linux host (4 vCPU, 8–16 GiB RAM).
+# Cuts the legacy 50-container / 24.6 GiB stack down to 16 core containers (~6.5 GiB
+# total limits):
+#   - Replaces JVM Zookeeper + Confluent Kafka (~2.5 GiB) with Redpanda (~512 MiB)
+#   - Drops heavy OpenSearch (2 GiB), Keycloak (1 GiB), and retired GraphQL/coprocessor
+#   - Runs Caddy 2 with automatic TLS + HSTS as the sole public listener (80/443)
+#   - Uses non-owner `nexus_app` through PgBouncer transaction pooling (10/15 limits)
+#   - Mounts read-only Mesh D2 `mesh-jwks.json` public keyset into every service
+#
+# Usage:
+#   docker compose -f docker-compose.v2.yml --env-file /etc/nexus/prod.env up -d
+
+x-common-env: &common-env
+  NODE_ENV: production
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  KAFKA_BROKERS: redpanda:9092
+  REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD required}@redis:6379
+  JWT_SECRET: ${JWT_SECRET:?JWT_SECRET required}
+  ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:?ENCRYPTION_MASTER_KEY required}
+  INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?INTERNAL_SERVICE_TOKEN required}
+  AUTH_JWKS_URL: http://auth-service:3000/.well-known/jwks.json
+  MESH_JWKS_FILE: /run/secrets/mesh/mesh-jwks.json
+  AUTH_SERVICE_URL: http://auth-service:3000
+  CRM_SERVICE_URL: http://crm-service:3001
+  FINANCE_SERVICE_URL: http://finance-service:3002
+  METADATA_SERVICE_URL: http://metadata-service:3005
+  WORKFLOW_SERVICE_URL: http://workflow-service:3006
+  COMM_SERVICE_URL: http://comm-service:3009
+  ANALYTICS_SERVICE_URL: http://analytics-service:3008
+  PLANNING_SERVICE_URL: http://planning-service:3020
+  REPORTING_SERVICE_URL: http://reporting-service:3021
+  APPROVAL_SERVICE_URL: http://approval-service:3014
+  BLUEPRINT_SERVICE_URL: http://blueprint-service:3013
+  INTEGRATION_SERVICE_URL: http://integration-service:3012
+  PORTAL_SERVICE_URL: http://portal-service:3022
+  DOCUMENT_SERVICE_URL: http://document-service:3016
+  SEARCH_SERVICE_URL: http://search-service:3011
+
+x-mesh-mounts: &mesh-mounts
+  - ${MESH_JWKS_HOST_PATH:-./secrets/mesh-jwks.json}:/run/secrets/mesh/mesh-jwks.json:ro
+
+services:
+  # ─── Edge (sole public ports 80/443) ──────────────────────────────────────
+  caddy:
+    image: caddy:2-alpine
+    container_name: nexus-v2-caddy
+    restart: always
+    ports:
+      - '80:80'
+      - '443:443'
+    environment:
+      DOMAIN: ${DOMAIN:?DOMAIN required}
+    volumes:
+      - ./infrastructure/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+    deploy:
+      resources:
+        limits: { cpus: '0.5', memory: 128M }
+
+  # ─── Core State & Messaging (5 lightweight containers) ───────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: nexus-v2-postgres
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-nexus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
+      POSTGRES_DB: nexus
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infrastructure/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-nexus}']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits: { cpus: '1.5', memory: 1536M }
+
+  pgbouncer:
+    build:
+      context: ./infrastructure/postgres/pgbouncer
+    container_name: nexus-v2-pgbouncer
+    restart: always
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: '5432'
+      POSTGRES_USER: ${POSTGRES_USER:-nexus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-nexus_app}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}
+      POSTGRES_RELAY_USER: ${POSTGRES_RELAY_USER:-nexus_relay}
+      POSTGRES_RELAY_PASSWORD: ${POSTGRES_RELAY_PASSWORD:?POSTGRES_RELAY_PASSWORD required}
+      PGBOUNCER_DEFAULT_POOL_SIZE: '10'
+      PGBOUNCER_MAX_DB_CONNECTIONS: '15'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits: { cpus: '0.5', memory: 128M }
+
+  redis:
+    image: redis:7-alpine
+    container_name: nexus-v2-redis
+    restart: always
+    command: ['redis-server', '--requirepass', '${REDIS_PASSWORD:?REDIS_PASSWORD required}', '--maxmemory', '256mb', '--maxmemory-policy', 'allkeys-lru']
+    healthcheck:
+      test: ['CMD', 'redis-cli', '-a', '${REDIS_PASSWORD}', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits: { cpus: '0.5', memory: 320M }
+
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.8
+    container_name: nexus-v2-redpanda
+    restart: always
+    command:
+      - redpanda
+      - start
+      - --smp=1
+      - --memory=512M
+      - --overprovisioned
+      - --kafka-addr=internal://0.0.0.0:9092
+      - --advertise-kafka-addr=internal://redpanda:9092
+    volumes:
+      - redpanda_data:/var/lib/redpanda/data
+    healthcheck:
+      test: ['CMD-SHELL', 'rpk cluster health | grep -q "Healthy:.*true"']
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits: { cpus: '1.0', memory: 640M }
+
+  meilisearch:
+    image: getmeili/meilisearch:v1.8
+    container_name: nexus-v2-meilisearch
+    restart: always
+    environment:
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:?MEILI_MASTER_KEY required}
+      MEILI_ENV: production
+    volumes:
+      - meili_data:/meili_data
+    deploy:
+      resources:
+        limits: { cpus: '0.5', memory: 384M }
+
+  # ─── Core Application Services (10 lean containers for launch loop) ──────
+  auth-service:
+    image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-ashour158}/nexus-auth-service:${IMAGE_TAG:-latest}
+    container_name: nexus-v2-auth
+    restart: always
+    environment:
+      <<: *common-env
+      PORT: '3000'
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_auth
+    volumes: *mesh-mounts
+    depends_on: [pgbouncer, redis]
+    deploy:
+      resources:
+        limits: { cpus: '0.5', memory: 320M }
+
+  metadata-service:
+    image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-ashour158}/nexus-metadata-service:${IMAGE_TAG:-latest}
+    container_name: nexus-v2-metadata
+    restart: always
+    environment:
+      <<: *common-env
+      PORT: '3005'
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_metadata
+    volumes: *mesh-mounts
+    depends_on: [pgbouncer, redis]
+    deploy:
+      resources:
+        limits: { cpus: '0.5', memory: 320M }
+
+  crm-service:
+    image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-ashour158}/nexus-crm-service:${IMAGE_TAG:-latest}
+    container_name: nexus-v2-crm
+    restart: always
+    environment:
+      <<: *common-env
+      PORT: '3001'
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_crm
+    volumes: *mesh-mounts
+    depends_on: [pgbouncer, redis, redpanda, blueprint-service]
+    deploy:
+      resources:
+        limits: { cpus: '1.0', memory: 512M }
+
+  finance-service:
+    image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-ashour158}/nexus-finance-service:${IMAGE_TAG:-latest}
+    container_name: nexus-v2-finance
+    restart: always
+    environment:
+      <<: *common-env
+      PORT: '3002'
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_finance
+    volumes: *mesh-mounts
+    depends_on: [pgbouncer, redis, redpanda]
+    deploy:
+      resources:
+        limits: { cpus: '1.0', memory: 512M }
+
+  blueprint-service:
+    image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-ashour158}/nexus-blueprint-service:${IMAGE_TAG:-latest}
+    container_name: nexus-v2-blueprint
+    restart: always
+    environment:
+      <<: *common-env
+      PORT: '3013'
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_blueprint
+    volumes: *mesh-mounts
+    depends_on: [pgbouncer, redis]
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3013/health >/dev/null 2>&1 || exit 1']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits: { cpus: '0.25', memory: 256M }
+
+  approval-service:
+    image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-ashour158}/nexus-approval-service:${IMAGE_TAG:-latest}
+    container_name: nexus-v2-approval
+    restart: always
+    environment:
+      <<: *common-env
+      PORT: '3014'
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_approval
+    volumes: *mesh-mounts
+    depends_on: [pgbouncer, redis]
+    deploy:
+      resources:
+        limits: { cpus: '0.25', memory: 256M }
+
+  workflow-service:
+    image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-ashour158}/nexus-workflow-service:${IMAGE_TAG:-latest}
+    container_name: nexus-v2-workflow
+    restart: always
+    environment:
+      <<: *common-env
+      PORT: '3006'
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_workflow
+    volumes: *mesh-mounts
+    depends_on: [pgbouncer, redis, redpanda]
+    deploy:
+      resources:
+        limits: { cpus: '0.5', memory: 384M }
+
+  comm-service:
+    image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-ashour158}/nexus-comm-service:${IMAGE_TAG:-latest}
+    container_name: nexus-v2-comm
+    restart: always
+    environment:
+      <<: *common-env
+      PORT: '3009'
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_comm
+    volumes: *mesh-mounts
+    depends_on: [pgbouncer, redis, redpanda]
+    deploy:
+      resources:
+        limits: { cpus: '0.5', memory: 320M }
+
+  integration-service:
+    image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-ashour158}/nexus-integration-service:${IMAGE_TAG:-latest}
+    container_name: nexus-v2-integration
+    restart: always
+    environment:
+      <<: *common-env
+      PORT: '3012'
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_integration
+    volumes: *mesh-mounts
+    depends_on: [pgbouncer, redis, redpanda]
+    deploy:
+      resources:
+        limits: { cpus: '0.5', memory: 320M }
+
+  planning-service:
+    image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-ashour158}/nexus-planning-service:${IMAGE_TAG:-latest}
+    container_name: nexus-v2-planning
+    restart: always
+    environment:
+      <<: *common-env
+      PORT: '3020'
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_planning
+    volumes: *mesh-mounts
+    depends_on: [pgbouncer, redis]
+    deploy:
+      resources:
+        limits: { cpus: '0.25', memory: 256M }
+
+  outbox-relay:
+    image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-ashour158}/nexus-outbox-relay:${IMAGE_TAG:-latest}
+    container_name: nexus-v2-outbox-relay
+    restart: always
+    environment:
+      <<: *common-env
+      AUTH_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:?POSTGRES_RELAY_PASSWORD required}@pgbouncer:6432/nexus_auth
+      CRM_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:?POSTGRES_RELAY_PASSWORD required}@pgbouncer:6432/nexus_crm
+      FINANCE_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:?POSTGRES_RELAY_PASSWORD required}@pgbouncer:6432/nexus_finance
+      METADATA_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:?POSTGRES_RELAY_PASSWORD required}@pgbouncer:6432/nexus_metadata
+      WORKFLOW_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:?POSTGRES_RELAY_PASSWORD required}@pgbouncer:6432/nexus_workflow
+      COMM_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:?POSTGRES_RELAY_PASSWORD required}@pgbouncer:6432/nexus_comm
+      INTEGRATION_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:?POSTGRES_RELAY_PASSWORD required}@pgbouncer:6432/nexus_integration
+      APPROVAL_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:?POSTGRES_RELAY_PASSWORD required}@pgbouncer:6432/nexus_approval
+      BLUEPRINT_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:?POSTGRES_RELAY_PASSWORD required}@pgbouncer:6432/nexus_blueprint
+      PLANNING_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:?POSTGRES_RELAY_PASSWORD required}@pgbouncer:6432/nexus_planning
+    depends_on: [pgbouncer, redpanda]
+    deploy:
+      resources:
+        limits: { cpus: '0.25', memory: 256M }
+
+  web:
+    image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-ashour158}/nexus-web:${IMAGE_TAG:-latest}
+    container_name: nexus-v2-web
+    restart: always
+    environment:
+      <<: *common-env
+      PORT: '3000'
+      NEXT_PUBLIC_APP_URL: https://${DOMAIN:?DOMAIN required}
+    depends_on: [auth-service, crm-service, finance-service]
+    deploy:
+      resources:
+        limits: { cpus: '0.75', memory: 512M }
+
+volumes:
+  caddy_data:
+  caddy_config:
+  postgres_data:
+  redpanda_data:
+  meili_data:

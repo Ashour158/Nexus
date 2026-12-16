@@ -71,7 +71,11 @@ test('a sweeping service with no sweeper URL fails instead of being skipped', ()
 test('every sweeping service handed its own sweeper URL passes, and a wrong role still fails', () => {
   const right = run('sweeper-right.json');
   assert.equal(right.status, 0, right.stderr);
-  assert.match(right.stdout, /OK - 10 database URL\(s\)/);
+  // 8, not 10: comm-service came out of this fixture on 2026-12-16 (#368), which
+  // removes both of its URLs (its DATABASE_URL and the sweeper URL the deploy no
+  // longer hands it). The count is the number of database URLs the configuration
+  // actually carries, so it moves with the fixture.
+  assert.match(right.stdout, /OK - 8 database URL\(s\)/);
 
   const wrongRole = findRoleViolations({
     services: {
@@ -138,8 +142,15 @@ function servicesThatSweep() {
 
 test('SWEEPING_SERVICES matches the services that actually construct a sweeper client', () => {
   const found = servicesThatSweep();
+  // The floor was 5 until 2026-12-16, when #368 converted comm-service's sequence
+  // and outbox pollers to a per-tenant walk and deleted its sweeper client. It is
+  // lowered here for that reason and no other: the number tracks how many services
+  // still build a cross-tenant client, so it falls as the campaign converts them,
+  // and it reaches 0 when the sweeper role has no callers left. A drop with no
+  // conversion behind it is the failure this floor exists to catch, so the reason
+  // and the PR belong in the same edit as the number.
   assert.ok(
-    found.size >= 5,
+    found.size >= 4,
     `the scan found only ${found.size} sweeping service(s); if the pattern changed, widen the regex in this test rather than lowering the number`
   );
   const listed = new Set(Object.keys(SWEEPING_SERVICES));

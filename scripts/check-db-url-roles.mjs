@@ -43,15 +43,25 @@ const SERVICE_ROLE = {
 /**
  * Services whose workers sweep across tenants, and what each one sweeps. Every
  * service listed here must be handed a SWEEPER_DATABASE_URL: without it the sweep
- * fails at startup, all five catch that failure and only log it, so a missing
+ * fails at startup, they catch that failure and only log it, so a missing
  * URL is a log line and nothing stops the container. The list is explicit
  * because the checker cannot tell from a compose file which code paths a
  * service boots.
+ *
+ * The list shrinks as the isolation campaign converts each sweep to a tenant
+ * walk on the scoped client, and it may only shrink: a service that stops
+ * building a cross-tenant client stops needing the credential, and leaving it
+ * listed would require a role grant for a sweep it no longer runs. When the
+ * list is empty the nexus_sweeper role has no callers and can leave the deploy.
+ * Each removal is recorded with its reason and the date, because the count is
+ * a deploy requirement and a reader needs to know which change lowered it.
  */
 export const SWEEPING_SERVICES = {
   'billing-service': 'the subscription renewal and dunning poller',
   'blueprint-service': 'the SLA breach poller',
-  'comm-service': 'the sequence and outbox pollers',
+  // comm-service came out on 2026-12-16 in #368: its sequence and outbox pollers
+  // now walk tenants and bind each one on the tenant-scoped client, so nothing in
+  // the service builds a cross-tenant client and it needs no sweeper credential.
   'approval-service': 'the escalation worker',
   'cadence-service': 'the step runner',
 };
@@ -64,7 +74,8 @@ const VAR_ROLE = {
   'ticket-service': { TICKET_SLA_SWEEP_DATABASE_URL: 'nexus_sla_sweep' },
   'billing-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
   'blueprint-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
-  'comm-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
+  // comm-service is not here on 2026-12-16 (#368): it no longer sweeps on a
+  // cross-tenant client, so it is not handed a sweeper URL to name a role for.
   'approval-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
   'cadence-service': { SWEEPER_DATABASE_URL: 'nexus_sweeper' },
 };

@@ -24,7 +24,6 @@ reporting-service
 billing-service
 cadence-service
 comm-service
-quotes-service
 
 # batch four (four migrations)
 territory-service

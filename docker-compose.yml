@@ -719,47 +719,8 @@ services:
       - crm-service
       - finance-service
 
-  graphql-gateway:
-    build:
-      context: .
-      dockerfile: ./services/graphql-gateway/Dockerfile
-    container_name: nexus-graphql
-    environment:
-      KAFKA_BROKERS: kafka:29092
-      JWT_SECRET: ${JWT_SECRET}
-      REDIS_URL: redis://:${REDIS_PASSWORD:-nexus}@redis:6379
-      AUTH_JWKS_URL: http://auth-service:3000/.well-known/jwks.json
-    restart: unless-stopped
-    ports:
-      - '127.0.0.1:4000:4000'
-    volumes:
-      - ./services/graphql-gateway/router.yaml:/dist/config/router.yaml:ro
-      - ./services/graphql-gateway/supergraph.graphql:/dist/config/supergraph.graphql:ro
-    depends_on:
-      - auth-service
-      - crm-service
-      - finance-service
-      - comm-service
-      - workflow-service
-      - analytics-service
-      - realtime-service
-      - search-service
-      - storage-service
-      - approval-service
-      - data-service
-      - document-service
-      - chatbot-service
-      - cadence-service
-      - territory-service
-      - planning-service
-      - reporting-service
-      - portal-service
-      - knowledge-service
-      - incentive-service
-      - integration-service
-      - blueprint-service
-      - email-sync-service
-      - notification-service
+  # graphql-gateway RETIRED (v2.0 REST + OpenAPI 3.1 architecture; see docs/architecture/SYSTEM_ARCHITECTURE_V2.md).
+
   comm-service:
     build:
       context: .
@@ -1194,20 +1155,7 @@ services:
       kafka:
         condition: service_started
 
-  router-coprocessor:
-    build:
-      context: ./services/router-coprocessor
-      dockerfile: Dockerfile
-    container_name: nexus-router-coprocessor
-    restart: unless-stopped
-    ports:
-      - '127.0.0.1:4001:4001'
-    environment:
-      KAFKA_BROKERS: kafka:29092
-      JWT_SECRET: ${JWT_SECRET}
-      REDIS_URL: redis://:${REDIS_PASSWORD:-nexus}@redis:6379
-      AUTH_JWKS_URL: http://auth-service:3000/.well-known/jwks.json
-      PORT: '4001'
+  # router-coprocessor RETIRED alongside graphql-gateway (v2.0 REST + OpenAPI 3.1 architecture).
 
   audit-consumer:
     build:

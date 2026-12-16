@@ -9,10 +9,13 @@
  * reps plus a 7% accelerator tier above $100k. Sensible, legible, editable in
  * the UI.
  */
-const BASE = process.argv[2] ?? 'https://159-65-32-72.sslip.io';
+const BASE = process.argv[2] ?? process.env.NEXUS_BASE_URL;
+if (!BASE) {
+  console.error('Usage: node scripts/seed-commission-plan.mjs <baseUrl> (or set NEXUS_BASE_URL)');
+  process.exit(1);
+}
 const EMAIL = process.env.SEED_EMAIL ?? 'admin@demo.com';
 const PASSWORD = process.env.SEED_PASSWORD ?? 'Demo1234!';
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 
 async function main() {
   // 1. Authenticate.

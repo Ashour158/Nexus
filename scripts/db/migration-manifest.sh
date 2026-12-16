@@ -36,9 +36,6 @@ MIGRATION_ORDER=(
   comm-service
   activities-service
   notes-service
-  leads-service
-  deals-service
-  quotes-service
   ticket-service
   campaign-service
   # money, planning and approval
@@ -66,16 +63,9 @@ MIGRATION_ORDER=(
   workflow-service
 )
 
-# Schemas present in the tree that the production stack does not run. They are
-# decommissioned (their docker-compose blocks are gone) but their directories
-# have not been deleted yet, so a migration driver that derives its list from
-# the tree would still find them. Recorded here with the reason, skipped by
-# default, migrated only when someone asks for them by name.
-NOT_IN_STACK=(
-  "deals-service:decommissioned, not in docker-compose.yml (deal authority is crm-service)"
-  "leads-service:decommissioned, not in docker-compose.yml (lead authority is crm-service)"
-  "quotes-service:decommissioned, not in docker-compose.yml (quote authority is finance-service)"
-)
+# Schemas present in the tree that the production stack does not run.
+# Decommissioned services (leads, deals, quotes) have been deleted from services/.
+NOT_IN_STACK=()
 
 manifest_repo_root() {
   local here

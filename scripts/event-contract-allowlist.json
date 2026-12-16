@@ -289,13 +289,6 @@
     },
     {
       "category": "unconsumed",
-      "service": "quotes-service",
-      "event": "order.requested",
-      "topic": "nexus.finance.contracts",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unconsumed",
       "service": "workflow-service",
       "event": "journey.enrolled",
       "topic": "nexus.automation.workflows",
@@ -537,97 +530,6 @@
       "service": "crm-service",
       "event": "page.viewed",
       "topic": "nexus.crm.activities,nexus.crm.deals,nexus.crm.leads",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unpublished",
-      "service": "deals-service",
-      "event": "quote.accepted",
-      "topic": "nexus.finance.quotes",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unpublished",
-      "service": "deals-service",
-      "event": "quote.approved",
-      "topic": "nexus.finance.quotes",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unpublished",
-      "service": "deals-service",
-      "event": "quote.converted_to_order",
-      "topic": "nexus.finance.quotes",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unpublished",
-      "service": "deals-service",
-      "event": "quote.created",
-      "topic": "nexus.finance.quotes",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unpublished",
-      "service": "deals-service",
-      "event": "quote.created_from_rfq",
-      "topic": "nexus.finance.quotes",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unpublished",
-      "service": "deals-service",
-      "event": "quote.expired",
-      "topic": "nexus.finance.quotes",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unpublished",
-      "service": "deals-service",
-      "event": "quote.rejected",
-      "topic": "nexus.finance.quotes",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unpublished",
-      "service": "deals-service",
-      "event": "quote.revision_created",
-      "topic": "nexus.finance.quotes",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unpublished",
-      "service": "deals-service",
-      "event": "quote.sent",
-      "topic": "nexus.finance.quotes",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unpublished",
-      "service": "deals-service",
-      "event": "quote.signature_requested",
-      "topic": "nexus.finance.quotes",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unpublished",
-      "service": "deals-service",
-      "event": "quote.signed",
-      "topic": "nexus.finance.quotes",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unpublished",
-      "service": "deals-service",
-      "event": "quote.submitted_for_approval",
-      "topic": "nexus.finance.quotes",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unpublished",
-      "service": "deals-service",
-      "event": "quote.voided",
-      "topic": "nexus.finance.quotes",
       "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
     },
     {
@@ -1017,13 +919,6 @@
     },
     {
       "category": "unsupported",
-      "service": "leads-service",
-      "event": "?",
-      "topic": "TOPICS.LEADS",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unsupported",
       "service": "metadata-service",
       "event": "?",
       "topic": "TOPICS.WORKFLOWS",
@@ -1045,13 +940,6 @@
     },
     {
       "category": "unsupported",
-      "service": "quotes-service",
-      "event": "?",
-      "topic": "TOPICS.QUOTES",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unsupported",
       "service": "realtime-service",
       "event": "`quote.esign.${status}`",
       "topic": "?",
@@ -1061,13 +949,6 @@
       "category": "unsupported",
       "service": "realtime-service",
       "event": "eventType",
-      "topic": "?",
-      "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
-    },
-    {
-      "category": "unsupported",
-      "service": "router-coprocessor",
-      "event": "walk",
       "topic": "?",
       "reason": "Baseline accepted 2026-07-19: pre-existing finding tracked in docs/EVENTS.md. New findings must be fixed or explicitly allowlisted with a reason."
     },

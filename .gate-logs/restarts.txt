@@ -1,4 +1,0 @@
-service	container	restarts	created	state	health	exit
-analytics-service		0	?	running	starting	0
-keycloak		5	?	running	-	0
-opensearch		7	?	running	-	0

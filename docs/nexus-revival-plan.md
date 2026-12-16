@@ -1,141 +1,82 @@
-# Nexus Revival Plan
+# Nexus Revival & Execution Plan (v2.0)
 
-Structure, sequence and hygiene. Companion to `docs/nexus-crm-blueprint.md`.
-Prepared 10 December 2026. Everything here is measured against the repo at main (`3e939cb`) and the unmerged branch `fix/local-boot` (`5bd10d9`).
+**Version:** 2.0 (Updated 16 December 2026 — aligned with Blueprint v2.0 & Architecture Suite)  
+**Verified Baseline:** `main` at `21ba2de` (PR #386)  
+**Companion Specifications:**
+- [docs/nexus-crm-blueprint.md](./nexus-crm-blueprint.md) — Product & Commercial Blueprint v2.0
+- [docs/architecture/SYSTEM_ARCHITECTURE_V2.md](./architecture/SYSTEM_ARCHITECTURE_V2.md) — 10 Bounded Contexts & Topology
+- [docs/architecture/DOMAIN_BRAINS_V2.md](./architecture/DOMAIN_BRAINS_V2.md) — `@nexus/domain-core` & 12+1 Engines
+- [docs/architecture/NERVOUS_SYSTEM_V2.md](./architecture/NERVOUS_SYSTEM_V2.md) — Events, Outbox, Projections, WhatsApp, ERP & CI Gates
 
 ---
 
-## Part 3: Target repository and service structure
+## 1. Where We Stand (`21ba2de` vs. Dec 10 Plan)
 
-### The problem with the current shape
+Significant foundational progress landed between Dec 10 and Dec 16:
+- **Done:** CI is green on `main`; 30/33 Prisma services wire `createTenantScopedClient`; `sharing.ts` is fail-closed; `pg-restore-drill.sh` includes PR #132 `app-connect-probe.sh`; `migration-replay-gate.sh` allowlist is `0`; Caddy TLS + loopback-only bindings are configured; Deal Room & Buying Committee UIs are built; `accounts-service` & `contacts-service` directories are removed.
+- **Still Open (Why v2.0 Resets Execution):** Still **50 active prod containers (24.62 GiB RAM limits)** and **36 DBs**; 0 real host deploys; 20/28 DB services pending in `tenant-suites.yml`; `check-internal-token-compare.mjs` un-wired from CI and failing (9 errors); `pnpm audit` missing from CI; 2 launch-blocking CVEs (Next 14 & Fastify 4); no root `LICENSE`; 43+ root clutter files; 2 scripts still leaking `159-65-32-72.sslip.io`; 167 event-contract gaps suppressed in allowlist; 14 open PRs carrying unmerged fixes; ZATCA Phase 2 broken for live clearance; executive dashboard & connector trust bugs; zero consolidation; zero AI/mobile.
 
-38 live service directories, 33 Prisma schemas, roughly 30 databases, 49 compose services, 35 image builds, one host. Two of the directories are empty with a `DEPRECATED.md` inside. Three services are under 800 lines. The core entities are re-declared across services (`OutboxMessage` appears in 30 schemas, `Deal` in 3), which is why the same concept can drift between services.
+---
 
-For a team of this size and a customer of 50 seats, that shape costs more than it buys. The operational surface is the single biggest reason a technical buyer walks away, and it is also why the product feels incoherent even where the features exist.
+## 2. Target Repository & Service Structure
 
-### Target shape: 10 bounded contexts
+See [SYSTEM_ARCHITECTURE_V2.md](./architecture/SYSTEM_ARCHITECTURE_V2.md) for the full 37 → 10 consolidation matrix.
 
-| Context | Absorbs | Owns |
-|---|---|---|
-| **identity** | `auth-service`, `packages/security` | tenant, user, role, session, SSO, MFA, IP rules, API keys |
-| **platform** | `metadata-service`, `packages/feature-flags`, `graphql-gateway` (retired), new environments module | custom modules, custom fields, layouts, validation rules, related lists, translations, field permissions, sharing rules, sandbox and promotion |
-| **customer** | `crm-service`, `leads-service`, `activities-service`, `notes-service`; delete `accounts-service` and `contacts-service` directories | account, contact, lead, activity, note, relationship graph |
-| **revenue** | `finance-service`, `deals-service`, `quotes-service`, `billing-service`, `incentive-service` | deal, quote, CPQ waterfall, order, invoice, payment, credit note, contract, commission, ZATCA |
-| **automation** | `workflow-service`, `approval-service`, `blueprint-service`, `cadence-service`, `territory-service`, `campaign-service`, `router-coprocessor` | rules, processes, approvals, sequences, routing, campaigns |
-| **engagement** | `comm-service`, `email-sync-service`, `notification-service`, `realtime-service`, `chatbot-service` | email, WhatsApp, SMS, notifications, presence, chat |
-| **intelligence** | `analytics-service`, `reporting-service`, `planning-service`, `search-service`, `data-service` | warehouse, reports, forecasts, quotas, search, import and export |
-| **service** | `ticket-service`, `knowledge-service`, `portal-service` | cases, SLA, escalation, knowledge base, customer portal |
-| **content** | `document-service`, `storage-service`, `integration-service` | files, documents, e-sign, integrations, webhooks |
-| **agents** (new) | nothing today | agent runtime, tool registry, guardrails, approval gates, action audit |
-
-Kept as infrastructure rather than services: `outbox-relay`, `audit-consumer` (folded into `platform` and `engagement` respectively as background workers), plus `packages/kafka`, `outbox`, `queue`, `cache`, `audit`, `cqrs`, `domain-core`, `validation`, `service-utils`, `shared-types`, `testing`.
-
-### Target tree
-
-```
+```text
 apps/
-  web/                    Next.js app (exists)
-  mobile/                 React Native, offline-capable (new)
+  web/                    Next.js 15 app (English-first; i18n-ready for Wave 4 Arabic/RTL)
+  mobile/                 React Native / Expo offline field app (Wave 3)
 services/
-  identity/  platform/  customer/  revenue/  automation/
-  engagement/  intelligence/  service/  content/  agents/
-packages/                 shared libraries (unchanged, minus feature-flags moved into platform)
-contracts/                event contracts, OpenAPI source, generated SDK types
+  identity/               Auth, roles, SSO/SCIM, API keys, usage/entitlement metering
+  platform/               Metadata, formulas, rollups, layouts, sandbox/promotions, sharing/FLS, audit
+  customer/               Accounts, contacts, buying committees, activities, notes, E.164 dedupe
+  revenue/                Leads, deals, CPQ, margin/credit holds, LegalEntity, milestones/PDC/WHT,
+                          co-terming, TaxComplianceAdapter (ZATCA/ETA/FTA), invoices, commissions
+  automation/             Workflows, N-of-M approvals, blueprints, cadences, territories, campaigns
+  engagement/             WhatsApp WABA engine (24h window/approve-pay), email sync, inbox, notify, realtime
+  intelligence/           ClickHouse projections, reports, executive KPIs, forecasts, Meilisearch, import/export
+  service/                Tickets, SLAs, KB, CSAT, Customer Portal, Deal Rooms
+  content/                Documents/PDF, S3 storage, e-sign, Object Public REST API, webhooks, MENA ERP sync
+  agents/                 VPC-private LLM gateway, PII proxy, autonomy caps, 1-click undo (Wave 3)
+packages/
+  domain-core/            ExecutionContext, BusinessUseCase, DomainResult, DomainError
+  ...                     security, service-utils, outbox, kafka, cache, queue, audit, validation, shared-types, testing
+contracts/
+  events/                 Closed versioned event catalog + Zod schemas (0 allowlist gaps)
+  openapi/                Generated, CI-diffed OpenAPI 3.1 (internal + public/v1.yaml)
 docs/
-  blueprint/              the product documents
-  runbooks/               operational runbooks
-  history/                the CURSOR_/CODEX_ prompts, audits and gap analyses
-  openapi/                generated, committed, diffable
+  nexus-crm-blueprint.md  Blueprint v2.0
+  architecture/           SYSTEM_ARCHITECTURE_V2, DOMAIN_BRAINS_V2, NERVOUS_SYSTEM_V2, CANONICAL_ARCHITECTURE
+  runbooks/               Operational & DR runbooks
+  history/                Archived CURSOR_*, CODEX_*, and historical .docx gap analyses
 ```
 
-### The moves, concretely
-
-1. **Delete the dead directories.** `services/accounts-service`, `services/contacts-service` (both empty apart from `DEPRECATED.md`). One commit.
-2. **Merge the small into the adjacent.** `router-coprocessor` (241 lines) into `automation`. `notes-service` (759) into `customer`. `audit-consumer` (726) becomes a worker inside `platform`. `graphql-gateway` (83) is deleted; its consumers move to REST.
-3. **Merge by domain, one context per pull request,** keeping the old HTTP route as a thin proxy inside the new context for one release, so nothing breaks mid-migration.
-4. **One database per context.** Ten databases instead of thirty. The Prisma schemas become ten, and the duplicated `OutboxMessage` declaration becomes one shared table per context.
-5. **One API surface.** Generate OpenAPI 3.1 from the route schemas, commit it, diff it in CI, and fail the build on an accidental breaking change. Publish a typed client from the same source.
-6. **One edge.** A single gateway process in front, replacing the current per-service exposure and the `/bff` proxy layer in the web app.
-7. **Contracts directory.** `services/*/events` today are discovered by a script. Move the contract source to `contracts/` so it is reviewable in one place, and keep `scripts/check-event-contracts.mjs` as the guard.
-8. **Docs history.** Move the 30-odd `CURSOR_*.md` and `CODEX_*.md` files, the nine Word documents and the two `~$` lock files into `docs/history/`. They are the record of how the product was built; they should not be the first thing a visitor sees.
-
-**Sequencing rule:** the consolidation runs in parallel with nothing else. It touches every service, so it must not race a feature phase.
-
 ---
 
-## Part 4: Phased execution plan
+## 3. Master Execution Waves (Waves 0–4)
 
-Each phase is independently shippable. Nothing in phases 0 to 7 depends on the agent work, and the agent work does not start until the platform layer it needs exists.
+Each wave is independently shippable. **Sequencing rule:** Wave 1 consolidation completes *before* Wave 2 cross-cutting expansions and Wave 3 AI/Mobile so new capabilities never pay a 37-service tax.
 
-| Phase | Outcome | Exit criteria | Effort |
+| Wave | Outcome | Concrete Deliverables & Exit Criteria | Effort |
 |---|---|---|---|
-| **0. Hygiene** | The repo stops embarrassing itself | CI green on main; the two unloadable workflows gone; host IPs removed from history and working tree; LICENSE added; SECURITY.md added; prompt files and Word docs moved to `docs/history/`; `.gitignore` covers the `~$` files | 2 to 3 days |
-| **1. Land the stranded work** | The 49 unmerged commits on `fix/local-boot` are on main | Event docs regenerated, the MSW unhandled error in `apps/web/src/lib/api-client.test.ts` fixed, branch merged, main green with the docker build passing | 2 days |
-| **2. Consolidate** | 10 contexts, 10 databases, one edge, one API surface | Every service merged into its context; one database per context; OpenAPI generated, committed and guarded in CI; no behaviour change in the 774 tests | 4 to 6 weeks |
-| **3. Environments** | Sandbox and promotion as a product feature | A tenant can be cloned to a sandbox, configuration diffed, promoted with a review, and rolled back; the admin console shows "what is different about my org" | 3 weeks |
-| **4. Onboarding** | First value in a day | Spreadsheet import with field mapping and dedupe; three industry templates; a guided setup that produces a working pipeline, dashboards and a quote template; measured against a real 50-seat import | 3 weeks |
-| **5. Mobile** | Field sales on a phone | React Native app with offline capture for activities, notes, photos and voice; queue and sync with conflict resolution; push notifications; read and log first, edit second | 5 weeks |
-| **6. Arabic and WhatsApp end to end** | The wedge, working | RTL layouts, Arabic PDF quotes, Arabic search, Hijri and working-week calendars; a customer receives a quote on WhatsApp, approves it, and pays, with the approval recorded and the document archived; WhatsApp Business templates approved | 4 weeks |
-| **7. Trust surface** | A buyer's technical review passes | Backup and restore as a feature with a tested restore; data residency documented; upgrade path proven with a customisation surviving a version bump; published security posture and data-flow diagram; SSO with SCIM | 3 weeks |
-| **8. Agents** | AI that does work | Agent runtime with a tool registry, per-tenant policy, approval gates on every write, and an action audit; then follow-up, quote, data hygiene, forecast and onboarding agents in that order; every agent grounded in the record and unable to invent a number | 6 to 8 weeks |
-| **9. Depth** | The P1 gaps that lose deals | Telephony with recording and transcription; data enrichment providers; shared inbox with threading; campaign execution and attribution; service routing and CSAT | 6 weeks, parallelisable |
-| **10. Not now** | Marketplace, SDK for third parties, BI suite, marketing suite | Deferred until there are paying customers asking for them by name | not scheduled |
-
-### Why agents come last
-
-Three reasons, and they are the same reason.
-
-The agent layer needs the platform layer: tools per operation, a permission model to inherit, an audit trail to write to, and a sandbox to test in. Built first, it would be a chatbot bolted onto 38 services.
-
-The agent layer needs the data model to be coherent. An agent that reads a `Deal` from three services with three schemas will produce confident nonsense.
-
-And the agent layer is the thing you demo to sell the product. It should land when the product around it can be operated, not before.
-
-### What phase 8 must not become
-
-The rule from the blueprint holds: the agent never invents the number. The pricing engine produces the price, the forecast engine produces the forecast, the allocator produces the split. The agent explains, selects and adjusts within limits it was given, and every write it makes is attributable and reversible.
+| **Wave 0: Stabilize, Clean & Prove Live** | Zero trust/security leaks, truthful dashboards/connectors, first proven live host | • Add root `LICENSE` (or set repo private); move 43+ `CURSOR_*`/`CODEX_*`/`*.docx`/`.gate-logs` to `docs/history/`; remove `159-65-32-72.sslip.io` from scripts.<br>• Delete `leads-service`, `deals-service`, `quotes-service` dirs and phantom `nexus-accounts`/`nexus-contacts` Helm/K8s/init.sql remnants.<br>• Wire `check-internal-token-compare.mjs` into CI and fix all 9 failures (incl. `finance-service/internal-rates.routes.ts`); add blocking `pnpm audit --prod` / Trivy gate; upgrade **Next.js 14 → 15** and **Fastify 4 → 5**.<br>• Triage & merge open bug-fix PRs (`#387`, `#388`, `#186`, `#183`, `#181`, `#189`, `#55`, `#54`, `#38`).<br>• Complete remaining 20 services in `tenant-suites.yml` (move `auth-service` 13 `tenantId` RLS statements into auth migrations).<br>• Fix Executive Dashboard (`limit: 100`, `1.05×` fake target, `$0` error tiles, drill-down), redirect dead `/reports/builder`, fix dead `/portal/settings` & `/analytics` buttons, wire Forecast Submission UI + `forecast-hierarchy` internal route, make unimplemented connectors fail loudly in `sync.service.ts`.<br>• Provision 1 real staging host; run `deploy.sh`, `tenant-smoke.sh` (Claim 1 & 2), rollback drill, and `pg-restore-drill.sh` (`app-connect-probe.sh`). | 1–2 weeks |
+| **Wave 1: Consolidate Architecture, Brain & Nervous System** | 10 bounded contexts, ≤10 DBs, REST-only OpenAPI 3.1, Mesh D2, 0 event-contract gaps | • Merge 37 services → 10 contexts (one context per PR series; compatibility edge routes for one cycle).<br>• Retire `graphql-gateway`, `router-coprocessor`, and all 27 GraphQL subgraphs.<br>• Standardize single REST edge + CI-diffed OpenAPI 3.1 (`contracts/openapi/`).<br>• Break up 3,373-LOC `commercial-records.use-case.ts` into `@nexus/domain-core` single-action use cases.<br>• Tune PgBouncer + `tenant-scope.ts` (`maxWait: 10s`, `timeout: 15s`) + composite `(tenantId, ...)` indexes.<br>• Burn down `scripts/event-contract-allowlist.json` from 167 → **`0`**; close webhook event enum.<br>• Complete Mesh D2 minter + mounted `mesh-jwks.json`; retire static `INTERNAL_SERVICE_TOKEN`.<br>• Single-host prod compose runs in ≤18 containers / ≤8 GiB RAM baseline (replace Zookeeper+Kafka with Redpanda; drop unused OpenSearch/Keycloak overhead). | 4–6 weeks |
+| **Wave 2: Regulated Revenue Depth, WhatsApp Engine & Platform Moat** | All commercial, compliance, WhatsApp, ERP, and platform differentiators live (English-first) | • **`LegalEntity`** multi-subsidiary model + pluggable **`TaxComplianceAdapter`**: rewrite Saudi **ZATCA Phase 2** (fixed single-buffer TLV tags 1–9, canonical UBL 2.1 hash, XAdES-BES, ICV/PIH), add **Egypt ETA v1.0** and **UAE FTA/Peppol**.<br>• **Credit Holds & AR Aging Engine** enforcing `Account.creditLimit` + overdue blocks via `approval-service`.<br>• **Tenant/Category Margin Guardrails** + live rep margin simulator.<br>• **B2B Settlement Engine:** Milestones/installments, wire proofs, Post-Dated Cheques (PDCs), Withholding Tax (WHT), Subscription Co-Terming/Proration & Auto-Uplift Renewals.<br>• **Regional Payments:** Moyasar / Tap (Mada/Apple Pay/cards) + Stripe.<br>• **WhatsApp Operational Engine:** 24-hour Meta session window FSM, HSM templates, opt-in ledger, E.164 sender matching, auditable Quote → Hash/OTP Approve → Invoice + Payment Link end-to-end.<br>• **MENA ERP Bi-Directional Sync:** Odoo, Qoyod, Daftra, Wafeq, Zoho Books, SAP B1, Dynamics 365 BC.<br>• **Platform Moat:** Custom modules in sidebar/detail/search/reports/sharing/FLS/promotions; **Rollup Summary Fields**; **Sandbox & Promotion UI** with **layout-breakage guard** + **Setup Audit Trail**; **Object-Level Public REST API** (`contacts`, `accounts`, `deals`, `leads`, `activities`, `tickets`, `custom-objects`) + per-token Redis rate limits + OAuth2; unified CSV importer (incl. deals) + 3 starter templates; **Per-Tenant Usage & Entitlement Metering**. | 6–8 weeks |
+| **Wave 3: VPC-Private AI Agents & Offline Field Mobile** | Grounded, reversible private agents + offline React Native field app | • Stand up `services/agents` with VPC-first OpenAI-compatible gateway (vLLM/Ollama), `VPC_ONLY_AI` hard egress policy, PII Redaction Proxy, Per-Tenant Autonomy Matrix, and `AgentActionLog` with 1-click undo.<br>• Ship top 5 agents in order: (1) WhatsApp/Email Quote Agent, (2) Follow-Up Agent, (3) Data Hygiene Agent, (4) Forecast & Revenue Risk Agent, (5) Voice-Note & Call Capture Agent (English first).<br>• Build `apps/mobile` (React Native / Expo) with local SQLite offline capture queue (visits, notes, photos, voice notes, WhatsApp quick-launch, push approvals). | 8–12 weeks |
+| **Wave 4: Later Stage — Arabic & Internationalization** | Full Arabic-first MENA UX & search without delaying v2 launch | • Wire `useT()` across all web & portal screens (ESLint guard against hardcoded strings).<br>• Load Arabic typography (`IBM Plex Sans Arabic` / `Cairo`), replace physical `ml-/mr-/text-left/text-right` classes with logical CSS, unlock Arabic/RTL on Customer Portal.<br>• Roll out Hijri `DualDateDisplay` and tenant Sun–Thu working-week defaults.<br>• Plug Arabic linguistic normalizer (Alef/Ta-Marbuta/Yeh/Tashkeel/numerals) into Engine 12 & Meilisearch, and enable Arabic-dialect voice-note/agent support. | Post-Launch |
 
 ---
 
-## Part 5: Security and hygiene
+## 4. Security & Hygiene Pre-Flight Checklist (Must Clear in Wave 0)
 
-### What is already good, so this list is proportionate
-
-No secret is committed to the repository. I checked every `.env` ever added (all `.env.example`), every private-key and token pattern in the full history (one hit, a `change-me` placeholder), and every hardcoded credential pattern in the TypeScript source (none). Dependency advisories are managed deliberately: `pnpm.overrides` pin the patchable ones and `docs/SECURITY-EXCEPTIONS.md` documents the five that are not, each with a mitigation and an exit plan. There is an audit consumer, field history, row-level tenant scoping, SSO, MFA and IP restrictions in the code.
-
-That is better hygiene than most repos this size. The problems below are specific, not systemic.
-
-### Must fix before the repo stays public
-
-| # | Issue | Where | Why it matters | Fix |
-|---|---|---|---|---|
-| 1 | Production host IPs committed | `GO_LIVE_CHECKLIST.md:4,76`, `PRODUCTION.md:27`, `docs/runbooks/DISASTER_RECOVERY.md:250`, `CODEX_BRIEF_3_RESILIENCE_EDGE.md:5` (two live addresses, redacted here) | A live target, published. `GO_LIVE_CHECKLIST` also states the app is served HTTP-only on the host's port 3100, so the target is not even behind TLS | Remove from the working tree, rewrite the history for those four files, rotate the host, put TLS in front, and put the hostnames in a secret or a private runbook |
-| 2 | No LICENSE file | repo root | Public with no licence means legally nobody can use, fork or contribute to it, which contradicts the open-source ambition in `NEXUS_BEYOND_SALESFORCE.md` | Choose one (AGPL-3.0 if the intent is open core, or a source-available licence if not) and add it |
-| 3 | No SECURITY.md | repo root | No way to report a vulnerability privately on a public repo | Add one with a contact and a response commitment |
-| 4 | Five accepted advisories, one of them critical | `docs/SECURITY-EXCEPTIONS.md` | The Next.js entry defers a fix for SSRF and middleware-bypass advisories to "before commercial launch". That is a launch blocker, not an exception | Do the Next 14 to 15 and Fastify 4 to 5 migrations inside phase 2, while the services are already being touched |
-| 5 | No dependency update automation | `.github/` | The repo is five months stale; the drift compounds | Add Dependabot or Renovate, grouped, with the security job as the gate |
-| 6 | Commercial documents in a public repo | `NEXUS_Sales_Discovery_Session.docx`, `NEXUS_Sales_Team_Feedback.docx`, four gap analyses, two `~$` Word lock files | Customer discovery material and internal assessments, published | Move to a private location and purge from history, or make the repo private until the licence and the split are decided |
-| 7 | CI fallback JWT secret is a literal in a public workflow | `.github/workflows/ci.yml` | `secrets.CI_JWT_SECRET || 'test-jwt-placeholder-...'`. Harmless today because it only signs test tokens, but it is a habit that becomes a breach the day a workflow reuses it | Use a per-run generated value, not a constant |
-| 8 | Two dead service directories | `services/accounts-service`, `services/contacts-service` | Reads as unfinished work to anyone browsing | Delete |
-
-### Should fix in phase 0 or 2
-
-9. **Branch protection.** Main should require the CI gate to pass. It is currently possible to merge with it red, which is how `main` ended up never green.
-10. **No `docs/openapi`.** Publish the API contract; it is also the input to the SDK and to partner integration.
-11. **Rotation plan for the ZATCA and payment credentials** is not documented. Add a secrets inventory to `docs/SECRETS.md` that says where each secret lives and how it rotates.
-12. **Backup and restore are runbooks, not features.** Prove a restore in phase 7 and publish the result.
-13. **Tenant isolation tests.** Row-level scoping is present; a test that proves cross-tenant reads fail should be in the suite, not assumed.
-
-### Deliberately not on this list
-
-Rewriting git history wholesale, moving to a monorepo tool change, and adding a secrets manager. Each is defensible, none is urgent, and all three would slow the phases that matter.
-
----
-
-## Appendix: what I checked
-
-- Every `.env` file ever added to the repo, by path, across all branches: only `.env.example` files.
-- Full-history pattern scan for private keys, AWS keys, GitHub tokens, OpenAI-style keys and Slack tokens: one hit, a `change-me` placeholder in an example key.
-- Hardcoded credential patterns across `services/`, `packages/`, `apps/` TypeScript source: none.
-- Presence of `LICENSE`, `SECURITY.md`, Dependabot configuration, `CODEOWNERS`: `CODEOWNERS` present, the other three absent.
-- Service and package inventory by line count, Prisma model inventory, route and page inventory, and capability probes for AI, mobile, sandbox, marketplace, e-signature, ZATCA, WhatsApp, telephony and enrichment.
+| # | Issue (Verified at `21ba2de`) | Location | Fix |
+|---|---|---|---|
+| 1 | No `LICENSE` on public GitHub repo | Repo root | Add chosen license (e.g., AGPL-3.0 / BSL) or switch repo to private |
+| 2 | 43+ root prompt/audit/docx files | `CURSOR_*.md`, `CODEX_*.md`, `*.docx`, `.gate-logs/` | Move to `docs/history/` (or private archive) |
+| 3 | Live/historical prod IP committed | `scripts/crawl-prod.mjs:25`, `scripts/seed-commission-plan.mjs:12` | Replace with required env var; rotate host if live |
+| 4 | Internal token guard broken & un-wired | `scripts/check-internal-token-compare.mjs`, `finance-service/src/routes/internal-rates.routes.ts` | Fix all 9 findings (incl. raw token compare) and wire as required CI job |
+| 5 | 2 launch-blocking CVEs + missing `pnpm audit` in CI | `docs/SECURITY-EXCEPTIONS.md`, `.github/workflows/ci.yml` | Upgrade Next 14→15 & Fastify 4→5; add blocking `pnpm audit --prod` / Trivy exit-code 1 in CI |
+| 6 | Unverified GraphQL JWT decode | `services/workflow-service/src/graphql/context.ts:13` | Patch immediately (and retire all GraphQL in Wave 1) |
+| 7 | `.sops.yaml` uninitialized | `.sops.yaml` | Populate real age public key before provisioning staging/prod |
+| 8 | Stale `SLA.md` dead link & claims | `SLA.md:87,91,101` | Remove dead link; sync service count and RLS status with reality |
+| 9 | Unmerged bug-fix PRs | GitHub PRs `#387`, `#388`, `#186`, `#183`, `#181`, `#189`, `#55`, `#54`, `#38` | Review, rebase, and merge or close cleanly |

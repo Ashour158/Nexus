@@ -291,6 +291,23 @@ export const invoiceCreatedEventSchema = kafkaEventBaseSchema.extend({
   }),
 });
 
+const decimalText = z.string().regex(/^\d+(?:\.\d+)?$/);
+const clearanceKey = z.string().min(1);
+export const invoiceClearedEventSchema = kafkaEventBaseSchema.extend({
+  type: z.literal('invoice.cleared'),
+  payload: z.object({
+    invoiceId: clearanceKey, invoiceNumber: clearanceKey, accountId: clearanceKey,
+    currency: z.string().regex(/^[A-Z]{3}$/), legalEntityId: clearanceKey, clearanceUuid: clearanceKey,
+    issuedAt: z.string().datetime({ offset: true }), dueAt: z.string().datetime({ offset: true }).optional(),
+    withholdingTaxAmount: decimalText,
+    customer: z.object({ name: clearanceKey, taxId: z.string().nullable() }),
+    lines: z.array(z.object({
+      description: clearanceKey, quantity: decimalText, unitPrice: decimalText,
+      discountAmount: decimalText, taxRate: decimalText,
+    })).min(1),
+  }),
+});
+
 export const invoicePaidEventSchema = kafkaEventBaseSchema.extend({
   type: z.literal('invoice.paid'),
   payload: z.object({
@@ -541,6 +558,7 @@ export const nexusKafkaEventSchema = z.discriminatedUnion('type', [
   quoteRejectedEventSchema,
   quoteVoidedEventSchema,
   invoiceCreatedEventSchema,
+  invoiceClearedEventSchema,
   invoicePaidEventSchema,
   commissionCalculatedEventSchema,
   commissionApprovedEventSchema,

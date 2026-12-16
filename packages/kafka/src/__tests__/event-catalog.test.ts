@@ -114,6 +114,19 @@ describe('validateNexusKafkaEvent', () => {
     }
   });
 
+  it('requires clearance evidence and decimal strings on the ERP invoice event', () => {
+    const payload = {
+      invoiceId: 'inv', invoiceNumber: 'INV-1', accountId: 'account', currency: 'SAR',
+      legalEntityId: 'entity', clearanceUuid: 'clearance', issuedAt: new Date().toISOString(),
+      customer: { name: 'Buyer', taxId: null }, withholdingTaxAmount: '0.00',
+      lines: [{ description: 'Freight', quantity: '1', unitPrice: '904.25', discountAmount: '0', taxRate: '15' }],
+    };
+    const event = { ...base, type: 'invoice.cleared', payload };
+    expect(validateTypedKafkaEvent(event).success).toBe(true);
+    expect(validateTypedKafkaEvent({ ...event, payload: { ...payload, clearanceUuid: '' } }).success).toBe(false);
+    expect(validateTypedKafkaEvent({ ...event, payload: { ...payload, withholdingTaxAmount: 0 } }).success).toBe(false);
+  });
+
   it('still enforces the field-pinned schema for typed events', () => {
     const good = validateTypedKafkaEvent({
       ...base,

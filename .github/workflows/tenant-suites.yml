@@ -87,6 +87,11 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Generate Prisma clients
         run: pnpm db:generate
+      - name: Build the packages the suites import
+        # The workspace packages resolve through their built entry points, so without
+        # this every suite fails to collect with "Failed to resolve entry for package
+        # @nexus/service-utils" - a red that says nothing about the tenant wiring.
+        run: pnpm exec turbo build --filter='./packages/*'
 
       - name: Create the service's own database, migrate it, and install its policies
         run: |

@@ -1,4 +1,5 @@
 import { Decimal } from 'decimal.js';
+import { activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
 import type { IncentivePrisma } from '../prisma.js';
 
 export function createContestsService(prisma: IncentivePrisma) {
@@ -72,12 +73,40 @@ export function createContestsService(prisma: IncentivePrisma) {
       }
       return this.getLeaderboard(tenantId, contestId);
     },
+    /**
+     * Periodic leaderboard rank refresh, for events the Kafka path missed.
+     *
+     * This ran prisma.contest.findMany on the tenant-scoped client with no tenant bound,
+     * from a timer, with no catch: the scoped client refuses that query, so every 30
+     * minutes it threw into an unhandled rejection and the rank refresh never ran. The
+     * worker was dead from the day the client was scoped and nothing said so - the
+     * try/catch in index.ts covers starting the timer, not what the timer does.
+     *
+     * It now asks nexus_active_tenants('Contest') which tenants have an active contest
+     * and refreshes each tenant's leaderboards inside that tenant's scope.
+     */
     startContestWorker() {
       const timer = setInterval(() => {
-        void prisma.contest.findMany({
-    take: 500, where: { isActive: true, endDate: { gte: new Date() } } }).then((contests) =>
-          Promise.all(contests.map((contest) => this.updateLeaderboard(contest.tenantId, contest.id)))
-        );
+        void (async () => {
+          try {
+            const raw = rawClientOf(prisma);
+            for (const tenantId of await activeTenants(raw, 'Contest')) {
+              await runInTenantScope({ tenantId }, async () => {
+                const contests = await prisma.contest.findMany({
+                  take: 500,
+                  where: { tenantId, isActive: true, endDate: { gte: new Date() } },
+                });
+                for (const contest of contests) {
+                  await this.updateLeaderboard(tenantId, contest.id);
+                }
+              });
+            }
+          } catch (err) {
+            // A failed refresh must not become an unhandled rejection: this is the
+            // fallback path, and it should be able to say it failed.
+            console.error('periodic contest worker tick failed:', err);
+          }
+        })();
       }, 30 * 60 * 1000);
       return () => clearInterval(timer);
     },

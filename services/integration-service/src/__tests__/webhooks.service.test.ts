@@ -69,4 +69,34 @@ describe('integration webhooks', () => {
     expect(sigHeader).toBe(`sha256=${signWebhookBody(plainSecret, body)}`);
     vi.unstubAllGlobals();
   });
+
+  it('reads the due queue through the scoped client when a tenant is bound, and the raw one when not', async () => {
+    // The ruling this encodes: bound work goes through the client that issues
+    // `SET LOCAL app.current_tenant_id`, unbound work through the client that can see
+    // across tenants. Nothing else asserts it - the other tests hand one fake to both
+    // clients, so the choice is invisible to them - and it is the difference between a
+    // drain that reports zero having examined nothing and one that reads its own rows.
+    const crypto = createFieldCrypto('12345678901234567890123456789012');
+    const fake = () => ({
+      webhookDelivery: {
+        findMany: vi.fn().mockResolvedValue([]),
+        updateMany: vi.fn(),
+        findUnique: vi.fn(),
+        findFirst: vi.fn(),
+      },
+      webhookSubscription: { findUnique: vi.fn(), findFirst: vi.fn() },
+    });
+    const scoped = fake();
+    const raw = fake();
+    const webhooks = createWebhooksService({ prisma: scoped as never, raw: raw as never, crypto });
+
+    await webhooks.processDeliveryQueue(5, 'tenant_1');
+    expect(scoped.webhookDelivery.findMany).toHaveBeenCalledTimes(1);
+    expect(raw.webhookDelivery.findMany).not.toHaveBeenCalled();
+
+    scoped.webhookDelivery.findMany.mockClear();
+    await webhooks.processDeliveryQueue(5);
+    expect(raw.webhookDelivery.findMany).toHaveBeenCalledTimes(1);
+    expect(scoped.webhookDelivery.findMany).not.toHaveBeenCalled();
+  });
 });

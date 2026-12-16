@@ -138,6 +138,8 @@ export function createInMemoryApiTokenStore(): ApiTokenStore & {
  * a tenant is known, so the tenant-scoped extension cannot be used here. The
  * row's own `tenantId` then becomes the tenant for the rest of the request.
  */
+export const API_TOKEN_HASH_SETTING = 'app.integration_api_token_hash';
+
 export function createPrismaApiTokenStore(raw: {
   apiToken: {
     findFirst: (args: unknown) => Promise<Record<string, unknown> | null>;
@@ -146,7 +148,7 @@ export function createPrismaApiTokenStore(raw: {
     update: (args: unknown) => Promise<Record<string, unknown>>;
     updateMany: (args: unknown) => Promise<{ count: number }>;
   };
-}): ApiTokenStore {
+}, pinClient?: { $transaction: <T>(fn: (tx: any) => Promise<T>) => Promise<T> }): ApiTokenStore {
   const map = (row: Record<string, unknown>): StoredApiToken => ({
     id: String(row.id),
     tenantId: String(row.tenantId),
@@ -165,6 +167,20 @@ export function createPrismaApiTokenStore(raw: {
   return {
     async findByToken(token: string) {
       const hash = hashToken(token);
+      // The public API has no tenant: this lookup is what discovers one. It runs inside
+      // a pin - a transaction that binds the token hash, which the read-only policy on
+      // "ApiToken" admits and nothing else (prisma/migrations/
+      // 20261212200000_public_surface_policies). The row carries the tenant, and the
+      // guard seeds the request scope with it.
+      if (pinClient) {
+        return pinClient.$transaction(async (tx: any) => {
+          await tx.$queryRawUnsafe('SELECT set_config($1, $2, true)', API_TOKEN_HASH_SETTING, hash);
+          const pinned = await tx.apiToken.findFirst({
+            where: { tokenHash: hash, tokenPrefix: tokenLookupPrefix(hash) },
+          });
+          return pinned ? map(pinned as Record<string, unknown>) : null;
+        });
+      }
       const row = await raw.apiToken.findFirst({
         where: { tokenHash: hash, tokenPrefix: tokenLookupPrefix(hash) },
       });

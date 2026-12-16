@@ -3,6 +3,7 @@ import type { NexusKafkaEvent } from '@nexus/shared-types';
 import type { createWebhooksService } from '../services/webhooks.service.js';
 import type { createGoogleCalendarService } from '../services/google-calendar.service.js';
 import type { createGeocodingService } from '../services/geocoding.service.js';
+import { tenantBound } from './tenant-bound.js';
 
 type Webhooks = ReturnType<typeof createWebhooksService>;
 type Calendar = ReturnType<typeof createGoogleCalendarService>;
@@ -81,12 +82,12 @@ function registerCrmFanOut(
     'quote.rejected', 'quote.sent', 'quote.signature_requested', 'quote.signed',
     'quote.accepted', 'quote.expired', 'quote.voided', 'quote.converted_to_order',
   ];
-  for (const type of FORWARD_EVENT_TYPES) consumer.on(type, forward);
+  for (const type of FORWARD_EVENT_TYPES) consumer.on(type, tenantBound(forward));
 
-  consumer.on('activity.created', syncActivity);
-  consumer.on('activity.updated', syncActivity);
-  consumer.on('account.created', geocodeAccount);
-  consumer.on('account.updated', geocodeAccount);
+  consumer.on('activity.created', tenantBound(syncActivity));
+  consumer.on('activity.updated', tenantBound(syncActivity));
+  consumer.on('account.created', tenantBound(geocodeAccount));
+  consumer.on('account.updated', tenantBound(geocodeAccount));
 }
 
 export async function startIntegrationEventsConsumer(

@@ -1,13 +1,17 @@
-﻿import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 
 export async function GET(req: NextRequest) {
   try {
     const auth = req.headers.get('authorization') ?? '';
+    const tenantId = req.headers.get('x-tenant-id') ?? '';
     const period = req.nextUrl.searchParams.get('period');
     const qs = period ? `?period=${encodeURIComponent(period)}` : '';
 
     const res = await fetch(`${process.env.PLANNING_SERVICE_URL}/api/v1/forecasts${qs}`, {
-      headers: auth ? { Authorization: auth } : undefined,
+      headers: {
+        ...(auth ? { Authorization: auth } : {}),
+        ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
+      },
       cache: 'no-store',
     });
 

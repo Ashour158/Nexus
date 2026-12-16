@@ -88,3 +88,71 @@ model OutboxMessage {
   @@index([aggregateId])
   @@index([tenantId])
 }
+
+// ─── Sovereign Grounded AI Agents (v2.0 Day 6) ──────────────────────────────
+
+enum AgentAutonomyLevel {
+  DRAFT_ONLY
+  PROPOSE_APPROVE
+  AUTO_BOUNDED
+  AUTONOMOUS
+}
+
+enum AgentActionStatus {
+  PROPOSED
+  APPROVED
+  EXECUTED
+  REJECTED
+  UNDONE
+  FAILED
+}
+
+/// Per-tenant governance policy for each grounded AI agent: controls autonomy
+/// level, hard VPC_ONLY_AI egress lock, PII redaction proxy, and auto-spend cap.
+model AgentAutonomyPolicy {
+  id             String             @id @default(cuid())
+  tenantId       String
+  agentId        String
+  autonomyLevel  AgentAutonomyLevel @default(PROPOSE_APPROVE)
+  vpcOnlyAi      Boolean            @default(true)
+  piiRedaction   Boolean            @default(true)
+  maxAutoAmount  Decimal?           @db.Decimal(18, 2)
+  allowedActions String[]           @default([])
+  updatedBy      String?
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+
+  @@unique([tenantId, agentId])
+  @@unique([id, tenantId])
+  @@index([tenantId])
+}
+
+/// Immutable audit and 1-click undo ledger for every AI agent proposal and action.
+model AgentActionLog {
+  id               String            @id @default(cuid())
+  tenantId         String
+  agentId          String
+  actionType       String
+  targetEntity     String
+  targetId         String?
+  status           AgentActionStatus @default(PROPOSED)
+  summary          String
+  reasoning        String?
+  beforeSnapshot   Json?
+  afterSnapshot    Json?
+  proposedPayload  Json              @default("{}")
+  requestedBy      String
+  approvedBy       String?
+  approvedAt       DateTime?
+  undoneBy         String?
+  undoneAt         DateTime?
+  modelUsed        String?
+  vpcEnforced      Boolean           @default(true)
+  piiRedactedCount Int               @default(0)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  @@unique([id, tenantId])
+  @@index([tenantId, status])
+  @@index([tenantId, agentId, createdAt])
+}

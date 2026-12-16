@@ -261,11 +261,32 @@ jobs:
             echo "::error::$svc has no container" >&2
             exit 1
           fi
+          # Healthy once is not the question. On 01819e5d activities-service answered
+          # /health 200 five seconds in and then died on its first poller tick sixty
+          # seconds later, restarted, and answered 200 again: one probe called that green
+          # while the cold start called it "running but restarted 1 time(s) - the crash
+          # loop, not a slow start". So after the probe passes, hold for one poll interval
+          # and require the process to have stayed up. 90s covers the 60s default of
+          # ACTIVITIES_REMINDER_POLL_MS; a service that fails later than that is the cold
+          # start gate's to catch, and this check does not pretend to cover it.
+          hold="${NEXUS_BOOT_HOLD_SECONDS:-90}"
           deadline=$((SECONDS + 240))
           while [ $SECONDS -lt $deadline ]; do
             state="$("${compose[@]}" ps --format json "$svc" | jq -r '.Health // .State // "unknown"')"
             case "$state" in
-              healthy) echo "$svc: healthy (its own healthcheck passed)"; exit 0 ;;
+              healthy)
+                echo "$svc: healthy (its own healthcheck passed); holding ${hold}s to require it stays up"
+                sleep "$hold"
+                restarts="$(docker inspect -f '{{.RestartCount}}' "$cid")"
+                state="$("${compose[@]}" ps --format json "$svc" | jq -r '.Health // .State // "unknown"')"
+                if [ "${restarts:-0}" -ne 0 ] || [ "$state" != "healthy" ]; then
+                  echo "::error::$svc restarted ${restarts:-?} time(s) and is now '$state' - the process did not stay up, which is the crash loop and not a slow start" >&2
+                  "${compose[@]}" logs --no-color --tail 80 "$svc" >&2 || true
+                  exit 1
+                fi
+                echo "$svc: still healthy after ${hold}s, 0 restarts"
+                exit 0
+                ;;
               unhealthy) break ;;
             esac
             sleep 3

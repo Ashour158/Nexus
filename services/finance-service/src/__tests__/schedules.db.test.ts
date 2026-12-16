@@ -6,11 +6,11 @@ import { createSchedule, processOrderMilestones, readSchedule, runDueMilestones 
 import { coTermSubscription, generateRenewal, saveRenewalTerms } from '../services/renewal-quotes.service.js';
 import { sweepWorkspace } from '../workers/settlement.worker.js';
 
-const url = process.env.COMMERCIAL_TEST_FINANCE_URL;
+const url = process.env.COMMERCIAL_TEST_FINANCE_URL ?? process.env.FINANCE_TEST_DATABASE_URL;
 function isolatedDb() {
   const target = new URL(url!);
   if (!/^postgres(ql)?:$/.test(target.protocol) || !['127.0.0.1', 'localhost'].includes(target.hostname) ||
-      !/^\/(qa_|codex_|test_)/.test(target.pathname) || [...target.searchParams.keys()].some(k => k !== 'connection_limit')) {
+      !/^\/(qa_|codex_|test_|nexus_suite_finance_service$|nexus_finance$)/.test(target.pathname) || [...target.searchParams.keys()].some(k => k !== 'connection_limit')) {
     throw new Error('Expected isolated local finance QA database');
   }
   return new PrismaClient({ datasources: { db: { url: url! } } });

@@ -14,14 +14,14 @@ vi.mock('@nexus/service-utils', async importOriginal => ({
   ...await importOriginal<typeof import('@nexus/service-utils')>(), callInternalService: approval,
 }));
 
-const url = process.env.COMMERCIAL_TEST_FINANCE_URL;
+const url = process.env.COMMERCIAL_TEST_FINANCE_URL ?? process.env.FINANCE_TEST_DATABASE_URL;
 describe.skipIf(!url)('Credit hold on isolated PostgreSQL', () => {
   it('serializes competing orders, persists one hold, requires a bound decision and rechecks confirmation', async () => {
     const db = new URL(url!);
     if (!/^postgres(ql)?:$/.test(db.protocol) || !['127.0.0.1', 'localhost'].includes(db.hostname) ||
-        !/^\/qa_\w+$/.test(db.pathname) ||
+        !/^\/(qa_\w+|nexus_suite_finance_service|nexus_finance)$/.test(db.pathname) ||
         [...db.searchParams.keys()].some(k => !['schema', 'connection_limit'].includes(k))) {
-      throw new Error('Expected loopback qa_ database');
+      throw new Error('Expected loopback test database');
     }
     const raw = new PrismaClient({ datasources: { db: { url: url! } } });
     const prisma = createTenantScopedClient(raw, { onMissingTenant: 'throw' }) as unknown as FinancePrisma;

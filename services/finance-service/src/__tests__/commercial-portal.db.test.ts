@@ -5,13 +5,13 @@ import { createInvoicesService } from '../services/invoices.service.js';
 import type { FinancePrisma } from '../prisma.js';
 import type { NexusProducer } from '@nexus/kafka';
 
-const url = process.env.COMMERCIAL_TEST_FINANCE_URL;
+const url = process.env.COMMERCIAL_TEST_FINANCE_URL ?? process.env.FINANCE_TEST_DATABASE_URL;
 
 describe.skipIf(!url)('Invoice balances on disposable PostgreSQL', () => {
   it('includes partial and older invoices, splits currencies and respects filters and tenant boundaries', async () => {
     const db = new URL(url!);
     if (!/^postgres(ql)?:$/.test(db.protocol) || !['127.0.0.1', 'localhost'].includes(db.hostname) ||
-        !/^\/(qa_|codex_|test_)/.test(db.pathname)) throw new Error('Expected loopback test database');
+        !/^\/(qa_|codex_|test_|nexus_suite_finance_service$|nexus_finance$)/.test(db.pathname)) throw new Error('Expected loopback test database');
     const prisma = new PrismaClient({ datasources: { db: { url: url! } } });
     const tenantId = randomUUID();
     const other = randomUUID();
@@ -44,7 +44,7 @@ describe.skipIf(!url)('Invoice balances on disposable PostgreSQL', () => {
   it('serializes competing commands and reconciles manual payment with receipts and outbox', async () => {
     const db = new URL(url!);
     if (!/^postgres(ql)?:$/.test(db.protocol) || !['127.0.0.1', 'localhost'].includes(db.hostname) ||
-        !/^\/(qa_|codex_|test_)/.test(db.pathname)) throw new Error('Expected loopback test database');
+        !/^\/(qa_|codex_|test_|nexus_suite_finance_service$|nexus_finance$)/.test(db.pathname)) throw new Error('Expected loopback test database');
     const prisma = new PrismaClient({ datasources: { db: { url: url! } } });
     const tenantId = randomUUID();
     const svc = createInvoicesService(prisma as unknown as FinancePrisma, {} as NexusProducer);

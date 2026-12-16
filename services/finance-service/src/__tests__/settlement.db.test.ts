@@ -9,13 +9,13 @@ import { createWithholdingService } from '../services/withholding.service.js';
 import { dispatchCreditHold } from '../use-cases/credit-approval.js';
 
 vi.mock('../use-cases/credit-approval.js', () => ({ dispatchCreditHold: vi.fn().mockResolvedValue('approval') }));
-const url = process.env.COMMERCIAL_TEST_FINANCE_URL;
+const url = process.env.COMMERCIAL_TEST_FINANCE_URL ?? process.env.FINANCE_TEST_DATABASE_URL;
 
 describe.skipIf(!url)('Settlement on isolated PostgreSQL', () => {
   it('locks invoices, allocates WHT, verifies wire once, bounces to hold and clears a replacement', async () => {
     const db = new URL(url!);
     if (!/^postgres(ql)?:$/.test(db.protocol) || !['127.0.0.1', 'localhost'].includes(db.hostname) ||
-        !/^\/(qa_|codex_|test_)/.test(db.pathname)) throw new Error('Expected loopback test database');
+        !/^\/(qa_|codex_|test_|nexus_suite_finance_service$|nexus_finance$)/.test(db.pathname)) throw new Error('Expected loopback test database');
     const raw = new PrismaClient({ datasources: { db: { url: url! } } });
     const prisma = createTenantScopedClient(raw, { onMissingTenant: 'throw' }) as unknown as FinancePrisma;
     const tenantId = randomUUID();

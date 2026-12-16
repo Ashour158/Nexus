@@ -149,6 +149,14 @@ jobs:
             "${compose[@]}" ps >&2
             exit 1
           fi
+          # /health pings the database, so the service's own database has to exist or the
+          # probe answers 503 for a reason that is the harness's fault, not the service's.
+          # The name follows the deploy's convention (nexus_<base>); the schema is not
+          # created, because the question here is whether the process starts and answers.
+          base="$(echo "${svc%-service}" | tr '-' '_')"
+          "${compose[@]}" exec -T postgres psql -U nexus -d nexus \
+            -c "CREATE DATABASE \"nexus_${base}\"" >/dev/null 2>&1 || true
+
           "${compose[@]}" up -d --no-build "$svc"
       - name: Require the service's own healthcheck to pass
         # The image's healthcheck already asks /health on the port the service listens

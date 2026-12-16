@@ -21,6 +21,8 @@
  * yet; crm-service refuses a request whose body and header disagree.
  */
 
+import { currentInternalServiceToken } from '@nexus/service-utils';
+
 const DEFAULT_TIMEOUT_MS = 3000;
 
 export interface ProvisionWorkspaceResult {
@@ -57,7 +59,7 @@ export async function provisionWorkspaceRecords(input: {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-service-token': process.env.INTERNAL_SERVICE_TOKEN ?? '',
+        'x-service-token': currentInternalServiceToken(),
         'x-tenant-id': input.tenantId,
       },
       // No spec: crm-service applies DEFAULT_WORKSPACE_SPEC. Keeping the default

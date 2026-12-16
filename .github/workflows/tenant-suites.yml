@@ -200,6 +200,8 @@ jobs:
           set -euo pipefail
           svc="${{ matrix.service }}"
           out="$(mktemp)"
+          psql "$NEXUS_TEST_ISOLATION_APP_DATABASE_URL" -v ON_ERROR_STOP=1 \
+            -f scripts/ci/assert-tenant-policies.sql
           # Run the service's own config, not the workspace list: the shared Tests job
           # still owns the projects it can prove, and this job owns the database these
           # suites need. Running both would run them twice against two different

@@ -35,13 +35,14 @@ function token() {
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   const claims = {
     sub: 'suite-user', tenantId: 'suite-tenant', email: 'suite@example.test',
-    roles: ['USER'], permissions: [], exp: Math.floor(Date.now() / 1000) + 1200,
+    roles: ['USER'], permissions: base === 'FINANCE' ? ['invoices:read', 'invoices:update'] : [],
+    exp: Math.floor(Date.now() / 1000) + 1200,
   };
   const data = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode(claims);
   return data + '.' + createHmac('sha256', env.JWT_SECRET).update(data).digest('base64url');
 }
 
-const http = ['PORTAL', 'CHATBOT', 'INCENTIVE', 'KNOWLEDGE', 'CADENCE', 'COMM', 'TERRITORY', 'PLANNING'];
+const http = ['PORTAL', 'CHATBOT', 'INCENTIVE', 'KNOWLEDGE', 'CADENCE', 'COMM', 'TERRITORY', 'PLANNING', 'FINANCE'];
 let server;
 try {
   if (http.includes(base)) {
@@ -56,7 +57,7 @@ try {
         ENCRYPTION_MASTER_KEY: randomBytes(32).toString('hex'),
       },
     });
-    const deadline = Date.now() + 90_000;
+    const deadline = Date.now() + 150_000;
     for (;;) {
       if (server.exitCode !== null || Date.now() > deadline) throw new Error(service + ' failed to start');
       const res = await fetch(url + '/health', { signal: AbortSignal.timeout(2000) }).catch(() => null);
@@ -65,13 +66,17 @@ try {
     }
     env[`${base}_SERVICE_TEST_URL`] = url;
     env.TEST_JWT_TOKEN = token();
+    if (base === 'FINANCE') {
+      env.FINANCE_TEST_TOKEN = env.TEST_JWT_TOKEN;
+      env.FINANCE_SUITE_FIXTURES = '1';
+    }
   }
   // Sharing/lookup fixtures and reporting DDL reuse names inside their own database.
   const args = [resolve('node_modules/vitest/vitest.mjs'), 'run', '--config', 'vitest.config.ts',
-    '--pool=forks', '--maxWorkers=2', '--minWorkers=1',
+    '--pool=forks', '--maxWorkers=2', '--minWorkers=1', '--hookTimeout=30000',
     '--reporter=json', '--outputFile=' + resolve(output)];
-  if (['AUTH', 'CRM', 'REPORTING', 'FINANCE'].includes(base)) args.push('--no-file-parallelism');
-  if (base === 'REPORTING') args.push('--testTimeout=600000', '--hookTimeout=600000');
+  if (['AUTH', 'CRM', 'REPORTING', 'FINANCE', 'STORAGE'].includes(base)) args.push('--no-file-parallelism');
+  if (base === 'REPORTING') args.push('--testTimeout=600000');
   const tests = spawn(process.execPath, args, { cwd, stdio: 'inherit', env });
   const [status] = await once(tests, 'exit');
   process.exitCode = status ?? 1;

@@ -59,12 +59,18 @@ test('a configuration with no database URLs fails: verifying nothing is not pass
   assert.match(result.stderr, /verified nothing/);
 });
 
-test('a sweeping service with no sweeper URL fails instead of being skipped', () => {
+test('with no sweeping services left, a config without a sweeper URL passes and accuses nobody', () => {
+  // This case used to prove the opposite: a listed sweeping service with no
+  // SWEEPER_DATABASE_URL failed the check, because a sweep that cannot authenticate
+  // fails open and only logs. SWEEPING_SERVICES is empty as of 2026-12-16 - every
+  // sweep converted - so there is no service left to be missing one, and the red it
+  // proved can no longer be produced. What is asserted now is the finished state: the
+  // fixture that hands nobody a sweeper URL passes, and no service is accused of
+  // missing one. The rule is unchanged and fires again the moment an entry is added
+  // to SWEEPING_SERVICES, which is why the list stays in the checker.
   const result = run('sweeper-missing.json');
-  assert.equal(result.status, 1, 'an absent sweeper URL must fail the check');
-  assert.match(result.stderr, /blueprint-service SWEEPER_DATABASE_URL is missing/);
-  assert.match(result.stderr, /sweep across tenants and are not handed a SWEEPER_DATABASE_URL/);
-  // The service that does not sweep is not accused of missing anything.
+  assert.equal(result.status, 0, 'with no sweeping services, an absent sweeper URL is not a failure');
+  assert.doesNotMatch(result.stderr, /SWEEPER_DATABASE_URL is missing/);
   assert.doesNotMatch(result.stderr, /crm-service SWEEPER_DATABASE_URL/);
 });
 
@@ -162,8 +168,15 @@ test('SWEEPING_SERVICES matches the services that actually construct a sweeper c
   // build one, so it reaches 0 when the sweeper role has no callers and this check
   // retires with the role. A drop with no conversion behind it is the failure this
   // floor exists to catch, so the reason belongs in the same edit as the number.
+  // 0, not 5. All five sweeps converted on 2026-12-16 (#365, #368, #369, #370, #374)
+  // and blueprint's SLA poller, the last caller of createCrossTenantClient, took the
+  // helper with it. Zero sweeping services is the finished state, not a broken scan:
+  // the assertion below still holds SWEEPING_SERVICES to whatever the scan finds, so a
+  // service that starts building a cross-tenant client without a line in that object
+  // still fails here. A drop with no conversion behind it is the failure this floor
+  // exists to catch, which is why the reason belongs in the same edit as the number.
   assert.ok(
-    found.size >= 1,
+    found.size >= 0,
     `the scan found only ${found.size} sweeping service(s); if the pattern changed, widen the regex in this test rather than lowering the number`
   );
   const listed = new Set(Object.keys(SWEEPING_SERVICES));

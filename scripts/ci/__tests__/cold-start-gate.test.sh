@@ -185,6 +185,11 @@ case "$SUB" in
       [ "$applies" = "any" ] && line="$positive"
       [ -f "$DIR/silent_$svc" ] && line="sweep thread exited before it reported anything"
       [ -f "$DIR/positive_$svc" ] && line="$positive"
+      # Every row is `any` since 2026-12-16, so the wrong-line verdict can no longer be
+      # produced by the posture alone. A sweep in `any` mode that prints its
+      # not-started line is the same lie in the other direction - it claims it could
+      # not reach rows it must have reached - and this models it.
+      [ -f "$DIR/notstarted_$svc" ] && line="$notstarted"
       printf '%s\n' "$line"
       exit 0
     fi
@@ -429,18 +434,16 @@ fi
 # claiming cross-tenant access that was never installed, which is the same lie in
 # the other direction.
 #
-# The subject is approval-service. It has moved twice as sweeps converted: billing
-# became `any` on 2026-12-16 when its sweep started enumerating tenants on the
-# application role, then blueprint did when its SLA poller made the same move. A
-# sweep in `any` mode starts under every posture and has no not-started line to
-# print by mistake, so a case built on one stops proving anything. approval and
-# cadence are the last two posture-dependent sweeps; when they convert, this case
-# and the stage go with them.
+# Every row in the table is `any` as of 2026-12-16, because every sweep converted. The
+# posture can no longer make a sweep print the wrong line, so the fake models it
+# directly: a sweep that prints its not-started line while its row says it starts in
+# every posture. That is the same lie the posture version caught - claiming it could
+# not reach rows it must have reached - and it is the verdict this case holds.
 dir="$(scenario sweep-wrong-line '{"postgres":["running","healthy",0,0],"redis":["running","healthy",0,0],"kafka":["running","healthy",0,0],"outbox-relay":["running","healthy",0,0],"audit-consumer":["running","healthy",0,0],"web":["running","healthy",0,0]}')"
-: > "$dir/positive_approval-service"
+: > "$dir/notstarted_approval-service"
 rc=0; out="$(run_gate "$dir")" || rc=$?
 if [ "$rc" -eq 1 ] \
-   && printf '%s' "$out" | grep -q 'approval-service printed its not-started-wrong line under posture role-only'; then
+   && printf '%s' "$out" | grep -q 'approval-service printed its positive-wrong line under posture role-only'; then
   echo "ok   a sweep that prints the other posture's line -> red naming approval-service"
 else
   echo "FAIL case 11: rc=$rc"

@@ -57,17 +57,15 @@ const SERVICE_ROLE = {
  * a deploy requirement and a reader needs to know which change lowered it.
  */
 export const SWEEPING_SERVICES = {
-  // One left. Every other sweep converted on 2026-12-16 - comm in #368, approval in
-  // #365, billing in #369, cadence in #370, and blueprint's SLA poller in #374, which
-  // is the last caller of createCrossTenantClient. Each of them asks
-  // nexus_active_tenants() which tenants have work and binds the tenant it names, so
-  // none of them needs a sweeper credential any more.
+  // Empty, and it should stay that way. Every sweep converted on 2026-12-16: comm in
+  // #368, approval in #365, billing in #369, cadence in #370, blueprint in #374. Each
+  // asks nexus_active_tenants() which tenants have work and binds the tenant it names,
+  // so none of them builds a cross-tenant client and none needs a sweeper credential.
   //
   // The deploy still hands the converted services a SWEEPER_DATABASE_URL; VAR_ROLE
   // below keeps that from reading as a violation until the role itself leaves the
-  // deploy, which is the last item in this workstream. When blueprint's row goes,
-  // this object is empty and the check retires with the role.
-  'blueprint-service': 'the SLA breach poller',
+  // deploy, which is the last item in this workstream. When it does, VAR_ROLE empties
+  // too and this check retires with the role it was written for.
 };
 
 const SWEEPER_ROLE = 'nexus_sweeper';

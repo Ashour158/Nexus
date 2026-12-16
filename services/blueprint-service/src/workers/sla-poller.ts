@@ -1,7 +1,8 @@
-import { createCrossTenantClient } from '@nexus/service-utils/cross-tenant';
+import { activeTenants, runInTenantScope } from '@nexus/service-utils';
 import { SweepRun, type SweepOutcome } from '@nexus/service-utils/sweep-result';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
 import type { PrismaClient } from '../../../../node_modules/.prisma/blueprint-client/index.js';
+import type { BlueprintPrisma } from '../prisma.js';
 import {
   executeEscalation,
   type TransitionActionContext,
@@ -17,20 +18,21 @@ interface LoggerLike {
  * SLA breach poller.
  *
  * Every `intervalMs` it scans `BlueprintRecordState` for records whose SLA clock
- * (`slaDueAt`) has elapsed while still un-breached, ACROSS ALL TENANTS. It builds
- * its client with `createCrossTenantClient`: this is a global background sweep,
- * not a request, so there is no tenant in AsyncLocalStorage, and the accessor is
- * the one place in the codebase that says so out loud. Every read/write is still
- * pinned with an explicit `tenantId` taken from the row itself.
+ * (`slaDueAt`) has elapsed while still un-breached, across all tenants.
  *
- * Construction happens HERE, not in `index.ts`, and the base client arrives as a
- * parameter. That keeps the number of places a cross-tenant client is created at
- * one per sweep, which the gate's A7 check enforces.
+ * It asks `nexus_active_tenants('BlueprintRecordState')` which tenants have work
+ * and then does every read and write inside that tenant's scope through the
+ * tenant-scoped client, so the policies decide what it can see. The one question a
+ * worker cannot ask inside a tenant - which tenants have anything due - is answered
+ * by a SECURITY DEFINER function that returns tenant ids and nothing else.
  *
- * The role behind `SWEEPER_DATABASE_URL` can read every tenant's rows in this
- * database. That URL is per service, pointing at this service's own database: a
- * single shared sweeper URL across services would turn one compromised sweep into
- * a fleet-wide read.
+ * This is the last sweep to make that move. It used to build a client on the
+ * nexus_sweeper role with `createCrossTenantClient` and read `SELECT DISTINCT
+ * tenantId` through it; that role now has no callers and the helper is gone.
+ *
+ * Batch size is per tenant, not per sweep: each tenant gets up to `batchSize` rows
+ * per tick, so one large tenant cannot starve the others. A smaller per-tenant
+ * limit is the answer if a tick ever measures heavy; a fleet-wide read is not.
  *
  * For each breach it: marks the row breached (idempotent via `updateMany` guarded
  * on `slaBreached: false`), emits `blueprint.sla.breached`, and runs the owning
@@ -50,7 +52,8 @@ const SWEEP_PURPOSE =
   'blueprint SLA breach scan: find un-breached records whose slaDueAt has elapsed, across all tenants';
 
 export async function startSlaPoller(
-  createClient: (url: string) => PrismaClient,
+  prisma: BlueprintPrisma,
+  raw: PrismaClient,
   producer: NexusProducer,
   log: LoggerLike,
   opts: { intervalMs?: number; batchSize?: number } = {}
@@ -59,13 +62,10 @@ export async function startSlaPoller(
   const batchSize = opts.batchSize ?? 100;
   let running = false;
 
-  const sweeper = await createCrossTenantClient(createClient, {
-    purpose: SWEEP_PURPOSE,
-    tables: [
-      { table: 'BlueprintRecordState', privileges: ['SELECT'], updateColumns: ['slaBreached', 'slaBreachedAt', 'updatedAt'] },
-      { table: 'BlueprintTransition', privileges: ['SELECT'] },
-    ],
-  });
+  // `raw` is the unscoped application-role client, passed in rather than built here.
+  // It is used for exactly two things: the tenant list, which no tenant-scoped client
+  // can answer, and the capability probe, which asks what the role may do rather than
+  // what one tenant's rows are.
 
   async function processRow(row: {
     id: string;
@@ -79,14 +79,14 @@ export async function startSlaPoller(
   }): Promise<boolean> {
     // Claim the breach atomically: only the update that flips `slaBreached`
     // false→true proceeds, so concurrent sweeps can't double-fire escalations.
-    const claim = await sweeper.blueprintRecordState.updateMany({
+    const claim = await prisma.blueprintRecordState.updateMany({
       where: { id: row.id, tenantId: row.tenantId, slaBreached: false },
       data: { slaBreached: true, slaBreachedAt: new Date() },
     });
     if (claim.count === 0) return false;
 
     const transition = row.slaTransitionId
-      ? await sweeper.blueprintTransition.findFirst({
+      ? await prisma.blueprintTransition.findFirst({
           where: { id: row.slaTransitionId, tenantId: row.tenantId },
         })
       : null;
@@ -138,12 +138,14 @@ export async function startSlaPoller(
 
   async function runOnce(): Promise<SweepOutcome> {
     rowFailures = [];
-    const run = SweepRun.begin(`cross-tenant:nexus_sweeper (${SWEEP_PURPOSE})`);
+    const run = SweepRun.begin(`tenant walk:nexus_active_tenants (${SWEEP_PURPOSE})`);
 
     // Prove reach BEFORE reading. A sweep that cannot demonstrate it may write its
     // own claim has not demonstrated that no record is overdue, and those two
-    // states are the whole reason this mechanism exists.
-    const capability = await sweeper.$queryRawUnsafe<Array<{ can_read: boolean; can_write: boolean }>>(
+    // states are the whole reason this mechanism exists. The subject is the
+    // application role now: the sweep runs as the service, not as a sweeper role,
+    // so the grants it needs are the ones every request already depends on.
+    const capability = await raw.$queryRawUnsafe<Array<{ can_read: boolean; can_write: boolean }>>(
       `SELECT has_table_privilege(current_user, format('%I', $1), 'SELECT') AS can_read,
               has_column_privilege(current_user, format('%I', $1), $2, 'UPDATE') AS can_write`,
       'BlueprintRecordState',
@@ -153,30 +155,41 @@ export async function startSlaPoller(
     run.require(
       'SELECT on BlueprintRecordState',
       caps?.can_read === true,
-      'the sweeper role cannot read the table it sweeps'
+      'the application role cannot read the table it sweeps'
     );
     run.require(
       'UPDATE on BlueprintRecordState.slaBreached',
       caps?.can_write === true,
-      'the sweeper role cannot write the column its claim sets, so an overdue record would stay unmarked'
+      'the application role cannot write the column its claim sets, so an overdue record would stay unmarked'
     );
 
-    const due = await sweeper.blueprintRecordState.findMany({
-      where: { slaBreached: false, slaDueAt: { not: null, lte: new Date() } },
-      take: batchSize,
-      orderBy: { slaDueAt: 'asc' },
-    });
-    run.read(due.length);
+    // Which tenants have anything due. The one question this worker cannot ask
+    // inside a tenant, answered by a function that returns tenant ids and nothing
+    // else, on the application role.
+    const tenants = await activeTenants(raw, 'BlueprintRecordState');
 
-    for (const row of due) {
-      try {
-        if (await processRow(row)) run.finding();
-      } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err);
-        rowFailures.push({ tenantId: row.tenantId, recordId: row.id, reason });
-        run.failure(1, `record ${row.id} could not be processed: ${reason}`);
-        log.error({ err, id: row.id }, 'blueprint SLA row could not be processed');
-      }
+    for (const tenantId of tenants) {
+      // Per tenant, not per sweep: a tenant with a thousand overdue records takes
+      // its own batch and the rest still get theirs on this tick.
+      await runInTenantScope({ tenantId }, async () => {
+        const due = await prisma.blueprintRecordState.findMany({
+          where: { slaBreached: false, slaDueAt: { not: null, lte: new Date() } },
+          take: batchSize,
+          orderBy: { slaDueAt: 'asc' },
+        });
+        run.read(due.length);
+
+        for (const row of due) {
+          try {
+            if (await processRow(row)) run.finding();
+          } catch (err) {
+            const reason = err instanceof Error ? err.message : String(err);
+            rowFailures.push({ tenantId, recordId: row.id, reason });
+            run.failure(1, `record ${row.id} could not be processed: ${reason}`);
+            log.error({ err, id: row.id, tenantId }, 'blueprint SLA row could not be processed');
+          }
+        }
+      });
     }
     return run.finish();
   }
@@ -246,7 +259,7 @@ export async function startSlaPoller(
       } else {
         log.info(
           { purpose: SWEEP_PURPOSE, status: outcome.status, read: outcome.read, findings: outcome.findings, intervalMs },
-          'blueprint SLA sweep completed (cross-tenant read)'
+          'blueprint SLA sweep completed (tenant walk)'
         );
       }
     } catch (err) {

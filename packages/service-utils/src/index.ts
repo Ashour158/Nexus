@@ -49,14 +49,6 @@ export {
 // purpose and a startup grant check. Branded, so it cannot be passed where a
 // tenant-scoped client is expected.
 export {
-  CrossTenantConfigError,
-  createCrossTenantClient,
-  type CrossTenantClient,
-  type CrossTenantOptions,
-  type CrossTenantPrisma,
-  type CrossTenantTable,
-} from './cross-tenant.js';
-export {
   SweepRun,
   isClean,
   type SweepStatus,

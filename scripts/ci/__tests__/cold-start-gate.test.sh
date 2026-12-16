@@ -429,18 +429,19 @@ fi
 # claiming cross-tenant access that was never installed, which is the same lie in
 # the other direction.
 #
-# The subject is blueprint-service, not billing-service. Billing's row became
-# `any` on 2026-12-16 (#369): its sweep now enumerates tenants on the application
-# role, so it starts under every posture and has no not-started line to print by
-# mistake. A case whose subject cannot print the wrong line cannot prove the stage
-# catches one, so it moved to a sweep that is still posture-dependent. The verdict
-# it holds is unchanged.
+# The subject is approval-service. It has moved twice as sweeps converted: billing
+# became `any` on 2026-12-16 when its sweep started enumerating tenants on the
+# application role, then blueprint did when its SLA poller made the same move. A
+# sweep in `any` mode starts under every posture and has no not-started line to
+# print by mistake, so a case built on one stops proving anything. approval and
+# cadence are the last two posture-dependent sweeps; when they convert, this case
+# and the stage go with them.
 dir="$(scenario sweep-wrong-line '{"postgres":["running","healthy",0,0],"redis":["running","healthy",0,0],"kafka":["running","healthy",0,0],"outbox-relay":["running","healthy",0,0],"audit-consumer":["running","healthy",0,0],"web":["running","healthy",0,0]}')"
-: > "$dir/positive_blueprint-service"
+: > "$dir/positive_approval-service"
 rc=0; out="$(run_gate "$dir")" || rc=$?
 if [ "$rc" -eq 1 ] \
-   && printf '%s' "$out" | grep -q 'blueprint-service printed its not-started-wrong line under posture role-only'; then
-  echo "ok   a sweep that prints the other posture's line -> red naming blueprint-service"
+   && printf '%s' "$out" | grep -q 'approval-service printed its not-started-wrong line under posture role-only'; then
+  echo "ok   a sweep that prints the other posture's line -> red naming approval-service"
 else
   echo "FAIL case 11: rc=$rc"
   printf '%s\n' "$out" | sed 's/^/     /'

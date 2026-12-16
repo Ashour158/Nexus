@@ -42,13 +42,6 @@ vi.mock('@nexus/service-utils', async (importOriginal) => {
     ...actual,
     startService: mocks.startService,
     globalErrorHandler: vi.fn(),
-    // The step runner constructs a cross-tenant client at boot, which refuses without
-    // SWEEPER_DATABASE_URL. This test boots the app to exercise its routes, so the
-    // sweep is stubbed to report nothing rather than reaching for a sweeper role.
-    createCrossTenantClient: vi.fn(async () => ({
-      $queryRawUnsafe: vi.fn(async () => []),
-      $disconnect: vi.fn(async () => undefined),
-    })),
   };
 });
 

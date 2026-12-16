@@ -26,10 +26,6 @@
       "import": "./dist/prisma-tenant.js",
       "types": "./dist/prisma-tenant.d.ts"
     },
-    "./cross-tenant": {
-      "import": "./dist/cross-tenant.js",
-      "types": "./dist/cross-tenant.d.ts"
-    },
     "./sweep-result": {
       "import": "./dist/sweep-result.js",
       "types": "./dist/sweep-result.d.ts"

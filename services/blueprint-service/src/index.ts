@@ -27,9 +27,10 @@ import { createTransitionsService } from './services/transitions.service.js';
 import { startSlaPoller } from './workers/sla-poller.js';
 
 startTracing({ serviceName: 'blueprint-service' });
-// The health probe's own client. A health check has no tenant, so it must not
-// go through the tenant-bound client; this is the only client in the service
-// that is deliberately unscoped, and it is used for nothing else.
+// The health probe's own client. A health check has no tenant, so it must not go
+// through the tenant-bound client. It is deliberately unscoped and used for two
+// things, both unscoped by nature rather than by convenience: the health probe, and
+// the SLA sweep's tenant list plus its capability probe.
 const prismaHealth = new PrismaClient({
   datasources: {
     db: {
@@ -102,26 +103,20 @@ try {
 // SLA clocks, emits `blueprint.sla.breached`, and runs each transition's
 // escalation config.
 //
-// It reads across tenants by design, so it connects as the sweeper role rather
-// than reaching through the tenant-bound client. The poller module builds that
-// client itself (see workers/sla-poller.ts) and receives only the factory for
-// turning a connection URL into a Prisma client, so the number of places a
-// cross-tenant client is constructed stays at one per sweep.
+// It needs to know which tenants have work, which no tenant-scoped client can
+// answer, so the worker asks `nexus_active_tenants('BlueprintRecordState')` and
+// then does every read and write inside that tenant's scope through the
+// tenant-scoped client. No sweeper role is involved and no cross-tenant client is
+// built: this was the last caller of `createCrossTenantClient`, and the helper goes
+// with it.
 //
-// The poller is optional: a service that cannot build its sweeper client still
-// serves HTTP. But the failure is logged at error level with the reason, because
-// "SLA escalation is not running" is not a warning-shaped fact.
+// The poller is optional: a service that cannot start its sweep still serves HTTP.
+// But the failure is logged at error level with the reason, because "SLA
+// escalation is not running" is not a warning-shaped fact.
 let slaPoller: Awaited<ReturnType<typeof startSlaPoller>> | null = null;
 try {
-  slaPoller = await startSlaPoller(
-    (url) =>
-      new PrismaClient({
-        datasources: { db: { url: buildDatabaseUrl({ connectionLimit: 2, poolTimeout: 10, databaseUrl: url }) } },
-      }),
-    producer,
-    app.log
-  );
-  app.log.info('Blueprint SLA poller started (sweeper role verified)');
+  slaPoller = await startSlaPoller(prisma, prismaHealth, producer, app.log);
+  app.log.info('Blueprint SLA poller started (tenant walk via nexus_active_tenants)');
 } catch (err) {
   app.log.error(
     { err },

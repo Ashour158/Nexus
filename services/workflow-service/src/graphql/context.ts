@@ -1,10 +1,16 @@
 import {
   VERIFIED_TENANT_HEADER,
+  VERIFIED_USER_HEADER,
   requireVerifiedTenant,
   requireVerifiedUser,
 } from '@nexus/service-utils';
 
-export { VERIFIED_TENANT_HEADER, requireVerifiedTenant, requireVerifiedUser };
+export {
+  VERIFIED_TENANT_HEADER,
+  VERIFIED_USER_HEADER,
+  requireVerifiedTenant,
+  requireVerifiedUser,
+};
 
 export interface GraphQLContext {
   prisma: any;

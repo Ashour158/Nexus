@@ -12,7 +12,11 @@
  * conversion work.
  */
 import { describe, expect, it } from 'vitest';
-import { buildContext, VERIFIED_TENANT_HEADER } from '../graphql/context.js';
+import {
+  buildContext,
+  VERIFIED_TENANT_HEADER,
+  VERIFIED_USER_HEADER,
+} from '../graphql/context.js';
 
 const create = () => buildContext({} as any);
 
@@ -24,11 +28,24 @@ describe('workflow-service GraphQL context', () => {
     await expect(create()({ request })).rejects.toThrow(/no verified tenant/);
   });
 
-  it('uses the server-verified tenant and ignores the caller header', async () => {
+  it('refuses a request whose user the server did not verify', async () => {
     const request = new Request('http://workflow/graphql', {
-      headers: { 'x-tenant-id': 'tenant-b', [VERIFIED_TENANT_HEADER]: 'tenant-a' },
+      headers: { [VERIFIED_TENANT_HEADER]: 'tenant-a', 'x-user-id': 'spoofed-user' },
+    });
+    await expect(create()({ request })).rejects.toThrow(/no verified user/);
+  });
+
+  it('uses the server-verified tenant and user and ignores caller headers', async () => {
+    const request = new Request('http://workflow/graphql', {
+      headers: {
+        'x-tenant-id': 'tenant-b',
+        'x-user-id': 'spoofed-user',
+        [VERIFIED_TENANT_HEADER]: 'tenant-a',
+        [VERIFIED_USER_HEADER]: 'user-a',
+      },
     });
     const ctx = await create()({ request });
     expect(ctx.tenantId).toBe('tenant-a');
+    expect(ctx.userId).toBe('user-a');
   });
 });

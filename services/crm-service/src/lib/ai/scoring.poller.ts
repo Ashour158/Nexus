@@ -78,7 +78,7 @@ export function startAiScoringPoller(
     try {
       return await scoreBatch(prisma, producer, tenantId);
     } catch (err) {
-      console.warn('[ai-scoring] poller tick failed; continuing', err);
+      console.warn(`[ai-scoring] poller tick failed for tenant ${tenantId}; continuing`, err);
       return { deals: 0, leads: 0, atRisk: 0 };
     }
   };
@@ -103,7 +103,13 @@ export function startAiScoringPoller(
   };
 
   const timer = setInterval(() => {
-    void sweep();
+    // A rejection here is unhandled, and an unhandled rejection is fatal on Node 20:
+    // `sweep()` begins with the cross-tenant read, so one missing table or one lock
+    // timeout would restart the service instead of skipping a minute.
+    void sweep().catch((err) => {
+      // eslint-disable-next-line no-console
+      console.warn('[ai-scoring] sweep failed; continuing', err);
+    });
   }, intervalMs);
   if (typeof timer.unref === 'function') timer.unref();
 

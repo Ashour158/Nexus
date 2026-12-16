@@ -1,6 +1,6 @@
-import { createCrossTenantClient } from '@nexus/service-utils/cross-tenant';
-import type { PrismaClient } from '../../../../node_modules/.prisma/comm-client/index.js';
+import { activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
 import type { createOutboxService } from '../services/outbox.service.js';
+import { getScopedPrisma } from '../prisma.js';
 
 /**
  * Outbox processor poller (additive, FAIL-OPEN).
@@ -18,6 +18,10 @@ import type { createOutboxService } from '../services/outbox.service.js';
  *  - A reentrancy guard prevents overlapping ticks if one runs long.
  *  - The interval is `unref()`d so it never keeps the process alive on shutdown.
  *  - Per-tenant failures are isolated so one bad tenant can't stall the others.
+ *  - Each tenant's pass runs inside that tenant's scope. `processQueue` reads
+ *    through the tenant-scoped client, and with no tenant bound that client
+ *    refuses rather than querying, so a pass without the binding is caught by the
+ *    per-tenant try/catch and looks exactly like a tenant with nothing to send.
  *  - When SMTP is unconfigured the channel is a dev no-op, so sends succeed as
  *    no-ops and the email.sent event + Activity projection still fire.
  */
@@ -31,35 +35,21 @@ export interface OutboxPoller {
   runOnce(): Promise<number>;
 }
 
-const SWEEP_PURPOSE = 'comm email outbox drain spans all tenants';
-
-async function findQueuedTenants(prisma: any): Promise<string[]> {
-  // The sweeper client: `nexus_sweeper` with a permissive policy on CommOutbox
-  // only. This is the one query in the service that must see every tenant, and
-  // the declaration below is what says so out loud. The per-tenant sends after
-  // it go through the tenant-scoped client, tenant by tenant.
-  const rows = await prisma.commOutbox.groupBy({
-    by: ['tenantId'],
-    where: { status: 'QUEUED' },
-    _count: { _all: true },
-    take: MAX_TENANTS_PER_TICK,
-  });
-  return rows.map((r: { tenantId: string }) => r.tenantId);
+async function findQueuedTenants(): Promise<string[]> {
+  // The one question this poller cannot ask inside a tenant: which tenants have
+  // queued rows. `nexus_active_tenants('CommOutbox')` is a SECURITY DEFINER
+  // function that returns tenant ids and nothing else, on the application role,
+  // so no sweeper-role client is built here at all. Every read and write after
+  // this runs inside the tenant's own scope.
+  const tenants = await activeTenants(rawClientOf(getScopedPrisma()), 'CommOutbox');
+  return tenants.slice(0, MAX_TENANTS_PER_TICK);
 }
 
 export async function startOutboxPoller(
-  createClient: () => PrismaClient,
   outbox: ReturnType<typeof createOutboxService>,
   log: { info: (...a: unknown[]) => void; warn: (...a: unknown[]) => void },
   opts: { intervalMs?: number } = {}
 ): Promise<OutboxPoller> {
-  // One accessor, one declared list. This refuses to start if SWEEPER_DATABASE_URL
-  // is unset, if the role it authenticates as is not nexus_sweeper, or if the
-  // grant below is missing - rather than breaching nothing at three in the morning.
-  const sweeper = await createCrossTenantClient(createClient, {
-    purpose: SWEEP_PURPOSE,
-    tables: [{ table: 'CommOutbox', privileges: ['SELECT'] }],
-  });
   const intervalMs =
     opts.intervalMs ?? Number(process.env.OUTBOX_POLL_MS ?? DEFAULT_INTERVAL_MS);
 
@@ -70,10 +60,12 @@ export async function startOutboxPoller(
     running = true;
     let sent = 0;
     try {
-      const tenants = await findQueuedTenants(sweeper);
+      const tenants = await findQueuedTenants();
       for (const tenantId of tenants) {
         try {
-          const result = await outbox.processQueue(tenantId);
+          // The tenant is bound for the pass, not just passed as an argument:
+          // processQueue reads through the scoped client.
+          const result = await runInTenantScope({ tenantId }, () => outbox.processQueue(tenantId));
           sent += result.sent;
         } catch (err) {
           log.warn({ err, tenantId }, '[outbox-poller] tenant tick failed; continuing');

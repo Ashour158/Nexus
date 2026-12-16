@@ -172,7 +172,7 @@ try {
 // failure must never break the service.
 let outboxPoller: Awaited<ReturnType<typeof startOutboxPoller>> | null = null;
 try {
-  outboxPoller = await startOutboxPoller(sweeperClient, outbox, app.log);
+  outboxPoller = await startOutboxPoller(outbox, app.log);
   app.log.info('comm-service outbox poller running');
 } catch (err) {
   app.log.warn({ err }, 'Outbox poller start failed; continuing');

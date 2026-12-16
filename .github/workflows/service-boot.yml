@@ -1,0 +1,161 @@
+name: Service boot
+
+# Does the service this PR changes still start and answer /health?
+#
+# Twice tonight a change that passed every unit test left a service unable to run: the
+# planning health probe answered 503 because it was handed the tenant-scoped client, and
+# activities-service crash-looped on `Cannot read properties of undefined (reading
+# '_createPrismaPromise')` because a method was called detached from its client. Both were
+# on the surface a tenant-binding conversion changes - does the service start, with the
+# client it now builds, and answer /health - and only the cold start could see either.
+#
+# A full cold start per pull request is too expensive: it builds thirty-three images and
+# walks every service's migrations. This is the cheap version of the same question, and it
+# is deliberately narrow: the services whose own files this PR changes, one image each,
+# started with the datastores they depend on, and /health must answer 200 inside the
+# timeout. It does not prove migrations, it does not prove the routes, and it does not
+# replace the cold start that runs on the merge. It answers one question earlier: does
+# this service come up.
+#
+# WHY ONLY DIRECTLY CHANGED SERVICES: a change to a shared package marks every service
+# affected, which is thirty images and the serialised job we are avoiding. A package
+# change that breaks one service is caught here whenever that service's own files are
+# part of the same change - which is how both of tonight's breaks arrived - and by the
+# cold start on the merge otherwise.
+
+on:
+  pull_request:
+
+concurrency:
+  group: service-boot-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  select:
+    name: Services to boot
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      services: ${{ steps.pick.outputs.services }}
+      count: ${{ steps.pick.outputs.count }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: pick
+        name: Pick the services this PR changes
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "${{ github.base_ref }}" >/dev/null 2>&1 || true
+          changed="$(git diff --name-only "$BASE"...HEAD | grep '^services/' | cut -d/ -f2 | sort -u || true)"
+          # Only services that build an image: the compose file is the list.
+          bootable=""
+          for svc in $changed; do
+            if grep -q "^  $svc:" docker-compose.prod.yml; then
+              bootable="$bootable $svc"
+            fi
+          done
+          # Capped: past four services the honest answer is the merge gate, not a
+          # fifteen-minute job dressed up as a quick check.
+          list="$(printf '%s\n' $bootable | head -4 | paste -sd, -)"
+          count="$(printf '%s\n' $bootable | sed '/^$/d' | wc -l | tr -d ' ')"
+          echo "changed services: ${changed:-none}"
+          echo "booting: ${list:-none} (of $count that build an image)"
+          echo "services=$list" >> "$GITHUB_OUTPUT"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          if [ -z "$list" ]; then
+            echo "nothing to boot: this PR changes no service that builds an image" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  boot:
+    name: ${{ matrix.service }}
+    needs: select
+    if: needs.select.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(format('["{0}"]', replace(needs.select.outputs.services, ',', '","'))) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '9.1.0'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Generate Prisma clients
+        run: pnpm db:generate
+      - name: Write a real runtime dotenv
+        # The same generator the cold start uses: no placeholder secret, because a
+        # JWT_SECRET too short to parse fails the service for the harness's reason.
+        run: |
+          set -euo pipefail
+          bash scripts/prod/secrets-init.sh \
+            --domain bootcheck.nexus.internal \
+            --target "$RUNNER_TEMP/runtime.env" --force
+          echo "NEXUS_RUNTIME_ENV=$RUNNER_TEMP/runtime.env" >> "$GITHUB_ENV"
+      - name: Build the one image
+        # The same context and file ci.yml's image matrix uses, so this builds what the
+        # cold start will run, not a lookalike.
+        run: |
+          set -euo pipefail
+          svc="${{ matrix.service }}"
+          docker buildx build --load \
+            --platform linux/amd64 \
+            --file "./services/$svc/Dockerfile" \
+            --tag "nexus-boot/local/nexus-$svc:ci" \
+            .
+      - name: Start it with the datastores it needs, and wait for /health
+        run: |
+          set -euo pipefail
+          svc="${{ matrix.service }}"
+          # The compose file names images ${REGISTRY}/${GHCR_OWNER}/nexus-<svc>:${IMAGE_TAG};
+          # these three make that the image just built, and nothing is pulled.
+          export IMAGE_TAG=ci REGISTRY=nexus-boot GHCR_OWNER=local
+          # The service's own image is the one just built; compose's depends_on pulls in
+          # the datastores (postgres, redis, kafka, pgbouncer) and nothing else, because
+          # no service in this file depends on another service.
+          docker compose --env-file "$NEXUS_RUNTIME_ENV" -f docker-compose.prod.yml \
+            up -d --no-deps --wait --wait-timeout 300 postgres redis kafka pgbouncer || {
+              docker compose --env-file "$NEXUS_RUNTIME_ENV" -f docker-compose.prod.yml ps >&2
+              exit 1
+            }
+          docker compose --env-file "$NEXUS_RUNTIME_ENV" -f docker-compose.prod.yml \
+            up -d --no-build "$svc"
+      - name: Require the service's own healthcheck to pass
+        # The image's healthcheck already asks /health on the port the service listens
+        # on, and it is the same probe the cold start waits on. Waiting on it here
+        # avoids duplicating thirty-three port numbers in this file, and it cannot drift
+        # from the thing production runs.
+        run: |
+          set -euo pipefail
+          svc="${{ matrix.service }}"
+          compose=(docker compose --env-file "$NEXUS_RUNTIME_ENV" -f docker-compose.prod.yml)
+          cid="$("${compose[@]}" ps -q "$svc")"
+          if [ -z "$cid" ]; then
+            echo "::error::$svc has no container" >&2
+            exit 1
+          fi
+          deadline=$((SECONDS + 240))
+          while [ $SECONDS -lt $deadline ]; do
+            state="$("${compose[@]}" ps --format json "$svc" | jq -r '.Health // .State // "unknown"')"
+            case "$state" in
+              healthy) echo "$svc: healthy (its own healthcheck passed)"; exit 0 ;;
+              unhealthy) break ;;
+            esac
+            sleep 3
+          done
+          echo "::error::$svc never became healthy (last state: ${state:-unknown}) - it is either crash-looping or never answering /health" >&2
+          "${compose[@]}" ps >&2
+          "${compose[@]}" logs --no-color --tail 100 "$svc" >&2
+          exit 1
+      - name: Stop everything
+        if: always()
+        run: docker compose --env-file "$NEXUS_RUNTIME_ENV" -f docker-compose.prod.yml down -v --remove-orphans || true

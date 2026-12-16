@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth.store';
 import { notify } from '@/lib/toast';
 import { Button } from '@/components/ui/button';
+import { DEFAULT_RATE_PERCENT, formatStoredRate, taxRatePayload } from '@/lib/tax-rate';
 
 type TaxZone = { id: string; name: string; country?: string | null };
 type TaxRate = { id: string; zoneId: string; name: string; code: string; rate: number };
@@ -17,7 +18,8 @@ export default function TaxSettingsPage(): JSX.Element {
     zoneId: '',
     name: '',
     code: 'VAT_STANDARD',
-    rate: 15,
+    // Percent, as a person reads it. The stored value is a fraction; see lib/tax-rate.
+    rate: DEFAULT_RATE_PERCENT,
   });
 
   const zones = useQuery({
@@ -65,7 +67,7 @@ export default function TaxSettingsPage(): JSX.Element {
       const res = await fetch('/api/finance/tax-rates', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(rateForm),
+        body: JSON.stringify(taxRatePayload(rateForm)),
       });
       return res.json();
     },
@@ -117,7 +119,7 @@ export default function TaxSettingsPage(): JSX.Element {
           </select>
           <input value={rateForm.name} onChange={(e) => setRateForm((s) => ({ ...s, name: e.target.value }))} className="rounded border bg-surface px-3 py-2 text-sm dark:border-outline-variant dark:bg-surface " placeholder="Standard VAT" />
           <input value={rateForm.code} onChange={(e) => setRateForm((s) => ({ ...s, code: e.target.value }))} className="rounded border bg-surface px-3 py-2 text-sm dark:border-outline-variant dark:bg-surface " placeholder="VAT_STANDARD" />
-          <input type="number" value={rateForm.rate} onChange={(e) => setRateForm((s) => ({ ...s, rate: Number(e.target.value || 0) }))} className="rounded border bg-surface px-3 py-2 text-sm dark:border-outline-variant dark:bg-surface " />
+          <input type="number" aria-label="Rate (%)" placeholder="Rate (%)" value={rateForm.rate} onChange={(e) => setRateForm((s) => ({ ...s, rate: Number(e.target.value || 0) }))} className="rounded border bg-surface px-3 py-2 text-sm dark:border-outline-variant dark:bg-surface " />
           <Button onClick={() => createRate.mutate()}>Add Rate</Button>
         </div>
       </section>
@@ -138,7 +140,7 @@ export default function TaxSettingsPage(): JSX.Element {
         <ul className="text-sm dark:text-outline">
           {(rates.data ?? []).map((r) => (
             <li key={r.id} className="border-t px-2 py-2 first:border-t-0 dark:border-outline-variant">
-              {r.name} — {r.rate}% ({r.code})
+              {r.name} — {formatStoredRate(r.rate)} ({r.code})
             </li>
           ))}
         </ul>

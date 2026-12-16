@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
+import { rateFraction } from '../lib/tax-rate.js';
 
 const ZoneSchema = z.object({
   name: z.string().min(1),
@@ -14,7 +15,7 @@ const RateSchema = z.object({
   zoneId: z.string().cuid(),
   name: z.string().min(1),
   code: z.string().min(1),
-  rate: z.number().min(0),
+  rate: rateFraction,
   taxType: z.string().optional(),
   isDefault: z.boolean().optional(),
   isActive: z.boolean().optional(),

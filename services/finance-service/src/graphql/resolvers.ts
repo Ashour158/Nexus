@@ -1,4 +1,5 @@
 import { GraphQLScalarType, Kind } from 'graphql';
+import { assertRateFraction } from '../lib/tax-rate.js';
 import type { GraphQLContext } from './context.js';
 
 const DateTime = new GraphQLScalarType({
@@ -355,11 +356,13 @@ export const resolvers = {
       return true;
     },
     async createTaxRate(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
+      assertRateFraction(input.rate);
       const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
       const record = await ctx.prisma.taxRate.create({ data });
       return mapRecord(record);
     },
     async updateTaxRate(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
+      if (input.rate !== undefined && input.rate !== null) assertRateFraction(input.rate);
       const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
       const { count } = await ctx.prisma.taxRate.updateMany({ where, data: input });
       if (count === 0) throw new Error('NOT_FOUND');

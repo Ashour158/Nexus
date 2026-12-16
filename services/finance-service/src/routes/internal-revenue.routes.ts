@@ -1,3 +1,4 @@
+import { agingSnapshot, creditProfiles } from '../use-cases/credit-profile.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { EngineContext } from '@nexus/domain-core';
@@ -117,6 +118,14 @@ export async function registerInternalRevenueRoutes(
     });
 
     // ── Quotes ───────────────────────────────────────────────────────────────
+    r.post('/internal/revenue/erp/aging', async (request, reply) => {
+      const parsed = agingSnapshot.safeParse(request.body);
+      if (!parsed.success) throw new ValidationError('Invalid AR snapshot');
+      const state = await creditProfiles(prisma).ingestAging(tenantFromHeaders(request), parsed.data);
+      if (state === 'CURRENCY_MISMATCH') return reply.code(409).send({ success: false, error: { code: state } });
+      return reply.send({ success: true, data: { state } });
+    });
+
     r.get('/internal/revenue/quotes', async (request, reply) => {
       const tenantId = tenantFromHeaders(request);
       const parsed = QuoteListQuerySchema.safeParse(request.query);

@@ -1,3 +1,5 @@
+import { Decimal } from 'decimal.js';
+import { z } from 'zod';
 import { NexusError, NotFoundError } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
 import { auditCredit, lockCredit } from './credit-ledger.js';
@@ -8,8 +10,32 @@ interface CreditPolicy {
   holdStatus?: 'ACTIVE' | 'WATCH' | 'BLOCKED';
 }
 
+const balance = z.string().regex(/^\d{1,18}(?:\.\d{1,3})?$/);
+export const agingSnapshot = z.object({
+  accountId: z.string().min(1), currency: z.string().regex(/^[A-Z]{3}$/),
+  externalOpenArBalance: balance, overdueAmount: balance,
+  oldestOpenInvoiceDate: z.coerce.date().nullable(), asOf: z.coerce.date(),
+}).refine(s => new Decimal(s.overdueAmount).lte(s.externalOpenArBalance) &&
+  (!new Decimal(s.overdueAmount).gt(0) || !!s.oldestOpenInvoiceDate) &&
+  s.asOf.getTime() <= Date.now() + 60000);
+
 export function creditProfiles(prisma: FinancePrisma) {
   return {
+    ingestAging(tenantId: string, input: z.infer<typeof agingSnapshot>) {
+      const { accountId, asOf, currency, ...totals } = input;
+      return prisma.$transaction(async tx => {
+        await lockCredit(tx, tenantId, accountId);
+        const before = await tx.accountCreditProfile.findFirst({ where: { tenantId, accountId } });
+        if (before && before.currency !== currency) return 'CURRENCY_MISMATCH';
+        if (before?.erpSyncedAt && before.erpSyncedAt >= asOf) return 'UNCHANGED';
+        const data = { ...totals, erpSyncedAt: asOf };
+        await tx.accountCreditProfile.upsert({
+          where: { tenantId_accountId: { tenantId, accountId } },
+          create: { tenantId, accountId, currency, ...data }, update: data,
+        });
+        return 'APPLIED';
+      });
+    },
     get(tenantId: string, accountId: string) {
       return prisma.accountCreditProfile.findFirst({ where: { tenantId, accountId } });
     },

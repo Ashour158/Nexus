@@ -39,6 +39,11 @@ describe.skipIf(!url)('Credit hold on isolated PostgreSQL', () => {
     try {
       await runInTenantScope({ tenantId }, async () => {
         await profile.save(tenantId, accountId, 'manager', { currency: 'EGP', creditLimit: '100', maxOverdueDays: 10 });
+        const snapshot = { accountId, currency: 'EGP', externalOpenArBalance: '0', overdueAmount: '0',
+          oldestOpenInvoiceDate: null, asOf: new Date() };
+        expect(await profile.ingestAging(tenantId, snapshot)).toBe('APPLIED');
+        expect(await profile.ingestAging(tenantId, { ...snapshot, externalOpenArBalance: '1000' })).toBe('UNCHANGED');
+        expect(await profile.ingestAging(tenantId, { ...snapshot, currency: 'AED' })).toBe('CURRENCY_MISMATCH');
         const attempts = await Promise.allSettled([order(), order()]);
         expect(attempts.filter(r => r.status === 'fulfilled')).toHaveLength(1);
         expect(attempts.find(r => r.status === 'rejected')).toMatchObject({ reason: { code: 'CREDIT_HOLD' } });

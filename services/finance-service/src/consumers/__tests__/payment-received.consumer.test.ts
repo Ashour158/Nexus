@@ -41,7 +41,25 @@ describe('finance records money billing collected, once', () => {
     await prisma?.$disconnect();
   });
 
+  it('preserves the ERP settlement date and instrument through replay', async () => {
+    const invoice = await (prisma as any).invoice.create({ data: {
+      tenantId: TENANT, accountId: 'erp-acct', invoiceNumber: 'INV-ERP-42', status: 'SENT',
+      currency: 'EGP', subtotal: '17.05', taxAmount: '0', discountAmount: '0', total: '17.05',
+    } });
+    const event = {
+      tenantId: TENANT, financeInvoiceId: invoice.id, amount: '17.05', currency: 'EGP',
+      provider: 'daftra', method: 'CHEQUE', paymentId: 'nx-erp-receipt', paidAt: '2026-09-01T00:00:00Z',
+    };
+    expect(await handlePaymentReceived(prisma as never, log, event)).toBe('recorded-and-attached');
+    expect(await handlePaymentReceived(prisma as never, log, event)).toBe('duplicate');
+    const payments = await paymentsFor(event.paymentId);
+    expect(payments).toHaveLength(1);
+    expect(payments[0]).toMatchObject({ method: 'CHECK', paidAt: new Date(event.paidAt), gateway: 'daftra' });
+    expect(await invoicePaidEvents()).toBe(1);
+  }, 60_000);
+
   it('three deliveries of the same payment record one Payment and one invoice.paid', async () => {
+    const eventsBefore = await invoicePaidEvents();
     const invoice = await (prisma as any).invoice.create({
       data: {
         tenantId: TENANT,
@@ -76,7 +94,7 @@ describe('finance records money billing collected, once', () => {
     const payments = await paymentsFor('in_stripe_1');
     expect(payments).toHaveLength(1);
     expect(payments[0].invoiceId).toBe(invoice.id);
-    expect(await invoicePaidEvents()).toBe(1);
+    expect(await invoicePaidEvents()).toBe(eventsBefore + 1);
 
     const after = await (prisma as any).invoice.findUnique({ where: { id: invoice.id } });
     expect(after.status).toBe('PAID');

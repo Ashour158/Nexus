@@ -42,6 +42,9 @@ export interface PaymentReceivedEvent {
   currency?: string;
   /** The manual/API payment path's id. */
   paymentId?: string;
+  provider?: string;
+  method?: string;
+  paidAt?: string;
   /** The Stripe path's invoice id - the reference we key on when it exists. */
   stripeInvoiceId?: string;
 }
@@ -83,6 +86,14 @@ export async function handlePaymentReceived(
   // status backwards. This is the third-delivery case, and it is a no-op on purpose.
   if (existing?.invoiceId) return 'duplicate';
 
+  const erp = !event.stripeInvoiceId && (event.provider === 'odoo' || event.provider === 'daftra') ? event.provider : null;
+  const gateway = erp ?? (event.stripeInvoiceId ? 'stripe' : 'manual');
+  const paidAt = erp ? new Date(event.paidAt ?? '') : new Date();
+  if (erp && (!Number.isFinite(paidAt.getTime()) || !event.financeInvoiceId ||
+      (event.method !== 'CHEQUE' && event.method !== 'BANK_TRANSFER'))) {
+    throw new BusinessRuleError('Invalid ERP settlement details');
+  }
+  const method = erp ? (event.method === 'CHEQUE' ? 'CHECK' : 'BANK_TRANSFER') : 'CREDIT_CARD';
   const amount = new Decimal(event.amount ?? 0);
   if (!amount.isFinite() || amount.lte(0) || amount.dp() > 2) throw new BusinessRuleError('Invalid received payment amount');
   const invoice = await resolveInvoice(prisma, tenantId, event);
@@ -93,10 +104,10 @@ export async function handlePaymentReceived(
         invoiceId: null,
         amount: String(event.amount ?? 0),
         currency: event.currency ?? 'USD',
-        method: 'CREDIT_CARD',
+        method,
         status: 'PENDING',
         reference: gatewayRef,
-        gateway: event.stripeInvoiceId ? 'stripe' : 'manual',
+        gateway,
         gatewayRef,
       },
     });
@@ -124,7 +135,7 @@ export async function handlePaymentReceived(
         data: {
           invoiceId: invoice.id,
           status: 'COMPLETED',
-          paidAt: new Date(),
+          paidAt,
           reference: gatewayRef,
         },
       });
@@ -135,12 +146,12 @@ export async function handlePaymentReceived(
           invoiceId: invoice.id,
           amount: String(event.amount ?? 0),
           currency: event.currency ?? invoice.currency,
-          method: 'CREDIT_CARD',
+          method,
           status: 'COMPLETED',
           reference: gatewayRef,
-          gateway: event.stripeInvoiceId ? 'stripe' : 'manual',
+          gateway,
           gatewayRef,
-          paidAt: new Date(),
+          paidAt,
         },
       });
     }
@@ -166,7 +177,7 @@ export async function handlePaymentReceived(
     if (settled && invoice.status !== 'PAID') {
       await tx.invoice.update({
         where: { tenantId, id: invoice.id },
-        data: { status: 'PAID', paidAt: new Date(), paidAmount: String(paid.toFixed(2)) },
+        data: { status: 'PAID', paidAt, paidAmount: String(paid.toFixed(2)) },
       });
       await outbox.schedule(tx as never, {
         topic: TOPICS.PAYMENTS,
@@ -179,6 +190,7 @@ export async function handlePaymentReceived(
           accountId: invoice.accountId,
           amount: total.toNumber(),
           markedPaid: true,
+          paidAt: paidAt.toISOString(),
           gatewayRef,
         },
       });

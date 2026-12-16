@@ -1,10 +1,11 @@
 import { NexusConsumer } from '@nexus/kafka';
 import type { CrmPrisma } from '../prisma.js';
+import { tenantBound } from './tenant-bound.js';
 
 export async function startGdprConsumer(prisma: CrmPrisma): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('crm-gdpr-group');
 
-  consumer.on('gdpr.erasure.requested', async (event) => {
+  consumer.on('gdpr.erasure.requested', tenantBound(async (event) => {
     const payload = (event.payload ?? {}) as {
       requestId?: string;
       tenantId?: string;
@@ -82,7 +83,7 @@ export async function startGdprConsumer(prisma: CrmPrisma): Promise<NexusConsume
     } catch (err) {
       console.error('[GDPR] CRM-service erasure failed:', err);
     }
-  });
+  }));
 
   await consumer.subscribe(['gdpr.erasure.requested']);
   await consumer.start();

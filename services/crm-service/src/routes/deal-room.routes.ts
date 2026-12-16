@@ -35,7 +35,7 @@ export async function registerDealRoomRoutes(
    * and the policy in 20261211140000_deal_room_public_slug admits exactly that
    * one row. Everything else in this file runs on the scoped client.
    */
-  rawPrisma: CrmPrisma = prisma
+  pinClient: CrmPrisma = prisma
 ): Promise<void> {
   /** Public viewer — JWT skipped via `isPublicRoute` when published */
   app.get('/api/v1/deal-rooms/:slug/public', async (request, reply) => {
@@ -43,7 +43,7 @@ export async function registerDealRoomRoutes(
     // No tenant is known here, so the tenant_isolation policy cannot match. Bind
     // the slug inside this one transaction: the deal_room_public_slug policy
     // admits exactly the room whose slug equals it, and nothing else.
-    const room = await rawPrisma.$transaction(async (tx) => {
+    const room = await pinClient.$transaction(async (tx) => {
       await tx.$executeRawUnsafe(`SELECT set_config('app.deal_room_slug', $1, true)`, slug);
       // Decide published-ness BEFORE reading anything the room hangs off. The
       // policies that admit the deal, the documents and the items also require

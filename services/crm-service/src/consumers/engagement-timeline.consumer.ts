@@ -1,5 +1,6 @@
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { CrmPrisma } from '../prisma.js';
+import { tenantBound } from './tenant-bound.js';
 
 /**
  * Unified customer-journey timeline projector (additive, idempotent, fail-open).
@@ -484,7 +485,7 @@ export async function startEngagementTimelineConsumer(prisma: CrmPrisma): Promis
 
   // `call.scored` updates the row `call.logged` created, rather than adding one,
   // so it is registered by name rather than through the create-a-row list.
-  consumer.on('call.scored', handle);
+  consumer.on('call.scored', tenantBound(handle));
 
   for (const eventType of [
     ...EMAIL_TIMELINE_EVENTS,
@@ -493,7 +494,7 @@ export async function startEngagementTimelineConsumer(prisma: CrmPrisma): Promis
     ...WHATSAPP_TIMELINE_EVENTS,
     ...DEAL_TIMELINE_EVENTS,
   ]) {
-    consumer.on(eventType, handle);
+    consumer.on(eventType, tenantBound(handle));
   }
 
   await consumer.start();

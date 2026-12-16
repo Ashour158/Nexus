@@ -107,7 +107,7 @@ async function detectRottenDeals(
 export function startRottenDealsPoller(
   prisma: CrmPrisma,
   producer: NexusProducer,
-  opts: { intervalMs?: number; rawPrisma?: UnscopedClient<object> } = {}
+  opts: { intervalMs?: number; pinClient?: UnscopedClient<object> } = {}
 ): RottenDealsPoller {
   const intervalMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS;
 
@@ -134,7 +134,7 @@ export function startRottenDealsPoller(
   const sweep = async (): Promise<number> => {
     // The raw client, not the scoped one: nexus_active_tenants is the deliberate
     // cross-tenant read, and the scoped client would refuse to run outside a scope.
-    const tenants = await activeTenants(rawClientOf(opts.rawPrisma ?? (prisma as object)), 'Deal');
+    const tenants = await activeTenants(rawClientOf(opts.pinClient ?? (prisma as object)), 'Deal');
     let touched = 0;
     for (const tenantId of tenants) {
       touched += await runInTenantScope({ tenantId }, () => runOnce(tenantId));

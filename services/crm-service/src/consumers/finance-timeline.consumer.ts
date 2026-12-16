@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { CrmPrisma } from '../prisma.js';
+import { tenantBound } from './tenant-bound.js';
 
 const FINANCE_TIMELINE_EVENTS = [
   'rfq.created',
@@ -725,9 +726,9 @@ export async function startFinanceTimelineConsumer(prisma: CrmPrisma): Promise<N
   await consumer.subscribe([TOPICS.QUOTES]);
 
   for (const eventType of FINANCE_TIMELINE_EVENTS) {
-    consumer.on(eventType, async (event) => {
+    consumer.on(eventType, tenantBound(async (event) => {
       await projectFinanceTimelineEvent(prisma, event as FinanceTimelineEvent);
-    });
+    }));
   }
 
   await consumer.start();

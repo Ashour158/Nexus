@@ -15,6 +15,7 @@
  *   A2  no service exports a raw or unscoped Prisma accessor
  *   A3  the HTTP entry seeds the scope (`enterTenantScope` or `tenantScopeMiddleware`)
  *   A4  every Kafka consumer file binds a tenant (`runWithTenant` /
+
  *       `runInTenantScope`) or carries the counted cross-tenant marker
  *   A8  a Kafka consumer file that reads `payload.tenantId` / `metadata.tenantId`
  *       binds the tenant itself: the framework binder reads the envelope only
@@ -278,6 +279,9 @@ function serviceBinders(files) {
   const binders = new Set();
   for (const file of files) {
     const source = readFileSync(file, 'utf8');
+    // runWithTenant is the helper #119 introduced: it enters BOTH scopes
+    // (tenant-scope for Prisma, request-context for alsStore). A binder that
+    // calls it binds the tenant just as well as a bare runInTenantScope call.
     if (!/run(?:InTenantScope|WithTenant)\s*\(/.test(source)) continue;
     for (const match of source.matchAll(/export\s+(?:async\s+)?function\s+(\w+)/g)) binders.add(match[1]);
     for (const match of source.matchAll(/export\s+const\s+(\w+)\s*=/g)) binders.add(match[1]);

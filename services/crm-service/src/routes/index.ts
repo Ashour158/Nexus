@@ -59,13 +59,13 @@ export async function registerAllRoutes(
   producer: NexusProducer,
   /** Raw (unscoped) client. Only the public deal-room link uses it, to bind
    *  app.deal_room_slug before any tenant is known. */
-  rawPrisma: CrmPrisma = prisma
+  pinClient: CrmPrisma = prisma
 ): Promise<void> {
   const dedupService = createDedupService(prisma, producer);
   await registerAccountHierarchyRoutes(app, prisma);
   await registerAccountContactRelationsRoutes(app, prisma);
   await registerStakeholderRoutes(app, prisma);
-  await registerDealRoomRoutes(app, prisma, rawPrisma);
+  await registerDealRoomRoutes(app, prisma, pinClient);
   await registerDealsRoutes(app, prisma, producer);
   await registerDealLineItemsRoutes(app, prisma, producer);
   await registerAccountsRoutes(app, prisma, producer);

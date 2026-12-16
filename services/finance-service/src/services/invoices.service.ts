@@ -113,6 +113,35 @@ function buildWhere(
   return where;
 }
 
+interface CurrencyBalance {
+  currency: string;
+  outstanding: string;
+  collected: string;
+}
+
+// Group before pagination so the KPIs and invoice count always share a filter.
+// Fully paid legacy invoices may have a null paidAmount.
+export function summarizeInvoices(groups: Array<{
+  currency: string;
+  status: string;
+  _sum: { total: { toString(): string } | null; paidAmount: { toString(): string } | null };
+}>): CurrencyBalance[] {
+  const balances = new Map<string, CurrencyBalance>();
+  for (const { currency, status, _sum } of groups) {
+    const balance = balances.get(currency) ?? { currency, outstanding: '0.00', collected: '0.00' };
+    const gross = new Decimal(_sum.total?.toString() ?? '0');
+    const paid = status === 'PAID' && _sum.paidAmount === null ? gross : new Decimal(_sum.paidAmount?.toString() ?? '0');
+    if (status !== 'DRAFT') {
+      balance.collected = paid.plus(balance.collected).toFixed(2);
+    }
+    if (['SENT', 'OVERDUE', 'PARTIAL'].includes(status)) {
+      balance.outstanding = gross.minus(paid).plus(balance.outstanding).toFixed(2);
+    }
+    balances.set(currency, balance);
+  }
+  return [...balances.values()].sort((a, b) => a.currency.localeCompare(b.currency));
+}
+
 export function createInvoicesService(
   prisma: FinancePrisma,
   producer: NexusProducer
@@ -127,6 +156,95 @@ export function createInvoicesService(
     const row = await prisma.invoice.findFirst({ where: { id, tenantId } });
     if (!row) throw new NotFoundError('Invoice', id);
     return row;
+  }
+
+
+  // All balance-changing commands take the same row lock before reading any
+  // receipts. The lock spans the receipt, status and outbox writes together.
+  function withInvoice<T>(tenantId: string, id: string,
+    fn: (tx: Prisma.TransactionClient, invoice: Invoice) => Promise<T>): Promise<T> {
+    return prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "Invoice" WHERE id = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
+      const invoice = await tx.invoice.findFirst({ where: { tenantId, id } });
+      if (!invoice) throw new NotFoundError('Invoice', id);
+      return fn(tx, invoice);
+    });
+  }
+
+  async function ensureVoidable(tx: Prisma.TransactionClient, invoice: Invoice) {
+    if (invoice.status === 'PAID') throw new BusinessRuleError('Cannot void a paid invoice');
+    assertTransition('invoice', invoice.status, 'VOID');
+    if (invoice.status === 'PARTIAL' || Number(invoice.paidAmount) > 0 ||
+        await tx.payment.count({ where: { tenantId: invoice.tenantId, invoiceId: invoice.id, status: 'COMPLETED' } })) {
+      throw new BusinessRuleError('Cannot void an invoice with recorded payments. Reconcile the receipts first.');
+    }
+  }
+
+  function applyReceipt(tenantId: string, invoiceId: string, input?: RecordPaymentInput, actor?: string) {
+    return withInvoice(tenantId, invoiceId, async (tx, invoice) => {
+      const receipts = await tx.payment.findMany({ where: { tenantId, invoiceId } });
+      const reference = input?.reference?.trim() || null;
+      const gatewayRef = input?.gatewayRef?.trim() || null;
+      const duplicate = receipts.find(p => (reference && p.reference === reference) ||
+        (gatewayRef && p.gatewayRef === gatewayRef));
+      if (duplicate && input) {
+        if (duplicate.status !== 'COMPLETED' || !new Decimal(duplicate.amount.toString()).eq(input.amount) ||
+            duplicate.currency !== input.currency || duplicate.method !== input.method ||
+            duplicate.reference !== reference || duplicate.gatewayRef !== gatewayRef ||
+            duplicate.gateway !== (input.gateway ?? null)) {
+          throw new ConflictError('Payment', 'reference already used with different details');
+        }
+        return { payment: { ...duplicate, replayed: true }, updated: invoice };
+      }
+      if (invoice.status === 'VOID') throw new BusinessRuleError('Cannot record payment on a voided invoice');
+      if (invoice.status === 'PAID') throw new ConflictError('Invoice', 'already paid');
+      assertTransition('invoice', invoice.status, 'PAID', { allowHumanOnly: true });
+      if (input && input.currency !== invoice.currency) {
+        throw new BusinessRuleError(`Payment currency ${input.currency} does not match invoice currency ${invoice.currency}.`);
+      }
+      const completed = receipts.filter(p => p.status === 'COMPLETED');
+      const paid = completed.reduce((sum, p) => sum.plus(p.amount.toString()), new Decimal(0));
+      if (completed.some(p => p.currency !== invoice.currency) ||
+          !paid.eq(invoice.paidAmount?.toString() ?? 0) || (invoice.status === 'PARTIAL' && paid.isZero())) {
+        throw new BusinessRuleError('Payment history does not match the invoice. Reconcile receipts before recording another payment.');
+      }
+      const remaining = new Decimal(invoice.total.toString()).minus(paid);
+      const amount = input ? new Decimal(input.amount) : remaining;
+      if (!amount.isFinite() || amount.lte(0) || amount.decimalPlaces() > 2) {
+        throw new BusinessRuleError('Enter a positive payment with at most two decimal places.');
+      }
+      if (amount.gt(remaining)) throw new BusinessRuleError('Payment exceeds the outstanding balance.');
+      const paidAt = input?.paidAt ? new Date(input.paidAt) : new Date();
+      const payment = await tx.payment.create({
+        data: {
+          tenantId, invoiceId, amount: new Prisma.Decimal(amount.toFixed(2)), currency: invoice.currency,
+          method: input?.method ?? 'OTHER', status: 'COMPLETED', reference,
+          gateway: input?.gateway ?? null, gatewayRef, paidAt,
+          notes: input ? input.notes ?? null : 'Marked paid manually' + (actor ? ' by ' + actor : ''),
+        },
+      });
+      const settled = amount.eq(remaining);
+      const updated = await tx.invoice.update({
+        where: { id: invoiceId, tenantId },
+        data: {
+          status: settled ? 'PAID' : 'PARTIAL',
+          paidAmount: new Prisma.Decimal(paid.plus(amount).toFixed(2)),
+          paidAt: settled ? paidAt : null,
+        },
+      });
+      if (settled) {
+        await outbox.schedule(tx as never, {
+          topic: TOPICS.PAYMENTS, tenantId, aggregateId: updated.id,
+          correlationId: `invoice.paid:${updated.id}`,
+          headers: { eventType: 'invoice.paid', source: 'finance-service', tenantId },
+          payload: {
+            invoiceId: updated.id, accountId: updated.accountId,
+            amount: Number(updated.total.toFixed(2)), ...(!input && { markedPaid: true }),
+          },
+        });
+      }
+      return { payment, updated };
+    });
   }
 
   // Single-flight guard for order → invoice creation. The pre-existing
@@ -145,18 +263,28 @@ export function createInvoicesService(
       tenantId: string,
       filters: InvoiceListFilters,
       pagination: ListPagination
-    ): Promise<PaginatedResult<Invoice>> {
+    ): Promise<PaginatedResult<Invoice> & { balances: CurrencyBalance[] }> {
       const where = buildWhere(tenantId, filters);
-      const [total, rows] = await Promise.all([
+      const [total, rows, groups, legacyPaid] = await Promise.all([
         prisma.invoice.count({ where }),
         prisma.invoice.findMany({
           where,
           skip: (pagination.page - 1) * pagination.limit,
           take: pagination.limit,
-          orderBy: { createdAt: pagination.sortDir },
+          orderBy: [{ createdAt: pagination.sortDir }, { id: pagination.sortDir }],
+        }),
+        prisma.invoice.groupBy({
+          by: ['currency', 'status'],
+          where: { ...where, NOT: { status: 'PAID', paidAmount: null } },
+          _sum: { total: true, paidAmount: true },
+        }),
+        prisma.invoice.groupBy({
+          by: ['currency', 'status'],
+          where: { AND: [where, { status: 'PAID', paidAmount: null }] },
+          _sum: { total: true, paidAmount: true },
         }),
       ]);
-      return toPaginatedResult(rows, total, pagination.page, pagination.limit);
+      return { ...toPaginatedResult(rows, total, pagination.page, pagination.limit), balances: summarizeInvoices([...groups, ...legacyPaid]) };
     },
 
     async getInvoiceById(tenantId: string, id: string) {
@@ -322,56 +450,59 @@ export function createInvoicesService(
       id: string,
       data: UpdateInvoiceInput
     ): Promise<Invoice> {
-      const existing = await loadOrThrow(tenantId, id);
-      if (existing.status === 'PAID' && data.lineItems) {
-        throw new BusinessRuleError('Cannot modify line items on a paid invoice');
-      }
-
-      // A status arriving on a generic update is still a lifecycle move: DRAFT →
-      // PAID without a payment, PAID → DRAFT, un-voiding a void invoice. The
-      // table in lib/revenue-state.ts owns the legal moves; this route may not
-      // reach a human-only state (PAID) at all.
-      if (data.status !== undefined && data.status !== existing.status) {
-        assertStatusUpdate('invoice', existing.status, data.status);
-        if (existing.status === 'VOID') {
-          throw new BusinessRuleError('A voided invoice cannot be reopened');
+      return withInvoice(tenantId, id, async (tx, existing) => {
+        if (existing.status !== 'DRAFT' && data.lineItems) {
+          throw new BusinessRuleError('Only draft invoice lines can be modified');
         }
-        if (data.status === 'PARTIAL') {
-          throw new BusinessRuleError(
-            'PARTIAL is derived from recorded payments, not set directly'
-          );
-        }
-      }
 
-      const update: Prisma.InvoiceUpdateInput = {};
-      if (data.status !== undefined) update.status = data.status;
-      if (data.dueDate !== undefined) {
-        update.dueDate = data.dueDate ? new Date(data.dueDate) : null;
-      }
-      if (data.notes !== undefined) update.notes = data.notes;
-      if (data.customFields !== undefined) {
-        update.customFields = data.customFields as Prisma.InputJsonValue;
-      }
-      if (data.lineItems !== undefined) {
-        const totals = computeTotals(data.lineItems);
-        update.lineItems = data.lineItems as unknown as Prisma.InputJsonValue;
-        update.subtotal = toPrismaDecimal(totals.subtotal);
-        update.discountAmount = toPrismaDecimal(totals.discountAmount);
-        update.taxAmount = toPrismaDecimal(totals.taxAmount);
-        update.total = toPrismaDecimal(totals.total);
-      }
-      return prisma.invoice.update({ where: { id }, data: update });
+        // A status arriving on a generic update is still a lifecycle move: DRAFT →
+        // PAID without a payment, PAID → DRAFT, un-voiding a void invoice. The
+        // table in lib/revenue-state.ts owns the legal moves; this route may not
+        // reach a human-only state (PAID) at all.
+        if (data.status !== undefined && data.status !== existing.status) {
+          assertStatusUpdate('invoice', existing.status, data.status);
+          if (data.status === 'VOID') await ensureVoidable(tx, existing);
+          if (existing.status === 'VOID') {
+            throw new BusinessRuleError('A voided invoice cannot be reopened');
+          }
+          if (data.status === 'PARTIAL') {
+            throw new BusinessRuleError(
+              'PARTIAL is derived from recorded payments, not set directly'
+            );
+          }
+        }
+
+        const update: Prisma.InvoiceUpdateInput = {};
+        if (data.status !== undefined) update.status = data.status;
+        if (data.dueDate !== undefined) {
+          update.dueDate = data.dueDate ? new Date(data.dueDate) : null;
+        }
+        if (data.notes !== undefined) update.notes = data.notes;
+        if (data.customFields !== undefined) {
+          update.customFields = data.customFields as Prisma.InputJsonValue;
+        }
+        if (data.lineItems !== undefined) {
+          const totals = computeTotals(data.lineItems);
+          update.lineItems = data.lineItems as unknown as Prisma.InputJsonValue;
+          update.subtotal = toPrismaDecimal(totals.subtotal);
+          update.discountAmount = toPrismaDecimal(totals.discountAmount);
+          update.taxAmount = toPrismaDecimal(totals.taxAmount);
+          update.total = toPrismaDecimal(totals.total);
+        }
+        return tx.invoice.update({ where: { id, tenantId }, data: update });
+      });
     },
 
     async sendInvoice(tenantId: string, id: string): Promise<Invoice> {
-      const existing = await loadOrThrow(tenantId, id);
-      if (existing.status !== 'DRAFT') {
-        throw new BusinessRuleError('Only draft invoices can be sent');
-      }
-      assertTransition('invoice', existing.status, 'SENT');
-      const updated = await prisma.invoice.update({
-        where: { id },
-        data: { status: 'SENT' },
+      const updated = await withInvoice(tenantId, id, async (tx, existing) => {
+        if (existing.status !== 'DRAFT') {
+          throw new BusinessRuleError('Only draft invoices can be sent');
+        }
+        assertTransition('invoice', existing.status, 'SENT');
+        return tx.invoice.update({
+          where: { id },
+          data: { status: 'SENT' },
+        });
       });
       await producer
         .publish(TOPICS.INVOICES, {
@@ -388,212 +519,19 @@ export function createInvoicesService(
       return updated;
     },
 
-    async markPaid(tenantId: string, id: string): Promise<Invoice> {
-      const existing = await loadOrThrow(tenantId, id);
-      if (existing.status === 'VOID') {
-        throw new BusinessRuleError('Cannot mark a voided invoice as paid');
-      }
-      if (existing.status === 'PAID') {
-        throw new ConflictError('Invoice', 'already paid');
-      }
-      // PAID is human-only: reaching it means money arrived, so the lifecycle
-      // table must agree before the row is written.
-      assertTransition('invoice', existing.status, 'PAID', { allowHumanOnly: true });
-      // The status change and the event that announces it commit together.
-      // Before this, the update committed on its own and the publish followed
-      // with `.catch(() => undefined)`: a failure there left the invoice PAID
-      // with no invoice.paid anywhere, and the catch made it silent. Marking
-      // paid is the operation a finance person repeats and retries, so it is
-      // the one where "PAID but nobody heard" is hardest to notice by hand.
-      return prisma.$transaction(async (tx) => {
-        const updated = await tx.invoice.update({
-          where: { id },
-          data: { status: 'PAID', paidAt: new Date(), paidAmount: existing.total },
-        });
-        await outbox.schedule(tx as never, {
-          topic: TOPICS.PAYMENTS,
-          tenantId,
-          aggregateId: updated.id,
-          correlationId: `invoice.paid:${updated.id}`,
-          headers: { eventType: 'invoice.paid', source: 'finance-service', tenantId },
-          payload: {
-            invoiceId: updated.id,
-            accountId: updated.accountId,
-            amount: Number(updated.total.toFixed(2)),
-            markedPaid: true,
-          },
-        });
-        return updated;
-      });
+    async markPaid(tenantId: string, id: string, actor?: string): Promise<Invoice> {
+      return (await applyReceipt(tenantId, id, undefined, actor)).updated;
     },
 
     async voidInvoice(tenantId: string, id: string): Promise<Invoice> {
-      const existing = await loadOrThrow(tenantId, id);
-      if (existing.status === 'PAID') {
-        throw new BusinessRuleError('Cannot void a paid invoice');
-      }
-      assertTransition('invoice', existing.status, 'VOID');
-      return prisma.invoice.update({ where: { id }, data: { status: 'VOID' } });
+      return withInvoice(tenantId, id, async (tx, invoice) => {
+        await ensureVoidable(tx, invoice);
+        return tx.invoice.update({ where: { id, tenantId }, data: { status: 'VOID' } });
+      });
     },
 
-    async recordPayment(
-      tenantId: string,
-      invoiceId: string,
-      data: RecordPaymentInput
-    ): Promise<Payment> {
-      const invoice = await loadOrThrow(tenantId, invoiceId);
-      if (invoice.status === 'VOID') {
-        throw new BusinessRuleError('Cannot record payment on a voided invoice');
-      }
-      if (invoice.status === 'PAID') {
-        throw new ConflictError('Invoice', 'paid');
-      }
-      // COM-02 (root cause): a payment in a different currency than the invoice
-      // cannot be summed against the invoice total (no FX rate is threaded into
-      // this path). Previously such payments were accepted, then silently
-      // EXCLUDED from the paid-total below — leaving the invoice OPEN and
-      // dunning a customer who had actually paid. Reject at the source instead
-      // of accepting money we cannot reconcile.
-      if (data.currency !== invoice.currency) {
-        throw new BusinessRuleError(
-          `Payment currency ${data.currency} does not match invoice currency ${invoice.currency}. ` +
-            `Convert the payment before recording it, or issue the invoice in ${data.currency}.`
-        );
-      }
-
-      const { payment } = await prisma.$transaction(async (tx) => {
-        // Idempotency: a retried request carrying the same external payment
-        // reference must not record a SECOND payment (transport retries, a
-        // double-clicked "mark paid"). If a prior COMPLETED payment already
-        // carries this reference, re-derive the invoice status from the existing
-        // set and return WITHOUT inserting a duplicate row or re-publishing. A
-        // DB unique on (tenantId, reference) is the cross-replica backstop and
-        // is tracked separately; this closes the retry case the regression test
-        // asserts.
-        if (data.reference) {
-          const priors = await tx.payment.findMany({
-            where: { invoiceId, tenantId, status: 'COMPLETED' },
-          });
-          const dup = priors.find((pmt) => pmt.reference === data.reference);
-          if (dup) {
-            const paidSoFar = priors
-              .filter((pmt) => pmt.currency === invoice.currency)
-              .reduce(
-                (acc, cur) => acc.plus(new Decimal(cur.amount.toString())),
-                new Decimal(0)
-              );
-            const invTotal = new Decimal(invoice.total.toString());
-            let status: Prisma.InvoiceUpdateInput['status'];
-            if (paidSoFar.greaterThanOrEqualTo(invTotal)) status = 'PAID';
-            else if (paidSoFar.greaterThan(0)) status = 'PARTIAL';
-            else status = invoice.status;
-            const u = await tx.invoice.update({
-              where: { id: invoiceId },
-              data: {
-                status,
-                paidAmount: new Prisma.Decimal(paidSoFar.toFixed(2)),
-                paidAt: status === 'PAID' ? invoice.paidAt ?? new Date() : invoice.paidAt,
-              },
-            });
-            return { payment: dup, updated: u, isNew: false };
-          }
-        }
-
-        const p = await tx.payment.create({
-          data: {
-            tenantId,
-            invoiceId,
-            amount: new Prisma.Decimal(data.amount),
-            currency: data.currency,
-            method: data.method,
-            status: 'COMPLETED',
-            reference: data.reference ?? null,
-            gateway: data.gateway ?? null,
-            gatewayRef: data.gatewayRef ?? null,
-            paidAt: data.paidAt ? new Date(data.paidAt) : new Date(),
-            notes: data.notes ?? null,
-          },
-        });
-
-        const allPayments = await tx.payment.findMany({
-          where: { invoiceId, tenantId, status: 'COMPLETED' },
-        });
-        // COM-02: payments made in a currency other than the invoice's must NOT
-        // be summed 1:1 against the invoice total — doing so mis-computes the
-        // paid / partial / paid state. No FX rate is threaded into this path, so
-        // only same-currency payments count toward the paid total; any
-        // mismatched-currency payments are excluded and flagged for follow-up.
-        const invoiceCurrency = invoice.currency;
-        const mismatchedPayments = allPayments.filter(
-          (pmt) => pmt.currency !== invoiceCurrency
-        );
-        if (mismatchedPayments.length > 0) {
-          console.warn(
-            '[invoices.service] Excluding foreign-currency payments from paid-total (no FX conversion available)',
-            {
-              invoiceId,
-              invoiceCurrency,
-              mismatched: mismatchedPayments.map((pmt) => ({
-                id: pmt.id,
-                currency: pmt.currency,
-                amount: pmt.amount.toString(),
-              })),
-            }
-          );
-        }
-        const totalPaid = allPayments
-          .filter((pmt) => pmt.currency === invoiceCurrency)
-          .reduce(
-            (acc, cur) => acc.plus(new Decimal(cur.amount.toString())),
-            new Decimal(0)
-          );
-        const invoiceTotal = new Decimal(invoice.total.toString());
-
-        let newStatus: Prisma.InvoiceUpdateInput['status'];
-        if (totalPaid.greaterThanOrEqualTo(invoiceTotal)) newStatus = 'PAID';
-        else if (totalPaid.greaterThan(0)) newStatus = 'PARTIAL';
-        else newStatus = invoice.status;
-
-        const u = await tx.invoice.update({
-          where: { id: invoiceId },
-          data: {
-            status: newStatus,
-            paidAmount: new Prisma.Decimal(totalPaid.toFixed(2)),
-            paidAt:
-              newStatus === 'PAID'
-                ? data.paidAt
-                  ? new Date(data.paidAt)
-                  : new Date()
-                : invoice.paidAt,
-          },
-        });
-        // Only on a genuinely new payment, and only after the update: a retried
-        // reference returns earlier with isNew false and must add nothing. The
-        // guard's position is the idempotency guarantee, not a style choice.
-        if (u.status === 'PAID') {
-          await outbox.schedule(tx as never, {
-            topic: TOPICS.PAYMENTS,
-            tenantId,
-            aggregateId: u.id,
-            correlationId: `invoice.paid:${u.id}`,
-            headers: { eventType: 'invoice.paid', source: 'finance-service', tenantId },
-            payload: {
-              invoiceId: u.id,
-              accountId: u.accountId,
-              amount: Number(u.total.toFixed(2)),
-            },
-          });
-        }
-
-        return { payment: p, updated: u, isNew: true };
-      });
-
-      // invoice.paid is written inside the transaction above, not here. It used
-      // to be published after the commit with `.catch(() => undefined)`: a
-      // publish failure was silent, the invoice stayed PAID, and finance and
-      // reporting never heard that money moved. The guard that stopped a retry
-      // double-publishing moved inside with it, after the status update.
-      return payment;
+    async recordPayment(tenantId: string, invoiceId: string, data: RecordPaymentInput): Promise<Payment & { replayed?: boolean }> {
+      return (await applyReceipt(tenantId, invoiceId, data)).payment;
     },
 
     async listPayments(tenantId: string, invoiceId: string): Promise<Payment[]> {

@@ -17,7 +17,7 @@ import {
   UpdateLeadSchema,
 } from '@nexus/validation';
 import type { CrmPrisma } from '../prisma.js';
-import { createLeadsService } from '../services/leads.service.js';
+import { createLeadsService, type LeadConversionResult } from '../services/leads.service.js';
 import { createAttachmentsService } from '../services/attachments.service.js';
 import { getFieldHistory } from '../lib/field-history.js';
 import { uploadToStorage } from '../lib/storage.js';
@@ -441,8 +441,12 @@ export async function registerLeadsRoutes(
           const result = await salesRecords.convertLead(engineContextFromJwt(request.id, jwt), {
             leadId: id,
             data: parsed.data as Record<string, unknown>,
-          });
-          return reply.send({ success: true, data: result });
+          }) as LeadConversionResult;
+          const { lead, contact, account, deal } = result;
+          return reply.send({ success: true, data: {
+            lead, account, contact, deal,
+            leadId: lead.id, accountId: account.id, contactId: contact.id, dealId: deal?.id,
+          } });
         }
       );
 

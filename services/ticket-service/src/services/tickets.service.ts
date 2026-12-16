@@ -646,10 +646,11 @@ export function createTicketsService(
     async listComments(tenantId: string, id: string, includeInternal: boolean) {
       const ticket = await prisma.ticket.findFirst({ where: { tenantId, id, deletedAt: null } });
       if (!ticket) return null;
-      return prisma.ticketComment.findMany({
+      const comments = await prisma.ticketComment.findMany({
         where: { tenantId, ticketId: id, ...(includeInternal ? {} : { isInternal: false }) },
         orderBy: { createdAt: 'asc' },
       });
+      return comments.map(comment => ({ ...comment, deliveryStatus: comment.isInternal ? null : 'saved' }));
     },
 
     async addComment(
@@ -662,15 +663,15 @@ export function createTicketsService(
       const ticket = await prisma.ticket.findFirst({ where: { tenantId, id, deletedAt: null } });
       if (!ticket) return null;
 
-      const result = await prisma.$transaction(async (tx) => {
+      const saved = await prisma.$transaction(async (tx) => {
         const comment = await tx.ticketComment.create({
           data: { tenantId, ticketId: id, authorId, body, isInternal },
         });
         // First public (agent) response stamps firstRespondedAt.
         const stampFirstResponse = !isInternal && !ticket.firstRespondedAt;
         if (stampFirstResponse) {
-          await tx.ticket.update({
-            where: { id },
+          await tx.ticket.updateMany({
+            where: { id, tenantId, firstRespondedAt: null },
             data: { firstRespondedAt: comment.createdAt },
           });
         }
@@ -678,15 +679,17 @@ export function createTicketsService(
           commentId: comment.id,
           isInternal,
         });
-        return { comment, stampedFirstResponse: stampFirstResponse };
+        return comment;
       });
 
-      await emit(tenantId, 'ticket.comment_added', {
-        ticketId: id,
-        commentId: result.comment.id,
-        isInternal,
-      });
-      return result.comment;
+      // Only public replies may trigger customer-facing automation. Publishing
+      // metadata is not evidence that a delivery was queued or acknowledged.
+      if (!isInternal) {
+        await emit(tenantId, 'ticket.comment_added', {
+          ticketId: id, commentId: saved.id, isInternal: false,
+        });
+      }
+      return { ...saved, deliveryStatus: isInternal ? null : 'saved' };
     },
 
     async listHistory(tenantId: string, id: string) {

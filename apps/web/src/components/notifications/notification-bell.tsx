@@ -72,7 +72,7 @@ export function NotificationBell() {
       </button>
 
       {open ? (
-        <div className="absolute end-0 top-full z-50 mt-2 w-96 overflow-hidden rounded-xl border border-outline-variant bg-surface shadow-xl">
+        <div className="absolute end-0 top-full z-50 mt-2 w-96 max-md:fixed max-md:inset-x-2 max-md:top-12 max-md:w-auto overflow-hidden rounded-xl border border-outline-variant bg-surface shadow-xl">
           <div className="flex items-center justify-between border-b border-outline-variant px-4 py-3">
             <h3 className="text-sm font-semibold text-on-surface">Notifications</h3>
             {unreadCount > 0 ? (

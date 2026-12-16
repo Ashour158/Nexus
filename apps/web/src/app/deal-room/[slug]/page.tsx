@@ -1,3 +1,4 @@
+import { NexusMark } from '@/components/ui/nexus-mark';
 import { CheckCircle2, Circle, FileText } from 'lucide-react';
 
 async function getDealRoom(slug: string) {
@@ -22,12 +23,24 @@ type PublicRoom = {
 
 export default async function PublicDealRoomPage({ params: pendingParams }: { params: Promise<{ slug: string }> }) {
   const params = await pendingParams;
-  const room = await getDealRoom(params.slug);
+  const room = await getDealRoom(params.slug).catch(() => undefined);
+  if (room === undefined) {
+    return (
+      <main className="access-page">
+        <section className="access-form">
+          <div className="public-brand"><NexusMark /> nexus</div>
+          <h1 className="text-2xl font-semibold">Deal room temporarily unavailable</h1>
+          <p className="mt-2 text-on-surface-variant">We couldn’t connect to the service. Try opening this link again in a moment.</p>
+        </section>
+      </main>
+    );
+  }
 
   if (!room) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-surface-container-low">
-        <div className="text-center">
+        <div className="access-form">
+          <div className="public-brand"><NexusMark /> nexus</div>
           <h1 className="mb-2 text-2xl font-bold text-on-surface">Deal Room Not Found</h1>
           <p className="text-on-surface-variant">This link may have expired or been unpublished.</p>
         </div>
@@ -45,9 +58,10 @@ export default async function PublicDealRoomPage({ params: pendingParams }: { pa
       : 0;
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-primary to-white px-4 py-12">
-      <div className="mx-auto max-w-2xl space-y-6">
-        <div className="space-y-1 text-center">
+    <div className="min-h-screen bg-background px-4 py-8">
+      <div className="mx-auto max-w-3xl space-y-3">
+        <div className="public-heading space-y-2">
+          <NexusMark />
           <h1 className="text-3xl font-bold text-on-surface">{room.title}</h1>
           <p className="text-sm text-on-surface-variant">Shared deal workspace</p>
         </div>
@@ -66,8 +80,8 @@ export default async function PublicDealRoomPage({ params: pendingParams }: { pa
         </div>
 
         {[
-          { title: '🧑‍💼 Sales team actions', items: repItems },
-          { title: '🤝 Your actions', items: buyerItems },
+          { title: 'Sales team actions', items: repItems },
+          { title: 'Your actions', items: buyerItems },
         ].map(({ title, items }) => (
           <div key={title} className="space-y-3 rounded-2xl border border-outline-variant bg-surface p-5">
             <h2 className="font-semibold text-on-surface">{title}</h2>
@@ -101,7 +115,7 @@ export default async function PublicDealRoomPage({ params: pendingParams }: { pa
 
         {room.documents.length > 0 ? (
           <div className="space-y-3 rounded-2xl border border-outline-variant bg-surface p-5">
-            <h2 className="font-semibold text-on-surface">📄 Documents</h2>
+            <h2 className="font-semibold text-on-surface">Documents</h2>
             {room.documents.map((doc) => (
               <a
                 key={doc.id}

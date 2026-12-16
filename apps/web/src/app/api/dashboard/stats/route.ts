@@ -75,11 +75,13 @@ export async function GET(req: NextRequest) {
     if (auth) headers.Authorization = auth;
     if (tenantId) headers['x-tenant-id'] = tenantId;
 
-    const crmUrl = process.env.CRM_SERVICE_URL;
+    const crmUrl = process.env.CRM_SERVICE_URL?.replace(/\/api\/v1\/?$/, '');
+    const currency = req.nextUrl.searchParams.get('currency');
+    const query = currency ? '?currency=' + encodeURIComponent(currency) : '';
     const planningUrl = process.env.PLANNING_SERVICE_URL;
 
     const [summaryRes, quotaRes] = await Promise.allSettled([
-      fetch(`${crmUrl}/api/v1/deals/executive-summary`, { headers, cache: 'no-store' }),
+      fetch(`${crmUrl}/api/v1/deals/executive-summary${query}`, { headers, cache: 'no-store' }),
       planningUrl
         ? fetch(`${planningUrl}/api/v1/quotas`, { headers, cache: 'no-store' })
         : Promise.resolve(null),
@@ -106,7 +108,7 @@ export async function GET(req: NextRequest) {
     if (quotaRes.status === 'fulfilled' && quotaRes.value && quotaRes.value.ok) {
       const qBody = await quotaRes.value.json().catch(() => null);
       const plans = Array.isArray(qBody?.data) ? qBody.data : [];
-      const activePlan = plans.find((p: any) => p?.isActive) ?? plans[0];
+      const activePlan = plans.find((p: any) => p?.isActive && summary.currency && p.currency === summary.currency);
       if (activePlan) {
         const annualOrQuarterTotal = Array.isArray(activePlan.targets)
           ? activePlan.targets.reduce((sum: number, t: any) => sum + toNum(t?.targetValue), 0)

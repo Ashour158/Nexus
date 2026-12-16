@@ -1,347 +1,126 @@
 'use client';
 
-import { useMemo, useState, type ReactElement } from 'react';
+import Link from 'next/link';
+import { useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { BarChart3, Download, FileBarChart } from 'lucide-react';
+import { CRMCard, CRMEmptyState, CRMModuleShell, CRMPageHeader, CRMSidePanel, CRMTableShell } from '@/components/ui/crm';
 import { useAuthStore } from '@/stores/auth.store';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  Line,
-  LineChart,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import {
-  BarChart3,
-  Download,
-  FileBarChart,
-  LineChart as LineChartIcon,
-  PieChart as PieChartIcon,
-  Search,
-  TrendingDown,
-  TrendingUp,
-} from 'lucide-react';
-import {
-  CRMCard,
-  CRMEmptyState,
-  CRMMetricCard,
-  CRMMetricGrid,
-  CRMModuleShell,
-  CRMPageHeader,
-  CRMSidePanel,
-  CRMStatusBadge,
-  CRMTableShell,
-} from '@/components/ui/crm';
-import { formatCurrency, formatDate } from '@/lib/format';
+import { useUsers } from '@/hooks/use-users';
+import { formatCurrency } from '@/lib/format';
+import { type SalesRow, reportCsv, summarizeSales } from '@/lib/sales-report';
 
-type DealStatus = 'CLOSED WON' | 'IN PROGRESS' | 'PENDING APPROVAL' | 'CLOSED LOST';
-type ChartType = 'bar' | 'line' | 'pie';
+const empty = { dateFrom: '', dateTo: '', user: '', stage: '', currency: '' };
+const field = 'mt-1 block h-10 w-full min-w-0 rounded-md border border-outline-variant bg-surface px-2 text-sm';
+type Report = { performance: SalesRow[]; owners?: string[]; currencies?: string[] };
 
-interface PerformanceRow {
-  id: string;
-  date: string;
-  customer: string;
-  customerSubtitle: string;
-  ownerName: string;
-  dealValue: number;
-  status: DealStatus;
-}
-
-interface TerritoryRow {
-  name: string;
-  value: number;
-  delta: number;
-}
-
-export default function ReportsPage(): ReactElement {
-  const [template, setTemplate] = useState('sales-region');
-  const [dateRange, setDateRange] = useState('2026-01-01');
-  const [team, setTeam] = useState('all');
-  const [user, setUser] = useState('all');
-  const [stage, setStage] = useState('all');
-  const [chartType, setChartType] = useState<ChartType>('bar');
+export default function ReportsPage() {
+  const { userId, tenantId, accessToken, hasPermission } = useAuthStore();
+  const users = useUsers({ limit: 100 });
+  const people = new Map((users.data?.data ?? []).map(u => [u.id, [u.firstName, u.lastName].join(' ').trim() || u.email]));
+  const [draft, setDraft] = useState(empty);
+  const [filters, setFilters] = useState(empty);
   const [search, setSearch] = useState('');
-
-  const accessToken = useAuthStore((s) => s.accessToken);
-
-  const { data: reportData, isLoading, error } = useQuery({
-    queryKey: ['reports', 'performance', { template, dateRange, team, user, stage }],
-    queryFn: async () => {
-      const params = new URLSearchParams();
-      if (template) params.set('template', template);
-      if (dateRange) params.set('dateFrom', dateRange);
-      if (team !== 'all') params.set('team', team);
-      if (user !== 'all') params.set('user', user);
-      if (stage !== 'all') params.set('stage', stage);
-      const query = params.toString();
-      const res = await fetch(`/api/reports/performance${query ? `?${query}` : ''}`, {
-        headers: { Authorization: `Bearer ${accessToken ?? ''}` },
+  const [page, setPage] = useState(1);
+  const query = useQuery<Report>({
+    queryKey: ['reports', 'performance', tenantId, userId, filters],
+    queryFn: async ({ signal }) => {
+      const params = new URLSearchParams(Object.entries(filters).filter(([,value]) => !!value));
+      const res = await fetch('/api/reports/performance?' + params, {
+        signal, cache: 'no-store',
+        headers: {
+          ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
+          ...(accessToken ? { Authorization: 'Bearer ' + accessToken } : {}),
+        },
       });
-      if (!res.ok) throw new Error('Reports data not yet available');
-      return res.json();
+      if (res.status === 403) throw new Error('Your role cannot view this report.');
+      if (res.status === 401) throw new Error('Your session has expired. Sign in to view reports.');
+      if (!res.ok) throw new Error('Sales data is unavailable. Please retry.');
+      const body = await res.json();
+      if (!Array.isArray(body.performance)) throw new Error('Incomplete sales report. Please retry.');
+      return body;
     },
     retry: false,
-    enabled: !!accessToken,
   });
-
-  const performanceData = useMemo<PerformanceRow[]>(() => reportData?.performance ?? [], [reportData]);
-  const territoryData = useMemo<TerritoryRow[]>(() => reportData?.territory ?? [], [reportData]);
-
-  const filteredRows = useMemo(() => {
-    const q = search.toLowerCase().trim();
-    return performanceData.filter((row) => {
-      const matchesSearch =
-        !q ||
-        row.customer.toLowerCase().includes(q) ||
-        row.ownerName.toLowerCase().includes(q) ||
-        row.status.toLowerCase().includes(q);
-      const matchesStage = stage === 'all' || row.status === stage;
-      return matchesSearch && matchesStage;
-    });
-  }, [performanceData, search, stage]);
-
-  const totalSales = filteredRows
-    .filter((row) => row.status === 'CLOSED WON')
-    .reduce((sum, row) => sum + row.dealValue, 0);
-  const closedDeals = filteredRows.filter((row) => row.status === 'CLOSED WON').length;
-  const averageDealSize = filteredRows.length
-    ? filteredRows.reduce((sum, row) => sum + row.dealValue, 0) / filteredRows.length
-    : 0;
-
-  const salesOverTime = useMemo(
-    () =>
-      filteredRows.map((row) => ({
-        name: row.customer.split(' ')[0],
-        value: row.dealValue,
-      })),
-    [filteredRows]
-  );
-
-  if (isLoading) {
-    return <div className="rounded-xl border border-outline-variant bg-surface p-10 text-center text-sm text-on-surface-variant">Loading sales performance report...</div>;
+  const rows = (query.data?.performance ?? []).map(r => ({
+    ...r, ownerName: people.get(r.ownerId) ?? r.ownerName,
+  })).filter(r => [r.customer,r.customerSubtitle,r.ownerName,r.status].join(' ').toLowerCase().includes(search.toLowerCase().trim()));
+  const summary = summarizeSales(rows);
+  const pages = Math.max(1, Math.ceil(rows.length / 25));
+  const current = Math.min(page, pages);
+  const dirty = Object.keys(empty).some(key => draft[key as keyof typeof draft] !== filters[key as keyof typeof filters]);
+  const canExport = hasPermission('data:export');
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    setPage(1);
+    if (dirty) setFilters(draft);
+    else void query.refetch();
   }
-
-  if (error || performanceData.length === 0) {
-    return (
-      <CRMEmptyState
-        icon={BarChart3}
-        title="Reports data not yet available"
-        description="The reporting service is not configured or returned no data."
-      />
-    );
+  function download() {
+    if (!canExport || dirty || !rows.length) return;
+    const url = URL.createObjectURL(new Blob(['\uFEFF', reportCsv(rows)], {type:'text/csv;charset=utf-8'}));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'sales-performance.csv';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-
-  return (
-    <CRMModuleShell
-      sidebar={
-      <CRMSidePanel title="Create Report" description="Report builder" className="xl:sticky xl:top-24">
-        <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-primary-container text-primary">
-            <FileBarChart className="h-5 w-5" />
+  return <div className="pt-4"><CRMModuleShell sidebar={
+    <CRMSidePanel title="Report filters" description="Your accessible deals">
+      <form className="mt-4 space-y-4 text-sm" onSubmit={submit}>
+        <label className="block">Close date from<input className={field} type="date" value={draft.dateFrom} max={draft.dateTo || undefined} onChange={e=>setDraft({...draft,dateFrom:e.target.value})}/></label>
+        <label className="block">Close date through<input className={field} type="date" value={draft.dateTo} min={draft.dateFrom || undefined} onChange={e=>setDraft({...draft,dateTo:e.target.value})}/></label>
+        <label className="block">Sales rep<select className={field} value={draft.user} onChange={e=>setDraft({...draft,user:e.target.value})}>
+          <option value="">All visible reps</option>
+          {(query.data?.owners ?? (draft.user ? [draft.user] : [])).map(id=><option key={id} value={id}>{people.get(id) || id}</option>)}
+        </select></label>
+        <label className="block">Status<select className={field} value={draft.stage} onChange={e=>setDraft({...draft,stage:e.target.value})}>
+          <option value="">All statuses</option><option value="CLOSED WON">Closed won</option><option value="CLOSED LOST">Closed lost</option><option value="IN PROGRESS">In progress</option>
+        </select></label>
+        <label className="block">Currency<select className={field} value={draft.currency} onChange={e=>setDraft({...draft,currency:e.target.value})}>
+          <option value="">All currencies</option>
+          {(query.data?.currencies ?? (draft.currency ? [draft.currency] : [])).map(code=><option key={code}>{code}</option>)}
+        </select></label>
+        <button disabled={query.isFetching} className="w-full rounded-md bg-primary py-2 font-semibold text-on-primary" type="submit">Generate Report</button>
+        <button className="w-full text-primary" type="button" onClick={()=>{setDraft(empty);setFilters(empty);setSearch('');setPage(1)}}>Clear filters</button>
+        <Link className="block text-center text-primary underline" href="/analytics/reports/builder">Custom report builder</Link>
+      </form>
+    </CRMSidePanel>
+  }>
+    <CRMPageHeader icon={FileBarChart} title="Sales performance"
+      description="Actual close dates for closed deals and expected close dates for open deals. Amounts stay in their original currencies."
+      actions={<>
+        <input type="search" aria-label="Search deals" placeholder="Search deals…" value={search} onChange={e=>{setSearch(e.target.value);setPage(1)}} className="max-w-full rounded-md border border-outline-variant bg-surface px-3 py-2"/>
+        {canExport && <button className="inline-flex items-center gap-2 rounded-md border border-outline-variant px-3 py-2 disabled:opacity-50" disabled={dirty||!rows.length||query.isFetching} onClick={download}><Download size={16}/> Export</button>}
+      </>}/>
+    {dirty && <p className="my-2 text-sm" role="status">Filters changed. Generate the report to update the results.</p>}
+    {query.isPending ? <p role="status">Loading sales performance…</p> : query.error ?
+      <div role="alert" className="p-4">{query.error.message} <button className="text-primary underline" onClick={()=>void query.refetch()}>Retry</button></div>
+    : !rows.length ? <CRMEmptyState icon={BarChart3} title="No sales performance records" description="Try a wider date range or clear the filters."/> :
+    <>
+      <div className="my-4 grid gap-3 xl:grid-cols-2">
+        {summary.map(s=><CRMCard key={s.currency} title={s.currency+' · '+s.count+(s.count===1?' deal':' deals')}>
+          <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
+            <div>Won revenue<strong className="block text-lg tabular-nums">{formatCurrency(s.won,s.currency)}</strong></div>
+            <div>Open pipeline<strong className="block text-lg tabular-nums">{formatCurrency(s.open,s.currency)}</strong></div>
           </div>
-          <div>
-            <p className="text-xs font-bold uppercase text-primary">Report builder</p>
+          <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-surface-container-high" aria-hidden="true">
+            <div className="bg-primary" style={{width:(100*s.wonCount/s.count)+'%'}}/><div className="bg-sky-500" style={{width:(100*s.openCount/s.count)+'%'}}/>
           </div>
-        </div>
-
-        <div className="mt-6 space-y-5">
-          <Field label="Report Template">
-            <select value={template} onChange={(event) => setTemplate(event.target.value)} className="h-12 w-full rounded-lg border border-outline-variant bg-surface px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/30">
-              <option value="sales-region">Sales by Region</option>
-              <option value="lead-conversion">Lead Conversion Rate</option>
-              <option value="team-performance">Team Performance</option>
-            </select>
-          </Field>
-
-          <Field label="Date Range">
-            <input type="date" value={dateRange} onChange={(event) => setDateRange(event.target.value)} className="h-12 w-full rounded-lg border border-outline-variant bg-surface px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/30" />
-          </Field>
-
-          <div>
-            <p className="pb-2 text-sm font-semibold text-on-surface">Filter Options</p>
-            <div className="space-y-2">
-              <select value={user} onChange={(event) => setUser(event.target.value)} className="h-12 w-full rounded-lg border border-outline-variant bg-surface px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/30">
-                <option value="all">All Users</option>
-                <option value="dev-admin">Dev Admin</option>
-                <option value="sara-manager">Sara Manager</option>
-              </select>
-              <select value={team} onChange={(event) => setTeam(event.target.value)} className="h-12 w-full rounded-lg border border-outline-variant bg-surface px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/30">
-                <option value="all">All Teams</option>
-                <option value="enterprise">Enterprise Team</option>
-                <option value="smb">SMB Team</option>
-              </select>
-              <select value={stage} onChange={(event) => setStage(event.target.value)} className="h-12 w-full rounded-lg border border-outline-variant bg-surface px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/30">
-                <option value="all">All Deal Stages</option>
-                <option value="CLOSED WON">Closed Won</option>
-                <option value="IN PROGRESS">In Progress</option>
-                <option value="CLOSED LOST">Closed Lost</option>
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <p className="pb-2 text-sm font-semibold text-on-surface">Chart Type</p>
-            <div className="grid grid-cols-3 gap-2">
-              <ChartButton active={chartType === 'bar'} icon={<BarChart3 className="h-4 w-4" />} label="Bar" onClick={() => setChartType('bar')} />
-              <ChartButton active={chartType === 'line'} icon={<LineChartIcon className="h-4 w-4" />} label="Line" onClick={() => setChartType('line')} />
-              <ChartButton active={chartType === 'pie'} icon={<PieChartIcon className="h-4 w-4" />} label="Pie" onClick={() => setChartType('pie')} />
-            </div>
-          </div>
-        </div>
-
-        <button className="mt-8 h-12 w-full rounded-lg bg-primary px-4 text-base font-bold text-on-primary shadow-sm hover:bg-primary/90">
-          Generate Report
-        </button>
-      </CRMSidePanel>
-      }
-    >
-        <CRMPageHeader
-          eyebrow="Sales performance"
-          icon={FileBarChart}
-          title="Q3 Sales Performance for the West Coast Team"
-          description={`Generated on ${formatDate(new Date().toISOString())}`}
-          actions={
-            <>
-            <label className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
-              <input
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search deals..."
-                className="h-10 w-full rounded-lg border border-outline-variant bg-surface-container-high pl-9 pr-3 text-sm outline-none focus:border-primary/40 focus:bg-surface focus:ring-2 focus:ring-primary/30 sm:w-64"
-              />
-            </label>
-            <button className="inline-flex h-10 items-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface hover:bg-surface-container-low">
-              <Download className="h-4 w-4" />
-              Export
-            </button>
-            </>
-          }
-          metrics={
-            <CRMMetricGrid>
-              <CRMMetricCard icon={TrendingUp} label="Total Sales" value={formatCurrency(totalSales)} tone="emerald" />
-              <CRMMetricCard icon={TrendingDown} label="Average Deal Size" value={formatCurrency(averageDealSize)} tone="rose" />
-              <CRMMetricCard icon={BarChart3} label="Closed Deals" value={closedDeals} tone="blue" />
-            </CRMMetricGrid>
-          }
-        />
-
-        <CRMCard>
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-lg font-bold text-on-surface">Sales Over Time</h3>
-              <p className="text-sm text-on-surface-variant">Generated from current report filters.</p>
-            </div>
-            <span className="rounded-lg bg-primary-container px-3 py-1 text-xs font-bold uppercase text-primary">{chartType} chart</span>
-          </div>
-          <div className="h-80">
-            <ResponsiveContainer width="100%" height="100%">
-              {chartType === 'line' ? (
-                <LineChart data={salesOverTime}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="currentColor" />
-                  <XAxis dataKey="name" tick={{ fontSize: 12 }} />
-                  <YAxis tickFormatter={(value: number) => `$${(value / 1000).toFixed(0)}k`} tick={{ fontSize: 12 }} />
-                  <Tooltip formatter={(value: number) => formatCurrency(value)} />
-                  <Line type="monotone" dataKey="value" stroke="var(--color-primary)" strokeWidth={3} dot={{ r: 4 }} />
-                </LineChart>
-              ) : chartType === 'pie' ? (
-                <PieChart>
-                  <Pie data={territoryData} dataKey="value" nameKey="name" innerRadius={70} outerRadius={110} paddingAngle={4}>
-                    {territoryData.map((_, index) => (
-                      <Cell key={index} fill={['var(--color-primary)', 'var(--color-success)', 'var(--color-warning)'][index % 3]} />
-                    ))}
-                  </Pie>
-                  <Tooltip formatter={(value: number) => formatCurrency(value)} />
-                </PieChart>
-              ) : (
-                <BarChart data={salesOverTime}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="currentColor" />
-                  <XAxis dataKey="name" tick={{ fontSize: 12 }} />
-                  <YAxis tickFormatter={(value: number) => `$${(value / 1000).toFixed(0)}k`} tick={{ fontSize: 12 }} />
-                  <Tooltip formatter={(value: number) => formatCurrency(value)} />
-                  <Bar dataKey="value" radius={[8, 8, 0, 0]}>
-                    {salesOverTime.map((_, index) => (
-                      <Cell key={index} fill={['var(--color-primary)', 'var(--color-success)', 'var(--color-warning)'][index % 3]} />
-                    ))}
-                  </Bar>
-                </BarChart>
-              )}
-            </ResponsiveContainer>
-          </div>
-        </CRMCard>
-
-        <CRMTableShell>
-          <div className="border-b border-outline-variant p-5">
-            <h3 className="text-lg font-bold text-on-surface">Deals Data</h3>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] text-left text-sm">
-              <thead className="bg-surface-container-low text-xs uppercase text-on-surface-variant">
-                <tr>
-                  <th className="px-6 py-3 font-semibold">Deal Name</th>
-                  <th className="px-6 py-3 font-semibold">Amount</th>
-                  <th className="px-6 py-3 font-semibold">Close Date</th>
-                  <th className="px-6 py-3 font-semibold">Sales Rep</th>
-                  <th className="px-6 py-3 font-semibold">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-outline-variant">
-                {filteredRows.map((row) => (
-                  <tr key={row.id} className="hover:bg-surface-container-low">
-                    <th className="whitespace-nowrap px-6 py-4 font-semibold text-on-surface">{row.customer}</th>
-                    <td className="px-6 py-4 text-on-surface-variant">{formatCurrency(row.dealValue)}</td>
-                    <td className="px-6 py-4 text-on-surface-variant">{formatDate(row.date)}</td>
-                    <td className="px-6 py-4 text-on-surface-variant">{row.ownerName}</td>
-                    <td className="px-6 py-4"><StatusPill status={row.status} /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </CRMTableShell>
-    </CRMModuleShell>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }): ReactElement {
-  return (
-    <label className="flex flex-col">
-      <span className="pb-2 text-sm font-semibold text-on-surface">{label}</span>
-      {children}
-    </label>
-  );
-}
-
-function ChartButton({ active, icon, label, onClick }: { active: boolean; icon: React.ReactNode; label: string; onClick: () => void }): ReactElement {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`inline-flex h-10 items-center justify-center gap-2 rounded-lg px-3 text-sm font-bold ${
-        active ? 'bg-primary-container text-primary' : 'text-on-surface-variant hover:bg-surface-container-high'
-      }`}
-    >
-      {icon}
-      {label}
-    </button>
-  );
-}
-
-function StatusPill({ status }: { status: DealStatus }): ReactElement {
-  const tone =
-    status === 'CLOSED WON'
-      ? 'emerald'
-      : status === 'CLOSED LOST'
-        ? 'rose'
-        : status === 'IN PROGRESS'
-          ? 'amber'
-          : 'blue';
-
-  return <CRMStatusBadge tone={tone}>{status}</CRMStatusBadge>;
+          <p className="mt-2 text-xs">{s.wonCount} won · {s.openCount} in progress · {s.count-s.wonCount-s.openCount} lost</p>
+        </CRMCard>)}
+      </div>
+      {summary.reduce((sum,g)=>sum+g.count,0)!==rows.length && <p role="status">Deals without a visible amount and currency are excluded from totals.</p>}
+      <CRMTableShell>
+        <table className="w-full text-left text-sm"><thead><tr>{['Deal','Amount','Close date','Sales rep','Status'].map(h=><th key={h} className="p-3">{h}</th>)}</tr></thead>
+          <tbody>{rows.slice((current-1)*25,current*25).map(r=><tr key={r.id} className="border-t border-outline-variant">
+            <td className="p-3"><Link className="font-semibold text-primary" href={'/deals/'+encodeURIComponent(r.id)}>{r.customer}</Link><span className="block text-xs">{r.customerSubtitle}</span></td>
+            <td className="whitespace-nowrap p-3 tabular-nums">{r.currency && r.dealValue!=null ? formatCurrency(r.dealValue,r.currency):'—'}</td>
+            <td className="p-3">{r.date?.slice(0,10)||'—'}</td><td className="p-3">{r.ownerName}</td><td className="p-3">{r.status}</td>
+          </tr>)}</tbody>
+        </table>
+      </CRMTableShell>
+      <div className="mt-3 flex items-center justify-end gap-4 text-sm"><span>{rows.length} {rows.length===1?'deal':'deals'} · {current} / {pages}</span><button className="disabled:opacity-50" disabled={current<=1} onClick={()=>setPage(current-1)}>Previous</button><button className="disabled:opacity-50" disabled={current>=pages} onClick={()=>setPage(current+1)}>Next</button></div>
+    </>}
+  </CRMModuleShell></div>;
 }

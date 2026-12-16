@@ -83,7 +83,7 @@ export default function AdminUserDetailPage() {
 
   return (
     <div className="space-y-6">
-      <h2 className="text-2xl font-bold">User #{params.id}</h2>
+      <h1 className="text-2xl font-semibold">User #{params.id}</h1>
       {banner ? <div className="rounded border border-outline-variant bg-inverse-surface px-3 py-2 text-sm text-outline">{banner}</div> : null}
       <section className="rounded-xl border border-outline-variant bg-inverse-surface p-4">
         <h3 className="mb-3 font-semibold">Profile</h3>

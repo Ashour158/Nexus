@@ -6,6 +6,19 @@ import type { PlanningPrisma } from '../prisma.js';
 
 const FETCH_TIMEOUT_MS = 5_000;
 
+// Resolve relative inputs at the API boundary so legacy clients cannot store a moving period.
+export function absolutePeriod(key: string, now = new Date()): string {
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth();
+  if (key === 'this_month') return year + '-' + String(month + 1).padStart(2, '0');
+  if (key === 'this_year') return String(year);
+  if (key === 'this_quarter' || key === 'next_quarter') {
+    const q = Math.floor(month / 3) + (key === 'next_quarter' ? 1 : 0);
+    return (year + Math.floor(q / 4)) + '-Q' + ((q % 4) + 1);
+  }
+  return key.replace(/^Q([1-4])-(\d{4})$/, '$2-Q$1');
+}
+
 export async function registerForecastOverrideRoutes(app: FastifyInstance, prisma: PlanningPrisma): Promise<void> {
   app.get('/api/v1/forecast-overrides', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
     const jwt = (request as any).user as JwtPayload;
@@ -17,7 +30,7 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
     const overrides = await prisma.forecastOverride.findMany({
       where: {
         tenantId: jwt.tenantId,
-        ...(periodKey ? { periodKey } : {}),
+        ...(periodKey ? { periodKey: absolutePeriod(periodKey) } : {}),
         ...(pipelineScope !== undefined ? { scopePipelineId: pipelineScope } : {}),
       },
       orderBy: { createdAt: 'desc' },
@@ -45,6 +58,7 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
       return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'periodKey and repId are required', requestId: request.id } });
     }
 
+    body.periodKey = absolutePeriod(body.periodKey);
     const scopePipelineId =
       body.pipelineId === undefined || body.pipelineId === null ? '' : body.pipelineId;
     const managerId = body.managerId ?? body.adjustedBy ?? jwt.sub ?? '';
@@ -116,7 +130,7 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
 
   app.get('/api/v1/forecast-overrides/team-summary', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
     const jwt = (request as any).user as JwtPayload;
-    const { periodKey } = request.query as { periodKey?: string };
+    const periodKey = absolutePeriod((request.query as { periodKey?: string }).periodKey ?? '');
     if (!periodKey) return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'periodKey required', requestId: request.id } });
 
     const crmBase = process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
@@ -132,9 +146,6 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
     const crmController = new AbortController();
     const crmTimer = setTimeout(() => crmController.abort(), FETCH_TIMEOUT_MS);
     try {
-      // Guard the whole cross-service call: a transport failure (e.g. CRM_SERVICE_URL
-      // unset -> localhost refused) or a hung peer must degrade to empty reps, not
-      // hang/500 the endpoint.
       const crmRes = await fetch(`${crmBase}/api/v1/forecast/rep-summary?${qs}`, {
         headers: {
           authorization: request.headers.authorization ?? '',
@@ -146,9 +157,13 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
         success?: boolean;
         data?: typeof repForecasts;
       };
-      repForecasts = crmBody.data ?? [];
+      if (crmRes.status === 403) {
+        return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'No access to team forecast', requestId: request.id } });
+      }
+      if (!crmRes.ok || crmBody.success === false || !Array.isArray(crmBody.data)) throw new Error('CRM forecast unavailable');
+      repForecasts = crmBody.data;
     } catch {
-      repForecasts = [];
+      return reply.code(502).send({ success: false, error: { code: 'FORECAST_UNAVAILABLE', message: 'CRM forecast unavailable', requestId: request.id } });
     } finally {
       clearTimeout(crmTimer);
     }
@@ -158,9 +173,8 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
     });
     const overrideMap = new Map(overrides.map((o) => [o.repId, o]));
 
-    // Quota attainment inputs: actuals (analytics closed-won by rep) vs quota
-    // (planning QuotaTarget) for this period. Both fail-open to empty maps so a
-    // downstream outage degrades attainment to 0, never 500s the endpoint.
+    // Missing analytics or quota data must not imply zero attainment.
+    let actualsAvailable = false;
     let year: number;
     let quarter: number | undefined;
     try {
@@ -186,7 +200,9 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
       const aBody = (await aRes.json()) as {
         data?: Array<{ ownerId: string; totalRevenue: number | string }>;
       };
-      for (const row of aBody.data ?? []) actualByRep.set(row.ownerId, Number(row.totalRevenue ?? 0));
+      if (!aRes.ok || !Array.isArray(aBody.data)) throw new Error("Revenue unavailable");
+      actualsAvailable = true;
+      for (const row of aBody.data) actualByRep.set(row.ownerId, Number(row.totalRevenue ?? 0));
     } catch {
       /* fail-open: no actuals */
     } finally {
@@ -212,7 +228,7 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
       const finalForecast = overrideValue ?? repCommit;
       const quota = quotaByRep.get(rep.ownerId) ?? 0;
       const actual = actualByRep.get(rep.ownerId) ?? 0;
-      const attainment = quota > 0 ? Number(((actual / quota) * 100).toFixed(1)) : 0;
+      const attainment = actualsAvailable && quota > 0 ? Number(((actual / quota) * 100).toFixed(1)) : null;
       return {
         repId: rep.ownerId,
         repName: rep.ownerName,

@@ -7,26 +7,26 @@ import { SetupChecklist } from '@/components/settings/setup-checklist';
 
 export default function SetupLandingPage() {
   return (
-    <div className="mx-auto max-w-6xl space-y-8 px-6 py-8">
-      <header>
-        <h1 className="text-2xl font-bold text-on-surface">Setup</h1>
+    <div className="space-y-3">
+      <header className="crm-header">
+        <h1 className="text-2xl font-semibold text-on-surface">Setup</h1>
         <p className="mt-1 text-sm text-on-surface-variant">
-          Every configuration and administration surface for Nexus, organized in one place.
+          Manage users, modules, integrations and workspace preferences.
         </p>
       </header>
 
       <SetupChecklist />
 
-      <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+      <div className="grid gap-x-6 gap-y-4 md:grid-cols-2 2xl:grid-cols-3">
         {SETUP_CATEGORIES.map((category) => {
           const CatIcon = category.icon;
           return (
             <section
               key={category.id}
-              className="flex flex-col rounded-2xl border border-outline-variant bg-surface p-5"
+              className="flex min-w-0 flex-col border-t border-outline-variant pt-4"
             >
               <div className="mb-3 flex items-start gap-3">
-                <span className="rounded-xl bg-primary-container p-2.5 text-on-primary-container">
+                <span className="rounded-lg bg-primary-container p-2 text-on-primary-container">
                   <CatIcon className="h-5 w-5" />
                 </span>
                 <div className="min-w-0">
@@ -45,7 +45,7 @@ export default function SetupLandingPage() {
                         className="group flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-on-surface-variant transition-colors hover:bg-surface-container-low hover:text-on-surface"
                       >
                         <Icon className="h-4 w-4 shrink-0 text-on-surface-variant group-hover:text-primary" />
-                        <span className="flex-1 truncate">{item.label}</span>
+                        <span className="min-w-0 flex-1">{item.label}</span>
                         {item.isNew ? (
                           <span className="rounded bg-tertiary-container px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-on-tertiary-container">
                             new

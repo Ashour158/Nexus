@@ -92,7 +92,7 @@ export default function FieldPermissionsSettingsPage() {
   return (
     <div className="mx-auto max-w-5xl space-y-6 px-4 py-8 sm:px-6">
       <header className="space-y-2">
-        <h1 className="text-2xl font-bold text-on-surface">Field permissions</h1>
+        <h1 className="flex items-center gap-2 text-2xl font-semibold text-on-surface"><ShieldCheck className="h-6 w-6 text-primary" aria-hidden /> Field permissions</h1>
         <p className="max-w-3xl text-sm text-on-surface-variant">
           Which roles can read and edit individual fields on accounts, contacts, deals and leads. These rules are
           enforced when the record is read and when it is saved, so a field a role cannot read is left out of the

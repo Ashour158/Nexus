@@ -6,6 +6,7 @@ vi.mock('../services/pdf.service.js', () => ({
   htmlToPdf: vi.fn(async () => Buffer.from('%PDF-1.4 rendered')),
 }));
 
+import { htmlToPdf } from '../services/pdf.service.js';
 import { registerInternalDocumentRoutes } from './internal.routes.js';
 
 const MESH_TOKEN = 'mesh-token-current';
@@ -22,7 +23,7 @@ const fetchStub = vi.fn(async (url: string | URL | Request, init?: RequestInit) 
     JSON.stringify({
       data: {
         quoteNumber: 'Q-1',
-        name: 'Quote one',
+        name: 'Quote one', status: 'SENT', notes: 'Internal negotiation memo',
         currency: 'USD',
         subtotal: '100',
         total: '100',
@@ -63,7 +64,8 @@ describe('GET /api/v1/internal/documents/quotes/:quoteId/pdf', () => {
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toContain('application/pdf');
     expect(calls).toHaveLength(1);
-    expect(calls[0].url).toBe('http://finance-service.test/api/v1/internal/revenue/quotes/quote_1');
+    expect(vi.mocked(htmlToPdf).mock.calls[0]?.[0]).not.toContain('Internal negotiation memo');
+    expect(calls[0].url).toBe('http://finance-service.test/api/v1/internal/quotes/quote_1');
     expect(calls[0].headers['x-tenant-id']).toBe('tenant_1');
   });
 

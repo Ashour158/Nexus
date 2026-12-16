@@ -200,13 +200,14 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
   const p = prisma as any;
 
   async function scanContacts(tenantId: string, limit = 1000) {
-    const contacts = await p.contact.findMany({
-      where: { tenantId, isActive: true },
-      select: { id: true, firstName: true, lastName: true, email: true, phone: true, company: true },
+    const rows = await prisma.contact.findMany({
+      where: { tenantId, isActive: true, deletedAt: null },
+      select: { id: true, firstName: true, lastName: true, email: true, phone: true, account: { select: { name: true } } },
       take: limit,
       orderBy: { createdAt: 'desc' },
     });
 
+    const contacts = rows.map(row => ({ ...row, company: row.account?.name }));
     const groups: Array<{ records: Array<{ id: string; score: number }>; topScore: number }> = [];
     const processed = new Set<string>();
 
@@ -365,6 +366,15 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
     entityType: 'contact' | 'account' | 'deal',
     groups: Array<{ records: Array<{ id: string; score: number }>; topScore: number }>
   ) {
+    // Preserve a deliberate dismissal across rescans of the same set of contacts.
+    if (entityType === 'contact' && groups.length) {
+      const dismissed = await prisma.duplicateGroup.findMany({
+        where: { tenantId, entityType, status: 'dismissed' },
+        select: { records: { select: { recordId: true } } },
+      });
+      const keys = new Set(dismissed.map(g => g.records.map(r => r.recordId).sort().join(',')));
+      groups = groups.filter(g => !keys.has(g.records.map(r => r.id).sort().join(',')));
+    }
     const existing = await p.duplicateGroup.findMany({ where: { tenantId, entityType, status: 'pending' }, select: { id: true } });
     if (existing.length) await p.duplicateGroup.deleteMany({ where: { id: { in: existing.map((g: { id: string }) => g.id) } } });
 
@@ -511,7 +521,13 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
     for (const [field, selection] of Object.entries(fieldSelections)) mergedData[field] = selection.value;
 
     const group = await p.duplicateGroup.findUnique({ where: { id: groupId }, include: { records: true } });
-    if (!group || group.tenantId !== tenantId) throw new Error('Group not found');
+    if (!group || group.tenantId !== tenantId || group.entityType !== 'contact' || group.status !== 'pending') {
+      throw new Error('Pending contact group not found');
+    }
+    const members = new Set(group.records.map((r: { recordId: string }) => r.recordId));
+    if (!members.has(masterId) || Object.values(fieldSelections).some(field => !members.has(field.sourceId))) {
+      throw new Error('Contact selection no longer belongs to this group');
+    }
     const mergeIds = group.records.map((r: { recordId: string }) => r.recordId).filter((id: string) => id !== masterId);
     return mergeContactsByIds(tenantId, masterId, mergeIds, mergedData, userId, groupId);
   }
@@ -1195,6 +1211,10 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
 
   return {
     runFullScan,
+    async runContactScan(tenantId: string) {
+      const groups = await scanContacts(tenantId);
+      return { groups: await persistGroups(tenantId, 'contact', groups) };
+    },
     runDealScan,
     scanContacts,
     scanAccounts,

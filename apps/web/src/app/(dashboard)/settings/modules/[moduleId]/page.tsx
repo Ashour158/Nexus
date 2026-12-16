@@ -87,7 +87,7 @@ export default function ModuleConfigPage() {
   if (!module) {
     return (
       <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
-        <EmptyState icon="🔍" title="Module not found" description="This module may have been deleted." cta={{ label: 'Back to modules', href: '/settings/modules' }} />
+        <EmptyState icon="Search" title="Module not found" description="This module may have been deleted." cta={{ label: 'Back to modules', href: '/settings/modules' }} />
       </main>
     );
   }
@@ -99,7 +99,7 @@ export default function ModuleConfigPage() {
       </Link>
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="flex items-center gap-2 text-2xl font-bold text-on-surface">
+          <h1 className="flex items-center gap-2 text-2xl font-semibold text-on-surface">
             <span>{module.icon ?? '📦'}</span> {module.pluralLabel}
           </h1>
           <p className="mt-1 font-mono text-xs text-on-surface-variant">{module.apiName}</p>
@@ -256,7 +256,7 @@ function FieldManager({ moduleId, fields, loading }: { moduleId: string; fields:
       {loading ? (
         <Skeleton className="h-48" />
       ) : fields.length === 0 ? (
-        <EmptyState icon="🏷️" title="No fields yet" description="Add fields to define this module's data model." cta={{ label: 'Add field', onClick: openCreate }} />
+        <EmptyState icon="Tag" title="No fields yet" description="Add fields to define this module's data model." cta={{ label: 'Add field', onClick: openCreate }} />
       ) : (
         <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface">
           <table className="w-full text-sm">
@@ -453,7 +453,7 @@ function LayoutEditor({ moduleId, fields }: { moduleId: string; fields: CustomFi
       )}
 
       {workingSections.length === 0 ? (
-        <EmptyState icon="🗂️" title="No sections yet" description="Add a section to lay out the record form." cta={{ label: 'Add section', onClick: addSection }} />
+        <EmptyState icon="Folders" title="No sections yet" description="Add a section to lay out the record form." cta={{ label: 'Add section', onClick: addSection }} />
       ) : (
         <div className="space-y-4">
           {workingSections.map((section, i) => (

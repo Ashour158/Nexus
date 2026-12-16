@@ -1,0 +1,405 @@
+'use client';
+
+import { useEffect, useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { useUpdateOnboarding } from '@/hooks/use-onboarding';
+import { apiClients } from '@/lib/api-client';
+import { accountDirectory, restorePhones, uploadCsv, type AccountRef, targets, mappingError, suggestTarget, readCsv, importState, rejectedCsv, type EntityType, type ImportJob } from '@/lib/migration';
+
+type MigrationSource = 'salesforce' | 'hubspot' | 'csv';
+type MigrationStep = 'source' | 'upload' | 'mapping' | 'preview' | 'importing' | 'done';
+interface ColumnMapping {
+  sourceField: string;
+  nexusField: string;
+}
+
+function downloadCsv(content: string, name: string) {
+  const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.download = name;
+  link.href = url;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function CompanyDirectory() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function download() {
+    setBusy(true);
+    setError('');
+    try {
+      const csv = await accountDirectory(page =>
+        apiClients.accounts.get<{ data: AccountRef[]; totalPages: number }>('/accounts', { params: { page, limit: 100 } }));
+      downloadCsv(csv, 'nexus-company-ids.csv');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not download company IDs. Try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="my-3 rounded-lg bg-surface-container-low p-3 text-sm">
+      <button className="font-medium text-primary underline" type="button" disabled={busy} onClick={download}>
+        {busy ? 'Preparing company IDs…' : 'Download company IDs'}
+      </button>
+      <p className="mt-1 text-on-surface-variant">Match by company name and website. Copy each accountId into your contacts CSV before uploading it. Check similar names carefully.</p>
+      {error && <p role="alert" className="mt-1 text-error">{error}</p>}
+    </div>
+  );
+}
+
+export function MigrationWizard({ onClose }: { onClose?: () => void }) {
+  const [step, setStep] = useState<MigrationStep>(onClose ? 'upload' : 'source');
+  const [source, setSource] = useState<MigrationSource>('salesforce');
+  const [entityType, setEntityType] = useState<EntityType>('contacts');
+  const [mappings, setMappings] = useState<ColumnMapping[]>([]);
+  const [csv, setCsv] = useState<ReturnType<typeof readCsv>>({ headers: [], rows: [] });
+  const [file, setFile] = useState<File | null>(null);
+  const [error, setError] = useState('');
+  const [jobId, setJobId] = useState('');
+  const [job, setJob] = useState<ImportJob | null>(null);
+  const setup = useUpdateOnboarding();
+  const { mutate: updateOnboarding } = setup;
+  const qc = useQueryClient();
+  const nexusFields = targets[entityType];
+  const invalid = mappingError(entityType, mappings.map(m => m.nexusField));
+  const prepared = useMemo(() => restorePhones(csv, mappings.map(m => m.nexusField)), [csv, mappings]);
+  const previewRows = prepared.rows.slice(0, 3).map(row => Object.fromEntries(csv.headers.map((h, i) => [h, row[i]])));
+  const importProgress = job?.totalRows ? Math.round((job.imported + job.failed) * 100 / job.totalRows) : 0;
+  const outcome = job && importState(job);
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const selected = e.target.files?.[0];
+    e.target.value = '';
+    if (!selected) return;
+    try {
+      const parsed = readCsv(await selected.text());
+      setFile(selected);
+      setCsv(parsed);
+      setMappings(parsed.headers.map(sourceField => ({ sourceField, nexusField: suggestTarget(entityType, sourceField) })));
+      setError('');
+      setStep('mapping');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not read the CSV.');
+    }
+  };
+
+  const handleStartImport = async () => {
+    if (!file || invalid) return;
+    setJob(null);
+    setJobId('');
+    setStep('importing');
+    setError('');
+    const formData = new FormData();
+    formData.append('file', prepared === csv ? file : new File([uploadCsv(prepared)], file.name, { type: 'text/csv' }));
+    formData.append('entityType', entityType);
+    formData.append('mapping', JSON.stringify(Object.fromEntries(mappings.filter(m => m.nexusField).map(m => [m.sourceField, m.nexusField]))));
+    try {
+      const res = await fetch('/api/data/imports', { method: 'POST', body: formData });
+      const result = await res.json();
+      if (!res.ok || !result.jobId) {
+        throw new Error(result.error?.message || result.error || 'No job ID received. Verify before resubmitting.');
+      }
+      setJobId(result.jobId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not confirm upload. Verify before resubmitting.');
+      setStep('preview');
+    }
+  };
+
+  useEffect(() => {
+    if (!jobId || step !== 'importing' || error) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const controller = new AbortController();
+    const poll = async () => {
+      try {
+        const res = await fetch('/api/data/imports/' + encodeURIComponent(jobId), { cache: 'no-store', signal: controller.signal });
+        const body = await res.json();
+        const status = body.data as ImportJob | undefined;
+        if (!res.ok || !status || !['PENDING', 'PROCESSING', 'FAILED', 'COMPLETED'].includes(status.status)) {
+          throw new Error('Status unavailable');
+        }
+        if (stopped) return;
+        const snapshot = { ...status, imported: status.imported ?? 0, failed: status.failed ?? 0,
+          totalRows: status.totalRows ?? 0, errors: Array.isArray(status.errors) ? status.errors : [] };
+        setJob(snapshot);
+        if (importState(snapshot) === 'running') {
+          timer = setTimeout(poll, 1500);
+        } else {
+          setStep('done');
+          if (snapshot.imported) void qc.invalidateQueries({ queryKey: [entityType] });
+          if (importState(snapshot) === 'complete') updateOnboarding({ steps: { import: true } });
+        }
+      } catch {
+        if (!stopped) setError('Status unavailable. The job may still be running.');
+      }
+    };
+    void poll();
+    return () => { stopped = true; controller.abort(); clearTimeout(timer); };
+  }, [jobId, step, error, entityType, qc, updateOnboarding]);
+
+  const downloadRejected = () => {
+    const content = job && rejectedCsv(csv, job);
+    if (!content) return;
+    downloadCsv(content, entityType + '-rejected.csv');
+  };
+
+  return (
+    <div className="max-w-2xl p-6">
+      {!onClose && <>
+      <h1 className="mb-2 text-xl font-semibold text-on-surface">CRM Migration Wizard</h1>
+      <p className="mb-6 text-sm text-on-surface-variant">
+        Import contacts and accounts from Salesforce, HubSpot, or CSV exports
+      </p>
+
+      </>}
+      {error && <p className="mb-3 text-error" role="alert">{error}</p>}
+      {setup.isError && (
+        <div role="alert" className="mb-4 rounded-lg border border-outline-variant p-3 text-sm">
+          Your import succeeded, but setup progress could not be saved. You do not need to import again.{' '}
+          <button className="text-primary underline" onClick={() => updateOnboarding({ steps: { import: true } })}>
+            Retry saving progress
+          </button>
+        </div>
+      )}
+      <div className="mb-8 flex flex-wrap items-center gap-2">
+        {(['source', 'upload', 'mapping', 'preview', 'importing', 'done'] as MigrationStep[]).map(
+          (s, i) => (
+            <div key={s} className="flex items-center gap-2">
+              <div
+                className={`flex h-7 w-7 items-center justify-center rounded-full text-xs font-bold ${
+                  step === s
+                    ? 'bg-primary text-white'
+                    : ['source', 'upload', 'mapping', 'preview', 'importing', 'done'].indexOf(step) >
+                        i
+                      ? 'bg-success text-white'
+                      : 'bg-surface-container-highest text-on-surface-variant'
+                }`}
+              >
+                {i + 1}
+              </div>
+              {i < 5 ? <div className="h-0.5 w-6 bg-surface-container-highest" /> : null}
+            </div>
+          )
+        )}
+      </div>
+
+      {step === 'source' ? (
+        <div>
+          <h2 className="mb-4 font-semibold text-on-surface">Choose source CRM</h2>
+          <div className="mb-4 grid sm:grid-cols-3 gap-3">
+            {([
+              { id: 'salesforce', label: 'Salesforce', desc: 'Export as CSV from reports' },
+              { id: 'hubspot', label: 'HubSpot', desc: 'Export from contacts or companies' },
+              { id: 'csv', label: 'Generic CSV', desc: 'Any spreadsheet export' },
+            ] as const).map((src) => (
+              <button
+                key={src.id}
+                type="button"
+                onClick={() => setSource(src.id)}
+                className={`rounded-xl border-2 p-4 text-start ${
+                  source === src.id ? 'border-primary bg-primary-container' : 'border-outline-variant'
+                }`}
+              >
+                <div className="text-sm font-medium text-on-surface">{src.label}</div>
+                <div className="mt-1 text-xs text-on-surface-variant">{src.desc}</div>
+              </button>
+            ))}
+          </div>
+          <div className="mb-4 flex gap-3">
+            <button
+              type="button"
+              onClick={() => setEntityType('contacts')}
+              className={`rounded-lg px-4 py-2 text-sm font-medium ${
+                entityType === 'contacts' ? 'bg-primary text-white' : 'bg-surface-container-high text-on-surface-variant'
+              }`}
+            >
+              Contacts
+            </button>
+            <button
+              type="button"
+              onClick={() => setEntityType('accounts')}
+              className={`rounded-lg px-4 py-2 text-sm font-medium ${
+                entityType === 'accounts' ? 'bg-primary text-white' : 'bg-surface-container-high text-on-surface-variant'
+              }`}
+            >
+              Accounts / Companies
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStep('upload')}
+            className="rounded-lg bg-primary px-5 py-2 text-sm font-medium text-white"
+          >
+            Next: Upload File
+          </button>
+        </div>
+      ) : null}
+
+      {((entityType === 'contacts' && (step === 'upload' || step === 'mapping')) ||
+        (entityType === 'accounts' && step === 'done' && !!job?.imported)) && <CompanyDirectory />}
+
+      {step === 'upload' ? (
+        <div>
+          <h2 className="mb-2 font-semibold text-on-surface">Upload your {entityType} CSV file</h2>
+          <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-outline-variant p-10">
+            <span className="text-sm font-medium text-on-surface-variant">Click to upload CSV</span>
+            <input aria-label="Choose CSV" type="file" accept=".csv" className="hidden" onChange={handleFileUpload} />
+          </label>
+          {!onClose && <button className="mt-3 text-primary" onClick={() => { setError(''); setStep('source'); }}>Change destination</button>}
+        </div>
+      ) : null}
+
+      {step === 'mapping' ? (
+        <div>
+          <h2 className="mb-1 font-semibold text-on-surface">Map your fields</h2>
+          <p className="mb-3 text-sm text-on-surface-variant">
+            You’ll own the imported {entityType}.
+            {entityType === 'contacts' && ' Use first and last names and the existing Nexus company ID for each contact.'}
+          </p>
+          <div className="max-h-80 space-y-2 overflow-y-auto pe-1">
+            {mappings.map((m, i) => (
+              <div key={`${m.sourceField}-${i}`} className="flex items-center gap-3">
+                <span className="flex-1 rounded border border-outline-variant bg-surface-container-low px-2 py-1.5 font-mono text-sm text-on-surface">
+                  {m.sourceField}
+                </span>
+                <select
+                  className="flex-1 rounded-lg border border-outline-variant px-3 py-1.5 text-sm"
+                  aria-label={m.sourceField} value={m.nexusField}
+                  onChange={(e) => {
+                    const next = [...mappings];
+                    next[i] = { ...m, nexusField: e.target.value };
+                    setMappings(next);
+                  }}
+                >
+                  <option value="">(Skip this column)</option>
+                  {nexusFields.map((f) => (
+                    <option key={f} value={f}>
+                      {f}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ))}
+          </div>
+          {invalid && <p className="mt-3 text-sm text-on-surface-variant">{invalid}</p>}
+          <div className="mt-4 flex gap-3">
+            <button
+              type="button"
+              onClick={() => setStep('upload')}
+              className="rounded-lg bg-surface-container-high px-4 py-2 text-sm text-on-surface"
+            >
+              Back
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(invalid)} onClick={() => setStep('preview')}
+              className="rounded-lg bg-primary px-4 py-2 text-sm text-white"
+            >
+              Preview Import
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {step === 'preview' ? (
+        <div>
+          <h2 className="mb-1 font-semibold text-on-surface">Preview {entityType} · {csv.rows.length} rows (first 3 shown)</h2>
+          <div className="mb-4 overflow-x-auto">
+            <table className="w-full overflow-hidden rounded-lg border border-outline-variant text-xs">
+              <thead className="bg-surface-container-low">
+                <tr>
+                  {mappings
+                    .filter((m) => m.nexusField)
+                    .map((m, i) => (
+                      <th key={`${m.nexusField}-${i}`} className="px-3 py-2 text-start font-medium text-on-surface-variant">
+                        {m.nexusField}
+                      </th>
+                    ))}
+                </tr>
+              </thead>
+              <tbody>
+                {previewRows.map((row, i) => (
+                  <tr key={i} className="border-t border-outline-variant">
+                    {mappings.filter((m) => m.nexusField).map((m) => (
+                      <td key={m.sourceField} className="px-3 py-2 text-on-surface">
+                        {row[m.sourceField] || '-'}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex gap-3">
+            <button
+              type="button"
+              onClick={() => { setError(''); setStep('mapping'); }}
+              className="rounded-lg bg-surface-container-high px-4 py-2 text-sm text-on-surface"
+            >
+              Edit Mapping
+            </button>
+            <button
+              type="button"
+              onClick={handleStartImport}
+              className="rounded-lg bg-success px-4 py-2 text-sm font-medium text-white"
+            >
+              Start Import
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {step === 'importing' ? (
+        <div className="py-8 text-center">
+          <h2 className="mb-3 font-semibold text-on-surface">Importing {entityType}…</h2>
+          <p>Job {jobId}</p>
+          {error && <button onClick={() => setError('')} className="text-primary underline">Retry status</button>}
+          <div className="mb-2 h-3 w-full overflow-hidden rounded-full bg-surface-container-high">
+            <div
+              className="h-full rounded-full bg-primary transition-all duration-500"
+              style={{ width: `${importProgress}%` }}
+            />
+          </div>
+          <p className="text-sm text-on-surface-variant">{importProgress}% complete</p>
+        </div>
+      ) : null}
+
+      {step === 'done' && job && (
+        <section className="space-y-4" aria-live="polite">
+          <h2 className="text-xl font-semibold">
+            {outcome === 'complete' ? 'Import complete' : outcome === 'partial' ? 'Partially imported' : 'Import failed'}
+          </h2>
+          <p>{job.imported} of {job.totalRows} {entityType} imported · {job.failed} failed</p>
+          <p className="text-xs text-on-surface-variant">Job {jobId}</p>
+          {job.errors.length > 0 && <ul className="max-h-48 overflow-auto rounded-md border border-outline-variant p-3">
+            {job.errors.map(({ row, error }, i) => <li key={i}>{row ? 'Row ' + row + ' · ' : ''}{error}</li>)}
+          </ul>}
+          {outcome !== 'complete' && (
+            <>
+              <p>Correct and upload only rejected rows to avoid duplicating accepted records.</p>
+              {job.failed > 0 && (job.errors.length === job.failed
+                ? <button onClick={downloadRejected} className="text-primary underline">Download rejected rows</button>
+                : <p>Only the first {job.errors.length} errors are available. Reconcile the file before retrying.</p>)}
+            </>
+          )}
+          <div className="flex flex-wrap gap-3">
+            {job.imported > 0 && (onClose
+              ? <button className="text-primary" onClick={onClose}>View contacts</button>
+              : <a className="text-primary" href={'/' + entityType}>View {entityType}</a>)}
+            <button className="rounded-md bg-primary px-4 py-2 text-on-primary" onClick={() => {
+              setJob(null);
+              setJobId('');
+              setFile(null);
+              setMappings([]);
+              setCsv({ headers: [], rows: [] });
+              setStep(onClose || outcome !== 'complete' ? 'upload' : 'source');
+            }}>{outcome === 'complete' ? 'Import another file' : 'Upload corrected CSV'}</button>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useDraggable } from '@dnd-kit/core';
 import { CSS } from '@dnd-kit/utilities';
-import { Check, Pencil, X } from 'lucide-react';
+import { CalendarDays, Check, Pencil, X } from 'lucide-react';
 import type { Deal } from '@nexus/shared-types';
 import { cn } from '@/lib/cn';
 import { formatCurrency } from '@/lib/format';
@@ -84,6 +84,12 @@ export function DealCard({
   const style = transform ? { transform: CSS.Translate.toString(transform) } : undefined;
   const lifted = isDragging || dndIsDragging;
 
+  const related = deal as Deal & { accountName?: string; account?: { name?: string }; ownerName?: string };
+  const account = related.accountName || related.account?.name;
+  const close = deal.expectedCloseDate?.slice(0, 10);
+  const today = new Date();
+  const localDate = new Date(today.getTime() - today.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const overdue = deal.status === 'OPEN' && close && close < localDate;
   const probability = Math.max(0, Math.min(100, deal.probability ?? 0));
 
   if (editing) {
@@ -102,7 +108,7 @@ export function DealCard({
       data-testid="deal-card"
       className={cn(
         'group relative select-none rounded-lg border border-outline-variant bg-surface p-3 shadow-card transition-all',
-        'hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-elevated focus:outline-none focus:ring-2 focus:ring-primary',
+        'hover:border-primary/60 hover:shadow-elevated focus:outline-none focus:ring-2 focus:ring-primary',
         disabled ? 'cursor-pointer' : 'cursor-grab',
         lifted && 'rotate-2 cursor-grabbing shadow-modal ring-2 ring-primary/50'
       )}
@@ -120,32 +126,40 @@ export function DealCard({
             e.stopPropagation();
             setEditing(true);
           }}
-          className="absolute end-1.5 top-1.5 z-10 rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus:opacity-100 focus:outline-none group-hover:opacity-100"
+          className="absolute end-1.5 top-1.5 z-10 rounded p-1 text-muted-foreground md:opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus:opacity-100 focus:outline-none group-hover:opacity-100"
         >
           <Pencil className="h-3.5 w-3.5" />
         </button>
       ) : null}
 
-      <div className="mb-1 flex items-start justify-between gap-2">
+      <div className="mb-1 flex items-start justify-between gap-2 pe-5">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-          <h4 className="line-clamp-2 text-sm font-medium text-foreground">{deal.name}</h4>
+          <h4 className="line-clamp-2 text-sm font-semibold text-foreground">
+            {onClick && !isDragging ? (
+              <button type="button" className="text-start hover:text-primary hover:underline"
+                onClick={(event) => { event.stopPropagation(); onClick(deal); }}>{deal.name}</button>
+            ) : deal.name}
+          </h4>
           <DataQualityBadge score={(deal as Deal & { dataQualityScore?: number | null }).dataQualityScore} />
         </div>
         <span
-          className="shrink-0 text-xs font-semibold tabular-nums text-muted-foreground"
+          className="shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground"
           title="Probability this deal closes, from its stage"
         >
           {probability}% win
         </span>
       </div>
 
-      <div className="mb-2 text-base font-semibold tabular-nums text-foreground">
-        {formatCurrency(deal.amount, deal.currency)}
+      {account && <p className="truncate text-xs text-muted-foreground">{account}</p>}
+      <div className="my-2 flex flex-wrap items-center justify-between gap-1 tabular-nums">
+        <strong className="font-semibold">{formatCurrency(deal.amount, deal.currency)}</strong>
+        {related.ownerName && <span className="truncate text-xs text-on-surface-variant">{related.ownerName}</span>}
       </div>
-
-      {deal.expectedCloseDate && (
-        <div className="text-xs text-muted-foreground">
-          Close {new Date(deal.expectedCloseDate).toLocaleDateString()}
+      {close && (
+        <div className={cn('mt-2 flex items-center gap-1.5 border-t border-outline-variant pt-2 text-xs',
+          overdue ? 'text-error' : 'text-muted-foreground')}>
+          <CalendarDays size={14} />
+          {overdue ? 'Overdue' : 'Close'} · {new Date(close + 'T00:00:00').toLocaleDateString()}
         </div>
       )}
 

@@ -89,7 +89,7 @@ export function quoteToTemplateData(q: Record<string, unknown>): QuoteData {
       description: typeof row.description === 'string' ? row.description : '',
       qty: Number(row.quantity ?? 1),
       unitPrice: String(row.unitPrice ?? '0'),
-      discount: String(row.discountPercent ?? row.discount ?? '0'),
+      discount: String(row.discountPercent ?? row.discount ?? '0') + '%',
       total: String(row.total ?? '0'),
     };
   });

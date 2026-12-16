@@ -37,13 +37,13 @@ export function KpiCard({
   return (
     <div
       className={cn(
-        'rounded-xl border border-outline-variant bg-surface p-5 shadow-card transition-shadow hover:shadow-elevated',
+        'rounded-xl border border-outline-variant bg-surface p-4 shadow-card',
         className
       )}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-xs font-medium uppercase tracking-wide text-on-surface-variant">
+          <p className="text-xs font-semibold text-on-surface-variant">
             {label}
           </p>
           <p className="mt-2 truncate text-2xl font-bold text-on-surface">
@@ -54,7 +54,7 @@ export function KpiCard({
           <div className="shrink-0">
             <Sparkline
               data={sparklineData}
-              color={positive || neutral ? '#4f46e5' : '#dc2626'}
+              color={positive || neutral ? '#165ec5' : '#dc2626'}
               width={100}
               height={32}
             />

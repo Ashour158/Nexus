@@ -19,6 +19,9 @@ import { notify } from '@/lib/toast';
  */
 
 export interface InvoiceLineItem {
+  productName?: string;
+  listPrice?: number;
+  discountAmount?: number;
   id?: string;
   productId?: string;
   description: string;
@@ -54,6 +57,7 @@ export interface Invoice {
 }
 
 export interface Payment {
+  replayed?: boolean;
   id: string;
   invoiceId: string;
   amount: string;
@@ -175,7 +179,7 @@ export function useRecordPayment() {
       qc.invalidateQueries({ queryKey: invoiceKeys.detail(id) });
       qc.invalidateQueries({ queryKey: invoiceKeys.payments(id) });
       qc.invalidateQueries({ queryKey: invoiceKeys.lists() });
-      notify.success('Payment recorded');
+      notify.success(_d.replayed ? 'Payment already recorded. No new receipt added.' : 'Payment recorded');
     },
     onError: (err) => {
       notify.error('Failed to record payment', err.message);

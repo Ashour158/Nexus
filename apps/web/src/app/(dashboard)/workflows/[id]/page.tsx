@@ -201,7 +201,8 @@ export default function WorkflowCanvasPage(): JSX.Element {
   }, [nodes]);
 
   return (
-    <main className="flex h-[calc(100vh-4rem)] flex-col">
+    <main className="flex h-[calc(100dvh-7rem)] min-h-[36rem] flex-col rounded-lg border border-outline-variant md:h-[calc(100dvh-4rem)]">
+      <h1 className="sr-only">Workflow editor</h1>
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-variant bg-surface px-4 py-3">
         <div className="flex items-center gap-3">
           <Button variant="secondary" onClick={() => router.push('/workflows')}>
@@ -212,7 +213,7 @@ export default function WorkflowCanvasPage(): JSX.Element {
               value={name}
               onChange={(e) => setName(e.target.value)}
               className="h-8 text-lg font-semibold"
-              placeholder="Workflow name"
+              aria-label="Workflow name" placeholder="Workflow name"
             />
           </div>
         </div>
@@ -227,16 +228,16 @@ export default function WorkflowCanvasPage(): JSX.Element {
         </div>
       </header>
 
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
         {/* Node palette */}
-        <aside className="w-48 overflow-y-auto border-r border-outline-variant bg-surface p-3">
+        <aside className="shrink-0 overflow-auto border-b lg:w-44 lg:border-b-0 lg:border-e border-outline-variant bg-surface p-3">
           <p className="mb-2 text-xs font-semibold uppercase text-on-surface-variant">Nodes</p>
-          <div className="space-y-1">
+          <div className="flex gap-1 lg:flex-col">
             {(['CONDITION', 'WAIT', 'ACTION', 'EMAIL', 'WEBHOOK', 'SET_FIELD', 'CREATE_ACTIVITY', 'CREATE_TASK', 'ASSIGN', 'NOTIFY', 'APPROVAL_REQUEST', 'VALIDATION_RULE', 'SLA_CHECK', 'FORK', 'JOIN', 'END'] as NodeType[]).map((type) => (
               <button
                 key={type}
                 onClick={() => addNode(type)}
-                className="w-full rounded-md border px-2 py-1.5 text-left text-xs font-medium transition hover:opacity-80"
+                className="shrink-0 whitespace-nowrap rounded-md border px-2 py-1.5 text-start lg:w-full text-xs font-medium transition hover:opacity-80"
               >
                 + {type.replace('_', ' ')}
               </button>
@@ -245,7 +246,7 @@ export default function WorkflowCanvasPage(): JSX.Element {
         </aside>
 
         {/* Canvas */}
-        <div className="relative flex-1 overflow-auto bg-surface-container-low">
+        <div className="relative min-h-0 min-w-0 flex-1 overflow-auto bg-surface-container-low">
           {workflowQuery.isLoading && !isNew ? (
             <div className="p-8">
               <Skeleton className="h-8 w-48" />
@@ -340,7 +341,7 @@ export default function WorkflowCanvasPage(): JSX.Element {
         </div>
 
         {/* Properties panel */}
-        <aside className="w-64 overflow-y-auto border-l border-outline-variant bg-surface p-3">
+        <aside className="max-h-44 shrink-0 overflow-auto border-t lg:max-h-none lg:w-60 lg:border-s lg:border-t-0 border-outline-variant bg-surface p-3">
           <p className="mb-2 text-xs font-semibold uppercase text-on-surface-variant">Properties</p>
           {selectedNode ? (
             <div className="space-y-3">

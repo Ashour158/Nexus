@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { NexusProducer } from '@nexus/kafka';
@@ -35,20 +35,19 @@ export async function registerImportRoutes(
   const service = createImportService(prisma, producer);
   const templates = createMappingTemplateService(prisma);
 
-  app.post('/api/v1/import/:module', { preHandler: requirePermission(PERMISSIONS.DATA.IMPORT) }, async (request, reply) => {
+  async function submit(request: FastifyRequest, reply: FastifyReply, crm: boolean) {
     const { module } = ModuleParams.parse(request.params);
 
-    // CRM modules are written by crm-service now. This engine published events
-    // that nothing consumed, so it reported imported=N and stored nothing.
-    // Retired rather than taught to write, so there is exactly one import path
-    // per module and no way to point a script at the one that lies.
+    // Keep CRM disabled on the legacy event-only endpoint. The explicit CRM
+    // job endpoint validates each row and waits for the CRM write to succeed.
+    if (crm) z.enum(['accounts', 'contacts']).parse(module);
     const CRM_IMPORT_REPLACEMENTS: Record<string, string> = {
       contacts: '/api/v1/contacts/bulk',
       accounts: '/api/v1/accounts/bulk',
       deals: '/api/v1/deals/import',
     };
     const replacement = CRM_IMPORT_REPLACEMENTS[module];
-    if (replacement) {
+    if (!crm && replacement) {
       return reply.code(410).send({
         success: false,
         error: {
@@ -83,9 +82,14 @@ export async function registerImportRoutes(
 
     const job = await service.createJob(user.tenantId, module, body.fileName, createdBy, fieldMap);
     const buffer = Buffer.from(body.csvBase64, 'base64');
-    void service.processJob(job.id, buffer, transforms);
+    void service.processJob(job.id, buffer, transforms, request.headers.authorization);
     return reply.code(202).send({ success: true, data: job });
-  });
+  }
+
+  app.post('/api/v1/import/:module', { preHandler: requirePermission(PERMISSIONS.DATA.IMPORT) },
+    (request, reply) => submit(request, reply, false));
+  app.post('/api/v1/import-crm/:module', { preHandler: requirePermission(PERMISSIONS.DATA.IMPORT) },
+    (request, reply) => submit(request, reply, true));
 
   app.get('/api/v1/import/jobs/:id', { preHandler: requirePermission(PERMISSIONS.DATA.IMPORT) }, async (request, reply) => {
     const { id } = JobParams.parse(request.params);

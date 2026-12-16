@@ -4,7 +4,7 @@ export default async function PublicBookingPage({ params: pendingParams }: { par
   const params = await pendingParams;
   return (
     <main className="mx-auto max-w-3xl p-6">
-      <MeetingBookingWidget repUsername={params.repUsername} />
+      <MeetingBookingWidget key={params.repUsername} repUsername={params.repUsername} />
     </main>
   );
 }

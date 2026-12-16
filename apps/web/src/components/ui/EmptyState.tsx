@@ -1,4 +1,14 @@
-import React from 'react';
+import { Inbox, CalendarDays, ShieldCheck, History, Timer, AlertTriangle, Ticket, Building2, Tag, Users, FileText, BarChart3, RefreshCw, Plug, Search, Lock, Link2, Clock, Folders, Handshake, Puzzle, Compass, Webhook } from 'lucide-react';
+
+const emptyIcons = {
+  Inbox, Timer, AlertTriangle, Ticket, Building2, Tag, Users, FileText, BarChart3, RefreshCw,
+  Plug, Search, Lock, Link2, Clock, Folders, Handshake, Puzzle, Compass, Webhook,
+  Activities: CalendarDays, AUD: History, calendar: CalendarDays, chart: BarChart3,
+  Consent: ShieldCheck, Deals: Handshake, DOC: FileText, DUP: Users, EVT: CalendarDays,
+  folder: Folders, HIST: History, market: Building2, note: FileText, order: FileText,
+  people: Users, quote: FileText, Records: Folders, table: Folders, timeline: History,
+  verified: ShieldCheck,
+};
 
 interface EmptyStateProps {
   icon?: string;
@@ -18,7 +28,7 @@ interface EmptyStateProps {
 }
 
 export function EmptyState({
-  icon = '📭',
+  icon = 'Inbox',
   title,
   description,
   cta,
@@ -29,7 +39,7 @@ export function EmptyState({
     ? 'flex flex-col items-center justify-center px-4 py-8 text-center'
     : 'flex flex-col items-center justify-center px-6 py-16 text-center';
 
-  const iconClass = compact ? 'mb-2 text-3xl' : 'mb-4 text-5xl';
+  const Icon = Object.hasOwn(emptyIcons, icon) ? emptyIcons[icon as keyof typeof emptyIcons] : Inbox;
   const titleClass = compact
     ? 'text-sm font-semibold text-on-surface'
     : 'text-base font-semibold text-on-surface';
@@ -56,7 +66,7 @@ export function EmptyState({
 
   return (
     <div className={wrapperClass}>
-      <span className={iconClass}>{icon}</span>
+      <Icon aria-hidden="true" size={compact ? 22 : 32} strokeWidth={1.6} className="mb-3 text-primary" />
       <p className={titleClass}>{title}</p>
       {description ? <p className={descClass}>{description}</p> : null}
       <div className="flex flex-wrap justify-center gap-2">

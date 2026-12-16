@@ -123,7 +123,7 @@ export default function SystemHealthPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold text-on-surface">System Status</h2>
+          <h1 className="text-2xl font-semibold text-on-surface">System Status</h1>
           {data ? (
             <p className="mt-1 flex items-center gap-2 text-sm text-on-surface-variant">
               <span className={`h-2 w-2 rounded-full ${STATUS_DOT[data.status]}`} aria-hidden />

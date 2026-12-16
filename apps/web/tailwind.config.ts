@@ -38,7 +38,7 @@ const config: Config = {
           variant: md('outline-variant'),
         },
 
-        // ---- Primary (Nexus Indigo) ----
+        // ---- Primary (Nexus forest) ----
         primary: {
           DEFAULT: md('primary'),
           dark: 'var(--color-primary-dark)',
@@ -113,27 +113,36 @@ const config: Config = {
         'text-primary': md('on-surface'),
         'text-secondary': md('on-surface-variant'),
 
-        // ---- Legacy brand ramp (now indigo) ----
+        // ---- Legacy brand ramp ----
         brand: {
-          50: '#eef2ff',
-          100: '#e0e7ff',
-          200: '#c7d2fe',
-          300: '#a5b4fc',
-          400: '#818cf8',
-          500: '#6366f1',
-          600: '#4f46e5',
-          700: '#4338ca',
-          800: '#3730a3',
-          900: '#312e81',
+          50: '#f0f8f3',
+          100: '#dbf0e5',
+          200: '#b7dfce',
+          300: '#90c8b0',
+          400: '#5ba88b',
+          500: '#388265',
+          600: '#206251',
+          700: '#1b5749',
+          800: '#163f35',
+          900: '#122f28',
         },
       },
+      fontSize: {
+        sm: ['0.875rem', '1.25rem'],
+        base: ['0.875rem', '1.375rem'],
+        lg: ['1rem', '1.5rem'],
+        xl: ['1.125rem', '1.625rem'],
+        '2xl': ['1.375rem', '1.875rem'],
+        '3xl': ['1.5rem', '2rem'],
+        '4xl': ['1.5rem', '2rem'],
+      },
       borderRadius: {
-        lg: '0.75rem',
-        xl: '1rem',
-        '2xl': '1.5rem',
+        lg: '0.3125rem',
+        xl: '0.375rem',
+        '2xl': '0.5rem',
       },
       boxShadow: {
-        card: '0 1px 3px rgb(15 23 42 / 0.06), 0 1px 2px rgb(15 23 42 / 0.04)',
+        card: '0 1px 2px rgb(23 52 44 / 0.035)',
         elevated: '0 4px 12px rgb(15 23 42 / 0.05)',
         modal: '0 12px 24px rgb(15 23 42 / 0.10)',
       },

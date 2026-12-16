@@ -14,7 +14,7 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const VARIANT_STYLES: Record<ButtonVariant, string> = {
-  primary: 'bg-primary text-on-primary shadow-sm shadow-primary/20 hover:opacity-90',
+  primary: 'bg-primary text-on-primary shadow-sm hover:opacity-90',
   secondary:
     'border border-outline-variant bg-surface text-on-surface hover:bg-surface-container-high',
   outline:
@@ -27,7 +27,7 @@ const VARIANT_STYLES: Record<ButtonVariant, string> = {
 
 const SIZE_STYLES: Record<ButtonSize, string> = {
   sm: 'h-8 px-2.5 text-xs',
-  md: 'px-3 py-2 text-sm',
+  md: 'min-h-8 px-3 py-1.5 text-sm',
   lg: 'h-10 px-4 text-base',
 };
 
@@ -55,7 +55,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         disabled={isDisabled}
         aria-busy={isLoading || undefined}
         className={cn(
-          'inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-all',
+          'inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1 focus-visible:ring-offset-surface',
           'disabled:cursor-not-allowed disabled:opacity-60',
           VARIANT_STYLES[variant],

@@ -31,7 +31,7 @@ export default function CadenceEnrollPage() {
 
   return (
     <main className="space-y-4 p-4 max-w-3xl">
-      <h1 className="text-2xl font-bold text-on-surface">Quick Enroll</h1>
+      <h1 className="text-2xl font-semibold text-on-surface">Quick Enroll</h1>
       <section className="rounded-xl border border-outline-variant bg-surface p-4 space-y-3">
         <label className="block text-sm">
           Select cadence

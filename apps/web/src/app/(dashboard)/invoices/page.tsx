@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, type JSX } from 'react';
+import Link from 'next/link';
+import { useEffect, useState, type JSX } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleDollarSign, FileSpreadsheet, Receipt, Wallet } from 'lucide-react';
 import { apiClients } from '@/lib/api-client';
@@ -21,13 +22,24 @@ import {
   CRMToolbar,
 } from '@/components/ui/crm';
 import { formatCurrency, formatDate } from '@/lib/format';
+import { useAuthStore } from '@/stores/auth.store';
+import { useConfirm } from '@/hooks/use-confirm';
 import { notify } from '@/lib/toast';
+
+const PAGE_SIZE = 25;
+
+interface CurrencyBalance {
+  currency: string;
+  collected: string;
+  outstanding: string;
+}
 
 interface Invoice {
   id: string;
   invoiceNumber: string;
   accountId: string;
-  status: 'DRAFT' | 'SENT' | 'PAID' | 'VOID' | 'OVERDUE';
+  status: 'DRAFT' | 'SENT' | 'PAID' | 'VOID' | 'OVERDUE' | 'PARTIAL' | 'UNCOLLECTIBLE';
+  paidAmount: string | null;
   subtotal: string;
   tax: string;
   total: string;
@@ -42,23 +54,32 @@ type BadgeTone = 'blue' | 'emerald' | 'amber' | 'orange' | 'rose' | 'slate';
 const STATUS_TONES: Record<string, BadgeTone> = {
   DRAFT: 'slate',
   SENT: 'blue',
+  PARTIAL: 'amber',
+  UNCOLLECTIBLE: 'rose',
   PAID: 'emerald',
   VOID: 'slate',
   OVERDUE: 'rose',
 };
 
-const STATUS_FILTERS = ['ALL', 'DRAFT', 'SENT', 'PAID', 'OVERDUE', 'VOID'] as const;
+const STATUS_FILTERS = ['ALL', 'DRAFT', 'SENT', 'PARTIAL', 'PAID', 'OVERDUE', 'UNCOLLECTIBLE', 'VOID'] as const;
 
 export default function InvoicesPage(): JSX.Element {
+  const canUpdate = useAuthStore(s => s.hasPermission('invoices:update'));
+  const { confirm, ConfirmDialog } = useConfirm();
   const qc = useQueryClient();
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
 
+  const [page, setPage] = useState(1);
+  const applyFilter = (status: string) => {
+    setPage(1);
+    setStatusFilter(status);
+  };
   const invoicesQuery = useQuery({
-    queryKey: ['invoices', statusFilter],
+    queryKey: ['invoices', 'list', 'balances', statusFilter, page],
     queryFn: () =>
-      apiClients.finance.get<{ data: Invoice[]; total: number }>(
-        `/invoices${statusFilter !== 'ALL' ? `?status=${statusFilter}` : ''}`
-      ),
+      apiClients.finance.get<{ data: Invoice[]; total: number; balances?: CurrencyBalance[] }>('/invoices', {
+        params: { status: statusFilter === 'ALL' ? undefined : statusFilter, page, limit: PAGE_SIZE },
+      }),
   });
 
   const markPaid = useMutation({
@@ -88,16 +109,21 @@ export default function InvoicesPage(): JSX.Element {
   const invoices = invoicesQuery.data?.data ?? [];
   const total = invoicesQuery.data?.total ?? 0;
 
-  const totalOutstanding = invoices
-    .filter((i) => i.status === 'SENT' || i.status === 'OVERDUE')
-    .reduce((sum, i) => sum + parseFloat(i.total), 0);
-
-  const totalPaid = invoices
-    .filter((i) => i.status === 'PAID')
-    .reduce((sum, i) => sum + parseFloat(i.total), 0);
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  useEffect(() => {
+    if (invoicesQuery.data && page > pages) setPage(pages);
+  }, [invoicesQuery.data, page, pages]);
+  const balances = invoicesQuery.data?.balances;
+  function metric(field: 'outstanding' | 'collected') {
+    if (!balances?.length) return total ? 'Unavailable' : '—';
+    return balances.map((b) => b.currency + ' ' + Number(b[field]).toLocaleString('en-US', {
+      minimumFractionDigits: 2, maximumFractionDigits: 2,
+    })).join(' · ');
+  }
 
   return (
     <CRMModuleShell className="space-y-6">
+      {ConfirmDialog}
       <CRMPageHeader
         eyebrow="Billing"
         icon={Receipt}
@@ -109,7 +135,7 @@ export default function InvoicesPage(): JSX.Element {
             <SavedViewsControl
               entityType="invoice"
               currentFilters={{ status: statusFilter }}
-              onApply={(f) => setStatusFilter(typeof f.status === 'string' ? f.status : 'ALL')}
+              onApply={(f) => applyFilter(typeof f.status === 'string' ? f.status : 'ALL')}
             />
           </>
         }
@@ -118,21 +144,21 @@ export default function InvoicesPage(): JSX.Element {
             <CRMMetricCard
               icon={Wallet}
               label="Outstanding"
-              value={formatCurrency(totalOutstanding)}
-              note="sent and overdue"
+              value={metric('outstanding')}
+              note="sent, partial and overdue"
               tone="amber"
             />
             <CRMMetricCard
               icon={CircleDollarSign}
               label="Collected"
-              value={formatCurrency(totalPaid)}
-              note="in this view"
+              value={metric('collected')}
+              note="includes partial payments"
               tone="emerald"
             />
             <CRMMetricCard
               icon={FileSpreadsheet}
               label="Total invoices"
-              value={total}
+              value={invoicesQuery.data ? total : '—'}
               note={statusFilter === 'ALL' ? 'all statuses' : `status ${statusFilter}`}
             />
           </CRMMetricGrid>
@@ -143,7 +169,7 @@ export default function InvoicesPage(): JSX.Element {
         <CRMFilterPills
           value={statusFilter}
           options={STATUS_FILTERS.map((s) => ({ value: s as string, label: s }))}
-          onChange={(value) => setStatusFilter(value)}
+          onChange={applyFilter}
         />
       </CRMToolbar>
 
@@ -184,7 +210,7 @@ export default function InvoicesPage(): JSX.Element {
               {invoices.map((inv) => (
                 <tr key={inv.id} className="hover:bg-surface-container-low">
                   <td className="px-4 py-3 font-mono text-xs font-medium text-on-surface">
-                    {inv.invoiceNumber}
+                    <Link href={`/invoices/${inv.id}`} className="text-primary hover:underline">{inv.invoiceNumber}</Link>
                   </td>
                   <td className="px-4 py-3 font-mono text-[11px] text-on-surface-variant">
                     {inv.accountId.slice(0, 10)}…
@@ -193,7 +219,12 @@ export default function InvoicesPage(): JSX.Element {
                     <CRMStatusBadge tone={STATUS_TONES[inv.status] ?? 'slate'}>{inv.status}</CRMStatusBadge>
                   </td>
                   <td className="px-4 py-3 font-semibold text-on-surface">
-                    {formatCurrency(parseFloat(inv.total), inv.currency)}
+                    {formatCurrency(inv.total, inv.currency)}
+                    {inv.status === 'PARTIAL' && (
+                      <p className="text-xs font-normal text-on-surface-variant">
+                        {formatCurrency(Number(inv.total) - Number(inv.paidAmount ?? 0), inv.currency)} due
+                      </p>
+                    )}
                   </td>
                   <td className={`px-4 py-3 text-sm ${inv.status === 'OVERDUE' ? 'font-semibold text-error' : 'text-on-surface-variant'}`}>
                     {inv.dueDate ? formatDate(inv.dueDate) : '—'}
@@ -201,7 +232,7 @@ export default function InvoicesPage(): JSX.Element {
                   <td className="px-4 py-3 text-on-surface-variant">{formatDate(inv.createdAt)}</td>
                   <td className="px-4 py-3 text-end">
                     <div className="inline-flex gap-1">
-                      {inv.status === 'DRAFT' && (
+                      {canUpdate && inv.status === 'DRAFT' && (
                         <Button
                           variant="secondary"
                           onClick={() => sendInvoice.mutate(inv.id)}
@@ -210,10 +241,18 @@ export default function InvoicesPage(): JSX.Element {
                           Send
                         </Button>
                       )}
-                      {(inv.status === 'SENT' || inv.status === 'OVERDUE') && (
+                      {canUpdate && ['SENT', 'OVERDUE', 'PARTIAL'].includes(inv.status) && (
                         <Button
                           variant="primary"
-                          onClick={() => markPaid.mutate(inv.id)}
+                          onClick={async () => {
+                            const remaining = formatCurrency(Number(inv.total) - Number(inv.paidAmount ?? 0), inv.currency);
+                            if (await confirm({
+                              message: 'Record a receipt of ' + remaining + ' for ' + inv.invoiceNumber + '?',
+                              title: 'Mark Paid', confirmLabel: 'Record receipt', danger: false,
+                            })) {
+                              markPaid.mutate(inv.id);
+                            }
+                          }}
                           disabled={markPaid.isPending}
                         >
                           Mark Paid
@@ -227,6 +266,15 @@ export default function InvoicesPage(): JSX.Element {
           </table>
         )}
       </CRMTableShell>
+      {pages > 1 && (
+        <nav aria-label="Invoice pages" className="flex items-center justify-between gap-2 text-sm">
+          <span>Page {page} of {pages}</span>
+          <div className="flex gap-2">
+            <Button variant="secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</Button>
+            <Button variant="secondary" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</Button>
+          </div>
+        </nav>
+      )}
     </CRMModuleShell>
   );
 }

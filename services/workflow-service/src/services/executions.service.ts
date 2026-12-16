@@ -161,16 +161,17 @@ export function createExecutionsService(prisma: WorkflowPrisma, producer: NexusP
       return step?.executionId ?? null;
     },
 
-    async listExecutions(tenantId: string, page: number, limit: number) {
+    async listExecutions(tenantId: string, page: number, limit: number, workflowId?: string) {
+      const where = workflowId ? { tenantId, workflowId } : { tenantId };
       const p = Math.max(1, page);
       const l = Math.min(100, Math.max(1, limit));
       const skip = (p - 1) * l;
       // Callback form: on the tenant-scoped client an array of delegate calls
       // commits each element before the batch is rejected (A10).
       const [total, data] = await prisma.$transaction(async (tx) => {
-        const total = await tx.workflowExecution.count({ where: { tenantId } });
+        const total = await tx.workflowExecution.count({ where });
         const data = await tx.workflowExecution.findMany({
-          where: { tenantId },
+          where,
           skip,
           take: l,
           orderBy: { startedAt: 'desc' },

@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState, type ReactElement } from 'react';
+import { Plus } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCreateLead } from '@/hooks/use-leads';
 import { useCreateContact } from '@/hooks/use-contacts';
@@ -22,33 +23,43 @@ export function QuickCreateFab(): ReactElement {
   const createAccount = useCreateAccount();
   const createDeal = useCreateDeal();
 
+  const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!modal) return;
+    if (!open && !modal) return;
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') setModal(null);
+      if (e.key === 'Escape') {
+        setModal(null);
+        setOpen(false);
+      }
+    }
+    function dismiss(e: MouseEvent) {
+      if (!menu.current?.contains(e.target as Node)) setOpen(false);
     }
     document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [modal]);
+    document.addEventListener('mousedown', dismiss);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', dismiss);
+    };
+  }, [open, modal]);
 
   return (
     <>
-      <div className="fixed bottom-6 end-6 z-40">
-        {open ? (
-          <div className="mb-2 flex flex-col items-end gap-2">
-            <FabItem label="Lead" onClick={() => setModal('lead')} />
-            <FabItem label="Contact" onClick={() => setModal('contact')} />
-            <FabItem label="Account" onClick={() => setModal('account')} />
-            <FabItem label="Deal" onClick={() => setModal('deal')} />
-          </div>
-        ) : null}
-        <button
-          type="button"
-          onClick={() => setOpen((s) => !s)}
-          className="h-12 w-12 rounded-full bg-primary text-2xl text-on-primary shadow-modal"
-        >
-          +
+      <div className="relative shrink-0" ref={menu}>
+        <button type="button" onClick={() => setOpen((v) => !v)} aria-label="New record" title="New record"
+          aria-expanded={open} className="grid h-8 w-8 place-items-center rounded-lg bg-primary text-on-primary">
+          <Plus size={18} />
         </button>
+        {open && (
+          <div className="absolute end-0 top-full z-50 mt-2 w-40 rounded-xl border border-outline-variant bg-surface p-1 shadow-modal max-md:fixed max-md:inset-x-2 max-md:top-12 max-md:w-auto">
+            {(['lead', 'contact', 'account', 'deal'] as const).map((type) => (
+              <button type="button" key={type} className="block w-full rounded px-3 py-2 text-start text-sm hover:bg-surface-container"
+                onClick={() => { setOpen(false); setModal(type); }}>
+                New {type}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {modal === 'lead' ? (
@@ -152,18 +163,6 @@ export function QuickCreateFab(): ReactElement {
         }} includeRefs />
       ) : null}
     </>
-  );
-}
-
-function FabItem({ label, onClick }: { label: string; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="rounded-full border border-outline-variant bg-surface px-3 py-1 text-sm shadow"
-    >
-      + {label}
-    </button>
   );
 }
 

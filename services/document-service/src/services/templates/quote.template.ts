@@ -79,6 +79,7 @@ export function renderQuoteHtml(quote: QuoteData): string {
     <div class="meta">
       <div><strong>Quote #:</strong> ${esc(quote.quoteNumber)}</div>
       <div><strong>Date:</strong> ${new Date().toISOString().slice(0, 10)}</div>
+      <div><strong>Currency:</strong> ${esc(quote.currency)}</div>
       <div><strong>Valid Until:</strong> ${esc(quote.validUntil ?? '-')}</div>
     </div>
   </div>
@@ -91,14 +92,14 @@ export function renderQuoteHtml(quote: QuoteData): string {
     <h3>${esc(quote.name)}</h3>
     <table>
       <thead>
-        <tr><th>Item</th><th>Description</th><th>Qty</th><th>Unit Price</th><th>Discount</th><th>Total</th></tr>
+        <tr><th>Item</th><th>Description</th><th>Qty</th><th>Net unit price</th><th>Discount</th><th>Net line total</th></tr>
       </thead>
       <tbody>
         ${lines}
       </tbody>
     </table>
     <table class="summary">
-      <tr><td>Subtotal</td><td class="num">${esc(quote.subtotal)}</td></tr>
+      <tr><td>Gross subtotal</td><td class="num">${esc(quote.subtotal)}</td></tr>
       <tr><td>Discount</td><td class="num">${esc(quote.discountAmount)}</td></tr>
       <tr><td>Tax</td><td class="num">${esc(quote.taxAmount)}</td></tr>
       <tr class="total"><td>Total</td><td class="num">${esc(quote.total)}</td></tr>

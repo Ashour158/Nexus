@@ -91,7 +91,7 @@ export function EditableCell({
   return (
     <span
       onDoubleClick={startEdit}
-      className={cn('cursor-text rounded px-1 py-0.5 hover:bg-surface-container-low', className)}
+      className={cn('inline-block max-w-full cursor-text rounded px-1 py-0.5 hover:bg-surface-container-low', className)}
       title="Double-click to edit"
     >
       {children}
@@ -187,7 +187,7 @@ export function EditableSelectCell<T extends string>({
   return (
     <span
       onDoubleClick={startEdit}
-      className={cn('cursor-text rounded px-1 py-0.5 hover:bg-surface-container-low', className)}
+      className={cn('inline-block max-w-full cursor-text rounded px-1 py-0.5 hover:bg-surface-container-low', className)}
       title="Double-click to edit"
     >
       {children}

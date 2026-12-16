@@ -335,7 +335,13 @@ export async function registerActivitiesRoutes(
         { preHandler: requirePermission(PERMISSIONS.ACTIVITIES.UPDATE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
-          const parsed = CompleteActivitySchema.safeParse(request.body);
+          const parsed = CompleteActivitySchema.extend({
+            followUp: z.object({
+              requestId: z.string().uuid(),
+              subject: z.string().trim().min(1).max(200),
+              dueDate: z.string().datetime(),
+            }).optional(),
+          }).safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
@@ -344,10 +350,15 @@ export async function registerActivitiesRoutes(
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }
+          if (parsed.data.followUp) {
+            await requirePermission(PERMISSIONS.ACTIVITIES.CREATE)(request, reply);
+            if (reply.sent) return;
+          }
           const row = await activities.completeActivity(
             jwt.tenantId,
             id,
-            parsed.data.outcome
+            parsed.data.outcome,
+            parsed.data.followUp
           );
           return reply.send({ success: true, data: row });
         }

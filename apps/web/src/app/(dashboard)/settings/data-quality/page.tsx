@@ -29,7 +29,7 @@ export default function DataQualityPage() {
     <div className="space-y-5 px-6 pb-8">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-on-surface">Data Quality</h1>
+          <h1 className="text-2xl font-semibold tracking-tight text-on-surface">Data Quality</h1>
           <p className="mt-1 max-w-2xl text-sm text-on-surface-variant">
             Health of your CRM records — completeness, quality scoring, and duplicate exposure.
           </p>
@@ -65,7 +65,7 @@ export default function DataQualityPage() {
       ) : !summary ? (
         <div className="rounded-lg border border-outline-variant bg-surface">
           <EmptyState
-            icon="📊"
+            icon="BarChart3"
             title="No data-quality summary available"
             description="Data-quality metrics will appear here once the service is reporting for this entity."
           />

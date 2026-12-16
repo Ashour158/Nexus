@@ -2,6 +2,7 @@
 
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
+import { CompanyMark } from '@/components/deals/record-marks';
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Building2, List, Map as MapIcon, Search, ShieldCheck, TrendingUp, Users } from 'lucide-react';
 import type { Account } from '@nexus/shared-types';
@@ -22,7 +23,7 @@ import { XIcon } from '@/components/ui/icons';
 import { TableSkeleton } from '@/components/ui/skeleton';
 import { ColumnChooser, useColumnVisibility } from '@/components/ui/column-chooser';
 import {
-  CRMCard,
+  CRMModuleShell,
   CRMEmptyState,
   CRMErrorState,
   CRMMetricCard,
@@ -171,12 +172,11 @@ export default function AccountsPage(): ReactElement {
   }
 
   return (
-    <div className="space-y-5">
+    <CRMModuleShell>
       <CRMPageHeader
-        eyebrow="Customer foundation"
         icon={Building2}
-        title="Accounts command center"
-        description="Govern companies, billing and shipping profiles, account health, ownership, contacts, territories, and customer hierarchy from one operating view."
+        title="Companies"
+        description="Review account health, ownership and annual revenue."
         actions={
           <>
             <ExportButton module="accounts" />
@@ -193,7 +193,7 @@ export default function AccountsPage(): ReactElement {
             />
             <Link
               href="/accounts/duplicates"
-              className="inline-flex h-11 items-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface transition hover:bg-surface-container-low"
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface transition hover:bg-surface-container-low"
             >
               Duplicates
             </Link>
@@ -226,8 +226,8 @@ export default function AccountsPage(): ReactElement {
         />
       </CRMToolbar>
 
-      <CRMCard>
-        <div className="grid gap-3 lg:grid-cols-[minmax(260px,1.5fr)_repeat(3,minmax(160px,1fr))]">
+      <section aria-label="Company filters">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(230px,1.5fr)_repeat(3,minmax(140px,1fr))]">
         <label className="relative block">
           <span className="sr-only">Search accounts</span>
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
@@ -291,7 +291,7 @@ export default function AccountsPage(): ReactElement {
           ))}
         </select>
         </div>
-      </CRMCard>
+      </section>
 
       {isLoading ? (
         <CRMTableShell>
@@ -311,7 +311,7 @@ export default function AccountsPage(): ReactElement {
             action={
               <Link
                 href="/accounts/new"
-                className="inline-flex h-11 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition hover:opacity-90"
+                className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition hover:opacity-90"
               >
                 Add Account
               </Link>
@@ -382,10 +382,10 @@ export default function AccountsPage(): ReactElement {
                       <EditableCell value={a.name} onSave={(v) => updateAccount.mutate({ id: a.id, data: { name: v } })} disabled={!canUpdate}>
                         <Link
                           href={`/accounts/${a.id}`}
-                          className="text-brand-700 hover:underline"
+                          className="inline-flex items-center gap-2.5 font-semibold text-on-surface hover:underline"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          {a.name}
+                          <CompanyMark name={a.name} />{a.name}
                         </Link>
                       </EditableCell>
                     </td>
@@ -424,7 +424,7 @@ export default function AccountsPage(): ReactElement {
                         onSave={(v) => updateAccount.mutate({ id: a.id, data: { tier: v } })}
                         disabled={!canUpdate}
                       >
-                        <CRMStatusBadge tone={tierTone(a.tier)}>{a.tier}</CRMStatusBadge>
+                        <CRMStatusBadge tone={tierTone(a.tier)}>{a.tier || '—'}</CRMStatusBadge>
                       </EditableSelectCell>
                     </td>
                   ) : null}
@@ -453,7 +453,7 @@ export default function AccountsPage(): ReactElement {
                         onSave={(v) => updateAccount.mutate({ id: a.id, data: { status: v } })}
                         disabled={!canUpdate}
                       >
-                        <CRMStatusBadge tone={statusTone(a.status)}>{a.status}</CRMStatusBadge>
+                        <CRMStatusBadge tone={statusTone(a.status)}>{a.status || '—'}</CRMStatusBadge>
                       </EditableSelectCell>
                     </td>
                   ) : null}
@@ -599,7 +599,7 @@ export default function AccountsPage(): ReactElement {
         queryKey={[...accountKeys.lists()]}
         ownerOptions={(users.data?.data ?? []).map((u) => ({ id: u.id, name: `${u.firstName} ${u.lastName}` }))}
       />
-    </div>
+    </CRMModuleShell>
   );
 }
 

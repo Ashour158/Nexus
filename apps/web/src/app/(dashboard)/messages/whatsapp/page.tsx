@@ -1,8 +1,9 @@
 'use client';
 
+import { sendMessageRequest } from '@/lib/send-message';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { MessageSquare, Phone, Search, Send } from 'lucide-react';
+import { ArrowLeft, MessageSquare, Phone, Search, Send } from 'lucide-react';
 import type { Contact } from '@nexus/shared-types';
 import { useAuthStore } from '@/stores/auth.store';
 
@@ -50,7 +51,8 @@ function mapThreadMessages(raw: unknown[]): ThreadMsg[] {
 
 export default function WhatsAppInboxPage(): JSX.Element {
   const [selectedContactId, setSelectedContactId] = useState<string | null>(null);
-  const [draft, setDraft] = useState('');
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const draft = selectedContactId ? drafts[selectedContactId] ?? '' : '';
   const [search, setSearch] = useState('');
   const headers = useHeaders();
   const qc = useQueryClient();
@@ -81,26 +83,17 @@ export default function WhatsAppInboxPage(): JSX.Element {
   });
 
   const sendMessage = useMutation({
-    mutationFn: async (text: string) => {
-      const contact = contactsQuery.data?.find((c) => c.id === selectedContactId);
-      if (!contact) throw new Error('No contact selected');
-      const to = phoneOf(contact);
-      if (!to) throw new Error('Contact has no phone');
-      const res = await fetch('/api/comm/whatsapp/send', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          to,
-          type: 'text',
-          text,
-          contactId: contact.id,
-        }),
-      });
-      return res.json();
+    retry: false,
+    mutationFn: async ({ id, text }: { id: string; text: string }) => {
+      const contact = contactsQuery.data?.find((c) => c.id === id);
+      if (!contact || !phoneOf(contact)) throw new Error('Check the recipient’s phone number.');
+      return sendMessageRequest('/api/comm/whatsapp/send', {
+        to: phoneOf(contact), type: 'text', text, contactId: id,
+      }, headers);
     },
-    onSuccess: () => {
-      setDraft('');
-      void qc.invalidateQueries({ queryKey: ['whatsapp-thread', selectedContactId] });
+    onSuccess: (_, sent) => {
+      setDrafts((prev) => ({ ...prev, [sent.id]: '' }));
+      void qc.invalidateQueries({ queryKey: ['whatsapp-thread', sent.id] });
     },
   });
 
@@ -115,7 +108,7 @@ export default function WhatsAppInboxPage(): JSX.Element {
 
   return (
     <div className="flex h-[calc(100vh-4rem)] overflow-hidden rounded-xl border border-outline-variant bg-surface">
-      <div className="flex w-80 flex-col border-e border-outline-variant">
+      <div className={`w-full flex-col border-e border-outline-variant md:w-64 xl:w-80 ${selectedContactId ? "hidden md:flex" : "flex"}`}>
         <div className="border-b border-outline-variant p-4">
           <h1 className="flex items-center gap-2 text-lg font-semibold">
             <MessageSquare className="h-5 w-5 text-success" />
@@ -165,7 +158,7 @@ export default function WhatsAppInboxPage(): JSX.Element {
         </div>
       </div>
 
-      <div className="flex flex-1 flex-col">
+      <div className={`min-w-0 flex-1 flex-col ${selectedContactId ? "flex" : "hidden md:flex"}`}>
         {!selectedContactId ? (
           <div className="flex flex-1 items-center justify-center text-on-surface-variant">
             <div className="text-center">
@@ -175,7 +168,8 @@ export default function WhatsAppInboxPage(): JSX.Element {
           </div>
         ) : (
           <>
-            <div className="flex items-center gap-3 border-b border-outline-variant bg-surface px-5 py-3">
+            <div className="flex items-center gap-3 border-b border-outline-variant bg-surface px-3 py-3">
+              <button type="button" className="p-2 md:hidden" aria-label="All conversations" onClick={() => setSelectedContactId(null)}><ArrowLeft className="h-4 w-4 rtl:rotate-180" /></button>
               <div className="flex h-9 w-9 items-center justify-center rounded-full bg-success-container text-sm font-semibold text-success">
                 {selected ? contactDisplayName(selected)[0]?.toUpperCase() : '?'}
               </div>
@@ -218,18 +212,20 @@ export default function WhatsAppInboxPage(): JSX.Element {
             </div>
 
             <div className="border-t border-outline-variant bg-surface p-4">
+              {sendMessage.variables?.id === selectedContactId && sendMessage.error && <p role="alert" className="px-4 pt-3 text-sm text-error">{sendMessage.error.message}</p>}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (draft.trim()) sendMessage.mutate(draft.trim());
+                  if (selectedContactId && draft.trim() && !sendMessage.isPending) sendMessage.mutate({ id: selectedContactId, text: draft.trim() });
                 }}
                 className="flex gap-2"
               >
                 <input
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
+                  disabled={sendMessage.isPending}
+                  onChange={(e) => { const value = e.target.value; if (selectedContactId) setDrafts((prev) => ({ ...prev, [selectedContactId]: value })); }}
                   placeholder="Type a message…"
-                  className="flex-1 rounded-full border border-outline-variant px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-success"
+                  className="min-w-0 flex-1 rounded-full border border-outline-variant px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-success"
                 />
                 <button
                   type="submit"

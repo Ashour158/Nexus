@@ -97,7 +97,7 @@ export default function CommandCenterPage() {
     <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="flex items-center gap-2 text-2xl font-bold text-on-surface">
+          <h1 className="flex items-center gap-2 text-2xl font-semibold text-on-surface">
             <Compass className="h-6 w-6 text-brand-600" /> Command Center
           </h1>
           <p className="mt-1 text-sm text-on-surface-variant">
@@ -110,7 +110,7 @@ export default function CommandCenterPage() {
       {isLoading ? (
         <TableSkeleton rows={4} cols={4} />
       ) : !journeys || journeys.length === 0 ? (
-        <EmptyState icon="🧭" title="No journeys yet" description="Create a journey to automate a lifecycle." cta={{ label: 'New journey', onClick: () => setOpen(true) }} />
+        <EmptyState icon="Compass" title="No journeys yet" description="Create a journey to automate a lifecycle." cta={{ label: 'New journey', onClick: () => setOpen(true) }} />
       ) : (
         <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface">
           <table className="w-full text-sm">

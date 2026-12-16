@@ -1,5 +1,6 @@
 import type { NexusProducer } from '@nexus/kafka';
 import type { DataPrisma } from '../prisma.js';
+import { createCrmRow } from './import-crm.js';
 import { parseCsv } from '../lib/csv.js';
 import { applyTransform, getModuleConfig, validateRow } from '../lib/import-modules.js';
 
@@ -40,13 +41,13 @@ export function createImportService(prisma: DataPrisma, producer?: NexusProducer
 
     /**
      * Parse the uploaded CSV, apply the column→field mapping, validate each
-     * row, and emit a create event per valid row via the Kafka producer.
+     * row, and persist contacts/accounts through the CRM create API.
      *
      * Fail-open: a bad row is recorded in the per-row error report and skipped;
      * it never fails the whole job. Any unexpected error marks the job FAILED
      * but is caught so the request/service never crashes.
      */
-    async processJob(jobId: string, csvBuffer: Buffer, transforms?: TransformMap) {
+    async processJob(jobId: string, csvBuffer: Buffer, transforms?: TransformMap, authorization?: string) {
       try {
         const job = await prisma.importJob.findUnique({ where: { id: jobId } });
         if (!job) return null;
@@ -84,8 +85,11 @@ export function createImportService(prisma: DataPrisma, producer?: NexusProducer
         let failed = 0;
         const errors: RowError[] = [];
 
-        for (let start = 0; start < parsed.rows.length; start += CHUNK_SIZE) {
-          const chunk = parsed.rows.slice(start, start + CHUNK_SIZE);
+        const crm = job.module === 'contacts' || job.module === 'accounts';
+        const seen = new Set<string>();
+        const chunkSize = crm ? 5 : CHUNK_SIZE;
+        for (let start = 0; start < parsed.rows.length; start += chunkSize) {
+          const chunk = parsed.rows.slice(start, start + chunkSize);
 
           await Promise.all(
             chunk.map(async (row, offset) => {
@@ -122,8 +126,9 @@ export function createImportService(prisma: DataPrisma, producer?: NexusProducer
                   return;
                 }
 
-                // Emit a create event for downstream services to persist.
-                if (producer) {
+                if (crm) {
+                  await createCrmRow(job, result.value, authorization, seen);
+                } else if (producer) {
                   await producer
                     .publish(config.topic, {
                       type: config.eventType,
@@ -162,7 +167,7 @@ export function createImportService(prisma: DataPrisma, producer?: NexusProducer
             .catch(() => undefined);
         }
 
-        const status = failed > 0 && imported === 0 ? 'FAILED' : 'COMPLETED';
+        const status = imported === 0 ? 'FAILED' : 'COMPLETED';
         await prisma.importJob.update({
           where: { id: jobId },
           data: {

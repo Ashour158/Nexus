@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { putImportJob } from '@/lib/server/import-jobs';
 
-const DATA_SERVICE = process.env.DATA_SERVICE_URL || 'http://localhost:3015';
-const CRM_SERVICE = process.env.CRM_SERVICE_URL || 'http://localhost:3001';
+import { serviceApiBase } from '@/lib/server/service-url';
+import { mappingError } from '@/lib/migration';
+
+const DATA_SERVICE = serviceApiBase(process.env.DATA_SERVICE_URL, 'http://localhost:3015');
+const CRM_SERVICE = serviceApiBase(process.env.CRM_SERVICE_URL, 'http://localhost:3001');
 
 /** Modules this route writes itself, through crm-service. */
 const CRM_MODULES = new Set(['contacts', 'accounts', 'deals']);
@@ -59,9 +62,10 @@ function readMapping(formData: FormData): Record<string, string> {
   const mappings = formData.get('mappings');
   if (typeof mappings === 'string' && mappings.trim()) {
     try {
-      const parsed = JSON.parse(mappings) as Array<{ csvColumn?: string; nexusField?: string }>;
+      const parsed = JSON.parse(mappings) as Array<{ sourceField?: string; csvColumn?: string; nexusField?: string }>;
       return parsed.reduce<Record<string, string>>((acc, entry) => {
-        if (entry?.csvColumn && entry?.nexusField) acc[entry.csvColumn] = entry.nexusField;
+        const column = entry?.sourceField ?? entry?.csvColumn;
+        if (column && entry?.nexusField) acc[column] = entry.nexusField;
         return acc;
       }, {});
     } catch {
@@ -79,16 +83,27 @@ export async function POST(req: NextRequest) {
   const moduleField = formData.get('module') ?? formData.get('entityType');
   const targetModule = typeof moduleField === 'string' && moduleField ? moduleField : 'contacts';
 
-  if (!(file instanceof File)) {
+  if (!file || typeof file === 'string' || !file.size) {
     return NextResponse.json({ error: 'file is required' }, { status: 400 });
   }
 
   const mapping = readMapping(formData);
+  // Explicit, mapped wizard jobs run asynchronously and post validated records
+  // to CRM. Older module-based forms retain the synchronous CRM bulk contract.
+  const wizard = formData.has('entityType') && !formData.has('module') &&
+    (targetModule === 'accounts' || targetModule === 'contacts');
+  if (wizard) {
+    const fields = Object.values(mapping ?? {});
+    const error = mappingError(targetModule, fields);
+    if (error || fields.some(field => !field)) {
+      return NextResponse.json({ error: error || 'Invalid destination field.' }, { status: 400 });
+    }
+  }
   const buffer = Buffer.from(await file.arrayBuffer());
 
-  if (!CRM_MODULES.has(targetModule)) {
+  if (wizard || !CRM_MODULES.has(targetModule)) {
     // Everything else keeps using the data-service job engine.
-    const res = await fetch(`${DATA_SERVICE}/api/v1/import/${targetModule}`, {
+    const res = await fetch(`${DATA_SERVICE}/${wizard ? 'import-crm' : 'import'}/${encodeURIComponent(targetModule)}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -101,8 +116,12 @@ export async function POST(req: NextRequest) {
         fieldMap: mapping,
       }),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => null);
     const jobId = data?.data?.id as string | undefined;
+    if (!res.ok || !jobId) {
+      const reason = data?.error?.message || (typeof data?.error === 'string' && data.error);
+      return NextResponse.json({ error: reason || 'The import could not be confirmed.' }, { status: res.ok ? 502 : res.status });
+    }
     return NextResponse.json({ jobId, data }, { status: res.status });
   }
 
@@ -130,12 +149,12 @@ export async function POST(req: NextRequest) {
   const startedAt = new Date().toISOString();
   const upstream =
     targetModule === 'deals'
-      ? await fetch(`${CRM_SERVICE}/api/v1/deals/import`, {
+      ? await fetch(`${CRM_SERVICE}/deals/import`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', authorization },
           body: JSON.stringify({ rows }),
         })
-      : await fetch(`${CRM_SERVICE}/api/v1/${targetModule}/bulk`, {
+      : await fetch(`${CRM_SERVICE}/${targetModule}/bulk`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', authorization },
           body: JSON.stringify({ [targetModule]: rows }),

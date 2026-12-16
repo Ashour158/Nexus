@@ -1,5 +1,6 @@
 'use client';
 
+import { RecordTab } from '@/components/layout/record-tabs';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useRef, useState, type ReactNode, type RefObject } from 'react';
@@ -88,6 +89,21 @@ interface HierarchyResponse extends HierarchyNode {
 }
 
 export default function AccountDetailPage() {
+  const canRead = useAuthStore((s) => s.hasPermission('accounts:read'));
+  if (!canRead) {
+    return (
+      <div className="px-6 py-8">
+        <div className="rounded-lg border border-warning/30 bg-warning-container p-6 text-sm text-on-warning-container">
+          You do not have permission to view accounts.
+        </div>
+      </div>
+    );
+  }
+
+  return <AccountDetailPageContent />;
+}
+
+function AccountDetailPageContent() {
   const params = useParams();
   const router = useRouter();
   const accountId = params.id as string;
@@ -95,10 +111,7 @@ export default function AccountDetailPage() {
   const [editOpen, setEditOpen] = useState(false);
   const documentInputRef = useRef<HTMLInputElement>(null);
   const queryClient = useQueryClient();
-  const hasPermission = useAuthStore((s) => s.hasPermission);
-  const isDevPreview = process.env.NODE_ENV === 'development' && process.env.NEXT_PUBLIC_DEV_AUTH_BYPASS !== 'false';
-  const canRead = hasPermission('accounts:read') || isDevPreview;
-  const canUpdate = hasPermission('accounts:update') || isDevPreview;
+  const canUpdate = useAuthStore((s) => s.hasPermission('accounts:update'));
   const accountQuery = useAccount(accountId);
   const contactsQuery = useAccountContacts(accountId);
   const dealsQuery = useAccountDeals(accountId);
@@ -160,16 +173,6 @@ export default function AccountDetailPage() {
   const account = accountQuery.data;
   const health = healthQuery.data;
 
-  if (!canRead) {
-    return (
-      <div className="px-6 py-8">
-        <div className="rounded-lg border border-warning/30 bg-warning-container p-6 text-sm text-on-warning-container">
-          You do not have permission to view accounts.
-        </div>
-      </div>
-    );
-  }
-
   if (accountQuery.isLoading) {
     return (
       <div className="space-y-4 px-6 py-8">
@@ -215,9 +218,9 @@ export default function AccountDetailPage() {
   ];
 
   return (
-    <div className="space-y-6 bg-surface-container-low px-4 py-6 sm:px-6">
+    <div className="space-y-3">
       <section className="overflow-hidden rounded-2xl border border-outline-variant bg-surface shadow-sm">
-        <div className="border-b border-outline-variant px-6 py-5">
+        <div className="border-b border-outline-variant px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <button
               type="button"
@@ -269,7 +272,8 @@ export default function AccountDetailPage() {
           <aside className="space-y-4">
             <div className="rounded-xl border border-outline-variant bg-surface p-5">
               <p className="font-mono text-xs font-bold uppercase tracking-wider text-primary">{account.code ?? account.id}</p>
-              <h1 className="mt-2 text-2xl font-bold text-on-surface">{account.name}</h1>
+              <RecordTab title={account.name} />
+              <h1 className="mt-2 text-2xl font-semibold text-on-surface">{account.name}</h1>
               <p className="mt-1 text-sm text-on-surface-variant">{account.legalName ?? account.tradeName ?? 'Legal name not captured'}</p>
               <div className="mt-4 flex flex-wrap gap-2">
                 <Badge>{account.type}</Badge>
@@ -518,7 +522,7 @@ function HealthBlock({ health, fallbackScore }: { health: AccountHealthInsight |
   return (
     <div className="space-y-3">
       <div className="flex items-end justify-between">
-        <span className="text-3xl font-bold text-on-surface">{score}</span>
+        <span className="text-2xl font-semibold text-on-surface">{score}</span>
         <span className="text-xs font-bold uppercase tracking-wider text-on-surface-variant">{health?.status ?? 'UNKNOWN'}</span>
       </div>
       <div className="h-2 overflow-hidden rounded-full bg-surface-container-high">
@@ -576,7 +580,7 @@ function CommercialTab({ rows, isLoading, empty, icon }: { rows: Record<string, 
 function ContactsTab({ data, isLoading }: { data: PaginatedResult<Contact> | undefined; isLoading: boolean }) {
   if (isLoading) return <Skeleton className="h-48" />;
   const contacts = data?.data ?? [];
-  if (contacts.length === 0) return <EmptyState icon="👥" title="No contacts" description="No contacts linked to this account." />;
+  if (contacts.length === 0) return <EmptyState icon="Users" title="No contacts" description="No contacts linked to this account." />;
   return (
     <div className="grid gap-3 lg:grid-cols-2">
       {contacts.map((contact) => (
@@ -592,7 +596,7 @@ function ContactsTab({ data, isLoading }: { data: PaginatedResult<Contact> | und
 function DealsTab({ data, isLoading }: { data: PaginatedResult<Deal> | undefined; isLoading: boolean }) {
   if (isLoading) return <Skeleton className="h-48" />;
   const deals = data?.data ?? [];
-  if (deals.length === 0) return <EmptyState icon="🤝" title="No deals" description="No deals linked to this account." />;
+  if (deals.length === 0) return <EmptyState icon="Handshake" title="No deals" description="No deals linked to this account." />;
   return (
     <div className="grid gap-3 lg:grid-cols-2">
       {deals.map((deal) => (
@@ -624,7 +628,7 @@ function TimelineTab({
   }
   const events = data?.data ?? [];
   if (events.length === 0) {
-    return <EmptyState icon="🕑" title="No timeline events" description="Activities and notes for this account will appear here." />;
+    return <EmptyState icon="Clock" title="No timeline events" description="Activities and notes for this account will appear here." />;
   }
   return (
     <div className="space-y-3">
@@ -645,7 +649,7 @@ function TimelineTab({
 function HierarchyTab({ data, isLoading, currency }: { data: HierarchyResponse | undefined; isLoading: boolean; currency?: string | null }) {
   if (isLoading) return <Skeleton className="h-48" />;
   const root = data;
-  if (!root) return <EmptyState icon="🏢" title="No hierarchy" description="This account has no parent or child accounts." />;
+  if (!root) return <EmptyState icon="Building2" title="No hierarchy" description="This account has no parent or child accounts." />;
   const rollup = root.rollup;
   return (
     <div className="space-y-6">

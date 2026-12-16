@@ -4,7 +4,7 @@ import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, ValidationError, requirePermission } from '@nexus/service-utils';
 import type { WorkflowPrisma } from '../prisma.js';
 import { createWorkflowsService } from '../services/workflows.service.js';
-import { createExecutionsService } from '../services/executions.service.js';
+import { simulateWorkflow } from '../engine/simulate.js';
 import type { NexusProducer } from '@nexus/kafka';
 
 const IdParamSchema = z.object({ id: z.string().cuid() });
@@ -26,10 +26,9 @@ const TestRunSchema = z.object({ payload: z.record(z.unknown()).default({}) });
 export async function registerWorkflowsRoutes(
   app: FastifyInstance,
   prisma: WorkflowPrisma,
-  producer: NexusProducer
+  _producer: NexusProducer
 ): Promise<void> {
   const workflows = createWorkflowsService(prisma);
-  const executions = createExecutionsService(prisma, producer);
 
   await app.register(
     async (r) => {
@@ -72,16 +71,18 @@ export async function registerWorkflowsRoutes(
         return reply.send({ success: true, data: row });
       });
 
-      r.post('/workflows/:id/test-run', { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.EXECUTE) }, async (request, reply) => {
-        const id = IdParamSchema.parse(request.params).id;
-        const parsed = TestRunSchema.safeParse(request.body);
-        if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
-        const jwt = request.user as JwtPayload;
-        const execution = await executions.createExecution(jwt.tenantId, id, 'TEST_RUN', parsed.data.payload);
-        await executions.runExecution(execution.id);
-        const latest = await executions.getExecution(jwt.tenantId, execution.id);
-        return reply.send({ success: true, data: latest });
-      });
+      // Older clients use /test-run. New clients only call /simulate, which fails
+      // closed if a deployment still serves the legacy live test action.
+      for (const path of ['/workflows/:id/simulate', '/workflows/:id/test-run']) {
+        r.post(path, { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.EXECUTE) }, async (request, reply) => {
+          const id = IdParamSchema.parse(request.params).id;
+          const parsed = TestRunSchema.safeParse(request.body);
+          if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
+          const jwt = request.user as JwtPayload;
+          const preview = await simulateWorkflow(prisma, jwt.tenantId, id, parsed.data.payload);
+          return reply.send({ success: true, data: preview });
+        });
+      }
 
       r.get('/workflows/:id/versions', { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.READ) }, async (request, reply) => {
         const id = IdParamSchema.parse(request.params).id;

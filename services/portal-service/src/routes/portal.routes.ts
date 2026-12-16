@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { FastifyRequest } from 'fastify';
-import { createPortalService, IllegalPortalTransitionError } from '../services/portal.service.js';
+import { createPortalService, IllegalPortalTransitionError, PortalQuoteChangedError } from '../services/portal.service.js';
 
 /** Capture ip / user-agent from the request for the portal audit trail. */
 function reqCtx(request: FastifyRequest): { ipAddress: string | null; userAgent: string | null } {
@@ -39,8 +39,12 @@ export async function registerPortalRoutes(
     const { token } = z.object({ token: z.string().min(1) }).parse(request.params);
     let data;
     try {
-      data = await portal.accept(token, reqCtx(request));
+      const { version } = z.object({ version: z.number().int().positive().optional() }).parse(request.body ?? {});
+      data = await portal.accept(token, reqCtx(request), version);
     } catch (err) {
+      if (err instanceof PortalQuoteChangedError) {
+        return reply.code(409).send({ success: false, error: { code: 'QUOTE_CHANGED', message: 'Refresh this quote before responding.', requestId: request.id } });
+      }
       if (err instanceof IllegalPortalTransitionError) {
         return reply.code(409).send({ success: false, error: { code: 'ILLEGAL_TRANSITION', message: err.message, requestId: request.id } });
       }
@@ -52,11 +56,14 @@ export async function registerPortalRoutes(
 
   app.post('/portal/:token/reject', async (request, reply) => {
     const { token } = z.object({ token: z.string().min(1) }).parse(request.params);
-    const body = z.object({ reason: z.string().optional() }).parse(request.body ?? {});
+    const body = z.object({ reason: z.string().max(1000).optional(), version: z.number().int().positive().optional() }).parse(request.body ?? {});
     let data;
     try {
-      data = await portal.reject(token, body.reason, reqCtx(request));
+      data = await portal.reject(token, body.reason, reqCtx(request), body.version);
     } catch (err) {
+      if (err instanceof PortalQuoteChangedError) {
+        return reply.code(409).send({ success: false, error: { code: 'QUOTE_CHANGED', message: 'Refresh this quote before responding.', requestId: request.id } });
+      }
       if (err instanceof IllegalPortalTransitionError) {
         return reply.code(409).send({ success: false, error: { code: 'ILLEGAL_TRANSITION', message: err.message, requestId: request.id } });
       }
@@ -80,7 +87,7 @@ export async function registerPortalRoutes(
       });
     }
     if (!ctx) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Portal link expired or invalid', requestId: request.id } });
-    await portal.recordDownload(token, rc);
+    if (ctx.entityType !== 'QUOTE') return reply.code(404).send({ success: false });
     const documentUrl = process.env.DOCUMENT_SERVICE_URL ?? 'http://localhost:3016';
     // The internal route: a portal caller has no user JWT, so the document service
     // reads the quote with its own mesh token and this tenant, and renders it with the
@@ -107,6 +114,7 @@ export async function registerPortalRoutes(
         },
       });
     }
+    await portal.recordDownload(token, rc);
     return reply.header('content-type', 'application/pdf').send(Buffer.from(await res.arrayBuffer()));
   });
 

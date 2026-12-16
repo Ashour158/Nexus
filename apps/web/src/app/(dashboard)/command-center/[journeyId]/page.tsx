@@ -165,7 +165,7 @@ export default function JourneyEditorPage() {
           <Button variant="secondary" size="sm" onClick={addStep}><Plus className="h-4 w-4" /> Add step</Button>
         </div>
         {draft.steps.length === 0 ? (
-          <EmptyState icon="🔗" title="No steps yet" description="Add steps to define the journey flow." cta={{ label: 'Add step', onClick: addStep }} />
+          <EmptyState icon="Link2" title="No steps yet" description="Add steps to define the journey flow." cta={{ label: 'Add step', onClick: addStep }} />
         ) : (
           <ol className="space-y-3">
             {draft.steps.map((step, i) => (

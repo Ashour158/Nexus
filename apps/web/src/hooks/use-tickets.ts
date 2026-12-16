@@ -77,6 +77,8 @@ export interface Ticket {
 }
 
 export interface TicketComment {
+  /** Only a delivery provider receipt can advance this beyond saved. */
+  deliveryStatus?: 'saved' | 'queued' | 'delivered' | 'failed' | null;
   id: string;
   tenantId: string;
   ticketId: string;

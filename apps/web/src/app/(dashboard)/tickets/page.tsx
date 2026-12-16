@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { PermissionDenied } from '@/components/ui/permission-denied';
 import Link from 'next/link';
 import { ChevronLeft, ChevronRight, LifeBuoy, Settings } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -37,9 +38,13 @@ import {
 const PAGE_SIZE = 25;
 
 export default function TicketsPage() {
-  const hasPermission = useAuthStore((s) => s.hasPermission);
-  const isDevPreview = process.env.NODE_ENV === 'development';
-  const canManageSla = isDevPreview || hasPermission('tickets:update') || hasPermission('tickets:*');
+  const canRead = useAuthStore((s) => s.hasPermission('tickets:read'));
+  return canRead ? <TicketRegister /> : <PermissionDenied permission="tickets:read" />;
+}
+
+function TicketRegister() {
+  const canUpdate = useAuthStore((s) => s.hasPermission('tickets:update'));
+  const canCreate = useAuthStore((s) => s.hasPermission('tickets:create'));
 
   const [status, setStatus] = useState('');
   const [priority, setPriority] = useState('');
@@ -90,16 +95,14 @@ export default function TicketsPage() {
               setPage(1);
             }}
           />
-          {canManageSla ? (
+          {canUpdate ? (
             <Link href="/tickets/sla-policies">
               <Button type="button" variant="outline">
                 <Settings className="h-4 w-4" /> SLA policies
               </Button>
             </Link>
           ) : null}
-          <Button type="button" onClick={() => setCreateOpen(true)}>
-            New ticket
-          </Button>
+          {canCreate && <Button type="button" onClick={() => setCreateOpen(true)}>New ticket</Button>}
         </>}
       />
 
@@ -195,6 +198,7 @@ export default function TicketsPage() {
               header: 'Status',
               align: 'center',
               cell: (row) => {
+                if (!canUpdate) return <TicketStatusPill status={row.status} />;
                 const options = Array.from(new Set([row.status, ...allowedNextStatuses(row.status)])).map(
                   (s) => ({ label: s.replace('_', ' '), value: s })
                 );
@@ -215,7 +219,7 @@ export default function TicketsPage() {
               key: 'priority',
               header: 'Priority',
               align: 'center',
-              cell: (row) => (
+              cell: (row) => !canUpdate ? <TicketPriorityPill priority={row.priority} /> : (
                 <EditableSelectCell<TicketPriority>
                   value={row.priority}
                   options={TICKET_PRIORITIES.map((p) => ({ label: p, value: p }))}
@@ -259,8 +263,8 @@ export default function TicketsPage() {
             <CRMEmptyState
               icon={LifeBuoy}
               title="No tickets found"
-              description="Adjust your filters or create a new ticket to get started."
-              action={<Button onClick={() => setCreateOpen(true)}>New ticket</Button>}
+              description={canCreate ? "Adjust your filters or create a new ticket to get started." : "Adjust your filters to find tickets."}
+              action={canCreate ? <Button onClick={() => setCreateOpen(true)}>New ticket</Button> : undefined}
             />
           }
         />
@@ -296,7 +300,7 @@ export default function TicketsPage() {
         ) : null}
       </div>
 
-      <CreateTicketModal open={createOpen} onClose={() => setCreateOpen(false)} />
+      {canCreate && <CreateTicketModal open={createOpen} onClose={() => setCreateOpen(false)} />}
     </CRMModuleShell>
   );
 }

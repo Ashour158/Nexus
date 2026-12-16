@@ -352,6 +352,46 @@ export async function registerInternalPortalRoutes(
         return reply.send({ success: true, data: serializeQuote(quote as QuoteRow) });
       });
 
+      // A token recipient signs the quote only. Converting it to an order
+      // remains an explicit sales action, unlike account-portal checkout.
+      r.post('/internal/quotes/:id/decision', async (req, reply) => {
+        if (!verifyServiceToken(req)) return unauthorized(reply, req.id);
+        const tenantId = tenantIdFromHeader(req);
+        if (!tenantId) return badRequest(reply, req.id, 'x-tenant-id is required');
+        const { id } = req.params as { id: string };
+        const body = z.object({
+          decision: z.enum(['accept', 'reject']),
+          version: z.number().int().positive(),
+          reason: z.string().max(1000).optional(),
+        }).safeParse(req.body);
+        if (!body.success) return badRequest(reply, req.id, 'Invalid decision');
+        const quote = await prisma.quote.findFirst({
+          where: { tenantId, id },
+          select: { status: true, version: true, validUntil: true, expiresAt: true },
+        });
+        if (!quote) return notFound(reply, req.id, 'Quote');
+        const { decision, version, reason } = body.data;
+        const expected = decision === 'accept' ? ['ACCEPTED', 'CONVERTED'] : ['REJECTED'];
+        if (expected.includes(quote.status)) return reply.send({ success: true, data: { status: quote.status } });
+        if (quote.version !== version || !['SENT', 'VIEWED'].includes(quote.status) ||
+            [quote.expiresAt, quote.validUntil].some((date) => date && date.getTime() <= Date.now())) {
+          return reply.code(409).send({ success: false, error: { code: 'QUOTE_CHANGED', message: 'Quote no longer eligible', requestId: req.id } });
+        }
+        const ctx = systemContext(req, tenantId, req.id);
+        // The CPQ ledger rejects a failed key permanently. Only a recorded
+        // failure advances the attempt, keeping concurrent retries on one key.
+        const key = `portal:${id}:${version}:${decision}:`;
+        const failures = await prisma.cpqTransitionLedger.count({
+          where: { tenantId, entity: 'quote', entityId: id, action: decision.toUpperCase(),
+            status: 'FAILED', idempotencyKey: { startsWith: key } },
+        });
+        const meta = { idempotencyKey: key + failures };
+        const updated = decision === 'accept'
+          ? await commercial.acceptQuote(ctx, id, meta)
+          : await commercial.rejectQuote(ctx, id, reason || 'Declined in the customer portal', meta);
+        return reply.send({ success: true, data: { status: updated.status } });
+      });
+
       // ── Accept (e-sign accept + convert-to-order) ──────────────────────────
       // Reuses the existing commercial use-case transitions exactly as the
       // authenticated `/quotes/:id/accept` + `CONVERT_TO_ORDER` paths do — no

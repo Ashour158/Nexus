@@ -339,13 +339,13 @@ export function DealForm({
       onSubmit={handleSubmit(onSubmit)}
       noValidate
       data-testid="deal-form"
-      className="flex flex-col gap-4"
+      className="surface-card flex flex-col gap-4 p-4 sm:p-5"
     >
-      <header className="mb-1">
+      {resolvedTitle && <header className="mb-1">
         <h2 className="text-lg font-semibold text-foreground">
           {resolvedTitle}
         </h2>
-      </header>
+      </header>}
 
       {/* Root-level server error */}
       {errors.root && (

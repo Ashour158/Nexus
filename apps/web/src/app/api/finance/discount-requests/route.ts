@@ -11,7 +11,7 @@ import {
   resolveDevContactIdForCommercialRecord,
 } from '@/lib/server/dev-preview-data';
 
-const FINANCE_SERVICE_URL = process.env.FINANCE_SERVICE_URL || 'http://localhost:3002';
+const FINANCE_SERVICE_URL = process.env.FINANCE_SERVICE_URL || (process.env.NODE_ENV === 'development' ? 'http://localhost:3002' : 'http://finance-service:3002');
 
 const REASON_LABELS: Record<string, string> = {
   COMPETITIVE_MATCH: 'Competitive match',

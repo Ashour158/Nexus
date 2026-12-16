@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { forecastPeriod } from '@/lib/forecast-period';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth.store';
 import { notify } from '@/lib/toast';
 import { AnalyticsForecastSection } from './analytics-forecast';
@@ -28,6 +29,8 @@ interface ForecastStage {
 }
 
 interface ForecastSummary {
+  baseCurrency?: string;
+  ratesIncomplete?: boolean;
   pipeline: number;
   weighted: number;
   committed: number;
@@ -40,7 +43,7 @@ type TeamRepRow = {
   repName: string;
   weightedCommit: number;
   override: number | null;
-  attainment: number;
+  attainment: number | null;
 };
 
 type TeamSummaryPayload = {
@@ -63,13 +66,9 @@ export default function ForecastPage() {
   const tenantId = useAuthStore((s) => s.tenantId);
   const userId = useAuthStore((s) => s.userId);
   const [data, setData] = useState<ForecastSummary | null>(null);
-  const [teamData, setTeamData] = useState<TeamSummaryPayload | null>(null);
   const [forecastError, setForecastError] = useState<string | null>(null);
-  const [teamError, setTeamError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [teamLoading, setTeamLoading] = useState(false);
   const [period, setPeriod] = useState('this_quarter');
-  const [, setDraftOverrides] = useState<Record<string, string>>({});
   const [submissions, setSubmissions] = useState<ForecastSubmissionEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -77,6 +76,8 @@ export default function ForecastPage() {
   const [submitBestCase, setSubmitBestCase] = useState('');
   const [submitPipeline, setSubmitPipeline] = useState('');
   const [submitNotes, setSubmitNotes] = useState('');
+  const periodKey = forecastPeriod(period);
+  const queryClient = useQueryClient();
 
   const authHeaders = useMemo(() => {
     const h: Record<string, string> = {};
@@ -88,8 +89,9 @@ export default function ForecastPage() {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setData(null);
     setForecastError(null);
-    fetch(`/api/crm/forecast?period=${period}`, { headers: authHeaders })
+    fetch(`/api/crm/forecast?period=${periodKey}`, { headers: authHeaders })
       .then(async (r) => {
         const body = await r.json().catch(() => ({}));
         if (!r.ok) {
@@ -121,41 +123,29 @@ export default function ForecastPage() {
     return () => {
       cancelled = true;
     };
-  }, [period, authHeaders]);
+  }, [periodKey, authHeaders]);
 
-  useEffect(() => {
-    if (!accessToken) {
-      setTeamData(null);
-      setTeamError(null);
-      return;
-    }
-    setTeamLoading(true);
-    setTeamError(null);
-    const qs = new URLSearchParams({ periodKey: period }).toString();
-    fetch(`/api/planning/forecast-overrides/team-summary?${qs}`, { headers: authHeaders })
-      .then(async (r) => {
-        const j = (await r.json()) as {
-          success?: boolean;
-          data?: TeamSummaryPayload;
-          error?: string;
-        };
-        if (!r.ok) {
-          setTeamError(typeof j.error === 'string' ? j.error : 'Could not load team summary');
-          setTeamData(null);
-          return;
-        }
-        setTeamData(j.data ?? null);
-      })
-      .catch(() => setTeamError('Could not load team summary'))
-      .finally(() => setTeamLoading(false));
-  }, [period, accessToken, authHeaders]);
-
+  const teamKey = ['forecast-team', tenantId, userId, periodKey];
+  const { data: teamData, isLoading: teamLoading, error: teamError } = useQuery({
+    queryKey: teamKey,
+    queryFn: async ({ signal }) => {
+      const qs = new URLSearchParams({ periodKey });
+      const res = await fetch('/api/planning/forecast-overrides/team-summary?' + qs, { headers: authHeaders, signal });
+      if (res.status === 403) throw new Error('Your role cannot view the team forecast.');
+      if (!res.ok) throw new Error('Could not load team summary. Please retry.');
+      const body = await res.json();
+      if (!Array.isArray(body.data?.reps)) throw new Error('Team summary is unavailable.');
+      return body.data as TeamSummaryPayload;
+    },
+    retry: false,
+  });
+  const currency = data?.baseCurrency;
   const fmt = (n: number | null | undefined) =>
-    new Intl.NumberFormat('en-US', {
+    currency && /^[A-Z]{3}$/.test(currency) && !data?.ratesIncomplete ? new Intl.NumberFormat('en-US', {
       style: 'currency',
-      currency: 'USD',
+      currency,
       maximumFractionDigits: 0,
-    }).format(Number.isFinite(Number(n)) ? Number(n) : 0);
+    }).format(Number.isFinite(Number(n)) ? Number(n) : 0) : '—';
 
   // The upstream payload is only partially trusted: `/api/crm/forecast` can
   // return a 200 whose body lacks `stages` (e.g. a degraded/short-circuited
@@ -168,25 +158,23 @@ export default function ForecastPage() {
   const teamTotals = teamData?.totals ?? { repTotal: 0, managerTotal: 0 };
 
   const overrideMutation = useMutation({
-    mutationFn: async ({ repId, value }: { repId: string; value: number | null }) => {
+    mutationFn: async ({ repId, value, key }: { repId: string; value: number | null; key: string }) => {
       const res = await fetch('/api/planning/forecast-overrides', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({ repId, periodKey: period, managerOverride: value, adjustedBy: userId }),
+        body: JSON.stringify({ repId, periodKey: key, managerOverride: value, adjustedBy: userId }),
       });
       if (!res.ok) throw new Error('Failed to save override');
-      const qs = new URLSearchParams({ periodKey: period }).toString();
-      const sum = await fetch(`/api/planning/forecast-overrides/team-summary?${qs}`, { headers: authHeaders });
-      const j = (await sum.json()) as { data?: TeamSummaryPayload };
-      setTeamData(j.data ?? null);
-      setDraftOverrides((prev) => { const next = { ...prev }; delete next[repId]; return next; });
     },
-    onSuccess: () => notify.success('Override saved'),
+    onSuccess: (_, { key }) => {
+      void queryClient.invalidateQueries({ queryKey: ['forecast-team', tenantId, userId, key] });
+      notify.success('Override saved');
+    },
     onError: () => notify.error('Failed to save override'),
   });
 
   useEffect(() => {
-    if (!accessToken) {
+    if (!userId) {
       setSubmissions([]);
       setHistoryError(null);
       return;
@@ -194,7 +182,7 @@ export default function ForecastPage() {
     let cancelled = false;
     setHistoryLoading(true);
     setHistoryError(null);
-    fetch(`/api/forecast/history?period=${encodeURIComponent(period)}`, { headers: authHeaders })
+    fetch(`/api/forecast/history?period=${encodeURIComponent(periodKey)}`, { headers: authHeaders })
       .then(async (r) => {
         const body = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(typeof body?.error === 'string' ? body.error : 'Could not load submission history');
@@ -212,7 +200,7 @@ export default function ForecastPage() {
     return () => {
       cancelled = true;
     };
-  }, [period, accessToken, authHeaders]);
+  }, [periodKey, userId, authHeaders]);
 
   const submitMutation = useMutation({
     mutationFn: async () => {
@@ -223,7 +211,7 @@ export default function ForecastPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
-          weekOf: period,
+          weekOf: periodKey,
           commitAmount,
           bestCaseAmount,
           pipelineAmount,
@@ -249,7 +237,7 @@ export default function ForecastPage() {
       <CRMPageHeader
         icon={Gauge}
         title="Sales Forecast"
-        description="Pipeline weighted by deal probability"
+        description={`Pipeline weighted by deal probability · ${periodKey}${currency ? " · " + currency : ""}`}
         actions={<select
           value={period}
           onChange={(e) => setPeriod(e.target.value)}
@@ -321,9 +309,9 @@ export default function ForecastPage() {
         </>
       )}
 
-      {!accessToken ? (
-        <p className="mt-8 text-sm text-on-surface-variant">Sign in to view team rollup and manager overrides.</p>
-      ) : (
+      {data && (!currency || data.ratesIncomplete) && (
+        <p role="alert" className="text-warning">Forecast amounts are hidden until the base currency and exchange rates are available.</p>
+      )}
         <CRMCard
           className="mt-10"
           title="Team rollup & overrides"
@@ -333,7 +321,7 @@ export default function ForecastPage() {
           {teamLoading ? (
             <div className="mt-4 h-32 animate-pulse rounded-xl bg-surface-container-high" />
           ) : teamError ? (
-            <p className="mt-4 text-sm text-warning">{teamError}</p>
+            <p className="mt-4 text-sm text-warning">{teamError.message}</p>
           ) : teamData ? (
             <>
               <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -365,14 +353,24 @@ export default function ForecastPage() {
                         <td className="px-4 py-3 text-end">
                           <input
                             type="number"
+                            key={periodKey + ':' + rep.repId + ':' + rep.override}
+                            aria-label={'Override for ' + rep.repName}
+                            disabled={!currency || data?.ratesIncomplete || overrideMutation.isPending}
                             defaultValue={rep.override ?? ''}
-                            onBlur={(e) => overrideMutation?.mutate({ repId: rep.repId, value: e.target.value ? Number(e.target.value) : null })}
+                            onBlur={(e) => {
+                              const value = e.target.value ? Number(e.target.value) : null;
+                              if (value === rep.override) return;
+                              const input = e.currentTarget;
+                              overrideMutation.mutate({ repId: rep.repId, value, key: periodKey }, {
+                                onError: () => { input.value = String(rep.override ?? ''); },
+                              });
+                            }}
                             placeholder="—"
                             className="w-28 rounded border border-outline-variant px-2 py-1 text-end text-sm"
                           />
                         </td>
-                        <td className={`px-4 py-3 text-end font-medium ${rep.attainment >= 100 ? 'text-success' : rep.attainment >= 70 ? 'text-warning' : 'text-error'}`}>
-                          {Number.isFinite(Number(rep.attainment))
+                        <td className={`px-4 py-3 text-end font-medium ${rep.attainment == null ? "text-muted-foreground" : (rep.attainment ?? 0) >= 100 ? 'text-success' : (rep.attainment ?? 0) >= 70 ? 'text-warning' : 'text-error'}`}>
+                          {rep.attainment != null && Number.isFinite(Number(rep.attainment))
                             ? `${Number(rep.attainment).toFixed(1)}%`
                             : '—'}
                         </td>
@@ -384,9 +382,8 @@ export default function ForecastPage() {
             </>
           ) : null}
         </CRMCard>
-      )}
 
-      {accessToken ? (
+      {userId ? (
         <CRMCard
           className="mt-10"
           title="Submit forecast & audit history"
@@ -495,7 +492,7 @@ export default function ForecastPage() {
         </CRMCard>
       ) : null}
 
-      <AnalyticsForecastSection />
+      <AnalyticsForecastSection currency={data?.ratesIncomplete ? undefined : currency} />
     </CRMModuleShell>
   );
 }

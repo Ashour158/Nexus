@@ -1,5 +1,6 @@
 'use client';
 
+import { RecordTab } from '@/components/layout/record-tabs';
 import { useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
@@ -9,6 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Avatar } from '@/components/ui/avatar';
 import { TicketStatusPill, TicketPriorityPill, SlaBreachBadge } from '@/components/tickets/ticket-pills';
+import { useAuthStore } from '@/stores/auth.store';
 import { useUsers } from '@/hooks/use-users';
 import { formatDateTime } from '@/lib/format';
 import { cn } from '@/lib/cn';
@@ -22,6 +24,7 @@ import {
   allowedNextStatuses,
   type TicketStatus,
   type TicketEvent,
+  type TicketComment,
 } from '@/hooks/use-tickets';
 
 type Tab = 'comments' | 'history';
@@ -29,12 +32,24 @@ type Tab = 'comments' | 'history';
 const fieldStyle = { borderColor: 'var(--border-color)', color: 'var(--text-primary)' } as const;
 
 export default function TicketDetailPage() {
+  const canRead = useAuthStore((s) => s.hasPermission('tickets:read'));
+  if (!canRead) {
+    return <main className="p-6"><EmptyState icon="Lock" title="Ticket access required"
+      description="You do not have permission to view tickets." /></main>;
+  }
+
+  return <TicketDetailPageContent />;
+}
+
+function TicketDetailPageContent() {
   const params = useParams();
   const ticketId = params.id as string;
   const [tab, setTab] = useState<Tab>('comments');
 
+  const canUpdate = useAuthStore((s) => s.hasPermission('tickets:update'));
+  const canAssign = useAuthStore((s) => s.hasPermission('tickets:assign'));
   const ticketQuery = useTicket(ticketId);
-  const usersQuery = useUsers({ limit: 200 });
+  const usersQuery = useUsers({ limit: 100 });
   const users = usersQuery.data?.data ?? [];
   const userName = (id?: string | null) => {
     if (!id) return '—';
@@ -60,7 +75,7 @@ export default function TicketDetailPage() {
     return (
       <main className="min-h-screen px-4 py-6 sm:px-6 lg:px-8" style={{ backgroundColor: 'var(--bg-secondary)' }}>
         <EmptyState
-          icon="🎫"
+          icon="Ticket"
           title="Ticket not found"
           description="This ticket may have been deleted or you may not have access."
           cta={{ label: 'Back to tickets', href: '/tickets' }}
@@ -99,7 +114,8 @@ export default function TicketDetailPage() {
                 </>
               ) : null}
             </div>
-            <h1 className="mt-1 text-xl font-bold" style={{ color: 'var(--text-primary)' }}>
+            <RecordTab title={ticket.subject} />
+            <h1 className="mt-1 text-xl font-semibold" style={{ color: 'var(--text-primary)' }}>
               {ticket.subject}
             </h1>
             <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -110,8 +126,7 @@ export default function TicketDetailPage() {
           </div>
 
           <div className="flex flex-col items-stretch gap-2">
-            {/* Transition control */}
-            <div className="flex items-center gap-2">
+            {canUpdate && <div className="flex items-center gap-2">
               <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }} htmlFor="status-select">
                 Change status
               </label>
@@ -134,9 +149,8 @@ export default function TicketDetailPage() {
                   </option>
                 ))}
               </select>
-            </div>
-            {/* Assign control */}
-            <div className="flex items-center gap-2">
+            </div>}
+            {canAssign && <div className="flex items-center gap-2">
               <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }} htmlFor="assignee-select">
                 Assignee
               </label>
@@ -159,12 +173,12 @@ export default function TicketDetailPage() {
                   </option>
                 ))}
               </select>
-            </div>
+            </div>}
           </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
         {/* Main column: description + tabs */}
         <div className="lg:col-span-2">
           {ticket.description ? (
@@ -194,11 +208,12 @@ export default function TicketDetailPage() {
               </TabButton>
             </div>
             <div className="p-5">
-              {tab === 'comments' ? (
-                <CommentsTab ticketId={ticket.id} userName={userName} />
-              ) : (
-                <HistoryTab ticketId={ticket.id} userName={userName} />
-              )}
+              {/* Keep drafts in memory across History, and clear them when the ticket or access changes. */}
+              <div hidden={tab !== 'comments'}>
+                <CommentsTab key={ticket.id + ':' + canUpdate} ticketId={ticket.id} userName={userName}
+                  canUpdate={canUpdate} hasAccount={Boolean(ticket.accountId)} />
+              </div>
+              {tab === 'history' && <HistoryTab ticketId={ticket.id} userName={userName} />}
             </div>
           </div>
         </div>
@@ -271,59 +286,97 @@ export default function TicketDetailPage() {
 
 // ─── Comments tab ──────────────────────────────────────────────────────────────
 
+function replyState(comment: TicketComment) {
+  if (comment.isInternal) return 'Internal note saved';
+  switch (comment.deliveryStatus) {
+    case 'queued': return 'Public reply saved · Delivery queued';
+    case 'delivered': return 'Public reply delivered';
+    case 'failed': return 'Public reply saved · Delivery failed';
+    default: return 'Public reply saved · Delivery unconfirmed';
+  }
+}
+
 function CommentsTab({
   ticketId,
   userName,
+  canUpdate,
+  hasAccount,
 }: {
   ticketId: string;
+  canUpdate: boolean;
+  hasAccount: boolean;
   userName: (id?: string | null) => string;
 }) {
   const commentsQuery = useTicketComments(ticketId);
   const addComment = useAddTicketComment();
-  const [body, setBody] = useState('');
+  const [drafts, setDrafts] = useState({ note: '', reply: '' });
   const [isInternal, setIsInternal] = useState(false);
+  const [receipt, setReceipt] = useState('');
+  const draft = isInternal ? 'note' : 'reply';
+  const body = drafts[draft];
 
-  const comments = commentsQuery.data ?? [];
+  const comments = (commentsQuery.data ?? []).filter((c) => canUpdate || !c.isInternal);
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!body.trim()) return;
+    if (!canUpdate || !body.trim() || addComment.isPending) return;
+    setReceipt('');
     addComment.mutate(
       { id: ticketId, body: body.trim(), isInternal },
-      { onSuccess: () => setBody('') }
+      { onSuccess: comment => {
+        setDrafts(current => ({ ...current, [draft]: '' }));
+        setReceipt(replyState(comment));
+      } }
     );
   };
 
   return (
     <div className="space-y-5">
-      <form onSubmit={submit} className="space-y-2">
-        <textarea
-          className={cn(
-            'min-h-[80px] w-full rounded-lg border bg-transparent px-3 py-2 text-sm outline-none focus:border-primary',
-            isInternal && 'border-warning/40 '
-          )}
-          style={{ borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
-          placeholder={isInternal ? 'Internal note (not visible to the requester)…' : 'Reply to the requester…'}
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-        />
-        <div className="flex items-center justify-between">
-          <label className="inline-flex items-center gap-2 text-sm" style={{ color: 'var(--text-secondary)' }}>
-            <input
-              type="checkbox"
-              checked={isInternal}
-              onChange={(e) => setIsInternal(e.target.checked)}
-              className="h-4 w-4 rounded border-outline-variant text-primary focus:ring-primary"
-            />
-            <Lock className="h-3.5 w-3.5" /> Internal note
-          </label>
-          <Button type="submit" size="sm" isLoading={addComment.isPending} disabled={!body.trim()}>
-            {isInternal ? 'Add note' : 'Send reply'}
-          </Button>
-        </div>
-      </form>
+      {!canUpdate ? (
+        <p className="text-sm text-on-surface-variant">Comments are read-only. Ask a support agent to post a reply.</p>
+      ) : (
+        <form onSubmit={submit} className="space-y-2">
+          <textarea
+            className={cn(
+              'min-h-[80px] w-full rounded-lg border bg-transparent px-3 py-2 text-sm outline-none focus:border-primary',
+              isInternal && 'border-warning/40 '
+            )}
+            style={{ borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
+            aria-label={isInternal ? 'Internal note text' : 'Public reply text'}
+            disabled={addComment.isPending}
+            placeholder={isInternal ? 'Write a note for agents…' : 'Write a public reply…'}
+            value={body}
+            onChange={e => { setReceipt(''); setDrafts({ ...drafts, [draft]: e.target.value }); }}
+          />
+          <p className="text-xs text-on-surface-variant">
+            {isInternal
+              ? 'For agents only. Hidden from the requester.'
+              : hasAccount
+                ? 'Public on the ticket. Customers with account portal access can see this reply. Email delivery is unconfirmed.'
+                : 'Public on the ticket. No customer account is linked. Email delivery is unconfirmed.'}
+          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-2 text-sm" style={{ color: 'var(--text-secondary)' }}>
+              <input
+                type="checkbox"
+                checked={isInternal}
+                disabled={addComment.isPending}
+                onChange={(e) => { setReceipt(''); setIsInternal(e.target.checked); }}
+                className="h-4 w-4 rounded border-outline-variant text-primary focus:ring-primary"
+              />
+              <Lock className="h-3.5 w-3.5" /> Internal note
+            </label>
+            <Button type="submit" size="sm" isLoading={addComment.isPending} disabled={!body.trim()}>
+              {isInternal ? 'Save internal note' : 'Post public reply'}
+            </Button>
+          </div>
+          {receipt && <p role="status" className="text-sm text-primary">{receipt}</p>}
+        </form>
+      )}
 
-      {commentsQuery.isLoading ? (
+      {commentsQuery.isError ? (
+        <button type="button" onClick={() => void commentsQuery.refetch()} className="text-primary underline">Reload comments</button>
+      ) : commentsQuery.isLoading ? (
         <div className="space-y-3">
           {[1, 2].map((i) => (
             <Skeleton key={i} className="h-16 w-full" />
@@ -355,7 +408,7 @@ function CommentsTab({
                     <span className="inline-flex items-center gap-1 rounded-full bg-warning-container px-1.5 py-0.5 text-[10px] font-medium text-warning ">
                       <Lock className="h-3 w-3" /> Internal
                     </span>
-                  ) : null}
+                  ) : <span className="text-xs text-on-surface-variant">{replyState(c)}</span>}
                 </span>
                 <span>{formatDateTime(c.createdAt)}</span>
               </div>
@@ -412,6 +465,10 @@ function HistoryTab({
         ))}
       </div>
     );
+  }
+
+  if (historyQuery.isError) {
+    return <button type="button" onClick={() => void historyQuery.refetch()} className="text-primary underline">Reload history</button>;
   }
 
   if (events.length === 0) {

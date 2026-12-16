@@ -75,7 +75,7 @@ export default function NotificationSettingsPage() {
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-6">
-      <h1 className="text-2xl font-bold text-on-surface">Notification Preferences</h1>
+      <h1 className="text-2xl font-semibold text-on-surface">Notification Preferences</h1>
       <p className="mt-1 text-sm text-on-surface-variant">
         Choose how you want to be notified. In-app notifications are always on;
         every other channel can be turned off.

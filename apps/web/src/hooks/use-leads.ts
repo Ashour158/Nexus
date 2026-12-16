@@ -173,10 +173,12 @@ export function useConvertLead() {
   interface ConvertLeadVars {
     id: string;
     accountName?: string;
+    accountId?: string;
     createDeal?: boolean;
     dealName?: string;
     dealAmount?: number;
     pipelineId?: string;
+    stageId?: string;
   }
   interface ConvertLeadResult {
     leadId: string;
@@ -190,6 +192,7 @@ export function useConvertLead() {
     onSuccess: (_d, { id }) => {
       qc.invalidateQueries({ queryKey: leadKeys.detail(id) });
       qc.invalidateQueries({ queryKey: leadKeys.lists() });
+      for (const key of ['contacts', 'accounts', 'deals']) qc.invalidateQueries({ queryKey: [key] });
       notify.success('Lead converted');
     },
     onError: (err) => {

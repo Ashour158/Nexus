@@ -72,6 +72,8 @@ describe('money ledger regression protection', () => {
         findFirst: vi.fn(async () => invoice()),
         update: vi.fn(async () => updated),
       },
+      $queryRaw: vi.fn(async () => []),
+      payment: { findMany: vi.fn(async () => []), create: vi.fn() },
       $executeRaw: executeRaw,
     };
     const prisma = {
@@ -193,7 +195,8 @@ describe('money ledger regression protection', () => {
         create: createPayment,
         findMany: vi.fn(async () => payments),
       },
-      invoice: { update: updateInvoice },
+      $queryRaw: vi.fn(async () => []),
+      invoice: { update: updateInvoice, findFirst: vi.fn(async () => invoice()) },
     };
     const prisma = {
       invoice: { findFirst: vi.fn(async () => invoice()) },

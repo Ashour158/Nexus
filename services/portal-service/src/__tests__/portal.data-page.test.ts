@@ -34,14 +34,14 @@ const fetchStub = vi.fn(async (url: string | URL | Request, init?: RequestInit) 
   const headers = (init?.headers ?? {}) as Record<string, string>;
   calls.push({ url: target, headers });
 
-  if (target.endsWith('/api/v1/internal/revenue/quotes/quote_1')) {
+  if (target.endsWith('/api/v1/internal/quotes/quote_1')) {
     if (headers['x-service-token'] !== MESH_TOKEN) {
       return new Response(JSON.stringify({ success: false }), { status: 401 });
     }
     return new Response(
       JSON.stringify({
         success: true,
-        data: { id: 'quote_1', quoteNumber: 'Q-1', total: '1000', status: 'SENT' },
+        data: { id: 'quote_1', quoteNumber: 'Q-1', total: 1000, status: 'SENT', notes: 'Private', accountId: 'a1' },
       }),
       { status: 200, headers: { 'content-type': 'application/json' } }
     );
@@ -54,7 +54,7 @@ const fetchStub = vi.fn(async (url: string | URL | Request, init?: RequestInit) 
 
 const prisma = {
   portalToken: { update: vi.fn().mockResolvedValue({}) },
-  portalAuditLog: { create: vi.fn().mockResolvedValue({}) },
+  portalAuditLog: { findFirst: vi.fn().mockResolvedValue(null), create: vi.fn().mockResolvedValue({}) },
   portalBranding: { findUnique: vi.fn().mockResolvedValue(null) },
 };
 
@@ -94,11 +94,13 @@ describe('GET /portal/:token', () => {
     const res = await app.inject({ method: 'GET', url: '/portal/tok-live' });
 
     expect(res.statusCode).toBe(200);
-    expect(res.json().data.entityData).toMatchObject({ id: 'quote_1', quoteNumber: 'Q-1' });
+    expect(res.json().data.entityData).toMatchObject({ id: 'quote_1', quoteNumber: 'Q-1', status: 'SENT' });
 
-    const read = calls.find((c) => c.url.includes('/api/v1/internal/revenue/quotes/quote_1'));
+    expect(res.json().data.entityData).not.toHaveProperty('notes');
+    expect(res.json().data.entityData).not.toHaveProperty('accountId');
+    const read = calls.find((c) => c.url.endsWith('/api/v1/internal/quotes/quote_1'));
     expect(read).toBeDefined();
-    expect(read?.url).toBe('http://finance-service.test/api/v1/internal/revenue/quotes/quote_1');
+    expect(read?.url).toBe('http://finance-service.test/api/v1/internal/quotes/quote_1');
     expect(read?.headers['x-service-token']).toBe(MESH_TOKEN);
     expect(read?.headers['x-tenant-id']).toBe('tenant_1');
   });

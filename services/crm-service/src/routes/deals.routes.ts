@@ -85,6 +85,40 @@ export async function registerDealsRoutes(
   producer: NexusProducer
 ): Promise<void> {
   const deals = createDealsService(prisma, producer);
+  async function salesSnapshot(jwt: JwtPayload, access: Awaited<ReturnType<typeof buildReadAccessContext>>, authorization?: string) {
+    const subordinates = await resolveSubordinateIds(jwt, authorization);
+    const rows: Record<string, unknown>[] = [];
+    const ids = new Set<string>();
+    const totals = new Map<string, number>();
+    let page = 1;
+    let expected: number | undefined;
+    while (true) {
+      const batch = await deals.listDeals(jwt.tenantId, {}, {
+        page, limit: 100, sortBy: 'updatedAt', sortDir: 'desc',
+      }, access);
+      expected ??= batch.total;
+      if (batch.total !== expected || batch.data.some((row) => ids.has(row.id))) {
+        return null;
+      }
+      batch.data.forEach((row) => ids.add(row.id));
+      const visible = await filterReadableRecords(prisma, jwt.tenantId, jwt, 'deal',
+        batch.data as unknown as Record<string, unknown>[], subordinates);
+      for (const row of visible) {
+        const currency = String(row.currency ?? '');
+        if (row.status === 'OPEN' && currency && row.amount != null) {
+          totals.set(currency, (totals.get(currency) ?? 0) + Number(row.amount));
+        }
+        const fields = ['id','accountId','accountName','name','code','pipelineId','stageId','ownerId',
+          'currency','amount','status','version','expectedCloseDate','actualCloseDate','contractEndDate',
+          'isRenewal','createdAt','updatedAt','nextStep','probability','forecastCategory'];
+        rows.push(Object.fromEntries(fields.map(key => [key, row[key]])));
+      }
+      if (page * 100 >= batch.total) break;
+      page++;
+    }
+    return { rows, totals };
+  }
+
   const attachments = createAttachmentsService(prisma);
   const quoteProjections = createQuoteProjectionsService(prisma);
   const salesRecords = createSalesRecordsUseCase({
@@ -103,7 +137,7 @@ export async function registerDealsRoutes(
       update: (tenantId, id, data, actor, roles) => deals.updateDeal(tenantId, id, data as never, actor, roles),
       archive: (tenantId, id, deletedBy, deletedByName) => deals.deleteDeal(tenantId, id, deletedBy, deletedByName),
       restore: (tenantId, id) => deals.restoreDeal(tenantId, id),
-      moveStage: (tenantId, id, stageId) => deals.moveDealToStage(tenantId, id, stageId),
+      moveStage: (tenantId, id, stageId, loss) => deals.moveDealToStage(tenantId, id, stageId, loss),
       markWon: (tenantId, id) => deals.markDealWon(tenantId, id),
       markLost: (tenantId, id, reason, detail) => deals.markDealLost(tenantId, id, reason, detail),
     },
@@ -139,7 +173,7 @@ export async function registerDealsRoutes(
 
   await app.register(
     async (r) => {
-      // ─── EXECUTIVE SUMMARY (server-side DB aggregates, no limit cap) ────
+      // ─── EXECUTIVE SUMMARY (authorized deals, one currency at a time) ────
       r.get(
         '/deals/executive-summary',
         { preHandler: requirePermission(PERMISSIONS.DEALS.READ) },
@@ -147,84 +181,34 @@ export async function registerDealsRoutes(
           const jwt = request.user as JwtPayload;
           const tenantId = jwt.tenantId;
           const now = new Date();
-          const sixMonthsAgo = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5, 1));
-          const weekAgo = new Date(now.getTime() - 7 * 86_400_000);
-          const startOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-
-          const [
-            statusGroups,
-            stageGroups,
-            stages,
-            recentDeals,
-            contactsTotal,
-            newContactsThisWeek,
-            activitiesToday,
-            overdueActivities,
-          ] = await Promise.all([
-            prisma.deal.groupBy({
-              by: ['status'],
-              where: { tenantId },
-              _count: { _all: true },
-              _sum: { amount: true },
-            }),
-            prisma.deal.groupBy({
-              by: ['stageId'],
-              where: { tenantId, status: 'OPEN' },
-              _count: { _all: true },
-              _sum: { amount: true },
-            }),
-            prisma.stage.findMany({
-              where: { tenantId },
-              select: { id: true, name: true },
-            }),
-            prisma.deal.findMany({
-              where: {
-                tenantId,
-                OR: [
-                  { createdAt: { gte: sixMonthsAgo } },
-                  { status: 'WON', actualCloseDate: { gte: sixMonthsAgo } },
-                  { status: 'WON', updatedAt: { gte: sixMonthsAgo } },
-                ],
-              },
-              select: {
-                status: true,
-                amount: true,
-                createdAt: true,
-                updatedAt: true,
-                actualCloseDate: true,
-              },
-            }),
-            prisma.contact.count({ where: { tenantId } }),
-            prisma.contact.count({ where: { tenantId, createdAt: { gte: weekAgo } } }),
-            prisma.activity.count({ where: { tenantId, createdAt: { gte: startOfToday } } }),
-            prisma.activity.count({
-              where: { tenantId, dueDate: { lt: now }, status: { not: 'COMPLETED' } },
-            }),
-          ]);
-
-          const byStatus = new Map(statusGroups.map((g) => [g.status, g]));
-          const openRow = byStatus.get('OPEN');
-          const wonRow = byStatus.get('WON');
-          const lostRow = byStatus.get('LOST');
-
-          const dealsOpen = openRow?._count._all ?? 0;
-          const dealsWon = wonRow?._count._all ?? 0;
-          const dealsLost = lostRow?._count._all ?? 0;
-          const dealsTotal = statusGroups.reduce((s, g) => s + g._count._all, 0);
-          const pipeline = Number(openRow?._sum.amount ?? 0);
-          const totalRevenue = Number(wonRow?._sum.amount ?? 0);
-          const winRate = dealsTotal > 0 ? Number(((dealsWon / dealsTotal) * 100).toFixed(1)) : 0;
-          const avgDealSize = dealsWon > 0 ? Math.round(totalRevenue / dealsWon) : 0;
-
-          const stageNameMap = new Map(stages.map((s) => [s.id, s.name]));
-          const pipelineByStage = stageGroups
-            .map((g) => ({
-              stageId: g.stageId,
-              name: stageNameMap.get(g.stageId) ?? g.stageId.slice(0, 8),
-              value: Number(g._sum.amount ?? 0),
-              count: g._count._all,
-            }))
-            .sort((a, b) => b.value - a.value);
+          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization);
+          const snapshot = await salesSnapshot(jwt, access, request.headers.authorization);
+          if (!snapshot) return reply.code(409).send({ success: false, error: { message: 'Deals changed. Refresh the dashboard.' } });
+          const requested = (request.query as { currency?: string }).currency;
+          const currencies = [...new Set(snapshot.rows.map(row => String(row.currency ?? '')).filter(c => /^[A-Z]{3}$/.test(c)))].sort();
+          if (requested && !currencies.includes(requested)) return reply.code(400).send({ success: false, error: 'Unknown currency' });
+          const currency = requested || currencies[0] || null;
+          const recentDeals = snapshot.rows.filter(row => row.currency === currency);
+          if (recentDeals.some(row => row.amount == null || !Number.isFinite(Number(row.amount)))) {
+            return reply.code(403).send({ success: false, error: 'Deal amounts unavailable' });
+          }
+          const open = recentDeals.filter(row => row.status === 'OPEN');
+          const won = recentDeals.filter(row => row.status === 'WON');
+          const dealsOpen = open.length;
+          const dealsWon = won.length;
+          const dealsLost = recentDeals.filter(row => row.status === 'LOST').length;
+          const dealsTotal = recentDeals.length;
+          const sum = (rows: typeof open) => rows.reduce((total, row) => total + Math.round(Number(row.amount) * 100), 0) / 100;
+          const pipeline = sum(open);
+          const totalRevenue = sum(won);
+          const decided = dealsWon + dealsLost;
+          const winRate = decided ? Number(((dealsWon / decided) * 100).toFixed(1)) : 0;
+          const avgDealSize = dealsWon ? totalRevenue / dealsWon : 0;
+          const stages = await prisma.stage.findMany({ where: { tenantId }, select: { id: true, name: true } });
+          const pipelineByStage = stages.flatMap(stage => {
+            const rows = open.filter(row => row.stageId === stage.id);
+            return rows.length ? [{ stageId: stage.id, name: stage.name, value: sum(rows), count: rows.length }] : [];
+          }).sort((a, b) => b.value - a.value);
 
           const monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
           const buckets = Array.from({ length: 6 }, (_, i) => {
@@ -241,16 +225,17 @@ export async function registerDealsRoutes(
           const bucketByKey = new Map(buckets.map((b) => [b.key, b]));
 
           for (const d of recentDeals) {
-            const created = new Date(d.createdAt);
+            const created = new Date(String(d.createdAt));
             const createdBucket = bucketByKey.get(`${created.getUTCFullYear()}-${created.getUTCMonth()}`);
             if (createdBucket) {
-              createdBucket.total += 1;
               if (d.status === 'OPEN') createdBucket.open += 1;
             }
-            if (d.status === 'WON') {
-              const closed = new Date(d.actualCloseDate ?? d.updatedAt);
+            if ((d.status === 'WON' || d.status === 'LOST') && d.actualCloseDate) {
+              const closed = new Date(String(d.actualCloseDate));
               const closedBucket = bucketByKey.get(`${closed.getUTCFullYear()}-${closed.getUTCMonth()}`);
               if (closedBucket) {
+                closedBucket.total += 1;
+                if (d.status !== 'WON') continue;
                 closedBucket.won += 1;
                 closedBucket.revenue += Number(d.amount ?? 0);
               }
@@ -280,10 +265,8 @@ export async function registerDealsRoutes(
               dealsWonThisMonth: curM.won,
               winRate,
               avgDealSize,
-              contacts: contactsTotal,
-              newContactsThisWeek,
-              activitiesToday,
-              overdueActivities,
+              currency,
+              currencies,
               pipelineByStage,
               revenueByMonth: buckets.map(({ month, revenue }) => ({ month, revenue })),
               deltas: {
@@ -313,6 +296,17 @@ export async function registerDealsRoutes(
           const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId]]);
           if (denied) return reply.code(denied.status).send(denied.body);
           const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization);
+          // Complete dashboard source. Reuse ownership, field masking and sharing
+          // from the normal register before including any record in an aggregate.
+          if ((request.query as { view?: string }).view === 'salesSnapshot') {
+            const snapshot = await salesSnapshot(jwt, access, request.headers.authorization);
+            if (!snapshot) return reply.code(409).send({ success: false, error: { message: 'Deals changed. Refresh the dashboard.' } });
+            const { rows, totals } = snapshot;
+            return reply.send({ success: true, data: {
+              data: rows, total: rows.length, page: 1, limit: rows.length, totalPages: 1,
+              hasNextPage: false, hasPrevPage: false, openTotals: Object.fromEntries(totals),
+            } });
+          }
           const result = await deals.listDeals(jwt.tenantId, {
             pipelineId: q.pipelineId,
             stageId: q.stageId,
@@ -691,7 +685,7 @@ export async function registerDealsRoutes(
         { preHandler: requirePermission(PERMISSIONS.DEALS.UPDATE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
-          const parsed = MoveDealStageSchema.safeParse(request.body);
+          const parsed = MoveDealStageSchema.extend({ loss: MarkDealLostSchema.optional() }).safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
@@ -699,6 +693,7 @@ export async function registerDealsRoutes(
           const deal = await salesRecords.moveDealStage(engineContextFromJwt(request.id, jwt), {
             dealId: id,
             stageId: parsed.data.stageId,
+            loss: parsed.data.loss,
           });
           return reply.send({ success: true, data: deal });
         }

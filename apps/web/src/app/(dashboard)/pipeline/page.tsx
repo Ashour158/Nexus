@@ -8,10 +8,10 @@ export default function PipelineManagementPage() {
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6">
       <CRMPageHeader
-        eyebrow="Sales operating model"
+        eyebrow="Sales"
         icon={GitBranch}
         title="Pipeline Management"
-        description="Configure sales pipelines, stage order, probabilities, and stale-deal thresholds used by deals, forecasts, approvals, routing, and reporting."
+        description="Manage stage order, probabilities and overdue thresholds for each pipeline."
       />
 
       <PipelineClient />

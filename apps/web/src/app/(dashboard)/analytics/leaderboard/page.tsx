@@ -44,9 +44,9 @@ export default function LeaderboardPage() {
 
   return (
     <div className="mx-auto max-w-4xl p-6">
-      <div className="mb-6 flex items-center justify-between">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-on-surface">Rep Leaderboard</h1>
+          <h1 className="text-2xl font-semibold text-on-surface">Rep Leaderboard</h1>
           <p className="mt-1 text-sm text-on-surface-variant">Top performers by closed revenue</p>
         </div>
         <div className="flex gap-2">

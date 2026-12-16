@@ -1,39 +1,29 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { failure, forecastHeaders, period, planningUrl, savedForecast } from '../contract';
+
+const history = z.object({ success: z.literal(true), data: z.array(savedForecast) });
 
 export async function GET(req: NextRequest) {
+  const headers = forecastHeaders(req);
+  if (!headers) return failure(401, '');
+  const query = period.optional().safeParse(req.nextUrl.searchParams.get('period') ?? undefined);
+  if (!query.success) return failure(400, 'Choose a valid forecast period.');
+  const url = new URL(planningUrl());
+  if (query.data) url.searchParams.set('period', query.data);
+
   try {
-    const auth = req.headers.get('authorization') ?? '';
-    const tenantId = req.headers.get('x-tenant-id') ?? '';
-    const period = req.nextUrl.searchParams.get('period');
-    const qs = period ? `?period=${encodeURIComponent(period)}` : '';
-
-    const res = await fetch(`${process.env.PLANNING_SERVICE_URL}/api/v1/forecasts${qs}`, {
-      headers: {
-        ...(auth ? { Authorization: auth } : {}),
-        ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
-      },
-      cache: 'no-store',
+    const response = await fetch(url.toString(), {
+      headers, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(15000),
     });
-
-    if (!res.ok) {
-      const text = await res.text();
-      return NextResponse.json({ error: text || 'Failed to load forecast history' }, { status: res.status });
-    }
-
-    const body = await res.json();
-    const submissions = Array.isArray(body?.data) ? body.data : [];
-    return NextResponse.json(
-      submissions.map((s: any) => ({
-        id: s.id,
-        weekOf: s.period,
-        commit: Number(s.commitAmount ?? 0),
-        bestCase: Number(s.bestCaseAmount ?? 0),
-        pipeline: Number(s.pipelineAmount ?? 0),
-        notes: s.commentary ?? null,
-        submittedAt: s.submittedAt,
-      }))
-    );
-  } catch (err: any) {
-    return NextResponse.json({ error: err?.message ?? 'Failed to load forecast history' }, { status: 500 });
+    if (!response.ok) return failure(response.status, 'Could not load forecast history.');
+    const result = history.safeParse(await response.json());
+    const tenant = headers['x-tenant-id'];
+    if (!result.success || result.data.data.some(row =>
+      (tenant && row.tenantId !== tenant) || (query.data && row.weekOf !== query.data)
+    )) return failure(502, 'Forecast history was incomplete. Refresh to try again.');
+    return NextResponse.json(result.data.data, { headers: { 'Cache-Control': 'no-store' } });
+  } catch {
+    return failure(502, 'Could not load forecast history. Refresh to try again.');
   }
 }

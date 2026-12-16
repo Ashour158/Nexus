@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
   PERMISSIONS,
+  currentInternalServiceToken,
   requirePermission,
   ValidationError,
 } from '@nexus/service-utils';
@@ -131,21 +132,43 @@ export async function registerInvoicesRoutes(
             : [];
           const lineItems = lineItemsRaw.map((item) => {
             const it = item as Record<string, unknown>;
+            const qty = Number(it.quantity ?? it.qty ?? 1);
+            // CPQ lines carry a net unit price and a list price. Standalone
+            // invoice lines carry the list unit price and a percentage.
+            const list = Number(it.listPrice ?? it.unitPrice ?? 0);
+            const gross = Math.round(qty * list * 100) / 100;
+            const discount = it.listPrice != null
+              ? (list - Number(it.unitPrice)) * qty
+              : Math.round(gross * Number(it.discountPercent ?? 0)) / 100;
+            const net = gross - discount;
+            const rate = Number(it.taxRate ?? it.taxPercent ?? 0);
             return {
-              description: String(it.description ?? 'Line item'),
-              qty: Number(it.quantity ?? it.qty ?? 1),
-              unitPrice: Number(it.unitPrice ?? 0),
-              total: Number(it.total ?? 0),
-              taxRate: it.taxRate != null ? Number(it.taxRate) : undefined,
-              taxAmount: it.taxAmount != null ? Number(it.taxAmount) : undefined,
+              description: String(it.productName ?? it.description ?? it.name ?? 'Line item'),
+              qty, unitPrice: list, discount, total: net,
+              taxRate: rate, taxAmount: Number(it.taxAmount ?? Math.round(net * rate) / 100),
             };
           });
-          const aggregatedTax = lineItems.reduce((sum, it) => sum + (it.taxAmount ?? 0), 0);
-          const taxBreakdown = aggregatedTax
-            ? [{ taxName: 'VAT', rate: 15, amount: aggregatedTax }]
-            : [];
 
           const cf = (invoice.customFields ?? {}) as Record<string, unknown>;
+          const seller = await prisma.legalEntity.findFirst({
+            where: { tenantId: jwt.tenantId, isActive: true,
+              ...(typeof cf.legalEntityId === 'string' ? { id: cf.legalEntityId } : { isDefault: true }) },
+            select: { legalName: true, taxRegistrationNo: true },
+          });
+          const buyer = cf.buyer as { name?: string; trn?: string } | undefined;
+          let customerName = typeof buyer?.name === 'string' ? buyer.name.trim() : '';
+          if (!customerName) {
+            const crm = process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
+            const response = await fetch(crm + '/api/v1/internal/accounts/' + encodeURIComponent(invoice.accountId), {
+              headers: { 'x-service-token': currentInternalServiceToken(), 'x-tenant-id': jwt.tenantId },
+              signal: AbortSignal.timeout(3000),
+            }).catch(() => null);
+            const account = response?.ok ? await response.json().catch(() => null) as
+              { data?: { id?: string; name?: string } } | null : null;
+            if (account?.data?.id === invoice.accountId && typeof account.data.name === 'string') {
+              customerName = account.data.name;
+            }
+          }
           const french = (cf.frenchInvoice as
             | {
                 siret?: string;
@@ -165,18 +188,23 @@ export async function registerInvoicesRoutes(
             dueDate: invoice.dueDate
               ? invoice.dueDate.toLocaleDateString('en-GB')
               : 'Upon receipt',
-            currency: invoice.currency || 'USD',
+            currency: invoice.currency,
+            status: invoice.status,
+            paidAmount: Number(invoice.paidAmount ?? (invoice.status === 'PAID' ? invoice.total : 0)),
+            discountAmount: Number(invoice.discountAmount),
             vendor: {
-              name: 'NEXUS CRM',
+              name: seller?.legalName ?? 'Issuer not configured',
+              trn: seller?.taxRegistrationNo,
               address: '',
             },
             buyer: {
-              name: invoice.accountId,
+              name: customerName || 'Buyer unavailable',
+              trn: buyer?.trn,
               address: '',
             },
             lineItems,
             subtotal: Number(invoice.subtotal),
-            taxBreakdown,
+            taxBreakdown: [],
             totalTax: Number(invoice.taxAmount ?? 0),
             grandTotal: Number(invoice.total),
             notes: invoice.notes ?? undefined,
@@ -208,6 +236,10 @@ export async function registerInvoicesRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          if (parsed.data.status === 'VOID') {
+            await requirePermission(PERMISSIONS.INVOICES.VOID)(request, reply);
+            if (reply.sent) return;
+          }
           const invoice = await invoices.updateInvoice(
             jwt.tenantId,
             id,
@@ -234,7 +266,7 @@ export async function registerInvoicesRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          const invoice = await invoices.markPaid(jwt.tenantId, id);
+          const invoice = await invoices.markPaid(jwt.tenantId, id, jwt.sub);
           return reply.send({ success: true, data: invoice });
         }
       );
@@ -265,7 +297,7 @@ export async function registerInvoicesRoutes(
             id,
             parsed.data
           );
-          return reply.code(201).send({ success: true, data: payment });
+          return reply.code(payment.replayed ? 200 : 201).send({ success: true, data: payment });
         }
       );
 

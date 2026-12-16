@@ -123,13 +123,17 @@ jobs:
           # The service's own image is the one just built; compose's depends_on pulls in
           # the datastores (postgres, redis, kafka, pgbouncer) and nothing else, because
           # no service in this file depends on another service.
-          docker compose --env-file "$NEXUS_RUNTIME_ENV" -f docker-compose.prod.yml \
-            up -d --no-deps --wait --wait-timeout 300 postgres redis kafka pgbouncer || {
-              docker compose --env-file "$NEXUS_RUNTIME_ENV" -f docker-compose.prod.yml ps >&2
-              exit 1
-            }
-          docker compose --env-file "$NEXUS_RUNTIME_ENV" -f docker-compose.prod.yml \
-            up -d --no-build "$svc"
+          # The production project is TWO files plus a profile, exactly as
+          # scripts/prod/lib.sh composes it: the base file supplies the datastores'
+          # images and the overlay the services. With the overlay alone, compose reports
+          # "service redis has neither an image nor a build context".
+          compose=(docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+                     --env-file "$NEXUS_RUNTIME_ENV" --profile prod)
+          "${compose[@]}" up -d --no-deps --wait --wait-timeout 300 postgres redis kafka pgbouncer || {
+            "${compose[@]}" ps >&2
+            exit 1
+          }
+          "${compose[@]}" up -d --no-build "$svc"
       - name: Require the service's own healthcheck to pass
         # The image's healthcheck already asks /health on the port the service listens
         # on, and it is the same probe the cold start waits on. Waiting on it here
@@ -138,7 +142,7 @@ jobs:
         run: |
           set -euo pipefail
           svc="${{ matrix.service }}"
-          compose=(docker compose --env-file "$NEXUS_RUNTIME_ENV" -f docker-compose.prod.yml)
+          compose=(docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file "$NEXUS_RUNTIME_ENV" --profile prod)
           cid="$("${compose[@]}" ps -q "$svc")"
           if [ -z "$cid" ]; then
             echo "::error::$svc has no container" >&2
@@ -159,4 +163,6 @@ jobs:
           exit 1
       - name: Stop everything
         if: always()
-        run: docker compose --env-file "$NEXUS_RUNTIME_ENV" -f docker-compose.prod.yml down -v --remove-orphans || true
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+            --env-file "$NEXUS_RUNTIME_ENV" --profile prod down -v --remove-orphans || true

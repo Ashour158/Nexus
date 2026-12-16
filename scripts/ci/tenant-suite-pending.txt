@@ -9,16 +9,20 @@
 #
 # Order is the batch order: smallest blast radius first, by migration count.
 
-# batch two (two migrations)
+
+# batch two, returned: their suites skip in the matrix job
+#   activities-service: its isolation suite reads ACTIVITIES_TEST_ISOLATION_DATABASE_URL,
+#     the job exports NEXUS_TEST_ISOLATION_DATABASE_URL - a name, not a database, away
+#   reporting-service: its live-db suite reads CRM_REPORTING_TEST_URL, same gap
+#   portal-service, chatbot-service: same name gap for the public-surface suites, plus
+#     integration suites that need a running service
+#   incentive-service, knowledge-service: integration suites that need a running service
 activities-service
-approval-service
+reporting-service
+portal-service
 chatbot-service
-document-service
-email-sync-service
 incentive-service
 knowledge-service
-portal-service
-reporting-service
 
 # batch three (three migrations)
 billing-service

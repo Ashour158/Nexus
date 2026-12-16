@@ -70,6 +70,12 @@ jobs:
           - notes-service
           - search-service
           - storage-service
+          # Batch two, 2026-12-16: three of the nine with two migrations. The other six
+          # failed their first run and are back in tenant-suite-pending.txt with the reason
+          # each one skipped; see the PR body.
+          - approval-service
+          - document-service
+          - email-sync-service
     services:
       postgres:
         image: postgres:16

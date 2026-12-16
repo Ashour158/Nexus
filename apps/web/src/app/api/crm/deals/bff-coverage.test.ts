@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 /**
@@ -11,7 +12,8 @@ import { describe, expect, it } from 'vitest';
  * Nothing in the suite noticed. This test is the cheap structural guard for that
  * whole class of bug, and it runs without a browser or a service.
  */
-const SRC = path.resolve(process.cwd(), 'src');
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SRC = path.resolve(HERE, '../../../..');
 
 const SURFACES = [
   'components/crm/DealRoomPanel.tsx',

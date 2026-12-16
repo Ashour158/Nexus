@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 /**
@@ -16,7 +17,8 @@ import { describe, expect, it } from 'vitest';
  * the web typecheck. If its shape changes, the parse below throws with a clear
  * message instead of silently passing.
  */
-const RBAC_PATH = path.resolve(process.cwd(), '../../packages/service-utils/src/rbac.ts');
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const RBAC_PATH = path.resolve(HERE, '../../../../../packages/service-utils/src/rbac.ts');
 
 function parseRolePermissions(): Record<string, string[]> {
   const source = readFileSync(RBAC_PATH, 'utf8');

@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { CRM_MODULES, CRM_SERVICE_NAMES } from '../module-registry';
 
@@ -13,7 +14,8 @@ import { CRM_MODULES, CRM_SERVICE_NAMES } from '../module-registry';
  * their data was served by a service that does not exist. This test fails the
  * moment the registry drifts from the tree again.
  */
-const SERVICES_DIR = path.resolve(process.cwd(), '../../services');
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SERVICES_DIR = path.resolve(HERE, '../../../../../services');
 
 const hasSource = (name: string) => existsSync(path.join(SERVICES_DIR, name, 'src'));
 

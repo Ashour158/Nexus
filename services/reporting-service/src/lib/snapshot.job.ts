@@ -1,3 +1,4 @@
+import { activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
 import type { ReportingPrisma } from '../prisma.js';
 
 export async function takeSnapshotNow(
@@ -83,13 +84,18 @@ export async function takeSnapshotNow(
 /**
  * Enumerate the tenants that should receive a nightly pipeline snapshot.
  *
- * Previously this only read `PIPELINE_SNAPSHOT_TENANT_IDS` (empty by default),
- * which meant no snapshots were ever taken and the outage fallback returned $0
- * for every tenant. We now discover tenants dynamically from the reporting
- * DB — any tenant that has ANY reporting artifact (saved/definition report,
- * schedule, dashboard, BI report, or a prior snapshot) is a live tenant whose
- * pipeline we should snapshot. The env var, when set, is merged in as an
- * additional allow-list rather than the sole source.
+ * Any tenant with ANY reporting artifact (saved or definition report, schedule,
+ * dashboard, BI report, or a prior snapshot) is a live tenant whose pipeline we
+ * snapshot. `PIPELINE_SNAPSHOT_TENANT_IDS`, when set, is merged in as an additional
+ * allow-list rather than the sole source.
+ *
+ * The list comes from `nexus_active_tenants()`, one table at a time: a SECURITY
+ * DEFINER function that returns tenant ids and nothing else, on the application role.
+ * It used to be six `findMany({ distinct: ['tenantId'] })` scans on the plain client,
+ * which read every row of every one of those tables to answer a question about which
+ * tenants exist. The rows it returned were only ids, so the scan leaked nothing - but
+ * it was the same unconstrained read the schedule runner had, and the next person to
+ * add a column to that select would have carried data across the boundary with it.
  */
 export async function enumerateSnapshotTenantIds(prisma: ReportingPrisma): Promise<string[]> {
   const ids = new Set<string>();
@@ -98,20 +104,21 @@ export async function enumerateSnapshotTenantIds(prisma: ReportingPrisma): Promi
     if (id) ids.add(id);
   }
 
-  const distinct = async (
-    rows: Promise<Array<{ tenantId: string | null }>>
-  ): Promise<void> => {
-    for (const r of await rows) if (r.tenantId) ids.add(r.tenantId);
-  };
-
-  await Promise.all([
-    distinct(prisma.savedReport.findMany({ distinct: ['tenantId'], select: { tenantId: true } })),
-    distinct(prisma.reportDefinition.findMany({ distinct: ['tenantId'], select: { tenantId: true } })),
-    distinct(prisma.reportSchedule.findMany({ distinct: ['tenantId'], select: { tenantId: true } })),
-    distinct(prisma.dashboard.findMany({ distinct: ['tenantId'], select: { tenantId: true } })),
-    distinct(prisma.biSavedReport.findMany({ distinct: ['tenantId'], select: { tenantId: true } })),
-    distinct(prisma.pipelineSnapshot.findMany({ distinct: ['tenantId'], select: { tenantId: true } })),
-  ]);
+  // One tagged-template call per table, ids only. rawClientOf recovers the raw client
+  // from whichever one this was handed: the tenant list is the one read that cannot run
+  // inside a tenant, and the scoped client refuses it by design.
+  const raw = rawClientOf(prisma);
+  const tables = [
+    'SavedReport',
+    'ReportDefinition',
+    'ReportSchedule',
+    'Dashboard',
+    'BiSavedReport',
+    'PipelineSnapshot',
+  ];
+  for (const table of tables) {
+    for (const tenantId of await activeTenants(raw, table)) ids.add(tenantId);
+  }
 
   return Array.from(ids);
 }
@@ -126,7 +133,10 @@ export function startSnapshotScheduler(prisma: ReportingPrisma): NodeJS.Timeout 
     try {
       const tenants = await enumerateSnapshotTenantIds(prisma);
       for (const tenantId of tenants) {
-        await takeSnapshotNow(prisma, tenantId).catch(() => undefined);
+        // Inside the tenant's scope: every query takeSnapshotNow makes is then policied
+        // by the tenant it is snapshotting, rather than relying on the tenantId argument
+        // being threaded correctly through each statement.
+        await runInTenantScope({ tenantId }, () => takeSnapshotNow(prisma, tenantId)).catch(() => undefined);
       }
     } catch {
       /* ignore */

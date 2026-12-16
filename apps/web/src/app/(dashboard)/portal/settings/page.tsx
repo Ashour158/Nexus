@@ -1,56 +1,61 @@
 'use client';
 
-import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { apiClients } from '@/lib/api-client';
+import { useAuthStore } from '@/stores/auth.store';
+
+interface Branding {
+  primaryColor: string;
+  companyName: string | null;
+  logoUrl: string | null;
+}
+
+const path = '/api/v1/portal/branding';
 
 export default function PortalSettingsPage() {
-  const [primaryColor, setPrimaryColor] = useState('#2563EB');
-  const [welcomeMsg, setWelcomeMsg] = useState('Welcome to your customer portal.');
-  const [customDomain, setCustomDomain] = useState('');
-
+  const can = useAuthStore((s) => s.hasPermission);
+  const cache = useQueryClient();
+  const branding = useQuery({
+    queryKey: [path],
+    queryFn: () => apiClients.portal.get<Branding | null>(path),
+    enabled: can('settings:read'),
+  });
+  const save = useMutation({
+    mutationFn: (body: Branding) => apiClients.portal.patch<Branding>(path, body),
+    onSuccess: (data) => { cache.setQueryData([path], data); },
+  });
+  if (!can('settings:read')) return <p>Settings permission required.</p>;
+  if (branding.isError) return <button onClick={() => branding.refetch()}>Could not load branding. Retry</button>;
+  if (branding.isPending) return <p>Loading portal settings…</p>;
+  const current = branding.data;
   return (
-    <div className="mx-auto max-w-2xl space-y-8 p-6">
-      <div>
-        <h1 className="text-2xl font-bold text-on-surface">Portal Settings</h1>
-        <p className="mt-1 text-sm text-on-surface-variant">Customize what your customers see in their portal.</p>
-      </div>
-
-      <div className="space-y-4 rounded-xl border border-outline-variant bg-surface p-6">
-        <h3 className="font-semibold text-on-surface">Branding</h3>
-        <div>
-          <label className="text-sm font-medium text-on-surface">Primary color</label>
-          <div className="mt-1 flex items-center gap-3">
-            <input
-              type="color"
-              value={primaryColor}
-              onChange={(e) => setPrimaryColor(e.target.value)}
-              className="h-8 w-8 cursor-pointer rounded"
-            />
-            <span className="text-sm text-on-surface-variant">{primaryColor}</span>
-          </div>
-        </div>
-        <div>
-          <label className="text-sm font-medium text-on-surface">Welcome message</label>
-          <textarea
-            value={welcomeMsg}
-            onChange={(e) => setWelcomeMsg(e.target.value)}
-            rows={3}
-            className="mt-1 w-full rounded-lg border border-outline-variant px-3 py-2 text-sm outline-none focus:border-primary"
-          />
-        </div>
-        <div>
-          <label className="text-sm font-medium text-on-surface">Custom domain (CNAME)</label>
-          <input
-            value={customDomain}
-            onChange={(e) => setCustomDomain(e.target.value)}
-            placeholder="portal.yourcompany.com"
-            className="mt-1 w-full rounded-lg border border-outline-variant px-3 py-2 text-sm outline-none focus:border-primary"
-          />
-          <p className="mt-1 text-xs text-on-surface-variant">Point a CNAME record to portal.nexuscrm.io</p>
-        </div>
-        <button className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white transition hover:bg-primary">
-          Save settings
+    <form className="mx-auto max-w-2xl space-y-6 p-6" onChange={() => save.reset()}
+      onSubmit={(event) => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        const read = (name: string) => String(fields.get(name) ?? '').trim();
+        save.mutate({ primaryColor: read('color'), companyName: read('company') || null, logoUrl: read('logo') || null });
+      }}>
+      <h1 className="text-2xl font-bold">Portal Settings</h1>
+      <fieldset disabled={!can('settings:update') || save.isPending}
+        className="space-y-4 rounded-xl border border-outline-variant bg-surface p-6">
+        <legend>Branding</legend>
+        <label className="block">Primary color
+          <input className="ml-3" name="color" type="color" defaultValue={current?.primaryColor ?? '#3B82F6'} />
+        </label>
+        <label className="block">Company name
+          <input name="company" className="block w-full rounded border p-2" defaultValue={current?.companyName ?? ''} />
+        </label>
+        <label className="block">Logo URL
+          <input type="url" name="logo" pattern="https://.+" placeholder="https://example.com/logo.png"
+            className="block w-full rounded border p-2" defaultValue={current?.logoUrl ?? ''} />
+        </label>
+        <button className="rounded-lg bg-primary px-4 py-2 text-on-primary disabled:opacity-50">
+          {save.isPending ? 'Saving…' : 'Save settings'}
         </button>
-      </div>
-    </div>
+      </fieldset>
+      {save.isSuccess && <p role="status">Portal settings saved.</p>}
+      {save.isError && <p role="alert">Unable to save portal settings. Please retry.</p>}
+    </form>
   );
 }

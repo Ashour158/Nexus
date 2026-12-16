@@ -114,12 +114,29 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
       tenantId: string,
       input: { accountId: string; email: string; name?: string | null; password: string; portalRole?: string; contactId?: string | null }
     ) {
+      const email = input.email.toLowerCase().trim();
+      // Re-enable only the exact disabled identity. Never transfer another
+      // account's portal login (or its record grants) on an email match.
+      if (input.contactId) {
+        const identity = { tenantId, accountId: input.accountId, contactId: input.contactId, email };
+        const disabled = await users.findFirst({
+          where: { ...identity, status: 'DISABLED' }, select: { id: true },
+        });
+        if (disabled) {
+          return users.update({
+            where: { ...identity, id: disabled.id, status: 'DISABLED' },
+            data: { status: 'ACTIVE', isActive: true, passwordHash: hashPassword(input.password),
+              inviteToken: null, inviteExpiresAt: null },
+            select: PORTAL_USER_SAFE_SELECT,
+          });
+        }
+      }
       const user = await users.create({
         data: {
           tenantId,
           accountId: input.accountId,
           contactId: input.contactId ?? null,
-          email: input.email.toLowerCase().trim(),
+          email,
           name: input.name ?? null,
           portalRole: input.portalRole ?? 'customer',
           status: 'ACTIVE',
@@ -215,7 +232,7 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
 
     /** Disable a portal user: status=DISABLED and isActive=false (blocks login). */
     async disableUser(tenantId: string, id: string) {
-      return users.updateMany({ where: { tenantId, id }, data: { status: 'DISABLED', isActive: false } });
+      return users.updateMany({ where: { tenantId, id }, data: { status: 'DISABLED', isActive: false, inviteToken: null, inviteExpiresAt: null } });
     },
 
     // ── Portal-user auth ────────────────────────────────────────────────────

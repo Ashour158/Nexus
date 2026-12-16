@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, relative, resolve, sep } from 'node:path';
+import { registry, renderRegistry, WireEventType } from '../contracts/events/index.mjs';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -167,6 +168,8 @@ function topicValues(expression, topics, constants, loop = {}) {
       });
     }
   }
+  const dlq = value.match(/^(\w+)\.map\(\((\w+)\) => `\$\{\2\}\.dlq`\)$/);
+  if (dlq) return topicValues(dlq[1], topics, constants).map((topic) => topic + '.dlq');
   const template = value.match(/^`([^`]*)`$/);
   if (template) {
     let variants = [template[1]];
@@ -181,12 +184,26 @@ function topicValues(expression, topics, constants, loop = {}) {
 }
 
 function eventValues(expression, constants, loop = {}) {
+  expression = expression.trim().replace(/\s+as const$/, '');
+  if (expression.startsWith('...')) return eventValues(expression.slice(3), constants, loop);
+  if (expression.startsWith('[') && expression.endsWith(']')) {
+    return splitTopLevel(expression.slice(1, -1)).flatMap((v) => eventValues(v, constants, loop));
+  }
+  const branches = expression.match(/^[^?]+\?\s*('[^']+')\s*:\s*([\s\S]+)$/);
+  if (branches) {
+    const rest = eventValues(branches[2], constants, loop);
+    return rest.length ? [literal(branches[1]), ...rest] : [];
+  }
   const direct = literal(expression.trim().replace(/\s+as\s+never\s*$/, ''));
   if (direct !== null) return [direct];
   const name = expression.trim();
   if (loop[name]) return loop[name];
   if (constants.has(name)) {
-    const stored = constants.get(name).trim();
+    const stored = constants.get(name).trim().replace(/\s+as const(?: satisfies [^;]+)?$/, '');
+    const flat = stored.match(/^new Set<string>\(Object.values\((\w+)\).flat\(\)\)$/);
+    if (flat && constants.has(flat[1])) {
+      return [...constants.get(flat[1]).matchAll(/'([\w.]+)'/g)].map((m) => m[1]);
+    }
     if (/^\[[\s\S]*\]$/.test(stored)) {
       return splitTopLevel(stored.slice(1, -1)).flatMap((item) => eventValues(item, constants, loop));
     }
@@ -229,11 +246,11 @@ function constantsFrom(source) {
 
 function loopValuesAt(source, offset, constants) {
   const loop = {};
-  const pattern = /for\s*\(\s*const\s+([A-Za-z_$][\w$]*)\s+of\s+([\s\S]*?)\)\s*\{/g;
+  const pattern = /for\s*\(\s*const\s+([A-Za-z_$][\w$]*)\s+of\s+(\[[^\]]*\](?: as const)?|\w+)\s*\)\s*(?:\{|(?=\w+\.on))/g;
   for (const match of source.matchAll(pattern)) {
     if (match.index > offset) break;
     const bodyStart = match.index + match[0].length;
-    const bodyEnd = matchingEnd(source, bodyStart - 1, '{', '}');
+    const bodyEnd = source[bodyStart - 1] === '{' ? matchingEnd(source, bodyStart - 1, '{', '}') : source.indexOf(';', bodyStart);
     if (bodyEnd === -1 || offset < bodyStart || offset > bodyEnd) continue;
     loop[match[1]] = eventValues(match[2], constants, loop);
   }
@@ -419,6 +436,7 @@ function extractFile(root, file, source, topics, serviceConstants = new Map()) {
       helperHandlers: [],
       helperSubscriptions: [],
       calls: functionCalls(clean, scope, scopes),
+      resolveEvents: (argument, offset) => eventValues(argument, constants, loopValuesAt(clean, offset, constants)),
       bootRoot: scope.name === '<top-level>' && relativeFile === `services/${service}/src/index.ts`,
     });
   }
@@ -449,6 +467,104 @@ function extractFile(root, file, source, topics, serviceConstants = new Map()) {
     }
   };
 
+  // Resolve the finite domains at the producer, not by assuming anything
+  // registered by a consumer must have been emitted.
+  const callsTo = (name) => callSites(clean, '\\b' + name + '\\s*\\(')
+    .filter(({ offset }) => !/function\s+$/.test(clean.slice(0, offset)));
+  const strings = (body) => [...(body ?? '').matchAll(/'([\w.]+)'/g)].map((m) => m[1]);
+  function expandWriter(topic, type, offset) {
+    const emit = (t, e, at = offset) => recordPublisher(t, e, at, 'publisher wrapper');
+    const fixed = (events) => {
+      for (const event of events) emit(topic, JSON.stringify(event));
+      return events.length > 0;
+    };
+    if (type === 'input.type' && clean.includes('function emitCommercialEvent(')) {
+      for (const call of callsTo('emitCommercialEvent')) {
+        const options = call.args[1];
+        const dest = propertyExpression(options, 'topic') ?? 'TOPICS.QUOTES';
+        const name = propertyExpression(options, 'type');
+        if (name === 'eventType') {
+          for (const transition of callsTo('transitionRfq')) emit(dest, transition.args[4], transition.offset);
+        } else if (name?.includes('input.status.toLowerCase()')) {
+          const statuses = strings(clean.match(/type UpdateSignatureInput = \{\s*status: ([^;]+)/)?.[1]);
+          if (!statuses.length) return false;
+          for (const status of statuses) emit(dest, "'quote.esign." + status.toLowerCase() + "'", call.offset);
+        } else emit(dest, name, call.offset);
+      }
+      return true;
+    }
+    if (type === 'input.type' && clean.includes('ChatTimelineType')) {
+      return fixed(strings(clean.match(/type ChatTimelineType = ([^;]+)/)?.[1]));
+    }
+    if (type === 'config.eventType' && topic === 'config.topic') {
+      const targets = constants.get('MODULE_CONFIGS');
+      if (!targets) return false;
+      for (const row of splitTopLevel(targets.slice(1, -1))) {
+        emit(propertyExpression(row, 'topic'), propertyExpression(row, 'eventType'));
+      }
+      emit('TOPICS.INTEGRATION', constants.get('IMPORT_FALLBACK_EVENT'));
+      return true;
+    }
+    if (topic === 'REASSIGN_TOPICS[input.entityType]' && type?.includes('input.entityType')) {
+      for (const row of splitTopLevel(constants.get('REASSIGN_TOPICS').slice(1, -1))) {
+        const [entity, dest] = row.split(':').map((v) => v.trim());
+        emit(dest, type.replace('${input.entityType}', entity));
+      }
+      return true;
+    }
+    if (type === 'eventType' && clean.includes('function getEventType(')) {
+      const models = constants.get('MODEL_TOPIC_MAP');
+      const rows = models ? splitTopLevel(models.slice(1, -1)) : ["Note: " + topic];
+      const suffixes = [...clean.matchAll(/return .\$\{base\}\.(\w+)/g)].map((m) => m[1]);
+      if (!suffixes.length) return false;
+      for (const row of rows) {
+        const [model, dest] = row.split(':').map((v) => v.trim());
+        for (const suffix of new Set(suffixes)) {
+          emit(dest, JSON.stringify(model.toLowerCase().replace(/definition$/, '') + '.' + suffix));
+        }
+      }
+      return true;
+    }
+    if (type !== 'type') return false;
+    const catalogWriter = clean.match(/function (emit(?:PriceBook|Kit)Event)\(/);
+    if (catalogWriter) {
+      for (const call of callsTo(catalogWriter[1])) emit(topic, call.args[2], call.offset);
+      return true;
+    }
+    if (topic === 'topic' && clean.includes('function publish(topic:')) {
+      for (const call of callsTo('publish').filter((c) => clean[c.offset - 1] !== '.')) {
+        emit(call.args[0], call.args[1], call.offset);
+      }
+      return true;
+    }
+    if (topic === 'topic' && constants.get('topic')?.includes('?')) {
+      const branches = constants.get('topic').split('?')[1].split(':');
+      const events = eventValues(constants.get('type'), constants);
+      if (branches.length !== events.length) return false;
+      events.forEach((name, i) => emit(branches[i], JSON.stringify(name)));
+      return true;
+    }
+    if (clean.includes('function emitFileEvent(')) {
+      return fixed(strings(clean.match(/function emitFileEvent\(\s*type: ([^,]+)/)?.[1]));
+    }
+    if (clean.includes('emitEvent: producer')) return fixed([literal(constants.get('eventType') ?? '')].filter(Boolean));
+    const wrapper = ['emitIndexEvent', 'emitSignal', 'emit'].find((name) =>
+      new RegExp('\\b' + name + '\\([^)]*type: string').test(clean));
+    if (wrapper) {
+      const calls = callsTo(wrapper).filter((c) => !c.args.some((a) => /^type:/.test(a)));
+      for (const call of calls) {
+        const arg = call.args[wrapper === 'emitIndexEvent' ? 0 : 1];
+        emit(topic, arg === 'type' ? constants.get('type') : arg, call.offset);
+      }
+      return calls.length > 0;
+    }
+    if (constants.get('type')?.includes('?')) {
+      emit(topic, constants.get('type'));
+      return true;
+    }
+    return false;
+  }
+
   for (const site of callSites(clean, String.raw`(?:\?\.)?\.publish\s*\(`)) {
     if (site.args.length < 2) continue;
     const topicExpression = site.args[0] === 'prisma' ? site.args[1] : site.args[0];
@@ -456,7 +572,12 @@ function extractFile(root, file, source, topics, serviceConstants = new Map()) {
     const typeExpression = site.args[0] === 'prisma'
       ? propertyExpression(eventObject, 'eventType')
       : propertyExpression(eventObject, 'type');
-    recordPublisher(topicExpression, typeExpression, site.offset, 'publish');
+    const object = eventObject === 'event' ? constants.get('event') : eventObject;
+    const type = typeExpression ?? (object && propertyExpression(object, 'type'))
+      ?? object?.match(/[{,]\s*(eventType|type)\s*[,}]/)?.[1];
+    if (!expandWriter(topicExpression, type, site.offset)) {
+      recordPublisher(topicExpression, type, site.offset, 'publish');
+    }
   }
 
   // The transactional writer. A service writes its outbox row through
@@ -481,7 +602,7 @@ function extractFile(root, file, source, topics, serviceConstants = new Map()) {
     const dataObject = propertyExpression(createObject, 'data');
     const topicExpression = dataObject ? propertyExpression(dataObject, 'topic') : null;
     const typeExpression = dataObject ? propertyExpression(dataObject, 'eventType') : null;
-    recordPublisher(topicExpression, typeExpression, site.offset, 'transactional outbox write');
+    if (!expandWriter(topicExpression, typeExpression, site.offset)) recordPublisher(topicExpression, typeExpression, site.offset, 'transactional outbox write');
   }
 
   for (const match of clean.matchAll(/\bOUTBOX_MUTATION_PUBLISHES\s*=\s*\[/g)) {
@@ -590,6 +711,8 @@ function extractFile(root, file, source, topics, serviceConstants = new Map()) {
     const scopeId = `${relativeFile}#${scope.name}`;
     const unit = instances.get(`${scopeId}:${site.receiver}`);
     const loop = loopValuesAt(clean, site.offset, constants);
+    // KafkaJS raw subscription objects do not register NexusConsumer handlers.
+    if (!unit && site.args[0].startsWith('{') && !clean.includes('NexusConsumer')) continue;
     const values = topicValues(site.args[0], topics, constants, loop);
     const location = sourceRecord(root, file, source, site.offset);
     if (!values.length) {
@@ -712,7 +835,7 @@ function startedConsumerUnits(extracted) {
           if (!registration.eventFromParameter) continue;
           const eventParameter = target.parameters.find((parameter) => parameter.name === registration.eventFromParameter);
           const argument = eventParameter ? call.args[eventParameter.index] : undefined;
-          const events = argument ? eventValues(argument, new Map(), {}) : [];
+          const events = argument ? scope.resolveEvents(argument, call.offset) : [];
           if (events.length) {
             targetEventBindings.set(`${registration.parameter}:${registration.eventFromParameter}`, events);
           } else {
@@ -768,7 +891,7 @@ function analyze(topics, extracted, startup, allowlist) {
           category: 'unreachable', ...handler, topic: [...unitTopics].sort().join(',') || '?',
           detail: `consumer unit in ${unit.startFunction} is not reachable from the service boot path`,
         });
-      } else if (eventTopics.size && ![...eventTopics].some((topic) => unitTopics.has(topic))) {
+      } else if (eventTopics.size && ![...eventTopics].some((topic) => unitTopics.has(topic) || unitTopics.has(topic + '.dlq'))) {
         findings.push({ category: 'unreachable', ...handler, topic: [...eventTopics].sort().join(',') });
       }
       if (!eventTopics.size) findings.push({ category: 'unpublished', ...handler, topic: [...unitTopics].sort().join(',') });
@@ -810,7 +933,7 @@ function renderDocs(topics, result) {
     .map((item) => {
       const consumers = result.activeUnits.flatMap((unit) =>
         unit.handlers.filter((handler) => handler.event === item.event && unit.subscriptions.some((sub) => sub.topic === item.topic)));
-      return `| ${codeSpan(item.event)} | ${codeSpan(item.topic)} | ${item.service} | ${consumers.map((c) => c.service).sort().join(', ') || '—'} |`;
+      return `| ${codeSpan(item.event)} | ${codeSpan(item.topic)} | ${item.service} | ${[...new Set(consumers.map((c) => c.file.endsWith('domain-metrics.consumer.ts') ? 'integration-service (metrics only)' : c.service))].sort().join(', ') || '—'} |`;
     });
   return [
     '# Event contracts',
@@ -858,6 +981,27 @@ export async function run(argv = process.argv.slice(2)) {
   }
   const startup = startedConsumerUnits(extracted);
   const result = analyze(topics, extracted, startup, allowlist);
+  if (options.root === DEFAULT_ROOT) {
+    if (allowlist.length) throw new Error('Event allowlist must stay empty');
+    const wire = new Set(result.publishers.map((p) => p.event + '@' + p.topic));
+    for (const { type, topics, webhook } of registry) {
+      for (const topic of topics) {
+        if (!wire.delete(type + '@' + topic)) throw new Error('No publisher for ' + type + '@' + topic);
+        if (webhook && !result.activeUnits.some((unit) =>
+          unit.handlers.some((h) => h.file.endsWith('/integration-service/src/consumers/events.consumer.ts') && h.event === type)
+          && unit.subscriptions.some((sub) => sub.topic === topic))) {
+          throw new Error('Webhook event is not routed: ' + type);
+        }
+      }
+    }
+    for (const handler of result.handlers) WireEventType.parse(handler.event);
+    if (wire.size) throw new Error('Undeclared publisher(s): ' + [...wire].join(', '));
+    const target = resolve(options.root, 'packages/shared-types/src/event-registry.generated.ts');
+    if (!options.check) await writeFile(target, renderRegistry(), 'utf8');
+    else if ((await readFile(target, 'utf8')).replace(/\r\n/g, '\n') !== renderRegistry()) {
+      throw new Error('Stale event registry: run node scripts/check-event-contracts.mjs');
+    }
+  }
   const docs = renderDocs(topics, result);
   if (options.check) {
     const current = await readFile(options.docs, 'utf8').catch(() => '');

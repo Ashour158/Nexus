@@ -24,7 +24,8 @@ import {
   CRMToolbar,
 } from '@/components/ui/crm';
 import { formatCurrency, formatDate } from '@/lib/format';
-import { useUsers } from '@/hooks/use-users';
+import Link from 'next/link';
+import { useAuthStore } from '@/stores/auth.store';
 
 type DealStatus = 'CLOSED WON' | 'IN PROGRESS' | 'PENDING APPROVAL' | 'CLOSED LOST';
 
@@ -89,21 +90,21 @@ const avatarTones = [
 ];
 
 export default function AnalyticsPage(): ReactElement {
-  const [dateRange, setDateRange] = useState('last-30');
-  const [team, setTeam] = useState('all');
+  const [dateRange, setDateRange] = useState('all');
   const [user, setUser] = useState('all');
+  const [status, setStatus] = useState('all');
+  const [showFilters, setShowFilters] = useState(false);
   const [search, setSearch] = useState('');
-  const { data: usersData } = useUsers();
-
+  const [page, setPage] = useState(1);
+  const [notice, setNotice] = useState('');
   const { data, isLoading, error, refetch, isFetching } = useQuery<PerformanceReport>({
-    queryKey: ['analytics', 'stitch-performance', { dateRange, team, user }],
+    queryKey: ['analytics', 'stitch-performance', useAuthStore((state) => state.tenantId)],
     queryFn: async () => {
-      const params = new URLSearchParams();
-      if (dateRange) params.set('dateRange', dateRange);
-      if (team !== 'all') params.set('team', team);
-      if (user !== 'all') params.set('user', user);
-      const query = params.toString();
-      const res = await fetch(`/api/reports/performance${query ? `?${query}` : ''}`);
+      const { accessToken, tenantId } = useAuthStore.getState();
+      const res = await fetch('/api/reports/performance', { headers: {
+        ...(accessToken ? { Authorization: 'Bearer ' + accessToken } : {}),
+        ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
+      } });
       if (!res.ok) throw new Error('Analytics data is not available');
       return res.json();
     },
@@ -113,7 +114,11 @@ export default function AnalyticsPage(): ReactElement {
   const rows = useMemo(() => {
     const source = data?.performance ?? [];
     const q = search.trim().toLowerCase();
+    const since = Date.now() - Number(dateRange) * 86_400_000;
     return source.filter((row) => {
+      if (dateRange !== 'all' && !(Date.parse(row.date) >= since)) return false;
+      if (status !== 'all' && status !== row.status) return false;
+      if (user !== 'all' && user !== row.ownerName) return false;
       if (!q) return true;
       return (
         row.customer.toLowerCase().includes(q) ||
@@ -122,7 +127,34 @@ export default function AnalyticsPage(): ReactElement {
         row.status.toLowerCase().includes(q)
       );
     });
-  }, [data?.performance, search]);
+  }, [data?.performance, search, dateRange, user, status]);
+
+  const pages = Math.max(1, Math.ceil(rows.length / 10));
+  const current = Math.min(page, pages);
+  const previous = () => setPage(current - 1);
+  const next = () => setPage(current + 1);
+  async function share() {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      setNotice('Report link copied. Table filters are private.');
+    } catch {
+      setNotice('Clipboard unavailable. Copy the report URL from your address bar.');
+    }
+  }
+  function exportRows() {
+    const csv = [['Date', 'Customer', 'Details', 'Owner', 'Value', 'Status'],
+      ...rows.map((r) => [r.date, r.customer, r.customerSubtitle, r.ownerName, r.dealValue, r.status])]
+      .map((fields) => fields.map((field) => {
+        const raw = String(field ?? '');
+        const safe = typeof field === 'string' && /^\s*[=+@-]/.test(raw) ? "'" + raw : raw;
+        return '"' + safe.replaceAll('"', '""') + '"';
+      }).join(',')).join('\r\n');
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    link.download = 'filtered-transactions.csv';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
 
   const maxTerritory = Math.max(...(data?.territory ?? []).map((row) => row.value), 1);
 
@@ -148,11 +180,11 @@ export default function AnalyticsPage(): ReactElement {
         description={`Showing ${rows.length.toLocaleString()} transactions across ${(data.territory ?? []).length} territories`}
         actions={
           <>
-            <button className="hidden items-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 py-2 text-sm font-semibold text-on-surface transition hover:bg-surface-container-low sm:inline-flex">
+            <button onClick={share} className="inline-flex items-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 py-2 text-sm font-semibold text-on-surface transition hover:bg-surface-container-low">
               <Share2 className="h-4 w-4" />
               Share
             </button>
-            <button className="hidden items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary transition hover:bg-primary/90 sm:inline-flex">
+            <button onClick={exportRows} disabled={!rows.length} title="Export filtered transactions" className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary transition hover:bg-primary/90">
               Export
             </button>
           </>
@@ -172,28 +204,28 @@ export default function AnalyticsPage(): ReactElement {
           </CRMMetricGrid>
         }
       />
+      {notice && <p role="status">{notice}</p>}
       <CRMToolbar>
         <div className="flex flex-wrap items-end gap-3">
-          <SelectControl label="Date Range" value={dateRange} onChange={setDateRange} options={[
-            ['last-30', 'Last 30 Days'],
-            ['quarter', 'This Quarter'],
-            ['ytd', 'Year to Date'],
-            ['custom', 'Custom Range'],
+          <SelectControl label="Transactions updated" value={dateRange}
+            onChange={(v) => { setDateRange(v); setPage(1); }}
+            options={[[ 'all', 'All dates' ], ['30', 'Last 30 Days'], ['90', 'Last 90 Days']]} />
+          <SelectControl label="Owner" value={user} onChange={(v) => { setUser(v); setPage(1); }} options={[
+            ['all', 'All owners'],
+            ...Array.from(new Set(data.performance?.map((row) => row.ownerName)))
+              .map((owner) => [owner, owner] as [string, string]),
           ]} />
-          <SelectControl label="Team" value={team} onChange={setTeam} options={[
-            ['all', 'All Teams'],
-            ['north', 'Sales North'],
-            ['west', 'Sales West'],
-            ['enterprise', 'Enterprise'],
-          ]} />
-          <SelectControl label="User" value={user} onChange={setUser} options={[
-            ['all', 'All Users'],
-            ...(usersData?.data ?? []).map((u) => [u.id, `${u.firstName} ${u.lastName}`] as [string, string]),
-          ]} />
+          {showFilters && <SelectControl label="Status" value={status}
+            onChange={(v) => { setStatus(v); setPage(1); }} options={[
+              ['all', 'All statuses'], ...Object.keys(STATUS_STYLES).map((v) => [v, v] as [string, string]),
+            ]} />}
         </div>
 
         <div className="flex items-center gap-2">
-          <button className="rounded-lg border border-outline-variant bg-surface p-2 text-on-surface-variant transition hover:border-primary/40 hover:text-primary" title="More filters">
+          <button className="rounded-lg border border-outline-variant bg-surface p-2 text-on-surface-variant transition hover:border-primary/40 hover:text-primary" title="More filters" aria-expanded={showFilters} onClick={() => {
+            if (showFilters) { setStatus('all'); setPage(1); }
+            setShowFilters(!showFilters);
+          }}>
             <Filter className="h-5 w-5" />
           </button>
           <button
@@ -217,17 +249,17 @@ export default function AnalyticsPage(): ReactElement {
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
               <input
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
+                onChange={(event) => { setSearch(event.target.value); setPage(1); }}
                 className="h-10 w-full rounded-lg border border-outline-variant bg-surface-container-high pl-9 pr-3 text-sm outline-none focus:border-primary/40 focus:bg-surface focus:ring-2 focus:ring-primary/30 sm:w-64"
                 placeholder="Search performance..."
               />
             </label>
-            <span className="text-xs font-semibold text-on-surface-variant">Rows per page: 25</span>
+            <span className="text-xs font-semibold text-on-surface-variant">Rows per page: 10</span>
             <div className="flex rounded-lg border border-outline-variant">
-              <button className="border-r border-outline-variant p-2 hover:bg-surface-container-low" title="Previous">
+              <button className="border-r border-outline-variant p-2 hover:bg-surface-container-low" title="Previous" onClick={previous} disabled={current === 1}>
                 <ChevronLeft className="h-4 w-4 text-on-surface-variant" />
               </button>
-              <button className="p-2 hover:bg-surface-container-low" title="Next">
+              <button className="p-2 hover:bg-surface-container-low" title="Next" onClick={next} disabled={current === pages}>
                 <ChevronRight className="h-4 w-4 text-on-surface-variant" />
               </button>
             </div>
@@ -247,7 +279,7 @@ export default function AnalyticsPage(): ReactElement {
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-variant">
-              {rows.map((row, index) => (
+              {rows.slice((current - 1) * 10, current * 10).map((row, index) => (
                 <tr key={row.id} className="transition-colors hover:bg-surface-container-low/80">
                   <td className="p-4 text-sm font-medium text-on-surface-variant">{formatDate(row.date)}</td>
                   <td className="p-4">
@@ -276,9 +308,9 @@ export default function AnalyticsPage(): ReactElement {
                     </span>
                   </td>
                   <td className="p-4 text-right">
-                    <button className="text-on-surface-variant hover:text-primary" title="Actions">
+                    <Link href={'/deals/' + encodeURIComponent(row.id)} title="View deal" aria-label={'View deal ' + row.customer}>
                       <MoreVertical className="h-5 w-5" />
-                    </button>
+                    </Link>
                   </td>
                 </tr>
               ))}
@@ -287,13 +319,12 @@ export default function AnalyticsPage(): ReactElement {
         </div>
 
         <div className="flex flex-col gap-3 border-t border-outline-variant bg-surface-container-low p-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-xs font-medium text-on-surface-variant">Page 1 of 1</p>
+          <p className="text-xs font-medium text-on-surface-variant">Page {current} of {pages}</p>
           <div className="flex items-center gap-2">
-            <button className="rounded border border-outline-variant bg-surface px-3 py-1 text-xs font-bold text-on-surface-variant opacity-50" disabled>
+            <button className="rounded border border-outline-variant bg-surface px-3 py-1 text-xs font-bold text-on-surface-variant disabled:opacity-50" onClick={previous} disabled={current === 1}>
               Previous
             </button>
-            <button className="h-6 w-6 rounded bg-primary text-[10px] font-bold text-on-primary">1</button>
-            <button className="rounded border border-outline-variant bg-surface px-3 py-1 text-xs font-bold text-on-surface-variant hover:bg-surface-container-low">
+            <button onClick={next} disabled={current === pages} className="rounded border border-outline-variant bg-surface px-3 py-1 text-xs font-bold text-on-surface-variant hover:bg-surface-container-low">
               Next
             </button>
           </div>
@@ -304,7 +335,7 @@ export default function AnalyticsPage(): ReactElement {
         <div className="rounded-xl border border-outline-variant bg-surface p-6 shadow-sm lg:col-span-2">
           <div className="mb-6 flex items-center justify-between">
             <h2 className="text-lg font-bold text-on-surface">Revenue by Territory</h2>
-            <span className="text-xs font-bold text-primary">View Map</span>
+            <Link href="/territories" className="text-xs font-bold text-primary">View territories</Link>
           </div>
           <div className="space-y-5">
             {(data.territory ?? []).map((territory) => {
@@ -344,9 +375,9 @@ export default function AnalyticsPage(): ReactElement {
               </div>
             ))}
           </div>
-          <button className="mt-6 w-full rounded-lg bg-surface-container-highest py-2 text-xs font-bold text-outline transition-colors hover:bg-surface-container-high">
+          <Link href="/settings/audit" className="mt-6 block text-center w-full rounded-lg bg-surface-container-highest py-2 text-xs font-bold text-outline transition-colors hover:bg-surface-container-high">
             View Audit Log
-          </button>
+          </Link>
         </div>
       </section>
     </CRMModuleShell>
@@ -397,7 +428,7 @@ function SparkMetric({
     amber: 'bg-warning-container from-warning/20 to-warning/40',
     indigo: 'bg-primary-container from-primary/20 to-primary/40',
   }[tone];
-  const points = sparkline.length ? sparkline : [10, 20, 16, 32, 24, 40];
+  const points = sparkline;
   const max = Math.max(...points, 1);
   const polygon = points
     .map((point, index) => `${Math.round((index / Math.max(points.length - 1, 1)) * 100)}% ${Math.round(100 - (point / max) * 85)}%`)

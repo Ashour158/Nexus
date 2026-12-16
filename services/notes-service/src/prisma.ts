@@ -8,6 +8,7 @@ import { TOPICS } from '@nexus/kafka';
 const outbox = new OutboxPublisher('notes-service');
 
 function getEventType(model: string, operation: string): string | null {
+  if (model !== 'Note') return null;
   const base = model.toLowerCase();
   switch (operation) {
     case 'create': return `${base}.created`;

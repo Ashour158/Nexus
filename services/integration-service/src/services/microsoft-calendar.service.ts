@@ -56,6 +56,12 @@ export interface MicrosoftCalendarEventInput {
   attendees?: Array<{ email: string; name?: string; optional?: boolean }>;
 }
 
+interface CalendarEntry extends GraphEvent {
+  id: string;
+  subject?: string;
+  body?: { content?: string };
+}
+
 interface GraphEvent {
   id?: string;
   '@odata.etag'?: string;
@@ -110,15 +116,16 @@ export function createMicrosoftCalendarService(
    */
   async function resolveToken(
     tenantId: string,
-    userId: string
+    userId: string,
+    connectionId?: string
   ): Promise<{ token: string; connId: string } | null> {
     const conn = await prisma.oAuthConnection.findFirst({
-      where: { tenantId, userId, provider: 'microsoft' },
+      where: { tenantId, userId, provider: 'microsoft', id: connectionId },
     });
     if (!conn) return null;
     let token = readAccessToken(conn.accessToken);
     if (oauth && nearExpiry(conn.expiresAt)) {
-      const refreshed = await oauth.refreshAccessToken(tenantId, userId, 'microsoft');
+      const refreshed = await oauth.refreshAccessToken(tenantId, userId, 'microsoft', conn.id);
       if (refreshed) token = refreshed;
     }
     return { token, connId: conn.id };
@@ -201,43 +208,46 @@ export function createMicrosoftCalendarService(
       }
     },
 
-    /**
-     * List events in a window via GET /me/calendarView. Best-effort: returns an
-     * empty list on any failure (mirrors google-calendar.service's sync).
-     */
+    /** Only a successful, complete Graph response can represent an empty sync. */
     async listEvents(
       tenantId: string,
       userId: string,
       startIso: string,
-      endIso: string
-    ): Promise<Array<{ id: string; subject?: string }>> {
-      const resolved = await resolveToken(tenantId, userId);
-      if (!resolved) return [];
-      const path =
+      endIso: string,
+      connectionId?: string
+    ): Promise<CalendarEntry[]> {
+      const resolved = await resolveToken(tenantId, userId, connectionId);
+      if (!resolved) throw new Error('No Microsoft calendar connection');
+      let path =
         `/me/calendarView?startDateTime=${encodeURIComponent(startIso)}` +
-        `&endDateTime=${encodeURIComponent(endIso)}&$top=250`;
-      try {
-        const body = await client.get<{ value?: Array<{ id: string; subject?: string }> }>(path, {
-          Authorization: `Bearer ${resolved.token}`,
-        });
-        return body.value ?? [];
-      } catch (err) {
-        if (oauth && isAuthError(err)) {
-          const refreshed = await oauth.refreshAccessToken(tenantId, userId, 'microsoft');
-          if (refreshed) {
-            try {
-              const body = await client.get<{ value?: Array<{ id: string; subject?: string }> }>(
-                path,
-                { Authorization: `Bearer ${refreshed}` }
-              );
-              return body.value ?? [];
-            } catch {
-              return [];
-            }
-          }
+        `&endDateTime=${encodeURIComponent(endIso)}&$top=250&$select=id,subject,body`;
+      const events: CalendarEntry[] = [];
+      const seen = new Set<string>();
+      type Page = { value: CalendarEntry[]; '@odata.nextLink'?: string };
+      const read = () => client.get<Page>(path, { Authorization: `Bearer ${resolved.token}` });
+      while (path) {
+        if (seen.has(path)) throw new Error('Repeated Microsoft Graph page');
+        seen.add(path);
+        let page: Page;
+        try {
+          page = await read();
+        } catch (error) {
+          if (!oauth || !isAuthError(error)) throw error;
+          const token = await oauth.refreshAccessToken(tenantId, userId, 'microsoft', resolved.connId);
+          if (!token) throw error;
+          resolved.token = token;
+          page = await read();
         }
-        return [];
+        if (!Array.isArray(page.value) || page.value.some((entry) => !entry.id)) {
+          throw new Error('Invalid Microsoft calendar response');
+        }
+        events.push(...page.value);
+        path = page['@odata.nextLink'] ?? '';
+        if (path && !path.startsWith('https://graph.microsoft.com/v1.0/')) {
+          throw new Error('Unexpected Microsoft Graph pagination URL');
+        }
       }
+      return events;
     },
   };
 }

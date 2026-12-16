@@ -50,8 +50,6 @@ export async function startLeadConsumer(io: Server): Promise<NexusConsumer> {
   // and restore propagate to connected clients.
   consumer.on('lead.archived', fanOut('lead:archived'));
   consumer.on('lead.restored', fanOut('lead:restored'));
-  // Retained for backward compatibility; no live service emits `lead.deleted`.
-  consumer.on('lead.deleted', fanOut('lead:deleted'));
 
   await consumer.subscribe([TOPICS.LEADS]);
   await consumer.start();

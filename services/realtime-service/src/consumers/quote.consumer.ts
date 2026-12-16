@@ -62,7 +62,7 @@ export async function startQuoteConsumer(io: Server): Promise<NexusConsumer> {
   consumer.on('rfq.created', async (event) => {
     emitQuoteEvent(io, { contact: 'contact:rfq_created', account: 'account:rfq_created', deal: 'deal:rfq_created' }, event);
   });
-  for (const eventType of ['rfq.submitted_for_review', 'rfq.review_started', 'rfq.returned', 'rfq.ready_for_quote', 'rfq.responded', 'rfq.cancelled', 'rfq.sent']) {
+  for (const eventType of ['rfq.submitted_for_review', 'rfq.review_started', 'rfq.returned', 'rfq.ready_for_quote', 'rfq.responded', 'rfq.cancelled']) {
     consumer.on(eventType, async (event) => {
       emitQuoteEvent(io, { contact: 'contact:rfq_updated', account: 'account:rfq_updated', deal: 'deal:rfq_updated' }, event);
     });
@@ -79,7 +79,7 @@ export async function startQuoteConsumer(io: Server): Promise<NexusConsumer> {
   consumer.on('quote.document.rendered', async (event) => {
     emitQuoteEvent(io, { contact: 'contact:quote_document_rendered', account: 'account:quote_document_rendered', deal: 'deal:quote_document_rendered' }, event);
   });
-  consumer.on('quote.esign.sent', async (event) => {
+  consumer.on('quote.signature_requested', async (event) => {
     emitQuoteEvent(io, { contact: 'contact:quote_esign_updated', account: 'account:quote_esign_updated', deal: 'deal:quote_esign_updated' }, event);
   });
   for (const status of ['viewed', 'signed', 'declined', 'voided', 'expired']) {

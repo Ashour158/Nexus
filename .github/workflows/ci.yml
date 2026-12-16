@@ -69,6 +69,8 @@ jobs:
     needs: install
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
         with:
           version: ${{ env.PNPM_VERSION }}
@@ -97,6 +99,13 @@ jobs:
         run: pnpm events:test
       - name: Event contract guard
         run: pnpm events:check
+      - name: OpenAPI compatibility and event schema regression tests
+        env:
+          OPENAPI_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
+        run: |
+          node --test scripts/check-openapi-diff.test.mjs
+          pnpm exec tsx --test contracts/events/envelope.test.ts
+          node scripts/check-openapi-diff.mjs
       # The tenant-binding gate. It needs no database and no services: it reads
       # each service's source and Prisma schema and refuses a service that is
       # outside the allowlist and not converted. It exits 0 on main today, which

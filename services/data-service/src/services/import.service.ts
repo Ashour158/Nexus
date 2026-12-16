@@ -131,6 +131,7 @@ export function createImportService(prisma: DataPrisma, producer?: NexusProducer
                       payload: {
                         ...result.value,
                         source: 'import',
+                        module: job.module,
                         importJobId: job.id,
                         createdBy: job.createdBy,
                       },

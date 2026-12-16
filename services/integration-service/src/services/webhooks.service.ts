@@ -302,7 +302,9 @@ export function createWebhooksService(deps: {
 
     async enqueueFromDomainEvent(event: NexusKafkaEvent): Promise<void> {
       const eventType = event.type;
-      const subs = await raw.webhookSubscription.findMany({
+      // The consumer has already bound the verified envelope tenant. Only
+      // the scoped client propagates that binding into Postgres RLS.
+      const subs = await prisma.webhookSubscription.findMany({
         where: {
           tenantId: event.tenantId,
           isActive: true,
@@ -316,7 +318,7 @@ export function createWebhooksService(deps: {
       // index on (subscriptionId, idempotencyKey) makes the second insert a no-op
       // instead of a second POST to the customer's endpoint.
       const eventId = String((event as { eventId?: string }).eventId ?? '') || hashPayload(event);
-      await raw.webhookDelivery.createMany({
+      await prisma.webhookDelivery.createMany({
         data: subs.map((s) => ({
           subscriptionId: s.id,
           tenantId: event.tenantId,

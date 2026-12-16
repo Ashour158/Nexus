@@ -59,6 +59,11 @@ export function getKafkaClient(): Kafka {
 // ─── Topic Definitions — Section 36 ──────────────────────────────────────────
 
 export const TOPICS = {
+  GDPR_ERASURE: 'gdpr.erasure.requested',
+  GDPR_EXPORT: 'gdpr.export.requested',
+  OWNERSHIP: 'data.ownership.transfer',
+  KNOWLEDGE: 'nexus.knowledge.articles',
+  TICKETS: 'nexus.ticket.events',
   LEADS: 'nexus.crm.leads',
   CONTACTS: 'nexus.crm.contacts',
   ACCOUNTS: 'nexus.crm.accounts',
@@ -90,10 +95,6 @@ export const TOPICS = {
    * the only evidence was a log line. Registering it makes the existing
    * publisher work.
    *
-   * Currently has no consumer (allowlisted in the event-contract guard with that
-   * reason). It is emitted because definition changes are domain-significant —
-   * a new searchable custom field should be able to trigger a search reindex,
-   * and schema changes belong in the audit trail.
    */
   CUSTOM_FIELDS: 'nexus.crm.custom-fields',
 } as const;

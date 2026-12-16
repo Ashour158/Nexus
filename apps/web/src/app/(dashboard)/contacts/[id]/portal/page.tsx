@@ -1,11 +1,12 @@
 'use client';
 
 import { useParams, useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { apiClients } from '@/lib/api-client';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useContact } from '@/hooks/use-contacts';
-import { cn } from '@/lib/cn';
+
 import { useAuthStore } from '@/stores/auth.store';
 
 export default function ContactPortalPage() {
@@ -15,9 +16,30 @@ export default function ContactPortalPage() {
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const canRead = hasPermission('contacts:read');
   const contactQuery = useContact(contactId);
-  const [portalEnabled, setPortalEnabled] = useState(false);
+
 
   const contact = contactQuery.data;
+  const accountId = contact?.accountId;
+  const path = '/api/v1/portal/users';
+  const users = useQuery({
+    queryKey: [path, accountId],
+    enabled: Boolean(accountId && canRead && hasPermission('settings:read')),
+    queryFn: () => apiClients.portal.get<Array<{ id: string; contactId: string; status: string; email: string }>>(
+      path, { params: { accountId } }
+    ),
+  });
+  const user = users.data?.find((row) => row.contactId === contactId && row.status !== 'DISABLED');
+  const save = useMutation({
+    mutationFn: async (password: string) => {
+      if (user) return apiClients.portal.delete(path + '/' + user.id);
+      return apiClients.portal.post(path, {
+        contactId, accountId, email: contact?.email, password,
+        name: [contact?.firstName, contact?.lastName].filter(Boolean).join(' '),
+      });
+    },
+    gcTime: 0,
+    onSuccess: async () => { await users.refetch(); save.reset(); },
+  });
 
   if (!canRead) {
     return (
@@ -64,55 +86,34 @@ export default function ContactPortalPage() {
         </Button>
       </div>
 
-      <div className="rounded-xl border border-outline-variant bg-surface p-6">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-sm font-semibold text-on-surface">Customer Portal</h2>
-            <p className="mt-1 text-xs text-on-surface-variant">
-              Enable portal access to let this contact view deals, invoices, and support tickets.
-            </p>
-            <span className="mt-2 inline-block rounded bg-warning-container px-2 py-0.5 text-[11px] font-medium text-on-warning-container">
-              Preview only — not yet saved to the backend
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setPortalEnabled((v) => !v)}
-            className={cn(
-              'relative inline-flex h-6 w-11 items-center rounded-full transition-colors',
-              portalEnabled ? 'bg-inverse-surface' : 'bg-surface-container-highest'
-            )}
-          >
-            <span
-              className={cn(
-                'inline-block h-4 w-4 transform rounded-full bg-surface transition-transform',
-                portalEnabled ? 'translate-x-6' : 'translate-x-1'
-              )}
-            />
-          </button>
-        </div>
-
-        <div className="mt-6 space-y-3">
-          <div className="flex items-center justify-between rounded-lg border border-outline-variant bg-surface-container-low p-3">
-            <span className="text-sm text-on-surface">View Deals</span>
-            <span className={cn('text-xs font-medium', portalEnabled ? 'text-on-surface' : 'text-on-surface-variant')}>
-              {portalEnabled ? 'Enabled' : 'Disabled'}
-            </span>
-          </div>
-          <div className="flex items-center justify-between rounded-lg border border-outline-variant bg-surface-container-low p-3">
-            <span className="text-sm text-on-surface">View Invoices</span>
-            <span className={cn('text-xs font-medium', portalEnabled ? 'text-on-surface' : 'text-on-surface-variant')}>
-              {portalEnabled ? 'Enabled' : 'Disabled'}
-            </span>
-          </div>
-          <div className="flex items-center justify-between rounded-lg border border-outline-variant bg-surface-container-low p-3">
-            <span className="text-sm text-on-surface">Submit Support Tickets</span>
-            <span className={cn('text-xs font-medium', portalEnabled ? 'text-on-surface' : 'text-on-surface-variant')}>
-              {portalEnabled ? 'Enabled' : 'Disabled'}
-            </span>
-          </div>
-        </div>
-      </div>
+      <section className="space-y-4 rounded-xl border border-outline-variant bg-surface p-6">
+        <h2 className="font-semibold">Customer Portal</h2>
+        {!hasPermission('settings:read') ? <p>Settings permission required.</p>
+          : !accountId ? <p>Link this contact to an account first.</p>
+          : users.isError ? <button onClick={() => users.refetch()}>Unable to read access. Retry</button>
+          : users.isPending ? <p>Checking access…</p>
+          : <>
+            <p role="status">Portal login: {user ? user.status + ' · ' + user.email : 'Not enabled'}</p>
+            {hasPermission('settings:update') && (user ? (
+              <Button disabled={save.isPending} onClick={() => {
+                if (window.confirm('Disable portal login for ' + user.email + '?')) save.mutate('');
+              }}>Disable portal login</Button>
+            ) : !contact.email ? <p>Add an email address first.</p> : (
+              <form className="space-y-3" onSubmit={(e) => {
+                e.preventDefault();
+                save.mutate(String(new FormData(e.currentTarget).get('password')));
+              }}>
+                <p>Set a new password and share it securely with the contact. No email will be sent.</p>
+                <label>Portal password
+                  <input name="password" autoComplete="new-password" className="ml-3 rounded border p-2"
+                    type="password" required minLength={8} />
+                </label>
+                <Button type="submit" disabled={save.isPending}>Enable portal login</Button>
+              </form>
+            ))}
+            {save.isError && <p role="alert">Could not update access. Check the email and account, then retry.</p>}
+          </>}
+      </section>
     </div>
   );
 }

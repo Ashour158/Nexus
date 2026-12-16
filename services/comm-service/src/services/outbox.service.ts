@@ -42,6 +42,20 @@ export function createOutboxService(
   producer?: NexusProducer,
   resolveAccountChannel?: ResolveAccountChannel
 ) {
+  async function publishTracking(client: CommPrisma, messageId: string, opened: boolean) {
+    if (!producer) return;
+    const row = await client.commOutbox.findFirst({ where: { id: messageId } });
+    if (!row || row.channel !== 'EMAIL') return;
+    await producer.publish(TOPICS.EMAILS, {
+      type: opened ? 'email.opened' : 'email.clicked',
+      tenantId: row.tenantId,
+      payload: {
+        messageId, to: row.to,
+        leadId: row.entityType?.toUpperCase() === 'LEAD' ? row.entityId : undefined,
+      },
+    });
+  }
+
   return {
     async queueEmail(
       tenantId: string,
@@ -204,18 +218,20 @@ export function createOutboxService(
      * update silently changes zero rows, which is the bug this parameter fixes.
      */
     async trackOpen(messageId: string, client: any = prisma): Promise<void> {
-      await client.commOutbox.updateMany({
-        where: { id: messageId },
+      const result = await client.commOutbox.updateMany({
+        where: { id: messageId, openedAt: null },
         data: { openedAt: new Date(), status: 'DELIVERED' },
       });
+      if (result.count) await publishTracking(client, messageId, true);
     },
 
     /** Mark an email link clicked. See trackOpen for why the client is a parameter. */
     async trackClick(messageId: string, client: any = prisma): Promise<void> {
-      await client.commOutbox.updateMany({
-        where: { id: messageId },
+      const result = await client.commOutbox.updateMany({
+        where: { id: messageId, clickedAt: null },
         data: { clickedAt: new Date() },
       });
+      if (result.count) await publishTracking(client, messageId, false);
     },
 
     async listOutbox(

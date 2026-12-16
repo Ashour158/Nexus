@@ -303,3 +303,25 @@ test('--check detects documentation drift', async () => {
   assert.equal(await readFile(docs, 'utf8'), 'stale\n');
   await rm(directory, { recursive: true, force: true });
 });
+
+test('resolves shorthand publications and spread handlers without accepting open branches', async () => {
+  const { directory, result } = await runFixture({
+    'services/example/src/index.ts': `
+      const type = paid ? 'invoice.paid' : 'invoice.open';
+      producer.publish(TOPICS.INVOICES, { type, tenantId });
+      producer.publish(TOPICS.INVOICES, { type: paid ? 'invoice.open' : unknownName });
+      const types = ['invoice.paid'] as const;
+      const consumer = new NexusConsumer('billing');
+      for (const name of [...types, 'invoice.open']) {
+        consumer.on(name, handler);
+      }
+      await consumer.subscribe([TOPICS.INVOICES]);
+      await consumer.start();
+    `,
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /2 publishers, 2 handlers/);
+  assert.match(result.stdout, /unconsumed=0, unpublished=0, unknownTopic=0, unsupported=1/);
+  assert.match(result.stderr, /unknownName/);
+  await rm(directory, { recursive: true, force: true });
+});

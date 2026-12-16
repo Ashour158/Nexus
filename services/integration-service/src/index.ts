@@ -37,6 +37,7 @@ import { registerApiTokenRoutes } from './routes/api-tokens.routes.js';
 import { registerPublicApiRoutes } from './routes/public-api.routes.js';
 import { registerApiVersionPolicy } from './api-versioning.js';
 import { createHttpFinanceGateway } from './services/finance-gateway.js';
+import { startDomainMetrics } from './consumers/domain-metrics.consumer.js';
 import { startIntegrationEventsConsumer } from './consumers/events.consumer.js';
 import { startWebhookDeliveryPoller } from './workers/webhook-delivery.poller.js';
 
@@ -133,6 +134,11 @@ try {
   app.log.warn({ err }, 'Kafka consumer start failed');
 }
 
+const domainMetrics = await startDomainMetrics().catch((err) => {
+  app.log.error({ err }, 'Domain event metrics unavailable');
+  return null;
+});
+
 // Drive the DB-backed outbound webhook delivery queue. Fail-open: if the poller
 // cannot start it must never block the service or its endpoints.
 let webhookDeliveryPoller: ReturnType<typeof startWebhookDeliveryPoller> | null = null;
@@ -145,6 +151,7 @@ try {
 
 app.addHook('onClose', async () => {
   try { webhookDeliveryPoller?.stop(); } catch { /* ignore */ }
+  await domainMetrics?.disconnect().catch((err) => app.log.warn({ err }, 'Domain metrics disconnect failed'));
   try { await eventsConsumer?.disconnect(); } catch { /* ignore */ }
   try { await producer.disconnect(); } catch { /* ignore */ }
   await pinClient.$disconnect();

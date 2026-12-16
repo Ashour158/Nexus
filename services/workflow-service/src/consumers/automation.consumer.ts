@@ -33,6 +33,7 @@ export const AUTOMATION_TOPICS: string[] = [
   // (e.g. function == 'recalculate_score') and its actions run. Additive — rules
   // only fire when configured, and the causation-depth guard prevents loops.
   TOPICS.BLUEPRINT,
+  TOPICS.CUSTOM_FIELDS,
   TICKET_TOPIC,
 ];
 

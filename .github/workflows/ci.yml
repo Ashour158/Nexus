@@ -82,6 +82,11 @@ jobs:
       # a clean runner has none until db:generate runs.
       - name: Generate Prisma clients
         run: pnpm db:generate
+      # Before lint, because a file full of conflict markers is not a lint finding: it is
+      # a rebase that committed its markers, and it belongs to whoever is looking at this
+      # run rather than to a rule id.
+      - name: Refuse committed conflict markers
+        run: node scripts/check-conflict-markers.mjs
       - name: Lint
         run: pnpm lint
       - name: Typecheck

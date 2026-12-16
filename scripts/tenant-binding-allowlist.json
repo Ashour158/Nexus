@@ -50,14 +50,6 @@
       "reason": "Already the sanctioned cross-tenant reader: it runs as nexus_relay with a permissive policy per outbox table, which is the pattern the other cross-tenant readers should copy rather than a service to convert.",
       "converting": "Do not convert it. Delete its stale OutboxMessage model so it cannot drift from the tables it drains, and document it in the rollout as the reference implementation for role-bound cross-tenant access."
     },
-    "planning-service": {
-      "class": "A",
-      "owner": "unassigned",
-      "added": "2026-12-11",
-      "added_in": "16cab94e",
-      "reason": "Uses createTenantPrismaExtension only, so capacity and planning rows are scoped by a WHERE clause rather than by the database.",
-      "converting": "Swap the extension for createTenantScopedClient, seed the preHandler, bind the consumer and the sweep. 13 files, 36 routes."
-    },
     "realtime-service": {
       "class": "D",
       "owner": "unassigned",

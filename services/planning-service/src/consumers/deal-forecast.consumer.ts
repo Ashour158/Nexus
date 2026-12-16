@@ -5,6 +5,7 @@ import {
   normalizeDealEvent,
 } from '../services/forecast-rollup.service.js';
 import { createCategoryMapService } from '../services/category-map.service.js';
+import { tenantBound } from './tenant-bound.js';
 
 interface LoggerLike {
   info: (...args: unknown[]) => void;
@@ -59,11 +60,11 @@ export async function startDealForecastConsumer(
     }
   };
 
-  consumer.on('deal.created', handle);
-  consumer.on('deal.updated', handle);
-  consumer.on('deal.stage_changed', handle);
-  consumer.on('deal.won', handle);
-  consumer.on('deal.lost', handle);
+  consumer.on('deal.created', tenantBound(handle));
+  consumer.on('deal.updated', tenantBound(handle));
+  consumer.on('deal.stage_changed', tenantBound(handle));
+  consumer.on('deal.won', tenantBound(handle));
+  consumer.on('deal.lost', tenantBound(handle));
 
   await consumer.subscribe([TOPICS.DEALS]);
   await consumer.start();

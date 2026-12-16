@@ -7,7 +7,7 @@ import { buildSubgraphSchema } from '@apollo/subgraph';
 import { parse } from 'graphql';
 import { resolvers } from './resolvers.js';
 import { buildContext } from './context.js';
-import { applyVerifiedTenantHeader } from '@nexus/service-utils';
+import { applyVerifiedPrincipal, requireGraphQLPrincipal } from '@nexus/service-utils';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const typeDefs = readFileSync(join(__dirname, 'schema.graphql'), 'utf-8');
@@ -58,8 +58,18 @@ export function registerGraphQL(fastify: FastifyInstance, prisma: any) {
       // caller wrote: requestContext.tenantId is filled by the global auth hook after the JWT is
       // verified. Overwrite the header the context reads, so a caller that sends its own cannot
       // choose whose rows it sees.
-      const verifiedTenant = (req as any).requestContext?.get?.('tenantId') ?? (req as any).user?.tenantId;
-      applyVerifiedTenantHeader(req, verifiedTenant);
+      // The route-level guard. The global JWT preHandler in createService answers 401 before this
+      // runs on a service app; this is here so the route does not depend on that hook staying in
+      // front of it, and so the identity the resolvers act as comes from a verified token rather
+      // than from a header or a decoded body.
+      const principal = await requireGraphQLPrincipal(req).catch(() => null);
+      if (!principal) {
+        return reply.code(401).send({
+          success: false,
+          error: { code: 'UNAUTHENTICATED', message: 'A verified bearer token is required for GraphQL.' },
+        });
+      }
+      applyVerifiedPrincipal(req, principal);
       // Hand yoga the body the tee captured. Falls through to the node adapter for
       // GET and for any request that carries no body.
       const rawBody = (req as unknown as { rawBody?: Buffer }).rawBody;

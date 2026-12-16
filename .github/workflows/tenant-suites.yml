@@ -32,6 +32,21 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  coverage:
+    # A matrix that silently misses a service is a check that cannot report its own absence.
+    # This fails when a service with a prisma schema is neither in the matrix below nor named
+    # in scripts/ci/tenant-suite-exclusions.txt, and when an exclusion has gone stale.
+    name: coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Every service with a schema is in the matrix or named as excluded
+        run: node scripts/ci/check-tenant-suite-coverage.mjs
+
   suite:
     name: ${{ matrix.service }}
     runs-on: ubuntu-latest

@@ -1,0 +1,48 @@
+# Services that are NOT in the tenant-suites matrix, one per line, with the reason:
+#
+#   <service> :: <reason>
+#
+# The matrix is meant to cover every service with a prisma schema. A service that is not in
+# it and not named here fails scripts/ci/check-tenant-suite-coverage.mjs, which runs in the
+# same workflow: a matrix that silently misses a service is a check that cannot report its
+# own absence, and that is the defect this file exists to stop repeating.
+#
+# An entry that has become stale fails the check too - a service that is now in the matrix
+# must leave this file, and a service that no longer exists must leave it as well. Same rule
+# as the skip allowlist: an exemption nobody is using hides the next one that appears.
+
+# --- Excluded because their suites cannot run in this job ---
+data-service :: its integration suite is gated on DATA_SERVICE_TEST_URL, a live service URL, and this job supplies database URLs only, so five tests skip and the job fails on the skip. There is no job in ci.yml that boots a service; that is its own item, not this matrix's.
+notification-service :: same shape as data-service: its integration suite is gated on a live service URL, five tests skip in this job, and there is nowhere for them to run yet.
+
+# --- Excluded for good: this job's model does not fit the service ---
+outbox-relay :: its outbox is the one table whose cross-tenant read is the point, its policy is bound to nexus_relay rather than nexus_app, and this job asserts as the policy-bound app role after installing tenant policies, so there is nothing here for it to assert. Its coverage belongs to a check of its own, not to a line in this matrix.
+
+# --- Excluded because nothing deploys it ---
+leads-service :: decommissioned; an orphaned duplicate of crm-service (services/leads-service/DEPRECATED.md, docker-compose.yml keeps a comment where its block was). A suite proof for a service nothing deploys is the same mistake as an image build for one.
+deals-service :: decommissioned; recorded as gone in docker-compose.yml alongside accounts and contacts.
+
+# --- Not yet in the matrix: pending, by batch ---
+# These are named so the coverage check is honest today rather than red on arrival. Each line
+# goes when its batch lands, and the check fails if one lingers after its service enters the
+# matrix.
+activities-service :: pending batch two (two migrations)
+approval-service :: pending batch two (two migrations)
+chatbot-service :: pending batch two (two migrations)
+document-service :: pending batch two (two migrations)
+email-sync-service :: pending batch two (two migrations)
+incentive-service :: pending batch two (two migrations)
+knowledge-service :: pending batch two (two migrations)
+portal-service :: pending batch two (two migrations)
+reporting-service :: pending batch two (two migrations)
+billing-service :: pending batch three (three migrations)
+cadence-service :: pending batch three (three migrations)
+comm-service :: pending batch three (three migrations)
+quotes-service :: pending batch three (three migrations)
+territory-service :: pending batch four (four migrations)
+metadata-service :: pending batch five (five migrations)
+planning-service :: pending batch five (five migrations)
+finance-service :: pending batch five (six migrations)
+workflow-service :: pending batch five (six migrations)
+auth-service :: pending batch six (fourteen migrations; last because the other services copy it)
+crm-service :: pending batch six (fifteen migrations; last for the same reason)

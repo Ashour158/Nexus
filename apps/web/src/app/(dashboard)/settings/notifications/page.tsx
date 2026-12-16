@@ -230,7 +230,7 @@ export default function NotificationSettingsPage() {
       if (json.data?.delivered?.length) {
         notify.success(`Test reminder delivered via: ${json.data.delivered.join(', ')}`);
       } else {
-        notify.info(`Test skipped (${json.data?.skippedReason ?? 'disabled'})`);
+        notify.success(`Test skipped (${json.data?.skippedReason ?? 'disabled'})`);
       }
     } catch (err) {
       notify.error('Test reminder failed', err instanceof Error ? err.message : undefined);

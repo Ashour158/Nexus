@@ -280,7 +280,7 @@ export default function TemplatesPage() {
       id: '',
       name: `${draft.name || 'Template'} (Copy)`,
     });
-    notify.info('Cloned into new draft — click Save to create');
+    notify.success('Cloned into new draft — click Save to create');
   };
 
   return (
@@ -328,7 +328,7 @@ export default function TemplatesPage() {
                   subject: tpl.subject ?? '',
                   body: tpl.body ?? '',
                 });
-                notify.info(`Loaded "${tpl.name}" starter — edit and click Save`);
+                notify.success(`Loaded "${tpl.name}" starter — edit and click Save`);
               }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-outline-variant bg-surface-container-low/60 px-3 py-1.5 text-xs font-medium text-on-surface transition-colors hover:border-primary/50 hover:bg-primary-container/30"
             >

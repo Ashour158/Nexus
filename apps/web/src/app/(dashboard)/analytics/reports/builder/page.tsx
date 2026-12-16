@@ -266,7 +266,7 @@ export default function ReportBuilderPage(): ReactElement {
     setFilters(tpl.filters);
     setPreviewMode(tpl.preview);
     setResult(null);
-    notify.info(`Loaded "${tpl.name}" — click Run to execute`);
+    notify.success(`Loaded "${tpl.name}" — click Run to execute`);
   }
 
   function loadSavedReport(saved: { name: string; spec: ReportSpec }) {
@@ -564,7 +564,7 @@ export default function ReportBuilderPage(): ReactElement {
                     className={selectCls}
                   >
                     <option value="">(raw)</option>
-                    {TIME_GRAINS.map((g) => <option key={g} value={g}>{g}</option>)}
+                    {TIME_GRAINS.map((g) => <option key={g.value} value={g.value}>{g.label}</option>)}
                   </select>
                 )}
                 <RemoveBtn onClick={() => setDimensions((p) => p.filter((_, idx) => idx !== i))} />

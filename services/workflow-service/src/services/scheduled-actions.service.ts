@@ -32,6 +32,7 @@ import {
 // NOTE: runtime-only cyclic import (both modules reference each other but only via
 // call-time function bodies, so the ESM cycle resolves cleanly).
 import { evaluateConditions } from './automation-rules.service.js';
+import { activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
 
 export type DelayUnit = 'minutes' | 'hours' | 'days';
 export const DELAY_UNITS: DelayUnit[] = ['minutes', 'hours', 'days'];
@@ -432,21 +433,30 @@ export function startScheduledActionPoller(
     running = true;
     try {
       const now = new Date();
-      const due = await prisma.scheduledAutomationAction.findMany({
-        where: { status: 'PENDING', runAt: { lte: now } },
-        orderBy: { runAt: 'asc' },
-        take: Number.isFinite(batchSize) && batchSize > 0 ? batchSize : 100,
-      });
+      // The timer has no request context, so it builds one per tenant: the
+      // enumeration is ids only, and each tenant's due rows are claimed and fired
+      // inside that tenant's scope. Unbound, the scoped client matches nothing.
+      const tenants = await activeTenants(rawClientOf(prisma), 'ScheduledAutomationAction');
 
-      for (const row of due) {
-        // Atomic claim: only the tick that flips PENDING→FIRING runs it.
-        const claim = await prisma.scheduledAutomationAction.updateMany({
-          where: { id: row.id, status: 'PENDING' },
-          data: { status: 'FIRING' },
+      for (const tenantId of tenants) {
+        await runInTenantScope({ tenantId }, async () => {
+          const due = await prisma.scheduledAutomationAction.findMany({
+            where: { tenantId, status: 'PENDING', runAt: { lte: now } },
+            orderBy: { runAt: 'asc' },
+            take: Number.isFinite(batchSize) && batchSize > 0 ? batchSize : 100,
+          });
+
+          for (const row of due) {
+            // Atomic claim: only the tick that flips PENDING→FIRING runs it.
+            const claim = await prisma.scheduledAutomationAction.updateMany({
+              where: { id: row.id, tenantId, status: 'PENDING' },
+              data: { status: 'FIRING' },
+            });
+            if (claim.count === 0) continue; // lost the race
+
+            await fireScheduledAction(prisma, producer, row, logger);
+          }
         });
-        if (claim.count === 0) continue; // lost the race
-
-        await fireScheduledAction(prisma, producer, row, logger);
       }
     } catch (err) {
       logger.warn({ err }, 'Scheduled action poller tick failed');

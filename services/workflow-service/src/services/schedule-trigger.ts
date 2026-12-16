@@ -1,6 +1,7 @@
 import type { NexusProducer } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
 import { createExecutionsService } from './executions.service.js';
+import { activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
 
 /**
  * Scheduled / cron workflow trigger.
@@ -103,58 +104,65 @@ export function startScheduleTrigger(
     running = true;
     try {
       const now = new Date();
-      const templates = await prisma.workflowTemplate.findMany({
-        where: { trigger: 'schedule', isActive: true },
-        select: { id: true, tenantId: true, triggerConditions: true, nextRunAt: true },
-        take: 200,
-      });
+      // A timer has no request context, so it builds one per tenant: the enumeration
+      // is ids only, and each tenant's templates are claimed and started inside that
+      // tenant's scope. Unbound, the scoped client matches nothing and says nothing.
+      const tenants = await activeTenants(rawClientOf(prisma), 'WorkflowTemplate');
 
-      for (const tpl of templates) {
-        const schedule = parseSchedule(tpl.triggerConditions);
-        if (!schedule) continue; // trigger === 'schedule' but no valid schedule config
-
-        // Backfill nextRunAt on first sight so it isn't fired immediately.
-        if (!tpl.nextRunAt) {
-          const seeded = computeNextRunAt(schedule, now);
-          if (seeded) {
-            await prisma.workflowTemplate.updateMany({
-              where: { id: tpl.id, nextRunAt: null },
-              data: { nextRunAt: seeded },
-            });
-          }
-          continue;
-        }
-
-        if (tpl.nextRunAt.getTime() > now.getTime()) continue; // not due yet
-
-        // Idempotency: atomically claim this fire by advancing nextRunAt only if
-        // it still equals the value we read. Whoever wins the claim runs it.
-        const upcoming = computeNextRunAt(schedule, now);
-        if (!upcoming) continue;
-        const claim = await prisma.workflowTemplate.updateMany({
-          where: { id: tpl.id, nextRunAt: tpl.nextRunAt },
-          data: { nextRunAt: upcoming, lastRunAt: now },
+      for (const tenantId of tenants) await runInTenantScope({ tenantId }, async () => {
+        const templates = await prisma.workflowTemplate.findMany({
+          where: { tenantId, trigger: 'schedule', isActive: true },
+          select: { id: true, tenantId: true, triggerConditions: true, nextRunAt: true },
+          take: 200,
         });
-        if (claim.count === 0) continue; // lost the race — another tick fired it
 
-        try {
-          const payload: Record<string, unknown> = {
-            scheduledAt: now.toISOString(),
-            workflowId: tpl.id,
-            trigger: 'schedule',
-          };
-          // Reuse the exact start path the event trigger uses.
-          const execution = await executions.createExecution(
-            tpl.tenantId,
-            tpl.id,
-            'schedule',
-            payload
-          );
-          await executions.runExecution(execution.id);
-        } catch (err) {
-          logger.warn({ err, workflowId: tpl.id }, 'Scheduled workflow start failed');
+        for (const tpl of templates) {
+          const schedule = parseSchedule(tpl.triggerConditions);
+          if (!schedule) continue; // trigger === 'schedule' but no valid schedule config
+
+          // Backfill nextRunAt on first sight so it isn't fired immediately.
+          if (!tpl.nextRunAt) {
+            const seeded = computeNextRunAt(schedule, now);
+            if (seeded) {
+              await prisma.workflowTemplate.updateMany({
+                where: { id: tpl.id, nextRunAt: null },
+                data: { nextRunAt: seeded },
+              });
+            }
+            continue;
+          }
+
+          if (tpl.nextRunAt.getTime() > now.getTime()) continue; // not due yet
+
+          // Idempotency: atomically claim this fire by advancing nextRunAt only if
+          // it still equals the value we read. Whoever wins the claim runs it.
+          const upcoming = computeNextRunAt(schedule, now);
+          if (!upcoming) continue;
+          const claim = await prisma.workflowTemplate.updateMany({
+            where: { id: tpl.id, nextRunAt: tpl.nextRunAt },
+            data: { nextRunAt: upcoming, lastRunAt: now },
+          });
+          if (claim.count === 0) continue; // lost the race — another tick fired it
+
+          try {
+            const payload: Record<string, unknown> = {
+              scheduledAt: now.toISOString(),
+              workflowId: tpl.id,
+              trigger: 'schedule',
+            };
+            // Reuse the exact start path the event trigger uses.
+            const execution = await executions.createExecution(
+              tpl.tenantId,
+              tpl.id,
+              'schedule',
+              payload
+            );
+            await executions.runExecution(execution.id);
+          } catch (err) {
+            logger.warn({ err, workflowId: tpl.id }, 'Scheduled workflow start failed');
+          }
         }
-      }
+      });
     } catch (err) {
       logger.warn({ err }, 'Schedule trigger tick failed');
     } finally {

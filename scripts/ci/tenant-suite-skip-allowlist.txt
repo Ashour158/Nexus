@@ -1,0 +1,12 @@
+# Tests that may skip inside the Tenant suites job, one per line:
+#
+#   <service> :: <full test name as vitest reports it>
+#
+# Every skipped test fails that job otherwise. The URLs are supplied there, so a skip
+# means the wiring is wrong - or the test belongs in the shared Tests job instead.
+#
+# Keep this list small enough that every line can be justified in review. A line that
+# stops being skipped fails the job as well, so the list cannot rot into a set of
+# exemptions nobody remembers granting.
+#
+# No entries: ticket-service's four suites all run when their databases are supplied.

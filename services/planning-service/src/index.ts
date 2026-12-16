@@ -3,7 +3,7 @@ import { startTracing } from '@nexus/service-utils/tracing';
 import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
 import { NexusProducer } from '@nexus/kafka';
-import { createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
+import { enterTenantScope, rawClientOf } from '@nexus/service-utils';
 import { getPrisma, tenantAls } from './prisma.js';
 import { createQuotasService } from './services/quotas.service.js';
 import { createQuotaService } from './services/quota.service.js';
@@ -38,9 +38,13 @@ const app = await createService({
   corsOrigins: (process.env.CORS_ORIGINS ?? 'http://localhost:3000').split(',').map((s) => s.trim()),
 });
 
+// Request-path client: binds the tenant on every query (prisma.ts). `rawPrisma` is the
+// un-scoped client behind it, and only two call sites may use it: the health probe's
+// SELECT 1 and the snapshot sweep's nexus_active_tenants(), both of which run with no
+// tenant bound and are refused by the scoped client. Everything a request touches stays
+// on `prisma`.
 const prisma = getPrisma();
-// Scoped client for the sweep's queries; the raw one is only for nexus_active_tenants.
-const scopedPrisma = createTenantScopedClient(prisma);
+const rawPrisma = rawClientOf(prisma);
 const producer = new NexusProducer('planning-service');
 
 await app.register(rateLimit, {
@@ -67,7 +71,7 @@ app.addHook('preHandler', async (request) => {
   }
 });
 
-registerHealthRoutes(app, 'planning-service', [() => checkDatabase(prisma as any)]);
+registerHealthRoutes(app, 'planning-service', [() => checkDatabase(rawPrisma as any)]);
 app.setErrorHandler(globalErrorHandler);
 
 await producer.connect().catch(() => undefined);
@@ -76,7 +80,7 @@ app.addHook('onClose', async () => {
   try { await producer.disconnect(); } catch { /* ignore */ }
 });
 
-await registerGraphQL(app, scopedPrisma);
+await registerGraphQL(app, prisma);
 
 // ─── Deal-event forecast roll-up consumer (best-effort) ────────────────────
 // Maintains ForecastAggregate per owner/period from deal.* events. Guarded so a
@@ -97,7 +101,7 @@ app.addHook('onClose', async () => {
 // never blocks boot.
 let snapshotPoller: { stop: () => void } | null = null;
 try {
-  snapshotPoller = startForecastSnapshotPoller(scopedPrisma as never, app.log as any, { rawPrisma: prisma });
+  snapshotPoller = startForecastSnapshotPoller(prisma as never, app.log as any, { rawPrisma });
 } catch (err) {
   app.log.error({ err }, 'planning-service: failed to start forecast-snapshot poller (continuing without it)');
 }
@@ -106,14 +110,14 @@ app.addHook('onClose', async () => {
 });
 
 await startService(app, port, async () => {
-  const categoryMapService = createCategoryMapService(scopedPrisma);
-  const rollupService = createForecastRollupService(scopedPrisma, { categoryResolver: categoryMapService });
-  await registerQuotasRoutes(app, createQuotasService(scopedPrisma));
-  await registerQuotaRoutes(app, createQuotaService(scopedPrisma));
-  await registerForecastsRoutes(app, createForecastsService(scopedPrisma, producer));
-  await registerForecastOverrideRoutes(app, scopedPrisma);
+  const categoryMapService = createCategoryMapService(prisma);
+  const rollupService = createForecastRollupService(prisma, { categoryResolver: categoryMapService });
+  await registerQuotasRoutes(app, createQuotasService(prisma));
+  await registerQuotaRoutes(app, createQuotaService(prisma));
+  await registerForecastsRoutes(app, createForecastsService(prisma, producer));
+  await registerForecastOverrideRoutes(app, prisma);
   await registerForecastRollupRoutes(app, rollupService);
   await registerForecastRoutes(app, rollupService, categoryMapService);
-  await registerForecastHierarchyRoutes(app, createForecastHierarchyService(scopedPrisma));
-  await registerForecastEntryRoutes(app, createForecastEntryService(scopedPrisma));
+  await registerForecastHierarchyRoutes(app, createForecastHierarchyService(prisma));
+  await registerForecastEntryRoutes(app, createForecastEntryService(prisma));
 });

@@ -20,6 +20,10 @@
     {
       "file": "services/workflow-service/src/services/sla-scanner.ts",
       "why": "The interval only wakes the scan loop; the file issues no Prisma query of its own."
+    },
+    {
+      "file": "services/outbox-relay/src/relay.ts",
+      "why": "It polls each service's OutboxMessage table as the nexus_relay role, and infrastructure/postgres/migrations/20261210120310_relay_policy.sql installs a USING (true) policy for exactly that role on that table: the cross-tenant read is the policy's intent, not a tenant nobody bound. The outbox is relay infrastructure \u2014 rows carry a tenantId in the payload, and the relay publishes them and marks them sent; it never acts inside a tenant."
     }
   ]
 }

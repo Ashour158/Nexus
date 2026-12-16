@@ -242,6 +242,21 @@ jobs:
           # container restarted, and the hold below reported that as a crash loop on code
           # that was correct. One service's own chain, as the owner, through the env var
           # its schema declares and the command the Tests job uses.
+          # The two files a deploy applies before any service migration, in this order:
+          # the application role (a migration that writes a policy TO nexus_app needs it
+          # to exist) and the tenant session functions (a migration that writes a policy
+          # calling nexus_current_tenant() needs them). scripts/migrate-all.sh does
+          # exactly this, and without it the first service whose migrations write
+          # policies - integration-service - fails here with
+          # 'function nexus_current_tenant() does not exist', which reads like a
+          # migration fault and is the harness skipping a step.
+          for f in infrastructure/postgres/migrations/20261210120200_app_role.sql \
+                   infrastructure/postgres/migrations/20261210110000_tenant_functions.sql; do
+            if ! psql "$owner_url" -v ON_ERROR_STOP=1 -q -f "$f" >/dev/null; then
+              echo "::error::$f did not apply to $db_name, so no service migration that depends on it can run" >&2
+              exit 1
+            fi
+          done
           if [ -d "services/$svc/prisma/migrations" ]; then
             if ! env "$url_var=$owner_url" pnpm --filter "@nexus/$svc" exec prisma migrate deploy; then
               echo "::error::$svc's own migrations did not apply to $db_name, so this job would be testing a schema no deploy would create" >&2

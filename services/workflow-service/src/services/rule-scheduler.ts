@@ -2,6 +2,7 @@ import type { NexusProducer } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
 import { createAutomationRulesService, type AutomationRulesService } from './automation-rules.service.js';
 import { nextRunAtFor, readScheduleConfig } from './rule-schedule.js';
+import { activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
 
 /**
  * Recurring-schedule rule scheduler.
@@ -35,13 +36,24 @@ export interface ScheduleTickDeps {
   rules: Pick<AutomationRulesService, 'runScheduledFiring'>;
   logger?: Logger;
   now?: Date;
+  /**
+   * Bind this pass to one tenant. The poller always sets it: a timer has no request
+   * context, so the tick walks tenants and runs one pass inside each tenant's scope.
+   * Left unset only by unit tests that drive `runScheduleTick` with a fake client.
+   */
+  tenantId?: string;
 }
 
 /** Arm `nextRunAt` for schedule rules that do not have one yet. */
 async function seedScheduleRules(deps: ScheduleTickDeps, now: Date): Promise<number> {
   const { prisma } = deps;
   const unarmed = await prisma.automationRule.findMany({
-    where: { triggerType: 'schedule', isActive: true, nextRunAt: null },
+    where: {
+      ...(deps.tenantId ? { tenantId: deps.tenantId } : {}),
+      triggerType: 'schedule',
+      isActive: true,
+      nextRunAt: null,
+    },
     select: { id: true, triggerConfig: true },
     take: 200,
   });
@@ -84,7 +96,12 @@ export async function runScheduleTick(deps: ScheduleTickDeps): Promise<ScheduleT
   let due: Array<{ id: string; tenantId: string; triggerConfig: unknown; nextRunAt: Date | null; isActive: boolean }>;
   try {
     due = await deps.prisma.automationRule.findMany({
-      where: { triggerType: 'schedule', isActive: true, nextRunAt: { lte: now } },
+      where: {
+        ...(deps.tenantId ? { tenantId: deps.tenantId } : {}),
+        triggerType: 'schedule',
+        isActive: true,
+        nextRunAt: { lte: now },
+      },
       select: { id: true, tenantId: true, triggerConfig: true, nextRunAt: true, isActive: true },
       take: 100,
     });
@@ -159,9 +176,16 @@ export function startRuleScheduler(
     if (running) return;
     running = true;
     try {
-      const result = await runScheduleTick({ prisma, rules, logger });
-      if (result.fired > 0 || result.failed > 0) {
-        logger.info?.({ ...result }, 'Scheduled rules processed');
+      // One pass per tenant, inside that tenant's scope. The enumeration is ids only;
+      // an unbound pass on the scoped client would match nothing and look healthy.
+      const tenants = await activeTenants(rawClientOf(prisma), 'AutomationRule');
+      for (const tenantId of tenants) {
+        const result = await runInTenantScope({ tenantId }, () =>
+          runScheduleTick({ prisma, rules, logger, tenantId })
+        );
+        if (result.fired > 0 || result.failed > 0) {
+          logger.info?.({ ...result, tenantId }, 'Scheduled rules processed');
+        }
       }
     } catch (err) {
       logger.warn({ err }, 'Rule scheduler tick failed');

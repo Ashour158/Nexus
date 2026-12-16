@@ -18,7 +18,7 @@
  * own `tenantId`, and instances are atomically CLAIMED (ACTIVE→FIRING) so no tier
  * fires twice across overlapping ticks or replicas.
  */
-import { NotFoundError, ValidationError } from '@nexus/service-utils';
+import { NotFoundError, ValidationError, activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
 import type { WorkflowPrisma } from '../prisma.js';
 import type { NotificationProducer } from '../engine/types.js';
 import {
@@ -415,8 +415,14 @@ export async function fireEscalationTier(
  * Poller: fire due escalation tiers. Mirrors the scheduled-action poller guards —
  * setInterval + .unref(), a reentrancy guard, whole-tick try/catch, and an atomic
  * ACTIVE→FIRING claim per instance so a tier is never fired twice across
- * overlapping ticks or replicas. Runs without a request context; every query is
- * pinned to the instance's own tenantId.
+ * overlapping ticks or replicas.
+ *
+ * A timer has no request context, so it has to build one. Every query here runs on
+ * the tenant-scoped client, which refuses to run with no tenant bound: the tick asks
+ * nexus_active_tenants() which tenants have escalation instances (ids only — the one
+ * deliberate cross-tenant read), then claims and fires each tenant's due instances
+ * inside that tenant's scope. Before this the tick scanned unbound, so it matched
+ * nothing and reported healthy every minute.
  */
 export function startEscalationPoller(
   prisma: WorkflowPrisma,
@@ -433,20 +439,26 @@ export function startEscalationPoller(
     running = true;
     try {
       const now = new Date();
-      const due = await prisma.escalationInstance.findMany({
-        where: { status: 'ACTIVE', nextFireAt: { lte: now } },
-        orderBy: { nextFireAt: 'asc' },
-        take: Number.isFinite(batchSize) && batchSize > 0 ? batchSize : 100,
-      });
+      const tenants = await activeTenants(rawClientOf(prisma), 'EscalationInstance');
 
-      for (const instance of due) {
-        // Atomic claim: only the tick that flips ACTIVE→FIRING runs it.
-        const claim = await prisma.escalationInstance.updateMany({
-          where: { id: instance.id, status: 'ACTIVE' },
-          data: { status: 'FIRING' },
+      for (const tenantId of tenants) {
+        await runInTenantScope({ tenantId }, async () => {
+          const due = await prisma.escalationInstance.findMany({
+            where: { tenantId, status: 'ACTIVE', nextFireAt: { lte: now } },
+            orderBy: { nextFireAt: 'asc' },
+            take: Number.isFinite(batchSize) && batchSize > 0 ? batchSize : 100,
+          });
+
+          for (const instance of due) {
+            // Atomic claim: only the tick that flips ACTIVE→FIRING runs it.
+            const claim = await prisma.escalationInstance.updateMany({
+              where: { id: instance.id, tenantId, status: 'ACTIVE' },
+              data: { status: 'FIRING' },
+            });
+            if (claim.count === 0) continue; // lost the race
+            await fireEscalationTier(prisma, producer, instance, logger);
+          }
         });
-        if (claim.count === 0) continue; // lost the race
-        await fireEscalationTier(prisma, producer, instance, logger);
       }
     } catch (err) {
       logger.warn({ err }, 'Escalation poller tick failed');

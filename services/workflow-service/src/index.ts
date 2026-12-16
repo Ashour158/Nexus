@@ -32,6 +32,7 @@ import { startEscalationPoller } from './services/escalation.js';
 import { startRecordScoringConsumer } from './consumers/record-scoring.consumer.js';
 import { createExecutionsService } from './services/executions.service.js';
 import { registerGraphQL } from './graphql/index.js';
+import { activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
 
 startTracing({ serviceName: 'workflow-service' });
 const prismaHealth = new (PrismaClient as any)({
@@ -42,8 +43,10 @@ const prismaHealth = new (PrismaClient as any)({
   },
 });
 const prisma = createWorkflowPrisma();
-// Request path and Kafka handlers query through the tenant-scoped client. The plain client stays
-// for the rule scheduler and the SLA scanner, which enumerate tenants before any can be bound.
+// Request path, Kafka handlers and every timer query through the tenant-scoped client. The plain
+// client is left for the SLA scanner and for the one cross-tenant read a sweep is allowed:
+// nexus_active_tenants(), reached through rawClientOf(). A timer has no request context, so each
+// one enumerates its tenants and runs each tenant's work inside runInTenantScope.
 const scopedPrisma = createScopedWorkflowPrisma(prisma);
 const producer = new NexusProducer('workflow-service');
 
@@ -165,24 +168,32 @@ app.addHook('onClose', async () => {
   try { await producer.disconnect(); } catch (err) { app.log.warn({ err }, 'Producer disconnect failed'); }
 });
 
-const executions = createExecutionsService(prisma, producer);
+const executions = createExecutionsService(scopedPrisma, producer);
 
-// Resume any PAUSED executions whose resumeAt has passed (poll every 30 s)
+// Resume any PAUSED executions whose resumeAt has passed (poll every 30 s).
+// No request context here, so the tick walks tenants: nexus_active_tenants() names them
+// (ids only), and each tenant's paused executions are resumed inside that tenant's scope.
 setInterval(async () => {
   try {
-    const due = await prisma.workflowExecution.findMany({
-      where: { status: 'PAUSED', resumeAt: { lte: new Date() } },
-      select: { id: true },
-      take: 50,
-    });
-    const CONCURRENCY = 5;
-    for (let i = 0; i < due.length; i += CONCURRENCY) {
-      const batch = due.slice(i, i + CONCURRENCY);
-      await Promise.all(
-        batch.map(({ id }: { id: string }) =>
-          executions.runExecution(id).catch((err) => app.log.warn({ err, id }, 'execution resume failed'))
-        )
-      );
+    const now = new Date();
+    const tenants = await activeTenants(rawClientOf(scopedPrisma), 'WorkflowExecution');
+    for (const tenantId of tenants) {
+      await runInTenantScope({ tenantId }, async () => {
+        const due = await scopedPrisma.workflowExecution.findMany({
+          where: { tenantId, status: 'PAUSED', resumeAt: { lte: now } },
+          select: { id: true },
+          take: 50,
+        });
+        const CONCURRENCY = 5;
+        for (let i = 0; i < due.length; i += CONCURRENCY) {
+          const batch = due.slice(i, i + CONCURRENCY);
+          await Promise.all(
+            batch.map(({ id }: { id: string }) =>
+              executions.runExecution(id).catch((err) => app.log.warn({ err, id }, 'execution resume failed'))
+            )
+          );
+        }
+      });
     }
   } catch (err) {
     app.log.warn({ err }, 'Paused execution poll failed');
@@ -192,30 +203,30 @@ setInterval(async () => {
 // Fire recurring-schedule automation rules (triggerType === 'schedule'). Claims
 // each due occurrence atomically, so a restart or a second replica cannot
 // double-run it. Tick interval: WORKFLOW_RULE_SCHEDULE_TICK_MS (default 30 s).
-startRuleScheduler(prisma, producer, app.log);
+startRuleScheduler(scopedPrisma, producer, app.log);
 
 // Scan active SLA definitions for breaches (poll every 60 s)
 startSlaScanner(prisma, app.log, 60_000, producer);
 
 // Fire schedule-triggered workflows (trigger === 'schedule') on a timer.
 // Tick interval configurable via WORKFLOW_SCHEDULE_TICK_MS (default 60 s).
-startScheduleTrigger(prisma, producer, app.log);
+startScheduleTrigger(scopedPrisma, producer, app.log);
 
 // CommandCenter — advance due journey enrollments (resumeAt <= now) on a timer.
 // Tick interval configurable via JOURNEY_SCHEDULE_TICK_MS (default 30 s).
-startJourneyScheduler(prisma, producer, app.log);
+startJourneyScheduler(scopedPrisma, producer, app.log);
 
 // WF-DEPTH — execute due time-delayed / date-relative automation actions
 // (ScheduledAutomationAction rows). Re-checks each rule's criteria at fire time
 // and runs the action(s) through the shared engine node handlers. Uses the same
 // producer so NOTIFY/EMAIL actions can publish. Tick interval configurable via
 // SCHEDULED_ACTION_TICK_MS (default 30 s).
-startScheduledActionPoller(prisma, producer, app.log);
+startScheduledActionPoller(scopedPrisma, producer, app.log);
 
 // WF-DEPTH — Escalation Rules: walk ACTIVE EscalationInstances up their tier
 // ladder, firing each tier's action at its due time. Tick interval configurable
 // via ESCALATION_TICK_MS (default 60 s).
-startEscalationPoller(prisma, producer, app.log);
+startEscalationPoller(scopedPrisma, producer, app.log);
 
 await registerGraphQL(app, scopedPrisma);
 

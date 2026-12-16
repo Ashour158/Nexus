@@ -10,6 +10,7 @@ function makePrisma(rules: Array<Record<string, any>>) {
   const rows = rules.map((r) => ({ nextRunAt: null, isActive: true, triggerType: 'schedule', ...r }));
 
   function matches(row: Record<string, any>, where: Record<string, any>): boolean {
+    if (where.tenantId !== undefined && row.tenantId !== where.tenantId) return false;
     if (where.id !== undefined && row.id !== where.id) return false;
     if (where.triggerType !== undefined && row.triggerType !== where.triggerType) return false;
     if (where.isActive !== undefined && row.isActive !== where.isActive) return false;
@@ -145,5 +146,29 @@ describe('runScheduleTick', () => {
     const result = await runScheduleTick(d);
     expect(result.fired).toBe(0);
     expect(result.seeded).toBe(0);
+  });
+});
+
+/**
+ * The poller has no request context, so it walks tenants and passes one to each pass.
+ * This is the assertion that would fail if that walk were dropped: the second tenant's
+ * rule would be loaded and fired by the first tenant's pass.
+ */
+describe('runScheduleTick bound to one tenant', () => {
+  it('only loads and fires the rules of the tenant it was given', async () => {
+    const prisma = makePrisma([
+      { id: 'rule-a', tenantId: 'tenant-a', triggerConfig: scheduleConfig, nextRunAt: new Date('2026-12-10T06:00:00Z') },
+      { id: 'rule-b', tenantId: 'tenant-b', triggerConfig: scheduleConfig, nextRunAt: new Date('2026-12-10T06:00:00Z') },
+    ]);
+    const d = { ...deps(prisma, NOW), tenantId: 'tenant-a' };
+
+    const result = await runScheduleTick(d);
+
+    expect(result.fired).toBe(1);
+    expect(d.rules.runScheduledFiring).toHaveBeenCalledWith('tenant-a', 'rule-a', expect.any(Date));
+    // The other tenant's rule is untouched: not fired, nextRunAt not advanced.
+    expect((prisma.rows as Array<Record<string, any>>).find((r) => r.id === 'rule-b')!.nextRunAt).toEqual(
+      new Date('2026-12-10T06:00:00Z')
+    );
   });
 });

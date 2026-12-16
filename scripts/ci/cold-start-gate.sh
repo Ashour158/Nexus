@@ -583,6 +583,16 @@ unhealthy_clear() { rm -f "$GRACE_DIR/$1"; }
 # runs the same one after it starts the stack at policies, where the positive
 # five are the ones that must appear. One implementation, so the positive and
 # the negative verdicts cannot drift apart; only the log source is local.
+#
+# IF YOU CONVERTED A SWEEP, UPDATE scripts/prod/sweeper-lines.sh IN THE SAME
+# COMMIT. That table is the only other place that knows what each sweep prints,
+# and it goes stale the moment a sweep's startup line changes: on 2026-12-16 the
+# billing sweep was converted, its line became true and specific, and this stage
+# went red calling a healthy sweep silent. The table is deliberately hand-kept
+# rather than generated, because it is the posture table for the sweeper role and
+# it disappears with the last sweep that uses that role. A red here that names
+# one service and says "printed neither its positive nor its not-started line"
+# is almost always this, and the fix is the table, not the service.
 sweeper_logs() { nexus_compose logs --no-color --tail=2000 "$1" 2>&1; }
 
 # ─── browser-facing rewrites ────────────────────────────────────────────────

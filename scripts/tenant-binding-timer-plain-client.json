@@ -1,0 +1,29 @@
+{
+  "note": "Files that arm a timer and do not name their tenant scoping in the file. A11 fails on any timed file that is neither listed here nor carries runInTenantScope/activeTenants. The list may only shrink: an entry that no longer arms a timer is a stale reason and fails the check.",
+  "entries": [
+    {
+      "file": "services/data-service/src/jobs/data-job.poller.ts",
+      "why": "The interval only wakes a tick that dispatches data jobs through the data-service job runner; the file itself issues no Prisma query, so there is no tenant-bearing read here to scope."
+    },
+    {
+      "file": "services/data-service/src/jobs/retention.job.ts",
+      "why": "The interval only wakes the retention pass, which lives elsewhere; this file issues no Prisma query of its own."
+    },
+    {
+      "file": "services/ticket-service/src/index.ts",
+      "why": "The interval arms the SLA breach poller, which is a separate module that names its own tenant enumeration; this file only starts it."
+    },
+    {
+      "file": "services/outbox-relay/src/dlq-replay.ts",
+      "why": "The interval re-drives dead-lettered messages as the nexus_relay role; the outbox is infrastructure rows carrying a tenantId in the payload, not a tenant-scoped table, and the relay role is the declared enumeration for it."
+    },
+    {
+      "file": "services/workflow-service/src/services/sla-scanner.ts",
+      "why": "The interval only wakes the scan loop; the file issues no Prisma query of its own."
+    },
+    {
+      "file": "services/outbox-relay/src/relay.ts",
+      "why": "It polls each service's OutboxMessage table as the nexus_relay role, and infrastructure/postgres/migrations/20261210120310_relay_policy.sql installs a USING (true) policy for exactly that role on that table: the cross-tenant read is the policy's intent, not a tenant nobody bound. The outbox is relay infrastructure \u2014 rows carry a tenantId in the payload, and the relay publishes them and marks them sent; it never acts inside a tenant."
+    }
+  ]
+}

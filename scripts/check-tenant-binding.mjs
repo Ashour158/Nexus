@@ -1275,6 +1275,78 @@ for (const result of results) {
   }
 }
 
+/**
+ * A11: a file that runs from a timer or an interval must say how its work is scoped.
+ *
+ * Every hole found in this campaign had the same shape: work that ran with no request
+ * behind it, through a client that does not refuse an unscoped query. The scoped client
+ * throws when no tenant is bound, so a scoped worker fails loudly; the plain client
+ * returns rows, so an unscoped worker looks healthy and reads the whole estate. Six
+ * background paths were fixed by hand; this is the tripwire that says a seventh
+ * appeared.
+ *
+ * It asks about declaration rather than data flow: does the file that arms the timer
+ * also name the mechanism it scopes its work with (runInTenantScope or activeTenants),
+ * or is it in the register with a reason? A static check cannot prove a query is scoped
+ * - A9 and A10 read statements, not intent - but it can refuse to let a new timed file
+ * say nothing at all.
+ *
+ * The register may only shrink. An entry that no longer names a timed file is a stale
+ * reason, and stale reasons are how a register stops meaning anything.
+ */
+const TIMER_REGISTER = 'scripts/tenant-binding-timer-plain-client.json';
+
+function a11TimerFiles(services, outOfPath) {
+  const path = join(ROOT, TIMER_REGISTER);
+  let entries = [];
+  if (existsSync(path)) {
+    try {
+      entries = JSON.parse(readFileSync(path, 'utf8')).entries ?? [];
+    } catch (err) {
+      console.error(`Fail: ${TIMER_REGISTER} is not valid JSON: ${err.message}`);
+      process.exit(1);
+    }
+  }
+  const listed = new Map(entries.map((entry) => [entry.file, entry.why]));
+  const problems = [];
+  const found = [];
+
+  for (const service of services) {
+    if (outOfPath.has(service)) continue;
+    if (!existsSync(join(ROOT, 'services', service, 'prisma', 'schema.prisma'))) continue;
+    for (const file of sourceFiles(service)) {
+      if (!file.endsWith('.ts')) continue;
+      const source = readFileSync(file, 'utf8');
+      if (!/\bsetInterval\s*\(/.test(source)) continue;
+      const relativePath = relative(ROOT, file);
+      found.push(relativePath);
+      if (/\brunInTenantScope\s*\(|\bactiveTenants\s*\(/.test(source)) continue;
+      if (listed.has(relativePath)) continue;
+      problems.push(
+        `${service}: A11 runs from a timer without naming how its work is scoped (no runInTenantScope, no activeTenants) and is not in ${TIMER_REGISTER} (${relativePath})`
+      );
+    }
+  }
+
+  for (const [file, why] of listed) {
+    if (!found.includes(file)) {
+      problems.push(`A11 register names ${file}, which no longer arms a timer; remove the entry rather than leaving a reason nobody can check (${why})`);
+    }
+  }
+
+  if (process.env.A11_DEBUG) {
+    for (const file of found.slice().sort()) {
+      const label = listed.has(file)
+        ? ' [registered]'
+        : /\brunInTenantScope\s*\(|\bactiveTenants\s*\(/.test(readFileSync(join(ROOT, file), 'utf8'))
+          ? ' [declares its scope]'
+          : ' [NEEDS AN ENTRY]';
+      console.log(`  timer: ${file}${label}`);
+    }
+  }
+  return { problems, found, registered: listed.size };
+}
+
 // A7 is fleet-wide and independent of the allowlist: a cross-tenant client
 // constructed anywhere but a declared site is an escape that no allowlist entry
 // describes, so it is checked for every service, converted or not.
@@ -1292,6 +1364,11 @@ problems.push(...manyWrites.problems);
 // A10 is the same shape as A9: the statement, not the service's class, decides.
 const arrayTransactions = a10ArrayTransactions(services, allowlist, outOfPath);
 problems.push(...arrayTransactions.problems);
+
+// A11 is about where the work runs, not what the statement looks like: a timer fires
+// with no request behind it, so nothing above it has bound a tenant.
+const timerFiles = a11TimerFiles(services, outOfPath);
+problems.push(...timerFiles.problems);
 
 // Anti-rot: an entry whose service is gone is a lie about the fleet.
 for (const name of Object.keys(allowlist)) {
@@ -1389,6 +1466,7 @@ console.log(
     `${arrayTransactions.counts.scoped} on the scoped client, ${arrayTransactions.counts.unresolved} unresolved`
 );
 console.log(
+  `  timed workers: ${timerFiles.found.length} arm a timer, ${timerFiles.registered} registered, ${timerFiles.found.length - timerFiles.registered} name their scope in the file\n` +
   `  many-writes: ${manyWrites.counts.measured} measured, ${manyWrites.counts.scoped} through the scoped client, ` +
     `${manyWrites.counts.predicated} name the tenant, ${manyWrites.counts.registered} registered, ` +
     `${manyWrites.counts.failed} failing` +

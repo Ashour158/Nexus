@@ -13,6 +13,7 @@ import { registerWhatsAppRoutes } from './routes/whatsapp.routes.js';
 import { registerTelegramRoutes } from './routes/telegram.routes.js';
 import { registerChatRoutes } from './routes/chat.routes.js';
 import { registerConversationsRoutes } from './routes/conversations.routes.js';
+import { registerAgentsRoutes } from './routes/agents.routes.js';
 import { registerGraphQL } from './graphql/index.js';
 
 startTracing({ serviceName: 'chatbot-service' });
@@ -80,6 +81,7 @@ await registerWhatsAppRoutes(app, scopedPrisma, producer);
 await registerTelegramRoutes(app, scopedPrisma, producer);
 await registerChatRoutes(app, scopedPrisma, prisma, producer);
 await registerConversationsRoutes(app, prisma);
+await registerAgentsRoutes(app, scopedPrisma);
 
 await registerGraphQL(app, prisma);
 

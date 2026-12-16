@@ -187,6 +187,7 @@ export const SETUP_CATEGORIES: SetupCategory[] = [
       { id: 'mail-accounts', label: 'Email & Mail Accounts', href: '/settings/mail-accounts', icon: Mail, description: 'Shared/team mailboxes and outbound sending domains.' },
       { id: 'api-keys', label: 'API Keys', href: '/settings/api-keys', icon: KeyRound, description: 'Programmatic API keys, scopes, and rotation.' },
       { id: 'ai-models', label: 'AI Models', href: '/settings/ai-models', icon: Sparkles, description: 'AI model configuration for scoring, enrichment, and assist.' },
+      { id: 'ai-agents', label: 'Sovereign AI Agents', href: '/settings/ai-agents', icon: Sparkles, description: 'VPC-first AI gateway, PII redaction proxy, Autonomy Matrix, and 1-Click Undo timeline.', isNew: true },
     ],
   },
 ];

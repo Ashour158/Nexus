@@ -88,3 +88,12 @@ await startService(app, port, async () => {
   await registerTasksRoutes(app, prisma);
   await registerMeetingsRoutes(app, prisma);
 });
+
+// NEGATIVE CONTROL, scratch branch, never merged. The service starts and answers
+// /health, then exits half a minute later, the way a crash loop looks: one probe calls
+// it healthy and a single health check would pass it. This is what the boot check's
+// hold exists for - run 49713173173 caught exactly this shape on activities-service
+// and called it "the crash loop, not a slow start".
+setTimeout(() => {
+  process.exit(1);
+}, 30_000);

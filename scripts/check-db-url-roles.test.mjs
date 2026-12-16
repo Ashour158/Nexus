@@ -132,7 +132,14 @@ function servicesThatSweep() {
     for (const file of files) {
       if (!file.endsWith('.ts')) continue;
       if (file.includes('__tests__') || /\.(test|spec)\.ts$/.test(file)) continue;
-      if (/createCrossTenantClient|SWEEPER_DATABASE_URL/.test(readFileSync(file, 'utf8'))) {
+      // Strip comments first. Since 2026-12-16 every sweep converted, and three of
+      // them now mention the old accessor only in a sentence explaining what it
+      // replaced - a scan that counts those keeps a converted service in the list
+      // forever, which is the opposite of what this test is for.
+      const code = readFileSync(file, 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/(^|[^:])\/\/.*$/gm, '$1');
+      if (/createCrossTenantClient|SWEEPER_DATABASE_URL/.test(code)) {
         found.add(entry);
       }
     }
@@ -149,8 +156,14 @@ test('SWEEPING_SERVICES matches the services that actually construct a sweeper c
   // and it reaches 0 when the sweeper role has no callers left. A drop with no
   // conversion behind it is the failure this floor exists to catch, so the reason
   // and the PR belong in the same edit as the number.
+  // 1, not 5. Four of the five sweeps converted on 2026-12-16 (#365, #368, #369,
+  // #370, #373, #375) and no longer construct a cross-tenant client; blueprint's SLA
+  // poller is the last, and #374 takes it. The floor tracks how many services still
+  // build one, so it reaches 0 when the sweeper role has no callers and this check
+  // retires with the role. A drop with no conversion behind it is the failure this
+  // floor exists to catch, so the reason belongs in the same edit as the number.
   assert.ok(
-    found.size >= 4,
+    found.size >= 1,
     `the scan found only ${found.size} sweeping service(s); if the pattern changed, widen the regex in this test rather than lowering the number`
   );
   const listed = new Set(Object.keys(SWEEPING_SERVICES));

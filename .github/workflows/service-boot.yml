@@ -63,7 +63,8 @@ jobs:
           count="$(printf '%s\n' $bootable | sed '/^$/d' | wc -l | tr -d ' ')"
           echo "changed services: ${changed:-none}"
           echo "booting: ${list:-none} (of $count that build an image)"
-          echo "services=$list" >> "$GITHUB_OUTPUT"
+          json="$(printf '%s' "$list" | awk -F, '{printf "["; for(i=1;i<=NF;i++){printf "%s\"%s\"", (i>1?",":""), $i}; printf "]"}')"
+          echo "services=${json:-[]}" >> "$GITHUB_OUTPUT"
           echo "count=$count" >> "$GITHUB_OUTPUT"
           if [ -z "$list" ]; then
             echo "nothing to boot: this PR changes no service that builds an image" >> "$GITHUB_STEP_SUMMARY"
@@ -78,7 +79,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: ${{ fromJSON(format('["{0}"]', replace(needs.select.outputs.services, ',', '","'))) }}
+        service: ${{ fromJSON(needs.select.outputs.services) }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

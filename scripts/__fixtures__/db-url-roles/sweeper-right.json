@@ -6,12 +6,6 @@
         "SWEEPER_DATABASE_URL": "postgresql://nexus_sweeper:sweep@pgbouncer:6432/nexus_blueprint"
       }
     },
-    "comm-service": {
-      "environment": {
-        "DATABASE_URL": "postgresql://nexus_app:app@pgbouncer:6432/nexus_comm",
-        "SWEEPER_DATABASE_URL": "postgresql://nexus_sweeper:sweep@pgbouncer:6432/nexus_comm"
-      }
-    },
     "approval-service": {
       "environment": {
         "DATABASE_URL": "postgresql://nexus_app:app@pgbouncer:6432/nexus_approval",

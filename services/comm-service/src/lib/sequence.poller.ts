@@ -1,6 +1,6 @@
-import { createCrossTenantClient } from '@nexus/service-utils/cross-tenant';
-import type { PrismaClient } from '../../../../node_modules/.prisma/comm-client/index.js';
+import { activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
 import type { createSequencesService } from '../services/sequences.service.js';
+import { getScopedPrisma } from '../prisma.js';
 
 /**
  * Sequence-step poller (additive, FAIL-OPEN).
@@ -18,6 +18,10 @@ import type { createSequencesService } from '../services/sequences.service.js';
  *  - A reentrancy guard prevents overlapping ticks if one runs long.
  *  - The interval is `unref()`d so it never keeps the process alive on shutdown.
  *  - Per-tenant failures are isolated so one bad tenant can't stall the others.
+ *  - Each tenant's pass runs inside that tenant's scope. `processSequenceQueue`
+ *    reads through the tenant-scoped client, and with no tenant bound that client
+ *    refuses rather than querying, so a pass without the binding is caught by the
+ *    per-tenant try/catch and looks exactly like a tenant with nothing due.
  */
 
 const DEFAULT_INTERVAL_MS = 5 * 60 * 1000; // every 5 minutes
@@ -29,37 +33,24 @@ export interface SequencePoller {
   runOnce(): Promise<number>;
 }
 
-const SWEEP_PURPOSE = 'sequence-step advance sweep spans all tenants';
-
-async function findDueTenants(prisma: any): Promise<string[]> {
-  // The sweeper client: `nexus_sweeper` with a permissive policy on
-  // SequenceEnrollment only, declared below and granted by
-  // infrastructure/postgres/migrations/20261212000010_sweeper_table_grants.sql.
+async function findDueTenants(): Promise<string[]> {
+  // The one question this poller cannot ask inside a tenant: which tenants have
+  // enrollments due. `nexus_active_tenants('SequenceEnrollment')` is a SECURITY
+  // DEFINER function that returns tenant ids and nothing else, on the application
+  // role, so no sweeper-role client is built here at all. Every read and write
+  // after this runs inside the tenant's own scope.
   //
-  // `orderBy` is not decoration: Prisma rejects `take` on a groupBy without it,
-  // and this call had neither while the accessor's type was loose enough to
-  // accept it. The type change in this branch surfaced it; the query would have
-  // been refused by the ORM the moment anything checked.
-  const rows = await prisma.sequenceEnrollment.groupBy({
-    by: ['tenantId'],
-    where: { status: 'ACTIVE', nextSendAt: { lte: new Date() } },
-    _count: { _all: true },
-    orderBy: { tenantId: 'asc' },
-    take: MAX_TENANTS_PER_TICK,
-  });
-  return rows.map((r: { tenantId: string }) => r.tenantId);
+  // The old groupBy also carried `take: MAX_TENANTS_PER_TICK`; the function has no
+  // limit, so the cap is applied here.
+  const tenants = await activeTenants(rawClientOf(getScopedPrisma()), 'SequenceEnrollment');
+  return tenants.slice(0, MAX_TENANTS_PER_TICK);
 }
 
 export async function startSequencePoller(
-  createClient: () => PrismaClient,
   sequences: ReturnType<typeof createSequencesService>,
   log: { info: (...a: unknown[]) => void; warn: (...a: unknown[]) => void },
   opts: { intervalMs?: number } = {}
 ): Promise<SequencePoller> {
-  const sweeper = await createCrossTenantClient(createClient, {
-    purpose: SWEEP_PURPOSE,
-    tables: [{ table: 'SequenceEnrollment', privileges: ['SELECT'] }],
-  });
   const intervalMs =
     opts.intervalMs ?? Number(process.env.SEQUENCE_POLL_INTERVAL_MS ?? DEFAULT_INTERVAL_MS);
 
@@ -70,10 +61,12 @@ export async function startSequencePoller(
     running = true;
     let sent = 0;
     try {
-      const tenants = await findDueTenants(sweeper);
+      const tenants = await findDueTenants();
       for (const tenantId of tenants) {
         try {
-          sent += await sequences.processSequenceQueue(tenantId);
+          // The tenant is bound for the pass, not just passed as an argument:
+          // processSequenceQueue reads through the scoped client.
+          sent += await runInTenantScope({ tenantId }, () => sequences.processSequenceQueue(tenantId));
         } catch (err) {
           log.warn({ err, tenantId }, '[sequence-poller] tenant tick failed; continuing');
         }

@@ -233,3 +233,5 @@ export function startRemindersPoller(
     sweep,
   };
 }
+
+// Proof branch: a one-line touch so the boot check selects activities-service.

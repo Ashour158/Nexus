@@ -2,14 +2,6 @@
   "launchDate": "2026-12-17",
   "launchDateNote": "The date the ten were meant to be closed before. The gate does not fail on it. After it passes, the gate names every entry still open, so debt that outlived the date is visible instead of sitting in a register nobody reads.",
   "services": {
-    "activities-service": {
-      "class": "A",
-      "owner": "unassigned",
-      "added": "2026-12-11",
-      "added_in": "16cab94e",
-      "reason": "Uses createTenantPrismaExtension only in production code and does not seed the request scope: the gate fails it on A1, A3, A4 and A6. Its only createTenantScopedClient reference is in a test, which is why an earlier census counted it as half-converted and this one does not.",
-      "converting": "Seed the preHandler with enterTenantScope, swap the extension for createTenantScopedClient, and bind its one sweep. 5 files. PR #128 is already on this service and adds its isolation test, so take its branch rather than opening a second."
-    },
     "analytics-service": {
       "class": "D",
       "owner": "unassigned",

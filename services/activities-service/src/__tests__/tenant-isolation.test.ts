@@ -132,13 +132,17 @@ const createActivity = async (app: App, tenantId: string, subject: string) => {
 describe('src/index.ts wiring (static guard)', () => {
   it('hands the scoped client to every route group and seeds the tenant scope', async () => {
     const src = await readFile(new URL('../index.ts', import.meta.url), 'utf8');
+    const prismaSrc = await readFile(new URL('../prisma.ts', import.meta.url), 'utf8');
 
-    expect(src).toMatch(/createTenantScopedClient\(\s*prisma\s*\)/);
+    // The scoped client is built in prisma.ts and is what createActivitiesPrisma()
+    // returns, so index.ts takes it as `prisma` instead of wrapping it a second time.
+    expect(prismaSrc).toMatch(/createTenantScopedClient\(/);
+    expect(src).not.toMatch(/createTenantScopedClient\(/);
     expect(src).toMatch(/enterTenantScope\(\{/);
     for (const register of ['registerActivitiesRoutes', 'registerTasksRoutes', 'registerMeetingsRoutes']) {
-      expect(src).toMatch(new RegExp(`${register}\\(app,\\s*scopedPrisma`));
+      expect(src).toMatch(new RegExp(`${register}\\(app,\\s*prisma`));
       // The raw client must never be handed to a route group again.
-      expect(src).not.toMatch(new RegExp(`${register}\\(app,\\s*prisma\\b`));
+      expect(src).not.toMatch(new RegExp(`${register}\\(app,\\s*rawPrisma`));
     }
   });
 });

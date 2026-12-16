@@ -1,10 +1,9 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
-import { createService, startService } from '@nexus/service-utils';
+import { createService, startService, enterTenantScope, rawClientOf } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
 import { NexusProducer } from '@nexus/kafka';
-import { createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
-import { createActivitiesPrisma, tenantAls } from './prisma.js';
+import { createActivitiesPrisma } from './prisma.js';
 import { registerActivitiesHealthRoutes } from './routes/health.routes.js';
 import { registerActivitiesRoutes } from './routes/activities.routes.js';
 import { registerTasksRoutes } from './routes/tasks.routes.js';
@@ -23,27 +22,28 @@ if (!jwtSecret || jwtSecret.length < 32) {
 
 const app = await createService({ name: 'activities-service', port, jwtSecret, corsOrigins: ['http://localhost:3000'] });
 
-const prisma = createActivitiesPrisma();
 /**
  * Request-path client: every query runs inside a transaction that binds
  * `app.current_tenant_id`, so the Postgres policies have something to match.
  * Without it this service, connected as the non-owner role, reads zero rows and
  * fails every write - measured, not assumed: see
  * src/__tests__/tenant-isolation.test.ts, first case.
- * The raw client stays for the health probe and the reminders poller, which are
- * not request-scoped.
+ * `rawPrisma` is the client behind it, and only two call sites may use it: the health
+ * probe's SELECT 1 and the reminders poller's nexus_active_tenants(), both of which run
+ * with no tenant bound and are refused by the scoped client.
  */
-const scopedPrisma = createTenantScopedClient(prisma);
+const prisma = createActivitiesPrisma();
+const rawPrisma = rawClientOf(prisma);
 const producer = new NexusProducer('activities-service');
 
 // Bridge Fastify request-context tenantId into Prisma tenant ALS (defense-in-depth)
 app.addHook('preHandler', async (request) => {
   const tenantId = (request as any).requestContext?.get('tenantId');
-  if (tenantId) tenantAls.enterWith({ tenantId });
-  // Bind the same tenant for the RLS session, so the scoped client's
-  // transactions carry app.current_tenant_id.
-  const user = (request as any).user as { tenantId?: string; sub?: string } | undefined;
-  if (user?.tenantId) enterTenantScope({ tenantId: user.tenantId, userId: user.sub });
+  // enterTenantScope is the shared scope the tenant-scoped client reads; the
+  // service-local ALS this used to set was read by the Prisma extension only.
+  if (typeof tenantId === 'string' && tenantId) {
+    enterTenantScope({ tenantId, userId: (request as any).user?.sub });
+  }
 });
 
 await app.register(rateLimit, {
@@ -59,7 +59,7 @@ await app.register(rateLimit, {
 
 // registerActivitiesHealthRoutes already registers GET /health (with DB checks)
 // via registerHealthRoutes internally — do not register it again here.
-registerActivitiesHealthRoutes(app, prisma);
+registerActivitiesHealthRoutes(app, rawPrisma);
 
 try {
   await producer.connect();
@@ -72,7 +72,7 @@ try {
 // or any tick never breaks request handling.
 let remindersPoller: { stop(): void } | undefined;
 try {
-  remindersPoller = startRemindersPoller(scopedPrisma as never, producer, { rawPrisma: prisma });
+  remindersPoller = startRemindersPoller(prisma as never, producer, { rawPrisma });
   app.log.info('Reminders/overdue poller started');
 } catch (err) {
   app.log.warn({ err }, 'Reminders/overdue poller failed to start; continuing');
@@ -84,7 +84,7 @@ app.addHook('onClose', async () => {
 });
 
 await startService(app, port, async () => {
-  await registerActivitiesRoutes(app, scopedPrisma, producer);
-  await registerTasksRoutes(app, scopedPrisma);
-  await registerMeetingsRoutes(app, scopedPrisma);
+  await registerActivitiesRoutes(app, prisma, producer);
+  await registerTasksRoutes(app, prisma);
+  await registerMeetingsRoutes(app, prisma);
 });

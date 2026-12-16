@@ -116,7 +116,7 @@ export function startRottenDealsPoller(
       return await detectRottenDeals(prisma, producer, tenantId);
     } catch (err) {
       // eslint-disable-next-line no-console
-      console.warn('[rotten-deals] detection tick failed; continuing', err);
+      console.warn(`[rotten-deals] detection tick failed for tenant ${tenantId}; continuing`, err);
       return 0;
     }
   };
@@ -143,7 +143,13 @@ export function startRottenDealsPoller(
   };
 
   const timer = setInterval(() => {
-    void sweep();
+    // A rejection here is unhandled, and an unhandled rejection is fatal on Node 20:
+    // `sweep()` begins with the cross-tenant read, so one missing table or one lock
+    // timeout would restart the service instead of skipping a minute.
+    void sweep().catch((err) => {
+      // eslint-disable-next-line no-console
+      console.warn('[rotten-deals] sweep failed; continuing', err);
+    });
   }, intervalMs);
   // Do not keep the event loop alive.
   if (typeof timer.unref === 'function') timer.unref();

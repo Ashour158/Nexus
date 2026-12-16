@@ -190,8 +190,10 @@ export function startRemindersPoller(
       ]);
       return { reminded, overdue };
     } catch (err) {
+      // The tenant is part of the message: a failure in one tenant's pass and a failure
+      // in the cross-tenant read look the same in a log that only says "tick failed".
       // eslint-disable-next-line no-console
-      console.warn('[activities-reminders] poll tick failed; continuing', err);
+      console.warn(`[activities-reminders] poll tick failed for tenant ${tenantId}; continuing`, err);
       return { reminded: 0, overdue: 0 };
     }
   };
@@ -219,9 +221,19 @@ export function startRemindersPoller(
   const timer = setInterval(() => {
     if (running) return; // reentrancy guard: skip overlapping ticks
     running = true;
-    void sweep().finally(() => {
-      running = false;
-    });
+    // `.catch` before `.finally`, because `.finally` does not catch: `sweep()` begins
+    // with the cross-tenant read, and a rejection there used to reach the event loop
+    // unhandled, which is fatal on Node 20. The service restarted instead of skipping a
+    // minute - see the cold start for 01819e5d. The comment on this function said the
+    // opposite, which is how it survived.
+    void sweep()
+      .catch((err) => {
+        // eslint-disable-next-line no-console
+        console.warn('[activities-reminders] sweep failed; continuing', err);
+      })
+      .finally(() => {
+        running = false;
+      });
   }, intervalMs);
   if (typeof timer.unref === 'function') timer.unref();
 

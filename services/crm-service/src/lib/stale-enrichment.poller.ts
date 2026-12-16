@@ -122,7 +122,7 @@ export function startStaleEnrichmentPoller(
       return await reEnrichBatch(prisma, producer, staleDays, tenantId);
     } catch (err) {
       // eslint-disable-next-line no-console
-      console.warn('[stale-enrichment] poller tick failed; continuing', err);
+      console.warn(`[stale-enrichment] poller tick failed for tenant ${tenantId}; continuing`, err);
       return { accounts: 0, contacts: 0 };
     }
   };
@@ -148,7 +148,13 @@ export function startStaleEnrichmentPoller(
   };
 
   const timer = setInterval(() => {
-    void sweep();
+    // A rejection here is unhandled, and an unhandled rejection is fatal on Node 20:
+    // `sweep()` begins with the cross-tenant read, so one missing table or one lock
+    // timeout would restart the service instead of skipping a minute.
+    void sweep().catch((err) => {
+      // eslint-disable-next-line no-console
+      console.warn('[stale-enrichment] sweep failed; continuing', err);
+    });
   }, intervalMs);
   if (typeof timer.unref === 'function') timer.unref();
 

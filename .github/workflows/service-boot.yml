@@ -179,6 +179,19 @@ jobs:
             echo "database $db_name already exists"
           fi
 
+          # The pooler authenticates the client against its own userlist and then opens a
+          # backend connection as the same role, so the role's password in Postgres has to
+          # be the one the userlist was written from. When they differ the service sees
+          # "Authentication failed ... the provided database credentials for nexus_app are
+          # not valid", which reads like a service bug and is a harness inconsistency.
+          app_pw="$(grep -E '^POSTGRES_APP_PASSWORD=' "$NEXUS_RUNTIME_ENV" | head -1 | cut -d= -f2-)"
+          if [ -z "$app_pw" ]; then
+            echo "::error::POSTGRES_APP_PASSWORD is not in the generated dotenv, so the pooler's userlist and the app role cannot be made to agree" >&2
+            exit 1
+          fi
+          "${compose[@]}" exec -T postgres psql -U nexus -d nexus -v ON_ERROR_STOP=1 \
+            -c "ALTER ROLE nexus_app WITH PASSWORD '$app_pw'" >/dev/null
+
           # Only now the pooler and the cache, with the database in place.
           "${compose[@]}" up -d --no-deps redis pgbouncer
           deadline=$((SECONDS + 120))

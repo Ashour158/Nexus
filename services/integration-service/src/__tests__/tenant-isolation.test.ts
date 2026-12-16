@@ -21,6 +21,13 @@ import { PrismaClient } from '../../../../node_modules/.prisma/integration-clien
 import { createFieldCrypto, signWebhookBody } from '../lib/crypto.js';
 import { createWebhooksService } from '../services/webhooks.service.js';
 
+// The delivery path resolves the target host through an SSRF/private-IP guard, and
+// `example.test` does not resolve. Same stub as the unit suite, so a delivery that
+// fails here fails for the drain's reason and not DNS's.
+vi.mock('node:dns/promises', () => ({
+  lookup: vi.fn().mockResolvedValue({ address: '93.184.216.34', family: 4 }),
+}));
+
 const OWNER_URL = process.env.NEXUS_TEST_ISOLATION_DATABASE_URL ?? '';
 const APP_URL = process.env.NEXUS_TEST_ISOLATION_APP_DATABASE_URL ?? '';
 const KEY = '12345678901234567890123456789012';
@@ -141,7 +148,7 @@ describeWithDb('webhook drain under RLS', OWNER_URL && APP_URL, () => {
     expect(b.map((row) => row.id)).toEqual(['del-b']);
     expect(b.every((row) => row.tenantId === 'tenant-b')).toBe(true);
     // The drain that ran above reached tenant-a's row and not tenant-b's.
-    expect(a[0]?.status).toBe('SENT');
+    expect(a[0]?.status).toBe('DELIVERED');
     expect(b[0]?.status).toBe('PENDING');
 
     const both = await owner.webhookDelivery.findMany({

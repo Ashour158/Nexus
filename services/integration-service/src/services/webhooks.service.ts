@@ -114,9 +114,17 @@ export function createWebhooksService(deps: {
     return base + Math.floor(random() * 250);
   }
 
-  /** Clears the delivery lease; every terminal or retry write goes through it. */
+  /**
+   * Clears the delivery lease; every terminal or retry write goes through it.
+   *
+   * The scoped client, because this is a write on a tenant's row and no write happens
+   * outside that tenant's scope. It used to be the raw client, and under the policies
+   * that UPDATE matched no row: the drain claimed and sent a delivery and then could
+   * never mark it SENT, so every webhook was re-sent or left leased. Found by
+   * src/__tests__/tenant-isolation.test.ts against a real database with policies.
+   */
   async function finishDelivery(id: string, data: Record<string, unknown>): Promise<void> {
-    await raw.webhookDelivery.update({
+    await prisma.webhookDelivery.update({
       where: { id },
       data: { ...data, lockedAt: null, lockedUntil: null, lockedBy: null },
     });
@@ -218,14 +226,13 @@ export function createWebhooksService(deps: {
    * crashed worker's rows recoverable — its lease expires and the next pass
    * claims them again, so an event is never dropped because a pod died mid-send.
    */
-  async function claimDelivery(id: string, tenantId?: string): Promise<DeliveryWithSub | null> {
+  async function claimDelivery(id: string): Promise<DeliveryWithSub | null> {
     const now = clock();
-    // Bound work claims through the scoped delegate. On the raw client the UPDATE runs
-    // with no app.current_tenant_id, so under policies it matches zero rows and returns
-    // count 0 without erroring: the drain would read the queue and claim nothing, for
-    // ever, while reporting success.
-    const deliveries = tenantId ? prisma.webhookDelivery : raw.webhookDelivery;
-    const claimed = await deliveries.updateMany({
+    // The scoped delegate, always: the claim runs inside the row's tenant scope, which
+    // is where the caller already is. There is no per-statement client choice left to
+    // get wrong, and on the raw client this UPDATE would match no row under the
+    // policies and return count 0 without erroring.
+    const claimed = await prisma.webhookDelivery.updateMany({
       where: {
         id,
         status: { in: ['PENDING', 'RETRYING'] },
@@ -242,7 +249,7 @@ export function createWebhooksService(deps: {
       },
     });
     if (!claimed || claimed.count !== 1) return null;
-    const row = await deliveries.findUnique({
+    const row = await prisma.webhookDelivery.findUnique({
       where: { id },
       include: { subscription: true },
     });
@@ -427,16 +434,17 @@ export function createWebhooksService(deps: {
 
     async processDeliveryQueue(batch = 25, tenantId?: string): Promise<number> {
       const now = clock();
-      // Bound work goes through the scoped delegate: the scoped client is what issues
-      // `SET LOCAL app.current_tenant_id`, and a raw client's query runs on a pooled
-      // connection with no tenant set, so the policy would match nothing and the drain
-      // would report zero deliveries having examined none.
-      const deliveries = tenantId ? prisma.webhookDelivery : raw.webhookDelivery;
-      const candidates = await deliveries.findMany({
+      // One client, one scope. The poller walks the tenants `activeTenants` reports and
+      // calls this inside each tenant's `runInTenantScope`, so every statement here -
+      // the queue read, the claim, the send's writes - runs as that tenant. The raw
+      // client is for tenant discovery and the health probe and nothing else; an
+      // unbound call has no tenant whose work it could do, so it does none.
+      if (!tenantId) return 0;
+      const candidates = await prisma.webhookDelivery.findMany({
         where: {
-          // Explicit when the sweep is bound to a tenant: a delivery pass that finds
-          // nothing must be a bug, not the RLS policy quietly matching zero rows.
-          ...(tenantId ? { tenantId } : {}),
+          // Explicit: a delivery pass that finds nothing must be a bug, not the RLS
+          // policy quietly matching zero rows.
+          tenantId,
           status: { in: ['PENDING', 'RETRYING'] },
           AND: [
             { OR: [{ lockedUntil: null }, { lockedUntil: { lte: now } }] },
@@ -459,7 +467,7 @@ export function createWebhooksService(deps: {
             // Claiming stays on the raw client on purpose: the claim is a conditional
             // UPDATE that must not be re-scoped by a tenant predicate the caller did not
             // ask for, and a delivery id is already tenant-checked by the read above.
-            const claimed = await claimDelivery(candidate.id, tenantId);
+            const claimed = await claimDelivery(candidate.id);
             if (!claimed) return 0;
             await deliverOne(claimed);
             return 1;

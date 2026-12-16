@@ -186,14 +186,14 @@ POSTGRES_APP_PASSWORD=$(rand)
 # it alongside the application role.
 POSTGRES_RELAY_USER=nexus_relay
 POSTGRES_RELAY_PASSWORD=$(rand)
-# The cross-tenant sweep role. Workers that must read across tenants connect as
-# nexus_sweeper with their own SWEEPER_DATABASE_URL, one per service, because a
-# shared URL would give one service's sweep every other service's tables.
-# scripts/db/apply-rls.sh creates the role in every posture that installs roles
-# and sets this password on it in the same run; a role with no password is a
-# sweep that cannot log in, and the four sweeps still using it catch that and only
-# log it. comm-service came off this role on 2026-12-16 (#368) when its pollers
-# became a tenant walk; the count falls as the rest convert.
+# The cross-tenant sweep role. As of 2026-12-16 no service connects as it: every
+# sweep asks nexus_active_tenants() which tenants have work and binds each one on
+# the tenant-scoped client, so the per-service SWEEPER_DATABASE_URLs are out of the
+# deploy. The role and this password stay, because the deploy still proves them:
+# scripts/db/apply-rls.sh creates the role and sets this password, deploy.sh
+# hard-fails when POSTGRES_SWEEPER_PASSWORD is absent, and
+# scripts/prod/verify-rls-posture.sh logs in as the role. Removing the role is a
+# later change and takes that login check with it.
 POSTGRES_SWEEPER_USER=nexus_sweeper
 POSTGRES_SWEEPER_PASSWORD=$(rand)
 REDIS_PASSWORD=$(rand)

@@ -210,12 +210,14 @@ for i in "${!DB_URLS[@]}"; do
   fi
 
   # The sweeper's identity, proved the only way it can be: by logging in. The
-  # role is created by a migration and has no password until apply-rls sets one,
-  # and the five sweeps that connect as the sweeper role catch an authentication
-  # failure and only log it, so a
-  # missing password is a silent loss of every cross-tenant read. The grants are
-  # asserted separately, below, because logging in and being able to read are two
-  # different facts and the sweeps fail on the second one.
+  # role is created by a migration and has no password until apply-rls sets one.
+  # As of 2026-12-16 no service connects as this role - every sweep is a tenant walk
+  # on the application role - so this check no longer guards a live reader. It stays
+  # because the role and POSTGRES_SWEEPER_PASSWORD are still part of the deploy, and a
+  # deploy that demands a credential it cannot prove is the state to catch; when the
+  # role itself goes, this block goes with it rather than failing a deploy over a
+  # credential nothing issues. The grants are asserted separately, below, because
+  # logging in and being able to read are two different facts.
   if [ "$POSTURE" != "off" ]; then
     if [ -n "$SWEEPER_PASSWORD" ]; then
       url_no_pw_sweeper="$(printf '%s' "$url" | sed -E 's#^([a-z]+://)[^/@]*@#\1#')"

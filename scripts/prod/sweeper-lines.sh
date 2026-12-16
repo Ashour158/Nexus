@@ -10,12 +10,10 @@
 # that it can reach the rows it sweeps, or a named not-started line when it
 # cannot.
 #
-# The first five connect as nexus_sweeper and assert their table privileges
-# through createCrossTenantClient. Ticket's is the sixth and it is different on
-# purpose: since #258 its sweep reads across tenants only to enumerate tenant ids
-# through nexus_active_tenants('Ticket'), and does every read, claim and history
-# write per tenant as the application role inside a binding. That is narrower
-# than a sweeper holding UPDATE on Ticket, so it is what main does, and it means
+# All six are the same shape now, and none of them connects as nexus_sweeper: each
+# enumerates tenant ids through nexus_active_tenants() and does every read, claim and
+# write per tenant as the application role inside a binding. That is narrower than a
+# sweeper holding UPDATE on the table, so it is what main does, and it means
 # ticket's positive line is correct in EVERY posture rather than only where the
 # sweeper grants exist. Its row says `any` for that reason, and it still fails the
 # check if the service prints neither line.
@@ -77,7 +75,7 @@ check_sweeps() {
     rc=1
   done <<'SWEEPS'
 billing-service|Subscription renewal/dunning poller started (tenant walk via nexus_active_tenants)|Subscription poller failed to start; continuing without renewals/dunning|any
-blueprint-service|Blueprint SLA poller started (tenant walk via nexus_active_tenants)|Blueprint SLA poller NOT started: no cross-tenant access|any
+blueprint-service|Blueprint SLA poller started (tenant walk via nexus_active_tenants)|Blueprint SLA poller NOT started: the tenant enumeration failed|any
 comm-service|comm-service sequence poller running|Sequence poller start failed; continuing|any
 approval-service|approval escalation worker started (tenant walk)|Escalation worker NOT started: no cross-tenant access|any
 cadence-service|cadence step runner started (tenant walk via nexus_active_tenants)|cadence step runner NOT started: no cross-tenant access|any

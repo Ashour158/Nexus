@@ -59,43 +59,6 @@ test('a configuration with no database URLs fails: verifying nothing is not pass
   assert.match(result.stderr, /verified nothing/);
 });
 
-test('with no sweeping services left, a config without a sweeper URL passes and accuses nobody', () => {
-  // This case used to prove the opposite: a listed sweeping service with no
-  // SWEEPER_DATABASE_URL failed the check, because a sweep that cannot authenticate
-  // fails open and only logs. SWEEPING_SERVICES is empty as of 2026-12-16 - every
-  // sweep converted - so there is no service left to be missing one, and the red it
-  // proved can no longer be produced. What is asserted now is the finished state: the
-  // fixture that hands nobody a sweeper URL passes, and no service is accused of
-  // missing one. The rule is unchanged and fires again the moment an entry is added
-  // to SWEEPING_SERVICES, which is why the list stays in the checker.
-  const result = run('sweeper-missing.json');
-  assert.equal(result.status, 0, 'with no sweeping services, an absent sweeper URL is not a failure');
-  assert.doesNotMatch(result.stderr, /SWEEPER_DATABASE_URL is missing/);
-  assert.doesNotMatch(result.stderr, /crm-service SWEEPER_DATABASE_URL/);
-});
-
-test('every sweeping service handed its own sweeper URL passes, and a wrong role still fails', () => {
-  const right = run('sweeper-right.json');
-  assert.equal(right.status, 0, right.stderr);
-  // 8, not 10: comm-service came out of this fixture on 2026-12-16 (#368), which
-  // removes both of its URLs (its DATABASE_URL and the sweeper URL the deploy no
-  // longer hands it). The count is the number of database URLs the configuration
-  // actually carries, so it moves with the fixture.
-  assert.match(right.stdout, /OK - 8 database URL\(s\)/);
-
-  const wrongRole = findRoleViolations({
-    services: {
-      'blueprint-service': {
-        environment: { DATABASE_URL: 'postgresql://nexus_app:a@h/nexus_blueprint', SWEEPER_DATABASE_URL: 'postgresql://nexus_app:a@h/nexus_blueprint' },
-      },
-    },
-  });
-  assert.equal(wrongRole.violations.length, 1);
-  assert.equal(wrongRole.violations[0].variable, 'SWEEPER_DATABASE_URL');
-  assert.equal(wrongRole.violations[0].found, 'nexus_app');
-  assert.equal(wrongRole.violations[0].expected, 'nexus_sweeper');
-});
-
 test('a service that does not sweep is not required to have a sweeper URL', () => {
   const { violations } = findRoleViolations({
     services: { 'crm-service': { environment: { DATABASE_URL: 'postgresql://nexus_app:a@h/nexus_crm' } } },

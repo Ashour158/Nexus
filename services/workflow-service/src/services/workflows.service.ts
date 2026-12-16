@@ -107,15 +107,18 @@ export function createWorkflowsService(prisma: WorkflowPrisma) {
       const p = Math.max(1, page);
       const l = Math.min(100, Math.max(1, limit));
       const skip = (p - 1) * l;
-      const [total, data] = await prisma.$transaction([
-        prisma.workflowTemplate.count({ where: { tenantId } }),
-        prisma.workflowTemplate.findMany({
+      // Callback form: on the tenant-scoped client an array of delegate calls
+      // commits each element before the batch is rejected (A10).
+      const [total, data] = await prisma.$transaction(async (tx) => {
+        const total = await tx.workflowTemplate.count({ where: { tenantId } });
+        const data = await tx.workflowTemplate.findMany({
           where: { tenantId },
           skip,
           take: l,
           orderBy: { updatedAt: 'desc' },
-        }),
-      ]);
+        });
+        return [total, data] as const;
+      });
       return { data, total, page: p, limit: l, totalPages: Math.max(1, Math.ceil(total / l)) };
     },
 

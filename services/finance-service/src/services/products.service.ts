@@ -6,10 +6,7 @@ import type {
   UpdateProductInput,
 } from '@nexus/validation';
 import { Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
-import type {
-  PriceTier,
-  Product,
-} from '../../../../node_modules/.prisma/finance-client/index.js';
+import type { Product } from '../../../../node_modules/.prisma/finance-client/index.js';
 import type { FinancePrisma } from '../prisma.js';
 import { toPaginatedResult } from '@nexus/shared-types';
 
@@ -180,11 +177,16 @@ export function createProductsService(prisma: FinancePrisma) {
 
       await prisma.product.update({ where: { id }, data: update });
 
-      if (data.priceTiers !== undefined) {
-        await prisma.$transaction([
-          prisma.priceTier.deleteMany({ where: { productId: id } }),
-          ...data.priceTiers.map((t): Prisma.PrismaPromise<PriceTier> =>
-            prisma.priceTier.create({
+      const priceTiers = data.priceTiers;
+      if (priceTiers !== undefined) {
+        // Callback form: on the tenant-scoped client an array of delegate calls
+        // commits each element before the batch is rejected, so it is not one
+        // transaction at all (A10). The rows are created one by one rather than
+        // with createMany so the statements are the same statements as before.
+        await prisma.$transaction(async (tx) => {
+          await tx.priceTier.deleteMany({ where: { productId: id } });
+          for (const t of priceTiers) {
+            await tx.priceTier.create({
               data: {
                 tenantId,
                 productId: id,
@@ -193,9 +195,9 @@ export function createProductsService(prisma: FinancePrisma) {
                 maxQty: t.maxQty ?? null,
                 unitPrice: new Prisma.Decimal(t.unitPrice),
               },
-            })
-          ),
-        ]);
+            });
+          }
+        });
       }
 
       return loadOrThrow(tenantId, id);

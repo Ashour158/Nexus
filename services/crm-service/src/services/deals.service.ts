@@ -1653,17 +1653,22 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         throw new ConflictError('DealContact', 'contactId');
       }
 
-      const [, created] = await prisma.$transaction([
-        isPrimary
-          ? prisma.dealContact.updateMany({
-              where: { dealId, isPrimary: true },
-              data: { isPrimary: false },
-            })
-          : prisma.dealContact.updateMany({
-              where: { dealId, id: '__noop__' },
-              data: {},
-            }),
-        prisma.dealContact.create({
+      // Callback form: on the tenant-scoped client an array of delegate calls
+      // commits each element before the batch is rejected (A10). The demotion of
+      // the previous primary and the new link stay in one transaction.
+      const created = await prisma.$transaction(async (tx) => {
+        if (isPrimary) {
+          await tx.dealContact.updateMany({
+            where: { dealId, isPrimary: true },
+            data: { isPrimary: false },
+          });
+        } else {
+          await tx.dealContact.updateMany({
+            where: { dealId, id: '__noop__' },
+            data: {},
+          });
+        }
+        return tx.dealContact.create({
           data: {
             tenantId,
             dealId,
@@ -1671,8 +1676,8 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
             role: role ?? null,
             isPrimary,
           },
-        }),
-      ]);
+        });
+      });
 
       return created;
     },

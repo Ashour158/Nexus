@@ -1239,16 +1239,18 @@ export function createAutomationRulesService(
         { error: errors.length ? errors.join('; ') : undefined }
       );
 
-      await prisma.$transaction([
-        prisma.automationRuleRun.update({
+      // Callback form: on the tenant-scoped client an array of delegate calls
+      // commits each element before the batch is rejected (A10).
+      await prisma.$transaction(async (tx) => {
+        await tx.automationRuleRun.update({
           where: { id: runId },
           data: { status, error: errors.length ? errors.join('; ').slice(0, 2000) : null },
-        }),
-        prisma.automationRule.update({
+        });
+        await tx.automationRule.update({
           where: { id: ruleId },
           data: { runCount: { increment: 1 }, lastRunAt: new Date() },
-        }),
-      ]);
+        });
+      });
 
       return { status, hadTransientFailure };
     },

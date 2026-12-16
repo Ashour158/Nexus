@@ -55,6 +55,11 @@ describe('health wiring', () => {
     registerMetadataHealthRoutes(app, clients.prisma);
     const res = await app.inject({ method: 'GET', url: '/health' });
     expect(res.statusCode).toBe(503);
-    expect(JSON.parse(res.body).checks[0].message).toContain('no tenant in scope');
+    // Two things the message has to keep doing, because a refusal that does not explain
+    // itself is what a cold start at three in the morning cannot use: name the cause
+    // (the tenant-scoped client), and say the fix (pass the raw client).
+    const message = String(JSON.parse(res.body).checks[0].message);
+    expect(message).toContain('tenant-scoped client');
+    expect(message).toContain('raw client');
   });
 });

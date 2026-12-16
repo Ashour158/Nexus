@@ -13,7 +13,7 @@
 //    fail-open) so one bad record can't stall the tick.
 //  - batched + capped so a large backlog can't monopolise the DB.
 
-import { runInTenantScope } from '@nexus/service-utils';
+import { rawClientOf, runInTenantScope, type UnscopedClient } from '@nexus/service-utils';
 import { activeTenants } from '@nexus/service-utils/prisma-tenant';
 import type { CrmPrisma } from '../../prisma.js';
 import type { NexusProducer } from '@nexus/kafka';
@@ -70,7 +70,7 @@ async function scoreBatch(
 export function startAiScoringPoller(
   prisma: CrmPrisma,
   producer: NexusProducer,
-  opts: { intervalMs?: number; rawPrisma?: unknown } = {}
+  opts: { intervalMs?: number; rawPrisma?: UnscopedClient<object> } = {}
 ): AiScoringPoller {
   const intervalMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS;
 
@@ -91,7 +91,7 @@ export function startAiScoringPoller(
   const sweep = async (): Promise<{ deals: number; leads: number; atRisk: number }> => {
     // The raw client, not the scoped one: nexus_active_tenants is the deliberate
     // cross-tenant read, and the scoped client would refuse to run outside a scope.
-    const tenants = await activeTenants((opts.rawPrisma ?? prisma) as never, 'Deal');
+    const tenants = await activeTenants(rawClientOf(opts.rawPrisma ?? (prisma as object)), 'Deal');
     const total = { deals: 0, leads: 0, atRisk: 0 };
     for (const tenantId of tenants) {
       const res = await runInTenantScope({ tenantId }, () => runOnce(tenantId));

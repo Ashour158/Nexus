@@ -55,6 +55,9 @@ describe('health wiring', () => {
     registerMetadataHealthRoutes(app, clients.prisma);
     const res = await app.inject({ method: 'GET', url: '/health' });
     expect(res.statusCode).toBe(503);
-    expect(JSON.parse(res.body).checks[0].message).toContain('no tenant in scope');
+    // The message names the cause: checkDatabase refuses a tenant-scoped client before
+    // it runs the ping, so the check says which client it was given rather than
+    // reporting the scoped client's own "no tenant in scope" refusal underneath it.
+    expect(JSON.parse(res.body).checks[0].message).toContain('tenant-scoped client');
   });
 });

@@ -31,8 +31,9 @@ const app = await createService({
 });
 
 const prisma = getPrisma();
-// Request path: tenant-scoped. The snapshot scheduler and the schedule runner stay on the plain
-// client, because they enumerate tenants before any one of them can be bound.
+// Request path: tenant-scoped. The schedule runner takes this one too - it asks
+// nexus_active_tenants() which tenants have work and then runs each tenant's due rows
+// inside that tenant's scope, so the plain client is only ever the client underneath it.
 const scopedPrisma = getScopedPrisma();
 const reports = createReportsService(scopedPrisma);
 
@@ -88,7 +89,11 @@ await startService(app, port, async (a) => {
     // self-serve ReportSchedule and the legacy DefinitionReportSchedule models
     // through the comm outbox email path (RR-H20 — previously the definition
     // schedules never executed).
-    startScheduleRunner(prisma);
+    startScheduleRunner(scopedPrisma);
+    // The failure below is loud; without this line a runner that started and a
+    // runner that never fired look the same in a log, which is the shape of the
+    // dead path this replaced (RR-H20).
+    a.log.info('Report schedule runner started (tenant walk via nexus_active_tenants)');
   } catch (err) {
     a.log.warn({ err }, 'Schedule runner failed to start');
   }

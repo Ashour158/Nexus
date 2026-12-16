@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
+import { registerHealthRoutes } from '@nexus/service-utils';
 import type { ActivitiesPrisma } from '../prisma.js';
 
 export function registerActivitiesHealthRoutes(app: FastifyInstance, prisma?: ActivitiesPrisma): void {

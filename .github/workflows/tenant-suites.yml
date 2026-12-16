@@ -72,10 +72,14 @@ jobs:
           - storage-service
           # Batch two, 2026-12-16: three of the nine with two migrations. The other six
           # failed their first run and are back in tenant-suite-pending.txt with the reason
-          # each one skipped; see the PR body.
+          # each one skipped; see that PR's body.
           - approval-service
           - document-service
           - email-sync-service
+          # Returned from batch two once their suites read the canonical URL pair instead of
+          # their own spelling of it.
+          - activities-service
+          - reporting-service
     services:
       postgres:
         image: postgres:16

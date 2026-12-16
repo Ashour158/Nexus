@@ -19,8 +19,8 @@
  *
  * Requires two URLs, both pointing at the same database built from this
  * service's migrations with scripts/db/apply-rls.sh --posture policies:
- *   ACTIVITIES_TEST_ISOLATION_DATABASE_URL       owner (seeds rows, sees all)
- *   ACTIVITIES_TEST_ISOLATION_APP_DATABASE_URL   nexus_app (RLS applies)
+ *   NEXUS_TEST_ISOLATION_DATABASE_URL           owner (seeds rows, sees all)
+ *   NEXUS_TEST_ISOLATION_APP_DATABASE_URL       nexus_app (RLS applies)
  * With either unset the suite skips, so it never passes for the wrong reason.
  */
 
@@ -35,8 +35,8 @@ import {
 import { PrismaClient } from '../../../../node_modules/.prisma/activities-client/index.js';
 import { registerActivitiesRoutes } from '../routes/activities.routes.js';
 
-const OWNER_URL = process.env.ACTIVITIES_TEST_ISOLATION_DATABASE_URL ?? '';
-const APP_URL = process.env.ACTIVITIES_TEST_ISOLATION_APP_DATABASE_URL ?? '';
+const OWNER_URL = process.env.NEXUS_TEST_ISOLATION_DATABASE_URL ?? '';
+const APP_URL = process.env.NEXUS_TEST_ISOLATION_APP_DATABASE_URL ?? '';
 const JWT_SECRET = 'test-secret-value-that-is-long-enough-32';
 
 const describeWithDb = OWNER_URL && APP_URL ? describe : describe.skip;

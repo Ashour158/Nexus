@@ -20,8 +20,8 @@ import { describe } from 'vitest';
 import { createTenantScopedClient, globalErrorHandler, tenantScopeMiddleware } from '@nexus/service-utils';
 import { PrismaClient } from '../../../../../node_modules/.prisma/comm-client/index.js';
 
-export const COMM_APP_URL = process.env.NEXUS_TEST_COMM_APP_DATABASE_URL ?? '';
-export const COMM_OWNER_URL = process.env.NEXUS_TEST_COMM_OWNER_DATABASE_URL ?? '';
+export const COMM_APP_URL = process.env.NEXUS_TEST_ISOLATION_APP_DATABASE_URL ?? '';
+export const COMM_OWNER_URL = process.env.NEXUS_TEST_ISOLATION_DATABASE_URL ?? '';
 
 export const JWT_SECRET = 'test-secret-value-that-is-long-enough-32';
 export const TENANT_A = 'tenant-alpha';

@@ -30,9 +30,9 @@ import { registerPortalAccountRoutes } from '../../routes/portal-account.routes.
 import { registerPortalSelfServiceRoutes } from '../../routes/portal-selfservice.routes.js';
 
 /** The application role (RLS applies). */
-export const PORTAL_APP_URL = process.env.NEXUS_TEST_PORTAL_APP_DATABASE_URL ?? '';
+export const PORTAL_APP_URL = process.env.NEXUS_TEST_ISOLATION_APP_DATABASE_URL ?? '';
 /** The database owner (RLS bypassed): setup, teardown, negative controls only. */
-export const PORTAL_OWNER_URL = process.env.NEXUS_TEST_PORTAL_OWNER_DATABASE_URL ?? '';
+export const PORTAL_OWNER_URL = process.env.NEXUS_TEST_ISOLATION_DATABASE_URL ?? '';
 
 export const JWT_SECRET = 'test-secret-value-that-is-long-enough-32';
 export const TENANT_A = 'tenant-alpha';

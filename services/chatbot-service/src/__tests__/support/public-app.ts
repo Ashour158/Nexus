@@ -22,9 +22,9 @@ import { registerChatRoutes } from '../../routes/chat.routes.js';
 import { registerConversationsRoutes } from '../../routes/conversations.routes.js';
 
 /** The application role (RLS applies). */
-export const CHATBOT_APP_URL = process.env.NEXUS_TEST_CHATBOT_APP_DATABASE_URL ?? '';
+export const CHATBOT_APP_URL = process.env.NEXUS_TEST_ISOLATION_APP_DATABASE_URL ?? '';
 /** The database owner (RLS bypassed): setup, teardown, negative controls only. */
-export const CHATBOT_OWNER_URL = process.env.NEXUS_TEST_CHATBOT_OWNER_DATABASE_URL ?? '';
+export const CHATBOT_OWNER_URL = process.env.NEXUS_TEST_ISOLATION_DATABASE_URL ?? '';
 
 export const JWT_SECRET = 'test-secret-value-that-is-long-enough-32';
 export const TENANT_A = 'tenant-alpha';

@@ -12,15 +12,18 @@ import type { SalesReportParams } from '../lib/crm-read/types.js';
  * End-to-end verification of the report SQL against a real Postgres with the
  * CRM domain tables and real rows.
  *
- * Needs CRM_REPORTING_TEST_URL pointing at a database that can be written to
- * (it creates and drops its own tables). Run it with `pnpm test:live`, not
- * with the default suite: it is excluded from the workspace run, because a
- * suite that skips itself when no database is present reports green while
- * proving nothing. The schema-drift checks that do run on every commit live in
+ * Needs NEXUS_TEST_ISOLATION_DATABASE_URL pointing at a database that can be written to
+ * (it creates and drops its own tables). That is the owner connection, not the app role:
+ * this suite issues DDL and does not assert RLS - its tenant separation is a WHERE clause,
+ * not a policy - so the app role would fail on the first CREATE.
+ *
+ * Run it with `pnpm test:live`, not with the default suite: it is excluded from the
+ * workspace run, because a suite that skips itself when no database is present reports
+ * green while proving nothing. The schema-drift checks that do run on every commit live in
  * src/lib/crm-read/__tests__/sql-schema.test.ts.
  */
 
-const URL = process.env.CRM_REPORTING_TEST_URL;
+const URL = process.env.NEXUS_TEST_ISOLATION_DATABASE_URL;
 const TENANT = 'tenant_a';
 const OTHER_TENANT = 'tenant_b';
 

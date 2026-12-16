@@ -609,6 +609,13 @@ function resolveFactory(service, file, expression, depth, seen) {
     return { kind: 'scoped', how: `${name}(...) returns createTenantScopedClient(...)` };
   }
   if (/new\s+PrismaClient\s*\(/.test(body)) return { kind: 'raw', how: `${name}(...) builds a PrismaClient with no tenant bound` };
+  // `function getPrisma() { return scopedPrisma; }` is a factory whose answer is
+  // one line down, so read the return rather than calling the service opaque.
+  const returned = /\breturn\s+([A-Za-z_$][\w$.]*)\s*;/.exec(body);
+  if (returned && !/^create/.test(returned[1])) {
+    const inner = resolveExpr(service, moduleFile, returned[1], depth + 1, seen);
+    if (inner.kind !== 'unresolved') return { ...inner, how: `${name}(...) returns ${returned[1]}, which is ${inner.how}` };
+  }
   if (/createCrossTenantClient\s*\(/.test(body)) return { kind: 'cross', how: `${name}(...) returns a cross-tenant client` };
   return { kind: 'unresolved', why: `${name}(...) in ${relative(ROOT, moduleFile)} neither binds a tenant nor builds a client this gate can name` };
 }
@@ -620,6 +627,9 @@ function resolveFactory(service, file, expression, depth, seen) {
 function resolveExpr(service, file, expr, depth = 0, seen = new Set(), at = -1) {
   const text = expr
     .trim()
+    // A call-site argument list can hand us a parameter declaration when the
+    // only match is the declaration itself; its default is the expression.
+    .replace(/^[A-Za-z_$][\w$]*\s*:\s*[^=]+=\s*/, '')
     .replace(/^await\s+/, '')
     .replace(/\s+as\s+[\w$.<>\[\]|\s]+$/, '')
     .replace(/^\((.*)\)$/s, '$1')
@@ -641,6 +651,13 @@ function resolveExpr(service, file, expr, depth = 0, seen = new Set(), at = -1) 
   // The cycle key carries the enclosing declaration: two functions in one file
   // may each take a client called `prisma`, and a key on the name alone called
   // the second one a cycle and stopped a safe site short.
+  // A name bound in this file to the scoped client IS the scoped client, and
+  // answering that before any cycle bookkeeping stops a long chain (service ->
+  // route -> entry -> scoped client -> back into a route) from being reported as
+  // a cycle when one hop of it is the answer.
+  const direct = localBindings(code).get(text);
+  if (direct && direct.kind) return { kind: direct.kind, how: direct.how };
+
   const key = `${file}#${at}#${text}`;
   if (process.env.A9_TRACE) trace.push(`${relative(ROOT, file)}@${at}#${text}`);
   if (seen.has(key)) {

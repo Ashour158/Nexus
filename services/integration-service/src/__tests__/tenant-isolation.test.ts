@@ -28,7 +28,13 @@ vi.mock('node:dns/promises', () => ({
   lookup: vi.fn().mockResolvedValue({ address: '93.184.216.34', family: 4 }),
 }));
 
-const OWNER_URL = process.env.NEXUS_TEST_ISOLATION_DATABASE_URL ?? '';
+// The owner connection is this service's OWN database, which the tenant-suites matrix
+// creates and migrates per service (it exports NEXUS_TEST_INTEGRATION_DATABASE_URL).
+// Not the shared isolation database the Tests job supplies: that one has no
+// integration-service schema in it, and pointing this suite at it fails on
+// "The table public.WebhookSubscription does not exist" - which is exactly the skip
+// this suite exists to stop being mistaken for a pass.
+const OWNER_URL = process.env.NEXUS_TEST_INTEGRATION_DATABASE_URL ?? '';
 const APP_URL = process.env.NEXUS_TEST_ISOLATION_APP_DATABASE_URL ?? '';
 const KEY = '12345678901234567890123456789012';
 const SECRET_A = 'a'.repeat(64);

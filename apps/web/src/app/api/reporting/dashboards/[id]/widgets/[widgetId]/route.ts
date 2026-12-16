@@ -12,8 +12,9 @@ function fwd(req: NextRequest): HeadersInit {
 
 export async function PATCH(
   req: NextRequest,
-  { params }: { params: { id: string; widgetId: string } }
+  { params: pendingParams }: { params: Promise<{ id: string; widgetId: string }> }
 ) {
+  const params = await pendingParams;
   const body = await req.text();
   const res = await fetch(`${R}/api/v1/dashboards/widgets/${params.widgetId}`, {
     method: 'PATCH',
@@ -25,8 +26,9 @@ export async function PATCH(
 
 export async function DELETE(
   req: NextRequest,
-  { params }: { params: { id: string; widgetId: string } }
+  { params: pendingParams }: { params: Promise<{ id: string; widgetId: string }> }
 ) {
+  const params = await pendingParams;
   const res = await fetch(`${R}/api/v1/dashboards/widgets/${params.widgetId}`, {
     method: 'DELETE',
     headers: fwd(req),

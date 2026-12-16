@@ -4,8 +4,9 @@ const CRM_SERVICE = process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
 
 export async function GET(
   req: NextRequest,
-  { params }: { params: { objectType: string; objectId: string } }
+  { params: pendingParams }: { params: Promise<{ objectType: string; objectId: string }> }
 ) {
+  const params = await pendingParams;
   const auth = req.headers.get('authorization');
   if (!auth) {
     return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });

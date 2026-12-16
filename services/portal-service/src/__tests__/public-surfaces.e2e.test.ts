@@ -17,7 +17,7 @@
  * what the policies admit, and the negative control that drops a policy.
  */
 
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { expectPinContract } from '@nexus/service-utils/testing';
 import { findPortalTokenByToken } from '../lib/pinned-lookup.js';
 import {
@@ -39,10 +39,21 @@ describeWithDb('public portal surfaces under row-level security', PORTAL_APP_URL
   let ctx: PortalTestApp;
 
   beforeAll(async () => {
+    // Only finance is external to the portal database. Return a quote only
+    // when the forwarded tenant matches the one encoded in its fixture ID.
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const tenant = new Headers(init?.headers).get('x-tenant-id');
+      if (!tenant || ![TENANT_A, TENANT_B].includes(tenant) ||
+          !new URL(url).pathname.split('/').includes(`quote-${tenant}`)) {
+        return new Response(null, { status: 404 });
+      }
+      return Response.json({ success: true, data: { id: `quote-${tenant}` } });
+    });
     ctx = await buildPortalApp();
   });
 
   afterAll(async () => {
+    vi.unstubAllGlobals();
     await ctx.close();
   });
 

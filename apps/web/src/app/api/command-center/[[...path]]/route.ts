@@ -134,8 +134,8 @@ async function proxy(req: NextRequest, segments: string[]): Promise<NextResponse
   }
 }
 
-async function route(req: NextRequest, ctx: { params: { path?: string[] } }) {
-  const segments = ctx.params.path ?? [];
+async function route(req: NextRequest, ctx: { params: Promise<{ path?: string[] }> }) {
+  const segments = (await ctx.params).path ?? [];
   if (DEV_PREVIEW_ENABLED) {
     const mocked = await handleMock(req.method, segments, req);
     if (mocked) return mocked;

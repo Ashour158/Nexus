@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Eye, LayoutGrid, Loader2, Lock, Plus, Trash2, X } from 'lucide-react';
 import { notify } from '@/lib/toast';
-import { useBff } from '@/lib/use-bff';
+import { useBff, type ListState } from '@/lib/use-bff';
 import { useConfirm } from '@/hooks/use-confirm';
 import { Pill, SetupHeader } from '@/components/settings/setup-ui';
 import {
@@ -108,6 +108,7 @@ export default function LayoutEditorPage() {
   const [selected, setSelected] = useState<PageLayout | null>(null);
   const [sections, setSections] = useState<Section[]>([]);
   const [rules, setRules] = useState<LayoutRule[]>([]);
+  const [rulesState, setRulesState] = useState<ListState>('loading');
   const [saving, setSaving] = useState(false);
 
   // Create-layout form
@@ -163,8 +164,21 @@ export default function LayoutEditorPage() {
       secs = [{ id: newSectionId(), title: 'Section 1', columns: 2, fields: [], fieldMeta: {} }];
     }
     setSections(secs);
+    setRulesState('loading');
     const rulesRes = await get<LayoutRule[]>(`/bff/metadata/layouts/${layout.id}/rules`);
-    setRules(Array.isArray(rulesRes.data) ? rulesRes.data : []);
+    if (rulesRes.forbidden) {
+      setRules([]);
+      setRulesState('forbidden');
+      return;
+    }
+    if (!rulesRes.ok) {
+      setRules([]);
+      setRulesState('error');
+      return;
+    }
+    const nextRules = Array.isArray(rulesRes.data) ? rulesRes.data : [];
+    setRules(nextRules);
+    setRulesState(nextRules.length === 0 ? 'empty' : 'ready');
   }
 
   async function createLayout() {
@@ -448,6 +462,7 @@ export default function LayoutEditorPage() {
             layoutId={selected.id}
             rules={rules}
             setRules={setRules}
+            rulesState={rulesState}
             sections={sections}
             fields={moduleMeta?.fields ?? []}
             operators={meta?.operators ?? []}
@@ -675,6 +690,7 @@ function LayoutRulesEditor({
   layoutId,
   rules,
   setRules,
+  rulesState,
   sections,
   fields,
   operators,
@@ -684,6 +700,7 @@ function LayoutRulesEditor({
   layoutId: string;
   rules: LayoutRule[];
   setRules: React.Dispatch<React.SetStateAction<LayoutRule[]>>;
+  rulesState: ListState;
   sections: Section[];
   fields: MetaField[];
   operators: string[];
@@ -830,7 +847,17 @@ function LayoutRulesEditor({
         </div>
       ) : null}
 
-      {rules.length === 0 ? (
+      {rulesState === 'loading' ? (
+        <p className="text-sm text-on-surface-variant">Loading rules…</p>
+      ) : rulesState === 'forbidden' ? (
+        <p className="text-sm text-on-surface-variant">
+          You don&apos;t have permission to see this layout&apos;s rules.
+        </p>
+      ) : rulesState === 'error' ? (
+        <p className="text-sm text-on-surface-variant">
+          Couldn&apos;t load this layout&apos;s rules. Refresh to try again.
+        </p>
+      ) : rules.length === 0 ? (
         <p className="text-sm text-on-surface-variant">
           No dynamic rules. Rules conditionally show, hide, require, or lock fields and sections based on a field value.
         </p>

@@ -3,7 +3,8 @@ import { serviceApiBase } from '@/lib/server/service-url';
 
 const AUTH_URL = serviceApiBase(process.env.AUTH_SERVICE_URL, 'http://auth-service:3000');
 
-async function proxy(req: NextRequest, { params }: { params: { path: string[] } }, method: string) {
+async function proxy(req: NextRequest, { params: pendingParams }: { params: Promise<{ path: string[] }> }, method: string) {
+  const params = await pendingParams;
   const auth = req.headers.get('authorization');
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   const path = params.path.join('/');
@@ -18,5 +19,5 @@ async function proxy(req: NextRequest, { params }: { params: { path: string[] } 
   return NextResponse.json(data, { status: res.status });
 }
 
-export const GET = (req: NextRequest, ctx: { params: { path: string[] } }) => proxy(req, ctx, 'GET');
-export const POST = (req: NextRequest, ctx: { params: { path: string[] } }) => proxy(req, ctx, 'POST');
+export const GET = (req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) => proxy(req, ctx, 'GET');
+export const POST = (req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) => proxy(req, ctx, 'POST');

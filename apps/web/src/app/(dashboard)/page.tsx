@@ -37,12 +37,13 @@ import type { FeedEvent } from '@/components/ui/event-feed';
 import { useDeals } from '@/hooks/use-deals';
 import { useActivities } from '@/hooks/use-activities';
 import { useUsers } from '@/hooks/use-users';
-import { usePipelines } from '@/hooks/use-pipelines';
 import { OnboardingChecklist } from '@/components/onboarding/onboarding-checklist';
 
 interface DashboardStats {
   pipeline: number;
+  totalRevenue?: number;
   dealsOpen: number;
+  dealsWon?: number;
   dealsWonThisMonth: number;
   revenueThisMonth: number;
   contacts: number;
@@ -51,8 +52,17 @@ interface DashboardStats {
   overdueActivities: number;
   winRate: number;
   avgDealSize: number;
-  pipelineByStage: Array<{ name: string; value: number }>;
-  revenueByMonth: Array<{ month: string; revenue: number }>;
+  monthlyTarget?: number | null;
+  pipelineByStage: Array<{ name: string; value: number; count?: number }>;
+  revenueByMonth: Array<{ month: string; revenue: number; target?: number }>;
+  deltas?: {
+    revenue: number;
+    winRate: number;
+    activeDeals: number;
+    avgDealSize: number;
+  };
+  degraded?: boolean;
+  degradedReasons?: string[];
 }
 
 interface StrategicWin {
@@ -95,30 +105,30 @@ function timeAgo(iso: string) {
   return `${Math.floor(hrs / 24)}d ago`;
 }
 
-function computeDelta(current: number, previous: number): number {
-  if (previous === 0) return 0;
-  return Number((((current - previous) / previous) * 100).toFixed(1));
-}
-
-/** Stat tile matching the Stitch bento dashboard: value, tonal icon chip, delta pill. */
+/** Stat tile matching the Stitch bento dashboard: clickable drill-down, value, tonal icon chip, delta pill. */
 function StatTile({
   label,
   value,
   delta,
   icon: Icon,
   chipClass,
+  href,
 }: {
   label: string;
   value: string;
   delta: number;
   icon: ComponentType<{ className?: string }>;
   chipClass: string;
+  href: string;
 }) {
   const positive = delta >= 0;
   const DeltaIcon = positive ? ArrowUpRight : ArrowDownRight;
 
   return (
-    <div className="glass-card p-6 transition-shadow hover:shadow-elevated">
+    <Link
+      href={href}
+      className="glass-card block p-6 transition-shadow hover:shadow-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+    >
       <div className="mb-4 flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
@@ -144,7 +154,7 @@ function StatTile({
         </span>
         <span className="text-xs text-on-surface-variant">vs last month</span>
       </div>
-    </div>
+    </Link>
   );
 }
 
@@ -210,7 +220,6 @@ export default function DashboardPage() {
   } = useActivities({ limit: 5 });
 
   const { data: usersResult, isLoading: usersLoading } = useUsers({ limit: 500 });
-  const { data: pipelines } = usePipelines();
 
   const allDeals = useMemo(() => dealsResult?.data ?? [], [dealsResult]);
   const wonDeals = useMemo(() => allDeals.filter((d) => d.status === 'WON'), [allDeals]);
@@ -222,107 +231,36 @@ export default function DashboardPage() {
     [users]
   );
 
-  const stages = useMemo(() => pipelines?.flatMap((p) => p.stages ?? []) ?? [], [pipelines]);
-  const stageMap = useMemo(() => new Map(stages.map((s) => [s.id, s.name])), [stages]);
+  // KPIs sourced from server-side DB aggregates (/api/dashboard/stats -> /deals/executive-summary)
+  // rather than truncated client-side `useDeals({ limit: 100 })` lists.
+  const totalRevenue = stats?.totalRevenue ?? stats?.revenueThisMonth ?? 0;
+  const winRate = stats?.winRate ?? 0;
+  const avgDealSize = stats?.avgDealSize ?? 0;
+  const activeDeals = stats?.dealsOpen ?? 0;
 
-  // Monthly metrics for deltas
-  const monthlyMetrics = useMemo(() => {
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const now = new Date();
-    const result = Array.from({ length: 6 }, (_, i) => {
-      const d = new Date(now.getFullYear(), now.getMonth() - 5 + i, 1);
-      return { month: months[d.getMonth()], won: 0, total: 0, open: 0, revenue: 0 };
-    });
+  const revenueDelta = stats?.deltas?.revenue ?? 0;
+  const winRateDelta = stats?.deltas?.winRate ?? 0;
+  const activeDealsDelta = stats?.deltas?.activeDeals ?? 0;
+  const avgDealSizeDelta = stats?.deltas?.avgDealSize ?? 0;
 
-    allDeals.forEach((deal) => {
-      const date = new Date(deal.createdAt);
-      const monthStr = months[date.getMonth()];
-      const entry = result.find((r) => r.month === monthStr);
-      if (entry) {
-        entry.total++;
-        if (deal.status === 'WON') {
-          entry.won++;
-          entry.revenue += parseFloat(deal.amount) || 0;
-        }
-        if (deal.status === 'OPEN') entry.open++;
-      }
-    });
-
-    return result;
-  }, [allDeals]);
-
-  // KPIs derived from real deal data
-  const totalRevenue = useMemo(
-    () => wonDeals.reduce((sum, d) => sum + (parseFloat(d.amount) || 0), 0),
-    [wonDeals]
-  );
-  const winRate = allDeals.length > 0 ? (wonDeals.length / allDeals.length) * 100 : 0;
-  const avgDealSize = wonDeals.length > 0 ? totalRevenue / wonDeals.length : 0;
-  const activeDeals = openDeals.length;
-
-  const revenueDelta = computeDelta(
-    monthlyMetrics[5]?.revenue ?? 0,
-    monthlyMetrics[4]?.revenue ?? 0
-  );
-  const winRateDelta = computeDelta(
-    monthlyMetrics[5]?.total ? (monthlyMetrics[5].won / monthlyMetrics[5].total) * 100 : 0,
-    monthlyMetrics[4]?.total ? (monthlyMetrics[4].won / monthlyMetrics[4].total) * 100 : 0
-  );
-  const activeDealsDelta = computeDelta(monthlyMetrics[5]?.open ?? 0, monthlyMetrics[4]?.open ?? 0);
-  const avgDealSizeDelta = computeDelta(
-    monthlyMetrics[5]?.won ? monthlyMetrics[5].revenue / monthlyMetrics[5].won : 0,
-    monthlyMetrics[4]?.won ? monthlyMetrics[4].revenue / monthlyMetrics[4].won : 0
-  );
-
-  // Revenue chart data grouped by month from won deals
+  // Monthly revenue chart from server-side aggregates; target only rendered when a real quota exists.
+  const hasRealTarget = typeof stats?.monthlyTarget === 'number' && stats.monthlyTarget > 0;
   const revenueData = useMemo(() => {
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const now = new Date();
-    const result = Array.from({ length: 6 }, (_, i) => {
-      const d = new Date(now.getFullYear(), now.getMonth() - 5 + i, 1);
-      return { month: months[d.getMonth()], revenue: 0, target: 0 };
-    });
+    const months = stats?.revenueByMonth ?? [];
+    return months.map((m) => ({
+      month: m.month,
+      revenue: m.revenue,
+      ...(hasRealTarget ? { target: stats!.monthlyTarget as number } : {}),
+    }));
+  }, [stats, hasRealTarget]);
 
-    wonDeals.forEach((deal) => {
-      const closeDate = deal.actualCloseDate ? new Date(deal.actualCloseDate) : new Date(deal.updatedAt);
-      const monthStr = months[closeDate.getMonth()];
-      const entry = result.find((r) => r.month === monthStr);
-      if (entry) {
-        entry.revenue += parseFloat(deal.amount) || 0;
-      }
-    });
-
-    result.forEach((r) => {
-      r.target = Math.round(r.revenue * 1.05);
-    });
-
-    return result;
-  }, [wonDeals]);
-
-  // Pipeline velocity from stats or derived from open deals
+  // Pipeline stage breakdown from server-side aggregates (never fabricated zero stages).
   const pipelineVelocityData = useMemo(() => {
     if (stats?.pipelineByStage?.length) {
-      return stats.pipelineByStage.slice(0, 4);
+      return stats.pipelineByStage.slice(0, 6);
     }
-    const grouped = new Map<string, number>();
-    openDeals.forEach((d) => {
-      grouped.set(d.stageId, (grouped.get(d.stageId) || 0) + 1);
-    });
-    const computed = Array.from(grouped.entries())
-      .map(([stageId, value]) => ({
-        name: stageMap.get(stageId) || stageId.slice(0, 6),
-        value,
-      }))
-      .slice(0, 4);
-    return computed.length > 0
-      ? computed
-      : [
-          { name: 'Qualified', value: 0 },
-          { name: 'Proposal', value: 0 },
-          { name: 'Negotiation', value: 0 },
-          { name: 'Closing', value: 0 },
-        ];
-  }, [stats, openDeals, stageMap]);
+    return [];
+  }, [stats]);
 
   /**
    * Copilot insights are DERIVED from live deal data (never fabricated): the
@@ -414,7 +352,6 @@ export default function DashboardPage() {
   }, [activitiesResult, userMap]);
 
   const hasError = statsError || dealsError || activitiesError;
-  const kpisLoading = dealsLoading || statsLoading || usersLoading;
 
   return (
     <main className="mx-auto max-w-[1280px] space-y-6 px-4 py-6 sm:px-6 lg:px-8">
@@ -452,8 +389,18 @@ export default function DashboardPage() {
       <div className="grid grid-cols-1 gap-6 md:grid-cols-12">
         {/* Stat tiles */}
         <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-4 md:col-span-12">
-          {kpisLoading ? (
+          {statsLoading ? (
             Array.from({ length: 4 }).map((_, i) => <StatCardSkeleton key={i} />)
+          ) : statsError || !stats ? (
+            <div className="glass-card col-span-full flex items-center justify-between border border-error/30 bg-error-container/40 p-6 text-sm text-on-error-container">
+              <span>Executive KPI summary is currently unavailable. No placeholder zeros are shown.</span>
+              <button
+                onClick={() => void refetchStats()}
+                className="rounded-lg bg-error px-3 py-1.5 text-xs font-semibold text-on-error"
+              >
+                Retry
+              </button>
+            </div>
           ) : (
             <>
               <StatTile
@@ -462,6 +409,7 @@ export default function DashboardPage() {
                 delta={revenueDelta}
                 icon={DollarSign}
                 chipClass="bg-success-container text-on-success-container"
+                href="/deals?status=WON"
               />
               <StatTile
                 label="Win Rate"
@@ -469,6 +417,7 @@ export default function DashboardPage() {
                 delta={winRateDelta}
                 icon={Trophy}
                 chipClass="bg-primary-container text-on-primary-container"
+                href="/analytics/win-loss"
               />
               <StatTile
                 label="Active Deals"
@@ -476,6 +425,7 @@ export default function DashboardPage() {
                 delta={activeDealsDelta}
                 icon={Briefcase}
                 chipClass="bg-tertiary-container text-on-tertiary-container"
+                href="/deals?status=OPEN"
               />
               <StatTile
                 label="Avg Deal Size"
@@ -483,6 +433,7 @@ export default function DashboardPage() {
                 delta={avgDealSizeDelta}
                 icon={Gauge}
                 chipClass="bg-secondary-container text-on-secondary-container"
+                href="/deals?status=WON"
               />
             </>
           )}
@@ -491,12 +442,20 @@ export default function DashboardPage() {
         {/* Main chart */}
         <Panel
           title="Revenue Performance"
-          subtitle="Monthly revenue vs target (last 6 months)"
+          subtitle={
+            hasRealTarget
+              ? 'Monthly closed-won revenue vs active quota target (last 6 months)'
+              : 'Monthly closed-won revenue (last 6 months — set an active quota in Planning to compare targets)'
+          }
           className="min-h-[420px] md:col-span-8"
         >
-          {dealsLoading ? (
+          {statsLoading ? (
             <div className="flex h-72 items-center justify-center">
               <Skeleton className="h-64 w-full" />
+            </div>
+          ) : statsError || !stats ? (
+            <div className="flex h-72 items-center justify-center text-sm text-error">
+              Revenue chart unavailable — executive summary request failed.
             </div>
           ) : (
             <div className="h-72 flex-1">
@@ -524,7 +483,9 @@ export default function DashboardPage() {
                   />
                   <Legend wrapperStyle={{ fontSize: 12 }} />
                   <Bar dataKey="revenue" name="Actual" fill="#4f46e5" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="target" name="Target" fill="#c7d2fe" radius={[4, 4, 0, 0]} />
+                  {hasRealTarget ? (
+                    <Bar dataKey="target" name="Quota Target" fill="#c7d2fe" radius={[4, 4, 0, 0]} />
+                  ) : null}
                 </BarChart>
               </ResponsiveContainer>
             </div>

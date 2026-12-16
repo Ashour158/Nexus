@@ -157,7 +157,7 @@ jobs:
       # accessibility a first-class required check on the web app. WCAG-AA runtime
       # (axe) checks over the built app are a follow-up (needs a running server in CI).
       - name: Accessibility lint (web)
-        run: pnpm --filter @nexus/web exec next lint --max-warnings=0
+        run: pnpm --filter @nexus/web run lint --max-warnings=0
 
   a11y-runtime:
     name: Accessibility (axe runtime)
@@ -405,6 +405,9 @@ jobs:
           # row level security policies live in the migration chain. db push
           # would create the tables and silently leave the boundary untested.
           #
+          # Auth policies target nexus_app, so provision it before migrate deploy.
+          psql -v ON_ERROR_STOP=1 -d nexus_auth \
+            -f infrastructure/postgres/migrations/20261210120200_app_role.sql >/dev/null
           # The session functions go in first. Two of auth's own migrations write
           # policies that name nexus_current_tenant(), and those run inside migrate
           # deploy - which on a fresh database is before any posture. Same file and

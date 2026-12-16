@@ -1,4 +1,5 @@
 import { Decimal } from 'decimal.js';
+import { internalServiceTokenCandidates } from '@nexus/service-utils';
 import type { PlanningPrisma } from '../prisma.js';
 
 /**
@@ -8,19 +9,15 @@ import type { PlanningPrisma } from '../prisma.js';
  * org chart owned by auth-service (`UserProfile.managerId`), instead of a single
  * flat team total. For each node we return BOTH its own (leaf) forecast and the
  * rolled-up subtree total, plus quota attainment (quota from planning, actuals
- * from analytics, commit from CRM).
+ * from analytics internal route, commit from CRM).
  *
- * Every cross-service call is guarded and fail-open:
- *  - org chart unavailable  → flat tree (every rep is a root)
- *  - CRM rep-summary fails   → zeros for forecast
- *  - analytics fails         → zero actuals
- * so the endpoint always returns a usable (if degraded) structure, never 500s.
+ * Cross-service failures are surfaced explicitly via `degraded` + `degradedReasons`
+ * so a caller never mistakes an unavailable upstream leg for $0.00 actuals.
  */
 
 const AUTH_SERVICE_URL = process.env.AUTH_SERVICE_URL ?? 'http://localhost:3000';
 const CRM_SERVICE_URL = process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
 const ANALYTICS_SERVICE_URL = process.env.ANALYTICS_SERVICE_URL ?? 'http://localhost:3008';
-const INTERNAL_SERVICE_TOKEN = process.env.INTERNAL_SERVICE_TOKEN ?? '';
 const FETCH_TIMEOUT_MS = 5_000;
 
 interface OrgNode {
@@ -131,12 +128,16 @@ export function createForecastHierarchyService(prisma: PlanningPrisma) {
         Accept: 'application/json',
       };
       if (bearer) authHeaders.Authorization = bearer.startsWith('Bearer ') ? bearer : `Bearer ${bearer}`;
-      if (INTERNAL_SERVICE_TOKEN) authHeaders['x-service-token'] = INTERNAL_SERVICE_TOKEN;
+      const meshToken = internalServiceTokenCandidates()[0];
+      if (meshToken) authHeaders['x-service-token'] = meshToken;
 
-      // 1. Org chart (nested reporting tree). Fail-open → empty.
+      const degradedReasons: string[] = [];
+
+      // 1. Org chart (nested reporting tree).
       const orgBody = (await fetchJson(`${AUTH_SERVICE_URL}/api/v1/org-chart`, authHeaders)) as
         | { data?: OrgNode[] }
         | null;
+      if (!orgBody) degradedReasons.push('org-chart unavailable from auth-service');
       const roots = Array.isArray(orgBody?.data) ? (orgBody!.data as OrgNode[]) : [];
       const { users, order } = flattenOrg(roots);
 
@@ -145,19 +146,21 @@ export function createForecastHierarchyService(prisma: PlanningPrisma) {
         `${CRM_SERVICE_URL}/api/v1/forecast/rep-summary?periodKey=${encodeURIComponent(period)}`,
         authHeaders
       )) as { data?: RepForecast[] } | null;
+      if (!repBody) degradedReasons.push('rep forecast summary unavailable from crm-service');
       const repById = new Map<string, RepForecast>();
       for (const r of repBody?.data ?? []) {
         if (r && typeof r.ownerId === 'string') repById.set(r.ownerId, r);
       }
 
-      // 3. Actuals (closed-won) from analytics by-rep.
+      // 3. Actuals (closed-won) from analytics internal service-token route.
       const { year, quarter } = periodToYearQuarter(period);
       const analyticsQs = new URLSearchParams({ year: String(year) });
       if (quarter) analyticsQs.set('quarter', String(quarter));
       const actualBody = (await fetchJson(
-        `${ANALYTICS_SERVICE_URL}/api/v1/analytics/revenue/by-rep?${analyticsQs.toString()}`,
+        `${ANALYTICS_SERVICE_URL}/api/v1/internal/analytics/revenue/by-rep?${analyticsQs.toString()}`,
         authHeaders
       )) as { data?: Array<{ ownerId: string; totalRevenue: number | string }> } | null;
+      if (!actualBody) degradedReasons.push('closed-won actuals unavailable from analytics-service');
       const actualById = new Map<string, Decimal>();
       for (const a of actualBody?.data ?? []) {
         if (a && typeof a.ownerId === 'string') actualById.set(a.ownerId, new Decimal(a.totalRevenue ?? 0));
@@ -295,6 +298,8 @@ export function createForecastHierarchyService(prisma: PlanningPrisma) {
       return {
         period,
         orgChartAvailable: roots.length > 0,
+        degraded: degradedReasons.length > 0,
+        degradedReasons,
         tree,
         grandTotal: {
           commit: grand.commit.toFixed(2),

@@ -4,8 +4,9 @@ const AUTH = process.env.AUTH_SERVICE_URL || 'http://localhost:3000';
 
 export async function GET(
   _req: NextRequest,
-  { params }: { params: { tenantId: string } }
+  { params: pendingParams }: { params: Promise<{ tenantId: string }> }
 ) {
+  const params = await pendingParams;
   const tenantId = params.tenantId;
   const res = await fetch(`${AUTH}/api/v1/auth/saml/login/${tenantId}`, {
     method: 'GET',

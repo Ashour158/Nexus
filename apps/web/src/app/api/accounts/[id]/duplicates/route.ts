@@ -11,7 +11,8 @@ function host(value: unknown) {
   return normalize(value).replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0];
 }
 
-export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
+export async function GET(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   const auth = req.headers.get('authorization');
   if (!auth && !DEV_PREVIEW_ENABLED) return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
 

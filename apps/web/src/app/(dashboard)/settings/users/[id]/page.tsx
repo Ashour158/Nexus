@@ -1,5 +1,6 @@
 'use client';
 
+import { useParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { useAuthStore } from '@/stores/auth.store';
 import { useConfirm } from '@/hooks/use-confirm';
@@ -19,7 +20,8 @@ type UserDetail = {
   sessions: Array<{ id: string; ip: string; device: string }>;
 };
 
-export default function AdminUserDetailPage({ params }: { params: { id: string } }) {
+export default function AdminUserDetailPage() {
+  const params = useParams<{ id: string }>();
   const accessToken = useAuthStore((s) => s.accessToken);
   const { confirm, ConfirmDialog } = useConfirm();
   const [data, setData] = useState<UserDetail | null>(null);

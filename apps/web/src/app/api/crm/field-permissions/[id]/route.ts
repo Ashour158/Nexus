@@ -11,7 +11,8 @@ function fwd(req: NextRequest): HeadersInit {
 }
 
 /** Soft-delete one (module, field, roleName) grant. crm-service keeps the row and sets deletedAt. */
-export async function DELETE(req: NextRequest, { params }: { params: { id: string } }) {
+export async function DELETE(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   const res = await fetch(`${C}/api/v1/field-permissions/${params.id}`, {
     method: 'DELETE',
     headers: fwd(req),

@@ -102,7 +102,7 @@ describe('invitation routes', () => {
     prisma = createMockPrisma();
   });
 
-  it('POST /api/v1/invitations returns 201 with the invite link', async () => {
+  it('POST /api/v1/invitations returns 201 with the invitation and never the token', async () => {
     const app = await createTestApp(prisma);
     const res = await app.inject({
       method: 'POST',
@@ -113,8 +113,68 @@ describe('invitation routes', () => {
     const body = res.json();
     expect(body.success).toBe(true);
     expect(body.data.resent).toBe(false);
-    expect(body.data.invitationUrl).toContain('/accept-invitation?token=');
     expect(body.data.invitation.status).toBe('PENDING');
+    // The token is the whole of the authentication at accept time: whoever holds
+    // it becomes the account, with the invited address. The inviter must not be
+    // able to read it back, or they can accept on the invitee's behalf.
+    expect(body.data.token).toBeUndefined();
+    expect(body.data.invitationUrl).toBeUndefined();
+  });
+
+  it('POST /api/v1/invitations/:id/dev-token is a 404 when the environment does not expose it', async () => {
+    delete process.env.NEXUS_EXPOSE_INVITATION_TOKEN;
+    // A real, PENDING invitation is waiting behind the route, so a route that
+    // forgot to check the flag would answer 200 here rather than 404 for the
+    // wrong reason (a missing row).
+    prisma.invitation.findFirst.mockResolvedValue(invitationRow());
+    const app = await createTestApp(prisma);
+    const res = await app.inject({ method: 'POST', url: '/api/v1/invitations/inv_1/dev-token' });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().data).toBeUndefined();
+    expect(prisma.invitation.update).not.toHaveBeenCalled();
+  });
+
+  it('POST /api/v1/invitations/:id/dev-token refuses in production even with the flag set', async () => {
+    const previous = process.env.NODE_ENV;
+    process.env.NEXUS_EXPOSE_INVITATION_TOKEN = 'true';
+    (process.env as Record<string, string>).NODE_ENV = 'production';
+    try {
+      prisma.invitation.findFirst.mockResolvedValue(invitationRow());
+      const app = await createTestApp(prisma);
+      const res = await app.inject({ method: 'POST', url: '/api/v1/invitations/inv_1/dev-token' });
+      expect(res.statusCode).toBe(404);
+      expect(prisma.invitation.update).not.toHaveBeenCalled();
+    } finally {
+      (process.env as Record<string, string>).NODE_ENV = previous as string;
+      delete process.env.NEXUS_EXPOSE_INVITATION_TOKEN;
+    }
+  });
+
+  it('POST /api/v1/invitations/:id/dev-token rotates the token where the environment allows it', async () => {
+    process.env.NEXUS_EXPOSE_INVITATION_TOKEN = 'true';
+    try {
+      prisma.invitation.findFirst.mockResolvedValue(invitationRow());
+      const app = await createTestApp(prisma);
+      const res = await app.inject({ method: 'POST', url: '/api/v1/invitations/inv_1/dev-token' });
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(typeof body.data.token).toBe('string');
+      expect(body.data.token.length).toBeGreaterThan(20);
+      // Rotating must write the new hash: the old emailed link stops working.
+      expect(prisma.invitation.update).toHaveBeenCalled();
+      const updateArg = prisma.invitation.update.mock.calls[0][0];
+      expect(updateArg.data.tokenHash).not.toBe(hash('a'.repeat(43)));
+      // The audit row must name the actor and the invitation, not just the fact.
+      const audit = prisma.auditLog.create.mock.calls[0][0].data;
+      expect(audit.action).toBe('INVITATION_TOKEN_ROTATED');
+      expect(audit.userId).toBe('usr_admin');
+      expect(audit.resourceId).toBe('inv_1');
+      expect(audit.newValue.invitationId).toBe('inv_1');
+      expect(audit.newValue.rotatedBy).toBe('usr_admin');
+      expect(audit.newValue.invitedEmail).toBe('new.person@example.com');
+    } finally {
+      delete process.env.NEXUS_EXPOSE_INVITATION_TOKEN;
+    }
   });
 
   it('POST /api/v1/invitations rejects a malformed body', async () => {

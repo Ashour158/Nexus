@@ -1,4 +1,4 @@
-import { WebhookEventType } from '@nexus/shared-types';
+import { WebhookEventType } from '@nexus/shared-types/event-registry';
 import { z } from 'zod';
 
 export const CreateWebhookSubscriptionSchema = z.object({

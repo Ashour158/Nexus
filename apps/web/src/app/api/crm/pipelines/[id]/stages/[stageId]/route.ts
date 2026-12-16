@@ -18,8 +18,9 @@ function fwd(req: NextRequest): HeadersInit {
 
 export async function PATCH(
   req: NextRequest,
-  { params }: { params: { id: string; stageId: string } }
+  { params: pendingParams }: { params: Promise<{ id: string; stageId: string }> }
 ) {
+  const params = await pendingParams;
   const body = await req.text();
   if (DEV_PREVIEW_ENABLED) {
     const pipeline = getDevPreviewState().pipelines.find((candidate) => candidate.id === params.id);
@@ -47,8 +48,9 @@ export async function PATCH(
 
 export async function DELETE(
   req: NextRequest,
-  { params }: { params: { id: string; stageId: string } }
+  { params: pendingParams }: { params: Promise<{ id: string; stageId: string }> }
 ) {
+  const params = await pendingParams;
   if (DEV_PREVIEW_ENABLED) {
     const pipeline = getDevPreviewState().pipelines.find((candidate) => candidate.id === params.id);
     if (!pipeline) return NextResponse.json(apiError('Pipeline not found', 'NOT_FOUND'), { status: 404 });

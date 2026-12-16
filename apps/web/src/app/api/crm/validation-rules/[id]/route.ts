@@ -11,7 +11,8 @@ function fwd(req: NextRequest): HeadersInit {
   };
 }
 
-export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
+export async function PATCH(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   if (DEV_PREVIEW_ENABLED) {
     const body = await req.json().catch(() => ({}));
     const state = getDevPreviewState();
@@ -36,7 +37,8 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   return NextResponse.json(await res.json(), { status: res.status });
 }
 
-export async function DELETE(req: NextRequest, { params }: { params: { id: string } }) {
+export async function DELETE(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   if (DEV_PREVIEW_ENABLED) {
     const state = getDevPreviewState();
     state.validationRules = state.validationRules.filter((rule) => rule.id !== params.id);

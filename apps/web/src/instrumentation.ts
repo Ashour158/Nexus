@@ -1,3 +1,5 @@
+export { captureRequestError as onRequestError } from '@sentry/nextjs';
+
 export async function register() {
   if (process.env.NEXT_RUNTIME === 'nodejs') {
     const Sentry = await import('@sentry/nextjs');

@@ -84,7 +84,7 @@ export const CRM_MODULE_GROUPS: CrmModuleGroup[] = [
         href: '/leads',
         icon: Target,
         status: 'wired',
-        service: 'crm-service, leads-service',
+        service: 'crm-service',
         description: 'Lead capture, scoring, qualification, ownership, and conversion.',
         depth: ['qualification state', 'deterministic scoring', 'conversion path', 'owner assignment'],
         sidebar: true,
@@ -95,7 +95,7 @@ export const CRM_MODULE_GROUPS: CrmModuleGroup[] = [
         href: '/deals',
         icon: Briefcase,
         status: 'wired',
-        service: 'crm-service, deals-service',
+        service: 'crm-service',
         description: 'Opportunity lifecycle, MEDDIC fields, stakeholders, rooms, competitors, and cloning.',
         depth: ['deal rooms', 'stakeholder maps', 'field history', 'discount approvals'],
         sidebar: true,
@@ -117,7 +117,7 @@ export const CRM_MODULE_GROUPS: CrmModuleGroup[] = [
         href: '/quotes',
         icon: FileText,
         status: 'wired',
-        service: 'quotes-service, finance-service',
+        service: 'finance-service',
         description: 'Quote builder, templates, approvals, PDF generation, and portal sharing.',
         depth: ['template-ready quotes', 'line items', 'portal token sharing', 'PDF export'],
         sidebar: false,
@@ -211,7 +211,7 @@ export const CRM_MODULE_GROUPS: CrmModuleGroup[] = [
         href: '/contacts',
         icon: Users,
         status: 'wired',
-        service: 'contacts-service, crm-service',
+        service: 'crm-service',
         description: 'Contact records, duplicate checks, consent records, portal links, and communication history.',
         depth: ['duplicate warnings', 'consent manager', 'portal access', 'WhatsApp thread'],
         sidebar: true,
@@ -222,7 +222,7 @@ export const CRM_MODULE_GROUPS: CrmModuleGroup[] = [
         href: '/accounts',
         icon: Building2,
         status: 'wired',
-        service: 'accounts-service, crm-service',
+        service: 'crm-service',
         description: 'Account hierarchy, health, parent-child structure, and map view.',
         depth: ['hierarchy tree', 'account health', 'map view', 'related contacts/deals'],
         sidebar: true,
@@ -921,8 +921,16 @@ export const CRM_MODULES = (() => {
   );
 })();
 
+/**
+ * Services this UI can talk to, for the System Map's service count.
+ *
+ * Decommissioned services are NOT listed. `accounts-service` and
+ * `contacts-service` were emptied to a DEPRECATED.md stub (their routes moved to
+ * crm-service, which is what apps/web/src/lib/api-client.ts points at), so naming
+ * them here made the System Map advertise services that do not run. The
+ * registry test below keeps this list honest against the filesystem.
+ */
 export const CRM_SERVICE_NAMES = [
-  'accounts-service',
   'activities-service',
   'analytics-service',
   'approval-service',
@@ -931,24 +939,19 @@ export const CRM_SERVICE_NAMES = [
   'cadence-service',
   'chatbot-service',
   'comm-service',
-  'contacts-service',
   'crm-service',
   'data-service',
-  'deals-service',
   'document-service',
   'email-sync-service',
   'finance-service',
-  'graphql-gateway',
   'incentive-service',
   'integration-service',
   'knowledge-service',
-  'leads-service',
   'metadata-service',
   'notes-service',
   'notification-service',
   'planning-service',
   'portal-service',
-  'quotes-service',
   'realtime-service',
   'reporting-service',
   'search-service',

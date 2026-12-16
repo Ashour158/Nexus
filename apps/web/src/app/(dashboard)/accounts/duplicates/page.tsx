@@ -1,5 +1,7 @@
 'use client';
 
+import Link from 'next/link';
+
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { useAuthStore } from '@/stores/auth.store';
@@ -105,9 +107,9 @@ export default function AccountDuplicatesPage() {
           <h1 className="text-2xl font-bold text-on-surface">Duplicate Account Center</h1>
           <p className="text-sm text-on-surface-variant">Find and merge duplicate companies. Merges are admin/manager only.</p>
         </div>
-        <a href="/accounts" className="rounded-lg border border-outline-variant px-3 py-2 text-sm font-bold text-on-surface hover:bg-surface-container-low">
+        <Link href="/accounts" className="rounded-lg border border-outline-variant px-3 py-2 text-sm font-bold text-on-surface hover:bg-surface-container-low">
           Back to accounts
-        </a>
+        </Link>
       </div>
 
       <section className="flex flex-wrap items-center gap-3 rounded-xl border border-outline-variant bg-surface p-4">

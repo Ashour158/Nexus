@@ -17,7 +17,8 @@ const REPORTING_SERVICE = process.env.REPORTING_SERVICE_URL || 'http://localhost
  * definition is fetched alongside it so the caller still gets name/columns for
  * the header, and both are merged into one payload.
  */
-export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
+export async function GET(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   const tenantId = req.headers.get('x-tenant-id') || 'default';
   const headers = {
     'x-tenant-id': tenantId,

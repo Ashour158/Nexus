@@ -274,11 +274,18 @@ export default function TemplatesPage() {
               <div className="flex items-center justify-center gap-2 p-10 text-sm text-on-surface-variant">
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading…
               </div>
+            ) : state === 'forbidden' ? (
+              <div className="p-8 text-center">
+                <p className="text-sm font-medium text-on-surface">You don&apos;t have permission to view templates</p>
+                <p className="mt-1 text-xs text-on-surface-variant">
+                  Ask an administrator if your role should include this.
+                </p>
+              </div>
             ) : state === 'error' ? (
               <div className="p-8 text-center text-sm text-on-surface-variant">
                 Couldn&apos;t reach the template service. Try refreshing in a moment.
               </div>
-            ) : rows.length === 0 ? (
+            ) : state === 'empty' || rows.length === 0 ? (
               <div className="p-8 text-center">
                 <LayoutTemplate className="mx-auto mb-3 h-9 w-9 text-outline" aria-hidden />
                 <p className="text-sm font-medium text-on-surface-variant">No templates yet</p>

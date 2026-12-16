@@ -4,8 +4,9 @@ const CRM = process.env.CRM_SERVICE_URL || 'http://localhost:3001';
 
 export async function DELETE(
   req: NextRequest,
-  { params }: { params: { id: string; channel: string } }
+  { params: pendingParams }: { params: Promise<{ id: string; channel: string }> }
 ) {
+  const params = await pendingParams;
   const tenantId = req.headers.get('x-tenant-id') ?? 'default';
   const authorization = req.headers.get('authorization') ?? '';
   let bodyStr = '{}';

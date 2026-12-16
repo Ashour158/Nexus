@@ -20,7 +20,8 @@ type PublicRoom = {
   documents: Array<{ id: string; name: string; url: string; fileType?: string | null }>;
 };
 
-export default async function PublicDealRoomPage({ params }: { params: { slug: string } }) {
+export default async function PublicDealRoomPage({ params: pendingParams }: { params: Promise<{ slug: string }> }) {
+  const params = await pendingParams;
   const room = await getDealRoom(params.slug);
 
   if (!room) {

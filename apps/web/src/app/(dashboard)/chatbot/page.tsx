@@ -17,12 +17,37 @@ import {
 
 const ConversationsBarChart = dynamic(() => import('./charts').then((m) => m.ConversationsBarChart), { ssr: false });
 
+interface QuoteLineItem {
+  name?: string;
+  qty?: number;
+  total?: string;
+}
+
+interface ConversationContext {
+  lineItems?: QuoteLineItem[];
+  grandTotal?: string;
+  quoteRequestUnfinished?: boolean;
+}
+
 interface Conversation {
   id: string;
   channel: 'WHATSAPP' | 'TELEGRAM';
   externalId: string;
   state: string;
   lastMessageAt: string;
+  visitorEmail?: string | null;
+  visitorName?: string | null;
+  context?: ConversationContext | null;
+}
+
+/** What the visitor asked for, so a staff member can act on the handoff. */
+function requestedSummary(context: ConversationContext | null | undefined): string {
+  const items = context?.lineItems ?? [];
+  if (items.length === 0) return '—';
+  const lines = items
+    .map((li) => `${li.name ?? 'item'} x${li.qty ?? 1}`)
+    .join(', ');
+  return context?.grandTotal ? `${lines} (total ${context.grandTotal})` : lines;
 }
 
 interface ConversationList {
@@ -86,8 +111,8 @@ export default function ChatbotPage(): JSX.Element {
       {tab === 'conversations' ? (
         <CRMTableShell>
           <table className="w-full text-sm">
-            <thead className="bg-surface-container-low text-start text-xs uppercase text-on-surface-variant"><tr><th className="px-3 py-2">Channel</th><th className="px-3 py-2">Customer ID</th><th className="px-3 py-2">State</th><th className="px-3 py-2">Last Activity</th></tr></thead>
-            <tbody className="divide-y divide-outline-variant">{convRows.map((c) => <tr key={c.id}><td className="px-3 py-2">{c.channel}</td><td className="px-3 py-2">{c.externalId}</td><td className="px-3 py-2">{c.state}</td><td className="px-3 py-2">{new Date(c.lastMessageAt).toLocaleString()}</td></tr>)}</tbody>
+            <thead className="bg-surface-container-low text-start text-xs uppercase text-on-surface-variant"><tr><th className="px-3 py-2">Channel</th><th className="px-3 py-2">Customer</th><th className="px-3 py-2">State</th><th className="px-3 py-2">Requested</th><th className="px-3 py-2">Last Activity</th></tr></thead>
+            <tbody className="divide-y divide-outline-variant">{convRows.map((c) => <tr key={c.id}><td className="px-3 py-2">{c.channel}</td><td className="px-3 py-2">{c.visitorEmail ?? c.externalId}</td><td className="px-3 py-2">{c.state}</td><td className="px-3 py-2">{requestedSummary(c.context)}</td><td className="px-3 py-2">{new Date(c.lastMessageAt).toLocaleString()}</td></tr>)}</tbody>
           </table>
         </CRMTableShell>
       ) : null}

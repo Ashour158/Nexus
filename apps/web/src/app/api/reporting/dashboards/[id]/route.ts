@@ -10,7 +10,8 @@ function fwd(req: NextRequest): HeadersInit {
   };
 }
 
-export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
+export async function GET(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   const res = await fetch(`${R}/api/v1/dashboards/${params.id}`, {
     headers: fwd(req),
     cache: 'no-store',
@@ -18,7 +19,8 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   return NextResponse.json(await res.json(), { status: res.status });
 }
 
-export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
+export async function PATCH(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   const body = await req.text();
   const res = await fetch(`${R}/api/v1/dashboards/${params.id}`, {
     method: 'PATCH',
@@ -28,7 +30,8 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   return NextResponse.json(await res.json(), { status: res.status });
 }
 
-export async function DELETE(req: NextRequest, { params }: { params: { id: string } }) {
+export async function DELETE(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
+  const params = await pendingParams;
   const res = await fetch(`${R}/api/v1/dashboards/${params.id}`, {
     method: 'DELETE',
     headers: fwd(req),

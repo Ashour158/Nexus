@@ -32,17 +32,21 @@ async function forward(req: NextRequest, path: string[]): Promise<NextResponse> 
   return NextResponse.json(data, { status: res.status });
 }
 
-type Ctx = { params: { path: string[] } };
+type Ctx = { params: Promise<{ path: string[] }> };
 
-export async function GET(req: NextRequest, { params }: Ctx) {
+export async function GET(req: NextRequest, { params: pendingParams }: Ctx) {
+  const params = await pendingParams;
   return forward(req, params.path);
 }
-export async function POST(req: NextRequest, { params }: Ctx) {
+export async function POST(req: NextRequest, { params: pendingParams }: Ctx) {
+  const params = await pendingParams;
   return forward(req, params.path);
 }
-export async function PATCH(req: NextRequest, { params }: Ctx) {
+export async function PATCH(req: NextRequest, { params: pendingParams }: Ctx) {
+  const params = await pendingParams;
   return forward(req, params.path);
 }
-export async function DELETE(req: NextRequest, { params }: Ctx) {
+export async function DELETE(req: NextRequest, { params: pendingParams }: Ctx) {
+  const params = await pendingParams;
   return forward(req, params.path);
 }

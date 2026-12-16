@@ -8,7 +8,7 @@ import {
   paginated,
 } from '@/lib/server/dev-preview-data';
 
-type RouteContext = { params: { path: string[] } };
+type RouteContext = { params: Promise<{ path: string[] }> };
 
 function unsupported(path: string) {
   return NextResponse.json(
@@ -17,7 +17,8 @@ function unsupported(path: string) {
   );
 }
 
-export async function GET(req: NextRequest, { params }: RouteContext) {
+export async function GET(req: NextRequest, { params: pendingParams }: RouteContext) {
+  const params = await pendingParams;
   if (!DEV_PREVIEW_ENABLED) return unsupported(params.path.join('/'));
 
   const state = getDevPreviewState();
@@ -72,7 +73,8 @@ export async function GET(req: NextRequest, { params }: RouteContext) {
   return unsupported(path);
 }
 
-export async function POST(req: NextRequest, { params }: RouteContext) {
+export async function POST(req: NextRequest, { params: pendingParams }: RouteContext) {
+  const params = await pendingParams;
   if (!DEV_PREVIEW_ENABLED) return unsupported(params.path.join('/'));
 
   const state = getDevPreviewState();
@@ -129,7 +131,8 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
   return unsupported(path);
 }
 
-export async function PUT(req: NextRequest, { params }: RouteContext) {
+export async function PUT(req: NextRequest, { params: pendingParams }: RouteContext) {
+  const params = await pendingParams;
   if (!DEV_PREVIEW_ENABLED) return unsupported(params.path.join('/'));
 
   const path = params.path.join('/');
@@ -163,7 +166,8 @@ export async function PUT(req: NextRequest, { params }: RouteContext) {
   return unsupported(path);
 }
 
-export async function PATCH(req: NextRequest, { params }: RouteContext) {
+export async function PATCH(req: NextRequest, { params: pendingParams }: RouteContext) {
+  const params = await pendingParams;
   if (!DEV_PREVIEW_ENABLED) return unsupported(params.path.join('/'));
 
   const state = getDevPreviewState();
@@ -206,7 +210,8 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
   return unsupported(params.path.join('/'));
 }
 
-export async function DELETE(_req: NextRequest, { params }: RouteContext) {
+export async function DELETE(_req: NextRequest, { params: pendingParams }: RouteContext) {
+  const params = await pendingParams;
   if (!DEV_PREVIEW_ENABLED) return unsupported(params.path.join('/'));
 
   const state = getDevPreviewState();

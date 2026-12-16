@@ -50,7 +50,9 @@ describe('integration webhooks', () => {
       },
     };
 
-    const prisma = {} as never;
+    // One fake, both clients: the drain now does every one of its statements through
+    // the scoped client, so this is the client it reads and writes with.
+    const prisma = raw as never;
     const webhooks = createWebhooksService({ prisma, raw: raw as never, crypto });
 
     const fetchMock = vi.fn().mockResolvedValue({
@@ -60,7 +62,9 @@ describe('integration webhooks', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    await webhooks.processDeliveryQueue(5);
+    // The drain runs inside a tenant's scope, so it is given the tenant: an unbound
+    // call has no queue to read, which the test below asserts.
+    await webhooks.processDeliveryQueue(5, 'tenant_1');
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [, init] = fetchMock.mock.calls[0];
@@ -70,12 +74,13 @@ describe('integration webhooks', () => {
     vi.unstubAllGlobals();
   });
 
-  it('reads the due queue through the scoped client when a tenant is bound, and the raw one when not', async () => {
-    // The ruling this encodes: bound work goes through the client that issues
-    // `SET LOCAL app.current_tenant_id`, unbound work through the client that can see
-    // across tenants. Nothing else asserts it - the other tests hand one fake to both
-    // clients, so the choice is invisible to them - and it is the difference between a
-    // drain that reports zero having examined nothing and one that reads its own rows.
+  it('never touches the raw client, and does no work with no tenant bound', async () => {
+    // The ruling: no read and no write on a tenant's row outside that tenant's scope.
+    // The drain therefore takes one client - the scoped one - and the raw client is
+    // for tenant discovery and the health probe only. This used to assert a choice
+    // between the two (`tenantId ? prisma : raw`); the choice is what was wrong, so the
+    // assertion is now that there is none, and that an unbound call does nothing at all
+    // rather than reading across tenants.
     const crypto = createFieldCrypto('12345678901234567890123456789012');
     const fake = () => ({
       webhookDelivery: {
@@ -83,6 +88,7 @@ describe('integration webhooks', () => {
         updateMany: vi.fn(),
         findUnique: vi.fn(),
         findFirst: vi.fn(),
+        update: vi.fn(),
       },
       webhookSubscription: { findUnique: vi.fn(), findFirst: vi.fn() },
     });
@@ -94,9 +100,10 @@ describe('integration webhooks', () => {
     expect(scoped.webhookDelivery.findMany).toHaveBeenCalledTimes(1);
     expect(raw.webhookDelivery.findMany).not.toHaveBeenCalled();
 
+    // Unbound: no tenant, so no queue to read and nothing to claim.
     scoped.webhookDelivery.findMany.mockClear();
-    await webhooks.processDeliveryQueue(5);
-    expect(raw.webhookDelivery.findMany).toHaveBeenCalledTimes(1);
+    expect(await webhooks.processDeliveryQueue(5)).toBe(0);
     expect(scoped.webhookDelivery.findMany).not.toHaveBeenCalled();
+    expect(raw.webhookDelivery.findMany).not.toHaveBeenCalled();
   });
 });

@@ -1,0 +1,27 @@
+# Services that are NOT in the tenant-suites matrix and cannot have a line, one per line,
+# with the reason:
+#
+#   <service> :: <reason>
+#
+# The matrix is meant to cover every service with a prisma schema. A service that is not in
+# it and not named here fails scripts/ci/check-tenant-suite-coverage.mjs, which runs in the
+# same workflow: a matrix that silently misses a service is a check that cannot report its
+# own absence, and that is the defect this file exists to stop repeating.
+#
+# These are decisions, not work in progress. A service that is merely not wired yet belongs
+# in scripts/ci/tenant-suite-pending.txt, so that "excluded" never reads as "handled".
+#
+# An entry that has become stale fails the check too - a service that is now in the matrix
+# must leave this file, and a service that no longer exists must leave it as well. Same rule
+# as the skip allowlist: an exemption nobody is using hides the next one that appears.
+
+# --- Excluded because their suites cannot run in this job ---
+data-service :: its integration suite is gated on DATA_SERVICE_TEST_URL, a live service URL, and this job supplies database URLs only, so five tests skip and the job fails on the skip. There is no job in ci.yml that boots a service; that is its own item, not this matrix's.
+notification-service :: same shape as data-service: its integration suite is gated on a live service URL, five tests skip in this job, and there is nowhere for them to run yet.
+
+# --- Excluded for good: this job's model does not fit the service ---
+outbox-relay :: its outbox is the one table whose cross-tenant read is the point, its policy is bound to nexus_relay rather than nexus_app, and this job asserts as the policy-bound app role after installing tenant policies, so there is nothing here for it to assert. Its coverage belongs to a check of its own, not to a line in this matrix.
+
+# --- Excluded because nothing deploys it ---
+leads-service :: decommissioned; an orphaned duplicate of crm-service (services/leads-service/DEPRECATED.md, docker-compose.yml keeps a comment where its block was). A suite proof for a service nothing deploys is the same mistake as an image build for one.
+deals-service :: decommissioned; recorded as gone in docker-compose.yml alongside accounts and contacts.

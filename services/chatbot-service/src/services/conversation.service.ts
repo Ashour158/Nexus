@@ -2,6 +2,7 @@ import type { ConversationState } from '../../../../node_modules/.prisma/chatbot
 import type { Conversation } from '../../../../node_modules/.prisma/chatbot-client/index.js';
 import type { NexusProducer } from '@nexus/kafka';
 import type { ChatbotPrisma } from '../prisma.js';
+import { callInternalService } from '@nexus/service-utils';
 import { matchIntent } from './intents.js';
 import { emitHandoff } from './handoff.service.js';
 
@@ -12,12 +13,6 @@ export type FsmResult = {
   /** Set when the message was escalated to a human this turn. */
   handoff?: boolean;
 };
-
-function internalHeaders(): Record<string, string> {
-  return {
-    Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}`,
-  };
-}
 
 /**
  * Session state machine + rules-only intent routing orchestrator.
@@ -92,7 +87,7 @@ export async function processMessage(
       return await handoffResult(conversation, message, 'no_intent_match', producer);
     }
 
-    return await runQuoteFsm(conversation, message, prisma);
+    return await runQuoteFsm(conversation, message, prisma, producer);
   } catch (err) {
     // Fail-open: never throw out of the message handler. Escalate to a human.
     console.warn('processMessage: unexpected error, falling back to handoff:', err);
@@ -138,7 +133,8 @@ async function handoffResult(
 async function runQuoteFsm(
   conversation: Conversation,
   message: string,
-  _prisma: ChatbotPrisma
+  _prisma: ChatbotPrisma,
+  producer?: NexusProducer | null
 ): Promise<FsmResult> {
   switch (conversation.state) {
     case 'IDLE':
@@ -159,12 +155,25 @@ async function runQuoteFsm(
     case 'COLLECTING_INFO': {
       const ctx = (conversation.context as Record<string, unknown>) ?? {};
       const email = message.trim();
-      const crmRes = await fetch(
-        `${process.env.CRM_SERVICE_URL}/api/v1/contacts?search=${encodeURIComponent(email)}`,
-        { headers: internalHeaders() }
-      );
-      const crmData = (await crmRes.json()) as { data: Array<{ id: string }> };
-      const contactId = crmData.data[0]?.id ?? null;
+      // Visitor -> contact through the crm internal route. A lookup that fails is
+      // NOT the same as "no such contact": it is recorded as unknown so the
+      // request that reaches a person does not silently lose the linkage.
+      let contactId: string | null = null;
+      try {
+        const found = await callInternalService<{ data?: { id?: string } | null }>({
+          service: 'crm-service',
+          baseUrl: process.env.CRM_SERVICE_URL,
+          path: '/api/v1/internal/contacts/lookup',
+          tenantId: conversation.tenantId,
+          query: { email },
+        });
+        contactId = found?.data?.id ?? null;
+      } catch (err) {
+        console.warn(
+          'chatbot: contact lookup failed, continuing without a contact (linkage unknown):',
+          err
+        );
+      }
       return {
         reply: `Thanks! What product or service are you looking for? (You can search by name)`,
         newState: 'PRODUCT_SEARCH',
@@ -174,26 +183,38 @@ async function runQuoteFsm(
 
     case 'PRODUCT_SEARCH': {
       const ctx = (conversation.context as Record<string, unknown>) ?? {};
-      const res = await fetch(
-        `${process.env.FINANCE_SERVICE_URL}/api/v1/products?search=${encodeURIComponent(message)}&limit=5`,
-        { headers: internalHeaders() }
-      );
-      const data = (await res.json()) as {
-        data: Array<{ id: string; name: string; listPrice: string }>;
-      };
-      if (data.data.length === 0) {
+      // Price list through the finance internal route, with the search term. The
+      // old call went to the end-user route with the mesh secret and was 401'd,
+      // and the 401 rendered as "I couldn't find any products matching ...".
+      let products: Array<{ id: string; name: string; listPrice: string }>;
+      try {
+        const envelope = await callInternalService<{
+          data?: Array<{ id: string; name: string; listPrice: string }>;
+        }>({
+          service: 'finance-service',
+          baseUrl: process.env.FINANCE_SERVICE_URL,
+          path: '/internal/revenue/products',
+          tenantId: conversation.tenantId,
+          query: { search: message, limit: 5 },
+        });
+        products = envelope?.data ?? [];
+      } catch (err) {
+        console.warn('chatbot: product search failed - handing off instead of reporting no results:', err);
+        return handoffResult(conversation, message, 'product_search_unavailable', producer);
+      }
+      if (products.length === 0) {
         return {
           reply: `Sorry, I couldn't find any products matching "${message}". Try a different search term.`,
           newState: 'PRODUCT_SEARCH',
         };
       }
-      const list = data.data
+      const list = products
         .map((p, i) => `${i + 1}. ${p.name} — ${p.listPrice}`)
         .join('\n');
       return {
         reply: `I found these products:\n${list}\n\nReply with the number(s) you want (e.g. "1" or "1,3"), and specify quantity (e.g. "1 x2").`,
         newState: 'QUOTE_BUILDING',
-        updatedContext: { ...ctx, productSearchResults: data.data },
+        updatedContext: { ...ctx, productSearchResults: products },
       };
     }
 
@@ -233,22 +254,23 @@ async function runQuoteFsm(
     case 'QUOTE_REVIEW': {
       const ctx = (conversation.context as Record<string, unknown>) ?? {};
       if (message.trim().toUpperCase() === 'YES') {
-        await fetch(`${process.env.FINANCE_SERVICE_URL}/api/v1/quotes`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...internalHeaders(),
-          },
-          body: JSON.stringify({
-            tenantId: conversation.tenantId,
-            name: `Chatbot Quote - ${String(ctx.name ?? 'Customer')}`,
-            currency: 'USD',
-            lineItems: ctx.lineItems,
-          }),
-        });
+        // A web visitor has no deal, account or owner, and creating a quote needs
+        // all three (CreateQuoteSchema). This used to POST {lineItems} to the
+        // end-user quote route, which was 401'd by the credential and would have
+        // been rejected by the schema anyway, and the response was never read - so
+        // the visitor was told a quote existed when none did. It does not create
+        // one now, and it does not promise a follow-up nobody is watching: the
+        // request stays on the conversation (state HANDED_OFF, context.lineItems)
+        // and the reply says plainly that a person has to finish it.
         return {
-          reply: `Your quote has been created and our team will follow up shortly. Thank you, ${String(ctx.name ?? '')}!`,
-          newState: 'QUOTE_SENT',
+          reply: `I can't finish a quote from here - it needs a person to set up your account details. Reply RESTART to keep browsing, or ask for a person and someone can pick this up.`,
+          newState: 'HANDED_OFF',
+          handoff: true,
+          updatedContext: {
+            ...ctx,
+            quoteRequestedAt: new Date().toISOString(),
+            quoteRequestUnfinished: true,
+          },
         };
       }
       return {

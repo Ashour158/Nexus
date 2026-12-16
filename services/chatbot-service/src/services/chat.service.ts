@@ -1,5 +1,6 @@
 import type { NexusProducer } from '@nexus/kafka';
 import { TOPICS } from '@nexus/kafka';
+import { callInternalService } from '@nexus/service-utils';
 import type { Conversation } from '../../../../node_modules/.prisma/chatbot-client/index.js';
 
 /**
@@ -13,13 +14,6 @@ import type { Conversation } from '../../../../node_modules/.prisma/chatbot-clie
  * timeline emission keyed by contactId/leadId).
  */
 
-function internalHeaders(): Record<string, string> {
-  return {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}`,
-  };
-}
-
 /** Basic email shape check — deterministic, no external calls. */
 export function looksLikeEmail(value: string | null | undefined): boolean {
   if (!value) return false;
@@ -31,19 +25,24 @@ export function looksLikeEmail(value: string | null | undefined): boolean {
  * Guarded HTTP to crm-service; returns null on any failure or no match.
  */
 export async function resolveContactByEmail(
-  _tenantId: string,
+  tenantId: string,
   email: string
 ): Promise<string | null> {
   const base = process.env.CRM_SERVICE_URL;
   if (!base || !looksLikeEmail(email)) return null;
   try {
-    const res = await fetch(
-      `${base}/api/v1/contacts?search=${encodeURIComponent(email.trim())}&limit=1`,
-      { headers: internalHeaders() }
-    );
-    if (!res.ok) return null;
-    const data = (await res.json()) as { data?: Array<{ id?: string }> };
-    return data?.data?.[0]?.id ?? null;
+    // crm-service's contact lookup is an /internal route: x-service-token plus the
+    // tenant, never `Authorization: Bearer ${INTERNAL_SERVICE_TOKEN}`. The old
+    // call went to the end-user route with the mesh secret, was 401'd, and the
+    // 401 was read as "this visitor is not a contact".
+    const found = await callInternalService<{ data?: { id?: string } | null }>({
+      service: 'crm-service',
+      baseUrl: base,
+      path: '/api/v1/internal/contacts/lookup',
+      tenantId,
+      query: { email: email.trim() },
+    });
+    return found?.data?.id ?? null;
   } catch (err) {
     console.warn('resolveContactByEmail: crm-service lookup failed (continuing):', err);
     return null;

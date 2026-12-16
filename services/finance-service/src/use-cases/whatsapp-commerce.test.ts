@@ -3,11 +3,11 @@ import { registerInternalPortalRoutes } from '../routes/internal-portal.routes.j
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { approvalBody, commerceSnapshot, commerceStep } from './whatsapp-commerce.js';
 
-const mocks = vi.hoisted(() => ({ submit: vi.fn(), link: vi.fn(), crm: vi.fn() }));
+const mocks = vi.hoisted(() => ({ meter: vi.fn(), submit: vi.fn(), link: vi.fn(), crm: vi.fn() }));
 vi.mock('../lib/tax-compliance/index.js', () => ({ getTaxComplianceAdapter: () => ({ submit: mocks.submit }) }));
 vi.mock('../lib/payment-gateways/index.js', () => ({ getRegionalPaymentGateway: () => ({ createPaymentLink: mocks.link }) }));
 vi.mock('@nexus/service-utils', async original => ({
-  ...await original<typeof import('@nexus/service-utils')>(), callInternalService: mocks.crm,
+  ...await original<typeof import('@nexus/service-utils')>(), callInternalService: mocks.crm, usageGuard: { check: mocks.meter },
 }));
 
 const phone = '+966550000001';
@@ -129,6 +129,17 @@ describe('WhatsApp finance checkout', () => {
     expect(commercial.acceptQuote).toHaveBeenCalledTimes(1);
     expect(commercial.convertQuoteToOrder).toHaveBeenCalledTimes(2);
     expect(mocks.submit).not.toHaveBeenCalled();
+  });
+
+  it('blocks over-limit clearance before submission and resumes with the same invoice key', async () => {
+    const { step } = await fixture();
+    await step('approve');
+    mocks.meter.mockRejectedValueOnce(new Error('plan limit'));
+    await expect(step('clear')).rejects.toThrow('plan limit');
+    expect(mocks.submit).not.toHaveBeenCalled();
+    await step('clear');
+    expect(mocks.meter.mock.calls).toEqual(Array(2).fill([tenantId, 'e_invoices', 'invoice']));
+    expect(mocks.submit).toHaveBeenCalledTimes(1);
   });
 
   it('retries simulations, records a single clearance and returns the original checkout on replay', async () => {

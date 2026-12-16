@@ -1,6 +1,6 @@
 import { Decimal } from 'decimal.js';
 import { TOPICS } from '@nexus/kafka';
-import { callInternalService, NexusError } from '@nexus/service-utils';
+import { callInternalService, NexusError, usageGuard } from '@nexus/service-utils';
 import type { Invoice, Quote, Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
 import type { FinancePrisma } from '../prisma.js';
 import { allocateLegalEntitySequence } from '../lib/document-sequence.js';
@@ -46,6 +46,7 @@ export async function clearForCheckout(
   const invoiceId = invoice.id;
   const legalEntityId = receipt.legalEntityId;
   const withholding = amount((invoice as Invoice & { withholdingAmount?: unknown }).withholdingAmount);
+  await usageGuard.check(tenantId, 'e_invoices', invoiceId);
   await claim('INVOICED', 'CLEARING');
   let submitted = false;
   let providerResult: { status: string; documentUuid?: string | null } | undefined;

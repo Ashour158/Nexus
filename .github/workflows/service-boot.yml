@@ -134,7 +134,10 @@ jobs:
           # logs "Kafka producer connect failed; continuing"), so a broker in a restart
           # loop says nothing about whether the service starts, which is the question
           # this job asks. The cold start still proves the broker path on the merge.
-          "${compose[@]}" up -d --no-deps postgres redis pgbouncer
+          # Postgres first and on its own: the pooler builds its database list at start,
+          # so a database created after it is up is one the pooler does not know about,
+          # and the service then fails with "Can't reach database server at pgbouncer".
+          "${compose[@]}" up -d --no-deps postgres
           deadline=$((SECONDS + 300))
           while [ $SECONDS -lt $deadline ]; do
             unhealthy="$("${compose[@]}" ps --format json | jq -r 'select(.Health == "starting" or .Health == "unhealthy" or .State != "running") | .Service' | sort -u | paste -sd' ' -)"
@@ -174,6 +177,19 @@ jobs:
               -c "CREATE DATABASE \"$db_name\""
           else
             echo "database $db_name already exists"
+          fi
+
+          # Only now the pooler and the cache, with the database in place.
+          "${compose[@]}" up -d --no-deps redis pgbouncer
+          deadline=$((SECONDS + 120))
+          while [ $SECONDS -lt $deadline ]; do
+            pending="$("${compose[@]}" ps --format json | jq -r 'select(.Health == "starting" or .Health == "unhealthy" or .State != "running") | .Service' | sort -u | paste -sd' ' -)"
+            [ -z "$pending" ] && break
+            sleep 5
+          done
+          if [ -n "${pending:-}" ]; then
+            echo "::error::redis/pgbouncer never became healthy: $pending" >&2
+            exit 1
           fi
 
           "${compose[@]}" up -d --no-build "$svc"

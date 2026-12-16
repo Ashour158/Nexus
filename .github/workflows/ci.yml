@@ -15,8 +15,13 @@ on:
     # `fix/local-boot` is the current working branch — CI runs on pushes to it
     # in addition to the long-lived branches. Add/remove working branches here.
     branches: [main, develop, fix/local-boot]
+  # No `branches:` filter, on purpose. With one, a stacked PR - a PR whose base is
+  # another feature branch - gets NO run at all: the checks list on its page shows
+  # only whatever other apps report, and an empty list reads as a pass. That is how
+  # #348 sat "green" with nothing behind it but a skipped bot check, and it is the
+  # same shape as a gate whose trigger was dropped: the check was absent and the
+  # absence looked like success. Every pull request gets its own run, on any base.
   pull_request:
-    branches: [main, develop]
 
 # On main every commit must get a complete run of its own. Grouping main by ref
 # alone with cancel-in-progress: true means each merge kills the previous

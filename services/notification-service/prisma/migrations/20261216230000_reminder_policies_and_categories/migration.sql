@@ -43,7 +43,7 @@ CREATE UNIQUE INDEX "ReminderPolicy_id_tenantId_key" ON "ReminderPolicy"("id", "
 CREATE INDEX "ReminderPolicy_tenantId_enabled_idx" ON "ReminderPolicy"("tenantId", "enabled");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "NotificationCategoryPreference_tenantId_userId_category_channel_key" ON "NotificationCategoryPreference"("tenantId", "userId", "category", "channel");
+CREATE UNIQUE INDEX "NotificationCategoryPreference_tenantId_userId_category_cha_key" ON "NotificationCategoryPreference"("tenantId", "userId", "category", "channel");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "NotificationCategoryPreference_id_tenantId_key" ON "NotificationCategoryPreference"("id", "tenantId");

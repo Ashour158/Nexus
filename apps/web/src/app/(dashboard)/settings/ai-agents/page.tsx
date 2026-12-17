@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   Lock,
   Play,
-  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   XCircle,
@@ -16,7 +15,7 @@ import { Button } from '@/components/ui/button';
 import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
 
-type AutonomyLevel = 'DRAFT_ONLY' | 'PROPOSE_APPROVE' | 'AUTO_BOUNDED' | 'AUTONOMOUS';
+type AutonomyLevel = 'DRAFT_ONLY' | 'PROPOSE_APPROVE' | 'AUTO_BOUNDED';
 
 type AgentCatalogEntry = {
   id: string;
@@ -32,7 +31,9 @@ type AutonomyPolicy = {
   autonomyLevel: AutonomyLevel;
   vpcOnlyAi: boolean;
   piiRedaction: boolean;
-  maxAutoAmount: number | null;
+  maxAutoAmount: string | null;
+  currency?: string | null;
+  reviewerId?: string | null;
   allowedActions: string[];
 };
 
@@ -75,13 +76,17 @@ async function agentsFetch<T>(path: string, token: string | null, init?: Request
 export default function SovereignAiAgentsPage() {
   const token = useAuthStore((s) => s.accessToken);
   const qc = useQueryClient();
+  const userId = useAuthStore(s => s.userId);
+  const tenantId = useAuthStore(s => s.tenantId);
+  const canReview = useAuthStore(s => s.hasPermission('settings:update'));
+  const [drafts, setDrafts] = useState<Record<string, AutonomyPolicy>>({});
   const [piiSample, setPiiSample] = useState(
     'Contact ahmed@almajd.sa (+966501234567), VAT TRN 310122393500003, IBAN SA0380000000608010167519'
   );
   const [piiOutput, setPiiOutput] = useState<{ redactedText: string; redactedCount: number } | null>(null);
 
   const catalogQuery = useQuery({
-    queryKey: ['ai-agents-catalog'],
+    queryKey: ['ai-agents-catalog', tenantId, userId],
     enabled: Boolean(token),
     queryFn: () =>
       agentsFetch<{
@@ -92,13 +97,13 @@ export default function SovereignAiAgentsPage() {
   });
 
   const policiesQuery = useQuery({
-    queryKey: ['ai-agents-policies'],
+    queryKey: ['ai-agents-policies', tenantId, userId],
     enabled: Boolean(token),
     queryFn: () => agentsFetch<AutonomyPolicy[]>('/policies', token),
   });
 
   const actionsQuery = useQuery({
-    queryKey: ['ai-agents-actions'],
+    queryKey: ['ai-agents-actions', tenantId, userId],
     enabled: Boolean(token),
     queryFn: () => agentsFetch<AgentAction[]>('/actions', token),
   });
@@ -116,8 +121,10 @@ export default function SovereignAiAgentsPage() {
           autonomyLevel: policy.autonomyLevel,
           vpcOnlyAi: policy.vpcOnlyAi,
           piiRedaction: policy.piiRedaction,
-          maxAutoAmount: policy.maxAutoAmount,
-          allowedActions: policy.allowedActions,
+          maxAutoAmount: policy.autonomyLevel === 'AUTO_BOUNDED' ? policy.maxAutoAmount : null,
+          allowedActions: policy.autonomyLevel === 'AUTO_BOUNDED' ? policy.allowedActions : [],
+          currency: policy.autonomyLevel === 'AUTO_BOUNDED' ? policy.currency : null,
+          reviewerId: policy.autonomyLevel === 'AUTO_BOUNDED' ? policy.reviewerId : null,
         }),
       }),
     onSuccess: () => {
@@ -167,7 +174,7 @@ export default function SovereignAiAgentsPage() {
     mutationFn: (id: string) =>
       agentsFetch(`/actions/${encodeURIComponent(id)}/approve`, token, { method: 'POST' }),
     onSuccess: () => {
-      notify.success('Proposal approved & executed');
+      notify.success('Proposal approved. CRM records remain unchanged.');
       invalidate();
     },
     onError: (err) => notify.error('Approve failed', err.message),
@@ -181,16 +188,6 @@ export default function SovereignAiAgentsPage() {
       invalidate();
     },
     onError: (err) => notify.error('Reject failed', err.message),
-  });
-
-  const undoAction = useMutation({
-    mutationFn: (id: string) =>
-      agentsFetch(`/actions/${encodeURIComponent(id)}/undo`, token, { method: 'POST' }),
-    onSuccess: () => {
-      notify.success('Action undone — before-snapshot restored');
-      invalidate();
-    },
-    onError: (err) => notify.error('Undo failed', err.message),
   });
 
   const previewPii = useMutation({
@@ -212,7 +209,7 @@ export default function SovereignAiAgentsPage() {
             <h1 className="text-2xl font-bold text-on-surface">Sovereign Grounded AI Agents</h1>
           </div>
           <p className="mt-1 text-sm text-on-surface-variant">
-            VPC-first inference gateway, deterministic PII redaction proxy, per-tenant Autonomy Matrix, Proposal Approval Inbox, and 1-Click Undo timeline.
+            Agents draft suggestions. Approval records a review decision only. Apply changes in the relevant CRM record.
           </p>
         </div>
 
@@ -238,7 +235,10 @@ export default function SovereignAiAgentsPage() {
           </div>
         ) : (
           <div className="grid gap-4 md:grid-cols-3">
-            {(policiesQuery.data ?? []).map((policy) => {
+            {(policiesQuery.data ?? []).map((saved) => {
+              const key = [tenantId, userId, saved.agentId].join('/');
+              const policy = drafts[key] ?? saved;
+              const draft = (next: AutonomyPolicy) => setDrafts(current => ({ ...current, [key]: next }));
               const meta = catalogQuery.data?.agents.find((a) => a.id === policy.agentId);
               return (
                 <div
@@ -253,11 +253,11 @@ export default function SovereignAiAgentsPage() {
 
                     <div className="mt-3 space-y-2 text-xs">
                       <label className="block">
-                        <span className="text-on-surface-variant">Autonomy Level</span>
+                        <span className="text-on-surface-variant">Review policy</span>
                         <select
                           value={policy.autonomyLevel}
                           onChange={(e) =>
-                            updatePolicy.mutate({
+                            draft({
                               ...policy,
                               autonomyLevel: e.target.value as AutonomyLevel,
                             })
@@ -266,18 +266,40 @@ export default function SovereignAiAgentsPage() {
                         >
                           <option value="DRAFT_ONLY">Draft Only</option>
                           <option value="PROPOSE_APPROVE">Propose &amp; Approve</option>
-                          <option value="AUTO_BOUNDED">Auto-Bounded (Capped)</option>
-                          <option value="AUTONOMOUS">Autonomous (Reversible)</option>
+                          <option value="AUTO_BOUNDED">Bounded review</option>
                         </select>
                       </label>
 
+                      {policy.autonomyLevel === 'AUTO_BOUNDED' && <div className="space-y-2">
+                        <label className="block">
+                          <input type="checkbox" checked={!!meta && policy.allowedActions.includes(meta.defaultActionType)}
+                            onChange={e => draft({ ...policy, allowedActions: e.target.checked && meta ? [meta.defaultActionType] : [] })} />
+                          {' '}{meta?.defaultActionType}
+                        </label>
+                        <label className="block">Currency
+                          <select className="block w-full border p-1" value={policy.currency ?? ''}
+                            onChange={e => draft({ ...policy, currency: e.target.value })}>
+                            <option value="">Choose currency</option>
+                            {['SAR','AED','EGP','USD','EUR','GBP'].map(code => <option key={code}>{code}</option>)}
+                          </select>
+                        </label>
+                        <label className="block">Review limit
+                          <input className="block w-full border p-1" inputMode="decimal" value={policy.maxAutoAmount ?? ''}
+                            onChange={e => draft({ ...policy, maxAutoAmount: e.target.value })} />
+                        </label>
+                        <label className="block">Reviewer user ID
+                          <input className="block w-full border p-1" value={policy.reviewerId ?? ''}
+                            onChange={e => draft({ ...policy, reviewerId: e.target.value.trim() })} />
+                        </label>
+                        <p>Choose an active colleague with settings update access. Unpriced proposals require manual review.</p>
+                      </div>}
                       <div className="flex items-center justify-between pt-1">
                         <label className="flex items-center gap-1.5">
                           <input
                             type="checkbox"
                             checked={policy.vpcOnlyAi}
                             onChange={(e) =>
-                              updatePolicy.mutate({ ...policy, vpcOnlyAi: e.target.checked })
+                              draft({ ...policy, vpcOnlyAi: e.target.checked })
                             }
                           />
                           VPC_ONLY_AI
@@ -287,7 +309,7 @@ export default function SovereignAiAgentsPage() {
                             type="checkbox"
                             checked={policy.piiRedaction}
                             onChange={(e) =>
-                              updatePolicy.mutate({ ...policy, piiRedaction: e.target.checked })
+                              draft({ ...policy, piiRedaction: e.target.checked })
                             }
                           />
                           PII Redaction
@@ -297,6 +319,9 @@ export default function SovereignAiAgentsPage() {
                   </div>
 
                   <div className="mt-4 pt-3 border-t border-outline-variant/60">
+                    {canReview && <Button type="button" className="mb-2 w-full" disabled={updatePolicy.isPending ||
+                      (policy.autonomyLevel === 'AUTO_BOUNDED' && (!policy.allowedActions.length || !policy.currency || !policy.reviewerId || !policy.maxAutoAmount))}
+                      onClick={() => updatePolicy.mutate(policy)}>Save policy</Button>}
                     <Button
                       type="button"
                       variant="secondary"
@@ -315,16 +340,16 @@ export default function SovereignAiAgentsPage() {
         )}
       </section>
 
-      {/* Proposal Inbox & 1-Click Undo Timeline */}
+      {/* Proposal decisions */}
       <section className="rounded-xl border border-outline-variant bg-surface p-5">
         <h2 className="mb-4 text-sm font-semibold text-on-surface">
-          Agent Proposal Inbox &amp; 1-Click Undo Timeline
+          Proposal history
         </h2>
         {actionsQuery.isLoading ? (
           <p className="text-sm text-on-surface-variant">Loading agent action log...</p>
         ) : (actionsQuery.data ?? []).length === 0 ? (
           <p className="text-sm text-on-surface-variant">
-            No agent actions yet. Click &ldquo;Run Grounded Test&rdquo; on any agent above to see a proposal or reversible execution.
+            No agent actions yet. Click &ldquo;Run Grounded Test&rdquo; on any agent above to see a proposal.
           </p>
         ) : (
           <div className="space-y-3">
@@ -340,7 +365,7 @@ export default function SovereignAiAgentsPage() {
                         {act.agentId}
                       </span>
                       <span className="rounded bg-primary-container px-2 py-0.5 text-xs font-semibold uppercase text-on-primary-container">
-                        {act.status}
+                        {['EXECUTED','UNDONE'].includes(act.status) ? 'Legacy entry · unverified' : act.status}
                       </span>
                       {act.vpcEnforced ? (
                         <span className="text-[11px] text-emerald-700 dark:text-emerald-300">
@@ -354,7 +379,7 @@ export default function SovereignAiAgentsPage() {
                       ) : null}
                     </div>
                     <p className="mt-1.5 text-sm font-medium text-on-surface">{act.summary}</p>
-                    {act.reasoning ? (
+                    {act.reasoning && !['EXECUTED','UNDONE'].includes(act.status) ? (
                       <p className="mt-1 text-xs text-on-surface-variant">{act.reasoning}</p>
                     ) : null}
                     <p className="mt-1 text-[11px] text-on-surface-variant">
@@ -363,12 +388,12 @@ export default function SovereignAiAgentsPage() {
                   </div>
 
                   <div className="flex flex-wrap gap-2">
-                    {act.status === 'PROPOSED' ? (
+                    {act.status === 'PROPOSED' && canReview && userId !== act.requestedBy ? (
                       <>
                         <Button
                           type="button"
                           onClick={() => approveAction.mutate(act.id)}
-                          disabled={approveAction.isPending}
+                          disabled={approveAction.isPending || policiesQuery.data?.find(row => row.agentId === act.agentId)?.autonomyLevel === 'DRAFT_ONLY'}
                         >
                           <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" />
                           Approve
@@ -384,17 +409,7 @@ export default function SovereignAiAgentsPage() {
                         </Button>
                       </>
                     ) : null}
-                    {act.status === 'EXECUTED' ? (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        onClick={() => undoAction.mutate(act.id)}
-                        disabled={undoAction.isPending}
-                      >
-                        <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
-                        1-Click Undo
-                      </Button>
-                    ) : null}
+
                   </div>
                 </div>
               </article>

@@ -1,0 +1,173 @@
+import type { z } from 'zod';
+import { NotFoundError } from '@nexus/service-utils';
+import type { SalesOrder } from '../../../../node_modules/.prisma/finance-client/index.js';
+import type { FinancePrisma } from '../prisma.js';
+import { allocateSchedule, check, Money, milestoneTotals, type scheduleBody } from '../lib/settlement-engine.js';
+import { recordSettlement, type SettlementTx } from '../lib/settlement-events.js';
+import { withCreditGate } from '../use-cases/credit-gate.js';
+import { generateInvoiceNumber } from './invoices.service.js';
+import { calculateWithholding, allocateWithholding } from './withholding.service.js';
+
+type Origin = 'order' | 'quote';
+const include = { milestones: { orderBy: { position: 'asc' as const } } };
+const orderFilter = (id: string, quoteId: string | null) => ({
+  OR: [{ orderId: id }, ...(quoteId ? [{ quoteId }] : [])],
+});
+
+export async function readSchedule(db: FinancePrisma, tenantId: string, source: Origin, id: string) {
+  const order = source === 'order' ? await db.salesOrder.findFirst({ where: { id, tenantId } }) : null;
+  if (source === 'order' && !order) throw new NotFoundError('Order', id);
+  return db.paymentSchedule.findFirst({
+    where: { tenantId, ...(order ? orderFilter(order.id, order.quoteId) : { quoteId: id }) }, include,
+  });
+}
+
+export async function createSchedule(
+  db: FinancePrisma, tenantId: string, actorId: string, source: Origin, id: string, input: z.infer<typeof scheduleBody>
+) {
+  return db.$transaction(async tx => {
+    const order = source === 'order';
+    if (order) {
+      await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${id} FOR UPDATE`;
+    } else {
+      await tx.$queryRaw`SELECT id FROM "Quote" WHERE "tenantId"=${tenantId} AND id=${id} FOR UPDATE`;
+    }
+    const where = { id, tenantId };
+    const document = order ? await tx.salesOrder.findFirst({ where }) : await tx.quote.findFirst({ where });
+    if (!document) throw new NotFoundError(source, id);
+    check(['DRAFT', 'PENDING_APPROVAL'].includes(document.status), 'Define milestones before the document is approved.');
+    const orderId = order ? id : null;
+    const quoteId = 'quoteId' in document ? document.quoteId : id;
+    const existing = await tx.paymentSchedule.findFirst({
+      where: { tenantId, ...(order ? orderFilter(id, quoteId) : { quoteId: id }) },
+    });
+    check(!existing, 'A payment schedule already exists for this document.');
+    const billed = await tx.invoice.findFirst({
+      where: { tenantId, status: { not: 'VOID' }, ...(order ? { orderId: id } : { quoteId: id }) },
+    });
+    check(!billed, 'The document has already been invoiced.');
+    const parts = allocateSchedule(input, document.total.toString(), document.currency);
+    const schedule = await tx.paymentSchedule.create({
+      data: {
+        tenantId, orderId, quoteId, createdBy: actorId, total: document.total, currency: document.currency,
+        milestones: { create: parts },
+      }, include,
+    });
+    await recordSettlement(tx, tenantId, actorId, order ? 'order.updated' : 'quote.updated', id,
+      { orderId, quoteId, paymentScheduleId: schedule.id });
+    return schedule;
+  });
+}
+
+async function lockedSchedule(tx: SettlementTx, tenantId: string, orderId: string) {
+  await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${orderId} FOR UPDATE`;
+  const order = await tx.salesOrder.findFirst({ where: { tenantId, id: orderId } });
+  if (!order) throw new NotFoundError('Order', orderId);
+  const schedule = await tx.paymentSchedule.findFirst({ where: { tenantId, ...orderFilter(orderId, order.quoteId) }, include });
+  if (!schedule) return null;
+  check(!schedule.orderId || schedule.orderId === order.id, 'Schedule is already linked to another order.');
+  check(order.currency === schedule.currency && order.total.eq(schedule.total), 'Order and payment schedule totals differ.');
+  check(['CONFIRMED', 'FULFILLING', 'FULFILLED'].includes(order.status), 'Order is not billable.');
+  check(!(await tx.invoice.findFirst({ where: { tenantId, orderId, paymentMilestoneId: null, status: { not: 'VOID' } } })),
+    'The order has already been invoiced in full.');
+  return { order, schedule };
+}
+
+function totals(order: SalesOrder, before: InstanceType<typeof Money>, amount: string) {
+  return milestoneTotals({
+    currency: order.currency, total: order.total.toString(), subtotal: order.subtotal.toString(),
+    discountAmount: order.discountAmount.toString(), taxAmount: order.taxAmount.toString(),
+  }, before, new Money(amount));
+}
+
+async function issue(
+  tx: SettlementTx, tenantId: string, actorId: string, order: SalesOrder, part: { id: string; label: string },
+  amounts: ReturnType<typeof totals>, dueDate: Date, expectedNet?: string
+) {
+  const { net, ...money } = amounts;
+  const fields = order.customFields && typeof order.customFields === 'object' && !Array.isArray(order.customFields)
+    ? order.customFields : {};
+  const { ratePercent, ...wht } = await calculateWithholding(tx, tenantId, fields, money.subtotal, money.discountAmount, order.currency);
+  const payable = new Money(money.total).minus(wht.withholdingAmount.toString()).toFixed(2);
+  check(!expectedNet || payable === expectedNet, 'Withholding changed. Retry the milestone.');
+  const line = {
+    description: part.label, quantity: 1, unitPrice: net, taxAmount: money.taxAmount, lineTotal: money.total,
+    taxPercent: new Money(net).gt(0) ? new Money(money.taxAmount).times(100).div(net).toFixed(8) : '0',
+  };
+  const invoice = await tx.invoice.create({ data: {
+    tenantId, accountId: order.accountId, orderId: order.id, quoteId: order.quoteId,
+    invoiceNumber: await generateInvoiceNumber(tx, tenantId), currency: order.currency,
+    paymentMilestoneId: part.id, dueDate, status: 'DRAFT', ...money, ...wht,
+    customFields: { ...fields, sourceOrderId: order.id, sourceOrderNumber: order.orderNumber },
+    lineItems: allocateWithholding([line], wht.withholdingAmount, ratePercent),
+  } });
+  await tx.paymentMilestone.update({ where: { id_tenantId: { tenantId, id: part.id } }, data: { invoiceId: invoice.id } });
+  const detail = {
+    invoiceId: invoice.id, orderId: order.id, quoteId: order.quoteId, accountId: order.accountId,
+    paymentMilestoneId: part.id, dueDate: dueDate.toISOString(), currency: order.currency,
+    total: new Money(money.total).toNumber(), totalExact: money.total,
+  };
+  await recordSettlement(tx, tenantId, actorId, 'milestone.due', part.id, detail);
+  await recordSettlement(tx, tenantId, actorId, 'invoice.created', invoice.id, detail);
+  return invoice;
+}
+
+// Confirmation and delivery are already inside the order credit gate.
+export async function processOrderMilestones(
+  tx: SettlementTx, tenantId: string, orderId: string, actorId: string,
+  trigger: 'ON_ACCEPTANCE' | 'ON_DELIVERY', now = new Date()
+) {
+  const locked = await lockedSchedule(tx, tenantId, orderId);
+  if (!locked) return;
+  const { order, schedule } = locked;
+  const quote = !schedule.acceptedAt && order.quoteId
+    ? await tx.quote.findFirst({ where: { tenantId, id: order.quoteId }, select: { acceptedAt: true } })
+    : null;
+  // An order can be drafted long before confirmation. Start the net clock at acceptance.
+  const acceptedAt = schedule.acceptedAt ?? quote?.acceptedAt ?? now;
+  const deliveredAt = schedule.deliveredAt ?? (trigger === 'ON_DELIVERY' ? now : null);
+  await tx.paymentSchedule.update({ where: { id_tenantId: { id: schedule.id, tenantId } },
+    data: { orderId, acceptedAt, deliveredAt } });
+  let before = new Money(0);
+  for (const part of schedule.milestones) {
+    const due = part.dueAt ?? (part.trigger === 'ON_DELIVERY' ? deliveredAt :
+      part.trigger === 'ON_ACCEPTANCE' ? acceptedAt :
+      part.trigger === 'NET_30_ACCEPTANCE' ? new Date(acceptedAt.getTime() + 30 * 86_400_000) : null);
+    if (!part.dueAt && due) await tx.paymentMilestone.update({
+      where: { id_tenantId: { tenantId, id: part.id } }, data: { dueAt: due },
+    });
+    if (!part.invoiceId && due && due <= now) {
+      await issue(tx, tenantId, actorId, order, part, totals(order, before, part.amount.toString()), due);
+    }
+    before = before.plus(part.amount.toString());
+  }
+  check(before.eq(order.total.toString()), 'Milestones do not reconcile to the confirmed order.');
+}
+
+export async function runDueMilestones(db: FinancePrisma, tenantId: string, orderId: string, actorId: string, now = new Date()) {
+  const schedule = await db.paymentSchedule.findFirst({ where: { orderId, tenantId }, include });
+  const order = await db.salesOrder.findFirst({ where: { id: orderId, tenantId } });
+  if (!order || !schedule?.acceptedAt) throw new NotFoundError('Confirmed payment schedule', orderId);
+  let before = new Money(0);
+  for (const part of schedule.milestones) {
+    const offset = before;
+    before = before.plus(part.amount.toString());
+    if (!part.dueAt || part.dueAt > now || part.invoiceId) continue;
+    const split = totals(order, offset, part.amount.toString());
+    const wht = await calculateWithholding(db, tenantId, order.customFields, split.subtotal, split.discountAmount, order.currency);
+    const amount = new Money(split.total).minus(wht.withholdingAmount.toString()).toFixed(2);
+    await withCreditGate(db, {
+      tenantId, accountId: order.accountId, actorId, entityType: 'INVOICE', orderId,
+      currency: order.currency, amount, orderAmount: split.total,
+    }, async tx => {
+      const locked = await lockedSchedule(tx, tenantId, orderId);
+      const live = locked?.schedule.milestones.find(row => row.id === part.id);
+      check(locked && live?.dueAt && live.dueAt <= now, 'The milestone changed. Refresh and retry.');
+      if (live.invoiceId) return;
+      check(locked.order.accountId === order.accountId, 'The order account changed. Retry the milestone.');
+      await issue(tx, tenantId, actorId, locked.order, live,
+        totals(locked.order, offset, live.amount.toString()), live.dueAt, amount);
+    });
+  }
+  return readSchedule(db, tenantId, 'order', orderId);
+}

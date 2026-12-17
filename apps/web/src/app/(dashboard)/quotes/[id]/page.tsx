@@ -29,6 +29,7 @@ import {
 import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
 import { WhatsAppQuotePanel } from '@/components/finance/WhatsAppQuotePanel';
+import { PaymentSchedulePanel } from '@/components/finance/PaymentSchedulePanel';
 import { LiveMarginPreviewCard } from '@/components/finance/LiveMarginPreviewCard';
 
 export default function QuoteDetailPage(): JSX.Element {
@@ -341,6 +342,8 @@ export default function QuoteDetailPage(): JSX.Element {
         <Metric label="Tax on net" value={formatCurrency(taxValue, quote.currency)} />
         <Metric label="Total" value={formatCurrency(total, quote.currency)} />
       </section>
+
+      <PaymentSchedulePanel key={quote.id} source="quotes" document={quote} />
 
       <div className="grid gap-4 lg:grid-cols-2">
         <WhatsAppQuotePanel

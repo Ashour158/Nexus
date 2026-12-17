@@ -1,3 +1,6 @@
+import { registerCreditRoutes } from './credit.routes.js';
+import { registerSettlementRoutes } from './settlement.routes.js';
+import { registerScheduleRoutes } from './schedules.routes.js';
 import type { FastifyInstance } from 'fastify';
 import type { NexusProducer } from '@nexus/kafka';
 import type { FinancePrisma } from '../prisma.js';
@@ -44,6 +47,9 @@ export async function registerAllRoutes(
 ): Promise<void> {
   await registerProductsRoutes(app, prisma);
   await registerInvoicesRoutes(app, prisma, producer);
+  await registerCreditRoutes(app, prisma);
+  await registerSettlementRoutes(app, prisma);
+  await registerScheduleRoutes(app, prisma);
   await registerContractsRoutes(app, prisma);
   await registerSubscriptionsRoutes(app, prisma);
   await registerCpqRoutes(app, prisma);

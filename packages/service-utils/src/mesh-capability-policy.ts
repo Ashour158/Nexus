@@ -89,6 +89,7 @@ export const MESH_CAPABILITY_POLICY: readonly MeshCapabilityEntry[] = [
   { service: 'document-service', method: 'GET', path: '/internal/documents/quotes/:quoteId/pdf', capability: 'document-service.documents.quotes.quoteId.pdf.read', issuers: [] },
   { service: 'finance-service', method: 'POST', path: '/internal/whatsapp/quotes/:id/:step', capability: 'finance-service.whatsapp.quotes.id.step.write', issuers: [] },
   { service: 'finance-service', method: 'GET', path: '/internal/whatsapp/quotes/:id', capability: 'finance-service.whatsapp.quotes.id.read', issuers: [] },
+  { service: 'finance-service', method: 'POST', path: '/internal/revenue/erp/aging', capability: 'finance-service.revenue.erp.aging.write', issuers: [] },
   { service: 'finance-service', method: 'GET', path: '/internal/accounts/:accountId/invoices', capability: 'finance-service.accounts.accountId.invoices.read', issuers: [] },
   { service: 'finance-service', method: 'GET', path: '/internal/accounts/:accountId/orders', capability: 'finance-service.accounts.accountId.orders.read', issuers: [] },
   { service: 'finance-service', method: 'GET', path: '/internal/accounts/:accountId/quotes', capability: 'finance-service.accounts.accountId.quotes.read', issuers: [] },

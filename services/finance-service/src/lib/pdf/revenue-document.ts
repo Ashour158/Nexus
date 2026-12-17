@@ -61,6 +61,7 @@ export interface RevenueDocumentModel {
   taxTotal: number;
   total: number;
   amountPaid?: number;
+  withholdingAmount?: number;
   amountDue?: number;
   taxBreakdown?: DocumentTaxEntry[];
   notes?: string;
@@ -287,6 +288,9 @@ export function renderRevenueDocumentPdf(model: RevenueDocumentModel): Buffer {
       : [{ label: 'Tax', value: money(model.taxTotal, model.currency) }];
   totalsRows.push(...breakdown);
   totalsRows.push({ label: 'Total', value: money(model.total, model.currency), bold: true });
+  if (model.withholdingAmount !== undefined) {
+    totalsRows.push({ label: 'Withholding tax', value: '-' + money(model.withholdingAmount, model.currency) });
+  }
   if (model.amountPaid !== undefined) {
     totalsRows.push({ label: 'Amount paid', value: '-' + money(model.amountPaid, model.currency) });
   }

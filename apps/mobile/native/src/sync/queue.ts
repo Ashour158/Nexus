@@ -1,0 +1,167 @@
+import { assertCapture, retryAt, SyncError } from './model';
+import type { Capture, Progress, QueueItem, Resolution, Scope, Sender } from './model';
+
+type Bind = string | number | null;
+export interface Database {
+  execAsync(sql: string): Promise<void>;
+  runAsync(sql: string, ...values: Bind[]): Promise<{ changes: number }>;
+  getFirstAsync<T>(sql: string, ...values: Bind[]): Promise<T | null>;
+  getAllAsync<T>(sql: string, ...values: Bind[]): Promise<T[]>;
+}
+
+const LEASE = 120_000;
+const MATCH = 'tenantId = ? AND userId = ?';
+const BY_ID = MATCH + ' AND id = ?';
+const CLAIM = BY_ID + " AND status = 'sending' AND generation = ?";
+type Row = Pick<QueueItem, 'id' | 'status' | 'attempts' | 'lastError' | 'nextAttemptAt' | 'remoteId'> & {
+  payload: string;
+  progress: string;
+  generation: number;
+  serverVersion: string | null;
+};
+
+function principal(scope: Scope) {
+  if (!scope.tenantId?.trim() || !scope.userId?.trim()) throw new Error('A signed-in workspace is required.');
+  return [scope.tenantId, scope.userId];
+}
+
+function unpack(row: Row): QueueItem {
+  const { status, attempts, lastError, nextAttemptAt, remoteId } = row;
+  return { ...JSON.parse(row.payload) as Capture, status, attempts, lastError, nextAttemptAt, remoteId };
+}
+
+export async function openQueue(
+  db: Database,
+  removeMedia: (item: Capture) => Promise<void>,
+  now: () => number = Date.now,
+) {
+  await db.execAsync(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS field_queue (
+      tenantId TEXT NOT NULL, userId TEXT NOT NULL, id TEXT NOT NULL,
+      createdAt INTEGER NOT NULL, payload TEXT NOT NULL, progress TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
+      generation INTEGER NOT NULL DEFAULT 0, nextAttemptAt INTEGER NOT NULL DEFAULT 0,
+      lastError TEXT, remoteId TEXT, serverVersion TEXT, cleanup INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (tenantId, userId, id)
+    );
+    CREATE INDEX IF NOT EXISTS field_due ON field_queue (tenantId, userId, status, nextAttemptAt);
+  `);
+
+  async function enqueue(scope: Scope, capture: Capture) {
+    assertCapture(capture);
+    const key = [...principal(scope), capture.id];
+    // Keep the persisted shape stable across callers and exclude runtime
+    // session details if a caller spreads extra properties into the object.
+    const payload = JSON.stringify(capture, [
+      'id', 'kind', 'entity', 'entityId', 'createdAt', 'text', 'uri',
+      'mimeType', 'fileName', 'fileSize', 'baseUpdatedAt',
+    ]);
+    const inserted = await db.runAsync(`INSERT INTO field_queue (tenantId, userId, id, createdAt, payload)
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT (tenantId, userId, id) DO NOTHING`, ...key, capture.createdAt, payload);
+    if (!inserted.changes) {
+      const row = await db.getFirstAsync<Row>('SELECT * FROM field_queue WHERE ' + BY_ID, ...key);
+      if (row?.payload !== payload) throw new Error('A different capture already has this ID.');
+    }
+  }
+
+  // Terminal status and cleanup intent commit together. A crash can only delay
+  // deletion of an acknowledged file, never remove an unsent attachment.
+  async function cleanup(scope: Scope) {
+    const key = principal(scope);
+    const rows = await db.getAllAsync<Row>('SELECT * FROM field_queue WHERE ' + MATCH + ' AND cleanup = 1', ...key);
+    for (const row of rows) {
+      try {
+        const item = unpack(row);
+        if (item.uri) await removeMedia(item);
+        await db.runAsync('UPDATE field_queue SET cleanup = 0 WHERE ' + BY_ID, ...key, row.id);
+      } catch {
+        // Retain cleanup intent for the next foreground or background sync.
+      }
+    }
+  }
+
+  async function listQueue(scope: Scope) {
+    const rows = await db.getAllAsync<Row>('SELECT * FROM field_queue WHERE ' + MATCH +
+      ' ORDER BY createdAt DESC, id DESC', ...principal(scope));
+    return rows.map(unpack);
+  }
+
+  async function resolveConflict(scope: Scope, id: string, decision: Resolution) {
+    const key = [...principal(scope), id];
+    if (decision === 'use-server') {
+      const result = await db.runAsync(`UPDATE field_queue SET status='discarded', cleanup=1, lastError=NULL
+        WHERE ${BY_ID} AND status IN ('queued','failed','conflict')`, ...key);
+      if (!result.changes) throw new Error('This capture has already changed. Refresh to continue.');
+      await cleanup(scope);
+      return;
+    }
+    const row = await db.getFirstAsync<Row>(`SELECT * FROM field_queue WHERE ${BY_ID} AND status='conflict'`, ...key);
+    if (!row) throw new Error('This conflict has already been handled.');
+    const progress: Progress = JSON.parse(row.progress);
+    delete progress.uncertain;
+    const capture: Capture = JSON.parse(row.payload);
+    if (row.serverVersion) capture.baseUpdatedAt = row.serverVersion;
+    // The resolution covers only the version the user reviewed. Any newer
+    // parent version raises a new conflict before appending another record.
+    const updated = await db.runAsync(`UPDATE field_queue SET payload=?, progress=?, status='queued',
+      attempts=0, nextAttemptAt=0, lastError=NULL, serverVersion=NULL
+      WHERE ${BY_ID} AND status='conflict' AND generation=?`,
+      JSON.stringify(capture), JSON.stringify(progress), ...key, row.generation);
+    if (!updated.changes) throw new Error('This conflict has already been handled.');
+  }
+
+  async function retry(scope: Scope, id: string) {
+    const result = await db.runAsync(`UPDATE field_queue SET status='queued', nextAttemptAt=0, attempts=0,
+      lastError=NULL WHERE ${BY_ID} AND status IN ('failed','queued')`, ...principal(scope), id);
+    if (!result.changes) throw new Error('Only pending or failed captures can be retried.');
+  }
+
+  async function sync(scope: Scope, send: Sender, maxItems = 20) {
+    const result = { synced: 0, failed: 0, conflicts: 0 };
+    const key = principal(scope);
+    await cleanup(scope);
+    for (let i = 0; i < maxItems; i++) {
+      const time = now();
+      // One conditional statement serializes claims even across independent
+      // SQLite connections. A generation fences off an expired worker.
+      const row = await db.getFirstAsync<Row>(`UPDATE field_queue SET status='sending',
+        attempts=attempts+1, generation=generation+1, nextAttemptAt=?
+        WHERE rowid = (
+          SELECT rowid FROM field_queue WHERE ${MATCH} AND status IN ('queued','sending') AND nextAttemptAt<=?
+          AND NOT EXISTS (SELECT 1 FROM field_queue WHERE ${MATCH} AND status='sending' AND nextAttemptAt>?)
+          ORDER BY createdAt, id LIMIT 1
+        ) RETURNING *`, time + LEASE, ...key, time, ...key, time);
+      if (!row) break;
+      const claim = [...key, row.id, row.generation];
+      const save = async (state: Progress) => {
+        const saved = await db.runAsync(`UPDATE field_queue SET progress=?, nextAttemptAt=? WHERE ${CLAIM}`,
+          JSON.stringify(state), now() + LEASE, ...claim);
+        if (!saved.changes) throw new Error('Capture lease expired.');
+      };
+      try {
+        const remote = await send(scope, unpack(row), JSON.parse(row.progress), save);
+        if (!remote) throw new Error('Missing receipt.');
+        const done = await db.runAsync(`UPDATE field_queue SET status='synced', remoteId=?, lastError=NULL,
+          nextAttemptAt=0, cleanup=1 WHERE ${CLAIM}`, remote, ...claim);
+        if (done.changes) result.synced++;
+      } catch (error) {
+        const problem = error instanceof SyncError ? error : new SyncError('Connection interrupted. Will retry.', 'retry');
+        const status = problem.category === 'conflict' ? 'conflict'
+          : problem.category === 'failed' || (row.attempts >= 6 && problem.category !== 'auth') ? 'failed' : 'queued';
+        const due = status === 'queued' ? retryAt(now(), row.attempts, problem.retryAfterMs) : 0;
+        const updated = await db.runAsync(`UPDATE field_queue SET status=?, lastError=?, nextAttemptAt=?,
+          serverVersion=? WHERE ${CLAIM}`, status, problem.message, due, problem.serverVersion ?? null, ...claim);
+        if (!updated.changes) break;
+        if (status === 'conflict') result.conflicts++;
+        else result.failed++;
+        if (problem.category === 'auth' || problem.category === 'retry') break;
+      }
+    }
+    await cleanup(scope);
+    return result;
+  }
+
+  return { enqueue, listQueue, resolveConflict, retry, sync };
+}

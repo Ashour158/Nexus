@@ -1,0 +1,49 @@
+{
+  "expo": {
+    "name": "Nexus Field",
+    "slug": "nexus-field",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "scheme": "nexusfield",
+    "platforms": [
+      "ios",
+      "android"
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.nexuscrm.field",
+      "infoPlist": {
+        "UIBackgroundModes": [
+          "processing"
+        ],
+        "BGTaskSchedulerPermittedIdentifiers": [
+          "com.expo.modules.backgroundtask.processing"
+        ]
+      }
+    },
+    "android": {
+      "package": "com.nexuscrm.field",
+      "allowBackup": false
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-sqlite",
+      "expo-background-task",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Select a photo to add to a customer record.",
+          "cameraPermission": "Take a photo for a field visit."
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Record a voice note for a customer record.",
+          "enableBackgroundPlayback": false
+        }
+      ]
+    ]
+  }
+}

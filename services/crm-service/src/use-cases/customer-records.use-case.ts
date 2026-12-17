@@ -1,6 +1,6 @@
 import { canonicalFields } from '../lib/phone.js';
 import { ValidationDomainError, type EngineContext } from '@nexus/domain-core';
-import { NexusError } from '@nexus/service-utils';
+import { checkPermission, NexusError } from '@nexus/service-utils';
 
 export type CustomerEntityType = 'contact' | 'account';
 
@@ -85,12 +85,36 @@ function moduleName(entityType: CustomerEntityType): 'contacts' | 'accounts' {
   return entityType === 'contact' ? 'contacts' : 'accounts';
 }
 
+// When no finance policy has been set the CRM account limit is authoritative.
+// A salesperson able to edit account names cannot set their own credit ceiling.
+function canSetCredit(ctx: EngineContext) {
+  const grants = actor(ctx).permissions ?? [];
+  return checkPermission(grants, 'billing:credit:all') && checkPermission(grants, 'invoices:update:all');
+}
+
+function refuseCreditEdit(): never {
+  throw new NexusError('CREDIT_PERMISSION_REQUIRED', 'A finance manager must change account credit terms.', 403);
+}
+
 export function createCustomerRecordsUseCase(deps: CustomerRecordsUseCaseDeps) {
   async function create(ctx: EngineContext, input: { entityType: CustomerEntityType; data: Record<string, unknown> }): Promise<unknown> {
+    if (input.entityType === 'account' && input.data.creditLimit !== undefined && !canSetCredit(ctx)) {
+      refuseCreditEdit();
+    }
     return deps.services[input.entityType].create(actor(ctx).tenantId, input.data, actor(ctx).userId, actor(ctx).email);
   }
 
   async function update(ctx: EngineContext, input: { entityType: CustomerEntityType; id: string; data: Record<string, unknown> }): Promise<unknown> {
+    if (input.entityType === 'account' && !canSetCredit(ctx)) {
+      if (input.data.creditLimit !== undefined) refuseCreditEdit();
+      if (input.data.currency !== undefined) {
+        const current = await deps.repositories.account.findFirst({
+          where: { tenantId: actor(ctx).tenantId, id: input.id },
+          select: { id: true, creditLimit: true, currency: true },
+        });
+        if (current?.creditLimit != null && input.data.currency !== current.currency) refuseCreditEdit();
+      }
+    }
     return deps.services[input.entityType].update(actor(ctx).tenantId, input.id, input.data, actor(ctx).userId, actor(ctx).email, actor(ctx).roles ?? []);
   }
 

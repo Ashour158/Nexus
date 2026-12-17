@@ -1,3 +1,5 @@
+import { withCreditGate } from './credit-gate.js';
+import { processOrderMilestones } from '../services/payment-schedules.service.js';
 import { createHash } from 'node:crypto';
 import { toPaginatedResult } from '@nexus/shared-types';
 import type { EngineContext } from '@nexus/domain-core';
@@ -911,6 +913,12 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       });
       return result;
     } catch (error) {
+      // A hold commits no CPQ state. Release this retry key so the exact same
+      // request can resume after Finance authorizes it.
+      if (error instanceof NexusError && ['CREDIT_HOLD', 'CREDIT_BLOCKED', 'CREDIT_FX_MISSING'].includes(error.code)) {
+        await prisma.cpqTransitionLedger.deleteMany({ where: { id: started.id, tenantId, status: 'STARTED' } });
+        throw error;
+      }
       await ledger.update({
         where: { id: started.id },
         data: {
@@ -2755,9 +2763,12 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         throw new BusinessRuleError('Manual order creation requires sourceType=MANUAL');
       }
       // BL-04: allocate the order number and insert atomically (race-free/gapless).
-      const order = await prisma.$transaction(async (tx) => {
+      const order = await withCreditGate(prisma, {
+        tenantId, accountId: data.accountId, actorId: actor(ctx).userId,
+        entityType: 'ORDER', currency: data.currency, amount: String(data.total),
+      }, async tx => {
         const orderNumber = await generateOrderNumber(tx, tenantId);
-        return tx.salesOrder.create({
+        const created = await tx.salesOrder.create({
           data: {
             tenantId,
             accountId: data.accountId,
@@ -2779,6 +2790,11 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             customFields: { ...data.customFields, sourceType: 'MANUAL' } as Prisma.InputJsonValue,
           },
         });
+        if (created.status === 'CONFIRMED' || created.status === 'FULFILLED') {
+          await processOrderMilestones(tx, tenantId, created.id, actor(ctx).userId,
+            created.status === 'CONFIRMED' ? 'ON_ACCEPTANCE' : 'ON_DELIVERY', ctx.now);
+        }
+        return created;
       });
 
       await emitCommercialEvent(ctx, {
@@ -2865,7 +2881,21 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         if (data.status === 'FULFILLED') update.fulfilledAt = ctx.now;
       }
 
-      const updated = await prisma.salesOrder.update({ where: { id: order.id }, data: update });
+      const trigger = update.status === 'CONFIRMED' ? 'ON_ACCEPTANCE'
+        : update.status === 'FULFILLED' ? 'ON_DELIVERY' : null;
+      const where = { id: order.id, tenantId, status: current, updatedAt: order.updatedAt };
+      const updated = trigger || wantsAmountEdit
+        ? await withCreditGate(prisma, {
+          tenantId, accountId: order.accountId, actorId: actor(ctx).userId, entityType: 'ORDER',
+          currency: order.currency, entityId: order.id,
+          amount: trigger === 'ON_DELIVERY' ? '0' : String(data.total ?? order.total),
+          retainOrder: trigger === 'ON_DELIVERY',
+        }, async tx => {
+          const row = await tx.salesOrder.update({ where, data: update });
+          if (trigger) await processOrderMilestones(tx, tenantId, row.id, actor(ctx).userId, trigger, ctx.now);
+          return row;
+        })
+        : await prisma.salesOrder.update({ where, data: update });
       await emitCommercialEvent(ctx, {
         type: 'order.updated',
         aggregateType: 'order',
@@ -2954,7 +2984,10 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         throw new BusinessRuleError('Quote has an open signature envelope; complete or void it before order conversion');
       }
 
-      const order = await prisma.$transaction(async (tx) => {
+      const order = await withCreditGate(prisma, {
+        tenantId, accountId: quote.accountId, actorId: actor(ctx).userId,
+        entityType: 'QUOTE', entityId: quote.id, currency: quote.currency, amount: quote.total.toString(),
+      }, async tx => {
         // BL-04: allocate inside the conversion transaction so a rolled-back
         // conversion never burns an order number.
         const orderNumber = await generateOrderNumber(tx, tenantId);
@@ -2980,16 +3013,20 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
               sourceQuoteId: quote.id,
               sourceQuoteNumber: quote.quoteNumber,
               sourceQuoteVersion: quote.version,
+              ...Object.fromEntries(['legalEntityId', 'taxClassification', 'category']
+                .filter(key => hasText(customFieldsOf(quote.customFields)[key]))
+                .map(key => [key, String(customFieldsOf(quote.customFields)[key])])),
             },
           },
         });
         await tx.quote.update({
-          where: { id: quote.id },
+          where: { id: quote.id, tenantId, status: quote.status, version: quote.version },
           data: { status: 'CONVERTED', version: { increment: 1 } },
         });
         // RR-H9: consume promo redemptions atomically as part of the commit. A
         // capped promo throws here and rolls the whole conversion back.
         await commitPromoRedemptions(tx as unknown as SqlRunner, tenantId, quote.appliedPromos);
+        await processOrderMilestones(tx, tenantId, created.id, actor(ctx).userId, 'ON_ACCEPTANCE', ctx.now);
         return created;
       });
 

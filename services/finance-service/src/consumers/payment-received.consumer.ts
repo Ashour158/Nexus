@@ -16,6 +16,10 @@
  * attached. The handler reads before it writes, but the indexes are what make a
  * race between two replicas safe.
  */
+import { Decimal } from 'decimal.js';
+import { BusinessRuleError } from '@nexus/service-utils';
+import { balances } from '../services/withholding.service.js';
+import { lockInvoice } from '../services/receipt-ledger.js';
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { NexusProducer } from '@nexus/kafka';
 import { OutboxWriter } from '@nexus/outbox';
@@ -38,6 +42,9 @@ export interface PaymentReceivedEvent {
   currency?: string;
   /** The manual/API payment path's id. */
   paymentId?: string;
+  provider?: string;
+  method?: string;
+  paidAt?: string;
   /** The Stripe path's invoice id - the reference we key on when it exists. */
   stripeInvoiceId?: string;
 }
@@ -79,6 +86,16 @@ export async function handlePaymentReceived(
   // status backwards. This is the third-delivery case, and it is a no-op on purpose.
   if (existing?.invoiceId) return 'duplicate';
 
+  const erp = !event.stripeInvoiceId && (event.provider === 'odoo' || event.provider === 'daftra') ? event.provider : null;
+  const gateway = erp ?? (event.stripeInvoiceId ? 'stripe' : 'manual');
+  const paidAt = erp ? new Date(event.paidAt ?? '') : new Date();
+  if (erp && (!Number.isFinite(paidAt.getTime()) || !event.financeInvoiceId ||
+      (event.method !== 'CHEQUE' && event.method !== 'BANK_TRANSFER'))) {
+    throw new BusinessRuleError('Invalid ERP settlement details');
+  }
+  const method = erp ? (event.method === 'CHEQUE' ? 'CHECK' : 'BANK_TRANSFER') : 'CREDIT_CARD';
+  const amount = new Decimal(event.amount ?? 0);
+  if (!amount.isFinite() || amount.lte(0) || amount.dp() > 2) throw new BusinessRuleError('Invalid received payment amount');
   const invoice = await resolveInvoice(prisma, tenantId, event);
   if (!invoice && !existing) {
     await prisma.payment.create({
@@ -87,10 +104,10 @@ export async function handlePaymentReceived(
         invoiceId: null,
         amount: String(event.amount ?? 0),
         currency: event.currency ?? 'USD',
-        method: 'CREDIT_CARD',
+        method,
         status: 'PENDING',
         reference: gatewayRef,
-        gateway: event.stripeInvoiceId ? 'stripe' : 'manual',
+        gateway,
         gatewayRef,
       },
     });
@@ -102,13 +119,23 @@ export async function handlePaymentReceived(
 
   const outbox = new OutboxWriter(prisma as never);
   return prisma.$transaction(async (tx) => {
-    if (existing) {
+    const locked = await lockInvoice(tx, tenantId, invoice.id);
+    const current = await tx.payment.findFirst({ where: { tenantId, gatewayRef } });
+    if (current?.invoiceId) return 'duplicate';
+    if (current && (!current.amount.eq(amount.toString()) || current.currency !== locked.currency)) {
+      throw new BusinessRuleError('Payment differs from the unapplied receipt');
+    }
+    const totals = balances(locked);
+    if ((event.currency && event.currency !== locked.currency) || amount.gt(totals.outstandingAmount)) {
+      throw new BusinessRuleError('Received payment does not match the invoice currency or outstanding balance');
+    }
+    if (current) {
       await tx.payment.update({
-        where: { id: existing.id },
+        where: { tenantId, id: current.id },
         data: {
           invoiceId: invoice.id,
           status: 'COMPLETED',
-          paidAt: new Date(),
+          paidAt,
           reference: gatewayRef,
         },
       });
@@ -119,12 +146,12 @@ export async function handlePaymentReceived(
           invoiceId: invoice.id,
           amount: String(event.amount ?? 0),
           currency: event.currency ?? invoice.currency,
-          method: 'CREDIT_CARD',
+          method,
           status: 'COMPLETED',
           reference: gatewayRef,
-          gateway: event.stripeInvoiceId ? 'stripe' : 'manual',
+          gateway,
           gatewayRef,
-          paidAt: new Date(),
+          paidAt,
         },
       });
     }
@@ -135,12 +162,13 @@ export async function handlePaymentReceived(
     // the amount on this event is what makes the third payment behave: a 40 then a
     // 60 on a 100 invoice is PAID, and a 40 then a 30 is still PARTIAL with 30 out.
     const attached = await tx.payment.aggregate({
-      where: { tenantId, invoiceId: invoice.id, status: 'COMPLETED' },
+      where: { tenantId, invoiceId: invoice.id, status: 'COMPLETED', currency: locked.currency },
       _sum: { amount: true },
     });
-    const paid = Number(attached._sum.amount ?? 0);
-    const total = Number(invoice.total.toString());
-    const settled = paid + 0.000001 >= total;
+    const paid = new Decimal(attached._sum.amount?.toString() ?? 0);
+    const total = new Decimal(totals.netPayableAmount);
+    if (paid.plus(totals.pendingChequeAmount).gt(total)) throw new BusinessRuleError('Payment exceeds the net balance');
+    const settled = paid.eq(total);
 
     // The transition and the event that announces it commit together, the same way
     // the mark-paid path does it. Only the transition to PAID publishes: a PARTIAL
@@ -148,8 +176,8 @@ export async function handlePaymentReceived(
     // itself again.
     if (settled && invoice.status !== 'PAID') {
       await tx.invoice.update({
-        where: { id: invoice.id },
-        data: { status: 'PAID', paidAt: new Date(), paidAmount: String(paid.toFixed(2)) },
+        where: { tenantId, id: invoice.id },
+        data: { status: 'PAID', paidAt, paidAmount: String(paid.toFixed(2)) },
       });
       await outbox.schedule(tx as never, {
         topic: TOPICS.PAYMENTS,
@@ -160,8 +188,9 @@ export async function handlePaymentReceived(
         payload: {
           invoiceId: invoice.id,
           accountId: invoice.accountId,
-          amount: Number(invoice.total.toFixed(2)),
+          amount: total.toNumber(),
           markedPaid: true,
+          paidAt: paidAt.toISOString(),
           gatewayRef,
         },
       });
@@ -170,12 +199,12 @@ export async function handlePaymentReceived(
       // it and total is the amount outstanding, which is the number a finance person
       // needs and the one this used to overwrite with a full PAID.
       await tx.invoice.update({
-        where: { id: invoice.id },
+        where: { tenantId, id: invoice.id },
         data: { status: 'PARTIAL', paidAmount: String(paid.toFixed(2)) },
       });
     }
 
-    return existing ? 'attached-existing' : 'recorded-and-attached';
+    return current ? 'attached-existing' : 'recorded-and-attached';
   });
 }
 

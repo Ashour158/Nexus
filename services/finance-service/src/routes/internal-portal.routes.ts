@@ -32,6 +32,7 @@ import { CpqPricingEngine } from '../cpq/pricing-engine.js';
 import { checkDiscountApproval } from '../lib/discount-approval.js';
 import type { FinancePrisma } from '../prisma.js';
 import { createDiscountRequestsService } from '../services/discount-requests.service.js';
+import { balances } from '../services/withholding.service.js';
 import { createQuotesService } from '../services/quotes.service.js';
 import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
 import { enterTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
@@ -117,6 +118,8 @@ const INVOICE_SAFE_SELECT = {
   dueDate: true,
   paidAt: true,
   paidAmount: true,
+  withholdingAmount: true,
+  pendingChequeAmount: true,
   lineItems: true,
   createdAt: true,
   updatedAt: true,
@@ -239,6 +242,11 @@ function serializeInvoice(i: QuoteRow) {
     dueDate: i.dueDate ?? null,
     paidAt: i.paidAt ?? null,
     paidAmount: num(i.paidAmount),
+    ...balances({
+      status: String(i.status), total: String(i.total), paidAmount: i.paidAmount == null ? null : String(i.paidAmount),
+      taxAmount: String(i.taxAmount ?? 0), withholdingAmount: String(i.withholdingAmount ?? 0),
+      pendingChequeAmount: String(i.pendingChequeAmount ?? 0),
+    }),
     lineItems: i.lineItems ?? [],
     createdAt: i.createdAt,
     updatedAt: i.updatedAt,

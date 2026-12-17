@@ -13,7 +13,7 @@
  *   2  finance quotes against the deal the conversion created
  *   3  the discount gate refuses a discount over the auto tier and opens an
  *      approval request in approval-service (real internal HTTP call)
- *   4  an approver's decision releases the gate on the next write
+ *   4  Finance consumes the approval event for the exact proposed revision
  *   5  the accepted quote reaches crm-service's quote read model through the
  *      outbox relay and the quotes topic (crm-service.quote-projections)
  *   6  quote -> order carries the quote's money and anchors
@@ -99,10 +99,36 @@ async function createProduct(): Promise<string> {
   return res.body.data.id;
 }
 
+async function expectLockedQuote(quoteId: string, status: 'PENDING_APPROVAL' | 'REJECTED', discount: number) {
+  const base = '/api/v1/quotes/' + quoteId;
+  const read = await call(services.finance, 'GET', base);
+  expect(read.status).toBe(200);
+  expect(read.body.data).toMatchObject({
+    status, approvalRequired: true, approvalStatus: status === 'REJECTED' ? 'REJECTED' : 'PENDING',
+  });
+  expect(Number(read.body.data.discountAmount)).toBe(discount);
+  for (const action of ['approve', 'send', 'accept', 'convert-order']) {
+    const result = await call(services.finance, 'POST', base + '/' + action, { body: {}, sub: APPROVER });
+    expect(result.status, 'LINK quote->approval: ' + status + ' must block ' + action + ' ' + JSON.stringify(result.body)).toBe(422);
+  }
+  expect(await services.clients.finance.salesOrder.count({ where: { tenantId: TENANT_ID, quoteId } })).toBe(0);
+  expect(await services.clients.finance.outboxMessage.count({
+    where: { tenantId: TENANT_ID, aggregateId: quoteId, eventType: { in: ['quote.sent', 'quote.accepted', 'quote.approved'] } },
+  })).toBe(0);
+  return read.body.data;
+}
+
 beforeAll(async () => {
   services = await bootAll();
   await resetDatabases(services);
   inProcessBroker.reset();
+  const policy = await call(services.approval, 'POST', '/api/v1/approval/policies', {
+    body: {
+      name: 'Discount over 15%', module: 'quote', conditions: {},
+      steps: [{ approverId: APPROVER, approverType: 'USER', order: 0 }],
+    },
+  });
+  expect(policy.status, JSON.stringify(policy.body)).toBe(201);
 }, 180_000);
 
 afterAll(async () => {
@@ -168,6 +194,7 @@ it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> paym
       dealId,
       accountId,
       ownerId: OWNER,
+      contactId: conversion.body.data.contact.id,
       name: 'Delta Industrial - Platform quote',
       currency: 'USD',
       items: [{ productId, quantity: 10 }],
@@ -186,18 +213,8 @@ it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> paym
   expect(Number(createdQuote.subtotal)).toBeGreaterThan(0);
 
   // ── LINK 3: the discount gate ──────────────────────────────────────────────
-  const policy = await call(services.approval, 'POST', '/api/v1/approval/policies', {
-    body: {
-      name: 'Discount over 15%',
-      module: 'quote',
-      conditions: {},
-      steps: [{ approverId: APPROVER, approverType: 'USER', order: 0 }],
-    },
-  });
-  expect(policy.status, `policy create failed: ${JSON.stringify(policy.body)}`).toBe(201);
-
   const gated = await call(services.finance, 'PATCH', `/api/v1/quotes/${quoteId}`, {
-    body: { discountAmount: 2500 },
+    body: { discountAmount: 2500, subtotal: 100000 },
   });
   expect(
     gated.status,
@@ -220,13 +237,20 @@ it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> paym
   expect(approvalRow.status).toBe('PENDING');
   expect(approvalRow.recordId).toBe(quoteId);
 
-  // The quote must not have taken the discount while it waits.
-  const baselineDiscount = Number(createdQuote.discountAmount ?? 0);
-  const stillListed = await call(services.finance, 'GET', `/api/v1/quotes/${quoteId}`);
-  expect(
-    Number(stillListed.body.data.discountAmount),
-    'LINK quote->approval: the discount was applied to the quote while approval was still pending'
-  ).toBe(baselineDiscount);
+  // Finance stores a visible proposed revision. Only the matching final
+  // decision can release it, and the earlier priced snapshot stays immutable.
+  const proposal = await expectLockedQuote(quoteId, 'PENDING_APPROVAL', 2500);
+  expect(proposal.version).toBe(createdQuote.version + 1);
+  expect(proposal.contactId).toBe(conversion.body.data.contact.id);
+  expect(proposal.pricingBreakdown).toMatchObject({ approvalRequestId, approvalVersion: proposal.version });
+  expect(approvalRow.data).toMatchObject({ quoteVersion: proposal.version, discountPercent: 25 });
+  expect(Number(proposal.subtotal)).toBe(10000);
+  expect(Number(proposal.total)).toBe(7500 + Number(proposal.taxAmount));
+  const original = await services.clients.finance.quoteRevision.findFirstOrThrow({
+    where: { tenantId: TENANT_ID, quoteId, version: createdQuote.version },
+  });
+  expect(Number(original.snapshot.discountAmount)).toBe(Number(createdQuote.discountAmount));
+  expect(inProcessBroker.groupsFor('nexus.automation.workflows')).toContain('finance-service.approval');
 
   // ── LINK 4: the decision releases the gate ─────────────────────────────────
   const decision = await call(
@@ -241,14 +265,15 @@ it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> paym
   ).toBe(200);
   expect(decision.body.data.status).toBe('APPROVED');
 
-  const released = await call(services.finance, 'PATCH', `/api/v1/quotes/${quoteId}`, {
-    body: { discountAmount: 2500 },
+  const released = await call(services.finance, 'GET', '/api/v1/quotes/' + quoteId);
+  expect(released.status).toBe(200);
+  expect(released.body.data, 'LINK approval->quote: the decision must release only the proposed revision').toMatchObject({
+    status: 'APPROVED', approvalStatus: 'APPROVED', version: proposal.version + 1, approvedById: APPROVER,
+    pricingBreakdown: { approvedDecision: { requestId: approvalRequestId, version: proposal.version, approvedById: APPROVER } },
   });
-  expect(
-    released.status,
-    `LINK approval->quote: after approval the same discount was still refused (${released.status}): ${JSON.stringify(released.body)}`
-  ).toBe(200);
   expect(Number(released.body.data.discountAmount)).toBe(2500);
+  expect(Number(released.body.data.total)).toBe(Number(proposal.total));
+  expect(released.body.data.lineItems).toEqual(proposal.lineItems);
 
   // ── LINK 5: the accepted quote reaches crm's read model ────────────────────
   // Sending requires a rendered customer package (a real product rule), so the
@@ -377,9 +402,7 @@ it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> paym
   ).toContain('invoice.paid');
 });
 
-it('refuses a discount the approver rejected, and leaves the quote unchanged', async () => {
-  // The gate has to be able to say no, not only yes. This walks the same gate
-  // with a rejection and asserts the quote never takes the money.
+it('retains the rejected proposal as evidence and blocks commercial use', async () => {
   const productId = await createProduct();
 
   const pipeline = await call(services.crm, 'POST', '/api/v1/pipelines', {
@@ -400,6 +423,7 @@ it('refuses a discount the approver rejected, and leaves the quote unchanged', a
       dealId: conversion.body.data.deal.id,
       accountId: conversion.body.data.account.id,
       ownerId: OWNER,
+      contactId: conversion.body.data.contact.id,
       name: 'Nile Textiles - Platform quote',
       currency: 'USD',
       items: [{ productId, quantity: 4 }],
@@ -414,6 +438,9 @@ it('refuses a discount the approver rejected, and leaves the quote unchanged', a
   expect(gated.status).toBe(202);
   const requestId = gated.body.meta?.approvalRequestId ?? gated.body.data?.requestId;
 
+  expect(requestId).toBeTruthy();
+  const proposal = await expectLockedQuote(quoteId, 'PENDING_APPROVAL', 1200);
+  expect(proposal.pricingBreakdown).toMatchObject({ approvalRequestId: requestId, approvalVersion: proposal.version });
   const rejected = await call(
     services.approval,
     'POST',
@@ -426,16 +453,14 @@ it('refuses a discount the approver rejected, and leaves the quote unchanged', a
   ).toBe(200);
   expect(rejected.body.data.status).toBe('REJECTED');
 
-  const afterRejection = await call(services.finance, 'PATCH', `/api/v1/quotes/${quoteId}`, {
-    body: { discountAmount: 1200 },
+  const denied = await expectLockedQuote(quoteId, 'REJECTED', 1200);
+  expect(denied).toMatchObject({
+    version: proposal.version + 1, rejectionReason: 'Margin too thin',
+    pricingBreakdown: { approvalRequestId: requestId, approvalVersion: proposal.version },
   });
-  expect(
-    afterRejection.status,
-    'LINK approval->quote (rejection): a rejected discount was applied to the quote anyway'
-  ).toBe(202);
-  const unchanged = await call(services.finance, 'GET', `/api/v1/quotes/${quoteId}`);
-  expect(
-    Number(unchanged.body.data.discountAmount),
-    'LINK approval->quote (rejection): the rejected discount was applied anyway'
-  ).toBe(Number(quote.body.data.quote?.discountAmount ?? quote.body.data.discountAmount ?? 0));
+  expect(denied.lineItems).toEqual(proposal.lineItems);
+  const retry = await call(services.finance, 'PATCH', '/api/v1/quotes/' + quoteId, { body: { discountAmount: 1200 } });
+  expect(retry.status, 'LINK approval->quote: rejected prices cannot be replayed').toBe(422);
+  expect(await services.clients.finance.quote.findFirstOrThrow({ where: { id: quoteId, tenantId: TENANT_ID } }))
+    .toMatchObject({ status: 'REJECTED', version: denied.version });
 });

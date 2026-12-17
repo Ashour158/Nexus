@@ -1,3 +1,5 @@
+import { withCreditGate } from '../use-cases/credit-gate.js';
+import { processOrderMilestones } from './payment-schedules.service.js';
 // ─── B1: Sales-Order fulfillment / delivery status ─────────────────────────
 // CRM-level delivery tracking (partial + %-delivered + %-billed). NOT a WMS —
 // no warehouse/bin/stock logistics. Each OrderFulfillment is one delivery event
@@ -9,7 +11,7 @@ import { Decimal } from 'decimal.js';
 import type { EngineContext } from '@nexus/domain-core';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
 import { BusinessRuleError, NotFoundError, ValidationError } from '@nexus/service-utils';
-import { Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
+import { Prisma, type OrderFulfillment } from '../../../../node_modules/.prisma/finance-client/index.js';
 import type { FinancePrisma } from '../prisma.js';
 
 export type OrderFulfillmentStatus = 'PENDING' | 'PARTIAL' | 'FULFILLED' | 'CANCELLED';
@@ -171,8 +173,8 @@ export function createFulfillmentService(prisma: FinancePrisma, producer: NexusP
     await producer.publish(TOPICS.QUOTES, { type, tenantId, payload: eventPayload }).catch(() => undefined);
   }
 
-  async function invoicedTotalFor(tenantId: string, orderId: string): Promise<Decimal> {
-    const invoices = await prisma.invoice.findMany({
+  async function invoicedTotalFor(tenantId: string, orderId: string, db: Pick<Prisma.TransactionClient, 'invoice'> = prisma): Promise<Decimal> {
+    const invoices = await db.invoice.findMany({
       where: { tenantId, orderId, status: { not: 'VOID' } },
       select: { total: true },
     });
@@ -192,11 +194,32 @@ export function createFulfillmentService(prisma: FinancePrisma, producer: NexusP
    * Only orders that are already CONFIRMED/FULFILLING are advanced; DRAFT/
    * terminal orders are left untouched.
    */
-  async function reconcileOrderStatus(ctx: EngineContext, order: OrderRow) {
+  async function writeFulfillment(ctx: EngineContext, order: OrderRow, write: (tx: Prisma.TransactionClient) => Promise<OrderFulfillment>) {
+    const tenantId = actor(ctx).tenantId;
+    const saved = await withCreditGate(prisma, {
+      tenantId, accountId: order.accountId, actorId: actor(ctx).userId, entityType: 'ORDER',
+      entityId: order.id, currency: order.currency, amount: '0', retainOrder: true,
+    }, async tx => {
+      const fulfillment = await write(tx);
+      const result = await reconcileOrderStatus(tx, ctx, order);
+      return { fulfillment, ...result };
+    });
+    const { progress, nextStatus } = saved;
+    if (nextStatus !== order.status) {
+      await emit(ctx, 'order.fulfillment.progressed', order.id, {
+        orderId: order.id, orderNumber: order.orderNumber, accountId: order.accountId,
+        previousStatus: order.status, status: nextStatus,
+        percentDelivered: progress.percentDelivered, percentBilled: progress.percentBilled,
+      });
+    }
+    return saved;
+  }
+
+  async function reconcileOrderStatus(tx: Prisma.TransactionClient, ctx: EngineContext, order: OrderRow) {
     const tenantId = actor(ctx).tenantId;
     const [fulfillments, invoiced] = await Promise.all([
-      prisma.orderFulfillment.findMany({ where: { tenantId, orderId: order.id } }),
-      invoicedTotalFor(tenantId, order.id),
+      tx.orderFulfillment.findMany({ where: { tenantId, orderId: order.id } }),
+      invoicedTotalFor(tenantId, order.id, tx),
     ]);
     const progress = computeProgress(order, fulfillments as unknown as FulfillmentRow[], invoiced);
 
@@ -207,24 +230,18 @@ export function createFulfillmentService(prisma: FinancePrisma, producer: NexusP
     }
 
     if (nextStatus !== order.status) {
-      await prisma.salesOrder.update({
-        where: { id: order.id },
+      await tx.salesOrder.update({
+        where: { id: order.id, tenantId, status: { in: ['CONFIRMED', 'FULFILLING'] } },
         data: {
           status: nextStatus as never,
           fulfilledAt: nextStatus === 'FULFILLED' ? ctx.now : undefined,
         },
       });
-      await emit(ctx, 'order.fulfillment.progressed', order.id, {
-        orderId: order.id,
-        orderNumber: order.orderNumber,
-        accountId: order.accountId,
-        previousStatus: order.status,
-        status: nextStatus,
-        percentDelivered: progress.percentDelivered,
-        percentBilled: progress.percentBilled,
-      });
+      if (nextStatus === 'FULFILLED') {
+        await processOrderMilestones(tx, tenantId, order.id, actor(ctx).userId, 'ON_DELIVERY', ctx.now);
+      }
     }
-    return progress;
+    return { progress, nextStatus };
   }
 
   return {
@@ -264,7 +281,7 @@ export function createFulfillmentService(prisma: FinancePrisma, producer: NexusP
         });
       }
 
-      const fulfillment = await prisma.orderFulfillment.create({
+      const { fulfillment, progress } = await writeFulfillment(ctx, order, tx => tx.orderFulfillment.create({
         data: {
           tenantId,
           orderId,
@@ -277,9 +294,7 @@ export function createFulfillmentService(prisma: FinancePrisma, producer: NexusP
           deliveredAt: input.deliveredAt ? new Date(input.deliveredAt) : ctx.now,
           createdById: actor(ctx).userId,
         },
-      });
-
-      const progress = await reconcileOrderStatus(ctx, order);
+      }));
       await emit(ctx, 'order.fulfillment.created', orderId, {
         orderId,
         orderNumber: order.orderNumber,
@@ -310,9 +325,9 @@ export function createFulfillmentService(prisma: FinancePrisma, producer: NexusP
       if (input.trackingNumber !== undefined) update.trackingNumber = input.trackingNumber;
       if (input.notes !== undefined) update.notes = input.notes;
 
-      const fulfillment = await prisma.orderFulfillment.update({ where: { id: existing.id }, data: update });
       const order = await loadOrder(tenantId, existing.orderId);
-      const progress = await reconcileOrderStatus(ctx, order);
+      const { fulfillment, progress } = await writeFulfillment(ctx, order, tx =>
+        tx.orderFulfillment.update({ where: { id: existing.id, tenantId }, data: update }));
       await emit(ctx, 'order.fulfillment.updated', order.id, {
         orderId: order.id,
         orderNumber: order.orderNumber,

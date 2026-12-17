@@ -164,6 +164,19 @@ describe('approve — self-approval guard', () => {
     expect(seed.requests[0].status).toBe('APPROVED');
   });
 
+  it.each(['approved', 'rejected'])('attributes a credit hold %s event to the deciding manager', async action => {
+    const seed = seededRequest();
+    seed.steps[0].approverId = 'boss_1';
+    seed.requests[0].module = 'finance.credit_hold';
+    const svc = createRequestsService(makePrisma(seed) as never, producer as never);
+    if (action === 'approved') await svc.approve('t1', 'req_1', 'boss_1', 'ok');
+    else await svc.reject('t1', 'req_1', 'boss_1', 'declined');
+    expect(producer.publish).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      type: 'approval.request.' + action,
+      payload: expect.objectContaining({ requestId: 'req_1', recordId: 'q1', [action + 'ById']: 'boss_1' }),
+    }));
+  });
+
   it('refuses a reject by the requester too', async () => {
     const seed = seededRequest();
     const prisma = makePrisma(seed);

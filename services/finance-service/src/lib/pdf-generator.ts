@@ -1,3 +1,5 @@
+import { Decimal } from 'decimal.js';
+import { formatMoney } from './money.js';
 import puppeteer from 'puppeteer-core';
 
 // Flags for the system Chromium the image ships (Alpine `chromium`, at
@@ -42,13 +44,18 @@ export function buildInvoiceHTML(invoice: {
   issueDate: string;
   dueDate: string;
   currency: string;
+  status?: string;
+  withholdingAmount?: number | string;
+  pendingChequeAmount?: number | string;
+  paidAmount?: number | string;
+  discountAmount?: number | string;
   vendor: { name: string; address: string; trn?: string; email?: string; phone?: string };
   buyer: { name: string; address: string; trn?: string; email?: string };
-  lineItems: { description: string; qty: number; unitPrice: number; total: number; taxRate?: number; taxAmount?: number }[];
-  subtotal: number;
-  taxBreakdown: { taxName: string; rate: number; amount: number }[];
-  totalTax: number;
-  grandTotal: number;
+  lineItems: { description: string; qty: number | string; unitPrice: number | string; discount?: number | string; total: number | string; taxRate?: number | string; taxAmount?: number | string }[];
+  subtotal: number | string;
+  taxBreakdown: { taxName: string; rate: number | string; amount: number | string }[];
+  totalTax: number | string;
+  grandTotal: number | string;
   notes?: string;
   paymentTerms?: string;
   /** French invoice compliance — rendered when `siret` is present. */
@@ -61,16 +68,22 @@ export function buildInvoiceHTML(invoice: {
   paymentTermsText?: string;
   latePaymentPenalty?: string;
 }): string {
-  const fmt = (n: number) => new Intl.NumberFormat('en-US', { minimumFractionDigits: 2 }).format(n);
+  const escape = (value: unknown) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const net = new Decimal(invoice.grandTotal).minus(invoice.withholdingAmount ?? 0);
+  const paid = invoice.paidAmount ?? (invoice.status === 'PAID' ? net : 0);
+  const pending = invoice.pendingChequeAmount ?? 0;
+  const balance = invoice.status === 'VOID' || invoice.status === 'PAID' ? 0 : Decimal.max(0, net.minus(paid).minus(pending));
+  const fmt = (n: number | string | Decimal) => formatMoney(n);
 
   const lineItemRows = invoice.lineItems
     .map(
       (item) => `
     <tr>
-      <td class="desc">${item.description}</td>
-      <td class="num">${item.qty}</td>
+      <td class="desc">${escape(item.description)}</td>
+      <td class="num">${escape(item.qty)}</td>
       <td class="num">${fmt(item.unitPrice)}</td>
-      <td class="num">${item.taxRate ? `${item.taxRate}%` : '—'}</td>
+      <td class="num">${fmt(item.discount ?? 0)}</td>
+      <td class="num">${item.taxRate ? `${escape(item.taxRate)}%` : '—'}</td>
       <td class="num">${item.taxAmount ? fmt(item.taxAmount) : '—'}</td>
       <td class="num bold">${fmt(item.total)}</td>
     </tr>
@@ -82,13 +95,13 @@ export function buildInvoiceHTML(invoice: {
     ? `
   <div style="margin-top: 20px; padding-top: 12px; border-top: 1px solid #e5e7eb; font-size: 9px; color: #6b7280;">
     <p><strong>Mentions légales obligatoires :</strong></p>
-    ${invoice.siret ? `<p>SIRET : ${invoice.siret}${invoice.apeCode ? ` | APE : ${invoice.apeCode}` : ''}</p>` : ''}
-    ${invoice.rcs ? `<p>RCS ${invoice.rcs}${invoice.legalForm ? ` | Forme juridique : ${invoice.legalForm}` : ''}</p>` : ''}
-    ${invoice.capitalSocial ? `<p>Capital social : ${invoice.capitalSocial}</p>` : ''}
-    ${invoice.vatNumber ? `<p>N° TVA intracommunautaire : ${invoice.vatNumber}</p>` : ''}
-    ${invoice.paymentTermsText ? `<p>${invoice.paymentTermsText}</p>` : '<p>Règlement à réception de facture</p>'}
+    ${invoice.siret ? `<p>SIRET : ${escape(invoice.siret)}${invoice.apeCode ? ` | APE : ${escape(invoice.apeCode)}` : ''}</p>` : ''}
+    ${invoice.rcs ? `<p>RCS ${escape(invoice.rcs)}${invoice.legalForm ? ` | Forme juridique : ${escape(invoice.legalForm)}` : ''}</p>` : ''}
+    ${invoice.capitalSocial ? `<p>Capital social : ${escape(invoice.capitalSocial)}</p>` : ''}
+    ${invoice.vatNumber ? `<p>N° TVA intracommunautaire : ${escape(invoice.vatNumber)}</p>` : ''}
+    ${invoice.paymentTermsText ? `<p>${escape(invoice.paymentTermsText)}</p>` : '<p>Règlement à réception de facture</p>'}
     <p>${
-      invoice.latePaymentPenalty ??
+      (invoice.latePaymentPenalty && escape(invoice.latePaymentPenalty)) ??
       'En cas de retard de paiement, des pénalités de retard au taux légal en vigueur seront appliquées. Indemnité forfaitaire pour frais de recouvrement : 40 €.'
     }</p>
     <p>Escompte pour paiement anticipé : néant.</p>
@@ -99,8 +112,8 @@ export function buildInvoiceHTML(invoice: {
     .map(
       (t) => `
     <tr class="tax-row">
-      <td colspan="4">${t.taxName} (${t.rate}%)</td>
-      <td class="num">${invoice.currency} ${fmt(t.amount)}</td>
+      <td colspan="4">${escape(t.taxName)} (${escape(t.rate)}%)</td>
+      <td class="num">${escape(invoice.currency)} ${fmt(t.amount)}</td>
     </tr>
   `
     )
@@ -149,53 +162,59 @@ export function buildInvoiceHTML(invoice: {
 <body>
 <div class="invoice">
   <div class="header">
-    <div class="logo">NEXUS<span>CRM</span></div>
+    <div class="logo">${escape(invoice.vendor.name)}</div>
     <div class="invoice-meta">
-      <h1>TAX INVOICE</h1>
-      <div class="number">${invoice.invoiceNumber}</div>
+      <h1>INVOICE ${invoice.status ? escape(invoice.status) : ''}</h1>
+      <div class="number">${escape(invoice.invoiceNumber)}</div>
     </div>
   </div>
   <div class="parties">
     <div class="party">
       <h3>From</h3>
-      <div class="name">${invoice.vendor.name}</div>
-      <p>${invoice.vendor.address.replace(/\n/g, '<br>')}</p>
-      ${invoice.vendor.trn ? `<div class="trn">TRN: ${invoice.vendor.trn}</div>` : ''}
-      ${invoice.vendor.email ? `<p>${invoice.vendor.email}</p>` : ''}
+      <div class="name">${escape(invoice.vendor.name)}</div>
+      <p>${escape(invoice.vendor.address).replace(/\n/g, '<br>')}</p>
+      ${invoice.vendor.trn ? `<div class="trn">TRN: ${escape(invoice.vendor.trn)}</div>` : ''}
+      ${invoice.vendor.email ? `<p>${escape(invoice.vendor.email)}</p>` : ''}
     </div>
     <div class="party">
       <h3>Bill To</h3>
-      <div class="name">${invoice.buyer.name}</div>
-      <p>${invoice.buyer.address.replace(/\n/g, '<br>')}</p>
-      ${invoice.buyer.trn ? `<div class="trn">TRN: ${invoice.buyer.trn}</div>` : ''}
-      ${invoice.buyer.email ? `<p>${invoice.buyer.email}</p>` : ''}
+      <div class="name">${escape(invoice.buyer.name)}</div>
+      <p>${escape(invoice.buyer.address).replace(/\n/g, '<br>')}</p>
+      ${invoice.buyer.trn ? `<div class="trn">TRN: ${escape(invoice.buyer.trn)}</div>` : ''}
+      ${invoice.buyer.email ? `<p>${escape(invoice.buyer.email)}</p>` : ''}
     </div>
   </div>
   <div class="dates">
-    <div class="date-item"><label>Invoice Date</label><span>${invoice.issueDate}</span></div>
-    <div class="date-item"><label>Due Date</label><span>${invoice.dueDate}</span></div>
-    <div class="date-item"><label>Currency</label><span>${invoice.currency}</span></div>
+    <div class="date-item"><label>Invoice Date</label><span>${escape(invoice.issueDate)}</span></div>
+    <div class="date-item"><label>Due Date</label><span>${escape(invoice.dueDate)}</span></div>
+    <div class="date-item"><label>Currency</label><span>${escape(invoice.currency)}</span></div>
   </div>
   <table>
     <thead>
       <tr>
-        <th>Description</th><th class="num">Qty</th><th class="num">Unit Price</th>
-        <th class="num">Tax %</th><th class="num">Tax Amt</th><th class="num">Total</th>
+        <th>Description</th><th class="num">Qty</th><th class="num">List price</th><th class="num">Discount</th>
+        <th class="num">Tax %</th><th class="num">Tax Amt</th><th class="num">Net</th>
       </tr>
     </thead>
     <tbody>${lineItemRows}</tbody>
   </table>
   <div class="totals">
     <table>
-      <tr class="subtotal-row"><td>Subtotal</td><td class="num">${invoice.currency} ${fmt(invoice.subtotal)}</td></tr>
+      <tr class="subtotal-row"><td>Gross subtotal</td><td class="num">${escape(invoice.currency)} ${fmt(invoice.subtotal)}</td></tr>
+      <tr><td>Discount</td><td class="num">− ${escape(invoice.currency)} ${fmt(invoice.discountAmount ?? 0)}</td></tr>
       ${taxRows}
-      <tr class="tax-row"><td>Total Tax</td><td class="num">${invoice.currency} ${fmt(invoice.totalTax)}</td></tr>
-      <tr class="grand-total"><td>TOTAL DUE</td><td class="num">${invoice.currency} ${fmt(invoice.grandTotal)}</td></tr>
+      <tr class="tax-row"><td>Total Tax</td><td class="num">${escape(invoice.currency)} ${fmt(invoice.totalTax)}</td></tr>
+      <tr><td>Invoice total</td><td class="num">${escape(invoice.currency)} ${fmt(invoice.grandTotal)}</td></tr>
+      <tr><td>Withholding tax</td><td class="num">− ${escape(invoice.currency)} ${fmt(invoice.withholdingAmount ?? 0)}</td></tr>
+      <tr><td>Net payable</td><td class="num">${escape(invoice.currency)} ${fmt(net)}</td></tr>
+      <tr><td>Deposited cheques (pending clearance)</td><td class="num">${escape(invoice.currency)} ${fmt(pending)}</td></tr>
+      <tr><td>Paid</td><td class="num">${escape(invoice.currency)} ${fmt(paid)}</td></tr>
+      <tr class="grand-total"><td>TOTAL DUE</td><td class="num">${escape(invoice.currency)} ${fmt(balance)}</td></tr>
     </table>
   </div>
   <div class="footer">
-    ${invoice.notes ? `<div class="notes"><strong>Notes:</strong> ${invoice.notes}</div>` : '<div></div>'}
-    <div class="payment-terms">${invoice.paymentTerms ? `<p>${invoice.paymentTerms}</p>` : ''}</div>
+    ${invoice.notes ? `<div class="notes"><strong>Notes:</strong> ${escape(invoice.notes)}</div>` : '<div></div>'}
+    <div class="payment-terms">${invoice.paymentTerms ? `<p>${escape(invoice.paymentTerms)}</p>` : ''}</div>
   </div>
   ${frenchLegalHtml}
 </div>

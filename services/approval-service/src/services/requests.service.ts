@@ -382,6 +382,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
           tenantId,
           payload: {
             requestId,
+            ...(req.module === 'finance.credit_hold' ? { rejectedById: approverId } : {}),
             // requester userId — lets notification-service alert who raised it (NOT-01).
             requestedBy: req.requestedBy,
             module: req.module,
@@ -408,6 +409,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
           tenantId,
           payload: {
             requestId,
+            ...(req.module === 'finance.credit_hold' ? { approvedById: approverId } : {}),
             // requester userId — lets notification-service alert who raised it (NOT-01).
             requestedBy: req.requestedBy,
             module: req.module,
@@ -503,6 +505,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
         tenantId,
         payload: {
           requestId,
+          ...(req.module === 'finance.credit_hold' ? { rejectedById: approverId } : {}),
           // requester userId — lets notification-service alert who raised it (NOT-01).
           requestedBy: req.requestedBy,
           module: req.module,

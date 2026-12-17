@@ -812,6 +812,8 @@ function AccountEditPanel({
   onCancel: () => void;
   onSave: (data: UpdateAccountInput) => void;
 }) {
+  const creditManager = useAuthStore(s => s.hasPermission('invoices:update') && s.hasPermission('billing:credit'));
+  const canSetCurrency = creditManager || account.creditLimit == null;
   return (
     <form
       className="rounded-xl border border-primary/30 bg-primary-container/40 p-5"
@@ -835,11 +837,11 @@ function AccountEditPanel({
           vatNumber: text(form, 'vatNumber'),
           commercialRegistrationNumber: text(form, 'commercialRegistrationNumber'),
           paymentTerms: text(form, 'paymentTerms'),
-          currency: text(form, 'currency'),
+          ...(canSetCurrency ? { currency: text(form, 'currency') } : {}),
           priceBookId: text(form, 'priceBookId'),
           territoryId: text(form, 'territoryId'),
           riskLevel: riskValue(form, 'riskLevel'),
-          creditLimit: numberValue(form, 'creditLimit'),
+          ...(creditManager ? { creditLimit: numberValue(form, 'creditLimit') } : {}),
           annualRevenue: numberValue(form, 'annualRevenue'),
           employeeCount: numberValue(form, 'employeeCount'),
           foundedYear: numberValue(form, 'foundedYear'),
@@ -888,8 +890,8 @@ function AccountEditPanel({
         <EditField label="VAT number" name="vatNumber" value={account.vatNumber} />
         <EditField label="Commercial reg." name="commercialRegistrationNumber" value={account.commercialRegistrationNumber} />
         <EditField label="Payment terms" name="paymentTerms" value={account.paymentTerms} />
-        <EditField label="Credit limit" name="creditLimit" value={account.creditLimit} type="number" />
-        <EditField label="Currency" name="currency" value={account.currency ?? 'USD'} />
+        {creditManager && <EditField label="Credit limit" name="creditLimit" value={account.creditLimit} type="number" />}
+        {canSetCurrency && <EditField label="Currency" name="currency" value={account.currency ?? 'USD'} />}
         <EditField label="Price book" name="priceBookId" value={account.priceBookId} />
         <EditField label="Territory" name="territoryId" value={account.territoryId} />
         <EditField label="Risk level" name="riskLevel" value={account.riskLevel} />

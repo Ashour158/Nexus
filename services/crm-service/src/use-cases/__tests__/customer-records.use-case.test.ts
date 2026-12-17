@@ -17,6 +17,24 @@ function makeDeps() {
 }
 
 describe('customer records use-case', () => {
+  it('blocks self-granted limits and currency changes on credit accounts but allows normal CRM edits', async () => {
+    const deps = makeDeps();
+    const useCase = createCustomerRecordsUseCase(deps);
+    const ctx = createTestEngineContext();
+    ctx.audit.actor.permissions = ['accounts:update', 'accounts:create', 'invoices:update', 'billing:credit:own'];
+    deps.repositories.account.findFirst.mockResolvedValue({ id: 'a1', creditLimit: '100', currency: 'EGP' });
+    await expect(useCase.create(ctx, { entityType: 'account', data: { creditLimit: 200 } }))
+      .rejects.toMatchObject({ code: 'CREDIT_PERMISSION_REQUIRED' });
+    const update = (data: Record<string, unknown>) => useCase.update(ctx, { entityType: 'account', id: 'a1', data });
+    await expect(update({ creditLimit: 300 })).rejects.toMatchObject({ statusCode: 403 });
+    await expect(update({ currency: 'USD' })).rejects.toMatchObject({ statusCode: 403 });
+    expect(deps.services.account.update).not.toHaveBeenCalled();
+    await update({ name: 'Nile Foods' });
+    ctx.audit.actor.permissions = ['billing:*', 'invoices:*', 'accounts:update'];
+    await update({ creditLimit: 200, currency: 'USD' });
+    expect(deps.services.account.update).toHaveBeenCalledTimes(2);
+  });
+
   it('mass-updates contacts through the contact service with allowed fields only', async () => {
     const deps = makeDeps();
     const useCase = createCustomerRecordsUseCase(deps);

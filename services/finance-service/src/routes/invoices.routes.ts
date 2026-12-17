@@ -1,8 +1,12 @@
 import type { FastifyInstance } from 'fastify';
+import { Decimal } from 'decimal.js';
+import { balances } from '../services/withholding.service.js';
+import { roundMoney } from '../lib/money.js';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
   PERMISSIONS,
+  currentInternalServiceToken,
   requirePermission,
   ValidationError,
 } from '@nexus/service-utils';
@@ -61,8 +65,8 @@ export async function registerInvoicesRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
-          const invoice = await invoices.createInvoice(jwt.tenantId, parsed.data);
-          return reply.code(201).send({ success: true, data: invoice });
+          const invoice = await invoices.createInvoice(jwt.tenantId, parsed.data, jwt.sub);
+          return reply.code(201).send({ success: true, data: { ...invoice, ...balances(invoice) } });
         }
       );
 
@@ -87,9 +91,10 @@ export async function registerInvoicesRoutes(
           const invoice = await invoices.createInvoiceFromOrder(
             jwt.tenantId,
             id,
-            parsed.data
+            parsed.data,
+            jwt.sub
           );
-          return reply.code(201).send({ success: true, data: invoice });
+          return reply.code(201).send({ success: true, data: { ...invoice, ...balances(invoice) } });
         }
       );
 
@@ -106,7 +111,7 @@ export async function registerInvoicesRoutes(
               error: { code: 'NOT_FOUND', message: 'Invoice not found' },
             });
           }
-          return reply.send({ success: true, data: invoice });
+          return reply.send({ success: true, data: { ...invoice, ...balances(invoice) } });
         }
       );
 
@@ -131,21 +136,41 @@ export async function registerInvoicesRoutes(
             : [];
           const lineItems = lineItemsRaw.map((item) => {
             const it = item as Record<string, unknown>;
+            const qty = new Decimal(String(it.quantity ?? it.qty ?? 1));
+            const list = new Decimal(String(it.listPrice ?? it.unitPrice ?? 0));
+            const gross = roundMoney(qty.times(list));
+            const discount = it.listPrice != null
+              ? roundMoney(list.minus(String(it.unitPrice)).times(qty))
+              : roundMoney(gross.times(String(it.discountPercent ?? 0)).div(100));
+            const net = gross.minus(discount);
+            const rate = new Decimal(String(it.taxRate ?? it.taxPercent ?? 0));
             return {
-              description: String(it.description ?? 'Line item'),
-              qty: Number(it.quantity ?? it.qty ?? 1),
-              unitPrice: Number(it.unitPrice ?? 0),
-              total: Number(it.total ?? 0),
-              taxRate: it.taxRate != null ? Number(it.taxRate) : undefined,
-              taxAmount: it.taxAmount != null ? Number(it.taxAmount) : undefined,
+              description: String(it.productName ?? it.description ?? it.name ?? 'Line item'),
+              qty: qty.toString(), unitPrice: list.toString(), discount: discount.toString(), total: net.toString(),
+              taxRate: rate.toNumber(), taxAmount: String(it.taxAmount ?? roundMoney(net.times(rate).div(100))),
             };
           });
-          const aggregatedTax = lineItems.reduce((sum, it) => sum + (it.taxAmount ?? 0), 0);
-          const taxBreakdown = aggregatedTax
-            ? [{ taxName: 'VAT', rate: 15, amount: aggregatedTax }]
-            : [];
 
           const cf = (invoice.customFields ?? {}) as Record<string, unknown>;
+          const seller = await prisma.legalEntity.findFirst({
+            where: { tenantId: jwt.tenantId, isActive: true,
+              ...(typeof cf.legalEntityId === 'string' ? { id: cf.legalEntityId } : { isDefault: true }) },
+            select: { legalName: true, taxRegistrationNo: true },
+          });
+          const buyer = cf.buyer as { name?: string; trn?: string } | undefined;
+          let customerName = typeof buyer?.name === 'string' ? buyer.name.trim() : '';
+          if (!customerName) {
+            const crm = process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
+            const response = await fetch(crm + '/api/v1/internal/accounts/' + encodeURIComponent(invoice.accountId), {
+              headers: { 'x-service-token': currentInternalServiceToken(), 'x-tenant-id': jwt.tenantId },
+              signal: AbortSignal.timeout(3000),
+            }).catch(() => null);
+            const account = response?.ok ? await response.json().catch(() => null) as
+              { data?: { id?: string; name?: string } } | null : null;
+            if (account?.data?.id === invoice.accountId && typeof account.data.name === 'string') {
+              customerName = account.data.name;
+            }
+          }
           const french = (cf.frenchInvoice as
             | {
                 siret?: string;
@@ -165,20 +190,26 @@ export async function registerInvoicesRoutes(
             dueDate: invoice.dueDate
               ? invoice.dueDate.toLocaleDateString('en-GB')
               : 'Upon receipt',
-            currency: invoice.currency || 'USD',
+            currency: invoice.currency,
+            status: invoice.status,
+            paidAmount: invoice.paidAmount?.toString(),
+            ...balances(invoice),
+            discountAmount: String(invoice.discountAmount),
             vendor: {
-              name: 'NEXUS CRM',
+              name: seller?.legalName ?? 'Issuer not configured',
+              trn: seller?.taxRegistrationNo,
               address: '',
             },
             buyer: {
-              name: invoice.accountId,
+              name: customerName || 'Buyer unavailable',
+              trn: buyer?.trn,
               address: '',
             },
             lineItems,
-            subtotal: Number(invoice.subtotal),
-            taxBreakdown,
-            totalTax: Number(invoice.taxAmount ?? 0),
-            grandTotal: Number(invoice.total),
+            subtotal: String(invoice.subtotal),
+            taxBreakdown: [],
+            totalTax: String(invoice.taxAmount),
+            grandTotal: String(invoice.total),
             notes: invoice.notes ?? undefined,
             paymentTerms: undefined,
             siret: french.siret,
@@ -208,12 +239,16 @@ export async function registerInvoicesRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          if (parsed.data.status === 'VOID') {
+            await requirePermission(PERMISSIONS.INVOICES.VOID)(request, reply);
+            if (reply.sent) return;
+          }
           const invoice = await invoices.updateInvoice(
             jwt.tenantId,
             id,
             parsed.data
           );
-          return reply.send({ success: true, data: invoice });
+          return reply.send({ success: true, data: { ...invoice, ...balances(invoice) } });
         }
       );
 
@@ -223,8 +258,8 @@ export async function registerInvoicesRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          const invoice = await invoices.sendInvoice(jwt.tenantId, id);
-          return reply.send({ success: true, data: invoice });
+          const invoice = await invoices.sendInvoice(jwt.tenantId, id, jwt.sub);
+          return reply.send({ success: true, data: { ...invoice, ...balances(invoice) } });
         }
       );
 
@@ -234,8 +269,8 @@ export async function registerInvoicesRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          const invoice = await invoices.markPaid(jwt.tenantId, id);
-          return reply.send({ success: true, data: invoice });
+          const invoice = await invoices.markPaid(jwt.tenantId, id, jwt.sub);
+          return reply.send({ success: true, data: { ...invoice, ...balances(invoice) } });
         }
       );
 
@@ -246,7 +281,7 @@ export async function registerInvoicesRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           const invoice = await invoices.voidInvoice(jwt.tenantId, id);
-          return reply.send({ success: true, data: invoice });
+          return reply.send({ success: true, data: { ...invoice, ...balances(invoice) } });
         }
       );
 
@@ -265,7 +300,7 @@ export async function registerInvoicesRoutes(
             id,
             parsed.data
           );
-          return reply.code(201).send({ success: true, data: payment });
+          return reply.code(payment.replayed ? 200 : 201).send({ success: true, data: payment });
         }
       );
 

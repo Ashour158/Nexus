@@ -1,0 +1,59 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { JwtPayload } from '@nexus/shared-types';
+import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { z } from 'zod';
+import type { FinancePrisma } from '../prisma.js';
+import { scheduleBody } from '../lib/settlement-engine.js';
+import { createSchedule, readSchedule, runDueMilestones } from '../services/payment-schedules.service.js';
+import { amendmentBody, coTermSubscription, generateRenewal, saveRenewalTerms, termsBody } from '../services/renewal-quotes.service.js';
+
+function parse<T extends z.ZodTypeAny>(schema: T, value: unknown): z.output<T> {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) throw new ValidationError('Invalid settlement input', parsed.error.flatten());
+  return parsed.data;
+}
+
+function caller(req: FastifyRequest) {
+  const actor = req.user as JwtPayload;
+  const { id } = parse(z.object({ id: z.string().min(1).max(128) }), req.params);
+  return { tenantId: actor.tenantId, actorId: actor.sub, id };
+}
+
+export async function registerScheduleRoutes(app: FastifyInstance, db: FinancePrisma) {
+  await app.register(async r => {
+    const get = (source: 'quote' | 'order') => async (req: FastifyRequest) => {
+      const { tenantId, id } = caller(req);
+      return { success: true, data: await readSchedule(db, tenantId, source, id) };
+    };
+    const create = (source: 'quote' | 'order') => async (req: FastifyRequest) => {
+      const { tenantId, id, actorId } = caller(req);
+      return { success: true, data: await createSchedule(db, tenantId, actorId, source, id, parse(scheduleBody, req.body)) };
+    };
+    const read = { preHandler: requirePermission(PERMISSIONS.QUOTES.READ) };
+    const write = { preHandler: requirePermission(PERMISSIONS.QUOTES.UPDATE) };
+    r.get('/quotes/:id/payment-schedule', read, get('quote'));
+    r.get('/orders/:id/payment-schedule', read, get('order'));
+    r.post('/quotes/:id/payment-schedule', write, create('quote'));
+    r.post('/orders/:id/payment-schedule', write, create('order'));
+    r.post('/orders/:id/payment-schedule/run', { preHandler: requirePermission(PERMISSIONS.INVOICES.CREATE) }, async req => {
+      const { tenantId, id, actorId } = caller(req);
+      return { success: true, data: await runDueMilestones(db, tenantId, id, actorId) };
+    });
+
+    const manage = { preHandler: requirePermission(PERMISSIONS.CONTRACTS.UPDATE) };
+    r.patch('/contracts/:id/renewal-terms', manage, async req => {
+      const { tenantId, id, actorId } = caller(req);
+      return { success: true, data: await saveRenewalTerms(db, tenantId, actorId, id, parse(termsBody, req.body), req.headers.authorization) };
+    });
+    r.post('/contracts/:id/co-term', manage, async req => {
+      const { tenantId, id, actorId } = caller(req);
+      return { success: true, data: await coTermSubscription(db, tenantId, actorId, id, parse(amendmentBody, req.body)) };
+    });
+    r.post('/contracts/:id/renewal-quote', {
+      preHandler: [requirePermission(PERMISSIONS.CONTRACTS.UPDATE), requirePermission(PERMISSIONS.QUOTES.CREATE)],
+    }, async req => {
+      const { tenantId, id, actorId } = caller(req);
+      return { success: true, data: await generateRenewal(db, tenantId, actorId, id) };
+    });
+  }, { prefix: '/api/v1' });
+}

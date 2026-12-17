@@ -1,5 +1,6 @@
 'use client';
 
+import { Decimal } from 'decimal.js';
 import { useState } from 'react';
 import Link from 'next/link';
 import { useConfirm } from '@/hooks/use-confirm';
@@ -71,21 +72,29 @@ export default function InvoiceDetailPage() {
 
   const inv = invoice;
   const lineItems = Array.isArray(inv.lineItems) ? inv.lineItems : [];
-  const canPay = inv.status === 'DRAFT' || inv.status === 'SENT' || inv.status === 'OVERDUE' || inv.status === 'PARTIAL';
-  const canVoid = inv.status !== 'VOID' && inv.status !== 'PAID';
+  const net = new Decimal(inv.netPayableAmount ?? inv.total);
+  const paid = new Decimal(inv.paidAmount ?? (inv.status === 'PAID' ? net : 0));
+  const pending = new Decimal(inv.pendingChequeAmount ?? 0);
+  const balance = ['PAID', 'VOID'].includes(inv.status) ? new Decimal(0) :
+    Decimal.max(0, inv.outstandingAmount ?? net.minus(paid).minus(pending));
+  const canPay = hasPermission('invoices:update') && balance.gt(0) &&
+    ['SENT', 'OVERDUE', 'PARTIAL'].includes(inv.status);
+  const canVoid = hasPermission('invoices:void') && paid.isZero() && pending.isZero() &&
+    !['VOID', 'PAID', 'PARTIAL'].includes(inv.status) && paymentsQuery.isSuccess &&
+    !payments.some(p => p.status === 'COMPLETED');
 
   function onRecordPayment(e: React.FormEvent) {
     e.preventDefault();
-    const amount = parseFloat(paymentForm.amount);
-    if (!amount || amount <= 0) {
-      notify.error('Invalid amount');
+    const amount = new Decimal(paymentForm.amount || 0);
+    if (!canPay || !amount.isPositive() || amount.isZero() || amount.gt(balance)) {
+      notify.error('Enter a positive amount up to ' + formatCurrency(balance.toString(), inv.currency));
       return;
     }
     recordPayment.mutate(
       {
         id,
         data: {
-          amount,
+          amount: amount.toNumber(),
           currency: inv.currency,
           method: paymentForm.method as 'BANK_TRANSFER' | 'CREDIT_CARD' | 'ACH' | 'CHECK' | 'WIRE' | 'CRYPTO' | 'OTHER',
           reference: paymentForm.reference || undefined,
@@ -112,7 +121,8 @@ export default function InvoiceDetailPage() {
             <span> / </span>
             <span className="font-mono text-xs">{invoice.invoiceNumber}</span>
           </div>
-          <h1 className="mt-1 text-2xl font-bold text-on-surface">
+
+          <h1 className="mt-1 text-2xl font-semibold text-on-surface">
             {inv.invoiceNumber}
           </h1>
           <p className="text-sm text-on-surface-variant">
@@ -120,6 +130,10 @@ export default function InvoiceDetailPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Link className="rounded-lg border border-outline-variant px-3 py-2 text-sm text-primary"
+            href={`/invoices/settlement?invoiceId=${encodeURIComponent(id)}&accountId=${encodeURIComponent(inv.accountId)}`}>
+            Settlement &amp; proofs
+          </Link>
           <a
             href={`/api/finance/invoices/${inv.id}/pdf`}
             target="_blank"
@@ -151,7 +165,7 @@ export default function InvoiceDetailPage() {
         </div>
       </header>
 
-      {showPaymentForm && (
+      {canPay && showPaymentForm && (
         <form
           onSubmit={onRecordPayment}
           className="max-w-md space-y-3 rounded-lg border border-outline-variant bg-surface p-4"
@@ -162,7 +176,7 @@ export default function InvoiceDetailPage() {
               <label className="block text-xs text-on-surface-variant">Amount</label>
               <input
                 type="number"
-                step="0.01"
+                step="0.01" max={balance.toString()} aria-label="Payment amount"
                 value={paymentForm.amount}
                 onChange={(e) => setPaymentForm((f) => ({ ...f, amount: e.target.value }))}
                 className="mt-1 w-full rounded border border-outline-variant px-3 py-2 text-sm"
@@ -218,12 +232,16 @@ export default function InvoiceDetailPage() {
         </form>
       )}
 
-      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
         <Metric label="Gross subtotal (before discount)" value={formatCurrency(Number(inv.subtotal), inv.currency)} />
         <Metric label="Line discounts" value={formatCurrency(Number(inv.discountAmount ?? 0), inv.currency)} />
         <Metric label="Tax on net" value={formatCurrency(Number(inv.taxAmount ?? 0), inv.currency)} />
         <Metric label="Total" value={formatCurrency(Number(inv.total), inv.currency)} />
-        <Metric label="Paid" value={formatCurrency(Number(inv.paidAmount ?? 0), inv.currency)} />
+        <Metric label="Withholding tax" value={formatCurrency(inv.withholdingAmount ?? 0, inv.currency)} />
+        <Metric label="Net payable" value={formatCurrency(net.toString(), inv.currency)} />
+        <Metric label="Deposited cheques" value={formatCurrency(pending.toString(), inv.currency)} />
+        <Metric label="Paid" value={formatCurrency(paid.toString(), inv.currency)} />
+        <Metric label="Balance due" value={formatCurrency(balance.toString(), inv.currency)} />
       </section>
 
       <section className="grid gap-4 lg:grid-cols-3">
@@ -251,7 +269,7 @@ export default function InvoiceDetailPage() {
                     <tr key={idx}>
                       <td className="px-4 py-2">
                         <div className="font-medium text-on-surface">
-                          {item.description ?? 'Item'}
+                          {item.productName ?? item.description ?? 'Item'}
                         </div>
                       </td>
                       <td className="px-4 py-2 text-end tabular-nums">
@@ -321,8 +339,13 @@ export default function InvoiceDetailPage() {
             <h2 className="font-semibold text-on-surface">Payment history</h2>
             {paymentsQuery.isLoading ? (
               <p className="mt-2 text-xs text-on-surface-variant">Loading…</p>
+            ) : paymentsQuery.isError ? (
+              <div role="alert" className="mt-2 text-sm">
+                Payment history unavailable.{' '}
+                <button className="underline" onClick={() => void paymentsQuery.refetch()}>Retry</button>
+              </div>
             ) : payments.length === 0 ? (
-              <p className="mt-2 text-xs text-on-surface-variant">No payments recorded.</p>
+              <p className="mt-2 text-xs text-on-surface-variant">{paid.gt(0) ? 'No itemized receipts available for this balance.' : 'No payments recorded.'}</p>
             ) : (
               <ul className="mt-2 space-y-2">
                 {payments.map((p) => (
@@ -331,7 +354,9 @@ export default function InvoiceDetailPage() {
                       <p className="font-medium text-on-surface">
                         {formatCurrency(Number(p.amount), p.currency)}
                       </p>
-                      <p className="text-xs text-on-surface-variant">{p.method}</p>
+                      <p className="text-xs text-on-surface-variant">{p.method} · {p.status}</p>
+                      {p.reference && <p className="break-all text-xs">{p.reference}</p>}
+                      {p.notes && <p className="break-words text-xs">{p.notes}</p>}
                     </div>
                     <p className="text-xs text-on-surface-variant">
                       {p.paidAt ? new Date(p.paidAt).toLocaleDateString() : '—'}
@@ -343,12 +368,13 @@ export default function InvoiceDetailPage() {
           </div>
         </aside>
       </section>
-      <InvoiceRegionalActionsPanel
+      {hasPermission('invoices:update') && <InvoiceRegionalActionsPanel
+        key={inv.id + '-' + balance}
         invoiceId={inv.id}
         invoiceNumber={inv.invoiceNumber}
         currency={inv.currency}
         status={inv.status}
-      />
+      />}
       {ConfirmDialog}
     </main>
   );
@@ -364,21 +390,14 @@ function Metric({ label, value }: { label: string; value: string }) {
 }
 
 function invoiceLinePricing(item: InvoiceLineItem) {
-  const quantity = finiteAmount(item.quantity);
-  const listPrice = finiteAmount(item.unitPrice);
-  const discountPct = Math.min(100, Math.max(0, finiteAmount(item.discountPercent)));
-  const lineDiscount = listPrice * quantity * (discountPct / 100);
-  const netUnitPrice = listPrice * (1 - discountPct / 100);
+  const quantity = new Decimal(item.quantity ?? 1);
+  const listPrice = new Decimal(item.listPrice ?? item.unitPrice ?? 0);
+  const pct = Decimal.clamp(item.discountPercent ?? 0, 0, 100);
+  const discount = item.discountAmount ?? listPrice.times(pct).div(100);
+  const unit = item.listPrice != null ? new Decimal(item.unitPrice ?? 0) : listPrice.minus(discount);
   return {
-    listPrice,
-    lineDiscount,
-    netUnitPrice,
-    netLineTotal: netUnitPrice * quantity,
-    discountPct,
+    listPrice: listPrice.toString(), discountPct: pct.toString(),
+    lineDiscount: quantity.times(discount).toString(), netUnitPrice: unit.toString(),
+    netLineTotal: String(item.total ?? unit.times(quantity)),
   };
-}
-
-function finiteAmount(value: unknown): number {
-  const amount = Number(value);
-  return Number.isFinite(amount) ? amount : 0;
 }

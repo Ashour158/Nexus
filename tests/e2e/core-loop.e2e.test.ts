@@ -334,6 +334,9 @@ it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> paym
   expect(invoice.body.data.status).toBe('DRAFT');
 
   // ── LINK 8: payment ────────────────────────────────────────────────────────
+  const issued = await call(services.finance, 'POST', `/api/v1/invoices/${invoiceId}/send`, { body: {} });
+  expect(issued.status, JSON.stringify(issued.body)).toBe(200);
+  expect(issued.body.data.status).toBe('SENT');
   const total = Number(invoice.body.data.total);
   const payment = await call(services.finance, 'POST', `/api/v1/invoices/${invoiceId}/payments`, {
     body: {

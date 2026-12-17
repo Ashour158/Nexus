@@ -47,7 +47,8 @@ const seed = (id: string) =>
 describe('mark-paid goes through the outbox', () => {
   beforeAll(async () => {
     if (!URL) throw new Error('FINANCE_TEST_DATABASE_URL is not set');
-    await raw.$executeRawUnsafe(`DELETE FROM "OutboxMessage"`);
+    await raw.outboxMessage.deleteMany({ where: { tenantId: TENANT } });
+    await raw.payment.deleteMany({ where: { tenantId: TENANT } });
     await raw.$executeRawUnsafe(`DELETE FROM "Invoice" WHERE "tenantId" = '${TENANT}'`);
     // Fault injection on the EVENT write, not on the status change: that is the
     // half-applied case. Before the fix the update committed and the publish
@@ -79,6 +80,7 @@ describe('mark-paid goes through the outbox', () => {
     const service = createInvoicesService(raw as never, producer);
     const updated = await service.markPaid(TENANT, inv.id);
     expect(updated.status).toBe('PAID');
+    expect(await raw.payment.count({ where: { tenantId: TENANT, invoiceId: inv.id, status: 'COMPLETED' } })).toBe(1);
 
     const rows = await raw.outboxMessage.findMany({ where: { tenantId: TENANT } });
     // eslint-disable-next-line no-console

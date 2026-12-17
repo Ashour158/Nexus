@@ -6,6 +6,7 @@ export const EVENT_CONTRACTS = {
   'account.bulk.deleted': { type: 'account.bulk.deleted', topics: ["nexus.crm.accounts"], version: 1, payload: 'envelope', canonical: 'customer.account.bulk.deleted.v1' },
   'account.bulk.updated': { type: 'account.bulk.updated', topics: ["nexus.crm.accounts"], version: 1, payload: 'envelope', canonical: 'customer.account.bulk.updated.v1' },
   'account.created': { type: 'account.created', topics: ["nexus.crm.accounts"], version: 1, payload: 'envelope', canonical: 'customer.account.created.v1' },
+  'account.credit_profile_updated': { type: 'account.credit_profile_updated', topics: ["nexus.finance.invoices"], version: 1, payload: 'envelope', canonical: 'revenue.account.credit_profile_updated.v1' },
   'account.deleted': { type: 'account.deleted', topics: ["nexus.crm.accounts"], version: 1, payload: 'envelope', canonical: 'customer.account.deleted.v1' },
   'account.merged': { type: 'account.merged', topics: ["nexus.crm.accounts"], version: 1, payload: 'envelope', canonical: 'customer.account.merged.v1' },
   'account.restored': { type: 'account.restored', topics: ["nexus.crm.accounts"], version: 1, payload: 'envelope', canonical: 'customer.account.restored.v1' },
@@ -62,8 +63,12 @@ export const EVENT_CONTRACTS = {
   'contact.updated': { type: 'contact.updated', topics: ["nexus.crm.contacts"], version: 1, payload: 'envelope', canonical: 'customer.contact.updated.v1' },
   'contract.created': { type: 'contract.created', topics: ["nexus.finance.contracts"], version: 1, payload: 'envelope', canonical: 'revenue.contract.created.v1' },
   'contract.deleted': { type: 'contract.deleted', topics: ["nexus.finance.contracts"], version: 1, payload: 'envelope', canonical: 'revenue.contract.deleted.v1' },
+  'contract.renewing': { type: 'contract.renewing', topics: ["nexus.finance.contracts"], version: 1, payload: 'envelope', canonical: 'revenue.contract.renewing.v1' },
   'contract.signed': { type: 'contract.signed', topics: ["nexus.finance.contracts"], version: 1, payload: 'envelope', canonical: 'revenue.contract.signed.v1' },
   'contract.terminated': { type: 'contract.terminated', topics: ["nexus.finance.contracts"], version: 1, payload: 'envelope', canonical: 'revenue.contract.terminated.v1' },
+  'contract.updated': { type: 'contract.updated', topics: ["nexus.finance.contracts"], version: 1, payload: 'envelope', canonical: 'revenue.contract.updated.v1' },
+  'credit_hold.opened': { type: 'credit_hold.opened', topics: ["nexus.finance.invoices"], version: 1, payload: 'envelope', canonical: 'revenue.credit_hold.opened.v1' },
+  'credit_hold.resolved': { type: 'credit_hold.resolved', topics: ["nexus.finance.invoices"], version: 1, payload: 'envelope', canonical: 'revenue.credit_hold.resolved.v1' },
   'credit_note.issued': { type: 'credit_note.issued', topics: ["nexus.finance.invoices"], version: 1, payload: 'envelope', canonical: 'revenue.credit_note.issued.v1' },
   'custom_button.workflow.trigger': { type: 'custom_button.workflow.trigger', topics: ["nexus.automation.workflows"], version: 1, payload: 'envelope', canonical: 'platform.custom_button.workflow.trigger.v1' },
   'customfield.created': { type: 'customfield.created', topics: ["nexus.crm.custom-fields"], version: 1, payload: 'envelope', canonical: 'platform.customfield.created.v1' },
@@ -132,6 +137,7 @@ export const EVENT_CONTRACTS = {
   'lead.routed': { type: 'lead.routed', topics: ["nexus.crm.leads"], version: 1, payload: 'envelope', canonical: 'revenue.lead.routed.v1' },
   'lead.unqualified': { type: 'lead.unqualified', topics: ["nexus.crm.leads"], version: 1, payload: 'envelope', canonical: 'revenue.lead.unqualified.v1' },
   'lead.updated': { type: 'lead.updated', topics: ["nexus.crm.leads"], version: 1, payload: 'envelope', canonical: 'revenue.lead.updated.v1' },
+  'milestone.due': { type: 'milestone.due', topics: ["nexus.finance.invoices"], version: 1, payload: 'envelope', canonical: 'revenue.milestone.due.v1' },
   'note.created': { type: 'note.created', topics: ["nexus.crm.contacts"], version: 1, payload: 'typed', canonical: 'customer.note.created.v1' },
   'note.deleted': { type: 'note.deleted', topics: ["nexus.crm.contacts"], version: 1, payload: 'typed', canonical: 'customer.note.deleted.v1' },
   'note.mentioned': { type: 'note.mentioned', topics: ["nexus.platform.notifications"], version: 1, payload: 'envelope', canonical: 'customer.note.mentioned.v1' },
@@ -145,6 +151,7 @@ export const EVENT_CONTRACTS = {
   'order.fulfillment.updated': { type: 'order.fulfillment.updated', topics: ["nexus.finance.quotes"], version: 1, payload: 'envelope', canonical: 'revenue.order.fulfillment.updated.v1' },
   'order.updated': { type: 'order.updated', topics: ["nexus.finance.quotes"], version: 1, payload: 'envelope', canonical: 'revenue.order.updated.v1' },
   'payment.received': { type: 'payment.received', topics: ["nexus.finance.payments"], version: 1, payload: 'envelope', canonical: 'revenue.payment.received.v1' },
+  'pdc.bounced': { type: 'pdc.bounced', topics: ["nexus.finance.payments"], version: 1, payload: 'envelope', canonical: 'revenue.pdc.bounced.v1' },
   'pipeline.created': { type: 'pipeline.created', topics: ["nexus.crm.deals"], version: 1, payload: 'envelope', canonical: 'revenue.pipeline.created.v1' },
   'pipeline.deleted': { type: 'pipeline.deleted', topics: ["nexus.crm.deals"], version: 1, payload: 'envelope', canonical: 'revenue.pipeline.deleted.v1' },
   'pipeline.updated': { type: 'pipeline.updated', topics: ["nexus.crm.deals"], version: 1, payload: 'envelope', canonical: 'revenue.pipeline.updated.v1' },
@@ -227,7 +234,7 @@ export const EVENT_CONTRACTS = {
 export type KnownEventType = keyof typeof EVENT_CONTRACTS;
 export const EVENT_TYPES = Object.keys(EVENT_CONTRACTS) as KnownEventType[];
 export const WireEventType = z.enum(EVENT_TYPES as [KnownEventType, ...KnownEventType[]]);
-export const WebhookEventType = z.enum(["account.created","account.deleted","account.updated","activity.completed","activity.created","activity.deleted","activity.updated","contact.created","contact.deleted","contact.updated","deal.created","deal.deleted","deal.lost","deal.reopened","deal.stage_changed","deal.updated","deal.won","integration.sync.completed","integration.sync.failed","integration.sync.started","lead.archived","lead.assigned","lead.converted","lead.created","lead.qualified","lead.restored","lead.updated","quote.accepted","quote.approved","quote.converted_to_order","quote.created","quote.created_from_rfq","quote.expired","quote.rejected","quote.revision_created","quote.sent","quote.signature_requested","quote.signed","quote.submitted_for_approval","quote.updated","quote.voided"]);
+export const WebhookEventType = z.enum(["account.created","account.credit_profile_updated","account.deleted","account.updated","activity.completed","activity.created","activity.deleted","activity.updated","contact.created","contact.deleted","contact.updated","contract.renewing","contract.updated","credit_hold.opened","credit_hold.resolved","deal.created","deal.deleted","deal.lost","deal.reopened","deal.stage_changed","deal.updated","deal.won","integration.sync.completed","integration.sync.failed","integration.sync.started","lead.archived","lead.assigned","lead.converted","lead.created","lead.qualified","lead.restored","lead.updated","milestone.due","pdc.bounced","quote.accepted","quote.approved","quote.converted_to_order","quote.created","quote.created_from_rfq","quote.expired","quote.rejected","quote.revision_created","quote.sent","quote.signature_requested","quote.signed","quote.submitted_for_approval","quote.updated","quote.voided"]);
 type Canonical = (typeof EVENT_CONTRACTS)[KnownEventType]['canonical'];
 export const NexusEventType = z.enum(
   Object.values(EVENT_CONTRACTS).map((entry) => entry.canonical) as [Canonical, ...Canonical[]]

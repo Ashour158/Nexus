@@ -15,20 +15,27 @@
  * This job finds and repairs that drift. It is SAFE TO RE-RUN: it only touches
  * rows that violate the invariant, and it is a no-op once they are consistent.
  *
- *   node scripts/reconcile-deal-outcomes.mjs            # dry-run (default)
- *   node scripts/reconcile-deal-outcomes.mjs --apply    # perform the repair
+ *   node scripts/reconcile-deal-outcomes.mjs --tenant TENANT_ID            # dry-run (default)
+ *   node scripts/reconcile-deal-outcomes.mjs --tenant TENANT_ID --apply    # perform the repair
  *
- * Requires DATABASE_URL for the CRM database. Run inside the crm-service
+ * Requires CRM_DATABASE_URL (or DATABASE_URL) for the CRM database. Run inside the crm-service
  * container so it uses the same connection string as the app.
  */
-import { PrismaClient } from '@prisma/client';
+import { parseArgs } from 'node:util';
+import { PrismaClient } from '../node_modules/.prisma/crm-client/index.js';
 
-const APPLY = process.argv.includes('--apply');
-const prisma = new PrismaClient();
+const { values } = parseArgs({ options: { tenant: { type: 'string' }, apply: { type: 'boolean' } } });
+const tenantId = values.tenant?.trim();
+if (!tenantId) throw new Error('Specify one workspace with --tenant TENANT_ID');
+const url = process.env.CRM_DATABASE_URL || process.env.DATABASE_URL;
+if (!url) throw new Error('Set CRM_DATABASE_URL for the target CRM database');
+const APPLY = values.apply === true;
+const client = new PrismaClient({ datasources: { db: { url } } });
 
-async function main() {
+async function main(prisma) {
+  await prisma.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
   const terminalStages = await prisma.stage.findMany({
-    where: { OR: [{ isWon: true }, { isLost: true }] },
+    where: { tenantId, OR: [{ isWon: true, isLost: false }, { isLost: true, isWon: false }] },
     select: { id: true, name: true, isWon: true, isLost: true, tenantId: true },
   });
   if (terminalStages.length === 0) {
@@ -40,11 +47,16 @@ async function main() {
   // Violations: parked in a terminal stage but not canonically closed.
   const drifted = await prisma.deal.findMany({
     where: {
+      tenantId, deletedAt: null,
       stageId: { in: terminalStages.map((s) => s.id) },
-      OR: [{ status: { notIn: ['WON', 'LOST'] } }, { actualCloseDate: null }],
+      OR: [
+        { status: { notIn: ['WON', 'LOST'] } },
+        { actualCloseDate: null, status: 'WON', stage: { tenantId, isWon: true } },
+        { actualCloseDate: null, status: 'LOST', stage: { tenantId, isLost: true } },
+      ],
     },
     select: {
-      id: true, name: true, tenantId: true, stageId: true, status: true,
+      id: true, name: true, tenantId: true, version: true, stageId: true, status: true,
       actualCloseDate: true, probability: true, forecastCategory: true,
       amount: true, lostReason: true,
     },
@@ -52,7 +64,7 @@ async function main() {
 
   console.log(`${APPLY ? 'APPLY' : 'DRY-RUN'} — terminal stages: ${terminalStages.length}, drifted deals: ${drifted.length}\n`);
   if (drifted.length === 0) {
-    console.log('Invariant already holds. Nothing to do.');
+    console.log('No repairable rows. Conflicting terminal decisions require manual review.');
     return;
   }
 
@@ -73,7 +85,7 @@ async function main() {
     console.log(`  ${d.name}`);
     console.log(`     stage      : ${stage?.name} (${won ? 'WON' : 'LOST'})`);
     console.log(`     status     : ${d.status} -> ${next.status}`);
-    console.log(`     closeDate  : ${d.actualCloseDate ?? 'null'} -> ${APPLY ? '<now>' : '<now on apply>'}`);
+    console.log(`     closeDate  : ${d.actualCloseDate ?? 'null'} -> ${d.actualCloseDate ?? (APPLY ? '<now>' : '<now on apply>')}`);
     console.log(`     probability: ${d.probability} -> ${next.probability}`);
     console.log(`     forecastCat: ${d.forecastCategory} -> ${next.forecastCategory}`);
     console.log(`     amount     : ${d.amount}`);
@@ -81,14 +93,16 @@ async function main() {
     if (APPLY) {
       const data = {
         ...next,
-        actualCloseDate: new Date(),
+        actualCloseDate: d.actualCloseDate ?? new Date(),
         version: { increment: 1 },
       };
       if (!won && !d.lostReason) {
         data.lostReason = 'Reconciled from terminal stage';
         data.closeReason = 'Reconciled from terminal stage';
       }
-      await prisma.deal.update({ where: { id: d.id }, data });
+      // A later sales edit invalidates this run. Roll back the whole batch on conflict.
+      await prisma.deal.update({ where: { id: d.id, tenantId, deletedAt: null, status: d.status, stageId: d.stageId, version: d.version,
+        stage: { tenantId, isWon: won, isLost: !won } }, data });
     }
   }
 
@@ -101,10 +115,10 @@ async function main() {
       'events, so the read side matches. Verify before trusting revenue numbers.'
     );
   } else {
-    console.log('\nRe-run with --apply to perform the repair.');
+    console.log('\nRe-run for the same tenant with --apply to perform the repair.');
   }
 }
 
-main()
+client.$transaction(main, { timeout: 60_000 })
   .catch((e) => { console.error(e); process.exitCode = 1; })
-  .finally(() => prisma.$disconnect());
+  .finally(() => client.$disconnect());

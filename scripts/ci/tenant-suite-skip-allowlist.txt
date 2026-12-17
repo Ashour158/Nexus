@@ -9,4 +9,10 @@
 # stops being skipped fails the job as well, so the list cannot rot into a set of
 # exemptions nobody remembers granting.
 #
-# No entries: ticket-service's four suites all run when their databases are supplied.
+# Local/disposable QA PostgreSQL suites require a separate operator-supplied QA DB URL
+# outside the per-service tenant-suite harness.
+auth-service :: Setup concurrency on local QA PostgreSQL merges writes from independent API workers alongside a settings replacement
+crm-service :: sales dashboard HTTP snapshot on a QA database includes older authorized deals, isolates tenants and totals only open deals by currency
+crm-service :: sales lifecycle on an isolated QA database converts once across concurrent retries, retains EGP and records the actual loss
+planning-service :: forecast override API on an isolated PostgreSQL database keeps the next quarter commitment in January and distinguishes outages from empty results
+portal-service :: Portal decision history on disposable PostgreSQL records a pending receipt, prevents reversal and confirms once on retry

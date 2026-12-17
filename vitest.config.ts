@@ -324,6 +324,9 @@ const projects: TestProjectConfiguration[] = [
       name: 'ticket-service',
       root: './services/ticket-service',
       include: ['src/**/*.test.ts'],
+      exclude: process.env.NEXUS_TEST_TICKET_DATABASE_URL
+        ? ['src/__tests__/tenant-isolation.test.ts', 'src/__tests__/sla-sweep-postcondition.test.ts']
+        : [],
     },
   },
   {

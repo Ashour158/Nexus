@@ -248,7 +248,7 @@ async function convertLead(req: NextRequest, id: string) {
     leadId: id, contactId: lead.convertedToContactId, accountId: lead.convertedToAccountId, dealId: lead.convertedToDealId,
   }));
   const pipeline = state.pipelines.find(p => p.id === body.pipelineId && p.isActive);
-  const stage = pipeline?.stages.find(s => s.id === body.stageId && !s.isWon && !s.isLost);
+  const stage = pipeline?.stages.find(s => s.id === body.stageId && !('isWon' in s && s.isWon) && !('isLost' in s && s.isLost));
   if (body.createDeal && (!pipeline || !stage)) {
     return NextResponse.json(apiError('Select an open stage in an active pipeline.'), { status: 422 });
   }

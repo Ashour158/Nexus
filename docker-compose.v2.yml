@@ -162,6 +162,7 @@ services:
     container_name: nexus-v2-auth
     restart: always
     environment:
+      NEXUS_SIGNUP_PLAN_JSON: ${NEXUS_SIGNUP_PLAN_JSON:-}
       <<: *common-env
       PORT: '3000'
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_auth

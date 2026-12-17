@@ -1,3 +1,4 @@
+import { signupPlan } from './usage.service.js';
 import type { FastifyRequest } from 'fastify';
 import { provisionWorkspaceRecords } from '../lib/workspace-provisioning.js';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -305,6 +306,7 @@ export async function registerWorkspace(
   // the create would fail closed the day this table is forced. Binding the id is
   // not a marker that says "trust me" - it is a value this code is about to write,
   // and it is exactly what the policy compares.
+  const entitlement = signupPlan();
   const newTenantId = randomUUID();
   const user = await withBoundSettings(
     rawLookupClient(prisma),
@@ -314,6 +316,9 @@ export async function registerWorkspace(
       const tenant = await client.tenant.create({
         data: { id: newTenantId, slug, name: companyName },
       });
+      if (entitlement) {
+        await client.tenantEntitlement.create({ data: { tenantId: tenant.id, ...entitlement } });
+      }
       // Seed the full built-in role catalogue so the roles admin isn't empty.
       await client.role.createMany({
         data: Object.entries(ROLE_PERMISSIONS).map(([name, permissions]) => ({

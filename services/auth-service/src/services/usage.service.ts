@@ -12,6 +12,19 @@ export const commandInput = z.object({
   operation: z.enum(['reserve', 'release']),
 });
 type Plan = z.infer<typeof planInput>;
+// Optional operator-owned signup template. Without one, billing provisions
+// entitlements explicitly and metered actions stay closed until that happens.
+// Match the six enforced meters in scripts/prod/metering-preflight.sh.
+// The library also reserves two names that have no live reservation path.
+export const signupMetrics = usageMetrics.filter(metric => metric !== 'rollup_fields' && metric !== 'legal_entities');
+export function signupPlan(raw = process.env.NEXUS_SIGNUP_PLAN_JSON): Plan | null {
+  if (!raw?.trim()) return null;
+  const value = planInput.parse(JSON.parse(raw));
+  if (!value.enabled || signupMetrics.some(metric => !value.limits[metric])) {
+    throw new Error('Signup plan must be enabled and specify all usage metrics');
+  }
+  return value;
+}
 const slots = new Set(['custom_modules', 'legal_entities', 'rollup_fields', 'sandboxes']);
 const deny: UsageDecision = { allowed: false, warning: false, used: 0, limit: 0, replay: false };
 

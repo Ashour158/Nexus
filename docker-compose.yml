@@ -231,6 +231,7 @@ services:
     ports:
       - '127.0.0.1:3000:3000'
     environment:
+      NEXUS_SIGNUP_PLAN_JSON: ${NEXUS_SIGNUP_PLAN_JSON:-}
       CRM_SERVICE_URL: http://crm-service:3001
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}

@@ -37,7 +37,7 @@ async function request(req: NextRequest, url: string, body?: object) {
   const response = await fetch(url, {
     headers: { authorization, 'content-type': 'application/json' },
     method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
-    cache: 'no-store', signal: AbortSignal.timeout(8000),
+    cache: 'no-store', signal: AbortSignal.timeout(body ? 55000 : 8000),
   });
   if (!response.ok) throw new Error('Service unavailable or access denied');
   const result = await response.json();

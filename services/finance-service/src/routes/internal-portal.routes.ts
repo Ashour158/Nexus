@@ -36,7 +36,7 @@ import { createDiscountRequestsService } from '../services/discount-requests.ser
 import { balances } from '../services/withholding.service.js';
 import { createQuotesService } from '../services/quotes.service.js';
 import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
-import { enterTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
+import { currentInternalServiceToken, enterTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -310,8 +310,8 @@ export async function registerInternalPortalRoutes(
         if (!document?.contentBase64 || (document.renderData as { quoteVersion?: number } | null)?.quoteVersion !== binding.quoteVersion) {
           return notFound(reply, req.id, 'Sent package');
         }
-        const secret = process.env.INTERNAL_SERVICE_TOKEN;
-        if (!secret) return unauthorized(reply, req.id);
+        let secret: string;
+        try { secret = currentInternalServiceToken(); } catch { return unauthorized(reply, req.id); }
         const signature = createHmac('sha256', secret).update(JSON.stringify([
           'customer-quote-package-v1', tenantId, id, document.id, document.checksum, binding.quoteVersion,
           quote.contactId, quote.currency, quote.total.toString(), expiry.getTime(),

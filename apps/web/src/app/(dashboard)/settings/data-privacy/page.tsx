@@ -27,12 +27,12 @@ export default function DataPrivacyPage() {
   const [gdprEmail, eraseEmail] = useState('');
   const [reason, setReason] = useState('');
   const [confirmed, confirm] = useState(false);
-  const enabled = Boolean(token && tenant && allowed);
+  const enabled = Boolean(tenant && user && allowed);
 
   async function api<T,>(path: string, body?: unknown): Promise<T> {
     const response = await fetch('/api/auth/' + path, {
       method: body ? 'POST' : 'GET', cache: 'no-store',
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
     });
     const value = await response.json();
@@ -62,7 +62,7 @@ export default function DataPrivacyPage() {
   });
   const erase = useMutation({
     mutationFn: () => api<{ requestId: string }>('gdpr/erasure', { subjectEmail: gdprEmail, reason }),
-    onSuccess: row => { notify.success('Erasure requested', row.requestId); confirm(false); },
+    onSuccess: row => { notify.success('Erasure requested · ' + row.requestId); confirm(false); },
     onError: (error: Error) => notify.error('Request failed', error.message),
   });
 

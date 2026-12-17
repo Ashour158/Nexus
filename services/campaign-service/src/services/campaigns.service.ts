@@ -215,7 +215,7 @@ export function createCampaignsService(prisma: CampaignPrisma, producer: NexusPr
         if (!rows.length && from !== 'RUNNING') throw new NexusError('NO_RECIPIENTS','No eligible pending recipients.',422);
         let requested = 0;
         for (let offset = 0; offset < rows.length; offset += 100) {
-          const batch = await tx.outboxMessage.createMany({ data: rows.slice(offset, offset + 100), skipDuplicates: true });
+          const batch = await tx.outboxMessage.createMany({ data: rows.slice(offset, offset + 100).map(row => ({ ...row, tenantId })), skipDuplicates: true });
           requested += batch.count;
         }
         if (!requested) return { campaign: existing, requested: 0 };

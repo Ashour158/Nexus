@@ -1,3 +1,4 @@
+import { currentInternalServiceToken } from '../../../../../../../packages/service-utils/src/internal-service-token';
 import { NextRequest, NextResponse } from 'next/server';
 
 export async function GET(req: NextRequest) {
@@ -5,7 +6,8 @@ export async function GET(req: NextRequest) {
   const tenant = query.get('tenant') ?? '';
   const id = query.get('quote') ?? '';
   const grant = query.get('grant') ?? '';
-  const key = process.env.INTERNAL_SERVICE_TOKEN;
+  let key: string;
+  try { key = currentInternalServiceToken(); } catch { return new NextResponse('Download unavailable', { status: 503 }); }
   if (!key || ![tenant,id].every(value => /^[a-zA-Z0-9_-]{1,128}$/.test(value)) || !/^[a-zA-Z0-9_-]{43}$/.test(grant)) {
     return new NextResponse('Invalid download link', { status: 404 });
   }

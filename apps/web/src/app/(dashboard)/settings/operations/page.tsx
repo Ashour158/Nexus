@@ -12,7 +12,7 @@ type Job = {
   events: { userId: string; action: string; createdAt: string }[];
 };
 
-const done = new Set(['SYNCED','SENT','SUPPRESSED','COMPLETED','DELIVERED']);
+const done = new Set(['SYNCED','SENT','SUPPRESSED','COMPLETED','DELIVERED','EXPIRED']);
 export default function Operations() {
   const token = useAuthStore(s => s.accessToken);
   const tenant = useAuthStore(s => s.tenantId);
@@ -22,7 +22,7 @@ export default function Operations() {
   const { data: activation } = useOnboarding();
   async function read(body?: object) {
     const response = await fetch('/api/operations', {
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), 'Content-Type': 'application/json' },
       method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
     });
     const result = await response.json();

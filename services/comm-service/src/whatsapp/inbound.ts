@@ -51,7 +51,7 @@ export async function deliverChallenge(
     } else if (!resend && approval.status !== 'OFFERED') return false;
     if (approval.otpHash === otpHash) throw new Error('Retry challenge rotation');
     const claim = await tx.whatsAppQuoteApproval.updateMany({
-      where: { ...eligible, status: approval.status, otpHash: approval.otpHash },
+      where: { ...eligible, tenantId, status: approval.status, otpHash: approval.otpHash },
       data: { status: 'CHALLENGE', otpHash, otpExpiresAt: new Date(now.getTime() + 300000) },
     });
     if (!claim.count) return false;
@@ -67,13 +67,12 @@ export async function deliverChallenge(
     return true;
   });
   if (!claimed) return;
-  const where = { id, tenantId, status: 'SENDING' };
   try {
     const sent = await channel.sendMessage({ to: recipient, type: 'text',
       text: 'Reply with ' + otp + ' within five minutes to confirm this quote.' + (resend ? '' : ' Reply RESEND for one replacement code.') });
-    await db.whatsAppMessage.updateMany({ where, data: { status: 'SENT', externalId: sent.messageId } });
+    await db.whatsAppMessage.updateMany({ where: { id, tenantId, status: 'SENDING' }, data: { status: 'SENT', externalId: sent.messageId } });
   } catch (error) {
-    await db.whatsAppMessage.updateMany({ where, data: { status: 'FAILED' } });
+    await db.whatsAppMessage.updateMany({ where: { id, tenantId, status: 'SENDING' }, data: { status: 'FAILED' } });
     throw error;
   }
 }

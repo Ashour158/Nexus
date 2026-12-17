@@ -47,7 +47,14 @@ describeWithDb('public portal surfaces under row-level security', PORTAL_APP_URL
           !new URL(url).pathname.split('/').includes(`quote-${tenant}`)) {
         return new Response(null, { status: 404 });
       }
-      return Response.json({ success: true, data: { id: `quote-${tenant}` } });
+      if (url.endsWith('/decision')) {
+        const decision = JSON.parse(String(init?.body)).decision;
+        return Response.json({ success: true, data: { status: decision === 'accept' ? 'ACCEPTED' : 'REJECTED' } });
+      }
+      return Response.json({ success: true, data: {
+        id: `quote-${tenant}`, status: 'SENT', version: 1, currency: 'EGP', total: 100, subtotal: 100,
+        lineItems: [{ name: 'Renewal', quantity: 1, unitPrice: 100, total: 100 }],
+      } });
     });
     ctx = await buildPortalApp();
   });

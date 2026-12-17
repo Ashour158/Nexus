@@ -1,6 +1,7 @@
 'use client';
 
 import { QuoteHandoff, useQuoteActions } from '@/components/finance/QuoteHandoff';
+import { RecordTab } from '@/components/layout/record-tabs';
 import Link from 'next/link';
 import { useEffect, useState, type FormEvent, type JSX } from 'react';
 import { useParams, useRouter } from 'next/navigation';
@@ -105,7 +106,7 @@ export default function QuoteDetailPage(): JSX.Element {
       method: 'POST',
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     });
-    if (!res.ok) {
+    if (!res.ok || !res.headers.get('content-type')?.startsWith('application/pdf')) {
       notify.error('PDF download failed');
       return;
     }
@@ -127,8 +128,8 @@ export default function QuoteDetailPage(): JSX.Element {
     const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? window.location.origin;
     const link = `${appUrl}/portal/${token.token}`;
     setPortalLink(link);
-    await navigator.clipboard?.writeText(link).catch(() => undefined);
-    notify.success('Portal link copied');
+    const copied = await navigator.clipboard?.writeText(link).then(() => true, () => false);
+    notify.success(copied ? 'Portal link copied' : 'Select the portal link below to copy it');
     return link;
   }
 
@@ -137,11 +138,7 @@ export default function QuoteDetailPage(): JSX.Element {
     convertQuoteToOrder.mutate(
       quote.id,
       {
-        onSuccess: () => {
-          notify.success('Converted to order');
-          router.push(`/accounts/${quote.accountId}`);
-        },
-        onError: (err) => notify.error('Conversion failed', err.message),
+        onSuccess: (order) => router.push(`/orders/${order.id}`),
       }
     );
   }
@@ -225,12 +222,13 @@ export default function QuoteDetailPage(): JSX.Element {
     });
   }
 
+  const canEdit = hasPermission('quotes:update');
   const canSend = actions.allowed.includes('SEND_TO_CUSTOMER') && hasPermission('quotes:send');
-  const canVoid =
-    quote.status !== 'VOID' &&
-    quote.status !== 'CONVERTED' &&
-    quote.status !== 'ACCEPTED';
-  const canConvert = actions.allowed.includes('CONVERT_TO_ORDER') && hasPermission('quotes:update');
+  const canVoid = canEdit && ['DRAFT', 'SENT', 'VIEWED'].includes(quote.status);
+  const canConvert = canEdit && actions.allowed.includes('CONVERT_TO_ORDER');
+  const customerVisible = ['SENT', 'VIEWED', 'ACCEPTED', 'CONVERTED'].includes(quote.status);
+  const canShare = customerVisible && hasPermission('settings:update');
+  const canMessage = customerVisible && hasPermission('contacts:update');
 
   return (
     <main className="space-y-6 px-6 py-6">
@@ -243,7 +241,8 @@ export default function QuoteDetailPage(): JSX.Element {
             <span> / </span>
             <span className="font-mono text-xs">{quote.quoteNumber}</span>
           </div>
-          <h1 className="mt-1 text-2xl font-bold text-on-surface">{quote.name}</h1>
+          <RecordTab title={quote.name} />
+          <h1 className="mt-1 text-2xl font-semibold text-on-surface">{quote.name}</h1>
           <p className="text-sm text-on-surface-variant">
             Status: <strong>{quote.status}</strong> · v{quote.version} ·{' '}
             {quote.currency}
@@ -277,15 +276,15 @@ export default function QuoteDetailPage(): JSX.Element {
               {convertQuoteToOrder.isPending ? 'Converting...' : 'Convert to order'}
             </Button>
           )}
-          <Button type="button" variant="secondary" onClick={onDuplicate}>
+          {hasPermission('quotes:create') && (<Button type="button" variant="secondary" onClick={onDuplicate}>
             Duplicate
-          </Button>
-          <Button type="button" variant="secondary" onClick={() => void downloadPdf()}>
+          </Button>)}
+          {hasPermission('documents:read') && <Button type="button" variant="secondary" onClick={() => void downloadPdf()}>
             Download PDF
-          </Button>
-          <Button type="button" variant="secondary" onClick={() => void sharePortalLink()}>
+          </Button>}
+          {canShare && (<Button type="button" variant="secondary" onClick={() => void sharePortalLink().catch(() => notify.error('Could not generate a portal link'))}>
             Share Portal Link
-          </Button>
+          </Button>)}
           {canVoid ? (
             <Button
               type="button"
@@ -347,16 +346,16 @@ export default function QuoteDetailPage(): JSX.Element {
       <PaymentSchedulePanel key={quote.id} source="quotes" document={quote} />
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <WhatsAppQuotePanel
+        {canMessage && (<WhatsAppQuotePanel
           quoteId={quote.id}
           quoteNumber={quote.quoteNumber}
           quoteName={quote.name}
           total={total}
           totalExact={quote.total}
           currency={quote.currency}
-          portalUrl={portalLink || undefined}
-          onGeneratePortalLink={sharePortalLink}
-        />
+          portalUrl={canShare && portalLink || undefined}
+          onGeneratePortalLink={canShare ? sharePortalLink : undefined}
+        />)}
         <LiveMarginPreviewCard
           accountId={quote.accountId}
           currency={quote.currency}
@@ -439,7 +438,7 @@ export default function QuoteDetailPage(): JSX.Element {
           <p className="mt-1 text-xs text-on-surface-variant">
             Send the latest rendered quote document for signature and track the envelope state.
           </p>
-          <div className="mt-3 grid gap-3">
+          {hasPermission('quotes:send') && (<div className="mt-3 grid gap-3">
             <Input placeholder="Signer name" value={signerName} onChange={(e) => setSignerName(e.target.value)} />
             <Input placeholder="Signer email" type="email" value={signerEmail} onChange={(e) => setSignerEmail(e.target.value)} />
             <Button
@@ -459,7 +458,7 @@ export default function QuoteDetailPage(): JSX.Element {
             >
               Send for signature
             </Button>
-          </div>
+          </div>)}
         </div>
 
         <div className="rounded-lg border border-outline-variant bg-surface p-4">
@@ -528,7 +527,7 @@ export default function QuoteDetailPage(): JSX.Element {
           </div>
         </div>
 
-        <form onSubmit={onSubmitDiscountRequest} className="rounded-lg border border-outline-variant bg-surface p-4">
+        {canEdit && (<form onSubmit={onSubmitDiscountRequest} className="rounded-lg border border-outline-variant bg-surface p-4">
           <h2 className="text-sm font-semibold text-on-surface">Create DRQ</h2>
           <div className="mt-2 rounded-md border border-outline-variant bg-surface-container-low p-3 text-xs text-on-surface-variant">
             {latestRevision?.id ? (
@@ -597,7 +596,7 @@ export default function QuoteDetailPage(): JSX.Element {
               Submit DRQ
             </Button>
           </div>
-        </form>
+        </form>)}
       </section>
 
       <section className="rounded-lg border border-outline-variant bg-surface">

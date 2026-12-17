@@ -626,7 +626,7 @@ export function createQuotesService(
         return existing;
       }
       const updated = await prisma.quote.update({
-        where: { id },
+        where: { id, tenantId, version: existing.version, status: 'SENT' },
         data: {
           status: 'VIEWED',
           viewedAt: new Date(),
@@ -637,13 +637,16 @@ export function createQuotesService(
       return updated;
     },
 
-    async acceptQuote(tenantId: string, id: string): Promise<Quote> {
+    async acceptQuote(tenantId: string, id: string, expectedVersion?: number): Promise<Quote> {
       const existing = await loadOrThrow(tenantId, id);
       assertInStatus(existing, ['SENT', 'VIEWED'], 'accept');
+      if (expectedVersion !== undefined && existing.version !== expectedVersion) {
+        throw new ConflictError('Quote', 'version');
+      }
 
       const now = new Date();
       const updated = await prisma.quote.update({
-        where: { id },
+        where: { id, tenantId, version: existing.version, status: existing.status },
         data: {
           status: 'ACCEPTED',
           acceptedAt: now,
@@ -658,14 +661,18 @@ export function createQuotesService(
     async rejectQuote(
       tenantId: string,
       id: string,
-      reason: string
+      reason: string,
+      expectedVersion?: number
     ): Promise<Quote> {
       const existing = await loadOrThrow(tenantId, id);
       assertInStatus(existing, ['SENT', 'VIEWED'], 'reject');
+      if (expectedVersion !== undefined && existing.version !== expectedVersion) {
+        throw new ConflictError('Quote', 'version');
+      }
 
       const now = new Date();
       const updated = await prisma.quote.update({
-        where: { id },
+        where: { id, tenantId, version: existing.version, status: existing.status },
         data: {
           status: 'REJECTED',
           rejectedAt: now,
@@ -757,7 +764,7 @@ export function createQuotesService(
 
       const now = new Date();
       const updated = await prisma.quote.update({
-        where: { id },
+        where: { id, tenantId, version: existing.version, status: existing.status },
         data: {
           status: 'VOID',
           voidedAt: now,

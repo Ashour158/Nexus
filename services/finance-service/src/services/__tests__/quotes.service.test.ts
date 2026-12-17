@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi, afterEach } from 'vitest';
 import { Prisma } from '../../../../../node_modules/.prisma/finance-client/index.js';
-import { BusinessRuleError } from '@nexus/service-utils';
+import { BusinessRuleError, ConflictError } from '@nexus/service-utils';
 import { createQuotesService } from '../quotes.service.js';
 
 const TENANT = 'tenant_1';
@@ -100,6 +100,15 @@ describe('sendQuote', () => {
   });
 });
 
+it('guards the viewed transition so opening an older link cannot undo a response', async () => {
+  const prisma = makePrisma();
+  const service = createQuotesService(prisma as never, makeProducer() as never);
+  await service.markQuoteViewed(TENANT, 'sent');
+  expect(prisma.quote.update).toHaveBeenCalledWith(expect.objectContaining({
+    where: { id: 'sent', tenantId: TENANT, version: 1, status: 'SENT' },
+  }));
+});
+
 describe('acceptQuote', () => {
   let svc: ReturnType<typeof createQuotesService>;
 
@@ -109,6 +118,18 @@ describe('acceptQuote', () => {
 
   it('throws BusinessRuleError when status is not SENT', async () => {
     await expect(svc.acceptQuote(TENANT, 'q1')).rejects.toBeInstanceOf(BusinessRuleError);
+  });
+
+  it('rejects stale portal decisions and guards the final write against a concurrent response', async () => {
+    const prisma = makePrisma();
+    const service = createQuotesService(prisma as never, makeProducer() as never);
+    await expect(service.acceptQuote(TENANT, 'sent', 2)).rejects.toBeInstanceOf(ConflictError);
+    await expect(service.rejectQuote(TENANT, 'sent', 'Declined', 2)).rejects.toBeInstanceOf(ConflictError);
+    expect(prisma.quote.update).not.toHaveBeenCalled();
+    await service.acceptQuote(TENANT, 'sent', 1);
+    expect(prisma.quote.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'sent', tenantId: TENANT, version: 1, status: 'SENT' },
+    }));
   });
 
   it('sets acceptedAt, changes status to ACCEPTED', async () => {

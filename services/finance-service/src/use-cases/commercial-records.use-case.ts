@@ -186,6 +186,7 @@ type CpqTransitionCommand = {
 };
 
 type CpqTransitionMeta = {
+  expectedQuoteVersion?: number;
   approvedQuoteVersion?: number;
   idempotencyKey?: string;
   correlationId?: string;
@@ -2205,7 +2206,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           idempotencyKey: meta.idempotencyKey ?? ctx.audit.requestId,
           payload: { now: ctx.now },
         });
-        const quote = await quotes.acceptQuote(actor(ctx).tenantId, id);
+        const quote = await quotes.acceptQuote(actor(ctx).tenantId, id, meta.expectedQuoteVersion);
         await emitCommercialEvent(ctx, {
           type: 'quote.accepted',
           aggregateType: 'quote',
@@ -2247,7 +2248,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           idempotencyKey: meta.idempotencyKey ?? ctx.audit.requestId,
           payload: { now: ctx.now, rejectionReason: reason, customerRejection: true },
         });
-        const quote = await quotes.rejectQuote(actor(ctx).tenantId, id, reason);
+        const quote = await quotes.rejectQuote(actor(ctx).tenantId, id, reason, meta.expectedQuoteVersion);
         await emitCommercialEvent(ctx, {
           type: 'quote.rejected',
           aggregateType: 'quote',

@@ -1,6 +1,7 @@
 'use client';
 
 import { Decimal } from 'decimal.js';
+import { RecordTab } from '@/components/layout/record-tabs';
 import { useState } from 'react';
 import Link from 'next/link';
 import { useConfirm } from '@/hooks/use-confirm';
@@ -122,6 +123,7 @@ export default function InvoiceDetailPage() {
             <span className="font-mono text-xs">{invoice.invoiceNumber}</span>
           </div>
 
+          <RecordTab title={inv.invoiceNumber} />
           <h1 className="mt-1 text-2xl font-semibold text-on-surface">
             {inv.invoiceNumber}
           </h1>

@@ -129,7 +129,7 @@ export default function QuotesPage(): JSX.Element {
         eyebrow="Commercial"
         icon={FileSignature}
         title="Quotes"
-        description="The finance quote lifecycle — approve, send, duplicate, and void priced offers."
+        description="Review pricing, approvals and delivery status."
         badges={
           view === 'archived' ? (
             <span className="rounded-lg bg-surface-container-high px-3 py-2 text-xs font-semibold text-on-surface-variant">
@@ -287,7 +287,7 @@ export default function QuotesPage(): JSX.Element {
                   <td className="px-3 py-2">
                     <div className="flex justify-end gap-1">
                       {view === 'archived' ? (
-                        <Button type="button" variant="secondary" onClick={() => restoreQuote.mutate(q.id)} isLoading={restoreQuote.isPending}>
+                        hasPermission('quotes:update') && <Button type="button" variant="secondary" onClick={() => restoreQuote.mutate(q.id)} isLoading={restoreQuote.isPending}>
                           Restore
                         </Button>
                       ) : (
@@ -295,10 +295,10 @@ export default function QuotesPage(): JSX.Element {
                           {['DRAFT','APPROVED','PENDING_APPROVAL'].includes(q.status) && (
                             <Link className="self-center px-2 text-primary underline" href={'/quotes/' + q.id}>Review next step</Link>
                           )}
-                          <Button type="button" variant="secondary" onClick={() => duplicateQuote.mutate(q.id)}>
+                          {hasPermission('quotes:create') && <Button type="button" variant="secondary" onClick={() => duplicateQuote.mutate(q.id)}>
                             Duplicate
-                          </Button>
-                          <Button
+                          </Button>}
+                          {hasPermission('quotes:update') && ['DRAFT', 'SENT', 'VIEWED'].includes(q.status) && <Button
                             type="button"
                             variant="destructive"
                             onClick={async () => {
@@ -307,7 +307,7 @@ export default function QuotesPage(): JSX.Element {
                             }}
                           >
                             Void
-                          </Button>
+                          </Button>}
                         </>
                       )}
                     </div>

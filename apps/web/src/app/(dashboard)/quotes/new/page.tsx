@@ -263,9 +263,9 @@ export default function NewQuotePage(): JSX.Element {
   }
 
   return (
-    <main className="space-y-6 px-6 py-6">
-      <header>
-        <h1 className="text-2xl font-bold text-on-surface">New quote</h1>
+    <main className="space-y-3">
+      <header className="crm-header">
+        <h1 className="text-2xl font-semibold text-on-surface">New quote</h1>
         <p className="text-sm text-on-surface-variant">
           Four-step builder: customer, products, CPQ pricing, then review and create.
         </p>

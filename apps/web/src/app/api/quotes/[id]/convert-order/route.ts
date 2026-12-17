@@ -9,7 +9,7 @@ import {
   recordDevContactCommercialEvent,
 } from '@/lib/server/dev-preview-data';
 
-const FINANCE_SERVICE_URL = process.env.FINANCE_SERVICE_URL || 'http://localhost:3002';
+const FINANCE_SERVICE_URL = process.env.FINANCE_SERVICE_URL || (process.env.NODE_ENV === 'development' ? 'http://localhost:3002' : 'http://finance-service:3002');
 
 export async function POST(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
   const params = await pendingParams;
@@ -19,8 +19,8 @@ export async function POST(req: NextRequest, { params: pendingParams }: { params
     const state = getDevPreviewState();
     const quote = state.quotes.find((item) => item.id === params.id);
     if (!quote) return NextResponse.json(apiError('Quote not found', 'NOT_FOUND'), { status: 404 });
-    if (!['APPROVED', 'ACCEPTED'].includes(String(quote.status))) {
-      return NextResponse.json(apiError('Only approved or accepted quotes can convert to orders', 'BUSINESS_RULE'), { status: 422 });
+    if (quote.status !== 'ACCEPTED') {
+      return NextResponse.json(apiError('Only accepted quotes can convert to orders', 'BUSINESS_RULE'), { status: 422 });
     }
     const openEnvelope = state.quoteESignEnvelopes.find((item) => item.quoteId === quote.id && ['SENT', 'VIEWED'].includes(String(item.status)));
     if (openEnvelope) return NextResponse.json(apiError('Complete or void the open e-sign envelope before order conversion', 'BUSINESS_RULE'), { status: 422 });
@@ -38,6 +38,9 @@ export async function POST(req: NextRequest, { params: pendingParams }: { params
       name: `Order from ${quote.quoteNumber}`,
       status: 'CONFIRMED',
       currency: quote.currency,
+      subtotal: quote.subtotal,
+      taxAmount: quote.taxAmount,
+      discountAmount: quote.discountAmount,
       total: quote.total,
       orderedAt: now,
       lineItems,

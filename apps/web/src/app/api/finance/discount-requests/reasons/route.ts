@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { DEV_PREVIEW_ENABLED, apiError, apiSuccess } from '@/lib/server/dev-preview-data';
 
-const FINANCE_SERVICE_URL = process.env.FINANCE_SERVICE_URL || 'http://localhost:3002';
+const FINANCE_SERVICE_URL = process.env.FINANCE_SERVICE_URL || (process.env.NODE_ENV === 'development' ? 'http://localhost:3002' : 'http://finance-service:3002');
 
 const REASONS = [
   { code: 'COMPETITIVE_MATCH', label: 'Competitive match' },

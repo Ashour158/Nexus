@@ -1,7 +1,9 @@
 # Nexus CRM release review
-17 December 2026 · Local candidate on `codex/crm-phases-10-15`
+17 December 2026 · Release candidate on `codex/crm-phases-10-15`
 
 **Decision — keep production rollout on hold.** All 38 recommendations from the review of `266ed13f` have implementation work in this candidate. The grouping below is for tracking. A commit identifies the implementation and does not imply customer or provider sign-off.
+
+[Review tracker with all 38 findings](Nexus-Phases-10-15.csv) · [Dependency triage with scanner references](security/Nexus-Dependency-Triage.csv)
 
 ## What the local checks establish
 

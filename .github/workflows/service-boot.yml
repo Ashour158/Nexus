@@ -163,8 +163,8 @@ jobs:
           # service problem. If this cannot create the database, the job stops here with
           # psql's error.
           if [ "$svc" = "analytics-service" ]; then
-            echo "$svc uses ClickHouse/Redis/Kafka (no Postgres database); starting Redis + Kafka + $svc"
-            "${compose[@]}" up -d --no-deps redis zookeeper kafka
+            echo "$svc uses ClickHouse/Redis/Kafka (no Postgres database); starting ClickHouse + Redis + Kafka + $svc"
+            "${compose[@]}" up -d --no-deps clickhouse redis zookeeper kafka
             "${compose[@]}" up -d --no-deps --no-build "$svc"
             exit 0
           fi

@@ -43,6 +43,10 @@ export function breakingChanges(base, head) {
         }
         continue;
       }
+      if (key === 'enum' && Array.isArray(a) && Array.isArray(b)) {
+        if (!a.every((v) => b.includes(v))) fail('enum values removed');
+        continue;
+      }
       if (key === 'required' && Array.isArray(a ?? b)) {
         if (!isDeepStrictEqual([...(a ?? [])].sort(), [...(b ?? [])].sort())) fail('required fields changed');
         continue;

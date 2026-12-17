@@ -234,7 +234,7 @@ jobs:
                      | select(.status == "skipped" or .status == "pending" or .status == "todo")
                      | "\($svc) :: \(.fullName)"' "$out" | sort -u)"
           allowed="$(grep -v '^[[:space:]]*#' scripts/ci/tenant-suite-skip-allowlist.txt \
-                     | grep -v '^[[:space:]]*$' | sort -u || true)"
+                     | grep -F "${svc} :: " | grep -v '^[[:space:]]*$' | sort -u || true)"
 
           unexpected="$(comm -23 <(printf '%s\n' "$skipped" | sed '/^$/d') <(printf '%s\n' "$allowed" | sed '/^$/d') || true)"
           stale="$(comm -13 <(printf '%s\n' "$skipped" | sed '/^$/d') <(printf '%s\n' "$allowed" | sed '/^$/d') || true)"

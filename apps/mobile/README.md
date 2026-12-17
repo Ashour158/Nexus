@@ -4,6 +4,10 @@ An Expo app for field reps and approvers. Install the workspace dependencies wit
 
 Build with a provisioned Android or iOS development client for device QA. Only local development builds can use HTTP loopback, including 10.0.2.2 on the Android emulator. Device builds require a reachable HTTPS server. The package and bundle IDs in app.json are development choices. Confirm signing identities before distribution.
 
+## Workspace setup
+
+Run the mobile commands from the repository root with `pnpm --filter @nexus/mobile`. The package delegates Expo commands to `apps/mobile/native`. Its separate frozen pnpm lockfile keeps Expo and React 19 independent of the web app's React 18 dependencies. The root install sets up both workspaces. If lifecycle scripts were disabled, run `pnpm --dir apps/mobile/native install --frozen-lockfile --ignore-scripts` before building. The native lockfile is included in security scanning. Use the native directory for Expo signing tools and native dependency changes.
+
 ## Device acceptance
 
 1. Sign in with a test user, select a workspace and complete MFA if required. Verify access across a token refresh. Confirm a disabled user cannot sync.

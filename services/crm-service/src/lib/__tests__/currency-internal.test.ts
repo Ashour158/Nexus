@@ -56,6 +56,8 @@ describe('rates come from the internal surface', () => {
     const converted = await rates.convertToBase('tenant-1', 1000, 'EUR');
 
     expect(converted.baseAmount).toBe(875);
+    const missing = await rates.convertToBase('tenant-1', 900, 'JPY');
+    expect(missing).toMatchObject({ resolved: false, baseCurrency: 'USD', baseAmount: 0 });
     expect(seen.some((line) => line.includes('/api/v1/internal/rates/currencies'))).toBe(true);
     expect(seen.every((line) => line.includes('svc=mesh-secret'))).toBe(true);
   });

@@ -1,14 +1,16 @@
+import { writablePeriod } from '../lib/forecast-period.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { createForecastsService } from '../services/forecasts.service.js';
 
+const amount = z.union([z.string().regex(/^\d{1,16}(?:\.\d{1,2})?$/), z.number().finite().nonnegative().max(Number.MAX_SAFE_INTEGER)]);
 const ForecastBody = z.object({
   period: z.string().min(1),
-  commitAmount: z.union([z.string(), z.number()]),
-  bestCaseAmount: z.union([z.string(), z.number()]),
-  pipelineAmount: z.union([z.string(), z.number()]),
-  commentary: z.string().optional(),
+  commitAmount: amount,
+  bestCaseAmount: amount,
+  pipelineAmount: amount,
+  commentary: z.string().trim().max(4000).nullish().transform(value => value || undefined),
 });
 const ReviewBody = z.object({
   adjustedCommit: z.union([z.string(), z.number()]).optional(),
@@ -20,17 +22,23 @@ export async function registerForecastsRoutes(
   app: FastifyInstance,
   forecasts: ReturnType<typeof createForecastsService>
 ): Promise<void> {
-  app.get('/api/v1/forecasts', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
-    const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
+  app.get('/api/v1/forecasts', { preHandler: requirePermission(PERMISSIONS.DEALS.READ) }, async (request, reply) => {
+    const { tenantId, sub } = (request as unknown as { user: { tenantId: string; sub: string } }).user;
     const query = z.object({ period: z.string().optional(), ownerId: z.string().optional() }).parse(request.query);
-    return reply.send({ success: true, data: await forecasts.listSubmissions(tenantId, query.period, query.ownerId) });
+    return reply.send({ success: true, data: await forecasts.listSubmissions(tenantId, query.period, sub) });
   });
 
-  app.post('/api/v1/forecasts', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
+  app.post('/api/v1/forecasts', { preHandler: requirePermission(PERMISSIONS.DEALS.UPDATE) }, async (request, reply) => {
     const user = (request as unknown as { user: { tenantId: string; sub: string } }).user;
     const body = ForecastBody.parse(request.body);
-    const data = await forecasts.submitForecast(user.tenantId, user.sub, body.period, body);
-    return reply.code(201).send({ success: true, data });
+    if (!writablePeriod(body.period)) return reply.code(409).send({ success: false, error: 'Choose a dated, open period' });
+    try {
+      const data = await forecasts.submitForecast(user.tenantId, user.sub, body.period, body);
+      return reply.code(201).send({ success: true, data });
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'P2002') throw err;
+      return reply.code(409).send({ success: false, error: 'Your original forecast is locked. Ask your manager to record an override.' });
+    }
   });
 
   app.get('/api/v1/forecasts/rollup', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {

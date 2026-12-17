@@ -48,7 +48,8 @@ export async function registerCommissionRoutes(app: FastifyInstance, commission:
           name: z.string().min(1),
           description: z.string().optional(),
           isActive: z.boolean().optional(),
-          basis: z.enum(['REVENUE', 'MARGIN']).optional(),
+          basis: z.enum(['REVENUE', 'MARGIN', 'CASH']).optional(),
+          settlementPercent: z.number().int().min(1).max(100).optional(),
           effectiveFrom: z.string().datetime().optional(),
           effectiveTo: z.string().datetime().optional(),
           rules: z.array(ruleSchema).optional(),
@@ -68,7 +69,8 @@ export async function registerCommissionRoutes(app: FastifyInstance, commission:
           name: z.string().min(1).optional(),
           description: z.string().optional(),
           isActive: z.boolean().optional(),
-          basis: z.enum(['REVENUE', 'MARGIN']).optional(),
+          basis: z.enum(['REVENUE', 'MARGIN', 'CASH']).optional(),
+          settlementPercent: z.number().int().min(1).max(100).optional(),
           effectiveFrom: z.string().datetime().nullable().optional(),
           effectiveTo: z.string().datetime().nullable().optional(),
         })
@@ -129,6 +131,17 @@ export async function registerCommissionRoutes(app: FastifyInstance, commission:
         })
         .parse(request.query);
       return reply.send({ success: true, data: await commission.listStatements(tenantOf(request), q) });
+    },
+  );
+
+  app.post(
+    '/api/v1/commission/statements/:id/reconcile',
+    { preHandler: requirePermission(PERMISSIONS.COMMISSION.APPROVE) },
+    async (request, reply) => {
+      const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
+      const updated = await commission.refreshStatement(tenantOf(request), id);
+      if (!updated) return reply.code(404).send({ success: false, error: 'Statement not found' });
+      return reply.send({ success: true, data: updated });
     },
   );
 

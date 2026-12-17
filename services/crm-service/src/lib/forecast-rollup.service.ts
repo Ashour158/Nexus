@@ -6,7 +6,12 @@
 // is pure/synchronous given already-loaded deals + a base-currency amount map;
 // currency conversion + I/O happen in the route.
 
+import { Prisma } from '../../../../node_modules/.prisma/crm-client/index.js';
 import { createHttpClient } from '@nexus/service-utils';
+
+export function addAmounts(...values: number[]) {
+  return values.reduce((sum, value) => sum.plus(String(value)), new Prisma.Decimal(0)).toNumber();
+}
 
 /** A single deal's fields needed for forecasting (subset of Prisma Deal). */
 export interface ForecastDeal {
@@ -80,7 +85,7 @@ export function foldDeal(b: RepBuckets, deal: ForecastDeal, baseAmount: number):
   const amt = Number.isFinite(baseAmount) ? baseAmount : 0;
   const status = String(deal.status);
   if (status === 'WON') {
-    b.closed += amt;
+    b.closed = addAmounts(b.closed, amt);
     return;
   }
   if (status === 'LOST') {
@@ -90,34 +95,34 @@ export function foldDeal(b: RepBuckets, deal: ForecastDeal, baseAmount: number):
   // Open (OPEN | DORMANT): bucket by the deal's forecast category.
   const cat = String(deal.forecastCategory);
   if (cat === 'OMITTED') {
-    b.omitted += amt;
+    b.omitted = addAmounts(b.omitted, amt);
     return;
   }
   if (cat === 'CLOSED') {
     // Category says closed but status is still open — treat as realized.
-    b.closed += amt;
+    b.closed = addAmounts(b.closed, amt);
     return;
   }
-  if (cat === 'COMMIT') b.commit += amt;
-  else if (cat === 'BEST_CASE') b.bestCase += amt;
-  else b.pipeline += amt; // PIPELINE (and any unknown) → pipeline
+  if (cat === 'COMMIT') b.commit = addAmounts(b.commit, amt);
+  else if (cat === 'BEST_CASE') b.bestCase = addAmounts(b.bestCase, amt);
+  else b.pipeline = addAmounts(b.pipeline, amt); // PIPELINE (and any unknown) → pipeline
 
   // Weighted + AI-weighted apply to the OPEN, non-omitted pipeline only.
   const prob = effectiveProbability(deal) / 100;
-  b.weighted += amt * prob;
+  b.weighted = addAmounts(b.weighted, new Prisma.Decimal(amt).mul(prob).toNumber());
   const ai = typeof deal.aiWinProbability === 'number' && Number.isFinite(deal.aiWinProbability)
     ? Math.max(0, Math.min(1, deal.aiWinProbability))
     : null;
   if (ai !== null) b.aiScoredCount += 1;
-  b.aiWeighted += amt * (ai ?? prob);
+  b.aiWeighted = addAmounts(b.aiWeighted, new Prisma.Decimal(amt).mul(ai ?? prob).toNumber());
   b.openDealCount += 1;
 }
 
 /** Finalize a rep's containment view + back-compat fields. */
 export function finalizeRep(ownerId: string, ownerName: string, b: RepBuckets): RepForecastRow {
   const commitTotal = b.commit;
-  const bestCaseTotal = b.commit + b.bestCase;
-  const pipelineTotal = b.commit + b.bestCase + b.pipeline;
+  const bestCaseTotal = addAmounts(b.commit, b.bestCase);
+  const pipelineTotal = addAmounts(b.commit, b.bestCase, b.pipeline);
   return {
     ownerId,
     ownerName,

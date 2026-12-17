@@ -7,6 +7,7 @@ export function usePipelineSummary(pipelineId?: string) {
     queryFn: () =>
       apiClients.analytics.get<{
         totalDeals: number;
+        baseCurrency?: string | null; fxAsOf?: string | null; excludedCount?: number;
         totalValue: number;
         avgDealSize: number;
         avgDaysInPipeline: number;
@@ -36,6 +37,7 @@ export function useRevenueSummary(year: number, quarter?: number) {
     queryKey: ['analytics', 'revenue', 'summary', year, quarter ?? 'all'],
     queryFn: () =>
       apiClients.analytics.get<{
+        baseCurrency?: string | null; fxAsOf?: string | null; excludedCount?: number; missingCurrencies?: string[];
         totalRevenue: number;
         wonAmount: number;
         wonDeals: number;
@@ -97,6 +99,9 @@ export function useForecast() {
     queryKey: ['analytics', 'forecast', 'weighted-pipeline'],
     queryFn: () =>
       apiClients.analytics.get<{
+        baseCurrency?: string | null;
+        fxAsOf?: string | null;
+        excludedCount?: number;
         weightedPipeline: string;
         totalPipeline: string;
         winRatePct: number;

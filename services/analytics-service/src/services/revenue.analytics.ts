@@ -1,3 +1,4 @@
+import { reportFx } from './report-fx.js';
 import type { ClickHouseClient } from '@clickhouse/client';
 
 /**
@@ -31,6 +32,7 @@ export function createRevenueAnalyticsService(client: ClickHouseClient) {
       tenantId: string,
       period: { year: number; quarter?: number }
     ): Promise<{
+      baseCurrency: string | null; fxAsOf: string | null; excludedCount: number; missingCurrencies: string[];
       totalRevenue: number;
       wonAmount: number;
       wonDeals: number;
@@ -40,10 +42,13 @@ export function createRevenueAnalyticsService(client: ClickHouseClient) {
       avgSalePrice: number;
     }> {
       const { from, toExclusive } = periodRange(period.year, period.quarter);
+      const fx = await reportFx(tenantId);
       const res = await client.query({
         query: `
           SELECT
-            sumIf(if(base_amount != 0, base_amount, amount), event_type = 'deal.won') AS totalRevenue,
+            sumIf(${fx.amount()}, event_type = 'deal.won') AS totalRevenue,
+            countIf(event_type = 'deal.won' AND isNull(${fx.amount()})) AS excludedCount,
+            groupUniqArrayIf(currency, event_type = 'deal.won' AND isNull(${fx.amount()})) AS missingCurrencies,
             countIf(event_type = 'deal.won') AS wonDeals,
             countIf(event_type = 'deal.lost') AS lostDeals
           FROM deal_events
@@ -52,7 +57,7 @@ export function createRevenueAnalyticsService(client: ClickHouseClient) {
             AND occurred_at < parseDateTime64BestEffort({toExclusive:String})
         `,
         format: 'JSONEachRow',
-        query_params: { tenantId, from, toExclusive },
+        query_params: { tenantId, from, toExclusive, ...fx.params },
       });
       const row = ((await res.json()) as Array<Record<string, string | number>>)[0] ?? {};
       const wonDeals = Number(row.wonDeals ?? 0);
@@ -61,26 +66,31 @@ export function createRevenueAnalyticsService(client: ClickHouseClient) {
       const totalClosed = wonDeals + lostDeals;
       const winRatePct = totalClosed > 0 ? (wonDeals / totalClosed) * 100 : 0;
       return {
+        ...fx.metadata, excludedCount: Number(row.excludedCount ?? 0),
+        missingCurrencies: Array.isArray(row.missingCurrencies) ? row.missingCurrencies : [],
         totalRevenue,
         wonAmount: totalRevenue,
         wonDeals,
         lostDeals,
         winRate: winRatePct,
         winRatePct,
-        avgSalePrice: wonDeals > 0 ? totalRevenue / wonDeals : 0,
+        avgSalePrice: totalRevenue / Math.max(1, wonDeals - Number(row.excludedCount ?? 0)),
       };
     },
 
     async getRevenueByRep(
       tenantId: string,
       period: { year: number; quarter?: number }
-    ): Promise<Array<{ ownerId: string; totalRevenue: number; wonDeals: number; winRate: number }>> {
+    ): Promise<Array<{ baseCurrency: string | null; fxAsOf: string | null; excludedCount: number; missingCurrencies: string[]; ownerId: string; totalRevenue: number; wonDeals: number; winRate: number }>> {
       const { from, toExclusive } = periodRange(period.year, period.quarter);
+      const fx = await reportFx(tenantId);
       const res = await client.query({
         query: `
           SELECT
             owner_id AS ownerId,
-            sumIf(if(base_amount != 0, base_amount, amount), event_type = 'deal.won') AS totalRevenue,
+            sumIf(${fx.amount()}, event_type = 'deal.won') AS totalRevenue,
+            countIf(event_type = 'deal.won' AND isNull(${fx.amount()})) AS excludedCount,
+            groupUniqArrayIf(currency, event_type = 'deal.won' AND isNull(${fx.amount()})) AS missingCurrencies,
             countIf(event_type = 'deal.won') AS wonDeals,
             countIf(event_type = 'deal.lost') AS lostDeals
           FROM deal_events
@@ -91,7 +101,7 @@ export function createRevenueAnalyticsService(client: ClickHouseClient) {
           ORDER BY totalRevenue DESC
         `,
         format: 'JSONEachRow',
-        query_params: { tenantId, from, toExclusive },
+        query_params: { tenantId, from, toExclusive, ...fx.params },
       });
       const rows = (await res.json()) as Array<Record<string, string | number>>;
       return rows.map((r) => {
@@ -99,6 +109,8 @@ export function createRevenueAnalyticsService(client: ClickHouseClient) {
         const lost = Number(r.lostDeals ?? 0);
         const total = won + lost;
         return {
+          ...fx.metadata, excludedCount: Number(r.excludedCount ?? 0),
+          missingCurrencies: Array.isArray(r.missingCurrencies) ? r.missingCurrencies : [],
           ownerId: String(r.ownerId ?? ''),
           totalRevenue: Number(r.totalRevenue ?? 0),
           wonDeals: won,

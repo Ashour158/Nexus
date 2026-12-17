@@ -1,0 +1,70 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import { Decimal } from 'decimal.js';
+import { createCommissionService } from '../services/commission.service.js';
+
+const finance = vi.hoisted(() => vi.fn());
+vi.mock('@nexus/service-utils', () => ({ callInternalService: finance }));
+
+const win = { ownerId: 'rep', dealId: 'deal', amount: '10000', currency: 'EGP' };
+const receipt = (paid: string, margin: string | null = null) => ({ data: {
+  dealId: win.dealId, settled: { EGP: paid }, quote: { id: 'q', currency: 'EGP', marginTotal: margin },
+} });
+function fixture(basis: 'MARGIN' | 'REVENUE' | 'CASH') {
+  let row: any;
+  const save = ({ data }: any) => {
+    row = { id: 's', adjustmentDue: '0', ...row, ...data, baseAmount: new Decimal(data.baseAmount ?? row?.baseAmount) };
+    return row;
+  };
+  const rule = { id: 'r', ratePercent: '10', priority: 1 };
+  const service = createCommissionService({
+    commissionPlan: { findMany: async () => [{ id: 'plan', basis, rules: [rule], settlementPercent: 80 }] },
+    commissionStatement: {
+      findFirst: async () => row, findUnique: async () => row, findMany: async () => [row],
+      create: save, update: save,
+    },
+  } as never);
+  return { service, row: () => row };
+}
+
+beforeEach(() => { finance.mockReset().mockResolvedValue(receipt('0')); });
+
+it('holds an unverified margin, then earns ten percent of confirmed margin, never revenue', async () => {
+  const { service, row } = fixture('MARGIN');
+  await service.computeForWonDeal('tenant', win);
+  expect(row().holdReason).toMatch(/margin/);
+  expect(row().commissionAmount).toBe('0.00');
+  await expect(service.approveStatement('tenant', 's', 'mgr')).rejects.toThrow(/margin/);
+  finance.mockResolvedValue(receipt('0', '2000'));
+  await service.computeForWonDeal('tenant', win);
+  expect(row().commissionAmount).toBe('200.00');
+  expect(row().holdReason).toBeNull();
+});
+
+it('waits for cleared cash, pays once, and exposes the adjustment after a bounce', async () => {
+  const { service, row } = fixture('CASH');
+  await service.computeForWonDeal('tenant', win);
+  finance.mockResolvedValue(receipt('7999.99'));
+  await service.reconcileInvoice('tenant', 'i');
+  expect(row().commissionAmount).toBe('0.00');
+  finance.mockResolvedValue(receipt('8000'));
+  await service.reconcileInvoice('tenant', 'i');
+  await service.approveStatement('tenant', 's', 'mgr');
+  await service.payStatement('tenant', 's');
+  await service.reconcileInvoice('tenant', 'i');
+  expect(row().status).toBe('PAID');
+  await expect(service.payStatement('tenant', 's')).rejects.toThrow();
+  finance.mockResolvedValue(receipt('100'));
+  await service.reconcileInvoice('tenant', 'i');
+  await service.reconcileInvoice('tenant', 'i');
+  expect(row().commissionAmount).toBe('1000.00');
+  expect(row().adjustmentDue).toBe('-1000.00');
+});
+
+it('reverses a booked award when the deal is reopened', async () => {
+  const { service, row } = fixture('REVENUE');
+  await service.computeForWonDeal('tenant', win);
+  expect(row().commissionAmount).toBe('1000.00');
+  await service.reopenDeal('tenant', win.dealId);
+  expect(row().commissionAmount).toBe('0.00');
+  expect(row().holdReason).toMatch(/reopened/);
+});

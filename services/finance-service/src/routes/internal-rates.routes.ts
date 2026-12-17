@@ -50,6 +50,38 @@ export async function registerInternalRatesRoutes(
         if (tenantId) enterTenantScope({ tenantId });
       });
 
+      // Only settled, order-linked invoices count. Re-reading the ledger lets
+      // payment and bounce events arrive out of order without double counting.
+      r.get('/internal/rates/commission-receipts', async (request, reply) => {
+        if (!verifyInternalServiceToken(request.headers['x-service-token'])) {
+          return reply.code(401).send({ success: false, error: 'Unauthorized' });
+        }
+        const tenantId = tenantIdFromRequest(request);
+        const query = request.query as { invoiceId?: string; dealId?: string };
+        if (!tenantId || (!query.invoiceId && !query.dealId)) return reply.code(400).send({ success: false });
+        const dealId = query.invoiceId
+          ? (await prisma.invoice.findFirst({
+              where: { tenantId, id: query.invoiceId, order: { tenantId } },
+              select: { order: { select: { dealId: true } } },
+            }))?.order?.dealId : query.dealId;
+        if (!dealId) return reply.send({ success: true, data: null });
+        const [receipts, quotes] = await Promise.all([
+          prisma.invoice.groupBy({
+            by: ['currency'], where: { tenantId, status: 'PAID', order: { tenantId, dealId } },
+            _sum: { paidAmount: true },
+          }),
+          prisma.quote.findMany({
+            where: { tenantId, dealId, status: { in: ['ACCEPTED', 'CONVERTED', 'SIGNED'] } },
+            select: { id: true, currency: true, marginTotal: true }, take: 2,
+          }),
+        ]);
+        return reply.send({ success: true, data: {
+          dealId,
+          settled: Object.fromEntries(receipts.map(r => [r.currency, String(r._sum.paidAmount ?? 0)])),
+          quote: quotes.length === 1 ? quotes[0] : null,
+        } });
+      });
+
       r.get('/internal/rates/currencies', async (request, reply) => {
         if (!verifyInternalServiceToken(request.headers['x-service-token'])) {
           return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: request.id } });

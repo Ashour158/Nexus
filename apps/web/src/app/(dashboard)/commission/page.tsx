@@ -19,6 +19,7 @@ import { formatCurrency, formatDate } from '@/lib/format';
 import { useAuthStore } from '@/stores/auth.store';
 import {
   useCommissionPlans,
+  useRefreshStatement,
   useCreateCommissionPlan,
   useDeleteCommissionPlan,
   useAddCommissionRule,
@@ -87,12 +88,13 @@ function PlansView() {
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  const [threshold, setThreshold] = useState('100');
   const [basis, setBasis] = useState<CommissionBasis>('REVENUE');
 
   const submit = () => {
     if (!name.trim()) return;
     createPlan.mutate(
-      { name: name.trim(), description: description.trim() || undefined, basis },
+      { name: name.trim(), description: description.trim() || undefined, basis, settlementPercent: basis === 'CASH' ? Number(threshold) : undefined },
       {
         onSuccess: () => {
           setName('');
@@ -117,7 +119,11 @@ function PlansView() {
           <Select value={basis} onChange={(e) => setBasis(e.target.value as CommissionBasis)}>
             <option value="REVENUE">Revenue basis</option>
             <option value="MARGIN">Margin basis</option>
+            <option value="CASH">Cleared cash</option>
           </Select>
+          {basis === 'CASH' && <label className="text-sm">Minimum settled invoices as % of booked value
+            <Input type="number" min={1} max={100} value={threshold} onChange={e => setThreshold(e.target.value)} required />
+          </label>}
         </div>
         <div className="mt-3">
           <Button onClick={submit} disabled={createPlan.isPending || !name.trim()}>
@@ -288,6 +294,7 @@ function StatementsView({
   canApprove: boolean;
   currentUserId: string;
 }) {
+  const refresh = useRefreshStatement();
   const [status, setStatus] = useState<CommissionStatementStatus | ''>('');
   const [period, setPeriod] = useState('');
 
@@ -366,19 +373,22 @@ function StatementsView({
                   </td>
                   <td className="px-4 py-2">
                     <CRMStatusBadge tone={STATUS_TONES[s.status]}>
-                      {s.status}
+                      {s.holdReason ? 'On hold' : s.status}
                     </CRMStatusBadge>
+                    {s.holdReason && <p className="text-xs">{s.holdReason}</p>}
+                    {Number(s.adjustmentDue ?? 0) !== 0 && <p className="text-xs">Payroll adjustment due {s.currency} {s.adjustmentDue}</p>}
                     {s.approvedAt ? (
                       <span className="ml-1 text-[10px] text-on-surface-variant">{formatDate(s.approvedAt)}</span>
                     ) : null}
                   </td>
                   <td className="px-4 py-2 text-right">
-                    {canApprove && s.status === 'PENDING' ? (
+                    {canApprove && (s.basis === 'CASH' || s.basis === 'MARGIN') && <Button size="sm" variant="outline" onClick={() => refresh.mutate(s.id)} disabled={refresh.isPending}>Reconcile</Button>}
+                    {canApprove && !s.holdReason && s.status === 'PENDING' ? (
                       <Button size="sm" variant="outline" onClick={() => approve.mutate(s.id)} disabled={approve.isPending}>
                         Approve
                       </Button>
                     ) : null}
-                    {canApprove && s.status === 'APPROVED' ? (
+                    {canApprove && !s.holdReason && s.status === 'APPROVED' ? (
                       <Button size="sm" onClick={() => pay.mutate(s.id)} disabled={pay.isPending}>
                         Mark paid
                       </Button>

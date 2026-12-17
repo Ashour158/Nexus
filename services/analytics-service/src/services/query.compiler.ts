@@ -8,7 +8,7 @@
  * value is bound via ClickHouse query_params. Anything off the whitelist is
  * rejected (SpecError → 422).
  *
- * Base-currency: money measures use `if(base_amount != 0, base_amount, amount)`
+ * Monetary catalog entries carry an internal marker for run-time FX conversion
  * to stay consistent with the existing roll-ups in revenue/pipeline analytics.
  */
 
@@ -139,7 +139,7 @@ interface DatasetDef {
  * `amountCol`/`baseCol` name the physical columns on the dataset's table.
  */
 function money(amountCol: string, baseCol: string): string {
-  return `if(${baseCol} != 0, ${baseCol}, ${amountCol})`;
+  return `if(base_currency != '', ${baseCol}, NULL) /*fx:${amountCol}*/`;
 }
 
 const DEAL_MONEY = money('amount', 'base_amount');

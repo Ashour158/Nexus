@@ -1008,6 +1008,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
             accountId: updated.accountId,
             stageId: updated.stageId,
             pipelineId: updated.pipelineId,
+            amountExact: updated.amount.toString(),
             amount: decimalToNumber(updated.amount),
             currency: updated.currency,
             expectedCloseDate: updated.expectedCloseDate?.toISOString() ?? null,
@@ -1269,6 +1270,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
             // measure, has nothing to group on.
             stageId: updated.stageId,
             pipelineId: updated.pipelineId,
+            amountExact: updated.amount.toString(),
             amount: decimalToNumber(updated.amount),
             currency: updated.currency,
             expectedCloseDate: updated.expectedCloseDate?.toISOString() ?? null,
@@ -1365,6 +1367,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           dealId: updated.id,
           ownerId: updated.ownerId,
           accountId: updated.accountId,
+          amountExact: updated.amount.toString(),
           amount: decimalToNumber(updated.amount),
           currency: updated.currency,
           teamSplits,

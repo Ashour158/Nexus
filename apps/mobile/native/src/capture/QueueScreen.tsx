@@ -70,16 +70,16 @@ function Queue({ scope, onSync, onCapture }: QueueProps) {
 
   function decide(item: QueueItem, keep: boolean) {
     Alert.alert(
-      keep ? 'Send as a new entry?' : 'Discard this local entry?',
-      keep ? 'Check the CRM first. If a previous send succeeded, sending again can create a duplicate. Existing CRM records will stay unchanged.'
+      keep ? item.match ? 'Link to this record?' : 'Send as a new entry?' : 'Discard this local entry?',
+      keep ? item.match ? 'Add this visit to ' + item.match.label + ' (' + item.match.id + '). No new lead will be created.' : 'Check the CRM first. If a previous send succeeded, sending again can create a duplicate. Existing CRM records will stay unchanged.'
         : 'This removes the pending copy and its attachment from this device. It does not delete anything already synced.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: keep ? 'Queue new entry' : 'Discard',
+          text: keep ? item.match ? 'Link visit' : 'Queue new entry' : 'Discard',
           style: keep ? 'default' : 'destructive',
           onPress: () => void run(async () => {
-            await resolveConflict(scope, item.id, keep ? 'keep-local' : 'use-server');
+            await resolveConflict(scope, item.id, keep ? 'keep-local' : 'use-server', item.match?.id);
             if (keep && active.current) await onSync();
           }),
         },
@@ -114,7 +114,7 @@ function Queue({ scope, onSync, onCapture }: QueueProps) {
       renderItem={({ item }) => {
         const conflict = item.status === 'conflict';
         const failed = item.status === 'failed';
-        const target = recordLabel[item.entity] + ' · ' + item.entityId;
+        const target = item.prospect ? 'Prospect · ' + item.prospect.email : recordLabel[item.entity] + ' · ' + item.entityId;
         return (
           <View style={styles.row}>
             <View style={s.pair}>
@@ -129,15 +129,16 @@ function Queue({ scope, onSync, onCapture }: QueueProps) {
               {new Date(item.createdAt).toLocaleTimeString()} · {item.attempts} {item.attempts === 1 ? 'attempt' : 'attempts'}
             </Text>
             {!!item.lastError && <Text style={conflict ? styles.review : s.error}>{item.lastError}</Text>}
-            {conflict && <Text style={s.caption}>Review the CRM record first. Keep your entry as a separate record or discard the local copy.</Text>}
+            {item.match && <Text style={s.caption}>{recordLabel[item.match.entity]} · {item.match.label} · {item.match.id}</Text>}
+            {conflict && !item.match && <Text style={s.caption}>Review the CRM record first. Keep your entry as a separate record or discard the local copy.</Text>}
             {item.status !== 'sending' && (
               <View style={s.pair}>
-                {conflict && <Action label="Keep local" onPress={() => decide(item, true)} unavailable={busy} />}
+                {conflict && <Action label={item.match ? "Link visit" : "Keep local"} onPress={() => decide(item, true)} unavailable={busy} />}
                 {failed && <Action label="Retry" unavailable={busy} onPress={() => void run(async () => {
                   await retry(scope, item.id);
                   if (active.current) await onSync();
                 })} />}
-                <Action label={conflict ? 'Use server' : 'Discard'} tone="remove" unavailable={busy}
+                <Action label={conflict && !item.match ? 'Use server' : 'Discard'} tone="remove" unavailable={busy}
                   onPress={() => decide(item, false)} />
               </View>
             )}

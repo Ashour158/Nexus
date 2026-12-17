@@ -5,7 +5,8 @@ export type Scope = { tenantId: string; userId: string };
 export interface Capture {
   id: string;
   kind: 'visit' | 'note' | 'photo' | 'voice';
-  entity: 'account' | 'deal' | 'contact';
+  entity: 'account' | 'deal' | 'contact' | 'lead';
+  prospect?: { firstName: string; lastName: string; email: string };
   entityId: string;
   createdAt: number;
   text: string;
@@ -15,15 +16,17 @@ export interface Capture {
   fileSize?: number;
   baseUpdatedAt?: string;
 }
+export type Match = { id: string; entity: 'lead' | 'contact'; label: string; version?: string };
 export type QueueItem = Capture & {
+  match?: Match;
   status: 'queued' | 'sending' | 'conflict' | 'failed' | 'synced' | 'discarded';
   attempts: number;
   lastError: string | null;
   nextAttemptAt: number;
   remoteId: string | null;
 };
-export type Operation = 'visit' | 'complete' | 'note' | 'attachment';
-export type Progress = Partial<Record<Operation, string>> & { uncertain?: Operation };
+export type Operation = 'lead' | 'visit' | 'complete' | 'note' | 'attachment';
+export type Progress = Partial<Record<Operation, string>> & { uncertain?: Operation; match?: Match };
 export type Checkpoint = (progress: Progress) => Promise<void>;
 export type Sender = (scope: Scope, item: QueueItem, progress: Progress, save: Checkpoint) => Promise<string>;
 export type Resolution = 'keep-local' | 'use-server';
@@ -31,7 +34,7 @@ export type Resolution = 'keep-local' | 'use-server';
 export class SyncError extends Error {
   constructor(
     message: string,
-    readonly category: 'retry' | 'failed' | 'conflict' | 'auth',
+    readonly category: 'offline' | 'retry' | 'failed' | 'conflict' | 'auth',
     readonly serverVersion?: string,
     readonly retryAfterMs?: number,
   ) {
@@ -46,9 +49,14 @@ export function versionChanged(original?: string, current?: string) {
 
 export function assertCapture(item: Capture) {
   if (!/^[a-zA-Z0-9_-]{1,100}$/.test(item.id) || !/^[a-zA-Z0-9_-]{1,128}$/.test(item.entityId) ||
-      !['visit', 'note', 'photo', 'voice'].includes(item.kind) || !['account', 'contact', 'deal'].includes(item.entity) ||
+      !['visit', 'note', 'photo', 'voice'].includes(item.kind) || !['account', 'contact', 'deal', 'lead'].includes(item.entity) ||
       !Number.isSafeInteger(item.createdAt) || !Number.isFinite(new Date(item.createdAt).getTime())) {
     throw new Error('Missing or invalid capture information.');
+  }
+  if (item.prospect && (item.entity !== 'lead' || item.kind !== 'visit' ||
+      !item.prospect.firstName.trim() || !item.prospect.lastName.trim() ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.prospect.email))) {
+    throw new Error('Enter the prospect name and email for a field visit.');
   }
   if (item.text.length > MAX_TEXT_LENGTH || (item.kind === 'note' && !item.text.trim())) {
     throw new Error('Check the note length.');

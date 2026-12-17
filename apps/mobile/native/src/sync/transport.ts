@@ -35,8 +35,6 @@ export function crmSender(
 ): Sender {
   const api = connection.baseUrl.replace(/\/+$/, '') + '/api/v1';
   return async (scope, item, progress, save) => {
-    const parent = '/' + item.entity + 's/' + encodeURIComponent(item.entityId);
-    const link = item.entity + 'Id';
     const captured = new Date(item.createdAt).toISOString();
     const marker = '[Field capture ' + item.id + ']';
     const attachmentName = 'field-' + item.id + (item.kind === 'photo' ? '.jpg' : '.m4a');
@@ -85,6 +83,53 @@ export function crmSender(
       await save(progress);
       return id;
     }
+
+    if (item.prospect) {
+      const { email, firstName, lastName } = item.prospect;
+      if (!progress.lead) {
+        // Never merge on the strength of an email address. Even an exact hit
+        // needs a human choice before the activity can be attached.
+        for (const type of ['contact', 'lead'] as const) {
+          const page = await request('/' + type + 's?limit=100&search=' + encodeURIComponent(email));
+          if (!isRecord(page) || !Array.isArray(page.data)) {
+            throw new SyncError('Could not verify prospect matches.', 'retry');
+          }
+          const matches = page.data.filter(row => isRecord(row) && !row.deletedAt &&
+            (!row.tenantId || row.tenantId === scope.tenantId) && typeof row.email === 'string' &&
+            row.email.trim().toLowerCase() === email.toLowerCase());
+          if (matches.length > 1 || page.hasNextPage) {
+            throw new SyncError('Several possible matches. Resolve duplicates in CRM, then retry.', 'failed');
+          }
+          const row = matches[0];
+          if (!row) continue;
+          if (type === 'lead' && progress.uncertain === 'lead' && row.ownerId === scope.userId &&
+              row.customFields?.fieldCaptureId === item.id) {
+            progress.lead = receiptId(row);
+            delete progress.uncertain;
+            await save(progress);
+            break;
+          }
+          progress.match = {
+            id: receiptId(row), entity: type,
+            label: [row.firstName, row.lastName].filter(Boolean).join(' ') || email,
+            version: typeof row.updatedAt === 'string' ? row.updatedAt : undefined,
+          };
+          await save(progress);
+          throw new SyncError('Possible duplicate. Confirm the record before linking this visit.', 'conflict');
+        }
+        if (!progress.lead) {
+          // CRM lead creation retains successful idempotency receipts. Always
+          // replay the same operation key, including after a lost response.
+          await post('/leads', 'lead', {
+            firstName, lastName, email, ownerId: scope.userId, source: 'MANUAL',
+            customFields: { fieldCaptureId: item.id },
+          });
+        }
+      }
+      item = { ...item, entity: 'lead', entityId: progress.lead! };
+    }
+    const parent = '/' + item.entity + 's/' + encodeURIComponent(item.entityId);
+    const link = item.entity + 'Id';
 
     // CRM creates do not promise server-side deduplication. Reconcile an
     // interrupted write using the persisted capture marker across every page.

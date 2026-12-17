@@ -10,7 +10,7 @@ import {
 import { randomUUID } from 'expo-crypto';
 import { File } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
-import { enqueue, MAX_TEXT_LENGTH, type Capture, type Scope } from '../sync';
+import { assigned, enqueue, MAX_TEXT_LENGTH, type Capture, type Scope } from '../sync';
 import { Action, Options, color, s } from './controls';
 import { checkSize, clearTemp, persistMedia, preparePhoto, type Media } from './media';
 import { captureText, elapsed, kindLabel, recordLabel, type CaptureTarget } from './model';
@@ -45,6 +45,16 @@ function Editor({ scope, target, onSaved, onCancel }: Props) {
   const [kind, setKind] = useState<Capture['kind']>('visit');
   const [entity, setEntity] = useState<Capture['entity']>(target?.entity ?? 'account');
   const [entityId, setEntityId] = useState(target?.entityId ?? '');
+  const [contacts, setContacts] = useState<Awaited<ReturnType<typeof assigned>>>([]);
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
+  const [email, setEmail] = useState('');
+  const provisional = entity === 'lead' && !target;
+  useEffect(() => {
+    let mounted = true;
+    void assigned(scope).then(rows => { if (mounted) setContacts(rows); }).catch(() => undefined);
+    return () => { mounted = false; };
+  }, [scope]);
   const [note, setNote] = useState('');
   const [place, setPlace] = useState('');
   const [media, setMedia] = useState<Media>();
@@ -163,7 +173,8 @@ function Editor({ scope, target, onSaved, onCancel }: Props) {
   const locked = recording || busy;
   const validId = /^[a-zA-Z0-9_-]{1,128}$/.test(entityId.trim());
   const tooLong = text.length > MAX_TEXT_LENGTH;
-  const canSave = validId && !tooLong && (attachment ? Boolean(media) : Boolean(text));
+  const validProspect = !!firstName.trim() && !!lastName.trim() && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+  const canSave = (provisional ? validProspect : validId) && !tooLong && (attachment ? Boolean(media) : Boolean(text));
 
   async function save() {
     if (!canSave || live.current) return;
@@ -171,7 +182,9 @@ function Editor({ scope, target, onSaved, onCancel }: Props) {
     const stored = media && await persistMedia(id, media);
     try {
       await enqueue(scope, {
-        id, kind, entity, entityId: entityId.trim(), createdAt: Date.now(), text,
+        id, kind, entity, entityId: provisional ? id : entityId.trim(), createdAt: Date.now(), text,
+        ...(provisional ? { prospect: { firstName: firstName.trim(), lastName: lastName.trim(), email: email.trim().toLowerCase() } } : {}),
+        ...(!target && entity === 'contact' ? { baseUpdatedAt: contacts.find(row => row.id === entityId)?.version } : {}),
         ...(target?.baseUpdatedAt ? { baseUpdatedAt: target.baseUpdatedAt } : {}), ...stored,
       });
     } catch (error) {
@@ -182,7 +195,7 @@ function Editor({ scope, target, onSaved, onCancel }: Props) {
   }
 
   function cancel() {
-    if (!note && !place && !media) return onCancel();
+    if (!note && !place && !media && !email && !firstName && !lastName) return onCancel();
     Alert.alert('Discard this capture?', 'It has not been saved to the queue.', [
       { text: 'Keep editing', style: 'cancel' },
       { text: 'Discard', style: 'destructive', onPress: onCancel },
@@ -201,15 +214,27 @@ function Editor({ scope, target, onSaved, onCancel }: Props) {
         ) : (
           <View style={s.section}>
             <Text style={s.label}>Link to a record</Text>
-            <Options label="Record type" entries={recordLabel} selected={entity} locked={locked}
-              change={value => { if (entity !== value) setEntityId(''); setEntity(value); }} />
+            <Options label="Record type" entries={recordLabel} selected={entity} locked={locked || !!media}
+              change={value => { if (entity !== value) setEntityId(''); if (value === 'lead') setKind('visit'); setEntity(value); }} />
+            {provisional ? <>
+              <Text style={s.caption}>Save a visit now. When connected, Nexus checks for matches before creating a lead. You choose whether to link an existing record.</Text>
+              <TextInput style={s.field} value={firstName} onChangeText={setFirstName} accessibilityLabel="First name" placeholder="First name" maxLength={100} editable={!locked} />
+              <TextInput style={s.field} value={lastName} onChangeText={setLastName} accessibilityLabel="Last name" placeholder="Last name" maxLength={100} editable={!locked} />
+              <TextInput style={s.field} value={email} onChangeText={setEmail} accessibilityLabel="Prospect email" placeholder="Work email" autoCapitalize="none" keyboardType="email-address" maxLength={254} editable={!locked} />
+            </> : <>
+            {entity === 'contact' && contacts.length > 0 && <>
+              <Text style={s.caption}>Assigned contacts saved for one day</Text>
+              {contacts.map(contact => <Action key={contact.id} tone={entityId === contact.id ? 'primary' : 'secondary'}
+                label={contact.name} unavailable={locked} onPress={() => setEntityId(contact.id)} />)}
+            </>}
             <TextInput style={s.field} value={entityId} onChangeText={setEntityId}
               placeholder={recordLabel[entity] + ' ID'} placeholderTextColor={color.muted}
               accessibilityLabel={recordLabel[entity] + ' ID'} autoCapitalize="none" autoCorrect={false} editable={!locked} />
             {entityId && !validId ? <Text style={s.error}>Enter a valid record ID.</Text> : null}
+            </>}
           </View>
         )}
-        <Options label="Capture type" entries={kindLabel} selected={kind} locked={locked || !!media}
+        <Options label="Capture type" entries={kindLabel} selected={kind} locked={locked || !!media || provisional}
           change={value => { setKind(value); setDenied(false); setMessage(''); }} />
         {kind === 'visit' && (
           <View style={s.section}>

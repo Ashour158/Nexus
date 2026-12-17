@@ -61,6 +61,41 @@ describe('durable capture queue on SQLite', () => {
     await expect(queue.retry(user, 'z')).rejects.toThrow();
   });
 
+  it('keeps notes through a day offline, reconnects once and scrubs payloads', async () => {
+    const { queue, advance, reopen } = await setup();
+    await queue.enqueue(scope, note);
+    const disconnected = transport(() => { throw new TypeError('Network request failed'); });
+    for (let i = 0; i < 24; i++) {
+      await queue.sync(scope, disconnected);
+      advance(3600000);
+    }
+    const next = await reopen();
+    expect((await next.listQueue(scope))[0]).toMatchObject({ attempts: 0, status: 'queued', text: note.text });
+    const send = vi.fn(async () => 'saved');
+    expect((await next.sync(scope, send)).synced).toBe(1);
+    await next.sync(scope, send);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect((await next.listQueue(scope))[0]).toMatchObject({ text: '', entityId: '', remoteId: 'saved' });
+    await next.enqueue(scope, photo);
+    await next.resolveConflict(scope, photo.id, 'use-server');
+    const rows = await next.listQueue(scope);
+    expect(JSON.stringify(rows)).not.toContain('field-captures');
+    expect(JSON.stringify(rows)).not.toContain(note.text);
+    advance(7 * 86400000);
+    expect(await next.listQueue(scope)).toEqual([]);
+  });
+
+  it('bounds and expires the assigned book by user and workspace', async () => {
+    const { queue, advance, reopen } = await setup();
+    await queue.remember(scope, Array.from({ length: 20 }, (_, i) => ({ id: String(i), name: 'Owner' })));
+    const next = await reopen();
+    expect(await next.book(scope)).toHaveLength(12);
+    expect(await next.book({ ...scope, userId: 'other' })).toEqual([]);
+    expect(await next.book({ ...scope, tenantId: 'other' })).toEqual([]);
+    advance(86400000);
+    expect(await next.book(scope)).toEqual([]);
+  });
+
   it('serializes concurrent claims and fences an expired sender after a crash', async () => {
     const { queue, advance, reopen } = await setup();
     const other = await reopen();
@@ -188,6 +223,39 @@ describe('CRM reconciliation', () => {
     expect(files).toEqual([expect.objectContaining({ contentBase64: 'YWJj', fileSize: 3 })]);
     expect(cleanup).toHaveBeenCalledTimes(1);
     expect((await queue.listQueue(scope))[0].remoteId).toBe('attachment');
+  });
+
+  it.each(['lead', 'contact', 'none'])('captures a provisional prospect and links one visit after match review (%s)', async match => {
+    const { queue, reopen } = await setup();
+    const prospect = { firstName: 'Ali', lastName: 'A', email: 'ali@example.test' };
+    const item: Capture = { ...note, kind: 'visit', entity: 'lead', prospect };
+    await queue.enqueue(scope, item);
+    const next = await reopen();
+    const posts: string[] = [];
+    const send = transport((url, init) => {
+      const path = new URL(url).pathname.replace('/api/v1', '');
+      if (init.method === 'GET' && url.includes('?')) return ok({ data: path === '/' + match + 's'
+        ? [{ ...prospect, id: 'existing', tenantId: scope.tenantId, updatedAt: 'v1' }] : [] });
+      if (init.method === 'GET') return ok({ id: match === 'none' ? 'created' : 'existing', updatedAt: 'v1' });
+      posts.push(path);
+      if (path === '/activities') {
+        const link = match === 'contact' ? 'contactId' : 'leadId';
+        expect(JSON.parse(String(init.body))).toMatchObject({ [link]: match === 'none' ? 'created' : 'existing', description: note.text });
+      }
+      return ok({ id: path === '/leads' ? 'created' : 'visit1' });
+    });
+    if (match !== 'none') {
+      expect((await next.sync(scope, send)).conflicts).toBe(1);
+      expect(posts).toHaveLength(0);
+      const row = (await next.listQueue(scope))[0];
+      expect(row.match).toMatchObject({ id: 'existing', entity: match });
+      await expect(next.resolveConflict(scope, item.id, 'keep-local', 'stale')).rejects.toThrow();
+      await next.resolveConflict(scope, item.id, 'keep-local', row.match?.id);
+    }
+    expect((await next.sync(scope, send)).synced).toBe(1);
+    await next.sync(scope, send);
+    expect(posts).toEqual([...(match === 'none' ? ['/leads'] : []), '/activities', '/activities/visit1/complete']);
+    expect(JSON.stringify(await next.listQueue(scope))).not.toContain(prospect.email);
   });
 
   it('records a completed meeting and preserves visit time and marker', async () => {

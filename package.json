@@ -41,8 +41,6 @@
   "pnpm": {
     "overrides": {
       "fast-jwt": ">=6.2.4",
-      "@expo/fingerprint>minimatch": "11.0.8",
-      "js-yaml@4": "4.3.2",
       "axios": ">=1.16.0",
       "@grpc/grpc-js": ">=1.14.4",
       "basic-ftp": ">=5.3.1",

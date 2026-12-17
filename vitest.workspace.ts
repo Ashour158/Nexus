@@ -16,7 +16,7 @@ export default defineWorkspace([
   {
     test: {
       name: 'mobile',
-      root: './apps/mobile',
+      root: './apps/mobile/native',
       environment: 'node',
       include: ['src/**/*.test.ts'],
       setupFiles: [CRASH_ATTRIBUTION_SETUP],

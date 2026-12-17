@@ -46,6 +46,8 @@ jobs:
           node-version: 24
       - name: Every service with a schema is in the matrix or named as excluded
         run: node scripts/ci/check-tenant-suite-coverage.mjs
+      - name: Verify per-service skip enforcement
+        run: node --test scripts/ci/tenant-suite-results.test.mjs
 
   suite:
     name: ${{ matrix.service }}
@@ -101,7 +103,8 @@ jobs:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: postgres
         ports:
-          - 5432:5432
+          # Auth's QA fixture only accepts loopback port 55381.
+          - '127.0.0.1:55381:5432'
         options: >-
           --health-cmd pg_isready
           --health-interval 5s
@@ -109,7 +112,7 @@ jobs:
           --health-retries 10
     env:
       PGHOST: 127.0.0.1
-      PGPORT: '5432'
+      PGPORT: '55381'
       PGUSER: postgres
       PGPASSWORD: postgres
       # apply-rls.sh refuses to run without these: it creates the sweeper and relay
@@ -179,10 +182,25 @@ jobs:
 
           # Prove auth's own migrations enforce isolation without a later posture repair.
           if [ "$svc" != auth-service ]; then
-            bash scripts/db/apply-rls.sh --database "postgresql://postgres:postgres@127.0.0.1:5432/$db=policies"
+            bash scripts/db/apply-rls.sh --database "postgresql://postgres:postgres@127.0.0.1:$PGPORT/$db=policies"
           fi
 
           psql -v ON_ERROR_STOP=1 -d "$db" -c "ALTER ROLE $SUITE_APP_ROLE WITH PASSWORD '$SUITE_APP_PASSWORD'"
+
+          # These fixtures require disposable databases with specific local names.
+          # Clone the migrated schema before the server or any test connects. This
+          # keeps their owner writes separate from the app-role isolation probes.
+          case "$svc" in
+            auth-service)     qa_db=qa_r9_auth;  qa_var=QA_AUTH_DATABASE_URL ;;
+            crm-service)      qa_db=qa_crm;      qa_var=QA_CRM_DATABASE_URL ;;
+            planning-service) qa_db=qa_planning; qa_var=QA_PLANNING_DATABASE_URL ;;
+            portal-service)   qa_db=qa_portal;   qa_var=COMMERCIAL_TEST_PORTAL_URL ;;
+            *)                qa_db= ;;
+          esac
+          if [ -n "$qa_db" ]; then
+            psql -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE \"$qa_db\" TEMPLATE \"$db\""
+            echo "$qa_var=postgresql://postgres:postgres@127.0.0.1:$PGPORT/$qa_db" >> "$GITHUB_ENV"
+          fi
 
       - name: Run the project as the policy-bound app role, and fail on any skip
         env:
@@ -193,8 +211,8 @@ jobs:
           # The owner connection creates and truncates; the app role asserts. The app
           # role is the one the policies are bound to, not the isolation probe role:
           # a role outside the binding matches no policy and RLS denies every row.
-          NEXUS_TEST_ISOLATION_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/${{ env.SUITE_DB }}
-          NEXUS_TEST_ISOLATION_APP_DATABASE_URL: postgresql://nexus_app:suite-app-password@127.0.0.1:5432/${{ env.SUITE_DB }}
+          NEXUS_TEST_ISOLATION_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:${{ env.PGPORT }}/${{ env.SUITE_DB }}
+          NEXUS_TEST_ISOLATION_APP_DATABASE_URL: postgresql://nexus_app:suite-app-password@127.0.0.1:${{ env.PGPORT }}/${{ env.SUITE_DB }}
           NEXUS_TEST_ISOLATION_APP_PASSWORD: suite-app-password
         run: |
           set -euo pipefail
@@ -212,45 +230,17 @@ jobs:
             exit 1
           }
 
-          # A suite that skipped itself is a failure here: the URLs are supplied, so a
-          # skip means the wiring is wrong, not that the database was missing.
-          # A suite that skips itself reports status "passed" at file level with every
-          # assertion marked skipped, so the file-level status cannot see it. Count the
-          # assertions: "skipped", "pending" and "todo" are all a suite that did not run.
-          ran="$(jq '[.testResults[] | select([.assertionResults[] | select(.status == "passed" or .status == "failed")] | length > 0)] | length' "$out")"
-          echo "$svc: $ran suite file(s) ran"
+          node scripts/ci/tenant-suite-results.mjs "$svc" "$out"
 
-          # EVERY skipped test fails this job, not only a file that ran nothing. A file
-          # with one passing test and twenty skipped ones passes a per-file check while
-          # twenty tests still never ran, which is how a partly-skipped suite looks
-          # healthy. The URLs are supplied here, so a skip means the wiring is wrong or
-          # the test belongs in the shared Tests job instead.
-          #
-          # The allowlist exists for a test that is genuinely conditional, and it is
-          # meant to stay small: one line per test, "<service> :: <full test name>",
-          # justified in review. An entry that stops being skipped fails the job too, so
-          # the list cannot rot into a list of exemptions nobody remembers granting.
-          skipped="$(jq -r --arg svc "$svc" '.testResults[] | .assertionResults[]
-                     | select(.status == "skipped" or .status == "pending" or .status == "todo")
-                     | "\($svc) :: \(.fullName)"' "$out" | sort -u)"
-          allowed="$(grep -v '^[[:space:]]*#' scripts/ci/tenant-suite-skip-allowlist.txt \
-                     | grep -F "${svc} :: " | grep -v '^[[:space:]]*$' | sort -u || true)"
-
-          unexpected="$(comm -23 <(printf '%s\n' "$skipped" | sed '/^$/d') <(printf '%s\n' "$allowed" | sed '/^$/d') || true)"
-          stale="$(comm -13 <(printf '%s\n' "$skipped" | sed '/^$/d') <(printf '%s\n' "$allowed" | sed '/^$/d') || true)"
-
-          if [ -n "$unexpected" ]; then
-            echo "::error::$svc: tests skipped themselves and are not in the allowlist. The URLs are supplied in this job, so a skip is a wiring mistake, and a skip reports the same green as a pass." >&2
-            printf '%s\n' "$unexpected" >&2
-            exit 1
-          fi
-          if [ -n "$stale" ]; then
-            echo "::error::$svc: the allowlist grants a skip that did not happen. Remove these lines: an exemption nobody is using hides the next one that appears." >&2
-            printf '%s\n' "$stale" >&2
-            exit 1
-          fi
-          echo "$svc: 0 skipped test(s) outside the allowlist" 
-          if [ "$ran" = "0" ]; then
-            echo "::error::$svc: no suite file ran at all" >&2
-            exit 1
-          fi
+      - name: Verify guided import across Data and CRM
+        if: matrix.service == 'crm-service'
+        env:
+          QA_DATA_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:${{ env.PGPORT }}/qa_data
+        run: |
+          set -euo pipefail
+          : "${QA_CRM_DATABASE_URL:?missing isolated CRM database}"
+          psql -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE qa_data"
+          DATA_DATABASE_URL="$QA_DATA_DATABASE_URL" pnpm --filter @nexus/data-service exec prisma db push --skip-generate
+          out="$(mktemp)"
+          pnpm exec vitest run services/data-service/tests/csv-crm.integration.test.ts --reporter=json --outputFile="$out"
+          node scripts/ci/tenant-suite-results.mjs crm-service "$out"

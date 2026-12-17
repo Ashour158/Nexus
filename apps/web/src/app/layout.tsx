@@ -1,22 +1,17 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
-import { DM_Sans, IBM_Plex_Sans } from 'next/font/google';
 import { getLocale } from 'next-intl/server';
 import { cookies } from 'next/headers';
 import { directionFor, TIMEZONE_COOKIE, defaultTimeZone } from '@/i18n/config';
 import { messagesFor } from '@/i18n/messages';
 import { AppProviders } from './providers';
 import { CookieConsent } from '@/components/consent/cookie-consent';
+import '@fontsource/ibm-plex-sans/400.css';
+import '@fontsource/ibm-plex-sans/500.css';
+import '@fontsource/ibm-plex-sans/600.css';
+import '@fontsource/ibm-plex-sans/700.css';
+import '@fontsource-variable/dm-sans/wght.css';
 import './globals.css';
-
-const bodyFont = IBM_Plex_Sans({
-  weight: ['400', '500', '600', '700'],
-  subsets: ['latin'],
-  display: 'swap',
-  variable: '--font-family',
-});
-
-const displayFont = DM_Sans({ subsets: ['latin'], display: 'swap', variable: '--font-heading' });
 
 export const metadata: Metadata = {
   title: 'Nexus CRM',
@@ -51,7 +46,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   const messages = messagesFor(locale);
 
   return (
-    <html lang={locale} dir={dir} className={[bodyFont.variable, displayFont.variable].join(' ')}>
+    <html lang={locale} dir={dir}>
       <head>
         <script
           dangerouslySetInnerHTML={{

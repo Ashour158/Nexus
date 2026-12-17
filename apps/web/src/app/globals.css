@@ -6,12 +6,33 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Preserve the previous next/font fallback metrics while local fonts load. */
+@font-face {
+  font-family: 'IBM Plex Sans Fallback';
+  src: local('Arial');
+  ascent-override: 101.32%;
+  descent-override: 27.18%;
+  line-gap-override: 0%;
+  size-adjust: 101.17%;
+}
+
+@font-face {
+  font-family: 'DM Sans Fallback';
+  src: local('Arial');
+  ascent-override: 94.90%;
+  descent-override: 29.66%;
+  line-gap-override: 0%;
+  size-adjust: 104.53%;
+}
+
 /* ---------------------------------------------------------------------------
  * Legacy CSS variables. Older components read these directly (via inline
  * styles or `var(--…)`); they now resolve to the Nexus palette and
  * flip in dark mode so those components recolor without edits.
  * ------------------------------------------------------------------------- */
 :root {
+  --font-family: 'IBM Plex Sans', 'IBM Plex Sans Fallback';
+  --font-heading: 'DM Sans Variable', 'DM Sans Fallback';
   --background: var(--md-background);
   --foreground: var(--md-on-surface);
   --surface: rgb(var(--md-surface));

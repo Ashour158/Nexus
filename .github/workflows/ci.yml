@@ -555,6 +555,7 @@ jobs:
             pnpm test
           fi
         env:
+          NEXUS_SHARED_CI_DATABASES: '1'
           SINGLE_FORK: ${{ inputs.single_fork && '1' || '' }}
           NODE_ENV: test
           JWT_SECRET: ${{ secrets.CI_JWT_SECRET || steps.jwt.outputs.secret }}

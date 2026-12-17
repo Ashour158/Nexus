@@ -55,7 +55,11 @@ function fakePrisma(row: ReturnType<typeof invoiceRow>) {
       count: vi.fn(async () => 1),
       findMany: vi.fn(async () => [row]),
     },
-    payment: { findMany: vi.fn(async () => []), create: vi.fn(), count: vi.fn(async () => 0) },
+    payment: {
+      findMany: vi.fn(async (): Promise<Record<string, unknown>[]> => []),
+      create: vi.fn(),
+      count: vi.fn(async () => 0),
+    },
     // The outbox row is written through the transaction client with a raw
     // INSERT, so whatever the callback receives has to carry $executeRaw.
     $queryRaw: vi.fn(async () => [{ id: row.id }]),
@@ -165,6 +169,47 @@ describe('send / void / markPaid guards', () => {
     const { service } = serviceFor(invoiceRow({ status: 'SENT' }));
     const updated = await service.markPaid(TENANT, 'inv_1');
     expect(updated.status).toBe('PAID');
+  });
+});
+
+describe('public API payment capture', () => {
+  const capture = {
+    amount: 14, currency: 'EGP', method: 'WIRE', reference: 'wire-1',
+    gateway: 'PUBLIC_API', gatewayRef: 'approval-1',
+  } as const;
+
+  it('blocks new public receipts on an uncollectible invoice without preventing manual recovery', async () => {
+    const { service, prisma } = serviceFor(invoiceRow({ status: 'UNCOLLECTIBLE' }));
+    await expect(service.recordPayment(TENANT, 'inv_1', capture)).rejects.toThrow(BusinessRuleError);
+    expect(prisma.payment.create).not.toHaveBeenCalled();
+    expect(prisma.invoice.update).not.toHaveBeenCalled();
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+
+    await service.recordPayment(TENANT, 'inv_1', { amount: 14, currency: 'EGP', method: 'WIRE' });
+    expect(prisma.payment.create).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['SENT', 'OVERDUE', 'PARTIAL'])('accepts a public receipt on a %s invoice', async status => {
+    const paidAmount = status === 'PARTIAL' ? 100 : 0;
+    const { service, prisma } = serviceFor(invoiceRow({ status, paidAmount }));
+    if (paidAmount) {
+      prisma.payment.findMany.mockResolvedValue([{ status: 'COMPLETED', amount: paidAmount, currency: 'EGP' }]);
+    }
+    await service.recordPayment(TENANT, 'inv_1', capture);
+    expect(prisma.payment.create).toHaveBeenCalledTimes(1);
+    expect(prisma.invoice.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('replays a completed public receipt after the invoice has been paid', async () => {
+    const { service, prisma } = serviceFor(invoiceRow({ status: 'PAID', paidAmount: 114 }));
+    const receipt = { ...capture, amount: 114 };
+    prisma.payment.findMany.mockResolvedValue([{ ...receipt, id: 'payment-1', status: 'COMPLETED' }]);
+    await expect(service.recordPayment(TENANT, 'inv_1', receipt)).resolves.toMatchObject({
+      id: 'payment-1', replayed: true,
+    });
+    expect(prisma.payment.create).not.toHaveBeenCalled();
+    expect(prisma.invoice.update).not.toHaveBeenCalled();
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
   });
 });
 

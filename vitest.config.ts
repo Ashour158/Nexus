@@ -324,7 +324,9 @@ const projects: TestProjectConfiguration[] = [
       name: 'ticket-service',
       root: './services/ticket-service',
       include: ['src/**/*.test.ts'],
-      exclude: process.env.NEXUS_TEST_TICKET_DATABASE_URL
+      // The shared CI probe database has no Ticket schema. The dedicated ticket
+      // matrix runs both files against its migrated database with RLS enabled.
+      exclude: process.env.NEXUS_SHARED_CI_DATABASES === '1'
         ? ['src/__tests__/tenant-isolation.test.ts', 'src/__tests__/sla-sweep-postcondition.test.ts']
         : [],
     },

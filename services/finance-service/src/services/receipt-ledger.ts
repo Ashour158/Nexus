@@ -39,6 +39,10 @@ export async function applyLockedReceipt(
   }
   if (invoice.status === 'VOID') throw new BusinessRuleError('Cannot record payment on a voided invoice');
   if (invoice.status === 'PAID') throw new ConflictError('Invoice', 'already paid');
+  // Check new captures under the invoice lock. Manual receipts can recover written-off debt.
+  if (input?.gateway === 'PUBLIC_API' && !['SENT', 'OVERDUE', 'PARTIAL'].includes(invoice.status)) {
+    throw new BusinessRuleError('Public payment capture requires a sent, overdue or partially paid invoice.');
+  }
   assertTransition('invoice', invoice.status, 'PAID', { allowHumanOnly: true });
   if (input && input.currency !== invoice.currency) {
     throw new BusinessRuleError(`Payment currency ${input.currency} does not match invoice currency ${invoice.currency}.`);

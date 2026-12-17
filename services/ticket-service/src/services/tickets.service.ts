@@ -2,7 +2,7 @@ import { TOPICS, type NexusProducer } from '@nexus/kafka';
 import { BusinessRuleError, runInTenantScope } from '@nexus/service-utils';
 import type { TicketPrisma } from '../prisma.js';
 import { canTransition, isReopen, type TicketStatus } from '../lib/state-machine.js';
-import { computeDueDate } from '../lib/business-hours.js';
+import { computeDueDate, getBusinessHoursConfig } from '../lib/business-hours.js';
 import { resolveRoute, type RoutingDecision } from '../lib/routing.js';
 import { createCsatService } from './csat.service.js';
 
@@ -185,11 +185,18 @@ export function createTicketsService(
   }
 
   /** Compute first-response + resolution due dates from a policy (business-hours aware). */
-  function dueDates(policy: { firstResponseMins: number; resolutionMins: number; businessHoursOnly: boolean } | null, from: Date) {
+  function dueDates(policy: { timeZone?: string | null; workingDays?: number[]; holidays?: string[]; firstResponseMins: number; resolutionMins: number; businessHoursOnly: boolean } | null, from: Date) {
     if (!policy) return { firstResponseDueAt: null as Date | null, resolutionDueAt: null as Date | null };
+    const defaults = getBusinessHoursConfig();
+    const calendar = {
+      ...defaults,
+      timeZone: policy.timeZone ?? undefined,
+      holidays: policy.holidays,
+      businessDays: policy.workingDays?.length ? new Set(policy.workingDays) : defaults.businessDays,
+    };
     return {
-      firstResponseDueAt: computeDueDate(from, policy.firstResponseMins, policy.businessHoursOnly),
-      resolutionDueAt: computeDueDate(from, policy.resolutionMins, policy.businessHoursOnly),
+      firstResponseDueAt: computeDueDate(from, policy.firstResponseMins, policy.businessHoursOnly, calendar),
+      resolutionDueAt: computeDueDate(from, policy.resolutionMins, policy.businessHoursOnly, calendar),
     };
   }
 
@@ -271,16 +278,17 @@ export function createTicketsService(
       // picks one. An explicit assignee on the request always wins over the
       // engine's choice; the queue is still recorded so the work is visible.
       const channel = (input.channel ?? 'WEB') as Channel;
-      const routing = await resolveRoute(prisma, tenantId, {
-        channel,
-        priority,
-        supportLevel,
-        tags: input.tags ?? [],
-        subject: input.subject,
-      });
-      const routedAssignee = input.assigneeId ?? routing.assigneeId ?? null;
-
-      const ticket = await prisma.$transaction(async (tx) => {
+      const { ticket, routing, routedAssignee } = await prisma.$transaction(async (tx) => {
+        // Serialize the last-slot decision with the insert and rotation cursor.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'routing:'+tenantId}, 0))`;
+        const routing = await resolveRoute(tx as unknown as TicketPrisma, tenantId, {
+          channel,
+          priority,
+          supportLevel,
+          tags: input.tags ?? [],
+          subject: input.subject,
+        });
+        const routedAssignee = input.assigneeId ?? routing.assigneeId ?? null;
         // Atomic, gapless per-tenant sequence.
         const counter = await tx.ticketCounter.upsert({
           where: { tenantId },
@@ -333,7 +341,10 @@ export function createTicketsService(
             });
           }
         }
-        return created;
+        if (routing.reason === 'capacity-exhausted') {
+          await record(tx as any, tenantId, created.id, 'routed', actorId, { reason: routing.reason, ruleId: routing.ruleId });
+        }
+        return { ticket: created, routing, routedAssignee };
       });
 
       await emit(tenantId, 'ticket.created', {
@@ -499,43 +510,48 @@ export function createTicketsService(
       const existing = await prisma.ticket.findFirst({ where: { tenantId, id, deletedAt: null } });
       if (!existing) return null;
 
-      let decision: RoutingDecision;
-      if (target.queueId) {
-        const queue = await prisma.supportQueue.findFirst({
-          where: { tenantId, id: target.queueId, active: true },
-        });
-        if (!queue) return null;
-        let assigneeId: string | null = target.assigneeId ?? null;
-        if (assigneeId === null && queue.strategy !== 'MANUAL') {
-          // Same rotation/least-busy rules as the automatic path.
-          const rerouted = await resolveRoute(prisma, tenantId, {
+      const result = await prisma.$transaction(async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'routing:'+tenantId}, 0))`;
+        let decision: RoutingDecision;
+        if (target.queueId) {
+          const queue = await tx.supportQueue.findFirst({
+            where: { tenantId, id: target.queueId, active: true },
+          });
+          if (!queue) return null;
+          if (queue.capacity != null && await tx.ticket.count({
+            where: { tenantId, queueId: queue.id, deletedAt: null, id: { not: id },
+              status: { in: ['NEW','OPEN','PENDING','ON_HOLD'] } },
+          }) >= queue.capacity) throw new BusinessRuleError('This queue is full. Choose another queue.');
+          let assigneeId: string | null = target.assigneeId ?? null;
+          if (assigneeId === null && queue.strategy !== 'MANUAL') {
+            // Same rotation/least-busy rules as the automatic path.
+            const rerouted = await resolveRoute(tx as unknown as TicketPrisma, tenantId, {
+              channel: existing.channel as Channel,
+              priority: existing.priority as Priority,
+              supportLevel: (existing.supportLevel ?? null) as SupportLevel | null,
+              tags: existing.tags,
+              subject: existing.subject,
+            }, id);
+            assigneeId = rerouted.queueId === queue.id ? rerouted.assigneeId : null;
+          }
+          decision = {
+            queueId: queue.id,
+            assigneeId,
+            ruleId: null,
+            strategy: queue.strategy as RoutingDecision['strategy'],
+            reason: 'rule',
+          };
+        } else {
+          decision = await resolveRoute(tx as unknown as TicketPrisma, tenantId, {
             channel: existing.channel as Channel,
             priority: existing.priority as Priority,
             supportLevel: (existing.supportLevel ?? null) as SupportLevel | null,
             tags: existing.tags,
             subject: existing.subject,
-          });
-          assigneeId = rerouted.queueId === queue.id ? rerouted.assigneeId : null;
+          }, id);
         }
-        decision = {
-          queueId: queue.id,
-          assigneeId,
-          ruleId: null,
-          strategy: queue.strategy as RoutingDecision['strategy'],
-          reason: 'rule',
-        };
-      } else {
-        decision = await resolveRoute(prisma, tenantId, {
-          channel: existing.channel as Channel,
-          priority: existing.priority as Priority,
-          supportLevel: (existing.supportLevel ?? null) as SupportLevel | null,
-          tags: existing.tags,
-          subject: existing.subject,
-        });
-      }
 
-      const assigneeId = target.assigneeId ?? decision.assigneeId ?? null;
-      const updated = await prisma.$transaction(async (tx) => {
+        const assigneeId = target.assigneeId ?? decision.assigneeId ?? null;
         const t = await tx.ticket.update({
           where: { id },
           data: { queueId: decision.queueId, assigneeId },
@@ -554,9 +570,10 @@ export function createTicketsService(
             data: { lastAssigneeId: assigneeId, lastAssignedAt: new Date() },
           });
         }
-        return t;
+        return { updated: t, decision, assigneeId };
       });
-
+      if (!result) return null;
+      const { updated, decision, assigneeId } = result;
       await emit(tenantId, 'ticket.routed', {
         ticketId: id,
         queueId: decision.queueId,
@@ -706,6 +723,10 @@ export function createTicketsService(
     async createPolicy(
       tenantId: string,
       input: {
+        ownerId?: string;
+        timeZone?: string;
+        workingDays?: number[];
+        holidays?: string[];
         name: string;
         priority?: Priority | null;
         supportLevel?: SupportLevel | null;
@@ -728,6 +749,10 @@ export function createTicketsService(
             supportLevel: (input.supportLevel ?? null) as any,
             firstResponseMins: input.firstResponseMins,
             resolutionMins: input.resolutionMins,
+            ownerId: input.ownerId,
+            timeZone: input.timeZone,
+            workingDays: input.workingDays,
+            holidays: input.holidays,
             businessHoursOnly: input.businessHoursOnly ?? false,
             isDefault: input.isDefault ?? false,
             active: input.active ?? true,
@@ -740,6 +765,10 @@ export function createTicketsService(
       tenantId: string,
       id: string,
       patch: Partial<{
+        ownerId?: string;
+        timeZone?: string;
+        workingDays?: number[];
+        holidays?: string[];
         name: string;
         priority: Priority | null;
         supportLevel: SupportLevel | null;
@@ -767,6 +796,10 @@ export function createTicketsService(
             supportLevel: patch.supportLevel as any,
             firstResponseMins: patch.firstResponseMins,
             resolutionMins: patch.resolutionMins,
+            ownerId: patch.ownerId,
+            timeZone: patch.timeZone,
+            workingDays: patch.workingDays,
+            holidays: patch.holidays,
             businessHoursOnly: patch.businessHoursOnly,
             isDefault: patch.isDefault,
             active: patch.active,

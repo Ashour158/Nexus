@@ -97,12 +97,16 @@ export interface TicketEvent {
 }
 
 export interface SlaPolicy {
+  ownerId?: string | null;
   id: string;
   tenantId: string;
   name: string;
   priority?: TicketPriority | null;
   firstResponseMins: number;
   resolutionMins: number;
+  timeZone?: string;
+  holidays?: string[];
+  workingDays?: number[];
   businessHoursOnly: boolean;
   isDefault: boolean;
   active: boolean;
@@ -153,6 +157,9 @@ export interface CreateSlaPolicyInput {
   priority?: TicketPriority | null;
   firstResponseMins: number;
   resolutionMins: number;
+  timeZone?: string;
+  holidays?: string[];
+  workingDays?: number[];
   businessHoursOnly?: boolean;
   isDefault?: boolean;
   active?: boolean;

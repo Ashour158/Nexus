@@ -118,6 +118,10 @@ model TicketEvent {
 }
 
 model SlaPolicy {
+  ownerId           String?
+  timeZone          String?
+  holidays          String[]       @default([])
+  workingDays       Int[]          @default([])
   id                String         @id @default(cuid())
   tenantId          String
   name              String

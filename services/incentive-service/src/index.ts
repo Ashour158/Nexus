@@ -50,10 +50,6 @@ app.addHook('preHandler', requestTenantScopeHook());
 
 registerHealthRoutes(app, 'incentive-service', [() => checkDatabase(prisma)]);
 
-await badges.seedSystemBadges().catch((err) => {
-  app.log.warn({ err }, 'seedSystemBadges failed; continuing');
-});
-
 // Event-driven contest metrics + badge counters. Guarded so unavailable
 // Kafka/DB cannot crash boot: subscribe/start are best-effort, and each
 // handler isolates its own failures (see consumers.ts).

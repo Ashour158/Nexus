@@ -1,3 +1,4 @@
+import { publicBadgeKey } from '../services/badges.service.js';
 import type { GraphQLContext } from './context.js';
 
 export const resolvers = {
@@ -111,6 +112,7 @@ export const resolvers = {
     },
   },
   Badge: {
+    key: publicBadgeKey,
     async __resolveReference(reference: { id: string }, ctx: GraphQLContext) {
       return ctx.loaders.badgeLoader.load(reference.id);
     },

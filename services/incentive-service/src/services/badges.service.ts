@@ -17,37 +17,62 @@ function passes(condition: { operator?: unknown; value?: unknown }, value: numbe
   return condition.operator === 'lte' ? value <= target : value >= target;
 }
 
+// Keys are globally unique in storage. Keep the public badge codes stable
+// while allowing the application role to seed only the current tenant.
+export function publicBadgeKey(badge: { key: string; tenantId: string | null }) {
+  const prefix = 'system:' + badge.tenantId + ':';
+  if (!badge.tenantId || !badge.key.startsWith(prefix)) return badge.key;
+  const code = badge.key.slice(prefix.length);
+  return SYSTEM_BADGES.some(([key]) => key === code) ? code : badge.key;
+}
+
 export function createBadgesService(prisma: IncentivePrisma) {
+  async function ensureBadges(tenantId: string) {
+    const storageKey = (key: string) => 'system:' + tenantId + ':' + key;
+    const existing = await prisma.badge.findMany({
+      where: {
+        OR: [{ tenantId: null }, { tenantId }],
+        key: { in: SYSTEM_BADGES.flatMap(([key]) => [key, storageKey(key)]) },
+      },
+      select: { key: true, tenantId: true },
+    });
+    // Keep any existing shared catalog and its award IDs when it is visible.
+    const keys = new Set(existing.map(publicBadgeKey));
+    const missing = SYSTEM_BADGES.filter(([key]) => !keys.has(key));
+    if (!missing.length) return;
+    await prisma.badge.createMany({
+      data: missing.map(([key, name, description, icon, condition]) => ({
+        tenantId, key: storageKey(key), name, description, icon,
+        condition: condition as Prisma.InputJsonValue,
+      })),
+      skipDuplicates: true,
+    });
+  }
+
   return {
-    async seedSystemBadges() {
-      for (const [key, name, description, icon, condition] of SYSTEM_BADGES) {
-        await prisma.badge.upsert({
-          where: { key },
-          update: {},
-          create: { key, name, description, icon, condition: condition as Prisma.InputJsonValue },
-        });
-      }
-    },
     async listBadges(tenantId: string) {
-      await this.seedSystemBadges();
-      return prisma.badge.findMany({
+      await ensureBadges(tenantId);
+      const rows = await prisma.badge.findMany({
         where: { OR: [{ tenantId: null }, { tenantId }] },
         include: { awardedTo: { where: { tenantId } } },
         orderBy: { name: 'asc' },
       });
+      return rows.map(row => ({ ...row, key: publicBadgeKey(row) }));
     },
     async getMyBadges(tenantId: string, ownerId: string) {
-      await this.seedSystemBadges();
-      return prisma.badge.findMany({
+      await ensureBadges(tenantId);
+      const rows = await prisma.badge.findMany({
         where: { OR: [{ tenantId: null }, { tenantId }] },
         include: { awardedTo: { where: { tenantId, ownerId } } },
         orderBy: { name: 'asc' },
       });
+      return rows.map(row => ({ ...row, key: publicBadgeKey(row) }));
     },
     async checkAndAward(tenantId: string, ownerId: string, metric: string, value: number) {
-      await this.seedSystemBadges();
+      await ensureBadges(tenantId);
       const badges = await prisma.badge.findMany({
-    take: 500, where: { OR: [{ tenantId: null }, { tenantId }] } });
+        take: 500, where: { OR: [{ tenantId: null }, { tenantId }] },
+      });
       const awarded = [];
       for (const badge of badges) {
         const condition = badge.condition as { metric?: string; operator?: string; value?: number };

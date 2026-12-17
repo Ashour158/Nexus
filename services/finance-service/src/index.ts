@@ -15,6 +15,7 @@ import { NexusProducer } from '@nexus/kafka';
 import { PrismaClient } from '../../../node_modules/.prisma/finance-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
 import { createFinancePrisma } from './prisma.js';
+import { startSettlementWorker } from './workers/settlement.worker.js';
 import { registerAllRoutes } from './routes/index.js';
 import { registerGraphQL } from './graphql/index.js';
 import { startAutoQuoteConsumer } from './consumers/auto-quote.consumer.js';
@@ -152,6 +153,8 @@ app.addHook('onClose', async () => {
 
 await registerAllRoutes(app, prisma, producer);
 await registerGraphQL(app, prisma);
+const stopSettlement = startSettlementWorker(prisma, app.log, prismaHealth);
+app.addHook('onClose', async () => { await stopSettlement(); });
 
 await startService(app, port, async () => {
   await prismaHealth.$disconnect();

@@ -133,7 +133,10 @@ export function createContractsService(prisma: FinancePrisma) {
         throw new BusinessRuleError('Cannot change value of an active contract');
       }
       const update: Prisma.ContractUpdateInput = { version: { increment: 1 } };
-      if (data.accountId !== undefined) update.accountId = data.accountId;
+      if (data.accountId !== undefined) {
+        update.accountId = data.accountId;
+        if (data.accountId !== existing.accountId) update.renewalDealId = null;
+      }
       if (data.ownerId !== undefined) update.ownerId = data.ownerId;
       if (data.name !== undefined) update.name = data.name;
       if (data.status !== undefined) update.status = data.status;

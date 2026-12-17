@@ -14,6 +14,7 @@ import {
 import { IdParamSchema } from '@nexus/validation';
 import { Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
 import type { FinancePrisma } from '../prisma.js';
+import { balances } from '../services/withholding.service.js';
 import { createInvoicesService } from '../services/invoices.service.js';
 import {
   getRegionalPaymentGateway,
@@ -22,7 +23,7 @@ import {
 
 const CreatePaymentLinkSchema = z.object({
   provider: z.enum(['MOYASAR', 'TAP']).default('MOYASAR'),
-  amount: z.number().positive().optional(),
+  amount: z.number().positive().multipleOf(0.01).optional(),
   customerName: z.string().max(160).optional(),
   customerEmail: z.string().email().optional(),
   customerPhone: z.string().max(40).optional(),
@@ -119,9 +120,17 @@ export async function registerRegionalPaymentsRoutes(
     // Idempotency check: ignore redelivered webhooks for the same gatewayRef.
     const existing = await prisma.payment.findFirst({
       where: { tenantId, gatewayRef },
-      select: { id: true, status: true },
+      select: { id: true, status: true, invoiceId: true, amount: true, currency: true },
     });
     if (existing) {
+      if (existing.invoiceId !== invoiceId || existing.status !== 'COMPLETED' ||
+          !new Decimal(existing.amount.toString()).eq(verified.amount) ||
+          (verified.currency && existing.currency !== verified.currency)) {
+        return reply.code(409).send({
+          success: false,
+          error: { code: 'PAYMENT_MISMATCH', message: 'Gateway receipt conflicts with the original payment' },
+        });
+      }
       return reply.send({
         success: true,
         data: {
@@ -145,14 +154,10 @@ export async function registerRegionalPaymentsRoutes(
       });
     }
     if (invoice.status === 'PAID') {
-      return reply.send({
-        success: true,
-        data: {
-          reconciled: false,
-          duplicate: true,
-          provider,
-          eventId: verified.eventId,
-        },
+      // A different provider receipt after settlement is an exception, not a retry.
+      return reply.code(409).send({
+        success: false,
+        error: { code: 'PAYMENT_AFTER_SETTLEMENT', message: 'Invoice already settled. Reconcile this receipt separately.' },
       });
     }
 
@@ -169,8 +174,8 @@ export async function registerRegionalPaymentsRoutes(
     return reply.send({
       success: true,
       data: {
-        reconciled: true,
-        duplicate: false,
+        reconciled: !payment.replayed,
+        duplicate: Boolean(payment.replayed),
         provider,
         eventId: verified.eventId,
         paymentId: payment.id,
@@ -198,15 +203,13 @@ export async function registerRegionalPaymentsRoutes(
           if (!invoice) {
             throw new NotFoundError('Invoice', id);
           }
-          if (invoice.status === 'VOID' || invoice.status === 'PAID') {
+          if (!['SENT', 'OVERDUE', 'PARTIAL'].includes(invoice.status)) {
             throw new BusinessRuleError(
               `Cannot generate payment link for invoice in status ${invoice.status}`
             );
           }
 
-          const remaining = new Decimal(invoice.total.toString()).minus(
-            new Decimal((invoice.paidAmount ?? 0).toString())
-          );
+          const remaining = new Decimal(balances(invoice).outstandingAmount);
           if (remaining.lte(0)) {
             throw new BusinessRuleError('Invoice has no remaining balance due');
           }

@@ -8,6 +8,13 @@ const mocks = vi.hoisted(() => ({
   useQuoteTemplates: vi.fn(),
 }));
 
+// The schedule itself is exercised by settlement-panels.test.tsx. Keep these
+// page-level governance checks independent of a running finance service.
+vi.mock('@/lib/api-client', () => ({
+  apiClients: { finance: { get: vi.fn().mockResolvedValue(null) } },
+  BASE_URLS: { finance: '/api/finance' },
+}));
+
 vi.mock('next/navigation', () => ({
   useParams: () => ({ id: 'quote-nova-cpq-v1' }),
   useRouter: () => ({ push: mocks.push, replace: vi.fn(), back: vi.fn() }),

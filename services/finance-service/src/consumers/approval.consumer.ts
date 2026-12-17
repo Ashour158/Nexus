@@ -1,3 +1,4 @@
+import { CREDIT_MODULE, handleCreditDecision } from '../use-cases/credit-approval.js';
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { NexusProducer } from '@nexus/kafka';
 import type { EngineContext } from '@nexus/domain-core';
@@ -63,6 +64,7 @@ export async function handleApprovalApproved(
   const payload = event.payload;
   const tenantId = event.tenantId;
   const module = String(payload.module ?? '');
+  if (module === CREDIT_MODULE) return handleCreditDecision(prisma, tenantId, payload, true);
   const recordId = String(payload.recordId ?? '');
   const entityType = String(payload.entityType ?? '');
   const entityId = String(payload.entityId ?? '');
@@ -114,6 +116,7 @@ export async function handleApprovalRejected(
   const payload = event.payload;
   const tenantId = event.tenantId;
   const module = String(payload.module ?? '');
+  if (module === CREDIT_MODULE) return handleCreditDecision(prisma, tenantId, payload, false);
   const recordId = String(payload.recordId ?? '');
   const entityType = String(payload.entityType ?? '');
   const entityId = String(payload.entityId ?? '');

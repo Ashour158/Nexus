@@ -47,7 +47,8 @@ function fakePrisma(row: ReturnType<typeof invoiceRow>) {
     ...data,
   }));
   const prisma = {
-    invoice: {
+    accountCreditProfile: { findFirst: vi.fn(async () => null) },
+    withholdingTaxRule: { findMany: vi.fn(async () => []) },    invoice: {
       findFirst: vi.fn(async () => row),
       update,
       create: vi.fn(),
@@ -57,6 +58,7 @@ function fakePrisma(row: ReturnType<typeof invoiceRow>) {
     payment: { findMany: vi.fn(async () => []), create: vi.fn(), count: vi.fn(async () => 0) },
     // The outbox row is written through the transaction client with a raw
     // INSERT, so whatever the callback receives has to carry $executeRaw.
+    $queryRaw: vi.fn(async () => [{ id: row.id }]),
     $executeRaw: vi.fn(async () => 1),
     $transaction: vi.fn(),
     update,

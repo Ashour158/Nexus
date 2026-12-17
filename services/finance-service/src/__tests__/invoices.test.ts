@@ -32,6 +32,7 @@ describe('finance-service invoices integration', () => {
       draftInvoiceId = await seed('DRAFT');
     });
     afterAll(async () => {
+      await db.payment.deleteMany({ where: { tenantId, invoice: { invoiceNumber: { startsWith: 'SUITE-' } } } });
       await db.invoice.deleteMany({ where: { tenantId, invoiceNumber: { startsWith: 'SUITE-' } } });
       await db.$disconnect();
     });

@@ -1,8 +1,29 @@
 'use client';
 
 import { useParams, useRouter } from 'next/navigation';
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ArrowLeft,
+  Bell,
+  CheckCircle2,
+  Clock,
+  Download,
+  GitBranch,
+  Globe,
+  LayoutGrid,
+  Mail,
+  Play,
+  Plus,
+  Save,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Upload,
+  Zap,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import { apiClients } from '@/lib/api-client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -10,10 +31,28 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useUiStore } from '@/stores/ui.store';
 
 type NodeType =
-  | 'TRIGGER' | 'CONDITION' | 'WAIT' | 'ACTION' | 'EMAIL'
-  | 'WEBHOOK' | 'SET_FIELD' | 'CREATE_ACTIVITY' | 'CREATE_TASK'
-  | 'ASSIGN' | 'NOTIFY' | 'FORK' | 'JOIN' | 'END'
-  | 'APPROVAL_REQUEST' | 'VALIDATION_RULE' | 'SLA_CHECK';
+  | 'TRIGGER'
+  | 'CONDITION'
+  | 'WAIT'
+  | 'ACTION'
+  | 'EMAIL'
+  | 'WEBHOOK'
+  | 'SET_FIELD'
+  | 'CREATE_ACTIVITY'
+  | 'CREATE_TASK'
+  | 'ASSIGN'
+  | 'NOTIFY'
+  | 'FORK'
+  | 'JOIN'
+  | 'END'
+  | 'APPROVAL_REQUEST'
+  | 'VALIDATION_RULE'
+  | 'SLA_CHECK';
+
+interface NodePos {
+  x: number;
+  y: number;
+}
 
 interface WorkflowNode {
   id: string;
@@ -37,49 +76,191 @@ interface Workflow {
   edges: WorkflowEdge[];
 }
 
-const NODE_COLORS: Record<NodeType, string> = {
-  TRIGGER: 'bg-success-container text-success border-success/40',
-  CONDITION: 'bg-warning-container text-warning border-warning/40',
-  WAIT: 'bg-surface-container-high text-on-surface border-outline-variant',
-  ACTION: 'bg-primary-container text-primary border-primary/40',
-  EMAIL: 'bg-tertiary-container text-tertiary border-tertiary/40',
-  WEBHOOK: 'bg-info-container text-info border-info/40',
-  SET_FIELD: 'bg-tertiary-container text-tertiary border-tertiary/40',
-  CREATE_ACTIVITY: 'bg-primary-container text-primary border-primary/40',
-  CREATE_TASK: 'bg-success-container text-success border-success/40',
-  ASSIGN: 'bg-warning-container text-warning border-warning/40',
-  NOTIFY: 'bg-error-container text-error border-error/40',
-  FORK: 'bg-success-container text-success border-success/40',
-  JOIN: 'bg-tertiary-container text-tertiary border-tertiary/40',
-  END: 'bg-error-container text-error border-error/40',
-  APPROVAL_REQUEST: 'bg-warning-container text-warning border-warning/40',
-  VALIDATION_RULE: 'bg-info-container text-info border-info/40',
-  SLA_CHECK: 'bg-tertiary-container text-tertiary border-tertiary/40',
-};
+interface NodePaletteItem {
+  type: NodeType;
+  label: string;
+  category: 'Triggers' | 'Flow & Logic' | 'Messaging & Reminders' | 'CRM Actions' | 'Integrations & Governance';
+  description: string;
+  defaultConfig: Record<string, unknown>;
+  badgeColor: string;
+}
 
-// Branch-capable node types produce two labelled outgoing edges so the engine
-// can route on the edge `condition` label (matching the backend node handlers).
+const NODE_PALETTE: NodePaletteItem[] = [
+  { type: 'TRIGGER', label: 'Event Trigger', category: 'Triggers', description: 'Starts flow on a CRM/Finance/Webhook event', defaultConfig: { event: 'deal.created' }, badgeColor: 'bg-emerald-500/15 text-emerald-700 border-emerald-500/40' },
+  { type: 'CONDITION', label: 'IF / Branch', category: 'Flow & Logic', description: 'Split execution into True / False branches', defaultConfig: { field: 'amount', operator: 'gt', value: 10000 }, badgeColor: 'bg-amber-500/15 text-amber-700 border-amber-500/40' },
+  { type: 'WAIT', label: 'Wait / Delay', category: 'Flow & Logic', description: 'Pause flow for minutes, hours, or days', defaultConfig: { duration: 24, unit: 'hours' }, badgeColor: 'bg-slate-500/15 text-slate-700 border-slate-500/40' },
+  { type: 'FORK', label: 'Parallel Fork', category: 'Flow & Logic', description: 'Run multiple branches concurrently', defaultConfig: {}, badgeColor: 'bg-teal-500/15 text-teal-700 border-teal-500/40' },
+  { type: 'JOIN', label: 'Merge / Join', category: 'Flow & Logic', description: 'Wait for parallel branches to converge', defaultConfig: {}, badgeColor: 'bg-indigo-500/15 text-indigo-700 border-indigo-500/40' },
+  { type: 'END', label: 'Stop / End', category: 'Flow & Logic', description: 'Explicitly terminate this branch', defaultConfig: {}, badgeColor: 'bg-rose-500/15 text-rose-700 border-rose-500/40' },
+  { type: 'EMAIL', label: 'Send Email', category: 'Messaging & Reminders', description: 'Send templated or custom email', defaultConfig: { to: '{{trigger.contactEmail}}', subject: 'Update on {{trigger.dealName}}', body: 'Hello {{trigger.contactName}},' }, badgeColor: 'bg-blue-500/15 text-blue-700 border-blue-500/40' },
+  { type: 'NOTIFY', label: 'Notify / Reminder', category: 'Messaging & Reminders', description: 'Send In-App, WhatsApp, or SMS reminder', defaultConfig: { channel: 'WHATSAPP', recipient: '{{trigger.ownerId}}', message: 'Reminder: {{trigger.title}}' }, badgeColor: 'bg-violet-500/15 text-violet-700 border-violet-500/40' },
+  { type: 'SET_FIELD', label: 'Update Field', category: 'CRM Actions', description: 'Set a field value on the target record', defaultConfig: { field: 'status', value: 'QUALIFIED' }, badgeColor: 'bg-cyan-500/15 text-cyan-700 border-cyan-500/40' },
+  { type: 'CREATE_TASK', label: 'Create Task', category: 'CRM Actions', description: 'Assign a follow-up task with due offset', defaultConfig: { title: 'Follow up with {{trigger.contactName}}', dueInHours: 24 }, badgeColor: 'bg-sky-500/15 text-sky-700 border-sky-500/40' },
+  { type: 'CREATE_ACTIVITY', label: 'Log Activity', category: 'CRM Actions', description: 'Log a call, meeting, or timeline note', defaultConfig: { activityType: 'CALL', summary: 'Automated check-in' }, badgeColor: 'bg-sky-500/15 text-sky-700 border-sky-500/40' },
+  { type: 'ASSIGN', label: 'Assign Owner', category: 'CRM Actions', description: 'Route record to user, team, or round-robin', defaultConfig: { strategy: 'round_robin', teamId: '' }, badgeColor: 'bg-orange-500/15 text-orange-700 border-orange-500/40' },
+  { type: 'ACTION', label: 'Custom Action', category: 'CRM Actions', description: 'Invoke an internal CRM/Finance command', defaultConfig: { action: 'quote.send' }, badgeColor: 'bg-blue-500/15 text-blue-700 border-blue-500/40' },
+  { type: 'WEBHOOK', label: 'HTTP / Webhook', category: 'Integrations & Governance', description: 'Call any external REST API or n8n/Zapier hook', defaultConfig: { method: 'POST', url: 'https://hooks.example.com/nexus', headers: '{}', body: '{"dealId":"{{trigger.dealId}}"}' }, badgeColor: 'bg-fuchsia-500/15 text-fuchsia-700 border-fuchsia-500/40' },
+  { type: 'APPROVAL_REQUEST', label: 'Approval Gate', category: 'Integrations & Governance', description: 'Pause & route to approver (approved/rejected)', defaultConfig: { policyKey: 'discount_approval', approverRole: 'FINANCE_MANAGER' }, badgeColor: 'bg-amber-500/15 text-amber-700 border-amber-500/40' },
+  { type: 'VALIDATION_RULE', label: 'Validation Check', category: 'Integrations & Governance', description: 'Branch on valid / invalid record state', defaultConfig: { ruleName: 'require_po_number' }, badgeColor: 'bg-emerald-500/15 text-emerald-700 border-emerald-500/40' },
+  { type: 'SLA_CHECK', label: 'SLA Timer Check', category: 'Integrations & Governance', description: 'Branch on breached / within SLA', defaultConfig: { entityType: 'ticket' }, badgeColor: 'bg-rose-500/15 text-rose-700 border-rose-500/40' },
+];
+
+const PALETTE_BY_TYPE = new Map(NODE_PALETTE.map((n) => [n.type, n]));
+
+const TRIGGER_EVENTS = [
+  'deal.created',
+  'deal.stage_changed',
+  'deal.won',
+  'deal.lost',
+  'lead.created',
+  'lead.qualified',
+  'quote.sent',
+  'quote.expiring',
+  'invoice.created',
+  'invoice.overdue',
+  'payment.received',
+  'ticket.created',
+  'ticket.sla_warning',
+  'approval.requested',
+  'schedule.cron',
+  'webhook.inbound',
+];
+
+const EXPRESSION_CHIPS = [
+  '{{trigger.dealId}}',
+  '{{trigger.dealName}}',
+  '{{trigger.amount}}',
+  '{{trigger.contactEmail}}',
+  '{{trigger.contactPhone}}',
+  '{{trigger.ownerId}}',
+  '{{trigger.invoiceNumber}}',
+];
+
 const NODE_BRANCHES: Partial<Record<NodeType, [string, string]>> = {
+  CONDITION: ['true', 'false'],
   APPROVAL_REQUEST: ['approved', 'rejected'],
   VALIDATION_RULE: ['valid', 'invalid'],
   SLA_CHECK: ['breached', 'within'],
 };
 
-function generateId() {
-  return Math.random().toString(36).slice(2, 10);
+const NODE_WIDTH = 220;
+const NODE_HEIGHT = 86;
+
+function genId() {
+  return `n_${Math.random().toString(36).slice(2, 9)}`;
 }
 
-// Positive-branch labels render green, negative-branch labels render red.
-const POSITIVE_EDGE_LABELS = new Set(['true', 'approved', 'valid', 'within']);
-const NEGATIVE_EDGE_LABELS = new Set(['false', 'rejected', 'invalid', 'breached']);
+function getPos(node: WorkflowNode, index: number): NodePos {
+  const raw = node.config?._pos as Partial<NodePos> | undefined;
+  if (raw && typeof raw.x === 'number' && typeof raw.y === 'number') {
+    return { x: raw.x, y: raw.y };
+  }
+  return { x: 80 + (index % 4) * 280, y: 80 + Math.floor(index / 4) * 160 };
+}
 
-function edgeColor(condition?: string): string {
-  if (!condition) return '#94a3b8';
-  const c = condition.trim().toLowerCase();
-  if (POSITIVE_EDGE_LABELS.has(c)) return '#10b981';
-  if (NEGATIVE_EDGE_LABELS.has(c)) return '#ef4444';
+function autoLayoutNodes(nodes: WorkflowNode[], edges: WorkflowEdge[]): WorkflowNode[] {
+  const depth = new Map<string, number>();
+  const triggers = nodes.filter((n) => n.type === 'TRIGGER');
+  const queue: string[] = triggers.length ? triggers.map((t) => t.id) : nodes[0] ? [nodes[0].id] : [];
+  queue.forEach((id) => depth.set(id, 0));
+
+  let cursor = 0;
+  while (cursor < queue.length) {
+    const id = queue[cursor++];
+    const d = depth.get(id) ?? 0;
+    for (const e of edges.filter((ed) => ed.from === id)) {
+      if (!depth.has(e.to)) {
+        depth.set(e.to, d + 1);
+        queue.push(e.to);
+      }
+    }
+  }
+
+  const byCol = new Map<number, string[]>();
+  for (const n of nodes) {
+    const col = depth.get(n.id) ?? 0;
+    const list = byCol.get(col) ?? [];
+    list.push(n.id);
+    byCol.set(col, list);
+  }
+
+  return nodes.map((n) => {
+    const col = depth.get(n.id) ?? 0;
+    const rowIdx = (byCol.get(col) ?? []).indexOf(n.id);
+    return {
+      ...n,
+      config: {
+        ...(n.config ?? {}),
+        _pos: { x: 60 + col * 300, y: 70 + Math.max(0, rowIdx) * 145 },
+      },
+    };
+  });
+}
+
+function edgeStroke(condition?: string): string {
+  const c = (condition ?? '').toLowerCase();
+  if (['true', 'approved', 'valid', 'within'].includes(c)) return '#10b981';
+  if (['false', 'rejected', 'invalid', 'breached'].includes(c)) return '#ef4444';
   return '#64748b';
 }
+
+interface StarterBlueprint {
+  name: string;
+  trigger: string;
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
+}
+
+const STARTER_BLUEPRINTS: StarterBlueprint[] = [
+  {
+    name: 'Quote Expiring → WhatsApp + Email Reminder',
+    trigger: 'quote.expiring',
+    nodes: [
+      { id: 't1', type: 'TRIGGER', config: { event: 'quote.expiring', _pos: { x: 60, y: 120 } } },
+      { id: 'n1', type: 'NOTIFY', config: { channel: 'WHATSAPP', recipient: '{{trigger.contactPhone}}', message: 'Reminder: Quote {{trigger.quoteNumber}} expires in 24h.', _pos: { x: 360, y: 60 } } },
+      { id: 'e1', type: 'EMAIL', config: { to: '{{trigger.contactEmail}}', subject: 'Quote expiring soon', body: 'Review and approve your quote today.', _pos: { x: 360, y: 200 } } },
+      { id: 'tk1', type: 'CREATE_TASK', config: { title: 'Call prospect before quote expires', dueInHours: 4, _pos: { x: 660, y: 120 } } },
+    ],
+    edges: [
+      { from: 't1', to: 'n1' },
+      { from: 't1', to: 'e1' },
+      { from: 'n1', to: 'tk1' },
+    ],
+  },
+  {
+    name: 'High-Value Deal → Approval + Webhook',
+    trigger: 'deal.stage_changed',
+    nodes: [
+      { id: 't1', type: 'TRIGGER', config: { event: 'deal.stage_changed', _pos: { x: 60, y: 140 } } },
+      { id: 'c1', type: 'CONDITION', config: { field: 'amount', operator: 'gt', value: 50000, _pos: { x: 350, y: 140 } } },
+      { id: 'a1', type: 'APPROVAL_REQUEST', config: { policyKey: 'enterprise_deal_review', approverRole: 'VP_SALES', _pos: { x: 650, y: 60 } } },
+      { id: 'w1', type: 'WEBHOOK', config: { method: 'POST', url: 'https://hooks.slack.com/services/example', body: '{"deal":"{{trigger.dealName}}"}', _pos: { x: 950, y: 60 } } },
+      { id: 'end1', type: 'END', config: { _pos: { x: 650, y: 240 } } },
+    ],
+    edges: [
+      { from: 't1', to: 'c1' },
+      { from: 'c1', to: 'a1', condition: 'true' },
+      { from: 'c1', to: 'end1', condition: 'false' },
+      { from: 'a1', to: 'w1', condition: 'approved' },
+      { from: 'a1', to: 'end1', condition: 'rejected' },
+    ],
+  },
+  {
+    name: 'Overdue Invoice → Escalation Chain',
+    trigger: 'invoice.overdue',
+    nodes: [
+      { id: 't1', type: 'TRIGGER', config: { event: 'invoice.overdue', _pos: { x: 60, y: 120 } } },
+      { id: 'e1', type: 'EMAIL', config: { to: '{{trigger.contactEmail}}', subject: 'Invoice {{trigger.invoiceNumber}} overdue', body: 'Please settle your balance.', _pos: { x: 350, y: 120 } } },
+      { id: 'w1', type: 'WAIT', config: { duration: 48, unit: 'hours', _pos: { x: 640, y: 120 } } },
+      { id: 'n1', type: 'NOTIFY', config: { channel: 'WHATSAPP', recipient: '{{trigger.ownerId}}', message: 'Escalate overdue invoice {{trigger.invoiceNumber}}', _pos: { x: 930, y: 120 } } },
+    ],
+    edges: [
+      { from: 't1', to: 'e1' },
+      { from: 'e1', to: 'w1' },
+      { from: 'w1', to: 'n1' },
+    ],
+  },
+];
 
 export default function WorkflowCanvasPage(): JSX.Element {
   const params = useParams();
@@ -96,29 +277,185 @@ export default function WorkflowCanvasPage(): JSX.Element {
     enabled: !isNew,
   });
 
-  const [name, setName] = useState('');
+  const [name, setName] = useState('New Automation Flow');
   const [description, setDescription] = useState('');
   const [trigger, setTrigger] = useState('deal.created');
   const [nodes, setNodes] = useState<WorkflowNode[]>([]);
   const [edges, setEdges] = useState<WorkflowEdge[]>([]);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [connectingFrom, setConnectingFrom] = useState<{ id: string; condition?: string } | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [paletteSearch, setPaletteSearch] = useState('');
+  const [simTrace, setSimTrace] = useState<Array<{ nodeId: string; type: NodeType; status: 'ok'; detail: string }>>([]);
 
-  useMemo(() => {
-    if (workflowQuery.data && !isNew) {
+  const initializedRef = useRef(false);
+  useEffect(() => {
+    if (initializedRef.current) return;
+    if (!isNew && workflowQuery.data) {
+      initializedRef.current = true;
       setName(workflowQuery.data.name);
       setDescription(workflowQuery.data.description ?? '');
       setTrigger(workflowQuery.data.trigger);
-      setNodes(workflowQuery.data.nodes ?? []);
-      setEdges(workflowQuery.data.edges ?? []);
-    }
-    if (isNew) {
-      const triggerNode: WorkflowNode = { id: generateId(), type: 'TRIGGER', config: { event: 'deal.created' } };
-      setNodes([triggerNode]);
+      const rawNodes = workflowQuery.data.nodes ?? [];
+      const rawEdges = workflowQuery.data.edges ?? [];
+      const needsLayout = rawNodes.some((n) => !n.config?._pos);
+      setNodes(needsLayout ? autoLayoutNodes(rawNodes, rawEdges) : rawNodes);
+      setEdges(rawEdges);
+    } else if (isNew) {
+      initializedRef.current = true;
+      const tId = genId();
+      setNodes([{ id: tId, type: 'TRIGGER', config: { event: 'deal.created', _pos: { x: 80, y: 140 } } }]);
       setEdges([]);
-      setName('New Workflow');
-      setTrigger('deal.created');
+      setSelectedNodeId(tId);
     }
-  }, [workflowQuery.data, isNew]);
+  }, [isNew, workflowQuery.data]);
+
+  // Dragging state
+  const dragRef = useRef<{ nodeId: string; startX: number; startY: number; origX: number; origY: number } | null>(null);
+
+  const onNodePointerDown = (e: React.PointerEvent, node: WorkflowNode, idx: number) => {
+    e.stopPropagation();
+    setSelectedNodeId(node.id);
+    if (connectingFrom && connectingFrom.id !== node.id) {
+      // Complete wire connection
+      const exists = edges.some(
+        (ed) => ed.from === connectingFrom.id && ed.to === node.id && ed.condition === connectingFrom.condition
+      );
+      if (!exists) {
+        setEdges((prev) => [...prev, { from: connectingFrom.id, to: node.id, ...(connectingFrom.condition ? { condition: connectingFrom.condition } : {}) }]);
+      }
+      setConnectingFrom(null);
+      return;
+    }
+    const pos = getPos(node, idx);
+    dragRef.current = { nodeId: node.id, startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y };
+  };
+
+  const onCanvasPointerMove = useCallback(
+    (e: React.PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      const dx = (e.clientX - drag.startX) / zoom;
+      const dy = (e.clientY - drag.startY) / zoom;
+      const nx = Math.max(20, Math.round((drag.origX + dx) / 10) * 10);
+      const ny = Math.max(20, Math.round((drag.origY + dy) / 10) * 10);
+      setNodes((prev) =>
+        prev.map((n) =>
+          n.id === drag.nodeId ? { ...n, config: { ...(n.config ?? {}), _pos: { x: nx, y: ny } } } : n
+        )
+      );
+    },
+    [zoom]
+  );
+
+  const onCanvasPointerUp = useCallback(() => {
+    dragRef.current = null;
+  }, []);
+
+  const addNode = (item: NodePaletteItem, connectFromSelected = true) => {
+    const id = genId();
+    const selIdx = nodes.findIndex((n) => n.id === selectedNodeId);
+    const basePos = selIdx >= 0 ? getPos(nodes[selIdx], selIdx) : { x: 80, y: 120 };
+    const newNode: WorkflowNode = {
+      id,
+      type: item.type,
+      config: {
+        ...item.defaultConfig,
+        _pos: { x: basePos.x + 290, y: basePos.y + (nodes.length % 3) * 35 },
+      },
+    };
+    setNodes((prev) => [...prev, newNode]);
+    if (connectFromSelected && selectedNodeId) {
+      const parent = nodes[selIdx];
+      const branches = parent ? NODE_BRANCHES[parent.type] : undefined;
+      let condition: string | undefined;
+      if (branches) {
+        const existingConds = new Set(edges.filter((e) => e.from === parent.id).map((e) => e.condition));
+        condition = existingConds.has(branches[0]) ? branches[1] : branches[0];
+      }
+      setEdges((prev) => [...prev, { from: selectedNodeId, to: id, ...(condition ? { condition } : {}) }]);
+    }
+    setSelectedNodeId(id);
+  };
+
+  const deleteNode = (id: string) => {
+    setNodes((prev) => prev.filter((n) => n.id !== id));
+    setEdges((prev) => prev.filter((e) => e.from !== id && e.to !== id));
+    if (selectedNodeId === id) setSelectedNodeId(null);
+  };
+
+  const updateSelectedConfig = (key: string, value: unknown) => {
+    if (!selectedNodeId) return;
+    setNodes((prev) =>
+      prev.map((n) =>
+        n.id === selectedNodeId ? { ...n, config: { ...(n.config ?? {}), [key]: value } } : n
+      )
+    );
+    if (key === 'event' && typeof value === 'string') {
+      const target = nodes.find((n) => n.id === selectedNodeId);
+      if (target?.type === 'TRIGGER') setTrigger(value);
+    }
+  };
+
+  // Dry-run simulator walking the graph deterministically
+  const runDrySimulation = () => {
+    const start = nodes.find((n) => n.type === 'TRIGGER') ?? nodes[0];
+    if (!start) return;
+    const visited = new Set<string>();
+    const trace: Array<{ nodeId: string; type: NodeType; status: 'ok'; detail: string }> = [];
+    const queue = [start.id];
+
+    while (queue.length && trace.length < 30) {
+      const currId = queue.shift()!;
+      if (visited.has(currId)) continue;
+      visited.add(currId);
+      const node = nodes.find((n) => n.id === currId);
+      if (!node) continue;
+      const meta = PALETTE_BY_TYPE.get(node.type);
+      trace.push({
+        nodeId: node.id,
+        type: node.type,
+        status: 'ok',
+        detail: `${meta?.label ?? node.type} simulated cleanly`,
+      });
+      const outs = edges.filter((e) => e.from === currId);
+      for (const out of outs) {
+        if (!visited.has(out.to)) queue.push(out.to);
+      }
+    }
+    setSimTrace(trace);
+    toast({ title: `Dry-run completed (${trace.length} node steps simulated)`, variant: 'success' });
+  };
+
+  const exportJson = () => {
+    const payload = JSON.stringify({ name, description, trigger, nodes, edges }, null, 2);
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${name.replace(/\s+/g, '_').toLowerCase()}.nexus-flow.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const importJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result)) as Partial<Workflow>;
+        if (parsed.name) setName(parsed.name);
+        if (parsed.trigger) setTrigger(parsed.trigger);
+        if (Array.isArray(parsed.nodes)) setNodes(parsed.nodes);
+        if (Array.isArray(parsed.edges)) setEdges(parsed.edges);
+        toast({ title: 'Imported workflow JSON', variant: 'success' });
+      } catch {
+        toast({ title: 'Invalid workflow JSON file', variant: 'error' });
+      }
+    };
+    reader.readAsText(file);
+  };
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -126,472 +463,569 @@ export default function WorkflowCanvasPage(): JSX.Element {
       if (isNew) {
         return apiClients.workflow.post<Workflow>('/workflows', payload);
       }
-      return apiClients.workflow.patch<Workflow>(`/workflows/${workflowId}`, payload);
+      return apiClients.workflow.put<Workflow>(`/workflows/${workflowId}`, payload);
     },
-    onSuccess: (data) => {
-      toast({ variant: 'success', title: isNew ? 'Workflow created' : 'Workflow saved' });
-      qc.invalidateQueries({ queryKey: ['workflows', 'list'] });
-      if (isNew && data.id) {
-        router.replace(`/workflows/${data.id}`);
+    onSuccess: (saved) => {
+      void qc.invalidateQueries({ queryKey: ['workflows'] });
+      toast({ title: 'Automation workflow saved', variant: 'success' });
+      if (isNew && saved?.id) {
+        router.replace(`/workflows/${saved.id}`);
       }
     },
-    onError: (err) => {
-      toast({ variant: 'error', title: 'Save failed', description: err instanceof Error ? err.message : 'Unknown error' });
+    onError: (err: Error) => {
+      toast({ title: err.message || 'Failed to save workflow', variant: 'error' });
     },
   });
 
-  const addNode = (type: NodeType) => {
-    const newNode: WorkflowNode = { id: generateId(), type, config: {} };
-    setNodes((prev) => [...prev, newNode]);
-    if (nodes.length > 0) {
-      const lastNode = nodes[nodes.length - 1];
-      setEdges((prev) => [...prev, { from: lastNode.id, to: newNode.id }]);
-    }
-    setSelectedNodeId(newNode.id);
-  };
+  const selectedNode = useMemo(
+    () => nodes.find((n) => n.id === selectedNodeId) ?? null,
+    [nodes, selectedNodeId]
+  );
 
-  const addConditionBranch = (nodeId: string) => {
-    const trueNode: WorkflowNode = { id: generateId(), type: 'ACTION', config: {} };
-    const falseNode: WorkflowNode = { id: generateId(), type: 'ACTION', config: {} };
-    setNodes((prev) => [...prev, trueNode, falseNode]);
-    setEdges((prev) => [
-      ...prev,
-      { from: nodeId, to: trueNode.id, condition: 'true' },
-      { from: nodeId, to: falseNode.id, condition: 'false' },
-    ]);
-  };
-
-  // Adds two labelled branch edges for branch-capable nodes (APPROVAL_REQUEST,
-  // VALIDATION_RULE, SLA_CHECK). The labels become the edge `condition` the
-  // engine routes on (e.g. approved/rejected).
-  const addLabelledBranches = (nodeId: string, labels: [string, string]) => {
-    const nodeA: WorkflowNode = { id: generateId(), type: 'ACTION', config: {} };
-    const nodeB: WorkflowNode = { id: generateId(), type: 'ACTION', config: {} };
-    setNodes((prev) => [...prev, nodeA, nodeB]);
-    setEdges((prev) => [
-      ...prev,
-      { from: nodeId, to: nodeA.id, condition: labels[0] },
-      { from: nodeId, to: nodeB.id, condition: labels[1] },
-    ]);
-  };
-
-  const removeNode = (id: string) => {
-    setNodes((prev) => prev.filter((n) => n.id !== id));
-    setEdges((prev) => prev.filter((e) => e.from !== id && e.to !== id));
-    if (selectedNodeId === id) setSelectedNodeId(null);
-  };
-
-  const updateNodeConfig = (id: string, key: string, value: unknown) => {
-    setNodes((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, config: { ...n.config, [key]: value } } : n))
+  const filteredPalette = useMemo(() => {
+    const q = paletteSearch.trim().toLowerCase();
+    if (!q) return NODE_PALETTE;
+    return NODE_PALETTE.filter(
+      (p) =>
+        p.label.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q)
     );
-  };
+  }, [paletteSearch]);
 
-  const selectedNode = nodes.find((n) => n.id === selectedNodeId);
+  const categories = ['Triggers', 'Flow & Logic', 'Messaging & Reminders', 'CRM Actions', 'Integrations & Governance'] as const;
+  const simulatedIds = useMemo(() => new Set(simTrace.map((s) => s.nodeId)), [simTrace]);
 
-  const nodePositions = useMemo(() => {
-    const map = new Map<string, { x: number; y: number }>();
-    let y = 20;
-    // Simple vertical layout
-    for (const node of nodes) {
-      map.set(node.id, { x: 200, y });
-      y += 90;
-    }
-    return map;
-  }, [nodes]);
+  if (!isNew && workflowQuery.isLoading) {
+    return (
+      <div className="space-y-4 p-6">
+        <Skeleton className="h-10 w-64" />
+        <Skeleton className="h-[520px] w-full rounded-2xl" />
+      </div>
+    );
+  }
 
   return (
-    <main className="flex h-[calc(100vh-4rem)] flex-col">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-variant bg-surface px-4 py-3">
+    <div className="flex h-[calc(100vh-5rem)] flex-col gap-3">
+      {/* Top Studio Bar */}
+      <header className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-variant bg-surface px-4 py-2.5 shadow-sm">
         <div className="flex items-center gap-3">
-          <Button variant="secondary" onClick={() => router.push('/workflows')}>
-            ← Back
-          </Button>
-          <div>
-            <Input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="h-8 text-lg font-semibold"
-              placeholder="Workflow name"
-            />
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="secondary"
-            onClick={() => saveMutation.mutate()}
-            isLoading={saveMutation.isPending}
+          <button
+            type="button"
+            onClick={() => router.push('/workflows')}
+            className="rounded-lg border border-outline-variant p-1.5 text-on-surface-variant hover:bg-surface-container-high"
+            aria-label="Back to workflows"
           >
-            Save
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+          <Input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="h-8 w-64 font-semibold"
+            aria-label="Workflow name"
+          />
+          <span className="hidden rounded-full bg-primary-container px-2.5 py-0.5 text-[11px] font-semibold text-primary sm:inline-block">
+            {nodes.length} nodes · {edges.length} links
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Starter Blueprints */}
+          <select
+            aria-label="Load starter blueprint"
+            value=""
+            onChange={(e) => {
+              const bp = STARTER_BLUEPRINTS.find((b) => b.name === e.target.value);
+              if (!bp) return;
+              setName(bp.name);
+              setTrigger(bp.trigger);
+              setNodes(bp.nodes);
+              setEdges(bp.edges);
+              setSelectedNodeId(bp.nodes[0]?.id ?? null);
+              setSimTrace([]);
+              toast({ title: `Loaded blueprint: ${bp.name}`, variant: 'success' });
+            }}
+            className="h-8 rounded-lg border border-outline-variant bg-surface px-2 text-xs font-medium text-on-surface"
+          >
+            <option value="">✨ Load Blueprint…</option>
+            {STARTER_BLUEPRINTS.map((bp) => (
+              <option key={bp.name} value={bp.name}>{bp.name}</option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setNodes((prev) => autoLayoutNodes(prev, edges))}
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-outline-variant px-2.5 text-xs font-medium hover:bg-surface-container-high"
+            title="Auto-arrange nodes"
+          >
+            <LayoutGrid className="h-3.5 w-3.5" /> Auto-Layout
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.1).toFixed(1))))}
+            className="h-8 rounded-lg border border-outline-variant px-2 hover:bg-surface-container-high"
+            aria-label="Zoom out"
+          >
+            <ZoomOut className="h-3.5 w-3.5" />
+          </button>
+          <span className="text-xs font-mono text-on-surface-variant">{Math.round(zoom * 100)}%</span>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(1.5, Number((z + 0.1).toFixed(1))))}
+            className="h-8 rounded-lg border border-outline-variant px-2 hover:bg-surface-container-high"
+            aria-label="Zoom in"
+          >
+            <ZoomIn className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={exportJson}
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-outline-variant px-2 text-xs hover:bg-surface-container-high"
+            title="Export JSON"
+          >
+            <Download className="h-3.5 w-3.5" />
+          </button>
+          <label
+            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-outline-variant px-2 text-xs hover:bg-surface-container-high"
+            title="Import JSON"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            <input type="file" accept="application/json" onChange={importJson} className="hidden" />
+          </label>
+          <Button size="sm" variant="outline" onClick={runDrySimulation}>
+            <Play className="me-1 h-3.5 w-3.5" /> Test Run
+          </Button>
+          <Button size="sm" onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
+            <Save className="me-1 h-3.5 w-3.5" /> {saveMutation.isPending ? 'Saving…' : 'Save Flow'}
           </Button>
         </div>
       </header>
 
-      <div className="flex flex-1 overflow-hidden">
-        {/* Node palette */}
-        <aside className="w-48 overflow-y-auto border-r border-outline-variant bg-surface p-3">
-          <p className="mb-2 text-xs font-semibold uppercase text-on-surface-variant">Nodes</p>
-          <div className="space-y-1">
-            {(['CONDITION', 'WAIT', 'ACTION', 'EMAIL', 'WEBHOOK', 'SET_FIELD', 'CREATE_ACTIVITY', 'CREATE_TASK', 'ASSIGN', 'NOTIFY', 'APPROVAL_REQUEST', 'VALIDATION_RULE', 'SLA_CHECK', 'FORK', 'JOIN', 'END'] as NodeType[]).map((type) => (
-              <button
-                key={type}
-                onClick={() => addNode(type)}
-                className="w-full rounded-md border px-2 py-1.5 text-left text-xs font-medium transition hover:opacity-80"
-              >
-                + {type.replace('_', ' ')}
-              </button>
-            ))}
+      {/* Main 3-Pane Studio */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[250px_minmax(0,1fr)_310px]">
+        {/* Left: Node Palette */}
+        <aside className="flex flex-col overflow-hidden rounded-xl border border-outline-variant bg-surface shadow-sm">
+          <div className="border-b border-outline-variant p-2.5">
+            <Input
+              value={paletteSearch}
+              onChange={(e) => setPaletteSearch(e.target.value)}
+              placeholder="Search nodes…"
+              className="h-8 text-xs"
+            />
+          </div>
+          <div className="flex-1 space-y-4 overflow-y-auto p-2.5">
+            {categories.map((cat) => {
+              const items = filteredPalette.filter((p) => p.category === cat);
+              if (!items.length) return null;
+              return (
+                <div key={cat}>
+                  <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-on-surface-variant">
+                    {cat}
+                  </div>
+                  <div className="space-y-1">
+                    {items.map((item) => (
+                      <button
+                        key={item.type}
+                        type="button"
+                        onClick={() => addNode(item)}
+                        className="flex w-full items-center justify-between rounded-lg border border-outline-variant/70 bg-surface-container-low/40 px-2.5 py-2 text-left transition-colors hover:border-primary/50 hover:bg-primary-container/20"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-semibold text-on-surface">{item.label}</div>
+                          <div className="truncate text-[10px] text-on-surface-variant">{item.description}</div>
+                        </div>
+                        <Plus className="ms-1.5 h-3.5 w-3.5 shrink-0 text-primary" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </aside>
 
-        {/* Canvas */}
-        <div className="relative flex-1 overflow-auto bg-surface-container-low">
-          {workflowQuery.isLoading && !isNew ? (
-            <div className="p-8">
-              <Skeleton className="h-8 w-48" />
-              <Skeleton className="mt-4 h-64" />
+        {/* Center: Interactive Node-Graph Canvas */}
+        <section
+          className="relative overflow-auto rounded-xl border border-outline-variant bg-surface-container-low/60 shadow-inner"
+          style={{
+            backgroundImage: 'radial-gradient(circle, rgba(148,163,184,0.35) 1px, transparent 1px)',
+            backgroundSize: `${20 * zoom}px ${20 * zoom}px`,
+          }}
+          onPointerMove={onCanvasPointerMove}
+          onPointerUp={onCanvasPointerUp}
+          onPointerDown={() => {
+            setConnectingFrom(null);
+          }}
+        >
+          {connectingFrom && (
+            <div className="sticky left-3 top-3 z-20 inline-flex items-center gap-2 rounded-full bg-primary px-3 py-1 text-xs font-semibold text-on-primary shadow">
+              <Zap className="h-3.5 w-3.5" />
+              Click any target node to connect {connectingFrom.condition ? `(${connectingFrom.condition})` : ''} · Click canvas to cancel
             </div>
-          ) : (
-            <svg className="absolute inset-0 h-full w-full" style={{ minHeight: Math.max(600, nodes.length * 100) }}>
-              {edges.map((edge, i) => {
-                const from = nodePositions.get(edge.from);
-                const to = nodePositions.get(edge.to);
-                if (!from || !to) return null;
+          )}
+
+          <div
+            className="relative min-h-[720px] min-w-[1400px] origin-top-left"
+            style={{ transform: `scale(${zoom})` }}
+          >
+            {/* SVG Bezier Connections */}
+            <svg className="pointer-events-none absolute inset-0 h-full w-full">
+              {edges.map((edge, idx) => {
+                const fromIdx = nodes.findIndex((n) => n.id === edge.from);
+                const toIdx = nodes.findIndex((n) => n.id === edge.to);
+                if (fromIdx < 0 || toIdx < 0) return null;
+                const p1 = getPos(nodes[fromIdx], fromIdx);
+                const p2 = getPos(nodes[toIdx], toIdx);
+                const x1 = p1.x + NODE_WIDTH;
+                const y1 = p1.y + NODE_HEIGHT / 2;
+                const x2 = p2.x;
+                const y2 = p2.y + NODE_HEIGHT / 2;
+                const dx = Math.max(60, Math.abs(x2 - x1) * 0.5);
+                const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+                const stroke = edgeStroke(edge.condition);
+                const midX = (x1 + x2) / 2;
+                const midY = (y1 + y2) / 2;
+
                 return (
-                  <g key={i}>
-                    <line
-                      x1={from.x + 80}
-                      y1={from.y + 30}
-                      x2={to.x + 80}
-                      y2={to.y}
-                      stroke={edgeColor(edge.condition)}
-                      strokeWidth={2}
-                      strokeDasharray={edge.condition ? undefined : '4 4'}
-                    />
+                  <g key={`${edge.from}-${edge.to}-${idx}`} className="pointer-events-auto cursor-pointer" onPointerDown={(e) => { e.stopPropagation(); setEdges((prev) => prev.filter((_, i) => i !== idx)); }}>
+                    <path d={d} fill="none" stroke={stroke} strokeWidth={2.5} />
+                    <circle cx={x2} cy={y2} r={4} fill={stroke} />
                     {edge.condition && (
-                      <text
-                        x={(from.x + to.x) / 2 + 80}
-                        y={(from.y + to.y) / 2 + 15}
-                        fill={edgeColor(edge.condition)}
-                        fontSize={10}
-                        fontWeight={600}
-                      >
-                        {edge.condition}
-                      </text>
+                      <g transform={`translate(${midX - 28}, ${midY - 11})`}>
+                        <rect width={56} height={20} rx={10} fill="#0f172a" opacity={0.85} />
+                        <text x={28} y={13} textAnchor="middle" fill="#fff" fontSize={10} fontWeight={600}>
+                          {edge.condition}
+                        </text>
+                      </g>
                     )}
                   </g>
                 );
               })}
             </svg>
-          )}
 
-          {nodes.map((node) => {
-            const pos = nodePositions.get(node.id);
-            if (!pos) return null;
-            return (
-              <div
-                key={node.id}
-                onClick={() => setSelectedNodeId(node.id)}
-                className={`absolute w-40 cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold shadow-sm transition hover:shadow-md ${
-                  NODE_COLORS[node.type]
-                } ${selectedNodeId === node.id ? 'ring-2 ring-offset-2 ring-primary' : ''}`}
-                style={{ left: pos.x, top: pos.y }}
-              >
-                <div className="flex items-center justify-between">
-                  <span>{node.type}</span>
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      removeNode(node.id);
-                    }}
-                    className="text-on-surface-variant hover:text-error"
-                  >
-                    ×
-                  </button>
-                </div>
-                {!!node.config?.field && (
-                  <div className="mt-1 truncate text-[10px] opacity-75">{String(node.config.field)}</div>
-                )}
-                {node.type === 'CONDITION' && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      addConditionBranch(node.id);
-                    }}
-                    className="mt-1 text-[10px] underline"
-                  >
-                    + Add branches
-                  </button>
-                )}
-                {NODE_BRANCHES[node.type] && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      addLabelledBranches(node.id, NODE_BRANCHES[node.type]!);
-                    }}
-                    className="mt-1 text-[10px] underline"
-                  >
-                    + {NODE_BRANCHES[node.type]![0]}/{NODE_BRANCHES[node.type]![1]} branches
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
+            {/* Draggable Node Cards */}
+            {nodes.map((node, idx) => {
+              const pos = getPos(node, idx);
+              const meta = PALETTE_BY_TYPE.get(node.type);
+              const isSelected = selectedNodeId === node.id;
+              const isSimulated = simulatedIds.has(node.id);
+              const branches = NODE_BRANCHES[node.type];
+              const subtitle =
+                (node.config?.event as string) ||
+                (node.config?.url as string) ||
+                (node.config?.subject as string) ||
+                (node.config?.channel as string) ||
+                (node.config?.title as string) ||
+                (node.config?.field ? `${node.config.field} ${node.config.operator ?? '='} ${node.config.value ?? ''}` : '') ||
+                meta?.description ||
+                node.type;
 
-        {/* Properties panel */}
-        <aside className="w-64 overflow-y-auto border-l border-outline-variant bg-surface p-3">
-          <p className="mb-2 text-xs font-semibold uppercase text-on-surface-variant">Properties</p>
-          {selectedNode ? (
-            <div className="space-y-3">
-              <div>
-                <label className="text-xs text-on-surface-variant">Type</label>
-                <p className="text-sm font-medium">{selectedNode.type}</p>
-              </div>
-              <div>
-                <label className="text-xs text-on-surface-variant">ID</label>
-                <p className="font-mono text-[10px] text-on-surface-variant">{selectedNode.id}</p>
-              </div>
-              {selectedNode.type === 'TRIGGER' && (
-                <div>
-                  <label className="text-xs text-on-surface-variant">Trigger event</label>
-                  <Input
-                    value={String(selectedNode.config?.event ?? trigger)}
-                    onChange={(e) => updateNodeConfig(selectedNode.id, 'event', e.target.value)}
-                    className="mt-1 h-8 text-xs"
-                  />
-                </div>
-              )}
-              {selectedNode.type === 'CONDITION' && (
-                <>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">Field</label>
-                    <Input
-                      value={String(selectedNode.config?.field ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'field', e.target.value)}
-                      className="mt-1 h-8 text-xs"
-                      placeholder="e.g. amount"
-                    />
+              return (
+                <div
+                  key={node.id}
+                  onPointerDown={(e) => onNodePointerDown(e, node, idx)}
+                  style={{ left: pos.x, top: pos.y, width: NODE_WIDTH, minHeight: NODE_HEIGHT }}
+                  className={`absolute cursor-grab select-none rounded-xl border-2 bg-surface p-3 shadow-md transition-shadow active:cursor-grabbing ${
+                    isSelected
+                      ? 'border-primary ring-2 ring-primary/30'
+                      : isSimulated
+                        ? 'border-emerald-500'
+                        : 'border-outline-variant hover:border-primary/50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold uppercase ${meta?.badgeColor ?? ''}`}>
+                      {node.type === 'TRIGGER' && <Zap className="h-3 w-3" />}
+                      {node.type === 'EMAIL' && <Mail className="h-3 w-3" />}
+                      {node.type === 'NOTIFY' && <Bell className="h-3 w-3" />}
+                      {node.type === 'WEBHOOK' && <Globe className="h-3 w-3" />}
+                      {node.type === 'WAIT' && <Clock className="h-3 w-3" />}
+                      {node.type === 'CONDITION' && <GitBranch className="h-3 w-3" />}
+                      {node.type === 'APPROVAL_REQUEST' && <ShieldCheck className="h-3 w-3" />}
+                      {meta?.label ?? node.type}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {isSimulated && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />}
+                      {node.type !== 'TRIGGER' && (
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            deleteNode(node.id);
+                          }}
+                          className="rounded p-0.5 text-on-surface-variant hover:text-error"
+                          aria-label="Delete node"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">Operator</label>
+                  <p className="mt-1.5 truncate text-xs text-on-surface-variant" title={subtitle}>
+                    {subtitle}
+                  </p>
+
+                  {/* Output connection ports */}
+                  <div className="mt-2 flex flex-wrap justify-end gap-1">
+                    {branches ? (
+                      branches.map((branch) => (
+                        <button
+                          key={branch}
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConnectingFrom({ id: node.id, condition: branch });
+                          }}
+                          className="rounded-full border border-outline-variant bg-surface-container-high px-2 py-0.5 text-[10px] font-semibold hover:border-primary hover:text-primary"
+                        >
+                          {branch} →
+                        </button>
+                      ))
+                    ) : (
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConnectingFrom({ id: node.id });
+                        }}
+                        className="rounded-full border border-outline-variant bg-surface-container-high px-2 py-0.5 text-[10px] font-semibold hover:border-primary hover:text-primary"
+                      >
+                        Connect →
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Right: Node Inspector & Simulation Trace */}
+        <aside className="flex flex-col overflow-hidden rounded-xl border border-outline-variant bg-surface shadow-sm">
+          <div className="border-b border-outline-variant px-4 py-3 text-xs font-bold uppercase tracking-wider text-on-surface-variant">
+            {selectedNode ? `Inspector · ${PALETTE_BY_TYPE.get(selectedNode.type)?.label ?? selectedNode.type}` : 'Inspector'}
+          </div>
+          <div className="flex-1 space-y-4 overflow-y-auto p-4">
+            {!selectedNode ? (
+              <p className="text-xs text-on-surface-variant">Click any node on the canvas to configure its parameters and expressions.</p>
+            ) : (
+              <>
+                {selectedNode.type === 'TRIGGER' && (
+                  <label className="flex flex-col gap-1">
+                    <span className="text-xs font-semibold text-on-surface-variant">Trigger Event</span>
                     <select
-                      value={String(selectedNode.config?.operator ?? 'eq')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'operator', e.target.value)}
-                      className="mt-1 w-full rounded-md border border-outline-variant px-2 py-1 text-xs"
+                      value={String(selectedNode.config?.event ?? trigger)}
+                      onChange={(e) => updateSelectedConfig('event', e.target.value)}
+                      className="rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-sm"
                     >
-                      {['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'contains'].map((op) => (
-                        <option key={op} value={op}>{op}</option>
+                      {TRIGGER_EVENTS.map((ev) => (
+                        <option key={ev} value={ev}>{ev}</option>
                       ))}
                     </select>
+                  </label>
+                )}
+
+                {selectedNode.type === 'CONDITION' && (
+                  <div className="space-y-2.5">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs font-semibold text-on-surface-variant">Field</span>
+                      <Input
+                        value={String(selectedNode.config?.field ?? '')}
+                        onChange={(e) => updateSelectedConfig('field', e.target.value)}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs font-semibold text-on-surface-variant">Operator</span>
+                      <select
+                        value={String(selectedNode.config?.operator ?? 'eq')}
+                        onChange={(e) => updateSelectedConfig('operator', e.target.value)}
+                        className="rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-sm"
+                      >
+                        {['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'contains', 'in'].map((op) => (
+                          <option key={op} value={op}>{op}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs font-semibold text-on-surface-variant">Value</span>
+                      <Input
+                        value={String(selectedNode.config?.value ?? '')}
+                        onChange={(e) => updateSelectedConfig('value', e.target.value)}
+                      />
+                    </label>
                   </div>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">Value</label>
-                    <Input
-                      value={String(selectedNode.config?.value ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'value', e.target.value)}
-                      className="mt-1 h-8 text-xs"
-                    />
+                )}
+
+                {selectedNode.type === 'WEBHOOK' && (
+                  <div className="space-y-2.5">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs font-semibold text-on-surface-variant">HTTP Method</span>
+                      <select
+                        value={String(selectedNode.config?.method ?? 'POST')}
+                        onChange={(e) => updateSelectedConfig('method', e.target.value)}
+                        className="rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-sm"
+                      >
+                        {['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => (
+                          <option key={m} value={m}>{m}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs font-semibold text-on-surface-variant">Endpoint URL</span>
+                      <Input
+                        value={String(selectedNode.config?.url ?? '')}
+                        onChange={(e) => updateSelectedConfig('url', e.target.value)}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs font-semibold text-on-surface-variant">JSON Payload</span>
+                      <textarea
+                        rows={4}
+                        value={String(selectedNode.config?.body ?? '')}
+                        onChange={(e) => updateSelectedConfig('body', e.target.value)}
+                        className="rounded-lg border border-outline-variant bg-surface p-2 font-mono text-xs"
+                      />
+                    </label>
                   </div>
-                </>
-              )}
-              {selectedNode.type === 'ACTION' && (
-                <div>
-                  <label className="text-xs text-on-surface-variant">URL</label>
-                  <Input
-                    value={String(selectedNode.config?.url ?? '')}
-                    onChange={(e) => updateNodeConfig(selectedNode.id, 'url', e.target.value)}
-                    className="mt-1 h-8 text-xs"
-                    placeholder="https://..."
-                  />
+                )}
+
+                {(selectedNode.type === 'EMAIL' || selectedNode.type === 'NOTIFY') && (
+                  <div className="space-y-2.5">
+                    {selectedNode.type === 'NOTIFY' && (
+                      <label className="flex flex-col gap-1">
+                        <span className="text-xs font-semibold text-on-surface-variant">Channel</span>
+                        <select
+                          value={String(selectedNode.config?.channel ?? 'IN_APP')}
+                          onChange={(e) => updateSelectedConfig('channel', e.target.value)}
+                          className="rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-sm"
+                        >
+                          {['IN_APP', 'EMAIL', 'WHATSAPP', 'SMS'].map((ch) => (
+                            <option key={ch} value={ch}>{ch}</option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs font-semibold text-on-surface-variant">Recipient</span>
+                      <Input
+                        value={String(selectedNode.config?.to ?? selectedNode.config?.recipient ?? '')}
+                        onChange={(e) =>
+                          updateSelectedConfig(selectedNode.type === 'EMAIL' ? 'to' : 'recipient', e.target.value)
+                        }
+                      />
+                    </label>
+                    {selectedNode.type === 'EMAIL' && (
+                      <label className="flex flex-col gap-1">
+                        <span className="text-xs font-semibold text-on-surface-variant">Subject</span>
+                        <Input
+                          value={String(selectedNode.config?.subject ?? '')}
+                          onChange={(e) => updateSelectedConfig('subject', e.target.value)}
+                        />
+                      </label>
+                    )}
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs font-semibold text-on-surface-variant">Message / Body</span>
+                      <textarea
+                        rows={3}
+                        value={String(selectedNode.config?.body ?? selectedNode.config?.message ?? '')}
+                        onChange={(e) =>
+                          updateSelectedConfig(selectedNode.type === 'EMAIL' ? 'body' : 'message', e.target.value)
+                        }
+                        className="rounded-lg border border-outline-variant bg-surface p-2 text-xs"
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {selectedNode.type === 'WAIT' && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs font-semibold text-on-surface-variant">Duration</span>
+                      <Input
+                        type="number"
+                        min={1}
+                        value={String(selectedNode.config?.duration ?? 24)}
+                        onChange={(e) => updateSelectedConfig('duration', Number(e.target.value) || 1)}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs font-semibold text-on-surface-variant">Unit</span>
+                      <select
+                        value={String(selectedNode.config?.unit ?? 'hours')}
+                        onChange={(e) => updateSelectedConfig('unit', e.target.value)}
+                        className="rounded-lg border border-outline-variant bg-surface px-2 py-1.5 text-sm"
+                      >
+                        <option value="minutes">Minutes</option>
+                        <option value="hours">Hours</option>
+                        <option value="days">Days</option>
+                      </select>
+                    </label>
+                  </div>
+                )}
+
+                {!['TRIGGER', 'CONDITION', 'WEBHOOK', 'EMAIL', 'NOTIFY', 'WAIT'].includes(selectedNode.type) && (
+                  <div className="space-y-2">
+                    {Object.entries(selectedNode.config ?? {})
+                      .filter(([k]) => k !== '_pos')
+                      .map(([k, v]) => (
+                        <label key={k} className="flex flex-col gap-1">
+                          <span className="text-xs font-semibold capitalize text-on-surface-variant">{k}</span>
+                          <Input
+                            value={typeof v === 'string' ? v : JSON.stringify(v)}
+                            onChange={(e) => updateSelectedConfig(k, e.target.value)}
+                          />
+                        </label>
+                      ))}
+                  </div>
+                )}
+
+                {/* Expression Chips */}
+                <div className="border-t border-outline-variant pt-3">
+                  <div className="mb-1.5 flex items-center gap-1 text-[10px] font-bold uppercase text-on-surface-variant">
+                    <Sparkles className="h-3 w-3 text-primary" /> Copy Expression Token
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {EXPRESSION_CHIPS.map((chip) => (
+                      <button
+                        key={chip}
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(chip);
+                          toast({ title: `Copied ${chip}`, variant: 'success' });
+                        }}
+                        className="rounded bg-surface-container-high px-1.5 py-0.5 font-mono text-[10px] text-on-surface hover:bg-primary-container hover:text-primary"
+                      >
+                        {chip}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              )}
-              {selectedNode.type === 'EMAIL' && (
-                <>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">Subject</label>
-                    <Input
-                      value={String(selectedNode.config?.subject ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'subject', e.target.value)}
-                      className="mt-1 h-8 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">Body</label>
-                    <textarea
-                      value={String(selectedNode.config?.body ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'body', e.target.value)}
-                      className="mt-1 w-full rounded-md border border-outline-variant px-2 py-1 text-xs"
-                      rows={3}
-                    />
-                  </div>
-                </>
-              )}
-              {selectedNode.type === 'WAIT' && (
-                <div>
-                  <label className="text-xs text-on-surface-variant">Delay (days)</label>
-                  <Input
-                    type="number"
-                    value={String(selectedNode.config?.delayDays ?? 1)}
-                    onChange={(e) => updateNodeConfig(selectedNode.id, 'delayDays', Number(e.target.value))}
-                    className="mt-1 h-8 text-xs"
-                  />
+              </>
+            )}
+
+            {/* Dry-Run Trace */}
+            {simTrace.length > 0 && (
+              <div className="border-t border-outline-variant pt-3">
+                <div className="mb-2 text-[11px] font-bold uppercase text-emerald-600">
+                  Dry-Run Trace ({simTrace.length} steps)
                 </div>
-              )}
-              {selectedNode.type === 'SET_FIELD' && (
-                <>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">Field</label>
-                    <Input
-                      value={String(selectedNode.config?.field ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'field', e.target.value)}
-                      className="mt-1 h-8 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">Value</label>
-                    <Input
-                      value={String(selectedNode.config?.value ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'value', e.target.value)}
-                      className="mt-1 h-8 text-xs"
-                    />
-                  </div>
-                </>
-              )}
-              {selectedNode.type === 'APPROVAL_REQUEST' && (
-                <>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">Policy ID</label>
-                    <Input
-                      value={String(selectedNode.config?.policyId ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'policyId', e.target.value)}
-                      className="mt-1 h-8 text-xs"
-                      placeholder="optional — else matched by entity type"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">Entity type</label>
-                    <Input
-                      value={String(selectedNode.config?.entityType ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'entityType', e.target.value)}
-                      className="mt-1 h-8 text-xs"
-                      placeholder="e.g. quote, deal, contract"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">Entity ID</label>
-                    <Input
-                      value={String(selectedNode.config?.entityId ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'entityId', e.target.value)}
-                      className="mt-1 h-8 text-xs"
-                      placeholder="record to request approval for"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">Requester ID</label>
-                    <Input
-                      value={String(selectedNode.config?.requesterId ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'requesterId', e.target.value)}
-                      className="mt-1 h-8 text-xs"
-                      placeholder="who is requesting"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">Notes</label>
-                    <textarea
-                      value={String(selectedNode.config?.notes ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'notes', e.target.value)}
-                      className="mt-1 w-full rounded-md border border-outline-variant px-2 py-1 text-xs"
-                      rows={2}
-                    />
-                  </div>
-                  <p className="text-[10px] text-on-surface-variant">
-                    Routes on <span className="font-medium text-success">approved</span> /{' '}
-                    <span className="font-medium text-error">rejected</span> branch edges.
-                  </p>
-                </>
-              )}
-              {selectedNode.type === 'VALIDATION_RULE' && (
-                <>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">Pipeline ID</label>
-                    <Input
-                      value={String(selectedNode.config?.pipelineId ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'pipelineId', e.target.value)}
-                      className="mt-1 h-8 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">From stage ID</label>
-                    <Input
-                      value={String(selectedNode.config?.fromStageId ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'fromStageId', e.target.value)}
-                      className="mt-1 h-8 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">To stage ID</label>
-                    <Input
-                      value={String(selectedNode.config?.toStageId ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'toStageId', e.target.value)}
-                      className="mt-1 h-8 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">Deal ID</label>
-                    <Input
-                      value={String(selectedNode.config?.dealId ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'dealId', e.target.value)}
-                      className="mt-1 h-8 text-xs"
-                    />
-                  </div>
-                  <p className="text-[10px] text-on-surface-variant">
-                    Routes on <span className="font-medium text-success">valid</span> /{' '}
-                    <span className="font-medium text-error">invalid</span> branch edges.
-                  </p>
-                </>
-              )}
-              {selectedNode.type === 'SLA_CHECK' && (
-                <>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">Entity type</label>
-                    <Input
-                      value={String(selectedNode.config?.entityType ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'entityType', e.target.value)}
-                      className="mt-1 h-8 text-xs"
-                      placeholder="e.g. deal, lead"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">Entity ID</label>
-                    <Input
-                      value={String(selectedNode.config?.entityId ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'entityId', e.target.value)}
-                      className="mt-1 h-8 text-xs"
-                      placeholder="record to check"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-on-surface-variant">SLA ID</label>
-                    <Input
-                      value={String(selectedNode.config?.slaId ?? '')}
-                      onChange={(e) => updateNodeConfig(selectedNode.id, 'slaId', e.target.value)}
-                      className="mt-1 h-8 text-xs"
-                      placeholder="optional — specific SLA definition"
-                    />
-                  </div>
-                  <p className="text-[10px] text-on-surface-variant">
-                    Routes on <span className="font-medium text-error">breached</span> /{' '}
-                    <span className="font-medium text-success">within</span> branch edges.
-                  </p>
-                </>
-              )}
-            </div>
-          ) : (
-            <p className="text-xs text-on-surface-variant">Select a node to edit its properties.</p>
-          )}
+                <ol className="space-y-1.5 text-xs">
+                  {simTrace.map((step, i) => (
+                    <li key={step.nodeId} className="flex items-center gap-2 rounded-md bg-emerald-500/10 px-2 py-1 text-on-surface">
+                      <span className="font-mono text-[10px] font-bold text-emerald-700">{i + 1}.</span>
+                      <span className="truncate">{step.detail}</span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
+          </div>
         </aside>
       </div>
-    </main>
+    </div>
   );
 }

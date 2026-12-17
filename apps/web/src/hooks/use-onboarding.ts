@@ -8,6 +8,8 @@ import { useAuthStore } from '@/stores/auth.store';
  */
 
 export interface OnboardingState {
+  personal?: { role: string; firstSeen: string; activatedAt: string | null; available: boolean };
+  cohorts?: { month: string; role: string; started: number; activated: number }[];
   completed: boolean;
   steps: Record<string, boolean>;
   updatedAt: string;
@@ -34,8 +36,10 @@ function useHeaders(): Record<string, string> {
 
 export function useOnboarding() {
   const h = useHeaders();
+  const user = useAuthStore(s => s.userId);
+  const key = [...onboardingKeys.state, h['x-tenant-id'], user];
   return useQuery<OnboardingState>({
-    queryKey: onboardingKeys.state,
+    queryKey: key,
     queryFn: async () => {
       const res = await fetch('/api/onboarding', { headers: h });
       if (!res.ok) throw new Error('Failed to load onboarding state');
@@ -48,6 +52,8 @@ export function useOnboarding() {
 export function useUpdateOnboarding() {
   const qc = useQueryClient();
   const h = useHeaders();
+  const user = useAuthStore(s => s.userId);
+  const key = [...onboardingKeys.state, h['x-tenant-id'], user];
   return useMutation<OnboardingState, Error, OnboardingPatch>({
     mutationFn: async (patch) => {
       const res = await fetch('/api/onboarding', {
@@ -61,6 +67,6 @@ export function useUpdateOnboarding() {
       }
       return (await res.json()) as OnboardingState;
     },
-    onSuccess: (data) => qc.setQueryData(onboardingKeys.state, data),
+    onSuccess: (data) => qc.setQueryData(key, data),
   });
 }

@@ -11,6 +11,19 @@ const row = { name: 'Renewal', accountId, amount: '12500.45', currency: 'egp', e
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('CSV migration', () => {
+  it('keeps invalid rows separate from existing contacts before submission', async () => {
+    const csv = ['First,Last,Account,Email', 'Alice,A,' + accountId + ',new@example.org',
+      'Bob,B,' + accountId + ',invalid', 'C,C,' + accountId + ',old@example.org',
+      'D,,' + accountId + ',new@example.org'].join('\n');
+    vi.stubGlobal('fetch',vi.fn().mockResolvedValue(Response.json({ success:true,
+      data:{data:[{email:'old@example.org'}], totalPages:1} })));
+    const result = await previewCrm({...job,module:'contacts'},'Bearer token',Buffer.from(csv),
+      {First:'firstName', Last:'lastName', Account:'accountId', Email:'email'});
+    expect(result.totalRows).toBe(4);
+    expect(result.invalid?.map(row=>row.row)).toEqual([3,5]);
+    expect(result.duplicates.map(row=>row.row)).toEqual([4]);
+  });
+
   it('reads BOM, multiline and double-quoted cells without trimming data', () => {
     expect(parseCsv('\uFEFFName,Note,End\r\n"Acme, Inc"," a ""quote""\r\nb ",""').rows)
       .toEqual([{ Name: 'Acme, Inc', Note: ' a "quote"\r\nb ', End: '' }]);

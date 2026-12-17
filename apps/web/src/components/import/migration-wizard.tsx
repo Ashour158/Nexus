@@ -63,6 +63,7 @@ export function MigrationWizard({ onClose }: { onClose?: () => void }) {
   const { mutate: updateOnboarding } = setup;
   const qc = useQueryClient();
   const [checking, setChecking] = useState(false);
+  const [rejections, setRejections] = useState<{ row: number; error: string }[]>([]);
   const [matches, setMatches] = useState<Array<{ row: number; originalRow?: number; reason: string }>>([]);
   const [skip, setSkip] = useState(true);
   const nexusFields = targets[entityType];
@@ -117,6 +118,7 @@ export function MigrationWizard({ onClose }: { onClose?: () => void }) {
       if (!response.ok || !Array.isArray(body?.data?.duplicates) || body.data.totalRows !== prepared.rows.length) {
         throw new Error(body.error?.message || body.error || 'Could not verify all rows.');
       }
+      setRejections(body.data.invalid ?? []);
       setMatches(body.data.duplicates);
       setSkip(true);
       setStep('preview');
@@ -167,7 +169,7 @@ export function MigrationWizard({ onClose }: { onClose?: () => void }) {
         } else {
           setStep('done');
           if (snapshot.imported) void qc.invalidateQueries({ queryKey: [entityType] });
-          if (importState(snapshot) === 'complete') updateOnboarding({ steps: { import: true } });
+          if (!onClose && importState(snapshot) === 'complete') updateOnboarding({ steps: { import: true } });
         }
       } catch {
         if (!stopped) setError('Status unavailable. The job may still be running.');
@@ -175,7 +177,7 @@ export function MigrationWizard({ onClose }: { onClose?: () => void }) {
     };
     void poll();
     return () => { stopped = true; controller.abort(); clearTimeout(timer); };
-  }, [jobId, step, error, entityType, qc, updateOnboarding]);
+  }, [jobId, step, error, entityType, qc, updateOnboarding, onClose]);
 
   const downloadRejected = () => {
     const content = job && rejectedCsv(pending, job);
@@ -365,6 +367,17 @@ export function MigrationWizard({ onClose }: { onClose?: () => void }) {
           <h2 className="mb-1 font-semibold text-on-surface">Preview {entityType} · {pending.rows.length} of {csv.rows.length} selected</h2>
           <p className="text-sm text-on-surface-variant">Checked against this file and visible CRM records. Showing up to three selected rows.</p>
           <div className="my-3 rounded-lg border border-outline-variant p-3 text-sm">
+            {rejections.length > 0 && <div className="mb-3 space-y-1">
+              <p>{rejections.length} invalid rows will appear in the rejection report.</p>
+              <ul className="max-h-36 overflow-auto">
+                {rejections.map(item => <li key={item.row}>Row {item.row} · {item.error}</li>)}
+              </ul>
+              <button className="text-primary underline" onClick={() => {
+                const report = rejectedCsv(prepared, { status: 'COMPLETED', totalRows: csv.rows.length, imported: 0,
+                  failed: rejections.length, errors: rejections });
+                if (report) downloadCsv(report, entityType + '-invalid.csv');
+              }}>Download invalid rows</button>
+            </div>}
             <p role="status">{matches.length} possible duplicates</p>
             {matches.length > 0 && <>
               <label className="my-2 flex items-center gap-2">

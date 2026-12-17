@@ -41,10 +41,6 @@ function str(value: unknown): string | undefined {
   return undefined;
 }
 
-function isEmail(value: string | undefined): boolean {
-  return typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
-}
-
 function splitName(row: Record<string, unknown>): { firstName?: string; lastName?: string } {
   const first = str(row.firstName) ?? str(row.first_name);
   const last = str(row.lastName) ?? str(row.last_name);
@@ -149,19 +145,23 @@ export async function registerCoreLoopRoutes(
                 errors.push({ row: rowNumber, error: 'firstName and lastName are required' });
                 continue;
               }
+              const email = str(row.email);
+              if (email && !z.string().email().safeParse(email).success) {
+                errors.push({ row: rowNumber, error: 'A valid email address is required when supplied.' });
+                continue;
+              }
               const ownerId = str(row.ownerId) ?? jwt.sub;
               let accountId = str(row.accountId);
               if (!accountId) {
                 placeholder = placeholder ?? (await placeholderAccountId(jwt.tenantId, jwt.sub));
                 accountId = placeholder;
               }
-              const email = str(row.email);
               await contacts.createContact(jwt.tenantId, {
                 firstName,
                 lastName,
                 ownerId,
                 accountId,
-                email: isEmail(email) ? email : undefined,
+                email,
                 phone: str(row.phone),
                 mobile: str(row.mobile),
                 jobTitle: str(row.jobTitle),

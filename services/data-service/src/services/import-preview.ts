@@ -1,3 +1,5 @@
+import { CreateContactSchema } from '@nexus/validation';
+import { getModuleConfig, validateRow } from '../lib/import-modules.js';
 import { parseCsv } from '../lib/csv.js';
 import { readCrm, type CrmImport } from './import-crm.js';
 
@@ -32,11 +34,25 @@ export async function previewCrm(
   const entries = Object.entries(mapping);
   if (!entries.length || entries.some(([name, field]) => !headers.includes(name) || !field) ||
     new Set(Object.values(mapping)).size !== entries.length) throw new Error('Check each source and destination column.');
+  const invalid: { row: number; error: string }[] = [];
   const duplicates: Duplicate[] = [];
   const first = new Map<string, number>();
   const pending = new Map<string, Duplicate>();
   rows.forEach((source, i) => {
     const row = Object.fromEntries(entries.map(([column, target]) => [target, source[column]]));
+    if (job.module === 'contacts') {
+      // Invalid rows cannot shadow valid rows with the same identifier.
+      const result = validateRow(getModuleConfig(job.module), row);
+      if (!result.ok) {
+        invalid.push({ row: i + 2, error: result.error });
+        return;
+      }
+      const contact = CreateContactSchema.safeParse({ ...result.value, ownerId: job.createdBy });
+      if (!contact.success) {
+        invalid.push({ row: i + 2, error: contact.error.issues.map(issue => issue.path.join('.') + ' · ' + issue.message).join(', ') });
+        return;
+      }
+    }
     const id = identity(job.module, row);
     if (!id) return;
     const originalRow = first.get(id.key);
@@ -63,5 +79,5 @@ export async function previewCrm(
     }
     if (page >= result.totalPages) break;
   }
-  return { totalRows: rows.length, duplicates: duplicates.sort((a, b) => a.row - b.row) };
+  return { totalRows: rows.length, ...(job.module === 'contacts' ? { invalid } : {}), duplicates: duplicates.sort((a, b) => a.row - b.row) };
 }

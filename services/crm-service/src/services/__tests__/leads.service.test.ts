@@ -74,7 +74,8 @@ function buildPrismaMock() {
       updateMany: vi.fn(),
     },
     account: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
-    contact: { create: vi.fn() },
+    contact: { create: vi.fn(), findFirst: vi.fn() },
+    idempotencyKey: { create: vi.fn(), findFirst: vi.fn() },
     stage: { findFirst: vi.fn() },
     deal: { create: vi.fn() },
     fieldChangeLog: {
@@ -227,12 +228,14 @@ describe('leads service hardening', () => {
     // Run the callback against the same mock so `tx` is the extended client.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ctx.prisma.$transaction.mockImplementation(async (fn: any) => fn(ctx.prisma));
+    ctx.prisma.lead.updateMany.mockResolvedValue({ count: 1 });
     ctx.prisma.account.create.mockResolvedValue({ id: 'acct_1', name: 'Nova Trading' });
     ctx.prisma.contact.create.mockResolvedValue({ id: 'contact_1' });
     ctx.prisma.stage.findFirst.mockResolvedValue({
       id: 'stage_1',
       pipelineId: 'pipe_1',
       probability: 40,
+      pipeline: { tenantId: TENANT, currency: 'EGP', isActive: true },
     });
     ctx.prisma.deal.create.mockResolvedValue({
       id: 'deal_9',
@@ -241,7 +244,7 @@ describe('leads service hardening', () => {
       ownerId: 'user_1',
       accountId: 'acct_1',
       amount: 12500.5,
-      currency: 'USD',
+      currency: 'EGP',
       pipelineId: 'pipe_1',
       stageId: 'stage_1',
     });
@@ -257,6 +260,9 @@ describe('leads service hardening', () => {
     } as never);
 
     expect(result.deal?.id).toBe('deal_9');
+    expect(ctx.prisma.deal.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ currency: 'EGP', probability: 40 }),
+    }));
 
     const publishedTypes = ctx.producer.publish.mock.calls.map(
       (call) => (call[1] as { type: string }).type

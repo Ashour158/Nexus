@@ -24,6 +24,7 @@ type CalendarEvent = {
   provider: string;
   externalId: string;
   syncedAt: string;
+  startAt: string; endAt: string; summary: string; dealId?: string; eventType?: EventType;
 };
 
 const TYPE_COLORS: Record<EventType, string> = {
@@ -77,22 +78,13 @@ export default function CalendarPage() {
         .filter(Boolean)
         .map((email) => ({ email }));
 
-      // `type`, `reminder` and `deal` have no field on the calendar API. Rather
-      // than drop them, fold them into the description so the information
-      // reaches the invite instead of vanishing.
-      const descriptionParts = [
-        form.notes.trim(),
-        form.deal.trim() ? `Deal: ${form.deal.trim()}` : '',
-        form.type ? `Type: ${form.type}` : '',
-        form.reminder ? `Reminder: ${form.reminder}` : '',
-      ].filter(Boolean);
-
       return apiClients.integration.post('/integrations/calendar/events', {
         activityId: crypto.randomUUID(),
         summary: form.title,
         start: start.toISOString(),
         end: end.toISOString(),
-        ...(descriptionParts.length ? { description: descriptionParts.join('\n') } : {}),
+        description: form.notes.trim(), dealId: form.deal.trim() || undefined, eventType: form.type,
+        reminderMinutes: form.reminder === '15 min' ? 15 : form.reminder === '1 hour' ? 60 : 1440,
         ...(form.joinLink.trim() ? { videoLink: form.joinLink.trim() } : {}),
         ...(attendees.length ? { attendees } : {}),
       });
@@ -107,13 +99,15 @@ export default function CalendarPage() {
     const list = events.data ?? [];
     const g = new Map<string, CalendarEvent[]>();
     for (const e of list) {
-      const key = new Date(e.syncedAt).toISOString().slice(0, 10);
+      if (!e.startAt) continue;
+      const key = new Date(e.startAt).toLocaleDateString(undefined, { dateStyle: 'full' });
       if (!g.has(key)) g.set(key, []);
       g.get(key)?.push(e);
     }
-    return [...g.entries()].sort(([a], [b]) => a.localeCompare(b));
+    return [...g.entries()];
   }, [events.data]);
 
+  const latestSync = Math.max(0, ...(events.data ?? []).map(e => Date.parse(e.syncedAt)));
   return (
     <CRMModuleShell>
       <CRMPageHeader
@@ -147,7 +141,7 @@ export default function CalendarPage() {
             )}
           </div>
           <div className="flex items-center gap-2">
-            <span className="text-on-surface-variant">Last synced: {events.data?.[0]?.syncedAt ? new Date(events.data[0].syncedAt).toLocaleString() : 'Never'}</span>
+            <span className="text-on-surface-variant">Last synced: {latestSync ? new Date(latestSync).toLocaleString() : 'Never'}</span>
             <button onClick={() => sync.mutate()} className="rounded border border-outline-variant px-2 py-1" disabled={sync.isPending}>Sync</button>
             <Link href="/settings/integrations" className="rounded border border-outline-variant px-2 py-1">Integrations</Link>
           </div>
@@ -160,8 +154,8 @@ export default function CalendarPage() {
                 {list.map((event) => (
                   <button key={event.id} onClick={() => setSelected(event)} className="w-full rounded border border-outline-variant p-2 text-start hover:bg-surface-container-low">
                     <div className="flex items-center justify-between">
-                      <p className="text-sm font-medium">{event.activityId.slice(0, 8)} - {event.externalId}</p>
-                      <span className={`rounded px-2 py-0.5 text-xs ${TYPE_COLORS.meeting}`}>{event.provider}</span>
+                      <p className="text-sm font-medium">{new Date(event.startAt).toLocaleTimeString(undefined, { timeStyle: 'short' })} · {event.summary || 'Meeting'}</p>
+                      <span className={`rounded px-2 py-0.5 text-xs ${TYPE_COLORS[event.eventType ?? 'meeting']}`}>{event.provider}</span>
                     </div>
                   </button>
                 ))}
@@ -207,7 +201,9 @@ export default function CalendarPage() {
 
       {selected ? (
         <CRMSidePanel title="Event details">
-          <p className="mt-2 text-sm">Activity: {selected.activityId}</p>
+          <p className="mt-2 text-sm">{selected.summary}</p>
+          <p>{new Date(selected.startAt).toLocaleString()} – {new Date(selected.endAt).toLocaleString()}</p>
+          {selected.dealId && <Link href={'/deals/' + encodeURIComponent(selected.dealId)} className="underline">Open linked deal</Link>}
           <p className="text-sm text-on-surface-variant">Provider: {selected.provider}</p>
           <p className="text-sm text-on-surface-variant">Synced: {new Date(selected.syncedAt).toLocaleString()}</p>
         </CRMSidePanel>
@@ -221,14 +217,15 @@ export default function CalendarPage() {
               <input type="time" value={form.time} onChange={(e) => setForm((p) => ({ ...p, time: e.target.value }))} className="rounded border border-outline-variant px-3 py-2 text-sm" />
               <input type="number" value={form.duration} onChange={(e) => setForm((p) => ({ ...p, duration: Number(e.target.value || 30) }))} placeholder="Duration" className="rounded border border-outline-variant px-3 py-2 text-sm" />
               <input value={form.attendees} onChange={(e) => setForm((p) => ({ ...p, attendees: e.target.value }))} placeholder="Attendees" className="rounded border border-outline-variant px-3 py-2 text-sm" />
-              <input value={form.deal} onChange={(e) => setForm((p) => ({ ...p, deal: e.target.value }))} placeholder="Link to deal" className="rounded border border-outline-variant px-3 py-2 text-sm" />
+              <input value={form.deal} onChange={(e) => setForm((p) => ({ ...p, deal: e.target.value }))} placeholder="Deal ID (private)" className="rounded border border-outline-variant px-3 py-2 text-sm" />
               <input value={form.joinLink} onChange={(e) => setForm((p) => ({ ...p, joinLink: e.target.value }))} placeholder="Video link" className="rounded border border-outline-variant px-3 py-2 text-sm" />
               <select value={form.reminder} onChange={(e) => setForm((p) => ({ ...p, reminder: e.target.value }))} className="rounded border border-outline-variant px-3 py-2 text-sm"><option>15 min</option><option>1 hour</option><option>1 day</option></select>
-              <textarea value={form.notes} onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))} rows={3} placeholder="Description / agenda" className="rounded border border-outline-variant px-3 py-2 text-sm md:col-span-2" />
+              <textarea value={form.notes} onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))} rows={3} placeholder="Agenda visible to attendees" className="rounded border border-outline-variant px-3 py-2 text-sm md:col-span-2" />
         </div>
+        {create.error && <p role="alert">{create.error.message}</p>}
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" onClick={() => setShowCreate(false)} className="rounded border border-outline-variant px-4 py-2 text-sm text-on-surface">Cancel</button>
-          <button type="button" onClick={() => create.mutate()} disabled={!form.title || !form.date || !form.time || create.isPending} className="rounded bg-primary px-4 py-2 text-sm text-on-primary disabled:opacity-50">Save event</button>
+          <button type="button" onClick={() => create.mutate()} disabled={!form.title || !form.date || !form.time || form.duration <= 0 || create.isPending} className="rounded bg-primary px-4 py-2 text-sm text-on-primary disabled:opacity-50">Save event</button>
         </div>
       </Modal>
     </CRMModuleShell>

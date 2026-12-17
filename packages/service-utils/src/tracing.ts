@@ -13,7 +13,7 @@
 
 import { NodeSDK } from '@opentelemetry/sdk-node';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-grpc';
-import { Resource } from '@opentelemetry/resources';
+import { resourceFromAttributes } from '@opentelemetry/resources';
 import { SemanticResourceAttributes } from '@opentelemetry/semantic-conventions';
 import {
   trace,
@@ -67,14 +67,13 @@ export function startTracing(opts: TracingOptions): void {
   const exporter = new OTLPTraceExporter({ url: endpoint });
 
   sdk = new NodeSDK({
-    resource: new Resource({
+    resource: resourceFromAttributes({
       [SemanticResourceAttributes.SERVICE_NAME]: serviceName,
       [SemanticResourceAttributes.SERVICE_VERSION]: serviceVersion,
       [SemanticResourceAttributes.SERVICE_NAMESPACE]: 'nexus',
       [SemanticResourceAttributes.DEPLOYMENT_ENVIRONMENT]: environment,
     }),
-    traceExporter: exporter,
-    spanProcessor: new BatchSpanProcessor(exporter),
+    spanProcessors: [new BatchSpanProcessor(exporter)],
     contextManager: new AsyncLocalStorageContextManager(),
     instrumentations: [
       new HttpInstrumentation(),

@@ -64,7 +64,7 @@ async function appWith(
   } = {}
 ) {
   const app = Fastify();
-  app.decorateRequest('user', null);
+  app.decorateRequest('user', null, []);
   app.addHook('preHandler', async (request) => {
     (request as unknown as { user: unknown }).user = {
       sub: 'agent_1',

@@ -5,7 +5,7 @@ import type { AuthPrisma } from '../prisma.js';
 const rule = z.object({ limit: z.number().int().min(0).max(2_000_000_000), mode: z.enum(['hard', 'soft']) });
 export const planInput = z.object({
   plan: z.string().trim().min(1).max(128), enabled: z.boolean(),
-  limits: z.record(z.enum(usageMetrics), rule),
+  limits: z.partialRecord(z.enum(usageMetrics), rule),
 });
 export const commandInput = z.object({
   metric: z.enum(usageMetrics), key: z.string().regex(/^[a-f0-9]{64}$/),

@@ -7,7 +7,8 @@ export async function htmlToPdf(html: string): Promise<Buffer> {
   });
   try {
     const page = await browser.newPage();
-    await page.setContent(html, { waitUntil: 'networkidle0' });
+    await page.setContent(html, { waitUntil: 'load' });
+    await page.waitForNetworkIdle({ concurrency: 0, idleTime: 500 });
     const pdf = await page.pdf({
       format: 'A4',
       printBackground: true,

@@ -15,7 +15,7 @@ const IdParams = z.object({ id: z.string().cuid() });
 const CreateRecycleItemSchema = z.object({
   module: z.string().min(1),
   recordId: z.string().cuid(),
-  recordSnapshot: z.record(z.unknown()),
+  recordSnapshot: z.record(z.string(), z.unknown()),
   deletedBy: z.string().min(1),
 });
 

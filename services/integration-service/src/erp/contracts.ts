@@ -16,12 +16,12 @@ export const destination = z.object({
   }, 'Use an HTTPS origin without path or credentials'),
   apiKey: z.string().min(1), bearerToken: z.string().min(1).optional(),
   settledStatus: z.number().int().optional(),
-  methods: z.record(z.enum(['BANK_TRANSFER', 'CHEQUE'])).default({}), database: id.optional(), uid: numericId.optional(),
+  methods: z.record(z.string(), z.enum(['BANK_TRANSFER', 'CHEQUE'])).default({}), database: id.optional(), uid: numericId.optional(),
   companyId: numericId.optional(), currencyId: numericId.optional(),
-  taxIds: z.record(numericId).default({}),
+  taxIds: z.record(z.string(), numericId).default({}),
   // Provider tax id for withholding, configured as a negative rate.
-  withholdingTaxIds: z.record(numericId).default({}),
-  paymentTermIds: z.record(numericId).default({}),
+  withholdingTaxIds: z.record(z.string(), numericId).default({}),
+  paymentTermIds: z.record(z.string(), numericId).default({}),
 });
 export type Destination = z.infer<typeof destination>;
 export const customer = z.object({

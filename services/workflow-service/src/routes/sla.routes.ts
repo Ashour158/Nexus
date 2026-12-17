@@ -11,7 +11,7 @@ const CreateSlaSchema = z.object({
   description: z.string().optional(),
   entityType: z.string().min(1),
   stageId: z.string().optional(),
-  condition: z.record(z.unknown()).optional(),
+  condition: z.record(z.string(), z.unknown()).optional(),
   timeLimitHours: z.number().int().min(1).optional(),
   businessHoursOnly: z.boolean().optional(),
 });

@@ -13,7 +13,7 @@ const widget = z.object({ content: z.array(z.object({
 export function odoo(config: Destination, fetcher: typeof fetch): ErpAdapter {
   assertMapping(config.uid && config.database && config.companyId && config.currencyId, 'Missing Odoo database, uid, companyId or currencyId');
   async function execute(model: string, method: string, args: unknown[], options = {}): Promise<unknown> {
-    const response = z.object({ result: z.unknown(), error: z.unknown() }).parse(await request(fetcher, config.origin + '/jsonrpc', {
+    const response = z.object({ result: z.unknown().optional(), error: z.unknown().optional() }).parse(await request(fetcher, config.origin + '/jsonrpc', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'call', params: {
         service: 'object', method: 'execute_kw',

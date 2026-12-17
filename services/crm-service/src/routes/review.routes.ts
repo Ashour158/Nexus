@@ -40,7 +40,7 @@ const ConfigPatchBody = z
 const SubmitBody = z.object({
   module: ReviewModuleEnum,
   recordId: z.string().cuid(),
-  changes: z.record(z.unknown()),
+  changes: z.record(z.string(), z.unknown()),
 });
 
 const RejectBody = z.object({ comment: z.string().max(2000).optional() });

@@ -4,7 +4,7 @@ import { registerCreditNotesRoutes } from './creditnotes.routes.js';
 
 it('persists a credit and its entity in the same transaction even with no producer', async () => {
   const app = Fastify();
-  app.decorateRequest('user', null);
+  app.decorateRequest('user', null, []);
   app.addHook('onRequest', async req => {
     Object.assign(req, { user: { tenantId: 'tenant', sub: 'user', permissions: ['*'] } });
   });

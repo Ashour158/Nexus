@@ -151,9 +151,10 @@ export async function registerDedupRoutes(
     const MergeBodySchema = z.object({
       masterId: z.string().cuid(),
       fieldSelections: z.record(
+        z.string(),
         z.object({
           sourceId: z.string().cuid(),
-          value: z.unknown(),
+          value: z.unknown().optional(),
         })
       ),
     }).strict();

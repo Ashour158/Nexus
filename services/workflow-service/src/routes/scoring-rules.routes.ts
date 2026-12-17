@@ -1,3 +1,4 @@
+import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -23,7 +24,7 @@ const RuleShape = z.object({
 });
 
 const CreateRuleSchema = RuleShape;
-const UpdateRuleSchema = RuleShape.partial();
+const UpdateRuleSchema = patchSchema(RuleShape);
 
 const ListQuerySchema = z.object({
   module: z.string().optional(),
@@ -36,7 +37,7 @@ const ListQuerySchema = z.object({
 const RecomputeSchema = z.object({
   module: z.enum(SCORING_MODULES as unknown as [string, ...string[]]),
   recordId: z.string().min(1),
-  recordData: z.record(z.unknown()).default({}),
+  recordData: z.record(z.string(), z.unknown()).default({}),
 });
 
 const ScoreQuerySchema = z.object({

@@ -17,7 +17,7 @@ const RunsQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
 });
 
-const ConfigSchema = z.record(z.unknown());
+const ConfigSchema = z.record(z.string(), z.unknown());
 
 const CreateBody = z.object({
   name: z.string().min(1),

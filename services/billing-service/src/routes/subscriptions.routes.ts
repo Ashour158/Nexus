@@ -16,7 +16,7 @@ const CreateSubscriptionSchema = z.object({
   autoRenew: z.boolean().default(true),
   cancelAtPeriodEnd: z.boolean().default(false),
   stripeSubId: z.string().optional(),
-  metadata: z.record(z.unknown()).default({}),
+  metadata: z.record(z.string(), z.unknown()).default({}),
 });
 
 const UpdateSubscriptionSchema = z.object({
@@ -26,7 +26,7 @@ const UpdateSubscriptionSchema = z.object({
   trialEnd: z.string().datetime().optional(),
   autoRenew: z.boolean().optional(),
   cancelAtPeriodEnd: z.boolean().optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 export async function registerSubscriptionsRoutes(

@@ -67,7 +67,7 @@ function encryptSecret(plaintext: string): string {
 function withErrorHandler(instance: FastifyInstance): FastifyInstance {
   instance.setErrorHandler((err, _request, reply) => {
     const status = (err as { statusCode?: number }).statusCode ?? 500;
-    void reply.status(status).send({ error: { message: err.message } });
+    void reply.status(status).send({ error: { message: err instanceof Error ? err.message : String(err) } });
   });
   return instance;
 }

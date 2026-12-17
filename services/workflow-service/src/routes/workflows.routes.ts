@@ -1,3 +1,4 @@
+import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -17,12 +18,12 @@ const CreateWorkflowSchema = z.object({
   name: z.string().min(1).max(200),
   description: z.string().max(1000).optional(),
   trigger: z.string().min(1).max(100),
-  triggerConditions: z.record(z.unknown()).default({}),
+  triggerConditions: z.record(z.string(), z.unknown()).default({}),
   nodes: z.array(z.unknown()).min(1),
   edges: z.array(z.unknown()).default([]),
 });
-const UpdateWorkflowSchema = CreateWorkflowSchema.partial();
-const TestRunSchema = z.object({ payload: z.record(z.unknown()).default({}) });
+const UpdateWorkflowSchema = patchSchema(CreateWorkflowSchema);
+const TestRunSchema = z.object({ payload: z.record(z.string(), z.unknown()).default({}) });
 
 export async function registerWorkflowsRoutes(
   app: FastifyInstance,

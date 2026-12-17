@@ -1,3 +1,4 @@
+import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
@@ -25,7 +26,7 @@ const CreateLayoutBody = z.object({
   sections: z.array(SectionSchema).default([]),
   isActive: z.boolean().optional(),
 });
-const UpdateLayoutBody = CreateLayoutBody.partial().omit({ module: true });
+const UpdateLayoutBody = patchSchema(CreateLayoutBody).omit({ module: true });
 
 const ActionSchema = z.object({
   type: z.enum(LAYOUT_ACTION_TYPES),
@@ -40,9 +41,9 @@ const CreateRuleBody = z.object({
   position: z.number().int().optional(),
   isActive: z.boolean().optional(),
 });
-const UpdateRuleBody = CreateRuleBody.partial();
+const UpdateRuleBody = patchSchema(CreateRuleBody);
 
-const EvaluateBody = z.object({ record: z.record(z.unknown()).default({}) });
+const EvaluateBody = z.object({ record: z.record(z.string(), z.unknown()).default({}) });
 
 const LayoutParam = z.object({ layoutId: z.string().min(1) });
 const LayoutChildParam = z.object({ layoutId: z.string().min(1), id: z.string().min(1) });

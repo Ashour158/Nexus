@@ -23,10 +23,11 @@ function createTestApp(prisma: ReturnType<typeof createMockPrisma>) {
     (request as any).user = { tenantId: 'ten_test', sub: 'usr_test', email: 'test@example.com', roles: ['ADMIN'], permissions: ['*'] };
   });
   app.setErrorHandler(async (err, _request, reply) => {
-    if ((err as any).code === 'VALIDATION_ERROR' || err.name === 'ZodError') {
-      return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: err.message } });
+    const message = err instanceof Error ? err.message : String(err);
+    if (err instanceof Error && (('code' in err && err.code === 'VALIDATION_ERROR') || err.name === 'ZodError')) {
+      return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message } });
     }
-    return reply.code(500).send({ success: false, error: { code: 'INTERNAL_ERROR', message: err.message } });
+    return reply.code(500).send({ success: false, error: { code: 'INTERNAL_ERROR', message } });
   });
   registerRoutes(app, prisma as any);
   return app;

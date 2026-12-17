@@ -18,7 +18,7 @@ export const NexusEventEnvelope = z.object({
   actorType: z.enum(['USER', 'API_KEY', 'SYSTEM_WORKER', 'AGENT', 'PUBLIC_TOKEN']),
   correlationId: id,
   causationId: id.optional(),
-  payload: z.record(z.unknown()),
+  payload: z.record(z.string(), z.unknown()),
 }).strict().refine((event) => event.eventType.startsWith(event.producer + '.'), {
   message: 'Event context must match producer',
 });

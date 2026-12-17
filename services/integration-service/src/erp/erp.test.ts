@@ -130,7 +130,7 @@ it('protects the webhook and derives the tenant from the principal, ignoring the
   const app = Fastify();
   const notify = vi.fn(async () => true);
   let permissions: string[] = [];
-  app.decorateRequest('user', null);
+  app.decorateRequest('user', null, []);
   app.addHook('preHandler', async request => {
     (request as unknown as { user: unknown }).user = { sub: 'user', tenantId: 'a', permissions };
   });

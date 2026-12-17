@@ -24,7 +24,7 @@ const QuerySchema = z.object({
 const CreateBody = z.object({
   fileName: z.string().min(1),
   csvBase64: z.string().min(1),
-  fieldMap: z.record(z.string()).optional(),
+  fieldMap: z.record(z.string(), z.string()).optional(),
   templateId: z.string().cuid().optional(),
 });
 

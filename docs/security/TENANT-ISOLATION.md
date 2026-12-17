@@ -160,4 +160,3 @@ of that file for the rules. Two things to know as an operator:
 | RLS not forced (see §2) | Isolation rests on application code: a query that bypasses the Prisma extension (raw SQL, a new service, a script) can read across tenants | Deploy + service owners |
 | Per-request tenant session not wired in crm-service and friends | Cannot force RLS for them yet | Service owners |
 | `auth-service` session hardening (refresh tokens stored in plaintext, no revocation on password change, deactivated users can keep refreshing) | A database dump yields live refresh tokens; a stolen session survives a password change | auth-service owner |
-| Next.js 14 and Fastify 4 high advisories still open | See `docs/SECURITY-EXCEPTIONS.md`; both exit plans say "before commercial launch" | Platform |

@@ -3,6 +3,7 @@
  * clear of the existing marketing /journeys namespace. Permission-guarded with
  * the WORKFLOWS scopes and tenant-scoped via the JWT tenantId.
  */
+import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { NexusProducer } from '@nexus/kafka';
@@ -21,19 +22,19 @@ const CreateSchema = z.object({
   name: z.string().min(1).max(200),
   description: z.string().max(1000).optional(),
   entityType: z.enum(ENTITY_TYPES),
-  entryTrigger: z.record(z.unknown()).default({}),
+  entryTrigger: z.record(z.string(), z.unknown()).default({}),
   steps: z.array(z.unknown()).default([]),
-  exitCriteria: z.record(z.unknown()).nullable().optional(),
+  exitCriteria: z.record(z.string(), z.unknown()).nullable().optional(),
 });
 
-const UpdateSchema = CreateSchema.partial().extend({
+const UpdateSchema = patchSchema(CreateSchema).extend({
   status: z.enum(['DRAFT', 'ACTIVE', 'ARCHIVED']).optional(),
 });
 
 const EnrollSchema = z.object({
   entityType: z.enum(ENTITY_TYPES).optional(),
   entityId: z.string().min(1),
-  context: z.record(z.unknown()).optional(),
+  context: z.record(z.string(), z.unknown()).optional(),
 });
 
 export async function registerCommandJourneysRoutes(

@@ -59,8 +59,8 @@ export async function registerProfileRoutes(app: FastifyInstance, prisma: AuthPr
       locale: z.string().max(10).optional(),
       timezone: z.string().max(50).optional(),
       avatarUrl: z.string().url().max(2048).optional(),
-      notificationPrefs: z.record(z.unknown()).optional(),
-      dashboardLayout: z.record(z.unknown()).optional(),
+      notificationPrefs: z.record(z.string(), z.unknown()).optional(),
+      dashboardLayout: z.record(z.string(), z.unknown()).optional(),
     }).strict();
 
     const AdminProfileUpdateSchema = z.object({
@@ -71,8 +71,8 @@ export async function registerProfileRoutes(app: FastifyInstance, prisma: AuthPr
       timezone: z.string().max(50).optional(),
       avatarUrl: z.string().url().max(2048).optional(),
       isActive: z.boolean().optional(),
-      notificationPrefs: z.record(z.unknown()).optional(),
-      dashboardLayout: z.record(z.unknown()).optional(),
+      notificationPrefs: z.record(z.string(), z.unknown()).optional(),
+      dashboardLayout: z.record(z.string(), z.unknown()).optional(),
     }).strict();
 
     r.put('/profile/me', async (req, reply) => {

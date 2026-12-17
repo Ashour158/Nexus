@@ -1,4 +1,4 @@
-FROM node:20-alpine AS base
+FROM node:24-alpine AS base
 WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@9.1.0 --activate
 
@@ -40,7 +40,7 @@ ENV NEXT_PUBLIC_AUTH_URL=/bff/auth \
 RUN pnpm --filter "./packages/**" run build
 RUN pnpm --filter @nexus/web run build
 
-FROM node:20-alpine AS runner
+FROM node:24-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
 # Next's standalone server listens on process.env.HOSTNAME. Docker sets HOSTNAME

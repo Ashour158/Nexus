@@ -32,12 +32,12 @@ export function QuickCreateContact({ onCreated, onCancel }: Props) {
       });
       if (!parsed.success) {
         const next: Record<string, string> = {};
-        parsed.error.errors.forEach((issue) => {
+        parsed.error.issues.forEach((issue) => {
           const key = String(issue.path[0] ?? 'form');
           if (!next[key]) next[key] = issue.message;
         });
         setFieldErrors(next);
-        throw new Error(parsed.error.errors[0]?.message ?? 'Validation failed');
+        throw new Error(parsed.error.issues[0]?.message ?? 'Validation failed');
       }
       setFieldErrors({});
       const res = await fetch('/api/contacts', {

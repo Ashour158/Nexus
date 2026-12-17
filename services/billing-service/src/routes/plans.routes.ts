@@ -21,7 +21,13 @@ const CreatePlanSchema = z.object({
   stripePriceId: z.string().optional(),
 });
 
-const UpdatePlanSchema = CreatePlanSchema.partial();
+const UpdatePlanSchema = CreatePlanSchema.partial().extend({
+  currency: CreatePlanSchema.shape.currency.unwrap().optional(),
+  interval: CreatePlanSchema.shape.interval.unwrap().optional(),
+  trialDays: CreatePlanSchema.shape.trialDays.unwrap().optional(),
+  features: CreatePlanSchema.shape.features.unwrap().optional(),
+  isActive: CreatePlanSchema.shape.isActive.unwrap().optional(),
+});
 
 export async function registerPlansRoutes(
   app: FastifyInstance,

@@ -20,7 +20,7 @@ const TENANT = 'tenant_1';
 async function appWith(permissions: string[]) {
   const app = Fastify();
   const store: ApiTokenStore = createInMemoryApiTokenStore();
-  app.decorateRequest('user', null);
+  app.decorateRequest('user', null, []);
   app.addHook('preHandler', async (request) => {
     (request as unknown as { user: unknown }).user = {
       sub: 'user_1',

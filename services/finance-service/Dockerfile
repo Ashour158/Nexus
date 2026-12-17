@@ -1,5 +1,5 @@
 # -- Stage 1: Install dependencies ------------------------------------------------
-FROM node:20-alpine AS deps
+FROM node:24-alpine AS deps
 WORKDIR /app
 RUN apk add --no-cache libc6-compat openssl
 RUN corepack enable && corepack prepare pnpm@9.1.0 --activate
@@ -8,6 +8,7 @@ COPY pnpm-lock.yaml pnpm-workspace.yaml package.json tsconfig.base.json ./
 COPY packages/ ./packages/
 COPY services/finance-service/package.json ./services/finance-service/
 
+ENV PUPPETEER_SKIP_DOWNLOAD=true
 RUN pnpm install --shamefully-hoist --frozen-lockfile --filter @nexus/finance-service...
 
 # -- Stage 2: Build ----------------------------------------------------------------
@@ -21,7 +22,7 @@ RUN pnpm --filter @nexus/finance-service... run build
 # -- Stage 3: Production runner ----------------------------------------------------
 RUN find /app/services -path "*/src/*" -type f ! -name "*.ts" | while read f; do d="${f%/src/*}/dist/${f#*/src/}"; mkdir -p "$(dirname "$d")"; cp "$f" "$d"; done
 
-FROM node:20-alpine AS runner
+FROM node:24-alpine AS runner
 WORKDIR /app
 
 RUN addgroup --system --gid 1001 nodejs \
@@ -38,10 +39,11 @@ COPY --from=builder --chown=service:nodejs /app/packages ./packages
 # package installs the binary as /usr/bin/chromium-browser, so symlink
 # /usr/bin/chromium to it and also export the standard Puppeteer env vars.
 RUN apk add --no-cache openssl chromium nss freetype harfbuzz ttf-freefont \
- && ln -sf /usr/bin/chromium-browser /usr/bin/chromium \
+ && if [ ! -x /usr/bin/chromium ]; then ln -s /usr/bin/chromium-browser /usr/bin/chromium; fi \
  && ln -sf /app/node_modules /node_modules
-ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser PUPPETEER_SKIP_DOWNLOAD=true CHROMIUM_PATH=/usr/bin/chromium-browser
+ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium PUPPETEER_SKIP_DOWNLOAD=true CHROMIUM_PATH=/usr/bin/chromium
 USER service
+RUN /usr/bin/chromium --version
 EXPOSE 3002
 ENV NODE_ENV=production PORT=3002
 

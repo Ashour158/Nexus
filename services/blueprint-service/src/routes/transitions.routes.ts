@@ -48,8 +48,8 @@ const DuringConfigSchema = z
 const AfterActionsSchema = z
   .object({
     fieldUpdates: z.array(z.object({ field: z.string(), value: z.unknown() }).passthrough()).optional(),
-    alerts: z.array(z.record(z.unknown())).optional(),
-    tasks: z.array(z.record(z.unknown())).optional(),
+    alerts: z.array(z.record(z.string(), z.unknown())).optional(),
+    tasks: z.array(z.record(z.string(), z.unknown())).optional(),
     functions: z.array(z.object({ name: z.string() }).passthrough()).optional(),
   })
   .passthrough();
@@ -60,7 +60,7 @@ const EscalationConfigSchema = z
     notifyRoles: z.array(z.string()).optional(),
     reassignTo: z.string().optional(),
     message: z.string().optional(),
-    alerts: z.array(z.record(z.unknown())).optional(),
+    alerts: z.array(z.record(z.string(), z.unknown())).optional(),
   })
   .passthrough();
 
@@ -88,8 +88,8 @@ const AvailableQuery = z.object({
 
 const PerformTransitionSchema = z.object({
   transitionId: z.string().min(1),
-  data: z.record(z.unknown()).optional(),
-  checklist: z.record(z.unknown()).optional(),
+  data: z.record(z.string(), z.unknown()).optional(),
+  checklist: z.record(z.string(), z.unknown()).optional(),
 });
 
 /** Resolve the calling user's identity/roles from the verified JWT. */

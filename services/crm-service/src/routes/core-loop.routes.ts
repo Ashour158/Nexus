@@ -16,15 +16,15 @@ import { createAccountsService } from '../services/accounts.service.js';
 const PLACEHOLDER_ACCOUNT_NAME = 'Imported contacts';
 
 const BulkContactsBodySchema = z.object({
-  contacts: z.array(z.record(z.unknown())).min(1).max(5000),
+  contacts: z.array(z.record(z.string(), z.unknown())).min(1).max(5000),
 });
 
 const BulkAccountsBodySchema = z.object({
-  accounts: z.array(z.record(z.unknown())).min(1).max(5000),
+  accounts: z.array(z.record(z.string(), z.unknown())).min(1).max(5000),
 });
 
 const DealsImportJsonSchema = z.object({
-  rows: z.array(z.record(z.unknown())).min(1).max(5000),
+  rows: z.array(z.record(z.string(), z.unknown())).min(1).max(5000),
 });
 
 interface RowError {

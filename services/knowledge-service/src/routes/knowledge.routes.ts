@@ -1,3 +1,4 @@
+import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { checkPermission, PERMISSIONS, ValidationError } from '@nexus/service-utils';
@@ -120,7 +121,7 @@ export async function registerKnowledgeRoutes(
   app.patch('/api/v1/knowledge/articles/:id', { preHandler: KB_WRITE }, async (request, reply) => {
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
     const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
-    const data = await knowledge.updateArticle(tenantId, id, ArticleBody.partial().parse(request.body));
+    const data = await knowledge.updateArticle(tenantId, id, patchSchema(ArticleBody).parse(request.body));
     if (!data) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Article not found', requestId: request.id } });
     return reply.send({ success: true, data });
   });

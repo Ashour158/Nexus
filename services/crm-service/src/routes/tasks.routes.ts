@@ -30,7 +30,7 @@ const CreateTaskSchema = z.object({
   accountId: z.string().cuid().optional(),
   entityType: z.enum(['QUOTE', 'INVOICE', 'ORDER', 'CONTRACT', 'CAMPAIGN']).optional(),
   entityId: z.string().min(1).max(64).optional(),
-  customFields: z.record(z.unknown()).default({}),
+  customFields: z.record(z.string(), z.unknown()).default({}),
 });
 
 /**

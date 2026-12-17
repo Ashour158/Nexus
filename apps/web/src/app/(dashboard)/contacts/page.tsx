@@ -303,12 +303,12 @@ export default function ContactsPage(): ReactElement {
     const result = contactSchema.safeParse(payload);
     if (!result.success) {
       const nextErrors: Record<string, string> = {};
-      for (const issue of result.error.errors) {
+      for (const issue of result.error.issues) {
         const key = String(issue.path[0] ?? 'form');
         if (!nextErrors[key]) nextErrors[key] = issue.message;
       }
       setFieldErrors(nextErrors);
-      notify.error('Validation error', result.error.errors[0]?.message);
+      notify.error('Validation error', result.error.issues[0]?.message);
       return;
     }
     const lowCodeErrors: Record<string, string> = {};

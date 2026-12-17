@@ -51,7 +51,7 @@ const AttachmentIdParamSchema = z.object({
 const MassIdsSchema = z.object({ ids: z.array(z.string().cuid()).min(1).max(200) });
 const AccountMassUpdateSchema = z.object({
   ids: z.array(z.string().cuid()).min(1).max(200),
-  data: z.record(z.unknown()),
+  data: z.record(z.string(), z.unknown()),
 });
 
 /**

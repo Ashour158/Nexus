@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import Fastify from 'fastify';
 import { createHash } from 'node:crypto';
 
@@ -99,8 +99,13 @@ describe('invitation routes', () => {
   let prisma: ReturnType<typeof createMockPrisma>;
 
   beforeEach(() => {
+    // Keep pending and expired invitation fixtures on the same timeline.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
     prisma = createMockPrisma();
   });
+
+  afterEach(() => { vi.useRealTimers(); });
 
   it('POST /api/v1/invitations returns 201 with the invitation and never the token', async () => {
     const app = await createTestApp(prisma);

@@ -12,7 +12,7 @@ const CreateSavedSearchSchema = z.object({
   name: z.string().min(1).max(120),
   query: z.string().min(1).max(500),
   entityType: z.string().max(50).optional(),
-  filters: z.record(z.unknown()).optional(),
+  filters: z.record(z.string(), z.unknown()).optional(),
 });
 
 const ListRecentQuerySchema = z.object({

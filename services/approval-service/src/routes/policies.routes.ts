@@ -9,8 +9,8 @@ const IdSchema = z.object({ id: z.string().cuid() });
 const PolicySchema = z.object({
   name: z.string().min(1),
   module: z.string().min(1),
-  conditions: z.record(z.unknown()).optional(),
-  steps: z.array(z.record(z.unknown())).optional(),
+  conditions: z.record(z.string(), z.unknown()).optional(),
+  steps: z.array(z.record(z.string(), z.unknown())).optional(),
   isActive: z.boolean().optional(),
 });
 

@@ -43,7 +43,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
       - name: Every service with a schema is in the matrix or named as excluded
         run: node scripts/ci/check-tenant-suite-coverage.mjs
 
@@ -130,7 +130,7 @@ jobs:
           version: '9.1.0'
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: 'pnpm'
       - name: Install dependencies
         run: pnpm install --frozen-lockfile

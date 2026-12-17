@@ -4,13 +4,29 @@ import { handleApprovalApproved, handleApprovalRejected } from './approval.consu
 
 describe('finance approval consumer', () => {
   it('routes approved DRQ callbacks through CPQ transition authority', async () => {
+    const quote = {
+      id: 'quote_1',
+      tenantId: 'tenant_1',
+      ownerId: 'rep_1',
+      quoteNumber: 'QUO-2026-00001',
+      status: 'PENDING_APPROVAL',
+      approvalStatus: 'PENDING',
+      version: 1,
+      pricingBreakdown: { discountRequestId: 'drq_1' },
+      currency: 'EGP',
+      lineItems: [{ productId: 'prod_1', productName: 'Widget', quantity: 1, listPrice: 100, taxPercent: 0 }],
+      subtotal: new Prisma.Decimal(100),
+      discountAmount: new Prisma.Decimal(0),
+      total: new Prisma.Decimal(100),
+    };
     const tx = {
       discountRequest: {
         update: vi.fn(async ({ data }) => ({ id: 'drq_1', ...data })),
       },
       quote: {
-        update: vi.fn(async ({ data }) => ({ id: 'quote_1', ...data })),
+        update: vi.fn(async ({ data }) => ({ ...quote, ...data })),
       },
+      quoteLine: { deleteMany: vi.fn(), createMany: vi.fn() },
       quoteRevision: {
         create: vi.fn(async ({ data }) => ({ id: 'rev_2', ...data })),
       },
@@ -21,28 +37,20 @@ describe('finance approval consumer', () => {
           id: 'drq_1',
           quoteId: 'quote_1',
           status: 'PENDING',
+          requestedById: 'rep_1',
+          approvalRequestId: 'approval_1',
           requestedDiscountPercent: new Prisma.Decimal(15),
           requestedDiscountAmount: new Prisma.Decimal(15),
           customFields: { quoteRevisionId: 'rev_1' },
         })),
-        update: vi.fn(async ({ where, data }) => ({ id: where.id, ...data })),
       },
-      quote: {
-        findFirst: vi.fn(async () => ({
-          id: 'quote_1',
-          tenantId: 'tenant_1',
-          quoteNumber: 'QUO-2026-00001',
-          status: 'PENDING_APPROVAL',
-          approvalStatus: 'PENDING',
-          version: 1,
-          discountAmount: new Prisma.Decimal(0),
-          total: new Prisma.Decimal(100),
-        })),
-        update: vi.fn(async ({ where, data }) => ({ id: where.id, ...data })),
-      },
+      quote: { findFirst: vi.fn(async () => quote) },
+      product: { findMany: vi.fn(async () => []) },
+      vendorProduct: { findMany: vi.fn(async () => []) },
+      quoteApprovalTier: { findMany: vi.fn(async () => []) },
+      approvalMatrixRule: { findMany: vi.fn(async () => []) },
       quoteRevision: {
         findFirst: vi.fn(async () => ({ id: 'rev_1', quoteId: 'quote_1', version: 1, status: 'PENDING_APPROVAL' })),
-        create: vi.fn(async ({ data }) => ({ id: 'rev_2', ...data })),
       },
       quoteESignEnvelope: {
         findFirst: vi.fn(async () => null),
@@ -66,15 +74,26 @@ describe('finance approval consumer', () => {
       payload: {
         module: 'quote.discount_request',
         recordId: 'drq_1',
+        requestId: 'approval_1',
+        entityId: 'quote_1',
         approvedById: 'mgr_1',
       },
     }, producer as never);
 
-    expect(prisma.discountRequest.update).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 'drq_1' },
-      data: expect.objectContaining({ status: 'APPROVED' }),
+    expect(tx.discountRequest.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'drq_1', tenantId: 'tenant_1', status: 'PENDING', approvalRequestId: 'approval_1' },
+      data: expect.objectContaining({ status: 'APPROVED', approvedById: 'mgr_1' }),
     }));
-    expect(prisma.quoteRevision.create).toHaveBeenCalledWith(expect.objectContaining({
+    expect(tx.quote.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'quote_1', tenantId: 'tenant_1', version: 1, status: 'PENDING_APPROVAL' },
+      data: expect.objectContaining({
+        status: 'DRAFT',
+        version: 2,
+        total: '85.00',
+        pricingBreakdown: expect.objectContaining({ appliedDiscountRequestId: 'drq_1', discountRequestId: null }),
+      }),
+    }));
+    expect(tx.quoteRevision.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
         tenantId: 'tenant_1',
         quoteId: 'quote_1',
@@ -94,6 +113,23 @@ describe('finance approval consumer', () => {
     expect(producer.publish).not.toHaveBeenCalled();
   });
 
+  it('ignores discount decisions without the approval request ID', async () => {
+    const prisma = {
+      discountRequest: { findFirst: vi.fn(async () => ({ id: 'drq_1', quoteId: 'quote_1' })) },
+      quote: { findFirst: vi.fn() },
+      $transaction: vi.fn(),
+    };
+    const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    await handleApprovalApproved(prisma as never, log, {
+      tenantId: 'tenant_1',
+      payload: { module: 'quote.discount_request', recordId: 'drq_1', approvedById: 'mgr_1' },
+    });
+
+    expect(prisma.quote.findFirst).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it('routes rejected quote callbacks through CPQ transition authority', async () => {
     const prisma = {
       quote: {
@@ -104,6 +140,8 @@ describe('finance approval consumer', () => {
           status: 'PENDING_APPROVAL',
           approvalStatus: 'PENDING',
           version: 1,
+          ownerId: 'rep_1',
+          pricingBreakdown: { approvalRequestId: 'approval_1', approvalVersion: 1 },
           total: new Prisma.Decimal(100),
         })),
         update: vi.fn(async ({ where, data }) => ({ id: where.id, ...data })),
@@ -123,15 +161,22 @@ describe('finance approval consumer', () => {
       payload: {
         entityType: 'quote',
         entityId: 'quote_1',
-        recordId: 'approval_1',
-        actorId: 'mgr_1',
+        module: 'quote',
+        recordId: 'quote_1',
+        requestId: 'approval_1',
+        rejectedById: 'mgr_1',
         comment: 'Pricing rejected',
       },
     }, producer as never);
 
     expect(prisma.quote.update).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 'quote_1' },
-      data: expect.objectContaining({ status: 'REJECTED', approvalStatus: 'REJECTED' }),
+      where: { id: 'quote_1', tenantId: 'tenant_1', status: 'PENDING_APPROVAL', version: 1 },
+      data: expect.objectContaining({
+        status: 'REJECTED',
+        approvalStatus: 'REJECTED',
+        rejectionReason: 'Pricing rejected',
+        version: { increment: 1 },
+      }),
     }));
     expect(prisma.outboxMessage.create).toHaveBeenCalledWith(
       expect.objectContaining({

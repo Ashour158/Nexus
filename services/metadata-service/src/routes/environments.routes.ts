@@ -10,8 +10,8 @@ import type { PromotionPrisma } from '../services/promotion.service.js';
 const ChangeBody = z.object({
   objectType: z.enum(['customField', 'validationRule', 'pageLayout', 'layoutRule']),
   operation: z.enum(['create', 'update', 'delete']),
-  before: z.record(z.unknown()).optional(),
-  after: z.record(z.unknown()).optional(),
+  before: z.record(z.string(), z.unknown()).optional(),
+  after: z.record(z.string(), z.unknown()).optional(),
 });
 
 export async function registerEnvironmentsRoutes(app: FastifyInstance, prisma: MetadataPrisma): Promise<void> {

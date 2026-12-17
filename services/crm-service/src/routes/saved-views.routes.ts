@@ -12,13 +12,13 @@ const ListQuerySchema = z.object({
 const CreateSchema = z.object({
   entityType: z.string().min(1),
   name: z.string().min(1).max(200),
-  filters: z.record(z.unknown()).default({}),
+  filters: z.record(z.string(), z.unknown()).default({}),
   columns: z.array(z.unknown()).optional(),
   isShared: z.boolean().optional(),
 });
 const UpdateSchema = z.object({
   name: z.string().min(1).max(200).optional(),
-  filters: z.record(z.unknown()).optional(),
+  filters: z.record(z.string(), z.unknown()).optional(),
   columns: z.array(z.unknown()).nullable().optional(),
   isShared: z.boolean().optional(),
 });

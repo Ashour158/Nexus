@@ -6,7 +6,7 @@ import { createExportService } from '../services/export.service.js';
 
 const ParamsSchema = z.object({ module: z.string().min(1) });
 const BodySchema = z.object({
-  filters: z.record(z.unknown()).optional(),
+  filters: z.record(z.string(), z.unknown()).optional(),
   columns: z.array(z.string()).optional(),
 });
 
@@ -14,8 +14,8 @@ const BodySchema = z.object({
 // selectable. `filter` is accepted as an alias for `filters`.
 const GenericBodySchema = z.object({
   module: z.string().min(1),
-  filter: z.record(z.unknown()).optional(),
-  filters: z.record(z.unknown()).optional(),
+  filter: z.record(z.string(), z.unknown()).optional(),
+  filters: z.record(z.string(), z.unknown()).optional(),
   columns: z.array(z.string()).optional(),
   format: z.enum(['csv', 'json']).default('csv'),
 });

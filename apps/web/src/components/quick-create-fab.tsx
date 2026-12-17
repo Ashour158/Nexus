@@ -72,7 +72,7 @@ export function QuickCreateFab(): ReactElement {
             source: 'MANUAL',
           });
           if (!parsed.success) {
-            notify.error('Validation error', parsed.error.errors[0]?.message);
+            notify.error('Validation error', parsed.error.issues[0]?.message);
             return;
           }
           await createLead.mutateAsync({
@@ -99,7 +99,7 @@ export function QuickCreateFab(): ReactElement {
             jobTitle: '',
           });
           if (!parsed.success) {
-            notify.error('Validation error', parsed.error.errors[0]?.message);
+            notify.error('Validation error', parsed.error.issues[0]?.message);
             return;
           }
           await createContact.mutateAsync({
@@ -142,7 +142,7 @@ export function QuickCreateFab(): ReactElement {
             pipelineId: v.secondRef,
           });
           if (!parsed.success) {
-            notify.error('Validation error', parsed.error.errors[0]?.message);
+            notify.error('Validation error', parsed.error.issues[0]?.message);
             return;
           }
           await createDeal.mutateAsync({

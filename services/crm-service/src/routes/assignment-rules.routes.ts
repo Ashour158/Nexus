@@ -15,7 +15,7 @@ const CreateBody = z.object({
   module: ModuleEnum,
   name: z.string().min(1).max(120),
   strategy: StrategyEnum,
-  criteria: z.record(z.unknown()).optional(),
+  criteria: z.record(z.string(), z.unknown()).optional(),
   assigneePool: z.array(z.string().cuid()).min(1).max(200),
   isActive: z.boolean().optional(),
 });
@@ -23,7 +23,7 @@ const UpdateBody = z
   .object({
     name: z.string().min(1).max(120).optional(),
     strategy: StrategyEnum.optional(),
-    criteria: z.record(z.unknown()).nullable().optional(),
+    criteria: z.record(z.string(), z.unknown()).nullable().optional(),
     assigneePool: z.array(z.string().cuid()).min(1).max(200).optional(),
     isActive: z.boolean().optional(),
   })

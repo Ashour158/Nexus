@@ -20,7 +20,7 @@ const TemplateBaseSchema = z.object({
   contentType: z.enum(['text/html', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document']).optional(),
   body: z.string().optional(),
   contentBase64: z.string().optional(),
-  variables: z.array(z.record(z.unknown())).optional(),
+  variables: z.array(z.record(z.string(), z.unknown())).optional(),
   isDefault: z.boolean().optional(),
   isActive: z.boolean().optional(),
   language: z.enum(['en', 'ar']).optional(),

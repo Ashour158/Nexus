@@ -1,3 +1,4 @@
+import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
@@ -41,7 +42,7 @@ export async function registerQuotasRoutes(
   app.patch('/api/v1/quotas/plans/:id', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
     const { id } = IdParam.parse(request.params);
-    const body = PlanBody.partial().parse(request.body);
+    const body = patchSchema(PlanBody).parse(request.body);
     const data = await quotas.updatePlan(tenantId, id, body);
     if (!data) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Plan not found', requestId: request.id } });
     return reply.send({ success: true, data });

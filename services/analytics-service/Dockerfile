@@ -1,5 +1,5 @@
 # -- Stage 1: Install dependencies ------------------------------------------------
-FROM node:20-alpine AS deps
+FROM node:24-alpine AS deps
 WORKDIR /app
 RUN apk add --no-cache libc6-compat openssl
 RUN corepack enable && corepack prepare pnpm@9.1.0 --activate
@@ -20,7 +20,7 @@ RUN pnpm --filter @nexus/analytics-service... run build
 # -- Stage 3: Production runner ----------------------------------------------------
 RUN find /app/services -path "*/src/*" -type f ! -name "*.ts" | while read f; do d="${f%/src/*}/dist/${f#*/src/}"; mkdir -p "$(dirname "$d")"; cp "$f" "$d"; done
 
-FROM node:20-alpine AS runner
+FROM node:24-alpine AS runner
 WORKDIR /app
 
 RUN addgroup --system --gid 1001 nodejs \

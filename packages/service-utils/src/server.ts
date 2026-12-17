@@ -6,6 +6,7 @@ import fastifyCookie from '@fastify/cookie';
 import fastifyMultipart from '@fastify/multipart';
 import fastifyRateLimit from '@fastify/rate-limit';
 import { fastifyRequestContext } from '@fastify/request-context';
+import { proxyTrust } from './proxy-trust.js';
 import { createRedisClient } from './redis.js';
 import { registerSwagger, isSwaggerEnabled } from './swagger.js';
 import { ValidationError } from './errors.js';
@@ -183,32 +184,17 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
         : undefined,
   });
 
-  // trustProxy is a hop count, not `true`. `true` trusts every X-Forwarded-For
-  // entry, so the left-most one - the value the client sent - becomes req.ip and
-  // a caller picks its own rate-limit bucket by inventing an address. Measured on
-  // this Fastify version: with `true` a request carrying
-  // "X-Forwarded-For: 1.2.3.4, 203.0.113.9" resolves req.ip to 1.2.3.4; with 1 it
-  // resolves to 203.0.113.9, the address the single trusted hop (Caddy) appended.
-  // One hop is the deployment: Caddy is the only proxy, and it sets the header
-  // itself rather than appending to a client-supplied one. TRUST_PROXY_HOPS
-  // exists for a topology with more hops, and 0 means "no proxy, use the socket".
-  const trustProxyHops = (() => {
-    const raw = process.env.TRUST_PROXY_HOPS;
-    if (raw === undefined || raw === '') return 1;
-    const parsed = Number(raw);
-    if (!Number.isInteger(parsed) || parsed < 0) {
-      throw new Error(`TRUST_PROXY_HOPS must be a non-negative integer, got ${JSON.stringify(raw)}`);
-    }
-    return parsed;
-  })();
-
+  const proxy = proxyTrust();
   const app = Fastify({
-    logger,
+    loggerInstance: logger,
     requestIdHeader: 'x-request-id',
     requestIdLogLabel: 'requestId',
-    trustProxy: trustProxyHops,
+    trustProxy: proxy.trustProxy,
     genReqId: () => crypto.randomUUID(),
   });
+
+  app.addHook('onReady', proxy.refresh);
+  app.addHook('onClose', async () => proxy.close());
 
   await app.register(fastifyHelmet, {
     contentSecurityPolicy: {
@@ -407,7 +393,7 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
     path.startsWith('/ready') ||
     path === '/version';
   app.addHook('onResponse', async (request, reply) => {
-    const route = request.routeOptions?.url ?? request.routerPath ?? 'unmatched';
+    const route = request.routeOptions.url ?? 'unmatched';
     if (isInfraProbe(pathOnly(request.url))) return;
     const labels = {
       method: request.method,
@@ -686,8 +672,7 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
     return new ValidationError('Validation failed', flattenValidationError(errors)) as unknown as Error;
   });
 
-  // RR-H17 — mount OpenAPI docs (`/docs`) + document (`/openapi.json`) unless
-  // ENABLE_SWAGGER=false. Safe-default; never throws a service down.
+  // Only mount the public documentation routes on explicit opt-in.
   if (isSwaggerEnabled()) {
     await registerSwagger(app as unknown as FastifyInstance, { name: config.name });
   }

@@ -21,7 +21,7 @@
  * The production client is imported, not rebuilt, so the assertion is about
  * services/crm-service/src/prisma.ts and nothing else.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PrismaClient } from '../../../../node_modules/.prisma/crm-client/index.js';
 import { runWithTenant } from '@nexus/service-utils';
 
@@ -36,6 +36,8 @@ const outboxRows = () => (raw as any).outboxMessage.count();
 describe('the outbox row a hook publishes commits with the write', () => {
   beforeAll(async () => {
     if (!URL) throw new Error('OUTBOX_TEST_DATABASE_URL is not set');
+    // Both clients must see the same disposable database, even on a developer machine.
+    vi.stubEnv('CRM_DATABASE_URL', URL);
     raw = new PrismaClient({ datasources: { db: { url: URL } } });
     const { createCrmPrisma } = await import('../prisma.js');
     crm = createCrmPrisma();
@@ -44,8 +46,11 @@ describe('the outbox row a hook publishes commits with the write', () => {
   }, 60_000);
 
   afterAll(async () => {
-    await raw?.$disconnect();
-    await (crm as any)?.$disconnect?.();
+    try {
+      await Promise.all([raw?.$disconnect(), crm?.$disconnect()]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   // The tenant has to be in scope for the write to be attempted at all: the

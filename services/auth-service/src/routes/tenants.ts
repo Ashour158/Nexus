@@ -30,7 +30,7 @@ async function lockedSettings(tx: Pick<AuthPrisma, '$queryRaw'>, tenantId: strin
     SELECT "settings" FROM "Tenant" WHERE "id" = ${tenantId} AND "isActive" = TRUE FOR UPDATE
   `;
   if (!row) throw new NotFoundError('Tenant', tenantId);
-  return z.record(z.unknown()).parse(row.settings);
+  return z.record(z.string(), z.unknown()).parse(row.settings);
 }
 
 function audit(request: FastifyRequest, jwt: JwtPayload, resource: string, value: object) {
@@ -90,7 +90,7 @@ export async function registerTenantsRoutes(app: FastifyInstance, prisma: AuthPr
           const tenant = await prisma.tenant.findUnique({ where: { id: jwt.tenantId }, select: { settings: true } });
           if (!tenant) throw new NotFoundError('Tenant', jwt.tenantId);
           return reply.header('Cache-Control', 'no-store').send({
-            success: true, data: progress(z.record(z.unknown()).parse(tenant.settings), jwt),
+            success: true, data: progress(z.record(z.string(), z.unknown()).parse(tenant.settings), jwt),
           });
         }
 

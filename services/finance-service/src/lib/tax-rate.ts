@@ -10,7 +10,7 @@ export const RATE_FRACTION_MESSAGE =
   'rate is a fraction between 0 and 1, where 0.15 means 15% (not 15)';
 
 export const rateFraction = z
-  .number({ invalid_type_error: RATE_FRACTION_MESSAGE })
+  .number({ error: RATE_FRACTION_MESSAGE })
   .min(0, RATE_FRACTION_MESSAGE)
   .max(1, RATE_FRACTION_MESSAGE);
 

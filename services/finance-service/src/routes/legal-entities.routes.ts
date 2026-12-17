@@ -1,3 +1,4 @@
+import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -49,7 +50,7 @@ const LegalEntityCreateSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
-const LegalEntityUpdateSchema = LegalEntityCreateSchema.partial();
+const LegalEntityUpdateSchema = patchSchema(LegalEntityCreateSchema);
 
 function sanitizeLegalEntity<T extends { encryptedCredentials?: string | null }>(row: T) {
   const { encryptedCredentials, ...rest } = row;

@@ -61,7 +61,7 @@ export function createLedger(
   }
   async function consume(event: { type: string; tenantId: string; payload: unknown }) {
     if (event.tenantId !== tenantId) return;
-    const data = z.record(z.unknown()).parse(event.payload);
+    const data = z.record(z.string(), z.unknown()).parse(event.payload);
     if (data.legalEntityId && data.legalEntityId !== legalEntityId) return;
     if (event.type === 'account.created') {
       const person = customer.parse({ ...data, accountId: data.accountId ?? data.id });
@@ -71,7 +71,7 @@ export function createLedger(
       await enqueue('QUOTE', quoteId, { quoteId });
     } else if (event.type === 'invoice.cleared') {
       const invoice = document.parse(data);
-      if (data.customer) await enqueue('CUSTOMER', invoice.accountId, customer.parse({ ...z.record(z.unknown()).parse(data.customer), accountId: invoice.accountId }));
+      if (data.customer) await enqueue('CUSTOMER', invoice.accountId, customer.parse({ ...z.record(z.string(), z.unknown()).parse(data.customer), accountId: invoice.accountId }));
       await enqueue('INVOICE', invoice.invoiceNumber, invoice);
     } else if (event.type === 'credit_note.issued') {
       const note = credit.parse(data);
@@ -80,7 +80,7 @@ export function createLedger(
   }
   async function dispatch(entry: ErpSyncEntry) {
     const key = 'nx-' + createHash('sha256').update(JSON.stringify([tenantId, legalEntityId, provider, entry.kind, entry.sourceKey])).digest('hex');
-    const data = z.record(z.unknown()).parse(entry.payload);
+    const data = z.record(z.string(), z.unknown()).parse(entry.payload);
     switch (entry.kind) {
       case 'QUOTE': {
         const finance = createHttpFinanceGateway({ fetchImpl: fetcher });
@@ -96,7 +96,7 @@ export function createLedger(
         const result = await request(fetcher, base + '/api/v1/internal/accounts/' + encodeURIComponent(entry.sourceKey), {
           headers: { 'x-service-token': token, 'x-tenant-id': tenantId },
         });
-        const { data: account } = z.object({ success: z.literal(true), data: z.record(z.unknown()) }).parse(result);
+        const { data: account } = z.object({ success: z.literal(true), data: z.record(z.string(), z.unknown()) }).parse(result);
         assertMapping(account.id === entry.sourceKey && account.tenantId === tenantId, 'Unexpected CRM account');
         const days = /^(?:net[ _-]?)?(\d{1,3})(?: days)?$/i.exec(String(account.paymentTerms));
         return driver.pushCustomer(customer.parse({

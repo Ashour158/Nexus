@@ -227,12 +227,12 @@ export default function CadenceBuilderPage() {
     });
     if (!result.success) {
       const next: Record<string, string> = {};
-      result.error.errors.forEach((issue) => {
+      result.error.issues.forEach((issue) => {
         const key = String(issue.path[0] ?? 'form');
         if (!next[key]) next[key] = issue.message;
       });
       setErrors(next);
-      notify.error('Validation error', result.error.errors[0]?.message);
+      notify.error('Validation error', result.error.issues[0]?.message);
       return;
     }
     setErrors({});

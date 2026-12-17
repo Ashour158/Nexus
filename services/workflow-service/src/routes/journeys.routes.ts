@@ -1,3 +1,4 @@
+import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -20,13 +21,13 @@ const CreateJourneySchema = z.object({
   name: z.string().min(1).max(200),
   description: z.string().max(1000).optional(),
   entryTrigger: z.string().min(1),
-  entryConfig: z.record(z.unknown()).default({}),
+  entryConfig: z.record(z.string(), z.unknown()).default({}),
   nodes: z.array(z.unknown()).min(1),
   edges: z.array(z.unknown()).default([]),
-  settings: z.record(z.unknown()).default({}),
+  settings: z.record(z.string(), z.unknown()).default({}),
 });
 
-const UpdateJourneySchema = CreateJourneySchema.partial();
+const UpdateJourneySchema = patchSchema(CreateJourneySchema);
 
 export async function registerJourneysRoutes(
   app: FastifyInstance,

@@ -7,6 +7,12 @@
 # mechanism. Keep it well above what one engaged human generates: a dashboard
 # route fans out to 6-8 parallel calls, so the former 100/min was reached by
 # ordinary browsing. Override in .env to tune without rebuilding images.
+# Limit forwarding trust to the actual edge and web containers.
+x-proxy-trust: &proxy-trust
+  TRUST_PROXY_HOSTS: ${TRUST_PROXY_HOSTS-caddy,web}
+  TRUST_PROXY_CIDRS: ${TRUST_PROXY_CIDRS-}
+  TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
+
 services:
   # ─── Infrastructure ─────────────────────────────────────────────────────────
   postgres:
@@ -233,6 +239,7 @@ services:
     environment:
       NEXUS_SIGNUP_PLAN_JSON: ${NEXUS_SIGNUP_PLAN_JSON:-}
       CRM_SERVICE_URL: http://crm-service:3001
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       NEXUS_TENANT_ENFORCEMENT: ${NEXUS_TENANT_ENFORCEMENT:-on}
@@ -267,6 +274,7 @@ services:
     ports:
       - '127.0.0.1:3001:3001'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       NEXUS_TENANT_ENFORCEMENT: ${NEXUS_TENANT_ENFORCEMENT:-on}
@@ -315,6 +323,7 @@ services:
     ports:
       - '127.0.0.1:3002:3002'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       NEXUS_TENANT_ENFORCEMENT: ${NEXUS_TENANT_ENFORCEMENT:-on}
@@ -349,6 +358,7 @@ services:
     ports:
       - '127.0.0.1:3011:3011'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       PORT: '3011'
       BILLING_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_billing
@@ -410,6 +420,7 @@ services:
     ports:
       - '127.0.0.1:3043:3043'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       PORT: '3043'
       ACTIVITIES_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_activities
@@ -441,6 +452,7 @@ services:
     ports:
       - '127.0.0.1:3032:3032'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       PORT: '3032'
       NOTES_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_notes
@@ -478,6 +490,7 @@ services:
     ports:
       - '127.0.0.1:3003:3003'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_notification
       KAFKA_BROKERS: kafka:29092
@@ -497,6 +510,7 @@ services:
       dockerfile: ./services/realtime-service/Dockerfile
     container_name: nexus-realtime
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       KAFKA_BROKERS: kafka:29092
       JWT_SECRET: ${JWT_SECRET}
@@ -520,6 +534,7 @@ services:
     ports:
       - '127.0.0.1:3006:3006'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       PORT: '3006'
       KAFKA_BROKERS: kafka:29092
@@ -556,6 +571,7 @@ services:
     ports:
       - '127.0.0.1:3007:3007'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_workflow
       KAFKA_BROKERS: kafka:29092
@@ -587,6 +603,7 @@ services:
     ports:
       - '127.0.0.1:3012:3012'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_integration
       INTEGRATION_SECRET_KEY: ${INTEGRATION_SECRET_KEY:-${ENCRYPTION_MASTER_KEY}}
@@ -616,6 +633,7 @@ services:
       - '127.0.0.1:3013:3013'
     environment:
       CRM_SERVICE_URL: http://crm-service:3001
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_blueprint
       # No SWEEPER_DATABASE_URL here, and it should not come back: this service's
@@ -645,6 +663,7 @@ services:
     ports:
       - '127.0.0.1:3008:3008'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       KAFKA_BROKERS: kafka:29092
       JWT_SECRET: ${JWT_SECRET}
@@ -744,6 +763,7 @@ services:
     ports:
       - '127.0.0.1:3009:3009'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_comm
       # No SWEEPER_DATABASE_URL here, and it should not come back: this service's
@@ -782,6 +802,7 @@ services:
     ports:
       - '127.0.0.1:3010:3010'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       MINIO_ENDPOINT: minio
       MINIO_PORT: '9000'
@@ -810,6 +831,7 @@ services:
     ports:
       - '127.0.0.1:3014:3014'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       NEXUS_TENANT_ENFORCEMENT: ${NEXUS_TENANT_ENFORCEMENT:-on}
@@ -840,6 +862,7 @@ services:
     ports:
       - '127.0.0.1:3015:3015'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       PORT: '3015'
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_data
@@ -875,6 +898,7 @@ services:
     ports:
       - '127.0.0.1:3016:3016'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       JWT_SECRET: ${JWT_SECRET}
       REDIS_URL: redis://:${REDIS_PASSWORD:-nexus}@redis:6379
@@ -900,6 +924,7 @@ services:
       - '127.0.0.1:3017:3017'
     environment:
       AUTH_SERVICE_URL: http://auth-service:3000
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       JWT_SECRET: ${JWT_SECRET}
       REDIS_URL: redis://:${REDIS_PASSWORD:-nexus}@redis:6379
@@ -926,6 +951,7 @@ services:
     ports:
       - '127.0.0.1:3018:3018'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       # crm calls POST /api/v1/internal/cadence/auto-enroll; the step-runner calls
       # crm's /internal/automation/activities — both use x-service-token.
@@ -965,6 +991,7 @@ services:
     ports:
       - '127.0.0.1:3019:3019'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       # Tenant-enforcement canary wave 1: fail-closed ON by default; the global
       # env var remains the emergency kill-switch (set NEXUS_TENANT_ENFORCEMENT=off).
@@ -993,6 +1020,7 @@ services:
     ports:
       - '127.0.0.1:3020:3020'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       PORT: '3020'
       AUTH_SERVICE_URL: http://auth-service:3000
@@ -1022,6 +1050,7 @@ services:
     ports:
       - '127.0.0.1:3021:3021'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       PORT: '3021'
       REPORTING_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_reporting
@@ -1054,6 +1083,7 @@ services:
     ports:
       - '127.0.0.1:3022:3022'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       NEXUS_TENANT_ENFORCEMENT: ${NEXUS_TENANT_ENFORCEMENT:-on}
@@ -1082,6 +1112,7 @@ services:
     ports:
       - '127.0.0.1:3023:3023'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       PORT: '3023'
       # Required for /api/v1/internal/* : createService only bypasses its JWT
@@ -1107,6 +1138,7 @@ services:
     ports:
       - '127.0.0.1:3024:3024'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       PORT: '3024'
       FINANCE_SERVICE_URL: http://finance-service:3002
@@ -1132,6 +1164,7 @@ services:
     ports:
       - '127.0.0.1:3026:3026'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       EMAIL_SYNC_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_email_sync
       KAFKA_BROKERS: kafka:29092
@@ -1161,6 +1194,7 @@ services:
     ports:
       - '127.0.0.1:3004:3004'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       NEXUS_TENANT_ENFORCEMENT: ${NEXUS_TENANT_ENFORCEMENT:-on}
@@ -1319,6 +1353,7 @@ services:
     ports:
       - '127.0.0.1:3029:3029'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       # Tenant-enforcement canary wave 1: fail-closed ON by default; the global
       # env var remains the emergency kill-switch (set NEXUS_TENANT_ENFORCEMENT=off).
@@ -1353,6 +1388,7 @@ services:
     ports:
       - '127.0.0.1:3025:3025'
     environment:
+      <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       # Tenant-enforcement canary wave 1: fail-closed ON by default; the global
       # env var remains the emergency kill-switch (set NEXUS_TENANT_ENFORCEMENT=off).

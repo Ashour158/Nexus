@@ -22,7 +22,7 @@ const IssueCreditNoteSchema = z.object({
   legalEntityId: z.string().trim().min(1).max(200),
   reason: z.string().min(1),
   currency: z.string().length(3).optional(),
-  metadata: z.record(z.unknown()).default({}),
+  metadata: z.record(z.string(), z.unknown()).default({}),
 });
 
 /**

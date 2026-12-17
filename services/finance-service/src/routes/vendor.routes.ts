@@ -11,13 +11,13 @@ const VendorSchema = z.object({
   email: z.string().email().optional(),
   phone: z.string().optional(),
   website: z.string().url().optional(),
-  address: z.record(z.unknown()).optional(),
+  address: z.record(z.string(), z.unknown()).optional(),
   taxRegistration: z.string().optional(),
   paymentTerms: z.string().optional(),
   currency: z.string().optional(),
   isActive: z.boolean().optional(),
   notes: z.string().optional(),
-  customFields: z.record(z.unknown()).optional(),
+  customFields: z.record(z.string(), z.unknown()).optional(),
 });
 
 const VendorProductSchema = z.object({

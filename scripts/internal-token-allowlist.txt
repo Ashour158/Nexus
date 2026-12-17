@@ -20,7 +20,6 @@ services/auth-service/src/routes/internal.routes.ts | route gate; converts to ve
 services/blueprint-service/src/services/stage-actions.service.ts | sends the header to another service
 services/blueprint-service/src/services/transition-actions.service.ts | sends the header to another service
 services/comm-service/src/lib/http.ts | sends the header to another service
-services/comm-service/src/routes/whatsapp-outbound.routes.ts | route gate; converts to verifyInternalServiceToken()
 services/crm-service/src/lib/cadence-client.ts | sends the header to another service
 services/crm-service/src/lib/forecast-rollup.service.ts | sends the header to another service
 services/crm-service/src/lib/storage.ts | sends the header to another service

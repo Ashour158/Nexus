@@ -1,3 +1,4 @@
+import { indexPhonePatch, normalizePhone, phoneCountry, type PhoneFields } from '../lib/phone.js';
 ﻿import type { CrmPrisma } from '../prisma.js';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
 
@@ -93,7 +94,7 @@ const MODULE_CONFIG: Record<DedupModule, { model: string; fields: string[]; wher
 };
 
 /** System columns a merge's field-resolution may never overwrite. */
-const PROTECTED_MERGE_FIELDS = new Set(['id', 'tenantId', 'createdAt', 'updatedAt', 'deletedAt', 'version']);
+const PROTECTED_MERGE_FIELDS = new Set(['phoneRaw', 'phoneE164', 'phoneHash', 'mobileE164', 'mobileHash', 'id', 'tenantId', 'createdAt', 'updatedAt', 'deletedAt', 'version']);
 
 /**
  * Does a configured {@link DuplicateRule} consider records `a` and `b` a match?
@@ -122,7 +123,12 @@ export function ruleMatch(
     // Both must carry a value on the field, else two empty/null records would
     // trivially "match" (e.g. two contacts with no phone).
     if (!normalize(sa) || !normalize(sb)) return null;
-    if (isFuzzy) {
+    if (field === 'phone' || field === 'mobile') {
+      const first = normalizedNumber(a, field);
+      const second = normalizedNumber(b, field);
+      if (!first || first !== second) return null;
+      scoreSum += 1;
+    } else if (isFuzzy) {
       scoreSum += similarityRatio(sa, sb);
     } else {
       if (normalize(sa) !== normalize(sb)) return null;
@@ -134,15 +140,24 @@ export function ruleMatch(
   return { score: avg };
 }
 
+function normalizedNumber(row: PhoneFields & { tenantId?: string }, field: 'phone' | 'mobile') {
+  return normalizePhone(row[field] ?? '', phoneCountry(row.tenantId ?? '', row.country));
+}
+
+function personPhones(row: PhoneFields & { tenantId?: string }) {
+  return [normalizedNumber(row, 'phone'), normalizedNumber(row, 'mobile')].filter((n): n is string => !!n);
+}
+
 export function scoreContactPair(
-  a: { firstName: string; lastName: string; email?: string | null; phone?: string | null; company?: string | null },
-  b: { firstName: string; lastName: string; email?: string | null; phone?: string | null; company?: string | null }
+  a: PhoneFields & { firstName: string; lastName: string; email?: string | null; company?: string | null },
+  b: PhoneFields & { firstName: string; lastName: string; email?: string | null; company?: string | null },
+  first = personPhones(a), second = personPhones(b)
 ): number {
   const nameSim = tokenSimilarity(`${a.firstName} ${a.lastName}`, `${b.firstName} ${b.lastName}`);
   const emailSim = emailSimilarity(a.email, b.email);
-  const phoneSim = a.phone && b.phone && normalize(a.phone) === normalize(b.phone) ? 1 : 0;
+  if (first.some(n => second.includes(n))) return 1;
   const companySim = tokenSimilarity(a.company ?? '', b.company ?? '');
-  return nameSim * 0.4 + emailSim * 0.35 + phoneSim * 0.15 + companySim * 0.1;
+  return nameSim * 0.4 + emailSim * 0.35 + companySim * 0.1;
 }
 
 export function scoreAccountPair(
@@ -202,7 +217,7 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
   async function scanContacts(tenantId: string, limit = 1000) {
     const contacts = await p.contact.findMany({
       where: { tenantId, isActive: true },
-      select: { id: true, firstName: true, lastName: true, email: true, phone: true, company: true },
+      select: { id: true, tenantId: true, firstName: true, lastName: true, email: true, phone: true, mobile: true, country: true },
       take: limit,
       orderBy: { createdAt: 'desc' },
     });
@@ -211,6 +226,13 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
     const processed = new Set<string>();
 
     // Early-exit optimization: pre-filter by email hash to reduce O(n²) comparisons
+    const byPhone = new Map<string, number[]>();
+    const numbers = contacts.map(personPhones) as string[][];
+    numbers.forEach((list, i) => list.forEach(n => {
+      const ids = byPhone.get(n) ?? [];
+      ids.push(i);
+      byPhone.set(n, ids);
+    }));
     const emailBuckets = new Map<string, string[]>();
     for (const c of contacts) {
       if (c.email) {
@@ -235,13 +257,16 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
           if (idx > i) candidates.add(idx);
         }
       }
+      for (const number of numbers[i] ?? []) {
+        for (const idx of byPhone.get(number) ?? []) if (idx > i) candidates.add(idx);
+      }
       // Fallback: check next 200 contacts to bound CPU
       for (let j = i + 1; j < Math.min(contacts.length, i + 201); j += 1) {
         candidates.add(j);
       }
       for (const j of candidates) {
         if (processed.has(contacts[j].id)) continue;
-        const score = scoreContactPair(contacts[i], contacts[j]);
+        const score = scoreContactPair(contacts[i], contacts[j], numbers[i], numbers[j]);
         if (score >= THRESHOLD) {
           group.push({ id: contacts[j].id, score });
           processed.add(contacts[j].id);
@@ -426,7 +451,8 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
     const requested = [...new Set(mergeIds)].filter((id) => id && id !== masterId);
     if (requested.length === 0) throw new Error('No contacts to merge');
 
-    const involved = await p.contact.findMany({ where: { tenantId, id: { in: [masterId, ...requested] } }, select: { id: true } });
+    const involved = await p.contact.findMany({ where: { tenantId, id: { in: [masterId, ...requested] } }, select: { id: true, country: true, phone: true, mobile: true } });
+    indexPhonePatch(tenantId, involved.find((row: { id: string }) => row.id === masterId) ?? {}, mergedData, true);
     const involvedIds = new Set(involved.map((c: { id: string }) => c.id));
     if (!involvedIds.has(masterId)) throw new Error('Master contact not found');
     const duplicateIds = requested.filter((id) => involvedIds.has(id));
@@ -896,7 +922,8 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
     const requested = [...new Set(mergeIds)].filter((id) => id && id !== masterId);
     if (requested.length === 0) throw new Error('No leads to merge');
 
-    const involved = await p.lead.findMany({ where: { tenantId, id: { in: [masterId, ...requested] } }, select: { id: true } });
+    const involved = await p.lead.findMany({ where: { tenantId, id: { in: [masterId, ...requested] } }, select: { id: true, country: true, phone: true } });
+    indexPhonePatch(tenantId, involved.find((row: { id: string }) => row.id === masterId) ?? {}, mergedData, false);
     const involvedIds = new Set(involved.map((l: { id: string }) => l.id));
     if (!involvedIds.has(masterId)) throw new Error('Master lead not found');
     const duplicateIds = requested.filter((id) => involvedIds.has(id));
@@ -1120,7 +1147,7 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
     const best = new Map<string, { recordId: string; score: number; ruleId: string; ruleName: string }>();
     for (const rec of records) {
       for (const rule of rules) {
-        const m = ruleMatch(rule, recordData, rec);
+        const m = ruleMatch(rule, { ...recordData, tenantId }, rec);
         if (m) {
           const prev = best.get(rec.id);
           if (!prev || m.score > prev.score) {

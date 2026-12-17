@@ -1,3 +1,5 @@
+import { commerceSnapshot, commerceStep, approvalBody } from '../use-cases/whatsapp-commerce.js';
+import { createInvoicesService } from '../services/invoices.service.js';
 /**
  * Internal, account-scoped read/accept surface consumed by portal-service.
  *
@@ -284,6 +286,26 @@ export async function registerInternalPortalRoutes(
         if (!verifyInternalServiceToken(request.headers['x-service-token'])) return;
         const tenantId = tenantIdFromHeader(request);
         if (tenantId) enterTenantScope({ tenantId });
+      });
+
+      r.get('/internal/whatsapp/quotes/:id', async (req, reply) => {
+        if (!verifyServiceToken(req)) return unauthorized(reply, req.id);
+        const tenantId = tenantIdFromHeader(req);
+        if (!tenantId) return badRequest(reply, req.id, 'x-tenant-id is required');
+        const { id } = z.object({ id: z.string().min(1) }).parse(req.params);
+        return { success: true, data: await commerceSnapshot(prisma, tenantId, id) };
+      });
+      r.post('/internal/whatsapp/quotes/:id/:step', async (req, reply) => {
+        if (!verifyServiceToken(req)) return unauthorized(reply, req.id);
+        const tenantId = tenantIdFromHeader(req);
+        if (!tenantId) return badRequest(reply, req.id, 'x-tenant-id is required');
+        const { id, step } = z.object({
+          id: z.string().min(1), step: z.enum(['approve', 'clear', 'link']),
+        }).parse(req.params);
+        const input = approvalBody.parse(req.body);
+        const ctx = systemContext(req, tenantId, input.quoteHash);
+        const data = await commerceStep(prisma, commercial, createInvoicesService(prisma, producer), ctx, id, step, input);
+        return { success: true, data };
       });
 
       // ── Account-scoped lists ───────────────────────────────────────────────

@@ -1,3 +1,4 @@
+import { registerInboundSmsRoutes } from './routes/inbound-sms.routes.js';
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
 import rateLimit from '@fastify/rate-limit';
@@ -194,6 +195,7 @@ await startService(app, port, async (a) => {
   await registerMailAccountsRoutes(a, mailAccounts);
   await registerWebhookRoutes(a, outbox, scopedPrisma, prisma);
   await registerInternalOutboxRoutes(a, outbox);
+  await registerInboundSmsRoutes(a);
   await registerWhatsAppOutboundRoutes(a, scopedPrisma, prisma, whatsapp, telephonyProducer);
   await registerTelephonyRoutes(a, prisma, telephony, telephonyProducer);
 

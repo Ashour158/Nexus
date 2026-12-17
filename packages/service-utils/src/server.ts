@@ -106,7 +106,7 @@ function isPublicRoute(url: string, method: string): boolean {
     return true;
   }
   /** WhatsApp Cloud API — Meta status webhook (no JWT). */
-  if (method === 'POST' && path === '/api/v1/whatsapp/webhook/status') {
+  if ((method === 'POST' || method === 'GET') && path === '/api/v1/whatsapp/webhook/status') {
     return true;
   }
   /** Public scheduling — user availability lookup (rate-limited, no JWT). */

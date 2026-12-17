@@ -351,6 +351,7 @@ export default function QuoteDetailPage(): JSX.Element {
           quoteNumber={quote.quoteNumber}
           quoteName={quote.name}
           total={total}
+          totalExact={quote.total}
           currency={quote.currency}
           portalUrl={portalLink || undefined}
           onGeneratePortalLink={sharePortalLink}

@@ -1,3 +1,4 @@
+import { submitInvoice } from './clearance.js';
 import Fastify from 'fastify';
 import { registerInternalPortalRoutes } from '../routes/internal-portal.routes.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -213,4 +214,25 @@ describe('WhatsApp finance checkout', () => {
     await expect(step('link')).rejects.toThrow(/reconciliation/);
     expect(mocks.link).toHaveBeenCalledTimes(1);
   });
+});
+
+it('uses the same locked clearance for ordinary invoices, denied reservations and replay', async () => {
+  const { db, invoice } = await fixture();
+  const submit = () => submitInvoice(db as never, invoice as never, {
+    tenantId, legalEntityId: 'seller', buyer: { name: 'Buyer' }, driver: 'ZATCA_SA_V2',
+    invoiceType: 'STANDARD', documentUuid: 'document', correlationId: 'req-1',
+  });
+  const transaction = vi.spyOn(db, '$transaction');
+  mocks.meter.mockRejectedValueOnce(new Error('quota'));
+  await expect(submit()).rejects.toThrow('quota');
+  expect(transaction).not.toHaveBeenCalled();
+  expect(mocks.submit).not.toHaveBeenCalled();
+  await submit();
+  db.zatcaSubmission.findFirst.mockResolvedValueOnce({ status: 'CLEARED', zatcaUuid: 'document' });
+  await expect(submit()).resolves.toMatchObject({ replay: true, documentUuid: 'document' });
+  expect(mocks.submit).toHaveBeenCalledTimes(1);
+  expect(db.outboxMessage.create).toHaveBeenCalledTimes(1);
+  expect(db.outboxMessage.create).toHaveBeenCalledWith(expect.objectContaining({
+    data: expect.objectContaining({ eventType: 'invoice.cleared', payload: expect.objectContaining({ legalEntityId: 'seller' }) }),
+  }));
 });

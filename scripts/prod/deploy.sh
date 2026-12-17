@@ -468,6 +468,11 @@ else
   fi
 fi
 
+# Validate all active plans before cutting traffic over to metered services.
+. "$HERE/metering-preflight.sh"
+step "tenant plan and usage inventory"
+fail_step "tenant plan and usage inventory" metering_preflight
+
 # ── 4a. tenant isolation posture ────────────────────────────────────────────
 # The posture is an explicit input, not something inferred from which script
 # happened to run. scripts/prod/verify-rls-posture.sh then reconciles the

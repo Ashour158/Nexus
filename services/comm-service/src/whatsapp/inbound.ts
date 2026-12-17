@@ -19,6 +19,65 @@ function digest(secret: string, id: string, code: string) {
   return createHmac('sha256', secret).update(id + ':' + code).digest();
 }
 
+type Recipient = Pick<Approval, 'tenantId' | 'phoneNumberId' | 'recipient'>;
+
+// The outbound record is the delivery receipt. Keep codes out of the message
+// log and rotate the hash atomically whenever an interrupted send is reclaimed.
+export async function deliverChallenge(
+  db: CommPrisma, key: Recipient, channel: WhatsAppChannel, approvalId: string,
+  secret: string, inboundId: string, resend: boolean, now: Date,
+) {
+  const { tenantId, phoneNumberId, recipient } = key;
+  const id = createHash('sha256').update(JSON.stringify(['challenge', tenantId, approvalId, resend])).digest('hex');
+  const otp = String(randomInt(100000, 1000000));
+  const otpHash = digest(secret, approvalId, otp).toString('hex');
+  const eligible = { ...key, id: approvalId, expiresAt: { gt: now }, attempts: { lt: 5 } };
+  const claimed = await db.$transaction(async tx => {
+    const approval = await tx.whatsAppQuoteApproval.findFirst({ where: eligible });
+    if (!approval || (approval.status !== 'CHALLENGE' && (resend || approval.status !== 'OFFERED'))) return false;
+    const receipt = await tx.whatsAppMessage.findFirst({ where: { id, tenantId } });
+    if (receipt) {
+      // A different inbound message cannot replay an already consumed resend.
+      if (receipt.sentBy !== inboundId || !['FAILED', 'SENDING'].includes(receipt.status)) return false;
+      // Do not acknowledge a replay while the previous worker still owns a
+      // pending send. A later webhook retry can reclaim it after the lease.
+      if (receipt.status === 'SENDING' && now.getTime() - approval.updatedAt.getTime() < 60_000) {
+        throw new Error('Challenge delivery still pending');
+      }
+      if (!resend) {
+        const replacement = createHash('sha256').update(JSON.stringify(['challenge', tenantId, approvalId, true])).digest('hex');
+        if (await tx.whatsAppMessage.findFirst({ where: { id: replacement, tenantId } })) return false;
+      }
+    } else if (!resend && approval.status !== 'OFFERED') return false;
+    if (approval.otpHash === otpHash) throw new Error('Retry challenge rotation');
+    const claim = await tx.whatsAppQuoteApproval.updateMany({
+      where: { ...eligible, status: approval.status, otpHash: approval.otpHash },
+      data: { status: 'CHALLENGE', otpHash, otpExpiresAt: new Date(now.getTime() + 300000) },
+    });
+    if (!claim.count) return false;
+    if (receipt) await tx.whatsAppMessage.updateMany({ where: { id, tenantId }, data: { status: 'SENDING' } });
+    else await tx.whatsAppMessage.create({ data: {
+      id, tenantId, from: phoneNumberId, to: recipient, direction: 'OUTBOUND', status: 'SENDING',
+      sentBy: inboundId, body: resend ? '[replacement verification code]' : '[verification code]',
+    } });
+    if (!resend && !receipt) await tx.whatsAppQuoteApproval.updateMany({
+      where: { ...key, tenantId, status: 'CHALLENGE', id: { not: approvalId } },
+      data: { status: 'SUPERSEDED', otpHash: null },
+    });
+    return true;
+  });
+  if (!claimed) return;
+  const where = { id, tenantId, status: 'SENDING' };
+  try {
+    const sent = await channel.sendMessage({ to: recipient, type: 'text',
+      text: 'Reply with ' + otp + ' within five minutes to confirm this quote.' + (resend ? '' : ' Reply RESEND for one replacement code.') });
+    await db.whatsAppMessage.updateMany({ where, data: { status: 'SENT', externalId: sent.messageId } });
+  } catch (error) {
+    await db.whatsAppMessage.updateMany({ where, data: { status: 'FAILED' } });
+    throw error;
+  }
+}
+
 async function settle(db: CommPrisma, business: Business, channel: WhatsAppChannel, row: Approval) {
   const { id, tenantId, recipient, messageId, approvedAt } = row;
   if (!messageId || !approvedAt || row.deliveredAt) return;
@@ -71,6 +130,7 @@ export async function receive(db: CommPrisma, business: Business, channel: Whats
   const text = msg.text?.body.trim() ?? '';
   const button = msg.interactive?.button_reply?.id ?? msg.button?.payload ?? '';
   const vote = /^(approve|changes):([a-zA-Z0-9_-]+)$/.exec(button);
+  const resend = /^RESEND$/i.test(text);
   const code = /^(\d{6})$/.exec(text);
   const opt = /^(START|SUBSCRIBE)$/i.test(text);
   const stop = /^(STOP|UNSUBSCRIBE|CANCEL|OPT OUT|QUIT)$/i.test(text);
@@ -90,33 +150,28 @@ export async function receive(db: CommPrisma, business: Business, channel: Whats
     });
     return true;
   });
-  if (!fresh) {
+  if (!fresh && !resend && vote?.[1] !== 'approve') {
     const retry = await db.whatsAppQuoteApproval.findFirst({ where: { ...key, messageId: msg.id } });
     if (retry) await settle(db, business, channel, retry);
     return;
   }
-  if (opt || stop || (!code && !vote) || Date.now() - occurredAt.getTime() >= day ||
+  if (opt || stop || (!code && !vote && !resend) || Date.now() - occurredAt.getTime() >= day ||
       await windowState(db, business, recipient) !== 'SessionOpen24h') return;
   const now = new Date();
+  if (resend) {
+    const current = await db.whatsAppQuoteApproval.findFirst({
+      where: { ...key, status: 'CHALLENGE', expiresAt: { gt: now } }, orderBy: { updatedAt: 'desc' },
+    });
+    if (current) await deliverChallenge(db, key, channel, current.id, process.env[secretEnv]!, msg.id, true, now);
+    return;
+  }
   if (vote) {
     const where = { ...key, id: vote[2], status: 'OFFERED', expiresAt: { gt: now } };
     if (vote[1] === 'changes') {
       await db.whatsAppQuoteApproval.updateMany({ where: { ...where, tenantId }, data: { status: 'CHANGES_REQUESTED' } });
       return;
     }
-    const otp = String(randomInt(100000, 1000000));
-    const claimed = await db.$transaction(async tx => {
-      const result = await tx.whatsAppQuoteApproval.updateMany({
-        where: { ...where, tenantId }, data: { status: 'CHALLENGE', otpHash: digest(process.env[secretEnv]!, vote[2]!, otp).toString('hex'),
-          otpExpiresAt: new Date(Date.now() + 300000) },
-      });
-      if (result.count) await tx.whatsAppQuoteApproval.updateMany({
-        where: { ...key, tenantId, status: 'CHALLENGE', id: { not: vote[2] } },
-        data: { status: 'SUPERSEDED', otpHash: null },
-      });
-      return result.count;
-    });
-    if (claimed) await channel.sendMessage({ to: recipient, type: 'text', text: 'Reply with ' + otp + ' within five minutes to confirm this quote.' });
+    await deliverChallenge(db, key, channel, vote[2]!, process.env[secretEnv]!, msg.id, false, now);
     return;
   }
   const eligible = { ...key, status: 'CHALLENGE', expiresAt: { gt: now }, otpExpiresAt: { gt: now }, attempts: { lt: 5 } };

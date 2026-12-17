@@ -41,6 +41,7 @@ export const document = z.object({
 });
 export const credit = z.object({
   creditNoteId: id, number: id, invoiceNumber: id, invoiceId: id, customerId: id,
+  financeInvoiceId: id.nullish(), issuedAt: z.string().datetime().optional(),
   amount: amount.refine(s => new Decimal(s).gt(0)), currency, reason: id.nullish(),
 });
 export type Customer = z.infer<typeof customer>;

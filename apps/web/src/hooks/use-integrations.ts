@@ -1,3 +1,4 @@
+import type { SyncJobType } from './sync-options';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 import { notify } from '@/lib/toast';
@@ -41,23 +42,22 @@ export interface OAuthConnection {
   scope?: string;
   scopes?: string[];
   expiresAt?: string | null;
-  lastSyncAt?: string | null;
+  lastSyncedAt?: string | null;
+  syncStatus?: SyncJobStatus;
+  syncedRecords?: number;
   updatedAt?: string;
   createdAt?: string;
   connectedAt?: string;
 }
 
-export type SyncJobType =
-  | 'contacts_import'
-  | 'deals_import'
-  | 'contacts_export'
-  | string;
+export { supportedSyncJobs, type SyncJobType } from './sync-options';
 export type SyncJobStatus = 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED';
 
 export interface SyncJob {
   id: string;
   connectionId: string;
-  jobType: SyncJobType;
+  jobType: string;
+  processedRecords?: number;
   status: SyncJobStatus;
   startedAt: string | null;
   completedAt: string | null;
@@ -205,6 +205,7 @@ export function useSyncJobs() {
       return toArray(res);
     },
     staleTime: 15_000,
+    refetchInterval: query => query.state.data?.some(job => ['PENDING', 'RUNNING'].includes(job.status)) ? 3000 : false,
   });
 }
 

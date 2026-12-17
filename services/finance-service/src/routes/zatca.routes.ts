@@ -1,4 +1,5 @@
-import { usageGuard } from '@nexus/service-utils';
+import { randomUUID } from 'node:crypto';
+import { submitInvoice } from '../use-cases/clearance.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -7,15 +8,8 @@ import {
   requirePermission,
   ValidationError,
 } from '@nexus/service-utils';
-import { Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
 import type { FinancePrisma } from '../prisma.js';
-import { allocateLegalEntitySequence } from '../lib/document-sequence.js';
-import {
-  getTaxComplianceAdapter,
-  type CanonicalTaxInvoice,
-  type ComplianceAddress,
-  type TaxComplianceDriverType,
-} from '../lib/tax-compliance/index.js';
+import type { TaxComplianceDriverType } from '../lib/tax-compliance/index.js';
 
 const SubmitComplianceBodySchema = z
   .object({
@@ -24,35 +18,6 @@ const SubmitComplianceBodySchema = z
     invoiceType: z.enum(['STANDARD', 'SIMPLIFIED', 'CREDIT_NOTE', 'DEBIT_NOTE']).optional(),
   })
   .optional();
-
-function parseLineItemsFromInvoiceJson(lineItems: unknown): CanonicalTaxInvoice['lineItems'] {
-  const arr = Array.isArray(lineItems) ? lineItems : [];
-  return arr.map((row) => {
-    const it = row as Record<string, unknown>;
-    const qty = Number(it.quantity ?? it.qty ?? 1);
-    const unitPrice = Number(it.unitPrice ?? 0);
-    const lineTotal = Number(it.total ?? it.lineTotal ?? qty * unitPrice);
-    const vatAmount = Number(it.vatAmount ?? it.taxAmount ?? 0);
-    const vatRate = Number(it.vatRate ?? it.taxPercent ?? 0.15);
-    const whtRate = it.whtRate !== undefined ? Number(it.whtRate) : undefined;
-    const whtAmount = it.whtAmount !== undefined ? Number(it.whtAmount) : undefined;
-    return {
-      description: String(it.description ?? it.productName ?? 'Line item'),
-      sku: typeof it.sku === 'string' ? it.sku : undefined,
-      itemCode: typeof it.itemCode === 'string' ? it.itemCode : undefined,
-      itemCodeType: it.itemCodeType === 'GS1' || it.itemCodeType === 'EGS' ? it.itemCodeType : undefined,
-      unitCode: typeof it.unitCode === 'string' ? it.unitCode : undefined,
-      quantity: qty,
-      unitPrice,
-      discountAmount: it.discountAmount !== undefined ? Number(it.discountAmount) : undefined,
-      vatRate,
-      vatAmount,
-      whtRate,
-      whtAmount,
-      lineTotal,
-    };
-  });
-}
 
 async function resolveLegalEntityForInvoice(
   prisma: FinancePrisma,
@@ -128,109 +93,11 @@ export async function registerZatcaRoutes(
       (legalEntity?.complianceDriver as TaxComplianceDriverType | undefined) ??
       defaultDriverForCountry(legalEntity?.countryCode ?? 'SA');
 
-    const sellerName =
-      legalEntity?.legalName ?? process.env.ZATCA_SELLER_NAME ?? 'NEXUS Company';
-    const sellerTrn =
-      legalEntity?.taxRegistrationNo ?? process.env.ZATCA_SELLER_TRN ?? '';
-    const sellerCountry = legalEntity?.countryCode ?? 'SA';
-
-    // Allocate gap-free monotonic ICV when a LegalEntity exists and driver requires hash chaining.
-    let icv: number | undefined;
-    if (legalEntity && driver === 'ZATCA_SA_V2') {
-      icv = await allocateLegalEntitySequence(
-        prisma,
-        tenantId,
-        legalEntity.id,
-        'ZATCA_ICV',
-        'GLOBAL'
-      );
-    }
-
-    const invoiceIso = invoice.createdAt.toISOString();
-    const canonicalInvoice: CanonicalTaxInvoice = {
-      invoiceId: invoice.id,
-      tenantId,
-      invoiceNumber: invoice.invoiceNumber,
-      issueDate: invoiceIso.split('T')[0],
-      issueTime: invoiceIso.split('T')[1].slice(0, 8),
-      invoiceType: body.invoiceType ?? 'STANDARD',
-      currency: invoice.currency ?? legalEntity?.baseCurrency ?? 'SAR',
-      seller: {
-        legalEntityId: legalEntity?.id,
-        name: sellerName,
-        trn: sellerTrn,
-        commercialRegNo: legalEntity?.commercialRegNo,
-        countryCode: sellerCountry,
-        address: (legalEntity?.addressJson as ComplianceAddress | null) ?? null,
-      },
-      buyer: {
-        name: buyer.name ?? invoice.accountId ?? 'Customer',
-        trn: buyer.trn,
-        type: buyer.trn ? 'B' : 'P',
-        countryCode: buyer.countryCode ?? sellerCountry,
-      },
-      lineItems: parseLineItemsFromInvoiceJson(invoice.lineItems),
-      subtotal: Number(invoice.subtotal ?? 0),
-      vatTotal: Number(invoice.taxAmount ?? 0),
-      total: Number(invoice.total ?? 0),
-      icv,
-      previousHash: legalEntity?.lastInvoiceHash ?? null,
-      driverConfig: (legalEntity?.complianceConfig as Record<string, unknown> | null) ?? null,
-    };
-
-    const adapter = getTaxComplianceAdapter(driver);
-    await usageGuard.check(tenantId, 'e_invoices', id);
-    const result = await adapter.submit(canonicalInvoice);
-
-    // Advance the LegalEntity's monotonic ICV and PIH hash chain on accepted clearance/reporting.
-    if (
-      legalEntity &&
-      (result.status === 'CLEARED' ||
-        result.status === 'REPORTED' ||
-        result.status === 'SUBMITTED')
-    ) {
-      await prisma.legalEntity.update({
-        where: { id: legalEntity.id },
-        data: {
-          icvCounter: icv ?? legalEntity.icvCounter + 1,
-          lastInvoiceHash: result.invoiceHash,
-        },
-      });
-    }
-
-    const warningsValue =
-      result.warnings.length > 0
-        ? (result.warnings as Prisma.InputJsonValue)
-        : Prisma.JsonNull;
-    const errorsValue =
-      result.errors.length > 0
-        ? (result.errors as Prisma.InputJsonValue)
-        : Prisma.JsonNull;
-
-    await prisma.zatcaSubmission.upsert({
-      where: { invoiceId: id },
-      create: {
-        tenantId,
-        invoiceId: id,
-        invoiceNumber: canonicalInvoice.invoiceNumber,
-        status: result.status,
-        clearanceStatus: result.clearanceStatus ?? result.reportingStatus ?? null,
-        zatcaUuid: result.documentUuid,
-        qrCode: result.qrCode ?? null,
-        invoiceHash: result.invoiceHash,
-        warnings: warningsValue,
-        errors: errorsValue,
-      },
-      update: {
-        status: result.status,
-        clearanceStatus: result.clearanceStatus ?? result.reportingStatus ?? null,
-        zatcaUuid: result.documentUuid,
-        qrCode: result.qrCode ?? null,
-        invoiceHash: result.invoiceHash,
-        warnings: warningsValue,
-        errors: errorsValue,
-        retryCount: { increment: 1 },
-      },
+    if (!legalEntity) throw new ValidationError('Select an active legal entity before submitting an invoice');
+    const result = await submitInvoice(prisma, invoice, {
+      tenantId, legalEntityId: legalEntity.id, driver, invoiceType: body.invoiceType ?? 'STANDARD',
+      buyer: { name: buyer.name ?? invoice.accountId, trn: buyer.trn, countryCode: buyer.countryCode },
+      documentUuid: randomUUID(), correlationId: request.id,
     });
 
     const responseData = {

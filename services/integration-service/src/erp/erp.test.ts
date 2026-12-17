@@ -78,7 +78,9 @@ it('replay of an invoice and its webhook emits a single stable Finance receipt u
     createMany: ({ data: [record] }: { data: Row[] }) => {
       if (!rows.find(r => r.sourceKey === record.sourceKey && r.kind === record.kind)) rows.push({ ...record, id: String(rows.length), attempts: 0, status: 'PENDING' });
     },
-    findFirst: ({ where }: { where: Row }) => rows.find(r => r.kind === where.kind && r.sourceKey === where.sourceKey && r.status === where.status),
+    findFirst: ({ where }: { where: Row & { payload?: { equals: string } } }) => rows.find(r =>
+      r.kind === where.kind && r.status === where.status &&
+      (where.payload ? (r as Row & { payload: { invoiceId: string } }).payload.invoiceId === where.payload.equals : r.sourceKey === where.sourceKey)),
     findMany: ({ where }: { where: Row }) => rows.filter(r => where.kind ? r.kind === where.kind && r.status === 'SYNCED' : r.status === 'PENDING').map(r => ({ ...r })),
     updateMany: ({ where, data }: { where: Row; data: Row }) => {
       const row = rows.find(r => r.id === where.id && r.attempts === where.attempts);
@@ -107,6 +109,17 @@ it('replay of an invoice and its webhook emits a single stable Finance receipt u
     await ledger.drain(time);
   }
   expect(driver.pushInvoice).toHaveBeenCalledTimes(1);
+  const credit = { tenantId: 'a', type: 'credit_note.issued', payload: {
+    legalEntityId: 'legal', customerId: 'acct', amount: '5', currency: 'EGP', creditNoteId: 'cn',
+    number: 'CN1', invoiceId: 'billing-1', invoiceNumber: 'BILL-1', financeInvoiceId: 'inv',
+  } };
+  await ledger.consume({ ...credit, payload: { ...credit.payload, legalEntityId: 'other' } });
+  expect(rows.some(row => row.kind === 'CREDIT_NOTE')).toBe(false);
+  await ledger.consume(credit);
+  await ledger.consume(credit);
+  await ledger.drain(today);
+  expect(driver.pushCreditNote).toHaveBeenCalledTimes(1);
+  expect(driver.pushCreditNote).toHaveBeenCalledWith(expect.objectContaining({ invoiceNumber: 'CN1' }), '1', expect.any(String), '2');
   expect(publish).toHaveBeenCalledTimes(1);
   expect(publish).toHaveBeenCalledWith('nexus.finance.payments', expect.objectContaining({
     type: 'payment.received', tenantId: 'a', payload: expect.objectContaining({ paymentId: expect.stringMatching(/^nx-/), amount: '3.02', financeInvoiceId: 'inv' }),

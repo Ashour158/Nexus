@@ -7,7 +7,10 @@ import { createLedger, destinations } from './sync.js';
 
 export function erpRuntime(prisma: IntegrationPrisma, producer: NexusProducer, warn: (message: string) => void) {
   const ledgers = destinations().map(config => createLedger(prisma, producer, config));
-  const consumer = new NexusConsumer('integration-service.erp');
+  let consumer: NexusConsumer | undefined;
+  let reconnect: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  let delay = 1000;
   let timer: ReturnType<typeof setInterval> | undefined;
   const running = new Set<typeof ledgers[number]>();
 
@@ -22,30 +25,59 @@ export function erpRuntime(prisma: IntegrationPrisma, producer: NexusProducer, w
     }
   }
 
-  return {
-    async start() {
-      if (!ledgers.length) return;
+  async function connect() {
+    const candidate = new NexusConsumer('integration-service.erp');
+    try {
       const accept = tenantBound(async (event: NexusKafkaEvent) => {
         const targets = ledgers.filter(l => l.scope.tenantId === event.tenantId);
         const entityId = (event.payload as { legalEntityId?: string }).legalEntityId;
         if (['invoice.cleared', 'credit_note.issued'].includes(event.type) && !entityId && targets.length > 1) {
+          warn('ERP document has no legal entity mapping');
           throw new Error('ERP event requires an unambiguous legal entity');
+        }
+        if (targets.length && entityId && !targets.some(l => l.scope.legalEntityId === entityId)) {
+          warn('ERP document references an unconfigured legal entity');
+          throw new Error('No ERP destination for legal entity');
         }
         for (const ledger of targets) await ledger.consume(event);
       });
-      consumer.on('account.created', accept);
-      consumer.on('quote.approved', accept);
-      consumer.on('invoice.cleared', accept);
-      consumer.on('credit_note.issued', accept);
+      candidate.on('account.created', accept);
+      candidate.on('quote.approved', accept);
+      candidate.on('invoice.cleared', accept);
+      candidate.on('credit_note.issued', accept);
+      // Existing groups resume committed offsets. A newly enabled destination
+      // must also see retained documents from the broker outage window.
+      await candidate.subscribe([TOPICS.ACCOUNTS, TOPICS.QUOTES, TOPICS.INVOICES], true);
+      if (!stopped) await candidate.start();
+      if (stopped) await candidate.disconnect();
+      else consumer = candidate;
+    } catch {
+      await candidate.disconnect().catch(() => undefined);
+      if (stopped) return;
+      warn('ERP subscription unavailable, retrying');
+      reconnect = setTimeout(() => void connect(), delay);
+      reconnect.unref();
+      delay = Math.min(delay * 2, 30000);
+    }
+  }
+
+  return {
+    async health() {
+      return { name: 'erp-subscription', ok: !ledgers.length || Boolean(consumer) };
+    },
+    async start() {
+      if (!ledgers.length || timer) return;
       timer = setInterval(poll, 30000);
       timer.unref();
       poll();
-      await consumer.subscribe([TOPICS.ACCOUNTS, TOPICS.QUOTES, TOPICS.INVOICES]);
-      await consumer.start();
+      await connect();
     },
     async stop() {
+      stopped = true;
       if (timer) clearInterval(timer);
-      if (ledgers.length) await consumer.disconnect();
+      if (reconnect) clearTimeout(reconnect);
+      await consumer?.disconnect();
+      consumer = undefined;
     },
     // A webhook may request reconciliation only. No customer, amount or
     // payment status is trusted until re-read from the configured ERP.

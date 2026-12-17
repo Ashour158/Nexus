@@ -75,7 +75,7 @@ export function createLedger(
       await enqueue('INVOICE', invoice.invoiceNumber, invoice);
     } else if (event.type === 'credit_note.issued') {
       const note = credit.parse(data);
-      await enqueue('CREDIT_NOTE', note.number, { ...note, issuedAt: new Date().toISOString() });
+      await enqueue('CREDIT_NOTE', note.number, { ...note, issuedAt: note.issuedAt ?? new Date().toISOString() });
     } else throw new MappingError('CONNECTOR_NOT_IMPLEMENTED: ' + event.type);
   }
   async function dispatch(entry: ErpSyncEntry) {
@@ -114,7 +114,14 @@ export function createLedger(
       }
       case 'CREDIT_NOTE': {
         const note = credit.parse(data);
-        const base = await mapped('INVOICE', note.invoiceNumber);
+        // Billing and Finance have independent document numbers. New billing
+        // events explicitly carry the linked Finance ID or a missing mapping.
+        if (note.financeInvoiceId === null) throw new MappingError('Link the billing invoice to a Finance invoice');
+        const base = await db.findFirst({ where: {
+          ...scope, kind: 'INVOICE', status: 'SYNCED',
+          ...(note.financeInvoiceId ? { payload: { path: ['invoiceId'], equals: note.financeInvoiceId } } : { sourceKey: note.invoiceNumber }),
+        } });
+        if (!base?.externalId) throw new Error('Waiting for ERP invoice mapping');
         const invoice = document.parse(base.payload);
         assertMapping(note.currency === invoice.currency && invoice.accountId === note.customerId, 'Credit note source mismatch');
         const record = document.parse({
@@ -122,7 +129,7 @@ export function createLedger(
           issuedAt: data.issuedAt, clearanceUuid: 'Credit for ' + invoice.clearanceUuid,
           lines: [{ description: note.reason ?? 'Credit', quantity: '1', unitPrice: note.amount, taxRate: '0' }],
         });
-        return driver.pushCreditNote(record, (await mapped('CUSTOMER', invoice.accountId)).id, key, base.id);
+        return driver.pushCreditNote(record, (await mapped('CUSTOMER', invoice.accountId)).id, key, base.externalId);
       }
       case 'PULL_PAYMENTS':
       case 'PULL_AGING': {

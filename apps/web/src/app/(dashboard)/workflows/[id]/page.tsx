@@ -6,7 +6,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
   Bell,
-  CheckCircle2,
   Clock,
   Download,
   GitBranch,
@@ -72,6 +71,7 @@ interface Workflow {
   description?: string;
   trigger: string;
   isActive: boolean;
+  triggerConditions?: Record<string, unknown>;
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
 }
@@ -286,7 +286,42 @@ export default function WorkflowCanvasPage(): JSX.Element {
   const [connectingFrom, setConnectingFrom] = useState<{ id: string; condition?: string } | null>(null);
   const [zoom, setZoom] = useState(1);
   const [paletteSearch, setPaletteSearch] = useState('');
-  const [simTrace, setSimTrace] = useState<Array<{ nodeId: string; type: NodeType; status: 'ok'; detail: string }>>([]);
+  type Trace = { nodeId: string; type: string; detail: string }[];
+  const [simTrace, setSimTrace] = useState<Trace>([]);
+  const [triggerConditions, setTriggerConditions] = useState<Record<string, unknown>>({});
+  const [sample, setSample] = useState('{"amount": 120000}');
+  const [summary, setSummary] = useState('');
+  const [previewing, setPreviewing] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  type Snapshot = { id: string; version: number; trigger?: string; createdBy: string };
+  const history = useQuery({
+    queryKey: ['workflows', 'versions', workflowId],
+    queryFn: () => apiClients.workflow.get<Snapshot[]>('/workflows/' + workflowId + '/versions'),
+    enabled: historyOpen && !isNew,
+  });
+  const restore = useMutation({
+    mutationFn: (id: string) => apiClients.workflow.post<Workflow>('/workflows/' + workflowId + '/rollback/' + id),
+    onSuccess: (saved) => {
+      setName(saved.name);
+      setTrigger(saved.trigger);
+      setTriggerConditions(saved.triggerConditions ?? {});
+      setDescription(saved.description ?? '');
+      setNodes(saved.nodes);
+      setEdges(saved.edges);
+      setSelectedNodeId(null);
+      setHistoryOpen(false);
+      void qc.invalidateQueries({ queryKey: ['workflows'] });
+      toast({ title: 'Restored workflow as a new version', variant: 'success' });
+    },
+    onError: (err: Error) => toast({ title: err.message || 'Could not restore this version', variant: 'error' }),
+  });
+  const previewRevision = useRef(0);
+  useEffect(() => {
+    previewRevision.current++;
+    setSimTrace([]);
+    setSummary('');
+  }, [nodes, edges, sample, triggerConditions, trigger]);
 
   const initializedRef = useRef(false);
   useEffect(() => {
@@ -296,6 +331,7 @@ export default function WorkflowCanvasPage(): JSX.Element {
       setName(workflowQuery.data.name);
       setDescription(workflowQuery.data.description ?? '');
       setTrigger(workflowQuery.data.trigger);
+      setTriggerConditions(workflowQuery.data.triggerConditions ?? {});
       const rawNodes = workflowQuery.data.nodes ?? [];
       const rawEdges = workflowQuery.data.edges ?? [];
       const needsLayout = rawNodes.some((n) => !n.config?._pos);
@@ -397,38 +433,28 @@ export default function WorkflowCanvasPage(): JSX.Element {
     }
   };
 
-  // Dry-run simulator walking the graph deterministically
-  const runDrySimulation = () => {
-    const start = nodes.find((n) => n.type === 'TRIGGER') ?? nodes[0];
-    if (!start) return;
-    const visited = new Set<string>();
-    const trace: Array<{ nodeId: string; type: NodeType; status: 'ok'; detail: string }> = [];
-    const queue = [start.id];
-
-    while (queue.length && trace.length < 30) {
-      const currId = queue.shift()!;
-      if (visited.has(currId)) continue;
-      visited.add(currId);
-      const node = nodes.find((n) => n.id === currId);
-      if (!node) continue;
-      const meta = PALETTE_BY_TYPE.get(node.type);
-      trace.push({
-        nodeId: node.id,
-        type: node.type,
-        status: 'ok',
-        detail: `${meta?.label ?? node.type} simulated cleanly`,
+  const runDrySimulation = async () => {
+    setPreviewing(true);
+    setSummary('');
+    setSimTrace([]);
+    const revision = previewRevision.current;
+    try {
+      const result = await apiClients.workflow.post<{ steps: Trace; reason: string }>('/workflows/preview', {
+        name, description, trigger, triggerConditions, nodes, edges, payload: JSON.parse(sample),
       });
-      const outs = edges.filter((e) => e.from === currId);
-      for (const out of outs) {
-        if (!visited.has(out.to)) queue.push(out.to);
+      if (previewRevision.current === revision) {
+        setSimTrace(result.steps);
+        setSummary(result.reason);
       }
+    } catch (error) {
+      setSummary(error instanceof SyntaxError ? 'Enter a valid JSON object.' : (error as Error).message || 'Preview unavailable.');
+    } finally {
+      setPreviewing(false);
     }
-    setSimTrace(trace);
-    toast({ title: `Dry-run completed (${trace.length} node steps simulated)`, variant: 'success' });
   };
 
   const exportJson = () => {
-    const payload = JSON.stringify({ name, description, trigger, nodes, edges }, null, 2);
+    const payload = JSON.stringify({ name, description, trigger, triggerConditions, nodes, edges }, null, 2);
     const blob = new Blob([payload], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -447,6 +473,7 @@ export default function WorkflowCanvasPage(): JSX.Element {
         const parsed = JSON.parse(String(reader.result)) as Partial<Workflow>;
         if (parsed.name) setName(parsed.name);
         if (parsed.trigger) setTrigger(parsed.trigger);
+        setTriggerConditions(parsed.triggerConditions ?? {});
         if (Array.isArray(parsed.nodes)) setNodes(parsed.nodes);
         if (Array.isArray(parsed.edges)) setEdges(parsed.edges);
         toast({ title: 'Imported workflow JSON', variant: 'success' });
@@ -459,11 +486,11 @@ export default function WorkflowCanvasPage(): JSX.Element {
 
   const saveMutation = useMutation({
     mutationFn: async () => {
-      const payload = { name, description, trigger, nodes, edges };
+      const payload = { name, description, trigger, triggerConditions, nodes, edges };
       if (isNew) {
         return apiClients.workflow.post<Workflow>('/workflows', payload);
       }
-      return apiClients.workflow.put<Workflow>(`/workflows/${workflowId}`, payload);
+      return apiClients.workflow.patch<Workflow>(`/workflows/${workflowId}`, payload);
     },
     onSuccess: (saved) => {
       void qc.invalidateQueries({ queryKey: ['workflows'] });
@@ -539,6 +566,7 @@ export default function WorkflowCanvasPage(): JSX.Element {
               if (!bp) return;
               setName(bp.name);
               setTrigger(bp.trigger);
+              setTriggerConditions({});
               setNodes(bp.nodes);
               setEdges(bp.edges);
               setSelectedNodeId(bp.nodes[0]?.id ?? null);
@@ -593,14 +621,35 @@ export default function WorkflowCanvasPage(): JSX.Element {
             <Upload className="h-3.5 w-3.5" />
             <input type="file" accept="application/json" onChange={importJson} className="hidden" />
           </label>
-          <Button size="sm" variant="outline" onClick={runDrySimulation}>
-            <Play className="me-1 h-3.5 w-3.5" /> Test Run
+          <Button size="sm" variant="outline" onClick={() => setPreviewOpen(v => !v)}>
+            <Play className="me-1 h-3.5 w-3.5" /> Graph preview
           </Button>
+          {!isNew && <Button size="sm" variant="outline" onClick={() => setHistoryOpen(v => !v)}>Versions</Button>}
           <Button size="sm" onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
             <Save className="me-1 h-3.5 w-3.5" /> {saveMutation.isPending ? 'Saving…' : 'Save Flow'}
           </Button>
         </div>
       </header>
+
+      {historyOpen && <section className="max-h-52 space-y-2 overflow-auto rounded-lg border border-outline-variant bg-surface p-3 text-sm">
+        <p>Restoring replaces unsaved canvas edits. Earlier versions remain in history.</p>
+        {history.isError ? 'Version history unavailable.' : history.isLoading ? 'Loading…' : !history.data?.length && 'No previous versions.'}
+        {history.data?.map(v => <div key={v.id} className="flex items-center justify-between">
+          <span>v{v.version} · {v.trigger ?? 'Legacy version without trigger'} · {v.createdBy}</span>
+          <Button size="sm" disabled={!v.trigger || restore.isPending} onClick={() => {
+            if (window.confirm('Restore version ' + v.version + ' and replace the live definition?')) restore.mutate(v.id);
+          }}>Restore</Button>
+        </div>)}
+      </section>}
+      {previewOpen && <section className="space-y-2 rounded-lg border border-outline-variant bg-surface p-3 text-sm">
+        <label>Sample event for {trigger}
+          <textarea value={sample} rows={2} className="block w-full rounded border border-outline-variant p-2 font-mono text-xs" onChange={e => setSample(e.target.value)} />
+        </label>
+        <div className="flex items-center gap-3">
+          <Button size="sm" onClick={runDrySimulation} disabled={previewing}>Preview path</Button>
+          <span role="status">{summary || 'Checks conditions and supported actions. No records or messages are created.'}</span>
+        </div>
+      </section>}
 
       {/* Main 3-Pane Studio */}
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[250px_minmax(0,1fr)_310px]">
@@ -746,7 +795,7 @@ export default function WorkflowCanvasPage(): JSX.Element {
                       {meta?.label ?? node.type}
                     </span>
                     <div className="flex items-center gap-1">
-                      {isSimulated && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />}
+                      {isSimulated && <Play aria-label="Preview path" className="h-3.5 w-3.5 text-primary" />}
                       {node.type !== 'TRIGGER' && (
                         <button
                           type="button"
@@ -1007,7 +1056,7 @@ export default function WorkflowCanvasPage(): JSX.Element {
               </>
             )}
 
-            {/* Dry-Run Trace */}
+            {/* Preview path */}
             {simTrace.length > 0 && (
               <div className="border-t border-outline-variant pt-3">
                 <div className="mb-2 text-[11px] font-bold uppercase text-emerald-600">
@@ -1017,7 +1066,7 @@ export default function WorkflowCanvasPage(): JSX.Element {
                   {simTrace.map((step, i) => (
                     <li key={step.nodeId} className="flex items-center gap-2 rounded-md bg-emerald-500/10 px-2 py-1 text-on-surface">
                       <span className="font-mono text-[10px] font-bold text-emerald-700">{i + 1}.</span>
-                      <span className="truncate">{step.detail}</span>
+                      <span>{step.nodeId} · {step.detail}</span>
                     </li>
                   ))}
                 </ol>

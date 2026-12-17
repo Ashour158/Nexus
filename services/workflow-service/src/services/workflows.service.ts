@@ -10,7 +10,7 @@ function validateWorkflowGraph(nodes: unknown[], edges: unknown[]) {
       const outgoing = edgeList.filter((e) => e.from === node.id);
       const trueEdge = outgoing.find((e) => e.condition === 'true');
       const falseEdge = outgoing.find((e) => e.condition === 'false');
-      if (!trueEdge || !falseEdge) {
+      if (outgoing.length !== 2 || !trueEdge || !falseEdge) {
         throw new ValidationError(
           `CONDITION node "${node.id}" must have exactly two outgoing edges labelled "true" and "false"`
         );
@@ -20,7 +20,59 @@ function validateWorkflowGraph(nodes: unknown[], edges: unknown[]) {
 }
 
 export function createWorkflowsService(prisma: WorkflowPrisma) {
+  // Lock the template, then allocate a snapshot and a fresh live sequence in
+  // one transaction. Older rollbacks may have already used the live number.
+  async function revise(
+    tenantId: string, id: string, actor: string, patch: {
+      name?: string; description?: string | null; trigger?: string;
+      triggerConditions?: object; nodes?: object; edges?: object;
+    }, restoreId?: string,
+  ) {
+    return prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "WorkflowTemplate" WHERE id=${id} AND "tenantId"=${tenantId} FOR UPDATE`;
+      const row = await tx.workflowTemplate.findFirst({ where: { id, tenantId } });
+      if (!row) throw new NotFoundError('WorkflowTemplate', id);
+      if (restoreId) {
+        const target = await tx.workflowVersion.findFirst({ where: { id: restoreId, tenantId, workflowId: id } });
+        if (!target) throw new NotFoundError('WorkflowVersion', restoreId);
+        if (!target.trigger || !target.triggerConditions) {
+          throw new ValidationError('This legacy snapshot lacks its original trigger and cannot be restored safely.');
+        }
+        patch = {
+          name: target.name, description: target.description, trigger: target.trigger,
+          triggerConditions: target.triggerConditions as object,
+          nodes: target.nodes as object, edges: target.edges as object,
+        };
+      }
+      validateWorkflowGraph((patch.nodes ?? row.nodes) as unknown[], (patch.edges ?? row.edges) as unknown[]);
+      const last = await tx.workflowVersion.findFirst({
+        where: { tenantId, workflowId: id }, orderBy: { version: 'desc' }, select: { version: true },
+      });
+      const version = Math.max(row.version, (last?.version ?? 0) + 1);
+      await tx.workflowVersion.create({
+        data: {
+          tenantId, workflowId: id, version, createdBy: actor,
+          name: row.name, description: row.description, trigger: row.trigger,
+          triggerConditions: row.triggerConditions as object,
+          nodes: row.nodes as object, edges: row.edges as object,
+        },
+      });
+      return tx.workflowTemplate.update({
+        where: { tenantId, id }, data: {
+          ...patch, version: version + 1,
+          ...(patch.trigger || patch.triggerConditions ? { nextRunAt: null } : {}),
+        },
+      });
+    });
+  }
+
   return {
+    async getWorkflow(tenantId: string, id: string) {
+      const template = await prisma.workflowTemplate.findFirst({ where: { tenantId, id } });
+      if (!template) throw new NotFoundError('WorkflowTemplate', id);
+      return template;
+    },
+
     async createWorkflow(
       tenantId: string,
       data: {
@@ -59,36 +111,7 @@ export function createWorkflowsService(prisma: WorkflowPrisma) {
       }>,
       userId?: string
     ) {
-      const row = await prisma.workflowTemplate.findFirst({ where: { id, tenantId } });
-      if (!row) throw new NotFoundError('WorkflowTemplate', id);
-      const mergedNodes = data.nodes ?? (row.nodes as unknown as unknown[]);
-      const mergedEdges = data.edges ?? (row.edges as unknown as unknown[]);
-      validateWorkflowGraph(mergedNodes, mergedEdges);
-
-      // Save current state as a version snapshot before updating
-      await prisma.workflowVersion.create({
-        data: {
-          tenantId,
-          workflowId: id,
-          version: row.version,
-          nodes: row.nodes as object,
-          edges: row.edges as object,
-          name: row.name,
-          description: row.description,
-          createdBy: userId ?? 'system',
-        },
-      });
-
-      return prisma.workflowTemplate.update({
-        where: { id },
-        data: {
-          ...data,
-          ...(data.triggerConditions ? { triggerConditions: data.triggerConditions as object } : {}),
-          ...(data.nodes ? { nodes: data.nodes as object } : {}),
-          ...(data.edges ? { edges: data.edges as object } : {}),
-          version: { increment: 1 },
-        },
-      });
+      return revise(tenantId, id, userId ?? 'system', data);
     },
 
     async activateWorkflow(tenantId: string, id: string) {
@@ -131,40 +154,8 @@ export function createWorkflowsService(prisma: WorkflowPrisma) {
       });
     },
 
-    async rollback(tenantId: string, workflowId: string, versionId: string) {
-      const wf = await prisma.workflowTemplate.findFirst({ where: { id: workflowId, tenantId } });
-      if (!wf) throw new NotFoundError('WorkflowTemplate', workflowId);
-
-      const version = await prisma.workflowVersion.findFirst({
-        where: { id: versionId, workflowId, tenantId },
-      });
-      if (!version) throw new NotFoundError('WorkflowVersion', versionId);
-
-      // Save current state as a new version before rolling back
-      await prisma.workflowVersion.create({
-        data: {
-          tenantId,
-          workflowId,
-          version: wf.version + 1,
-          nodes: wf.nodes as object,
-          edges: wf.edges as object,
-          name: wf.name,
-          description: wf.description,
-          createdBy: 'system-rollback',
-        },
-      });
-
-      // Rollback to the selected version
-      return prisma.workflowTemplate.update({
-        where: { id: workflowId },
-        data: {
-          nodes: version.nodes as object,
-          edges: version.edges as object,
-          name: version.name,
-          description: version.description,
-          version: { increment: 1 },
-        },
-      });
+    async rollback(tenantId: string, workflowId: string, versionId: string, actor = 'system-rollback') {
+      return revise(tenantId, workflowId, actor, {}, versionId);
     },
   };
 }

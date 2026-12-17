@@ -4,7 +4,8 @@ import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, ValidationError, requirePermission } from '@nexus/service-utils';
 import type { WorkflowPrisma } from '../prisma.js';
 import { createWorkflowsService } from '../services/workflows.service.js';
-import { createExecutionsService } from '../services/executions.service.js';
+import { previewGraph } from '../engine/simulate.js';
+import { actorFromJwt } from '../engine/authorization.js';
 import type { NexusProducer } from '@nexus/kafka';
 
 const IdParamSchema = z.object({ id: z.string().cuid() });
@@ -26,10 +27,10 @@ const TestRunSchema = z.object({ payload: z.record(z.unknown()).default({}) });
 export async function registerWorkflowsRoutes(
   app: FastifyInstance,
   prisma: WorkflowPrisma,
-  producer: NexusProducer
+  _producer: NexusProducer
 ): Promise<void> {
   const workflows = createWorkflowsService(prisma);
-  const executions = createExecutionsService(prisma, producer);
+
 
   await app.register(
     async (r) => {
@@ -47,6 +48,12 @@ export async function registerWorkflowsRoutes(
         const jwt = request.user as JwtPayload;
         const row = await workflows.createWorkflow(jwt.tenantId, parsed.data);
         return reply.code(201).send({ success: true, data: row });
+      });
+
+      r.get('/workflows/:id', { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.READ) }, async (request, reply) => {
+        const id = IdParamSchema.parse(request.params).id;
+        const jwt = request.user as JwtPayload;
+        return reply.send({ success: true, data: await workflows.getWorkflow(jwt.tenantId, id) });
       });
 
       r.patch('/workflows/:id', { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.UPDATE) }, async (request, reply) => {
@@ -72,14 +79,20 @@ export async function registerWorkflowsRoutes(
         return reply.send({ success: true, data: row });
       });
 
+      r.post('/workflows/preview', { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.EXECUTE) }, async (request, reply) => {
+        const jwt = request.user as JwtPayload;
+        const { payload, ...graph } = CreateWorkflowSchema.merge(TestRunSchema).parse(request.body);
+        const result = await previewGraph(jwt.tenantId, actorFromJwt(jwt), graph, payload);
+        return reply.send({ success: true, data: result });
+      });
+
       r.post('/workflows/:id/test-run', { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.EXECUTE) }, async (request, reply) => {
         const id = IdParamSchema.parse(request.params).id;
         const parsed = TestRunSchema.safeParse(request.body);
         if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
         const jwt = request.user as JwtPayload;
-        const execution = await executions.createExecution(jwt.tenantId, id, 'TEST_RUN', parsed.data.payload);
-        await executions.runExecution(execution.id);
-        const latest = await executions.getExecution(jwt.tenantId, execution.id);
+        const workflow = await workflows.getWorkflow(jwt.tenantId, id);
+        const latest = await previewGraph(jwt.tenantId, actorFromJwt(jwt), workflow, parsed.data.payload);
         return reply.send({ success: true, data: latest });
       });
 
@@ -93,7 +106,7 @@ export async function registerWorkflowsRoutes(
       r.post('/workflows/:id/rollback/:versionId', { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.UPDATE) }, async (request, reply) => {
         const params = z.object({ id: z.string().cuid(), versionId: z.string().cuid() }).parse(request.params);
         const jwt = request.user as JwtPayload;
-        const row = await workflows.rollback(jwt.tenantId, params.id, params.versionId);
+        const row = await workflows.rollback(jwt.tenantId, params.id, params.versionId, jwt.sub);
         return reply.send({ success: true, data: row });
       });
     },

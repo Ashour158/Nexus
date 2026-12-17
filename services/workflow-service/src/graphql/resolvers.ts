@@ -1,3 +1,4 @@
+import { createWorkflowsService } from '../services/workflows.service.js';
 import { usageGuard } from '@nexus/service-utils';
 import { randomUUID } from 'node:crypto';
 import { GraphQLScalarType, Kind } from 'graphql';
@@ -87,7 +88,8 @@ export const resolvers = {
       return ctx.prisma.workflowTemplate.create({ data: input });
     },
     async updateWorkflowTemplate(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      return ctx.prisma.workflowTemplate.update({ where: tenantUpdateWhere(id, ctx), data: input });
+      if (!ctx.tenantId) throw new Error('A verified tenant is required.');
+      return createWorkflowsService(ctx.prisma).updateWorkflow(ctx.tenantId, id, input, ctx.userId ?? undefined);
     },
     async deleteWorkflowTemplate(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
       await ctx.prisma.workflowTemplate.delete({ where: tenantUpdateWhere(id, ctx) });

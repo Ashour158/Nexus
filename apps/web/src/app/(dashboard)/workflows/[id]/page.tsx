@@ -533,10 +533,11 @@ export default function WorkflowCanvasPage(): JSX.Element {
   }
 
   return (
-    <div className="flex h-[calc(100vh-5rem)] flex-col gap-3">
+    <div className="flex min-h-[36rem] flex-col gap-3 lg:h-[calc(100dvh-5rem)]">
+      <h1 className="sr-only">Workflow editor</h1>
       {/* Top Studio Bar */}
       <header className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-variant bg-surface px-4 py-2.5 shadow-sm">
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
             onClick={() => router.push('/workflows')}
@@ -548,7 +549,7 @@ export default function WorkflowCanvasPage(): JSX.Element {
           <Input
             value={name}
             onChange={(e) => setName(e.target.value)}
-            className="h-8 w-64 font-semibold"
+            className="h-8 min-w-0 max-w-64 font-semibold"
             aria-label="Workflow name"
           />
           <span className="hidden rounded-full bg-primary-container px-2.5 py-0.5 text-[11px] font-semibold text-primary sm:inline-block">
@@ -652,13 +653,14 @@ export default function WorkflowCanvasPage(): JSX.Element {
       </section>}
 
       {/* Main 3-Pane Studio */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[250px_minmax(0,1fr)_310px]">
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[12rem_minmax(24rem,55dvh)_20rem] gap-3 lg:grid-rows-[minmax(0,1fr)] lg:grid-cols-[250px_minmax(0,1fr)_310px]">
         {/* Left: Node Palette */}
         <aside className="flex flex-col overflow-hidden rounded-xl border border-outline-variant bg-surface shadow-sm">
           <div className="border-b border-outline-variant p-2.5">
             <Input
               value={paletteSearch}
               onChange={(e) => setPaletteSearch(e.target.value)}
+              aria-label="Search nodes"
               placeholder="Search nodes…"
               className="h-8 text-xs"
             />

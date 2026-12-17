@@ -20,8 +20,9 @@ vi.mock('../../crm-service/src/lib/field-history.js', () => ({
 
 function localQa(raw: string, database: string) {
   const url = new URL(raw);
+  const allowed = ['qa_', 'qa_r9_', 'qa_day5_', 'qa_v2_'].map(prefix => '/' + database.replace('qa_', prefix));
   if (!['postgresql:', 'postgres:'].includes(url.protocol)
-      || url.hostname !== '127.0.0.1' || url.port !== '55381' || !['/' + database, '/' + database.replace('qa_', 'qa_r9_'), '/' + database.replace('qa_', 'qa_day5_')].includes(url.pathname)
+      || url.hostname !== '127.0.0.1' || url.port !== '55381' || !allowed.includes(url.pathname)
       || [...url.searchParams.keys()].some(key => !['schema', 'connection_limit'].includes(key))) {
     throw new Error('Only the isolated local QA database on 127.0.0.1:55381 is allowed.');
   }
@@ -29,7 +30,7 @@ function localQa(raw: string, database: string) {
 }
 
 const { QA_CRM_DATABASE_URL, QA_DATA_DATABASE_URL } = process.env;
-describe('CRM migration on isolated QA databases', () => {
+describe.skipIf(!QA_CRM_DATABASE_URL || !QA_DATA_DATABASE_URL)('CRM migration on isolated QA databases', () => {
   it('persists mapped accounts, contacts and deals, isolates other tenants and retries only rejected rows', async () => {
     const crmUrl = localQa(QA_CRM_DATABASE_URL!, 'qa_crm');
     const dataUrl = localQa(QA_DATA_DATABASE_URL!, 'qa_data');

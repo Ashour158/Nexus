@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { WorkflowPreview } from '@/components/workflow-preview';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -17,6 +18,7 @@ type WorkflowCard = {
 };
 
 type ExecutionRow = {
+  workflowId: string;
   id: string;
   status: string;
   startedAt: string;
@@ -27,7 +29,7 @@ export default function SettingsWorkflowsPage(): JSX.Element {
   const qc = useQueryClient();
   const [wizardOpen, setWizardOpen] = useState(false);
   const [historyFor, setHistoryFor] = useState<WorkflowCard | null>(null);
-  const [testResult, setTestResult] = useState<string | null>(null);
+
   const [step, setStep] = useState(1);
   const [name, setName] = useState('');
   const [trigger, setTrigger] = useState('deal.won');
@@ -51,9 +53,9 @@ export default function SettingsWorkflowsPage(): JSX.Element {
     queryFn: async () => {
       if (!historyFor) return [];
       const res = await apiClients.workflow.get<{ data: ExecutionRow[] }>('/executions', {
-        params: { limit: 20 },
+        params: { limit: 20, workflowId: historyFor.id },
       });
-      return (res as unknown as { data?: ExecutionRow[] }).data ?? [];
+      return (res.data ?? []).filter(row => row.workflowId === historyFor.id);
     },
     enabled: Boolean(historyFor),
   });
@@ -70,11 +72,6 @@ export default function SettingsWorkflowsPage(): JSX.Element {
     mutationFn: (id: string) => apiClients.workflow.post(`/workflows/${id}/deactivate`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['workflows'] }),
   });
-  const testRun = useMutation({
-    mutationFn: ({ id, payload }: { id: string; payload: Record<string, unknown> }) =>
-      apiClients.workflow.post(`/workflows/${id}/test-run`, { payload }),
-  });
-
   const cards = useMemo(() => workflowsQuery.data ?? [], [workflowsQuery.data]);
 
   async function onCreateWorkflow() {
@@ -121,7 +118,7 @@ export default function SettingsWorkflowsPage(): JSX.Element {
     <main className="space-y-4 px-6 py-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-on-surface">Workflow Automation</h1>
+          <h1 className="text-2xl font-semibold text-on-surface">Workflow Automation</h1>
           <p className="text-sm text-on-surface-variant">Build and run trigger-based automation flows.</p>
         </div>
         <Button type="button" onClick={() => setWizardOpen(true)}>
@@ -146,16 +143,7 @@ export default function SettingsWorkflowsPage(): JSX.Element {
               <Button type="button" variant="secondary" onClick={() => (w.isActive ? deactivateWorkflow.mutate(w.id) : activateWorkflow.mutate(w.id))}>
                 {w.isActive ? 'Pause' : 'Activate'}
               </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={async () => {
-                  const result = await testRun.mutateAsync({ id: w.id, payload: { dealName: 'Demo', amount: 1000 } });
-                  setTestResult(JSON.stringify(result, null, 2));
-                }}
-              >
-                Test Run
-              </Button>
+              <WorkflowPreview id={w.id} name={w.name} />
               <Button type="button" variant="ghost" onClick={() => setHistoryFor(w)}>
                 Execution History
               </Button>
@@ -238,6 +226,7 @@ export default function SettingsWorkflowsPage(): JSX.Element {
                 </tr>
               </thead>
               <tbody>
+                {!executionsQuery.data?.length && <tr><td colSpan={3} className="py-4">{executionsQuery.isLoading ? 'Loading…' : executionsQuery.isError ? 'Could not load history.' : 'No runs for this workflow.'}</td></tr>}
                 {(executionsQuery.data ?? []).map((e) => (
                   <tr key={e.id} className="border-t border-outline-variant">
                     <td className="px-2 py-1">{e.status}</td>
@@ -251,11 +240,6 @@ export default function SettingsWorkflowsPage(): JSX.Element {
         </Modal>
       ) : null}
 
-      {testResult ? (
-        <Modal title="Test run result" onClose={() => setTestResult(null)}>
-          <pre className="max-h-96 overflow-auto rounded bg-inverse-surface p-3 text-xs text-on-success-container">{testResult}</pre>
-        </Modal>
-      ) : null}
     </main>
   );
 }

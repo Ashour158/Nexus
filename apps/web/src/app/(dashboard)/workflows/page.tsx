@@ -4,9 +4,9 @@ import { useMemo, useState, type JSX } from 'react';
 import { useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
+import { WorkflowPreview } from '@/components/workflow-preview';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useUiStore } from '@/stores/ui.store';
 import { formatDateTime } from '@/lib/format';
 import { Workflow as WorkflowIcon } from 'lucide-react';
 import {
@@ -54,7 +54,7 @@ interface Paginated<T> {
 export default function WorkflowsPage(): JSX.Element {
   const router = useRouter();
   const qc = useQueryClient();
-  const toast = useUiStore((s) => s.pushToast);
+
   const [tab, setTab] = useState<'workflows' | 'executions'>('workflows');
   const workflowsQuery = useQuery({
     queryKey: ['workflows', 'list'],
@@ -80,17 +80,6 @@ export default function WorkflowsPage(): JSX.Element {
       await qc.invalidateQueries({ queryKey: ['workflows', 'list'] });
     },
   });
-  const testRun = useMutation({
-    mutationFn: (workflowId: string) => apiClients.workflow.post(`/workflows/${workflowId}/test-run`, { payload: {} }),
-    onSuccess: () => toast({ variant: 'success', title: 'Test run executed' }),
-    onError: (err) =>
-      toast({
-        variant: 'error',
-        title: 'Test run failed',
-        description: err instanceof Error ? err.message : 'Unknown error',
-      }),
-  });
-
   const workflows = useMemo(
     () => workflowsQuery.data?.data ?? [],
     [workflowsQuery.data]
@@ -165,12 +154,7 @@ export default function WorkflowsPage(): JSX.Element {
                         >
                           {workflow.isActive ? 'Deactivate' : 'Activate'}
                         </Button>
-                        <Button
-                          onClick={() => testRun.mutate(workflow.id)}
-                          disabled={testRun.isPending}
-                        >
-                          Test Run
-                        </Button>
+                        <WorkflowPreview id={workflow.id} name={workflow.name} />
                       </div>
                     </td>
                   </tr>

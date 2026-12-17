@@ -29,6 +29,8 @@ import { startNotificationRequestConsumer } from './consumers/notification-reque
 import { registerNotificationsRoutes } from './routes/notifications.routes.js';
 import { registerPreferencesRoutes } from './routes/preferences.routes.js';
 import { createPreferencesService } from './services/preferences.service.js';
+import { createRemindersService } from './services/reminders.service.js';
+import { registerRemindersRoutes } from './routes/reminders.routes.js';
 import { registerWhatsAppWebhookRoutes } from './routes/whatsapp-webhook.routes.js';
 import { registerGraphQL } from './graphql/index.js';
 import { NexusProducer } from '@nexus/kafka';
@@ -232,11 +234,20 @@ app.addHook('onClose', async () => {
 
 await registerGraphQL(app, prisma);
 
+const reminders = createRemindersService(prisma);
+
 await startService(app, port, async (a) => {
   await registerNotificationsRoutes(a, prisma);
   // Self-service per-channel notification preferences (NOT-11). Auth-only —
   // scoped to the caller's own tenant + user; no extra permission required.
   await registerPreferencesRoutes(a, prefs);
+  // Configurable system-wide optional reminders (mail & messaging) + per-event preferences.
+  await registerRemindersRoutes(a, reminders, prefs, {
+    inApp,
+    email: { send: (to, subject, html) => email.send({ to, subject, html }) },
+    whatsapp: { send: (to, body) => whatsapp.send({ to, body }) },
+    sms: { send: (to, body) => sms.send({ to, body }) },
+  });
   // Inbound WhatsApp webhook (public per createService's /api/v1/webhooks/*
   // JWT exemption; POST is HMAC-verified). Emits `whatsapp.received` on the
   // comms topic for downstream timeline correlation. Guarded + fail-open.

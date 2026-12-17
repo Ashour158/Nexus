@@ -348,6 +348,16 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
 components:
   schemas:
+    Error:
+      type: object
+      properties:
+        success: { const: false }
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+            requestId: { type: string }
     EnvelopeContact:
       type: object
       properties:

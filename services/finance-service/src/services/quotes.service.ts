@@ -2,9 +2,9 @@ import type { CpqPricingResult, PaginatedResult } from '@nexus/shared-types';
 import type { CpqPricingResultEx } from '../cpq/pricing-engine.js';
 import {
   BusinessRuleError,
+  callInternalService,
   ConflictError,
   NotFoundError,
-  callInternalService,
 } from '@nexus/service-utils';
 import type {
   CreateQuoteInput,
@@ -17,6 +17,7 @@ import type {
   Quote,
   QuoteStatus,
 } from '../../../../node_modules/.prisma/finance-client/index.js';
+import { approvalPolicy, fields, repriceDiscount, requestQuoteDecision } from './quote-pricing.js';
 import type { FinancePrisma } from '../prisma.js';
 import { toPaginatedResult } from '@nexus/shared-types';
 
@@ -27,10 +28,11 @@ type QuoteListFilters = Omit<
   'page' | 'limit' | 'sortBy' | 'sortDir' | 'cursor'
 > & { contactId?: string };
 
-type ContactLinkedCreateQuoteInput = CreateQuoteInput & {
+type ContactLinkedCreateQuoteInput = Omit<CreateQuoteInput, 'priceBookId'> & {
   contactId?: string;
   /** Price Books (feature 1) — optional; threaded onto Quote.priceBookId. */
   priceBookId?: string | null;
+  requestedById?: string;
 };
 
 interface ListPagination {
@@ -79,35 +81,6 @@ async function generateQuoteNumber(
     parts.push(String(seq).padStart(Math.max(1, cfg.padding), '0'));
     return parts.join(cfg.separator);
   });
-}
-
-/**
- * Highest active approval tier this quote crosses (0 = no approval needed).
- * A tier matches when the quote total >= its minAmount AND/OR the effective
- * discount % >= its minDiscountPercent (unset thresholds are ignored).
- */
-async function computeRequiredApprovalLevel(
-  prisma: FinancePrisma,
-  tenantId: string,
-  total: number,
-  discountPercent: number
-): Promise<number> {
-  const tiers = await prisma.quoteApprovalTier.findMany({
-    where: { tenantId, isActive: true },
-  });
-  let level = 0;
-  for (const t of tiers) {
-    const amountOk = t.minAmount == null || total >= Number(t.minAmount);
-    const discountOk =
-      t.minDiscountPercent == null || discountPercent >= Number(t.minDiscountPercent);
-    // A tier with both thresholds requires both; a tier with one requires that one.
-    const matches =
-      (t.minAmount != null && t.minDiscountPercent != null && amountOk && discountOk) ||
-      (t.minAmount != null && t.minDiscountPercent == null && amountOk) ||
-      (t.minAmount == null && t.minDiscountPercent != null && discountOk);
-    if (matches && t.level > level) level = t.level;
-  }
-  return level;
 }
 
 /**
@@ -200,16 +173,11 @@ function toDecimal(value: unknown): Prisma.Decimal {
  *
  * holds exactly once. `subtotal` is the GROSS sum of `listPrice × qty` BEFORE
  * discount (matching the invoice service's `computeTotals` convention); the
- * discount is then subtracted a single time. Both the CPQ-engine create path
- * and the manual update path call this helper, so the two can never disagree.
- *
- * When `discountOverride` is supplied (a manual `discountAmount` edit), it
- * replaces the line-derived discount; the gross subtotal and per-line tax are
- * still recomputed from the line items, so the total never double-counts.
+ * discount is then subtracted a single time. Discount edits allocate the new
+ * price and tax to every line through repriceDiscount before persistence.
  */
 export function computeQuoteTotals(
-  rawItems: unknown,
-  discountOverride?: number
+  rawItems: unknown
 ): { subtotal: number; discountAmount: number; taxAmount: number; total: number } {
   const items = Array.isArray(rawItems)
     ? (rawItems as Array<Record<string, unknown>>)
@@ -225,10 +193,7 @@ export function computeQuoteTotals(
     lineDiscount = lineDiscount.plus(listPrice.minus(unitPrice).times(qty));
     tax = tax.plus(toDecimal(item.taxAmount));
   }
-  const discount =
-    discountOverride !== undefined
-      ? new Prisma.Decimal(discountOverride)
-      : lineDiscount;
+  const discount = lineDiscount;
   const total = gross.minus(discount).plus(tax);
   return {
     subtotal: Number(gross.toFixed(2)),
@@ -280,10 +245,10 @@ function quoteSnapshot(quote: Quote): Prisma.InputJsonValue {
   } as Prisma.InputJsonValue;
 }
 
-function normalizeQuoteLines(
+export function normalizeQuoteLines(
   tenantId: string,
   quoteId: string,
-  pricingResult: CpqPricingResult
+  pricingResult: Pick<CpqPricingResult, 'items'>
 ) {
   return pricingResult.items.map((item, index) => ({
     tenantId,
@@ -306,6 +271,29 @@ function normalizeQuoteLines(
     source: 'CPQ',
     customFields: {} as Prisma.InputJsonValue,
   }));
+}
+
+export async function replaceQuoteLines(tx: Prisma.TransactionClient, quote: Quote) {
+  const { tenantId, id: quoteId } = quote;
+  await tx.quoteLine.deleteMany({ where: { tenantId, quoteId } });
+  await tx.quoteLine.createMany({ data: normalizeQuoteLines(tenantId, quoteId, {
+    items: quote.lineItems as unknown as CpqPricingResult['items'],
+  }) });
+}
+
+async function dispatchPendingQuote(prisma: FinancePrisma, tenantId: string, quote: Quote, requestedBy: string) {
+  const where = { id: quote.id, tenantId, status: 'PENDING_APPROVAL' as const, version: quote.version };
+  let approvalRequestId: string;
+  try {
+    approvalRequestId = await requestQuoteDecision(tenantId, quote, requestedBy, quote.version);
+  } catch {
+    await prisma.quote.update({ where, data: { approvalStatus: 'REQUEST_FAILED' } });
+    return { ...quote, approvalStatus: 'REQUEST_FAILED' };
+  }
+  return prisma.quote.update({ where, data: {
+    pricingBreakdown: { ...fields(quote.pricingBreakdown), approvalRequestId,
+      approvalVersion: quote.version } as Prisma.InputJsonObject,
+  } });
 }
 
 async function persistQuoteArtifacts(
@@ -431,15 +419,11 @@ export function createQuotesService(
       // Multi-level approval: does this quote's total / effective discount cross
       // any active approval tier? Combined with the CPQ engine's own signal.
       // Effective discount % is measured against the GROSS subtotal (% off list).
-      const effectiveDiscountPct =
-        totals.subtotal > 0 ? (totals.discountAmount / totals.subtotal) * 100 : 0;
-      const requiredLevel = await computeRequiredApprovalLevel(
-        prisma,
-        tenantId,
-        totals.total,
-        effectiveDiscountPct
-      );
-      const needsApproval = pricingResult.approvalRequired || requiredLevel > 0;
+      const policy = await approvalPolicy(prisma, tenantId, {
+        ...totals, currency: data.currency, marginTotal: pricingResult.marginTotal,
+      }, pricingResult.marginApproverRole);
+      const needsApproval = pricingResult.approvalRequired || policy.level > 0;
+      const requiredLevel = Math.max(policy.level, needsApproval ? 1 : 0);
       // Templates: inherit boilerplate terms / payment terms / notes.
       const tpl = await applyTemplateDefaults(prisma, tenantId, data.templateId, {
         terms: data.terms,
@@ -493,6 +477,7 @@ export function createQuotesService(
               appliedPromos: data.appliedPromos,
               lineItems: pricingResult.items as unknown as Prisma.InputJsonValue,
               pricingBreakdown: {
+                ...policy, reason: data.discountRequest?.reasonNotes ?? 'Quote review',
                 appliedRules: pricingResult.appliedRules,
                 floorPriceWarnings: pricingResult.floorPriceWarnings,
                 approvalReasons: pricingResult.approvalReasons,
@@ -527,58 +512,13 @@ export function createQuotesService(
           pricingResult
         );
 
-        if (created.approvalRequired) {
-          // The internal surface, with the service token. The end-user route this
-          // used to call requires a JWT, so the POST was 401'd, the catch logged
-          // and swallowed it, and the quote sat PENDING_APPROVAL with no request
-          // for anyone to approve.
-          try {
-            const approval = await callInternalService<{ data?: { id?: string } }>({
-              service: 'approval-service',
-              baseUrl: process.env.APPROVAL_SERVICE_URL ?? 'http://localhost:3014',
-              path: '/api/v1/internal/approval/requests',
-              method: 'POST',
-              tenantId,
-              body: {
-                module: 'quote',
-                recordId: created.id,
-                requestedBy: data.ownerId,
-                data: {
-                  amount: created.total.toString(),
-                  currency: created.currency,
-                  quoteNumber: created.quoteNumber,
-                },
-              },
-              timeoutMs: 5000,
-            });
-            if (!approval?.data?.id) {
-              throw new Error('approval-service accepted the request but returned no request id');
-            }
-          } catch (err) {
-            // The quote row exists and cannot be un-created cheaply, so the
-            // record itself has to say the approval was never requested rather
-            // than claim it is pending. REQUEST_FAILED is that state; the log
-            // carries the ids and the cause.
-            // eslint-disable-next-line no-console
-            console.error(
-              JSON.stringify({
-                level: 'error',
-                service: 'finance-service',
-                component: 'quotes.service',
-                message: 'quote needs approval but the approval request could not be created',
-                tenantId,
-                quoteId: created.id,
-                quoteNumber: created.quoteNumber,
-                cause: err instanceof Error ? err.message : String(err),
-              })
-            );
-            await prisma.quote
-              .update({ where: { id: created.id }, data: { approvalStatus: 'REQUEST_FAILED' } })
-              .catch(() => undefined);
-            created.approvalStatus = 'REQUEST_FAILED';
-          }
+        // A proposed deeper discount gets its own request first. Only the
+        // resulting repriced revision may enter final quote approval.
+        const deeper = pricingResult.approvalRequired && data.discountRequest &&
+          data.discountRequest.requestedDiscountPercent > policy.metrics.discountPct;
+        if (created.approvalRequired && !deeper) {
+          return dispatchPendingQuote(prisma, tenantId, created, data.requestedById ?? data.ownerId);
         }
-
         return created;
       } catch (err) {
         if (
@@ -594,7 +534,7 @@ export function createQuotesService(
     async updateQuote(
       tenantId: string,
       id: string,
-      data: UpdateQuoteInput
+      data: UpdateQuoteInput & { contactId?: string }, requestedBy?: string
     ): Promise<Quote> {
       const existing = await loadOrThrow(tenantId, id);
       assertInStatus(existing, ['DRAFT'], 'update');
@@ -602,6 +542,16 @@ export function createQuotesService(
       const updateData: Prisma.QuoteUpdateInput = {
         version: { increment: 1 },
       };
+      if (data.contactId && data.contactId !== existing.contactId) {
+        const { data: contact } = await callInternalService<{ data?: { id: string; accountId: string } }>({
+          service: 'crm-service', tenantId, baseUrl: process.env.CRM_SERVICE_URL ?? 'http://localhost:3001',
+          path: '/api/v1/internal/contacts/' + encodeURIComponent(data.contactId), timeoutMs: 2500,
+        });
+        if (contact?.id !== data.contactId || contact.accountId !== existing.accountId) {
+          throw new BusinessRuleError('Choose an active buyer on the quote account.');
+        }
+        updateData.contactId = data.contactId;
+      }
       if (data.name !== undefined) updateData.name = data.name;
       if (data.validUntil !== undefined) {
         const dt = data.validUntil === null ? null : new Date(data.validUntil);
@@ -612,29 +562,32 @@ export function createQuotesService(
       }
       if (data.terms !== undefined) updateData.terms = data.terms;
       if (data.notes !== undefined) updateData.notes = data.notes;
-      if (data.customFields !== undefined)
-        updateData.customFields = data.customFields as Prisma.InputJsonValue;
-
-      if (data.discountAmount !== undefined) {
-        // RR-H7: recompute ALL money from the (unchanged) line items through the
-        // same canonical helper, applying the manual discount as an override.
-        // The previous code did `existing.subtotal − discount + tax` while
-        // `existing.subtotal` was already net-of-discount, subtracting the
-        // discount a SECOND time. Deriving from gross line items fixes this and
-        // keeps subtotal/discount/tax/total mutually consistent.
-        const totals = computeQuoteTotals(existing.lineItems, data.discountAmount);
-        updateData.subtotal = toPrismaDecimal(totals.subtotal);
-        updateData.discountAmount = toPrismaDecimal(totals.discountAmount);
-        updateData.taxAmount = toPrismaDecimal(totals.taxAmount);
-        updateData.total = toPrismaDecimal(totals.total);
+      if (data.customFields !== undefined) {
+        const persisted = fields(existing.customFields);
+        if ('legalEntityId' in data.customFields && data.customFields.legalEntityId !== persisted.legalEntityId) {
+          throw new BusinessRuleError('Create a new priced quote to change the legal entity.');
+        }
+        updateData.customFields = { ...persisted, ...data.customFields } as Prisma.InputJsonValue;
       }
-
-      const updated = await prisma.quote.update({ where: { id }, data: updateData });
-      await persistQuoteArtifacts(prisma, tenantId, updated, 'quote.updated');
-      return updated;
+      const repriced = data.discountAmount === undefined ? null :
+        await repriceDiscount(prisma, tenantId, existing, String(data.discountAmount));
+      const submit = !!repriced?.approvalRequired;
+      if (repriced) Object.assign(updateData, repriced, submit ? { status: 'PENDING_APPROVAL', approvalStatus: 'PENDING' } : {});
+      const updated = await prisma.$transaction(async tx => {
+        const row = await tx.quote.update({
+          where: { id, tenantId, version: existing.version, status: 'DRAFT' }, data: updateData,
+        });
+        if (repriced) await replaceQuoteLines(tx, row);
+        await tx.quoteRevision.create({ data: {
+          tenantId, quoteId: id, version: row.version, reason: 'quote.updated', status: row.status,
+          createdById: requestedBy, snapshot: quoteSnapshot(row),
+        } });
+        return row;
+      });
+      return submit ? dispatchPendingQuote(prisma, tenantId, updated, requestedBy ?? existing.ownerId) : updated;
     },
 
-    async sendQuote(tenantId: string, id: string, approvedVersion?: number): Promise<Quote> {
+    async sendQuote(tenantId: string, id: string, approvedVersion?: number, packageId?: string): Promise<Quote> {
       const existing = await loadOrThrow(tenantId, id);
       assertInStatus(existing, ['DRAFT', 'APPROVED'], 'send');
       if (existing.expiresAt && existing.expiresAt.getTime() <= Date.now()) {
@@ -650,6 +603,9 @@ export function createQuotesService(
         data: {
           status: 'SENT',
           sentAt: now,
+          ...(packageId && { customFields: { ...fields(existing.customFields),
+            deliveryPackage: { documentId: packageId, quoteVersion: existing.version },
+          } as Prisma.InputJsonObject }),
           version: { increment: 1 },
         },
       });
@@ -670,7 +626,7 @@ export function createQuotesService(
         return existing;
       }
       const updated = await prisma.quote.update({
-        where: { id },
+        where: { id, tenantId, version: existing.version, status: 'SENT' },
         data: {
           status: 'VIEWED',
           viewedAt: new Date(),
@@ -681,13 +637,16 @@ export function createQuotesService(
       return updated;
     },
 
-    async acceptQuote(tenantId: string, id: string): Promise<Quote> {
+    async acceptQuote(tenantId: string, id: string, expectedVersion?: number): Promise<Quote> {
       const existing = await loadOrThrow(tenantId, id);
       assertInStatus(existing, ['SENT', 'VIEWED'], 'accept');
+      if (expectedVersion !== undefined && existing.version !== expectedVersion) {
+        throw new ConflictError('Quote', 'version');
+      }
 
       const now = new Date();
       const updated = await prisma.quote.update({
-        where: { id },
+        where: { id, tenantId, version: existing.version, status: existing.status },
         data: {
           status: 'ACCEPTED',
           acceptedAt: now,
@@ -702,14 +661,18 @@ export function createQuotesService(
     async rejectQuote(
       tenantId: string,
       id: string,
-      reason: string
+      reason: string,
+      expectedVersion?: number
     ): Promise<Quote> {
       const existing = await loadOrThrow(tenantId, id);
       assertInStatus(existing, ['SENT', 'VIEWED'], 'reject');
+      if (expectedVersion !== undefined && existing.version !== expectedVersion) {
+        throw new ConflictError('Quote', 'version');
+      }
 
       const now = new Date();
       const updated = await prisma.quote.update({
-        where: { id },
+        where: { id, tenantId, version: existing.version, status: existing.status },
         data: {
           status: 'REJECTED',
           rejectedAt: now,
@@ -753,13 +716,16 @@ export function createQuotesService(
           validUntil: existing.validUntil,
           expiresAt: existing.expiresAt,
           approvalRequired: existing.approvalRequired,
+          requiredApprovalLevel: existing.requiredApprovalLevel,
+          priceBookId: existing.priceBookId, marginTotal: existing.marginTotal,
+          baseCurrency: existing.baseCurrency, baseTotal: existing.baseTotal, exchangeRate: existing.exchangeRate,
           paymentTerms: existing.paymentTerms,
           terms: existing.terms,
           notes: existing.notes,
           appliedPromos: existing.appliedPromos,
           lineItems: existing.lineItems as Prisma.InputJsonValue,
-          pricingBreakdown:
-            existing.pricingBreakdown as Prisma.InputJsonValue,
+          pricingBreakdown: { ...fields(existing.pricingBreakdown), approvalRequestId: null,
+            approvalVersion: null, approvedDecision: null, discountRequestId: null } as Prisma.InputJsonValue,
           customFields: existing.customFields as Prisma.InputJsonValue,
           version: 1,
         },
@@ -798,7 +764,7 @@ export function createQuotesService(
 
       const now = new Date();
       const updated = await prisma.quote.update({
-        where: { id },
+        where: { id, tenantId, version: existing.version, status: existing.status },
         data: {
           status: 'VOID',
           voidedAt: now,

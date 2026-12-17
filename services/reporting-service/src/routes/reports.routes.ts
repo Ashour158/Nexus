@@ -1,3 +1,4 @@
+import { readSalesPerformance } from '../lib/sales-performance.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
@@ -10,7 +11,7 @@ const ReportBody = z.object({
   description: z.string().optional(),
   category: z.string().min(1),
   datasource: z.string().min(1),
-  querySpec: z.record(z.unknown()),
+  querySpec: z.record(z.string(), z.unknown()),
   isShared: z.boolean().optional(),
 });
 const ScheduleBody = z.object({
@@ -65,7 +66,7 @@ export async function registerReportsRoutes(
   app.post('/api/v1/report-definitions/:id/run', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
     const user = (request as unknown as { user: { tenantId: string; sub: string } }).user;
     const { id } = Id.parse(request.params);
-    const params = z.record(z.unknown()).default({}).parse(request.body ?? {});
+    const params = z.record(z.string(), z.unknown()).default({}).parse(request.body ?? {});
     const data = await reports.runReport(user.tenantId, id, params);
     if (!data) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Report not found', requestId: request.id } });
     const report = await reports.getReport(user.tenantId, id);
@@ -78,7 +79,7 @@ export async function registerReportsRoutes(
   app.post('/api/v1/report-definitions/:id/export', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
     const user = (request as unknown as { user: { tenantId: string; sub: string } }).user;
     const { id } = Id.parse(request.params);
-    const params = z.record(z.unknown()).default({}).parse(request.body ?? {});
+    const params = z.record(z.string(), z.unknown()).default({}).parse(request.body ?? {});
     const data = await reports.exportXlsx(user.tenantId, id, params);
     if (!data) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Report not found', requestId: request.id } });
     const report = await reports.getReport(user.tenantId, id);
@@ -112,10 +113,22 @@ export async function registerReportsRoutes(
     return reply.send({ success: true, data: await reports.deleteSchedule(tenantId, id) });
   });
 
-  app.get('/api/v1/reports/performance', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
+  app.get('/api/v1/reports/performance', { preHandler: requirePermission(PERMISSIONS.DEALS.READ) }, async (request, reply) => {
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
-    const data = await reports.getPerformanceReport(tenantId);
-    return reply.send({ success: true, data });
+    if (!request.headers.authorization) return reply.code(401).send({ success: false });
+    const day = z.string().date().optional();
+    const query = z.object({
+      dateFrom: day, dateTo: day, user: z.string().optional(), stage: z.string().optional(),
+      currency: z.string().optional(), search: z.string().optional(),
+    }).strict().refine(({ dateFrom, dateTo }) => !dateFrom || !dateTo || dateFrom <= dateTo).safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ success: false, error: 'Unsupported sales report filter' });
+    try {
+      const data = await readSalesPerformance(tenantId, request.headers.authorization, query.data);
+      return reply.send({ success: true, data });
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      return reply.code(status === 401 || status === 403 ? status : 502).send({ success: false, error: 'Sales report unavailable' });
+    }
   });
 
   app.get('/api/v1/reports/manager', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {

@@ -22,7 +22,7 @@ const EntityTypeSchema = z.enum(['contact', 'deal', 'lead', 'account']);
 const BulkUpdateSchema = z.object({
   entityType: EntityTypeSchema,
   ids: z.array(z.string().min(1)).min(1).max(1000),
-  updates: z.record(z.unknown()).refine((v) => Object.keys(v).length > 0, { message: 'updates must not be empty' }),
+  updates: z.record(z.string(), z.unknown()).refine((v) => Object.keys(v).length > 0, { message: 'updates must not be empty' }),
 });
 
 const BulkDeleteSchema = z.object({

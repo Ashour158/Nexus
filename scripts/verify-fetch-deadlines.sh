@@ -20,7 +20,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-VITEST="node ${ROOT}/node_modules/.pnpm/vitest@1.6.1_@types+node@20.19.39_jsdom@24.1.0_terser@5.46.2/node_modules/vitest/vitest.mjs"
+VITEST="${ROOT}/node_modules/vitest/vitest.mjs"
 
 say() { printf '\n=== %s\n' "$*"; }
 
@@ -35,9 +35,9 @@ for pkg in shared-types service-utils; do
 done
 
 say "the JWKS fetch rejects instead of waiting"
-(cd packages/service-utils && $VITEST run src/__tests__/verify-token-deadline.test.ts)
+(cd packages/service-utils && node "$VITEST" run src/__tests__/verify-token-deadline.test.ts)
 
 say "the comm-service broadcast rejects instead of waiting"
-(cd services/auth-service && $VITEST run src/__tests__/comm-broadcast-deadline.test.ts)
+(cd services/auth-service && node "$VITEST" run src/__tests__/comm-broadcast-deadline.test.ts)
 
 say "fetch deadline suites passed"

@@ -770,7 +770,7 @@ export default function SettingsPage() {
   const ActiveComponent = TAB_COMPONENTS[activeTab];
   return (
     <div className="mx-auto max-w-5xl px-4 py-6">
-      <h1 className="mb-4 text-2xl font-bold text-on-surface">Settings</h1>
+      <h1 className="mb-4 text-2xl font-semibold text-on-surface">Settings</h1>
       <div className="mb-6 flex flex-wrap gap-2 border-b border-outline-variant pb-2">
         {TABS.map((tab) => (
           <button

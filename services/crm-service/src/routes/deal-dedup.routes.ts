@@ -34,7 +34,7 @@ export async function registerDealDedupRoutes(
       mergedIds: z.array(z.string().cuid()).min(1).max(50),
       // Optional per-field survivor overrides, same shape as the group merge.
       fieldResolutions: z
-        .record(z.object({ sourceId: z.string().cuid().optional(), value: z.unknown() }))
+        .record(z.string(), z.object({ sourceId: z.string().cuid().optional(), value: z.unknown().optional() }))
         .optional(),
     })
     .strict();

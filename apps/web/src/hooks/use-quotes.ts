@@ -292,7 +292,7 @@ export function useSendQuote() {
       qc.invalidateQueries({ queryKey: quoteKeys.detail(quote.id) });
       qc.invalidateQueries({ queryKey: quoteKeys.lists() });
       qc.invalidateQueries({ queryKey: quoteKeys.forDeal(quote.dealId) });
-      notify.success('Quote sent');
+      notify.success('Quote released for email. Check delivery status.');
     },
     onError: (err) => {
       notify.error('Failed to send quote', err.message);
@@ -516,10 +516,11 @@ export function useConvertQuoteToOrder() {
   const qc = useQueryClient();
   return useMutation<{ id: string; quoteId: string }, Error, string>({
     mutationFn: (quoteId) => postRelative<{ id: string; quoteId: string }>(`/api/quotes/${quoteId}/convert-order`),
-    onSuccess: (order, quoteId) => {
+    onSuccess: (_order, quoteId) => {
       qc.invalidateQueries({ queryKey: quoteKeys.detail(quoteId) });
       qc.invalidateQueries({ queryKey: quoteKeys.lists() });
-      notify.success(`Converted to order ${order.id}`);
+      void qc.invalidateQueries({ queryKey: ['orders'] });
+      notify.success('Order created');
     },
     onError: (err) => notify.error('Order conversion failed', err.message),
   });

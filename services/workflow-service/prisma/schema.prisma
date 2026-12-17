@@ -35,6 +35,8 @@ model WorkflowTemplate {
 }
 
 model WorkflowVersion {
+  trigger           String?
+  triggerConditions Json?
   id           String           @id @default(cuid())
   tenantId     String
   workflowId   String

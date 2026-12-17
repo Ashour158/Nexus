@@ -105,7 +105,8 @@ export function computeQuoteMetrics(quote: {
   let marginPct: number | null = null;
   if (quote.marginTotal !== null && quote.marginTotal !== undefined && String(quote.marginTotal) !== '') {
     const margin = new Decimal(String(quote.marginTotal) || 0);
-    const base = total.gt(0) ? total : subtotal;
+    // Match CPQ margin by excluding sales tax from revenue.
+    const base = subtotal.minus(discount);
     marginPct = base.gt(0) ? margin.div(base).times(100).toDecimalPlaces(4).toNumber() : null;
   }
 

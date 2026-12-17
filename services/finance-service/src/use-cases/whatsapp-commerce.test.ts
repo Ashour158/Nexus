@@ -1,13 +1,14 @@
+import { submitInvoice } from './clearance.js';
 import Fastify from 'fastify';
 import { registerInternalPortalRoutes } from '../routes/internal-portal.routes.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { approvalBody, commerceSnapshot, commerceStep } from './whatsapp-commerce.js';
 
-const mocks = vi.hoisted(() => ({ submit: vi.fn(), link: vi.fn(), crm: vi.fn() }));
+const mocks = vi.hoisted(() => ({ meter: vi.fn(), submit: vi.fn(), link: vi.fn(), crm: vi.fn() }));
 vi.mock('../lib/tax-compliance/index.js', () => ({ getTaxComplianceAdapter: () => ({ submit: mocks.submit }) }));
 vi.mock('../lib/payment-gateways/index.js', () => ({ getRegionalPaymentGateway: () => ({ createPaymentLink: mocks.link }) }));
 vi.mock('@nexus/service-utils', async original => ({
-  ...await original<typeof import('@nexus/service-utils')>(), callInternalService: mocks.crm,
+  ...await original<typeof import('@nexus/service-utils')>(), callInternalService: mocks.crm, usageGuard: { check: mocks.meter },
 }));
 
 const phone = '+966550000001';
@@ -131,6 +132,17 @@ describe('WhatsApp finance checkout', () => {
     expect(mocks.submit).not.toHaveBeenCalled();
   });
 
+  it('blocks over-limit clearance before submission and resumes with the same invoice key', async () => {
+    const { step } = await fixture();
+    await step('approve');
+    mocks.meter.mockRejectedValueOnce(new Error('plan limit'));
+    await expect(step('clear')).rejects.toThrow('plan limit');
+    expect(mocks.submit).not.toHaveBeenCalled();
+    await step('clear');
+    expect(mocks.meter.mock.calls).toEqual(Array(2).fill([tenantId, 'e_invoices', 'invoice']));
+    expect(mocks.submit).toHaveBeenCalledTimes(1);
+  });
+
   it('retries simulations, records a single clearance and returns the original checkout on replay', async () => {
     const { step, ledger, evidence, db, commercial, billing } = await fixture();
     await step('approve');
@@ -202,4 +214,25 @@ describe('WhatsApp finance checkout', () => {
     await expect(step('link')).rejects.toThrow(/reconciliation/);
     expect(mocks.link).toHaveBeenCalledTimes(1);
   });
+});
+
+it('uses the same locked clearance for ordinary invoices, denied reservations and replay', async () => {
+  const { db, invoice } = await fixture();
+  const submit = () => submitInvoice(db as never, invoice as never, {
+    tenantId, legalEntityId: 'seller', buyer: { name: 'Buyer' }, driver: 'ZATCA_SA_V2',
+    invoiceType: 'STANDARD', documentUuid: 'document', correlationId: 'req-1',
+  });
+  const transaction = vi.spyOn(db, '$transaction');
+  mocks.meter.mockRejectedValueOnce(new Error('quota'));
+  await expect(submit()).rejects.toThrow('quota');
+  expect(transaction).not.toHaveBeenCalled();
+  expect(mocks.submit).not.toHaveBeenCalled();
+  await submit();
+  db.zatcaSubmission.findFirst.mockResolvedValueOnce({ status: 'CLEARED', zatcaUuid: 'document' });
+  await expect(submit()).resolves.toMatchObject({ replay: true, documentUuid: 'document' });
+  expect(mocks.submit).toHaveBeenCalledTimes(1);
+  expect(db.outboxMessage.create).toHaveBeenCalledTimes(1);
+  expect(db.outboxMessage.create).toHaveBeenCalledWith(expect.objectContaining({
+    data: expect.objectContaining({ eventType: 'invoice.cleared', payload: expect.objectContaining({ legalEntityId: 'seller' }) }),
+  }));
 });

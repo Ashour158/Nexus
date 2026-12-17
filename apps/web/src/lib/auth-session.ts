@@ -85,6 +85,18 @@ export async function establishSession(
 ): Promise<void> {
   const { accessToken, refreshToken } = tokens;
   const claims = decodeJwt(accessToken);
+  // Hand BOTH tokens to the server-side handler. The refresh token is what lets
+  // /api/auth/session/refresh mint a new access token once the ~15m JWT expires
+  // — without it the cookie session dies silently mid-use and every API call
+  // starts failing while the user still appears signed in.
+  const response = await fetch('/api/auth/session', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ accessToken, refreshToken }),
+  });
+  if (!response.ok || (await response.json()).success !== true) {
+    throw new Error('Could not save your sign-in session. Please try again.');
+  }
   setSession({
     accessToken,
     refreshToken,
@@ -99,15 +111,6 @@ export async function establishSession(
     permissions: Array.isArray(claims.permissions)
       ? (claims.permissions as string[])
       : [],
-  });
-  // Hand BOTH tokens to the server-side handler. The refresh token is what lets
-  // /api/auth/session/refresh mint a new access token once the ~15m JWT expires
-  // — without it the cookie session dies silently mid-use and every API call
-  // starts failing while the user still appears signed in.
-  await fetch('/api/auth/session', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ accessToken, refreshToken }),
   });
   document.cookie = 'nexus_session=1;path=/;max-age=86400;SameSite=Lax;Secure';
 }

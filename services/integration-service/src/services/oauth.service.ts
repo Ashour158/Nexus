@@ -323,6 +323,8 @@ export function createOauthService(prisma: IntegrationPrisma, crypto: FieldCrypt
     async listConnections(tenantId: string, userId: string) {
       return prisma.oAuthConnection.findMany({
         where: { tenantId, userId },
+        select: { id: true, provider: true, scope: true, email: true, expiresAt: true, createdAt: true,
+          updatedAt: true, lastSyncedAt: true, syncStatus: true, syncedRecords: true },
         orderBy: { createdAt: 'desc' },
       });
     },

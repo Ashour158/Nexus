@@ -220,6 +220,9 @@ export default function ContactsPage(): ReactElement {
     }));
   }, [contacts]);
 
+  const canManageDuplicates = useAuthStore(s =>
+    s.isAdmin() || s.roles.some(role => role.toLowerCase() === 'manager')
+  );
   const canCreate = hasPermission('contacts:create');
   const canUpdate = hasPermission('contacts:update');
   const canDelete = hasPermission('contacts:delete');
@@ -300,12 +303,12 @@ export default function ContactsPage(): ReactElement {
     const result = contactSchema.safeParse(payload);
     if (!result.success) {
       const nextErrors: Record<string, string> = {};
-      for (const issue of result.error.errors) {
+      for (const issue of result.error.issues) {
         const key = String(issue.path[0] ?? 'form');
         if (!nextErrors[key]) nextErrors[key] = issue.message;
       }
       setFieldErrors(nextErrors);
-      notify.error('Validation error', result.error.errors[0]?.message);
+      notify.error('Validation error', result.error.issues[0]?.message);
       return;
     }
     const lowCodeErrors: Record<string, string> = {};
@@ -370,18 +373,23 @@ export default function ContactsPage(): ReactElement {
         eyebrow="Relationships"
         icon={Users}
         title="Contacts"
-        description="Clean customer relationships, owners, consent, and outreach readiness in one command center."
+        description="Manage contact details, ownership and communication preferences."
         actions={
           <>
             <button
               type="button"
               onClick={() => setImportOpen(true)}
-              className="inline-flex h-11 items-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface transition hover:bg-surface-container-low"
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface transition hover:bg-surface-container-low"
             >
               <Upload className="h-4 w-4" />
               Import
             </button>
             <ExportButton module="contacts" />
+            {canManageDuplicates && (
+              <Link className="rounded-md border border-outline-variant px-3 py-2 text-sm font-medium" href="/contacts/duplicates">
+                Duplicates
+              </Link>
+            )}
             <SavedViewsControl
               entityType="contact"
               currentFilters={{ search, ownerId, sortBy }}
@@ -398,7 +406,7 @@ export default function ContactsPage(): ReactElement {
               <button
                 type="button"
                 onClick={openCreate}
-                className="inline-flex h-11 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition active:scale-95"
+                className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition active:scale-95"
               >
                 <Plus className="h-4 w-4" />
                 Create New Contact
@@ -439,39 +447,42 @@ export default function ContactsPage(): ReactElement {
         }
       />
 
-      <CRMCard
-        title="Regional breakdown"
-        description="Where the contacts in the current view are located."
-        actions={
-          <Link href="/accounts/map" className="text-sm font-bold text-primary hover:underline">
-            View detailed map
-          </Link>
-        }
-      >
-        {countryBreakdown.length === 0 ? (
-          <p className="text-sm text-on-surface-variant">No location data on the contacts in this view.</p>
-        ) : (
-          <div className="grid gap-4 sm:grid-cols-2">
-            {countryBreakdown.map((row) => (
-              <div key={row.label} className="space-y-2">
-                <div className="flex justify-between text-sm">
-                  <span className="font-semibold text-on-surface">{row.label}</span>
-                  <span className="text-on-surface-variant">
-                    {row.value} · {row.pct}%
-                  </span>
+      <details className="rounded-lg border border-outline-variant bg-surface">
+        <summary className="cursor-pointer px-4 py-2 font-medium text-on-surface-variant">Regional breakdown</summary>
+        <CRMCard
+          className="border-0 shadow-none"
+          description="Where the contacts in the current view are located."
+          actions={
+            <Link href="/accounts/map" className="text-sm font-bold text-primary hover:underline">
+              View detailed map
+            </Link>
+          }
+        >
+          {countryBreakdown.length === 0 ? (
+            <p className="text-sm text-on-surface-variant">No location data on the contacts in this view.</p>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2">
+              {countryBreakdown.map((row) => (
+                <div key={row.label} className="space-y-2">
+                  <div className="flex justify-between text-sm">
+                    <span className="font-semibold text-on-surface">{row.label}</span>
+                    <span className="text-on-surface-variant">
+                      {row.value} · {row.pct}%
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-surface-container-high">
+                    <div className="h-full bg-primary" style={{ width: `${row.pct}%` }} />
+                  </div>
                 </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-surface-container-high">
-                  <div className="h-full bg-primary" style={{ width: `${row.pct}%` }} />
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </CRMCard>
+              ))}
+            </div>
+          )}
+        </CRMCard>
+      </details>
 
       <CRMToolbar>
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
+          <Search className="absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
           <input
             type="search"
             value={search}
@@ -480,7 +491,7 @@ export default function ContactsPage(): ReactElement {
               setSearch(event.target.value);
             }}
             aria-label="Search contacts"
-            className="h-10 w-full rounded-lg border border-outline-variant bg-surface-container-low pl-10 pr-4 text-sm text-on-surface outline-none transition focus:border-primary focus:bg-surface focus:ring-2 focus:ring-primary/30 xl:w-72"
+            className="h-10 w-full rounded-lg border border-outline-variant bg-surface-container-low ps-10 pe-4 text-sm text-on-surface outline-none transition focus:border-primary focus:bg-surface focus:ring-2 focus:ring-primary/30 xl:w-72"
             placeholder="Search contacts..."
           />
         </div>
@@ -533,7 +544,7 @@ export default function ContactsPage(): ReactElement {
                   <button
                     type="button"
                     onClick={openCreate}
-                    className="inline-flex h-11 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition active:scale-95"
+                    className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition active:scale-95"
                   >
                     <Plus className="h-4 w-4" />
                     Create New Contact

@@ -1,6 +1,11 @@
+import { createHash } from 'node:crypto';
+import { NexusError } from '@nexus/service-utils';
 import type { CampaignPrisma } from '../prisma.js';
 import type { Prisma } from '../../../../node_modules/.prisma/campaign-client/index.js';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
+
+// The batch writer below persists this event with createMany.
+export const OUTBOX_MUTATION_PUBLISHES = [{ topic: TOPICS.EMAILS, eventType: 'campaign.send.requested' }] as const;
 
 export type CampaignType = 'EMAIL' | 'SOCIAL' | 'EVENT' | 'WEBINAR' | 'PAID' | 'OTHER';
 export type CampaignStatus = 'DRAFT' | 'SCHEDULED' | 'RUNNING' | 'PAUSED' | 'COMPLETED' | 'ARCHIVED';
@@ -169,52 +174,64 @@ export function createCampaignsService(prisma: CampaignPrisma, producer: NexusPr
       return { campaign };
     },
 
-    // Transition to RUNNING and request delivery for each PENDING member. We
-    // publish one `campaign.send.requested` event per member on the EMAILS
-    // topic (which comm-service / notification-service already consume) plus a
-    // single `campaign.launched` summary — we never call comm-service directly.
-    async send(tenantId: string, id: string) {
-      const existing = await prisma.campaign.findFirst({ where: { tenantId, id, deletedAt: null } });
-      if (!existing) return { error: 'NOT_FOUND' as const };
-      const from = existing.status as CampaignStatus;
-      if (from !== 'RUNNING' && !TRANSITIONS[from].includes('RUNNING')) {
-        return { error: 'INVALID_TRANSITION' as const, from, to: 'RUNNING' as CampaignStatus };
-      }
-      const members = await prisma.campaignMember.findMany({
-        where: { tenantId, campaignId: id, status: 'PENDING' },
-        take: 10000,
-      });
-      const campaign =
-        from === 'RUNNING'
-          ? existing
-          : await prisma.campaign.update({
-              where: { id },
-              data: { status: 'RUNNING', startedAt: existing.startedAt ?? new Date() },
-            });
 
-      for (const m of members) {
-        await publish(TOPICS.EMAILS, 'campaign.send.requested', tenantId, {
-          campaignId: id,
-          memberId: m.id,
-          entityType: m.entityType,
-          entityId: m.entityId,
-          email: m.email,
-          subject: existing.subject,
-          fromName: existing.fromName,
-          fromEmail: existing.fromEmail,
-          contentHtml: existing.contentHtml,
-          templateId: existing.templateId,
+    // Persist one delivery intent per address in the same transaction as the
+    // state change. Retrying launch cannot generate a second send for a member.
+    async send(tenantId: string, id: string) {
+      return prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM "Campaign" WHERE id=${id} AND "tenantId"=${tenantId} FOR UPDATE`;
+        const existing = await tx.campaign.findFirst({ where: { tenantId, id, deletedAt: null } });
+        if (!existing) return { error: 'NOT_FOUND' as const };
+        const from = existing.status;
+        if (from !== 'RUNNING' && !TRANSITIONS[from].includes('RUNNING')) {
+          return { error: 'INVALID_TRANSITION' as const, from, to: 'RUNNING' as const };
+        }
+        const subject = existing.subject?.trim();
+        const contentHtml = existing.contentHtml?.trim();
+        if (existing.type !== 'EMAIL' || !subject || !contentHtml) {
+          throw new NexusError('CAMPAIGN_CONTENT_REQUIRED', 'Provide an email campaign with a subject and rendered body before sending.', 422);
+        }
+        const members = await tx.campaignMember.findMany({
+          where: { tenantId, campaignId: id, status: 'PENDING', sentAt: null },
+          orderBy: { id: 'asc' }, take: 10001,
         });
-      }
-      await publish(TOPICS.ANALYTICS, 'campaign.launched', tenantId, {
-        campaignId: id,
-        memberCount: members.length,
-        memberIds: members.map((m) => m.id),
-      });
-      await prisma.campaignEvent.create({
-        data: { tenantId, campaignId: id, type: 'launched', data: { requested: members.length } },
-      });
-      return { campaign, requested: members.length };
+        if (members.length > 10000) throw new NexusError('AUDIENCE_TOO_LARGE', 'Split this audience into campaigns of at most 10,000 members.', 422);
+        const blocked = await tx.campaignMember.findMany({
+          where: { tenantId, OR: [{ bouncedAt: { not: null } }, { unsubscribedAt: { not: null } }] },
+          select: { email: true }, distinct: ['email'],
+        });
+        const excluded = new Set(blocked.map(m => m.email.trim().toLowerCase()));
+        const rows = members.flatMap(m => {
+          const email = m.email.trim().toLowerCase();
+          if (!email || excluded.has(email)) return [];
+          excluded.add(email);
+          const deliveryId = createHash('sha256').update(JSON.stringify([tenantId,id,email])).digest('hex');
+          return [{
+            tenantId, id: deliveryId, ...OUTBOX_MUTATION_PUBLISHES[0], key: tenantId, aggregateId: id,
+            headers: { eventType: 'campaign.send.requested', tenantId, source: 'campaign-service' },
+            payload: { deliveryId, campaignId: id, memberId: m.id, entityType: m.entityType, entityId: m.entityId, email, subject, contentHtml },
+          }];
+        });
+        if (!rows.length && from !== 'RUNNING') throw new NexusError('NO_RECIPIENTS','No eligible pending recipients.',422);
+        let requested = 0;
+        for (let offset = 0; offset < rows.length; offset += 100) {
+          const batch = await tx.outboxMessage.createMany({ data: rows.slice(offset, offset + 100).map(row => ({ ...row, tenantId })), skipDuplicates: true });
+          requested += batch.count;
+        }
+        if (!requested) return { campaign: existing, requested: 0 };
+        const campaign = await tx.campaign.update({
+          where: { id, tenantId }, data: { status: 'RUNNING', startedAt: existing.startedAt ?? new Date() },
+        });
+        await tx.outboxMessage.create({ data: {
+          topic: TOPICS.ANALYTICS, tenantId, aggregateId: id,
+          eventType: 'campaign.launched', headers: { eventType: 'campaign.launched', source: 'campaign-service', tenantId },
+          payload: { campaignId: id, memberCount: requested },
+        } });
+        await tx.campaignEvent.create({
+          data: { tenantId, campaignId: id, type: 'queued', data: { requested } },
+        });
+        return { campaign, requested };
+      }, { timeout: 30000 });
     },
   };
 }

@@ -9,17 +9,19 @@
 
 import { useForecast } from '@/hooks/use-analytics';
 
-const fmt = (value: string | number) => {
+const currencyFmt = (currency: string, value: string | number) => {
   const n = typeof value === 'string' ? Number(value) : value;
+  if (!/^[A-Z]{3}$/.test(currency) || !Number.isFinite(n)) return 'Unavailable';
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
-    currency: 'USD',
+    currency,
     maximumFractionDigits: 0,
-  }).format(Number.isFinite(n) ? n : 0);
+  }).format(n);
 };
 
 export function AnalyticsForecastSection() {
   const { data, isLoading, isError } = useForecast();
+  const fmt = (value: string | number) => data?.baseCurrency ? currencyFmt(data.baseCurrency, value) : 'Unavailable';
   const forecastByMonth = Array.isArray(data?.forecastByMonth) ? data.forecastByMonth : [];
 
   return (
@@ -30,7 +32,8 @@ export function AnalyticsForecastSection() {
             Weighted pipeline (analytics service)
           </h2>
           <p className="mt-1 text-sm text-on-surface-variant">
-            Event-sourced forecast from the analytics read-model (ClickHouse projections).
+            {data?.baseCurrency ? 'Rates as of ' + data.fxAsOf?.slice(0,10) + ' · ' + data.baseCurrency : 'Rates unavailable'}
+            {data?.excludedCount ? ' · Excluded pending rates ' + data.excludedCount : ''}
           </p>
         </div>
         <span className="rounded-full bg-primary-container px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-primary">

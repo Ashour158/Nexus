@@ -8,7 +8,7 @@ export interface ContactLookup {
    * - 'unavailable'→ transport/auth error; existence is unknown (fail-open at caller)
    */
   outcome: 'found' | 'not_found' | 'unavailable';
-  contact?: { id: string; email?: string | null };
+  contact?: { id: string; accountId?: string | null; email?: string | null };
 }
 
 /**
@@ -41,10 +41,10 @@ export async function fetchContact(
     }).finally(() => clearTimeout(t));
     if (res.status === 404) return { outcome: 'not_found' };
     if (!res.ok) return { outcome: 'unavailable' };
-    const json = (await res.json()) as { data?: { id?: string; email?: string | null } };
-    const row = json.data ?? (json as { id?: string; email?: string | null });
+    const json = (await res.json()) as { data?: { id?: string; accountId?: string | null; email?: string | null } };
+    const row = json.data ?? (json as { id?: string; accountId?: string | null; email?: string | null });
     if (!row?.id) return { outcome: 'not_found' };
-    return { outcome: 'found', contact: { id: row.id, email: row.email } };
+    return { outcome: 'found', contact: { id: row.id, email: row.email, accountId: row.accountId } };
   } catch {
     return { outcome: 'unavailable' };
   }

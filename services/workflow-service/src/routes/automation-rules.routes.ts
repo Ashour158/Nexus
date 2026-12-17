@@ -1,3 +1,4 @@
+import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -28,7 +29,7 @@ const ConditionSchema = z.object({
 
 const ActionSchema = z.object({
   type: z.enum(SUPPORTED_ACTION_TYPES as [string, ...string[]]),
-  config: z.record(z.unknown()).default({}),
+  config: z.record(z.string(), z.unknown()).default({}),
 });
 
 const ScheduledActionSchema = z.object({
@@ -52,7 +53,7 @@ const RuleShape = z.object({
   // 'schedule' so the field stays required and the list view can show it.
   triggerEvent: z.string().min(1).max(100).optional(),
   triggerType: z.enum(['record_action', 'field_update', 'date_time', 'scheduled', 'schedule']).default('record_action'),
-  triggerConfig: z.record(z.unknown()).default({}),
+  triggerConfig: z.record(z.string(), z.unknown()).default({}),
   conditions: z.array(ConditionSchema).default([]),
   // date_time rules drive their behaviour off dateTriggers, not instant actions,
   // so `actions` is only required to be non-empty for the firing trigger types.
@@ -142,7 +143,7 @@ function normalizeRuleBody(body: unknown): unknown {
   return obj;
 }
 
-const UpdateRuleSchema = RuleShape.partial().superRefine(refineTriggerForModule);
+const UpdateRuleSchema = patchSchema(RuleShape).superRefine(refineTriggerForModule);
 
 const ListQuerySchema = z.object({
   module: z.string().optional(),
@@ -159,7 +160,7 @@ const RunsQuerySchema = z.object({
 
 const TestSchema = z.object({
   // A sample domain-event payload to evaluate the rule against (dry-run).
-  payload: z.record(z.unknown()).default({}),
+  payload: z.record(z.string(), z.unknown()).default({}),
 });
 
 const VersionParamSchema = z.object({
@@ -215,11 +216,11 @@ export async function registerAutomationRulesRoutes(
         module: z.string().optional(),
         triggerEvent: z.string().optional(),
         triggerType: z.string().optional(),
-        triggerConfig: z.record(z.unknown()).optional(),
-        conditions: z.array(z.record(z.unknown())).optional(),
-        actions: z.array(z.record(z.unknown())).optional(),
-        scheduledActions: z.array(z.record(z.unknown())).optional(),
-        dateTriggers: z.array(z.record(z.unknown())).optional(),
+        triggerConfig: z.record(z.string(), z.unknown()).optional(),
+        conditions: z.array(z.record(z.string(), z.unknown())).optional(),
+        actions: z.array(z.record(z.string(), z.unknown())).optional(),
+        scheduledActions: z.array(z.record(z.string(), z.unknown())).optional(),
+        dateTriggers: z.array(z.record(z.string(), z.unknown())).optional(),
       });
 
       r.post(
@@ -250,7 +251,7 @@ export async function registerAutomationRulesRoutes(
         async (request, reply) => {
           const parsed = z
             .object({
-              triggerConfig: z.record(z.unknown()).default({}),
+              triggerConfig: z.record(z.string(), z.unknown()).default({}),
               count: z.number().int().min(1).max(20).default(5),
             })
             .safeParse(request.body ?? {});

@@ -1,3 +1,4 @@
+import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
@@ -22,7 +23,7 @@ const CadenceSchema = z.object({
         subject: z.string().optional(),
         body: z.string().optional(),
         taskTitle: z.string().optional(),
-        variantB: z.record(z.unknown()).optional(),
+        variantB: z.record(z.string(), z.unknown()).optional(),
       })
     )
     .default([]),
@@ -56,7 +57,7 @@ export async function registerCadencesRoutes(
   app.patch('/api/v1/cadences/:id', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
     const { id } = Id.parse(request.params);
-    const body = CadenceSchema.partial().parse(request.body);
+    const body = patchSchema(CadenceSchema).parse(request.body);
     const data = await cadences.updateCadence(tenantId, id, body);
     if (!data) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: request.id } });
     return reply.send({ success: true, data });

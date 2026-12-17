@@ -227,12 +227,12 @@ export default function CadenceBuilderPage() {
     });
     if (!result.success) {
       const next: Record<string, string> = {};
-      result.error.errors.forEach((issue) => {
+      result.error.issues.forEach((issue) => {
         const key = String(issue.path[0] ?? 'form');
         if (!next[key]) next[key] = issue.message;
       });
       setErrors(next);
-      notify.error('Validation error', result.error.errors[0]?.message);
+      notify.error('Validation error', result.error.issues[0]?.message);
       return;
     }
     setErrors({});
@@ -262,7 +262,7 @@ export default function CadenceBuilderPage() {
 
   if (!isNew && isLoading) {
     return (
-      <main className="grid gap-4 p-4 lg:grid-cols-12">
+      <main className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <section className="space-y-2 lg:col-span-3 rounded-xl border border-outline-variant bg-surface p-3">
           <Skeleton className="h-4 w-1/2" />
           <Skeleton className="h-16" />
@@ -301,7 +301,7 @@ export default function CadenceBuilderPage() {
   }
 
   return (
-    <main className="grid gap-4 p-4 lg:grid-cols-12">
+    <main className="grid grid-cols-1 gap-4 lg:grid-cols-12">
       <section className="space-y-2 lg:col-span-3 rounded-xl border border-outline-variant bg-surface p-3">
         <h2 className="text-sm font-semibold text-on-surface">Step timeline</h2>
         {steps.map((step, idx) => (

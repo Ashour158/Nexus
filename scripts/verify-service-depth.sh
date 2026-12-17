@@ -49,7 +49,7 @@ cd "$ROOT"
 # Absolute paths: the suites run from service directories, and a relative path
 # to a hoisted package breaks the moment the working directory changes.
 PRISMA="node ${ROOT}/node_modules/.pnpm/prisma@5.22.0/node_modules/prisma/build/index.js"
-VITEST="node ${ROOT}/node_modules/.pnpm/vitest@1.6.1_@types+node@20.19.39_jsdom@24.1.0_terser@5.46.2/node_modules/vitest/vitest.mjs"
+VITEST="${ROOT}/node_modules/vitest/vitest.mjs"
 
 say() { printf '\n=== %s\n' "$*"; }
 
@@ -143,18 +143,18 @@ export NEXUS_TEST_KNOWLEDGE_DATABASE_URL="$KNOWLEDGE_URL"
 export NEXUS_TEST_CRM_DATABASE_URL="$CRM_URL"
 
 say "ticket-service: CSAT + routing"
-(cd services/ticket-service && $VITEST run)
+(cd services/ticket-service && node "$VITEST" run)
 
 say "knowledge-service: knowledge base depth"
-(cd services/knowledge-service && $VITEST run src/__tests__/kb-depth.e2e.test.ts)
+(cd services/knowledge-service && node "$VITEST" run src/__tests__/kb-depth.e2e.test.ts)
 
 say "crm-service: data enrichment"
-(cd services/crm-service && $VITEST run src/__tests__/enrichment.e2e.test.ts)
+(cd services/crm-service && node "$VITEST" run src/__tests__/enrichment.e2e.test.ts)
 
 say "service-utils: role-grant audit"
-(cd packages/service-utils && $VITEST run src/__tests__/rbac-grants.test.ts)
+(cd packages/service-utils && node "$VITEST" run src/__tests__/rbac-grants.test.ts)
 
 say "cross-service: ticket article links over HTTP"
-(cd tests/service-depth && $VITEST run)
+(cd tests/service-depth && node "$VITEST" run)
 
 say "all service-depth suites passed"

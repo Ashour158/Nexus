@@ -43,7 +43,7 @@ export default function PipelineAnalyticsPage() {
     return (
       <main className="space-y-6">
         <header>
-          <h1 className="text-2xl font-bold text-on-surface">Pipeline Analytics</h1>
+          <h1 className="text-2xl font-semibold text-on-surface">Pipeline Analytics</h1>
           <p className="text-sm text-on-surface-variant">
             Deep visibility into conversions, velocity, and forecast confidence.
           </p>
@@ -57,7 +57,7 @@ export default function PipelineAnalyticsPage() {
     return (
       <main className="space-y-6">
         <header>
-          <h1 className="text-2xl font-bold text-on-surface">Pipeline Analytics</h1>
+          <h1 className="text-2xl font-semibold text-on-surface">Pipeline Analytics</h1>
           <p className="text-sm text-on-surface-variant">
             Deep visibility into conversions, velocity, and forecast confidence.
           </p>
@@ -75,7 +75,7 @@ export default function PipelineAnalyticsPage() {
   return (
     <main className="space-y-6">
       <header>
-        <h1 className="text-2xl font-bold text-on-surface">Pipeline Analytics</h1>
+        <h1 className="text-2xl font-semibold text-on-surface">Pipeline Analytics</h1>
         <p className="text-sm text-on-surface-variant">
           Deep visibility into conversions, velocity, and forecast confidence.
         </p>

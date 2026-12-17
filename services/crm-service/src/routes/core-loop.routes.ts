@@ -16,15 +16,15 @@ import { createAccountsService } from '../services/accounts.service.js';
 const PLACEHOLDER_ACCOUNT_NAME = 'Imported contacts';
 
 const BulkContactsBodySchema = z.object({
-  contacts: z.array(z.record(z.unknown())).min(1).max(5000),
+  contacts: z.array(z.record(z.string(), z.unknown())).min(1).max(5000),
 });
 
 const BulkAccountsBodySchema = z.object({
-  accounts: z.array(z.record(z.unknown())).min(1).max(5000),
+  accounts: z.array(z.record(z.string(), z.unknown())).min(1).max(5000),
 });
 
 const DealsImportJsonSchema = z.object({
-  rows: z.array(z.record(z.unknown())).min(1).max(5000),
+  rows: z.array(z.record(z.string(), z.unknown())).min(1).max(5000),
 });
 
 interface RowError {
@@ -39,10 +39,6 @@ function str(value: unknown): string | undefined {
   }
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   return undefined;
-}
-
-function isEmail(value: string | undefined): boolean {
-  return typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
 
 function splitName(row: Record<string, unknown>): { firstName?: string; lastName?: string } {
@@ -149,19 +145,23 @@ export async function registerCoreLoopRoutes(
                 errors.push({ row: rowNumber, error: 'firstName and lastName are required' });
                 continue;
               }
+              const email = str(row.email);
+              if (email && !z.string().email().safeParse(email).success) {
+                errors.push({ row: rowNumber, error: 'A valid email address is required when supplied.' });
+                continue;
+              }
               const ownerId = str(row.ownerId) ?? jwt.sub;
               let accountId = str(row.accountId);
               if (!accountId) {
                 placeholder = placeholder ?? (await placeholderAccountId(jwt.tenantId, jwt.sub));
                 accountId = placeholder;
               }
-              const email = str(row.email);
               await contacts.createContact(jwt.tenantId, {
                 firstName,
                 lastName,
                 ownerId,
                 accountId,
-                email: isEmail(email) ? email : undefined,
+                email,
                 phone: str(row.phone),
                 mobile: str(row.mobile),
                 jobTitle: str(row.jobTitle),

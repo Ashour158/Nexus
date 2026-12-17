@@ -91,6 +91,25 @@ export function prorate(periodStart: Date, effective: Date, end: Date, fullAmoun
   return { billingPeriodDays, remainingDays, charge: storable(charge, currency) };
 }
 
+// Anchor each boundary to the original day, so Jan 31 -> Feb 28 -> Mar 31.
+// Add unrounded fractions of each calendar period before rounding the charge.
+export function recurringCharge(start: Date, effective: Date, end: Date, months: number, amount: string, currency: string) {
+  const first = dayNumber(start), from = dayNumber(effective), last = dayNumber(end);
+  check([1, 3, 12].includes(months) && first <= from && from < last, 'Effective date must lie within the billing period.');
+  let boundary = first, periods = new Money(0);
+  for (let i = 1; boundary < last; i++) {
+    const month = start.getUTCMonth() + months * i;
+    const year = start.getUTCFullYear();
+    const lastOfMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    const next = dayNumber(new Date(Date.UTC(year, month, Math.min(start.getUTCDate(), lastOfMonth))));
+    const days = Math.min(last, next) - Math.max(from, boundary);
+    if (days > 0) periods = periods.plus(new Money(days).div(next - boundary));
+    boundary = next;
+  }
+  return { billingPeriodDays: last - first, remainingDays: last - from,
+    charge: storable(periods.times(amount).toDP(precision(currency)), currency) };
+}
+
 export function uplift(base: string, percent: string, currency: string) {
   const rate = new Money(percent);
   check(rate.gte(0) && rate.lt(1000) && rate.dp() <= 4, 'Invalid annual uplift percentage.');

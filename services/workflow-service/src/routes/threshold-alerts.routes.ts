@@ -1,3 +1,4 @@
+import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -19,7 +20,7 @@ const RuleShape = z.object({
 });
 
 const CreateSchema = RuleShape;
-const UpdateSchema = RuleShape.partial();
+const UpdateSchema = patchSchema(RuleShape);
 
 const ListQuerySchema = z.object({
   module: z.string().optional(),

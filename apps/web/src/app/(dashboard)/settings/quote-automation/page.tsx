@@ -197,11 +197,11 @@ export default function QuoteAutomationPage(): JSX.Element {
   return (
     <main className="space-y-6 p-6">
       <header>
-        <h1 className="text-2xl font-bold text-on-surface">Quote Automation & Templates</h1>
+        <h1 className="text-2xl font-semibold text-on-surface">Quote Automation & Templates</h1>
         <p className="mt-1 text-sm text-on-surface-variant">Rules and templates now require complete data before they can enter the CPQ engine.</p>
       </header>
 
-      <section className="grid gap-6 xl:grid-cols-2">
+      <section className="grid grid-cols-1 gap-6 xl:grid-cols-2">
         <form onSubmit={submitRule} className="rounded-xl border border-outline-variant bg-surface p-5 shadow-sm">
           <div className="flex items-center gap-3">
             <Zap className="h-5 w-5 text-primary" />
@@ -269,7 +269,7 @@ export default function QuoteAutomationPage(): JSX.Element {
         </form>
       </section>
 
-      <section className="grid gap-6 xl:grid-cols-2">
+      <section className="grid grid-cols-1 gap-6 xl:grid-cols-2">
         <ListPanel icon={GitBranch} title="Automation rules">
           {(rules.data ?? []).map((rule) => (
             <div key={rule.id} className="rounded-lg border border-outline-variant bg-surface-container-low p-3 text-sm">
@@ -302,16 +302,16 @@ export default function QuoteAutomationPage(): JSX.Element {
         .input {
           width: 100%;
           border-radius: 0.5rem;
-          border: 1px solid rgb(203 213 225);
-          background: white;
+          border: 1px solid var(--border-color);
+          background: var(--bg-primary);
           padding: 0.55rem 0.75rem;
           font-size: 0.875rem;
-          color: rgb(15 23 42);
+          color: var(--text-primary);
           outline: none;
         }
         .input:focus {
-          border-color: rgb(59 130 246);
-          box-shadow: 0 0 0 3px rgb(219 234 254);
+          border-color: var(--accent);
+          box-shadow: 0 0 0 3px var(--accent-light);
         }
       `}</style>
     </main>

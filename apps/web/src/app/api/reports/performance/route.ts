@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { DEV_PREVIEW_ENABLED, getDevPreviewState } from '@/lib/server/dev-preview-data';
 
-const R = process.env.REPORTING_SERVICE_URL;
+const R = process.env.REPORTING_SERVICE_URL?.replace(/\/api\/v1\/?$/, '');
 
 function previewPerformanceReport() {
   const state = getDevPreviewState();
@@ -22,6 +22,7 @@ function previewPerformanceReport() {
       customerSubtitle: String(deal.name),
       ownerName,
       ownerAvatar: null,
+      ownerId: deal.ownerId, currency: deal.currency,
       dealValue: Number(deal.amount) || 0,
       status,
     };
@@ -86,12 +87,15 @@ export async function GET(req: NextRequest) {
     );
   }
 
+  const authorization = req.headers.get('authorization');
+  if (!authorization) return NextResponse.json({ error: 'Sign in to view reports' }, { status: 401 });
+  const tenant = req.headers.get('x-tenant-id');
   const qs = req.nextUrl.searchParams.toString();
   try {
     const res = await fetch(`${R}/api/v1/reports/performance${qs ? `?${qs}` : ''}`, {
       headers: {
-        'x-tenant-id': req.headers.get('x-tenant-id') ?? 'default',
-        authorization: req.headers.get('authorization') ?? '',
+        ...(tenant ? { 'x-tenant-id': tenant } : {}),
+        authorization,
       },
       cache: 'no-store',
     });

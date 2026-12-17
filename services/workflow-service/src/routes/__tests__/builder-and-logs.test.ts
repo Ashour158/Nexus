@@ -100,7 +100,7 @@ let currentUser: { sub: string; tenantId: string; permissions: string[]; roles: 
 
 beforeAll(async () => {
   app = Fastify({ logger: false });
-  app.decorateRequest('user', null);
+  app.decorateRequest('user', null, []);
   app.addHook('preValidation', async (request) => {
     (request as unknown as { user: typeof currentUser }).user = currentUser;
   });

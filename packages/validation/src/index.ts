@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import { patchSchema } from './patch.js';
+
+export { patchSchema };
 
 // ─── Common — Section 33 ──────────────────────────────────────────────────────
 
@@ -67,7 +70,7 @@ export const CreateApiKeySchema = z.object({
 
 export const PatchTenantSchema = z.object({
   name: z.string().min(1).max(200).optional(),
-  settings: z.record(z.unknown()).optional(),
+  settings: z.record(z.string(), z.unknown()).optional(),
 });
 
 /** Query string for GET /users — Section 33-style list filters + pagination. */
@@ -99,18 +102,18 @@ export const CreateDealSchema = z.object({
   source: z.string().optional(),
   campaignId: z.string().cuid().optional(),
   contactIds: z.array(z.string().cuid()).default([]),
-  customFields: z.record(z.unknown()).default({}),
+  customFields: z.record(z.string(), z.unknown()).default({}),
   tags: z.array(z.string()).default([]),
 });
 
-export const UpdateDealSchema = CreateDealSchema.partial().extend({
+export const UpdateDealSchema = patchSchema(CreateDealSchema).extend({
   status: z.enum(['OPEN', 'WON', 'LOST', 'DORMANT']).optional(),
   lostReason: z.string().optional(),
   closeReason: z.string().max(500).optional(),
   forecastCategory: z
     .enum(['PIPELINE', 'BEST_CASE', 'COMMIT', 'CLOSED', 'OMITTED'])
     .optional(),
-  meddicicData: z.record(z.unknown()).optional(),
+  meddicicData: z.record(z.string(), z.unknown()).optional(),
   // ─── Renewal / recurring-revenue fields (additive; all optional) ───────────
   contractEndDate: z.string().datetime().nullable().optional(),
   renewalProbability: z.number().int().min(0).max(100).nullable().optional(),
@@ -240,11 +243,11 @@ export const CreateAccountSchema = z.object({
   shippingLongitude: z.number().min(-180).max(180).optional(),
   shippingInstructions: z.string().max(1000).optional(),
   sameAsBilling: z.boolean().optional(),
-  customFields: z.record(z.unknown()).default({}),
+  customFields: z.record(z.string(), z.unknown()).default({}),
   tags: z.array(z.string()).default([]),
 });
 
-export const UpdateAccountSchema = CreateAccountSchema.partial();
+export const UpdateAccountSchema = patchSchema(CreateAccountSchema);
 
 export const AccountListQuerySchema = PaginationSchema.extend({
   ownerId: z.string().cuid().optional(),
@@ -303,11 +306,11 @@ export const CreateContactSchema = z.object({
   doNotCall: z.boolean().optional(),
   gdprConsent: z.boolean().optional(),
   code: z.string().max(100).optional(),
-  customFields: z.record(z.unknown()).default({}),
+  customFields: z.record(z.string(), z.unknown()).default({}),
   tags: z.array(z.string()).default([]),
 });
 
-export const UpdateContactSchema = CreateContactSchema.partial().extend({
+export const UpdateContactSchema = patchSchema(CreateContactSchema).extend({
   isActive: z.boolean().optional(),
 });
 
@@ -370,13 +373,13 @@ export const CreateLeadSchema = z.object({
   utmCampaign: z.string().max(100).optional(),
   utmContent: z.string().max(100).optional(),
   utmTerm: z.string().max(100).optional(),
-  customFields: z.record(z.unknown()).default({}),
+  customFields: z.record(z.string(), z.unknown()).default({}),
   tags: z.array(z.string()).default([]),
   doNotContact: z.boolean().optional(),
   gdprConsent: z.boolean().optional(),
 });
 
-export const UpdateLeadSchema = CreateLeadSchema.partial().extend({
+export const UpdateLeadSchema = patchSchema(CreateLeadSchema).extend({
   status: LeadStatusEnum.optional(),
   score: z.number().int().min(0).max(100).optional(),
 });
@@ -425,7 +428,7 @@ export const CreateStageSchema = StageBodySchema.superRefine((v, ctx) => {
 });
 
 /** Update — all fields optional; callers may send `position` as alias for `order`. */
-export const UpdateStageSchema = StageBodySchema.partial();
+export const UpdateStageSchema = patchSchema(StageBodySchema);
 
 export const CreatePipelineSchema = z.object({
   name: z.string().min(1).max(100),
@@ -435,10 +438,10 @@ export const CreatePipelineSchema = z.object({
   isActive: z.boolean().default(true),
   description: z.string().max(2000).optional(),
   ownedBy: z.string().max(120).optional(),
-  stages: z.array(CreateStageSchema).min(1).default([]),
+  stages: z.array(CreateStageSchema).min(1),
 });
 
-export const UpdatePipelineSchema = CreatePipelineSchema.partial().omit({
+export const UpdatePipelineSchema = patchSchema(CreatePipelineSchema).omit({
   stages: true,
 });
 
@@ -470,7 +473,7 @@ export const CreateProductSchema = z.object({
   taxable: z.boolean().default(true),
   taxCode: z.string().max(50).optional(),
   isActive: z.boolean().default(true),
-  pricingRules: z.array(z.record(z.unknown())).default([]),
+  pricingRules: z.array(z.record(z.string(), z.unknown())).default([]),
   priceTiers: z
     .array(
       z.object({
@@ -481,10 +484,10 @@ export const CreateProductSchema = z.object({
       })
     )
     .default([]),
-  customFields: z.record(z.unknown()).default({}),
+  customFields: z.record(z.string(), z.unknown()).default({}),
 });
 
-export const UpdateProductSchema = CreateProductSchema.partial();
+export const UpdateProductSchema = patchSchema(CreateProductSchema);
 
 export const ProductListQuerySchema = PaginationSchema.extend({
   type: ProductTypeEnum.optional(),
@@ -533,7 +536,7 @@ export const CreateInvoiceSchema = z.object({
   dueDate: z.string().datetime().optional(),
   lineItems: z.array(InvoiceLineItemSchema).min(1),
   notes: z.string().max(2000).optional(),
-  customFields: z.record(z.unknown()).default({}),
+  customFields: z.record(z.string(), z.unknown()).default({}),
 });
 
 export const UpdateInvoiceSchema = z.object({
@@ -541,7 +544,7 @@ export const UpdateInvoiceSchema = z.object({
   dueDate: z.string().datetime().optional(),
   notes: z.string().max(2000).optional(),
   lineItems: z.array(InvoiceLineItemSchema).optional(),
-  customFields: z.record(z.unknown()).optional(),
+  customFields: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const RecordPaymentSchema = z.object({
@@ -586,16 +589,16 @@ export const CreateContractSchema = z.object({
   totalValue: z.number().min(0),
   terms: z.string().max(10000).optional(),
   lineItems: z.array(InvoiceLineItemSchema).default([]),
-  customFields: z.record(z.unknown()).default({}),
+  customFields: z.record(z.string(), z.unknown()).default({}),
 });
 
-export const UpdateContractSchema = CreateContractSchema.partial().extend({
+export const UpdateContractSchema = patchSchema(CreateContractSchema).extend({
   status: ContractStatusEnum.optional(),
 });
 
 export const SignContractSchema = z.object({
   signedById: z.string().cuid(),
-  signatureData: z.record(z.unknown()).optional(),
+  signatureData: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const ContractListQuerySchema = PaginationSchema.extend({
@@ -747,7 +750,7 @@ export const CreateActivitySchema = z
     entityType: TimelineEntityTypeEnum.optional(),
     entityId: z.string().min(1).max(64).optional(),
     ...ActivitySchedulingFields,
-    customFields: z.record(z.unknown()).default({}),
+    customFields: z.record(z.string(), z.unknown()).default({}),
   })
   .refine((v) => (v.entityType ? Boolean(v.entityId) : true), {
     message: 'entityId is required when entityType is set',
@@ -783,7 +786,7 @@ export const UpdateActivitySchema = z.object({
   recurrence: z.string().max(1000).nullable().optional(),
   attendees: z.array(z.string().max(320)).max(500).optional(),
   reminderMinutes: z.number().int().min(0).max(43_200).nullable().optional(),
-  customFields: z.record(z.unknown()).optional(),
+  customFields: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const CompleteActivitySchema = z.object({
@@ -923,7 +926,7 @@ export const DiscountRequestPayloadSchema = z.object({
   businessImpact: z.string().max(2000).optional(),
   competitorName: z.string().max(200).optional(),
   expiresAt: z.string().datetime().optional(),
-  customFields: z.record(z.unknown()).default({}),
+  customFields: z.record(z.string(), z.unknown()).default({}),
 });
 
 export const CreateDiscountRequestSchema = DiscountRequestPayloadSchema.extend({
@@ -949,6 +952,8 @@ export const QuoteLineItemSchema = z.object({
 });
 
 export const CreateQuoteSchema = z.object({
+  legalEntityId: z.string().min(1).optional(),
+  priceBookId: z.string().min(1).optional(),
   rfqId: z.string().cuid().optional(),
   dealId: z.string().cuid(),
   ownerId: z.string().cuid(),
@@ -977,15 +982,16 @@ export const CreateQuoteSchema = z.object({
       })
     )
     .min(1),
-  customFields: z.record(z.unknown()).default({}),
+  customFields: z.record(z.string(), z.unknown()).default({}),
 });
 
 export const UpdateQuoteSchema = z.object({
+  contactId: z.string().cuid().optional(),
   name: z.string().min(1).max(200).optional(),
   validUntil: z.string().datetime().nullable().optional(),
   terms: z.string().max(10_000).optional(),
   notes: z.string().max(5000).optional(),
-  customFields: z.record(z.unknown()).optional(),
+  customFields: z.record(z.string(), z.unknown()).optional(),
   /** When set together with threshold breach, PATCH may respond with HTTP 202 and `requiresApproval`. */
   discountAmount: z.number().min(0).optional(),
   subtotal: z.number().min(0).optional(),
@@ -1070,11 +1076,11 @@ export const CreateCompanySchema = z.object({
   zipCode: z.string().max(20).optional(),
   linkedInUrl: z.string().url().optional(),
   description: z.string().max(2000).optional(),
-  customFields: z.record(z.unknown()).default({}),
+  customFields: z.record(z.string(), z.unknown()).default({}),
   tags: z.array(z.string()).default([]),
 });
 
-export const UpdateCompanySchema = CreateCompanySchema.partial().extend({
+export const UpdateCompanySchema = patchSchema(CreateCompanySchema).extend({
   isActive: z.boolean().optional(),
 });
 
@@ -1132,7 +1138,7 @@ export const RollupConfigSchema = z.object({
   // Lookup field on the child that links back to the parent record.
   linkField: z.string().min(1).max(120),
   // Optional simple equality filter applied to child rows before aggregating.
-  filter: z.record(z.unknown()).optional(),
+  filter: z.record(z.string(), z.unknown()).optional(),
 });
 export type RollupConfigInput = z.infer<typeof RollupConfigSchema>;
 
@@ -1182,7 +1188,7 @@ export const CreateCustomFieldSchema = z.object({
   name: z.string().min(1).max(100),
   apiKey: z.string().min(1).max(100),
   fieldType: z.string().min(1).max(40),
-  options: z.array(z.record(z.unknown())).default([]),
+  options: z.array(z.record(z.string(), z.unknown())).default([]),
   required: z.boolean().default(false),
   showOnCard: z.boolean().default(false),
   position: z.number().int().min(0).default(0),
@@ -1192,7 +1198,7 @@ export const CreateCustomFieldSchema = z.object({
   globalSetId: z.string().min(1).nullish(),
 });
 
-export const UpdateCustomFieldSchema = CreateCustomFieldSchema.partial().omit({ tenantId: true, entityType: true });
+export const UpdateCustomFieldSchema = patchSchema(CreateCustomFieldSchema).omit({ tenantId: true, entityType: true });
 
 export type CreateCustomFieldInput = z.infer<typeof CreateCustomFieldSchema>;
 export type UpdateCustomFieldInput = z.infer<typeof UpdateCustomFieldSchema>;
@@ -1200,7 +1206,7 @@ export type UpdateCustomFieldInput = z.infer<typeof UpdateCustomFieldSchema>;
 /** Body for POST /custom-fields/:id/rollup/recompute — supply the child rows
  *  (or pre-extracted numeric values) the aggregate is computed from. */
 export const RollupRecomputeSchema = z.object({
-  rows: z.array(z.record(z.unknown())).optional(),
+  rows: z.array(z.record(z.string(), z.unknown())).optional(),
   values: z.array(z.number()).optional(),
 });
 export type RollupRecomputeInput = z.infer<typeof RollupRecomputeSchema>;
@@ -1221,7 +1227,7 @@ export const CreateGlobalPicklistSetSchema = z.object({
   options: z.array(GlobalPicklistOptionSchema).default([]),
   isActive: z.boolean().optional(),
 });
-export const UpdateGlobalPicklistSetSchema = CreateGlobalPicklistSetSchema.partial();
+export const UpdateGlobalPicklistSetSchema = patchSchema(CreateGlobalPicklistSetSchema);
 
 export type CreateGlobalPicklistSetInput = z.infer<typeof CreateGlobalPicklistSetSchema>;
 export type UpdateGlobalPicklistSetInput = z.infer<typeof UpdateGlobalPicklistSetSchema>;
@@ -1292,10 +1298,10 @@ export const CreateCodingRuleSchema = z.object({
   effectiveFrom: z.string().datetime().optional().transform((v) => v ? new Date(v) : null),
 });
 
-export const UpdateCodingRuleSchema = CreateCodingRuleSchema.partial().omit({ tenantId: true, entityType: true });
+export const UpdateCodingRuleSchema = patchSchema(CreateCodingRuleSchema).omit({ tenantId: true, entityType: true });
 
 export const PreviewCodingRuleSchema = z.object({
-  sampleInputs: z.record(z.unknown()).default({}),
+  sampleInputs: z.record(z.string(), z.unknown()).default({}),
 });
 
 export const AllocateCodeSchema = z.object({
@@ -1331,10 +1337,10 @@ export const CreateDocumentTemplateSchema = z.object({
   orientation: z.enum(['PORTRAIT', 'LANDSCAPE']).default('PORTRAIT'),
 });
 
-export const UpdateDocumentTemplateSchema = CreateDocumentTemplateSchema.partial().omit({ tenantId: true, module: true });
+export const UpdateDocumentTemplateSchema = patchSchema(CreateDocumentTemplateSchema).omit({ tenantId: true, module: true });
 
 export const RenderTemplateSchema = z.object({
-  data: z.record(z.unknown()).default({}),
+  data: z.record(z.string(), z.unknown()).default({}),
 });
 
 export type CreateDocumentTemplateInput = z.infer<typeof CreateDocumentTemplateSchema>;
@@ -1345,14 +1351,14 @@ export type RenderTemplateInput = z.infer<typeof RenderTemplateSchema>;
 
 export const ImportPreviewSchema = z.object({
   fileBase64: z.string().min(1),
-  fieldMap: z.record(z.string()).default({}),
+  fieldMap: z.record(z.string(), z.string()).default({}),
   duplicateStrategy: z.enum(['SKIP', 'UPDATE', 'CREATE', 'MERGE']).default('SKIP'),
   previewLimit: z.number().int().min(1).max(100).default(10),
 });
 
 export const ImportRunSchema = z.object({
   fileBase64: z.string().min(1),
-  fieldMap: z.record(z.string()).default({}),
+  fieldMap: z.record(z.string(), z.string()).default({}),
   duplicateStrategy: z.enum(['SKIP', 'UPDATE', 'CREATE', 'MERGE']).default('SKIP'),
 });
 
@@ -1360,7 +1366,7 @@ export const ExportRequestSchema = z.object({
   format: z.enum(['CSV', 'XLSX']).default('CSV'),
   columns: z.array(z.string()).optional(),
   selectedIds: z.array(z.string().cuid()).optional(),
-  filters: z.record(z.unknown()).optional(),
+  filters: z.record(z.string(), z.unknown()).optional(),
 });
 
 export type ImportPreviewInput = z.infer<typeof ImportPreviewSchema>;

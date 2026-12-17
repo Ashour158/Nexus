@@ -23,6 +23,7 @@ import {
   CRMTableShell,
   CRMToolbar,
 } from '@/components/ui/crm';
+import { summarizeSales } from '@/lib/sales-report';
 import { formatCurrency, formatDate } from '@/lib/format';
 import Link from 'next/link';
 import { useAuthStore } from '@/stores/auth.store';
@@ -35,7 +36,10 @@ interface PerformanceRow {
   customer: string;
   customerSubtitle: string;
   ownerName: string;
-  dealValue: number;
+  dealValue: number | null;
+  currency: string;
+  ownerId: string;
+  probability?: number;
   status: DealStatus;
 }
 
@@ -129,6 +133,10 @@ export default function AnalyticsPage(): ReactElement {
     });
   }, [data?.performance, search, dateRange, user, status]);
 
+  const totals = summarizeSales(rows);
+  const price = (key: 'won' | 'open' | 'weighted') => totals.map(group => formatCurrency(group[key], group.currency)).join(' · ') || '—';
+  const won = rows.filter(r => r.status === 'CLOSED WON').length;
+  const decided = rows.filter(r => r.status === 'CLOSED WON' || r.status === 'CLOSED LOST').length;
   const pages = Math.max(1, Math.ceil(rows.length / 10));
   const current = Math.min(page, pages);
   const previous = () => setPage(current - 1);
@@ -142,8 +150,8 @@ export default function AnalyticsPage(): ReactElement {
     }
   }
   function exportRows() {
-    const csv = [['Date', 'Customer', 'Details', 'Owner', 'Value', 'Status'],
-      ...rows.map((r) => [r.date, r.customer, r.customerSubtitle, r.ownerName, r.dealValue, r.status])]
+    const csv = [['Date', 'Customer', 'Details', 'Owner', 'Value', 'Currency', 'Status'],
+      ...rows.map((r) => [r.date, r.customer, r.customerSubtitle, r.ownerName, r.dealValue, r.currency, r.status])]
       .map((fields) => fields.map((field) => {
         const raw = String(field ?? '');
         const safe = typeof field === 'string' && /^\s*[=+@-]/.test(raw) ? "'" + raw : raw;
@@ -197,17 +205,17 @@ export default function AnalyticsPage(): ReactElement {
           // deleting information. This is exactly the "leave it bespoke rather
           // than force a bad fit" case.
           <CRMMetricGrid>
-            <SparkMetric label="Won Revenue" value={metricCurrency(data.wonAmount)} tone="blue" sparkline={data.kpis?.revenueSparkline ?? []} />
-            <SparkMetric label="Win Rate" value={`${finite(data.winRatePct).toFixed(1)}%`} tone="emerald" sparkline={data.kpis?.conversionSparkline ?? []} />
-            <SparkMetric label="Open Pipeline" value={metricCurrency(data.pipelineValue)} tone="amber" sparkline={data.kpis?.activeDealsSparkline ?? []} />
-            <SparkMetric label="Weighted Pipeline" value={metricCurrency(data.weightedPipeline)} tone="indigo" sparkline={data.kpis?.avgDealSizeSparkline ?? []} />
+            <SparkMetric label="Won Revenue" value={price('won')} tone="blue" sparkline={data.kpis?.revenueSparkline ?? []} />
+            <SparkMetric label="Win Rate" value={`${(decided ? 100 * won / decided : 0).toFixed(1)}%`} tone="emerald" sparkline={data.kpis?.conversionSparkline ?? []} />
+            <SparkMetric label="Open Pipeline" value={price('open')} tone="amber" sparkline={data.kpis?.activeDealsSparkline ?? []} />
+            <SparkMetric label="Weighted Pipeline" value={price('weighted')} tone="indigo" sparkline={data.kpis?.avgDealSizeSparkline ?? []} />
           </CRMMetricGrid>
         }
       />
       {notice && <p role="status">{notice}</p>}
       <CRMToolbar>
         <div className="flex flex-wrap items-end gap-3">
-          <SelectControl label="Transactions updated" value={dateRange}
+          <SelectControl label="Close date" value={dateRange}
             onChange={(v) => { setDateRange(v); setPage(1); }}
             options={[[ 'all', 'All dates' ], ['30', 'Last 30 Days'], ['90', 'Last 90 Days']]} />
           <SelectControl label="Owner" value={user} onChange={(v) => { setUser(v); setPage(1); }} options={[
@@ -249,7 +257,7 @@ export default function AnalyticsPage(): ReactElement {
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
               <input
                 value={search}
-                onChange={(event) => { setSearch(event.target.value); setPage(1); }}
+                aria-label="Search performance" onChange={(event) => { setSearch(event.target.value); setPage(1); }}
                 className="h-10 w-full rounded-lg border border-outline-variant bg-surface-container-high pl-9 pr-3 text-sm outline-none focus:border-primary/40 focus:bg-surface focus:ring-2 focus:ring-primary/30 sm:w-64"
                 placeholder="Search performance..."
               />
@@ -301,7 +309,7 @@ export default function AnalyticsPage(): ReactElement {
                       <span className="text-sm text-on-surface-variant">{row.ownerName}</span>
                     </div>
                   </td>
-                  <td className="p-4 text-sm font-bold text-on-surface">{formatCurrency(row.dealValue)}</td>
+                  <td className="p-4 text-sm font-bold text-on-surface">{row.currency && row.dealValue != null ? formatCurrency(row.dealValue, row.currency) : '—'}</td>
                   <td className="p-4">
                     <span className={cn('rounded px-2 py-1 text-[10px] font-bold uppercase tracking-tight', STATUS_STYLES[row.status])}>
                       {row.status}
@@ -461,12 +469,4 @@ function TableHead({ children, className }: { children: React.ReactNode; classNa
 function initials(value: string): string {
   const parts = value.split(/\s+/).filter(Boolean);
   return `${parts[0]?.[0] ?? ''}${parts[1]?.[0] ?? parts[0]?.[1] ?? ''}`.toUpperCase() || 'NX';
-}
-
-function finite(value: number | null | undefined): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
-}
-
-function metricCurrency(value: number | null | undefined): string {
-  return value == null ? 'Not available' : formatCurrency(finite(value));
 }

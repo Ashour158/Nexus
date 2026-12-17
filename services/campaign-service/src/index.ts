@@ -72,17 +72,18 @@ registerHealthRoutes(app, 'campaign-service', [() => checkDatabase(getPingClient
 app.setErrorHandler(globalErrorHandler);
 
 await producer.connect().catch(() => undefined);
-await consumer.subscribe([TOPICS.EMAILS, TOPICS.DEALS]).catch(() => undefined);
+await consumer.subscribe([TOPICS.EMAILS, TOPICS.DEALS], true);
+
+consumer.on('campaign.delivery.recorded', tenantBound('campaign.delivery.recorded', event =>
+  engagement.handleReceipt(event as never)));
 
 // Inbound email engagement → CampaignMember status + timestamps.
 for (const t of ['email.sent', 'email.opened', 'email.clicked'] as const) {
   consumer.on(t, tenantBound(t, (event) => engagement.handleEmailEvent(t, event as any)));
 }
 // Deal attribution → mark member CONVERTED + stamp convertedDealId.
-for (const t of ['deal.created', 'deal.won', 'deal.updated'] as const) {
-  consumer.on(t, tenantBound(t, (event) => engagement.handleDealEvent(t, event as any)));
-}
-await consumer.start().catch(() => undefined);
+consumer.on('deal.won', tenantBound('deal.won', event => engagement.handleDealEvent('deal.won', event as never)));
+await consumer.start();
 
 app.addHook('onClose', async () => {
   try { await producer.disconnect(); } catch { /* ignore */ }

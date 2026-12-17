@@ -99,6 +99,7 @@ model MetricCounter {
 /// is matched against the active plan for its tenant; the highest-priority
 /// scoped+tiered rule that applies determines the commission rate.
 model CommissionPlan {
+  settlementPercent Int             @default(100)
   id            String           @id @default(cuid())
   tenantId      String
   name          String
@@ -145,6 +146,12 @@ model CommissionRule {
 /// deal is split across multiple reps (revenue/overlay splits). For a plain
 /// single-owner deal this collapses to exactly one statement per (tenant, deal).
 model CommissionStatement {
+  basis             CommissionBasis?
+  holdReason        String?
+  bookedAmount      Decimal?                  @db.Decimal(18, 2)
+  settlementPercent Int?
+  adjustmentDue     Decimal                   @default(0) @db.Decimal(18, 2)
+  evidence          Json?
   id               String                    @id @default(cuid())
   tenantId         String
   ownerId          String
@@ -176,6 +183,7 @@ model CommissionStatement {
 }
 
 enum CommissionBasis {
+  CASH
   REVENUE
   MARGIN
 }

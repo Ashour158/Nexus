@@ -44,7 +44,7 @@ async function fixture() {
   };
   transaction.$transaction = (callback: (tx: object) => unknown) => callback(transaction);
   const app = Fastify();
-  app.decorateRequest('user', null);
+  app.decorateRequest('user', null, []);
   app.addHook('preHandler', async request => {
     (request as unknown as { user: object }).user = {
       sub: 'owner', tenantId, permissions: request.headers['x-low'] ? [] : ['integrations:*'],

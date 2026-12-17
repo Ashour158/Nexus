@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { EngineContext } from '@nexus/domain-core';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { BusinessRuleError, PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
 import type { NexusProducer } from '@nexus/kafka';
 import type { FinancePrisma } from '../prisma.js';
 import { CpqPricingEngine } from '../cpq/pricing-engine.js';
@@ -64,6 +64,32 @@ export async function registerQuoteDocumentRoutes(
 
   await app.register(
     async (r) => {
+      r.get('/quotes/:id/actions', { preHandler: requirePermission(PERMISSIONS.QUOTES.READ) }, async (request, reply) => {
+        const { id } = QuoteIdParamsSchema.parse(request.params);
+        const { sub: actorId, tenantId } = request.user as JwtPayload;
+        const quote = await prisma.quote.findFirstOrThrow({ where: { id, tenantId } });
+        const envelope = await prisma.quoteESignEnvelope.findFirst({
+          where: { tenantId, quoteId: id, status: { in: ['SENT','VIEWED'] } }, select: { id: true },
+        });
+        const actions = ['SUBMIT_FOR_APPROVAL', 'SEND_TO_CUSTOMER', 'REQUEST_SIGNATURE', 'CONVERT_TO_ORDER'];
+        const blocked: Record<string, string> = {};
+        for (const action of actions) {
+          if (envelope && ['REQUEST_SIGNATURE', 'CONVERT_TO_ORDER'].includes(action)) {
+            blocked[action] = 'Complete or void the pending signature request first.';
+            continue;
+          }
+          try {
+            await commercial.transitionCpqEntity({ tenantId, actorId, entity: 'quote', entityId: id, action, payload: { now: new Date() } });
+          } catch (error) {
+            if (!(error instanceof BusinessRuleError)) throw error;
+            blocked[action] = error.message;
+          }
+        }
+        return reply.send({ success: true, data: {
+          version: quote.version, allowed: actions.filter(a => !blocked[a]), blocked, signaturePending: Boolean(envelope),
+        } });
+      });
+
       r.get(
         '/quotes/:id/revisions',
         { preHandler: requirePermission(PERMISSIONS.QUOTES.READ) },

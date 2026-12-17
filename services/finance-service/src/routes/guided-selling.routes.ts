@@ -30,7 +30,7 @@ const UpdateQuestionSchema = QuestionSchema.omit({ flowId: true })
 const RuleSchema = z.object({
   flowId: z.string().min(1),
   name: z.string().min(1),
-  conditions: z.record(z.unknown()).optional(),
+  conditions: z.record(z.string(), z.unknown()).optional(),
   recommendedProductIds: z.array(z.string().min(1)).optional(),
   recommendedOptionIds: z.array(z.string().min(1)).optional(),
   weight: z.number().int().optional(),
@@ -41,7 +41,7 @@ const UpdateRuleSchema = RuleSchema.omit({ flowId: true })
   .refine((v) => Object.keys(v).length > 0, { message: 'At least one field is required' });
 
 const RecommendSchema = z.object({
-  answers: z.record(z.unknown()).default({}),
+  answers: z.record(z.string(), z.unknown()).default({}),
 });
 
 export async function registerGuidedSellingRoutes(

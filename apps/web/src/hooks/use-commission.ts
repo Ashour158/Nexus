@@ -10,7 +10,7 @@ import { notify } from '@/lib/toast';
  * plan/rule/statement engine that computes commission from `deal.won`.
  */
 
-export type CommissionBasis = 'REVENUE' | 'MARGIN';
+export type CommissionBasis = 'REVENUE' | 'MARGIN' | 'CASH';
 export type CommissionStatementStatus = 'PENDING' | 'APPROVED' | 'PAID';
 
 export interface CommissionRule {
@@ -43,6 +43,9 @@ export interface CommissionPlan {
 }
 
 export interface CommissionStatement {
+  holdReason?: string | null;
+  adjustmentDue?: string;
+  basis?: CommissionBasis;
   id: string;
   tenantId: string;
   ownerId: string;
@@ -73,6 +76,7 @@ export interface CreateRuleInput {
 }
 
 export interface CreatePlanInput {
+  settlementPercent?: number;
   name: string;
   description?: string;
   isActive?: boolean;
@@ -202,5 +206,17 @@ export function usePayStatement() {
       notify.success('Statement marked paid');
     },
     onError: (err) => notify.error('Failed to pay statement', err.message),
+  });
+}
+
+export function useRefreshStatement() {
+  const qc = useQueryClient();
+  return useMutation<CommissionStatement, Error, string>({
+    mutationFn: (id) => apiClients.incentive.post<CommissionStatement>(`/commission/statements/${id}/reconcile`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: [...commissionKeys.all, 'statements'] });
+      notify.success('Reconciliation complete');
+    },
+    onError: (err) => notify.error('Failed to reconcile statement', err.message),
   });
 }

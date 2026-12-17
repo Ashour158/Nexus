@@ -15,7 +15,7 @@ const mockRedis = {
 };
 
 vi.mock('ioredis', () => ({
-  Redis: vi.fn(() => mockRedis),
+  Redis: vi.fn(function () { return mockRedis; }),
 }));
 
 describe('CacheLayer', () => {

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
-import { inPortalScope, requirePortalSession } from '../lib/portal-session-guard.js';
+import { inPortalScope, requirePortalSession, readPortalSession } from '../lib/portal-session-guard.js';
 import type { createPortalAccountService } from '../services/portal-account.service.js';
 
 /**
@@ -23,6 +23,14 @@ export async function registerPortalAccountRoutes(
   app: FastifyInstance,
   account: ReturnType<typeof createPortalAccountService>
 ): Promise<void> {
+  // Enforce revocation for every portal session, including self-service routes.
+  app.addHook('preHandler', async (request, reply) => {
+    if (!request.url.startsWith('/portal/')) return;
+    const session = readPortalSession(request);
+    if (!session) return;
+    const current = await inPortalScope(session, () => account.me(session));
+    if (!current) return reply.code(401).send({ success: false, error: { code: 'REVOKED', message: 'Portal access has ended.' } });
+  });
   // ── Public: portal-user auth ──────────────────────────────────────────────
   app.post('/portal/auth/login', async (request, reply) => {
     const body = z.object({ email: z.string().email(), password: z.string().min(1) }).parse(request.body);
@@ -50,11 +58,10 @@ export async function registerPortalAccountRoutes(
 
   // Invite acceptance is performed by the (as-yet unauthenticated) external
   // invitee, so it lives on the PUBLIC `/portal/` prefix and is gated by the
-  // single-use invite token itself rather than a session/JWT. It marks the user
-  // ACTIVE; setting an actual credential remains a documented out-of-scope hook.
+  // single-use invite token itself rather than a session/JWT. The customer sets their own password.
   app.post('/portal/invite/accept', async (request, reply) => {
-    const body = z.object({ inviteToken: z.string().min(1) }).parse(request.body);
-    const result = await account.acceptInvite(body.inviteToken);
+    const body = z.object({ inviteToken: z.string().regex(/^[a-f0-9]{48}$/), password: z.string().min(12).max(256) }).parse(request.body);
+    const result = await account.acceptInvite(body.inviteToken, body.password);
     if (!result.ok) {
       const status = result.code === 'NOT_FOUND' ? 404 : 409;
       return reply.code(status).send({ success: false, error: { code: result.code, message: result.message, requestId: request.id } });

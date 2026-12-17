@@ -23,6 +23,18 @@ describe('Data import proxy', () => {
     expect(JSON.parse(fetch.mock.calls[0][1].body).fieldMap).toEqual({ Company: 'name' });
   });
 
+  it('requires contact uploads from legacy forms to use the same durable CRM job', async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({data:{id:'job'}},{status:202}));
+    vi.stubGlobal('fetch', fetch);
+    const form = new FormData();
+    form.append('module','contacts');
+    form.append('mapping',JSON.stringify({First:'firstName',Last:'lastName',Account:'accountId'}));
+    form.append('file',new Blob(['First,Last,Account\nAda,Sales,account']), 'contacts.csv');
+    const response = await POST(new NextRequest('http://local.test/api/data/imports',{method:'POST',body:form}));
+    expect(await response.json()).toMatchObject({jobId:'job'});
+    expect(fetch.mock.calls[0][0]).toMatch(/\/import\/crm\/contacts$/);
+  });
+
   it('preserves legacy module forms and bulk response counts', async () => {
     const fetch = vi.fn().mockResolvedValue(Response.json({ success: true, count: 1, errors: [] }));
     vi.stubGlobal('fetch', fetch);

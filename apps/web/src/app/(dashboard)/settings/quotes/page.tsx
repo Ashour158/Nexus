@@ -95,7 +95,7 @@ export default function QuoteSettingsPage() {
   return (
     <main className="space-y-6 px-6 py-6">
       <header>
-        <h1 className="text-2xl font-bold text-on-surface">Quote administration</h1>
+        <h1 className="text-2xl font-semibold text-on-surface">Quote administration</h1>
         <p className="text-sm text-on-surface-variant">Control quote numbering and multi-level approval thresholds.</p>
       </header>
 

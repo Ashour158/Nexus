@@ -384,17 +384,14 @@ export function createForecastRollupService(
 
       // Convert the native amount into the tenant base currency BEFORE storing,
       // so DealForecastState (and every aggregate summed from it) is expressed
-      // in a single consistent currency. Fully guarded/fail-open: on any rates
-      // failure convertToBase returns the native amount, so a rates hiccup never
-      // breaks the consumer.
-      const { baseAmount } = await ratesService.convertToBase(
+      // in a single consistent currency. Missing rates must be replayed.
+      const { baseAmount, resolved } = await ratesService.convertToBase(
         evt.tenantId,
         evt.amount.toNumber(),
         evt.currency
       );
-      const baseAmountStr = new Decimal(
-        Number.isFinite(baseAmount) ? baseAmount : evt.amount.toNumber()
-      ).toFixed(2);
+      if (resolved === false) throw new Error('Missing FX. Replay after rates are available.');
+      const baseAmountStr = new Decimal(baseAmount).toFixed(2);
 
       await prisma.dealForecastState.upsert({
         where: { tenantId_dealId: { tenantId: evt.tenantId, dealId: evt.dealId } },

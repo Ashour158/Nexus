@@ -119,7 +119,7 @@ export default function CompanyProfilePage() {
           <Building2 className="h-5 w-5" />
         </span>
         <div>
-          <h1 className="text-xl font-bold text-on-surface">Company Profile</h1>
+          <h1 className="text-xl font-semibold text-on-surface">Company Profile</h1>
           <p className="mt-0.5 text-sm text-on-surface-variant">
             Your organization&apos;s identity, contact details, and localization.
           </p>

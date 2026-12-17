@@ -56,7 +56,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 PRISMA="node ${ROOT}/node_modules/.pnpm/prisma@5.22.0/node_modules/prisma/build/index.js"
-VITEST="node ${ROOT}/node_modules/.pnpm/vitest@1.6.1_@types+node@20.19.39_jsdom@24.1.0_terser@5.46.2/node_modules/vitest/vitest.mjs"
+VITEST="${ROOT}/node_modules/vitest/vitest.mjs"
 TSC="node ${ROOT}/node_modules/typescript/bin/tsc"
 CONTROL="${NEXUS_VERIFY_DROP_CHILD_POLICIES:-0}"
 DB=nexus_verify_isolation_crm
@@ -160,7 +160,7 @@ export CRM_TEST_ISOLATION_DATABASE_URL="$DB_URL"
 export CRM_TEST_ISOLATION_APP_DATABASE_URL="$APP_URL"
 suite_out=/tmp/crm-isolation-suite.out
 set +e
-(cd services/crm-service && $VITEST run src/__tests__/tenant-isolation.test.ts) >"$suite_out" 2>&1
+(cd services/crm-service && node "$VITEST" run src/__tests__/tenant-isolation.test.ts) >"$suite_out" 2>&1
 suite_status=$?
 set -e
 grep -vE 'ioredis|^\s+at ' "$suite_out" | tail -30

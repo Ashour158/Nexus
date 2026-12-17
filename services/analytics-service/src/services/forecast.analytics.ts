@@ -1,8 +1,11 @@
+import { reportFx } from './report-fx.js';
 import type { ClickHouseClient } from '@clickhouse/client';
 import { Decimal } from 'decimal.js';
 
 interface DealEventRow {
   deal_id: string;
+  converted?: string | number;
+  excluded?: number;
   amount: string | number | null;
   probability: string | number | null;
   event_type: string;
@@ -29,6 +32,9 @@ export interface ForecastCategoryBreakdown {
 }
 
 export interface ForecastData {
+  baseCurrency: string | null;
+  fxAsOf: string | null;
+  excludedCount: number;
   weightedPipeline: string;
   totalPipeline: string;
   /** Percentage on the 0-100 scale. */
@@ -92,11 +98,13 @@ export function createForecastAnalyticsService(client: ClickHouseClient) {
       // CANNOT be bucketed by expected close month. We bucket by the deal's most
       // recent activity month as a transparent proxy; the headline weighted /
       // total pipeline figures below are unaffected by this and are correct.
+      const fx = await reportFx(tenantId);
       const res = await client.query({
         query: `
           SELECT
             deal_id,
-            argMaxIf(if(base_amount != 0, base_amount, amount), occurred_at, amount != 0) AS amount,
+            argMaxIf(ifNull(${fx.amount()}, 0), occurred_at, amount != 0) AS converted,
+            argMaxIf(isNull(${fx.amount()}), occurred_at, amount != 0) AS excluded,
             argMaxIf(probability, occurred_at, probability != 0) AS probability,
             argMax(owner_id, occurred_at) AS owner_id,
             argMaxIf(forecast_category, occurred_at, forecast_category != '') AS forecast_category,
@@ -107,7 +115,7 @@ export function createForecastAnalyticsService(client: ClickHouseClient) {
           HAVING argMax(event_type, occurred_at) NOT IN ('deal.won', 'deal.lost')
         `,
         format: 'JSONEachRow',
-        query_params: { tenantId },
+        query_params: { tenantId, ...fx.params },
       });
       const deals = await res.json<DealEventRow>();
 
@@ -126,7 +134,7 @@ export function createForecastAnalyticsService(client: ClickHouseClient) {
       };
 
       for (const deal of deals) {
-        const amount = new Decimal(deal.amount ?? 0);
+        const amount = new Decimal(deal.converted ?? deal.amount ?? 0);
         // probability is stored on the 0-100 scale (per-stage win probability).
         // Use it when present (> 0); otherwise fall back to the tenant's REAL
         // historical win rate (already a 0-1 fraction), NOT a hardcoded constant.
@@ -165,6 +173,8 @@ export function createForecastAnalyticsService(client: ClickHouseClient) {
       }
 
       return {
+        ...fx.metadata,
+        excludedCount: deals.filter(row => Number(row.excluded) === 1).length,
         weightedPipeline: weightedPipeline.toFixed(2),
         totalPipeline: totalPipeline.toFixed(2),
         winRatePct: Number(winRate.mul(100).toFixed(2)),

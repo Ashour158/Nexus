@@ -216,6 +216,25 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
           );
         }
       }
+      if ((module === 'quote' || module === 'quote.discount_request') && data.quoteVersion != null) {
+        const levels = new Set(steps.map((step, i) => step.order ?? i));
+        const required = Number(data.requiredApprovalLevel ?? 1);
+        if (levels.size < required || resolvedApprovers.some(id => !id || id === requestedBy || id === data.ownerId) ||
+            new Set(resolvedApprovers).size !== resolvedApprovers.length) {
+          throw new BusinessRuleError('Quote policy needs enough levels with separate independent approvers.');
+        }
+        // A mandatory signatory may not be skipped by a quorum at their level.
+        const requiredApprovers = Array.isArray(data.requiredApprovers) ? data.requiredApprovers : [];
+        for (const signer of requiredApprovers) {
+          const match = steps.findIndex((step, i) =>
+            (step.approverType === 'ROLE' && step.role === signer) || resolvedApprovers[i] === signer);
+          const selected = steps[match];
+          if (!selected || steps.some((step, i) => (step.order ?? i) === (selected.order ?? match) &&
+              step.quorumMode && step.quorumMode !== 'ALL')) {
+            throw new BusinessRuleError('Quote policy lacks a required approver: ' + String(signer));
+          }
+        }
+      }
       const created = await prisma.$transaction(async (tx) => {
         const req = await tx.approvalRequest.create({
           data: {
@@ -349,6 +368,10 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
         (s) => s.status === 'PENDING' && s.approverId === approverId
       );
       if (!pendingStep) return null;
+      if ((req.module === 'quote' || req.module === 'quote.discount_request') &&
+          req.steps.some(s => s.approverId === approverId && s.status === 'APPROVED')) {
+        throw new BusinessRuleError('A second quote approval must come from a different approver.');
+      }
       // Step ordering gate: a step may only be approved once every step with a
       // lower `order` is resolved (APPROVED / SKIPPED / DELEGATED — DELEGATED
       // steps are re-pointed but still pending, so treat only non-PENDING lower
@@ -382,7 +405,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
           tenantId,
           payload: {
             requestId,
-            ...(req.module === 'finance.credit_hold' ? { rejectedById: approverId } : {}),
+            ...(['finance.credit_hold', 'quote', 'quote.discount_request'].includes(req.module) ? { rejectedById: approverId } : {}),
             // requester userId — lets notification-service alert who raised it (NOT-01).
             requestedBy: req.requestedBy,
             module: req.module,
@@ -409,7 +432,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
           tenantId,
           payload: {
             requestId,
-            ...(req.module === 'finance.credit_hold' ? { approvedById: approverId } : {}),
+            ...(['finance.credit_hold', 'quote', 'quote.discount_request'].includes(req.module) ? { approvedById: approverId } : {}),
             // requester userId — lets notification-service alert who raised it (NOT-01).
             requestedBy: req.requestedBy,
             module: req.module,
@@ -436,6 +459,12 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
           tenantId,
           payload: { requestId, currentStep: nextStep },
         });
+        if (req.module === 'quote' && nextStep > req.currentStep) {
+          await producer.publish(TOPICS.QUOTES, {
+            type: 'quote.approval.advanced', tenantId,
+            payload: { requestId, quoteId: req.recordId, currentStep: nextStep, approvedById: approverId },
+          });
+        }
       }
       return this.getRequest(tenantId, requestId);
     },
@@ -505,7 +534,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
         tenantId,
         payload: {
           requestId,
-          ...(req.module === 'finance.credit_hold' ? { rejectedById: approverId } : {}),
+          ...(['finance.credit_hold', 'quote', 'quote.discount_request'].includes(req.module) ? { rejectedById: approverId } : {}),
           // requester userId — lets notification-service alert who raised it (NOT-01).
           requestedBy: req.requestedBy,
           module: req.module,
@@ -546,6 +575,12 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
         (s) => s.status === 'PENDING' && s.approverId === approverId
       );
       if (!pendingStep) return { error: 'NOT_APPROVER' };
+      if (req.module === 'quote' || req.module === 'quote.discount_request') {
+        const data = req.data as Record<string, unknown>;
+        if (delegateTo === req.requestedBy || delegateTo === data?.ownerId ||
+            req.steps.some(s => s.approverId === delegateTo)) return { error: 'INVALID_TARGET' };
+        if (Array.isArray(data?.requiredApprovers) && data.requiredApprovers.length) return { error: 'NOT_DELEGABLE' };
+      }
       // Look up the matching PolicyStep (by order) to check canDelegate.
       const policySteps = ((req.policy?.steps as unknown[]) ?? []) as PolicyStep[];
       const policyStep = policySteps.find((s) => (s.order ?? 0) === pendingStep.order);

@@ -401,6 +401,16 @@ async function proxy(
         proposed.stageId = String(parsed.stageId ?? deal.stageId);
         const stage = state.pipelines.flatMap((pipeline) => pipeline.stages).find((candidate) => candidate.id === proposed.stageId);
         proposed.stage = stage ? { id: stage.id, name: stage.name } : deal.stage;
+        if (!stage) return NextResponse.json(apiError('Select an existing stage.'), { status: 422 });
+        if (stage.isLost && (typeof parsed.loss?.reason !== 'string' || !parsed.loss.reason.trim())) {
+          return NextResponse.json(apiError('Provide a loss reason.'), { status: 422 });
+        }
+        proposed.status = stage.isLost ? 'LOST' : stage.isWon ? 'WON' : 'OPEN';
+        proposed.actualCloseDate = stage.isLost || stage.isWon ? now : null;
+        proposed.probability = stage.probability;
+        proposed.forecastCategory = stage.isLost ? 'OMITTED' : stage.isWon ? 'CLOSED' : 'PIPELINE';
+        proposed.lostReason = stage.isLost ? parsed.loss.reason.trim() : null;
+        proposed.lostDetail = stage.isLost ? parsed.loss?.detail ?? null : null;
       } else {
         Object.assign(proposed, parsed);
       }

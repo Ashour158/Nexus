@@ -61,6 +61,7 @@ export interface QueueLike {
   memberIds: string[];
   lastAssigneeId: string | null;
   isDefault: boolean;
+  capacity?: number | null;
   position: number;
 }
 
@@ -154,7 +155,7 @@ export interface RoutingDecision {
   ruleId: string | null;
   strategy: QueueStrategyValue | null;
   /** How the queue was chosen, for the ticket history row. */
-  reason: 'rule' | 'channel-queue' | 'default-queue' | 'no-queue';
+  reason: 'rule' | 'channel-queue' | 'default-queue' | 'no-queue' | 'overflow' | 'capacity-exhausted';
 }
 
 const OPEN_STATUSES = ['NEW', 'OPEN', 'PENDING', 'ON_HOLD'] as const;
@@ -167,7 +168,8 @@ const OPEN_STATUSES = ['NEW', 'OPEN', 'PENDING', 'ON_HOLD'] as const;
 export async function resolveRoute(
   prisma: TicketPrisma,
   tenantId: string,
-  ticket: RoutingTicketFacts
+  ticket: RoutingTicketFacts,
+  excludeTicketId?: string
 ): Promise<RoutingDecision> {
   const [rules, queues] = await Promise.all([
     prisma.routingRule.findMany({
@@ -181,7 +183,7 @@ export async function resolveRoute(
   ]);
 
   const rule = pickRule(rules as unknown as RoutingRuleLike[], ticket);
-  const queue = rule
+  let queue = rule
     ? (queues.find((q) => q.id === rule.queueId) ?? null)
     : pickFallbackQueue(queues as unknown as QueueLike[], ticket.channel);
 
@@ -189,6 +191,21 @@ export async function resolveRoute(
     return { queueId: null, assigneeId: null, ruleId: rule?.id ?? null, strategy: null, reason: 'no-queue' };
   }
 
+  let overflow = false;
+  if ((queue as QueueLike).capacity != null) {
+    const loaded = await prisma.ticket.groupBy({
+      by: ['queueId'], where: { tenantId, deletedAt: null, status: { in: [...OPEN_STATUSES] },
+        ...(excludeTicketId ? { id: { not: excludeTicketId } } : {}) }, _count: { _all: true },
+    });
+    const counts = new Map(loaded.map(row => [row.queueId, row._count._all]));
+    const available = (q: QueueLike) => q.capacity == null || (counts.get(q.id) ?? 0) < q.capacity;
+    if (!available(queue as QueueLike)) {
+      overflow = true;
+      queue = pickFallbackQueue(queues.filter(q => q.memberIds.length && available(q as QueueLike)) as QueueLike[], ticket.channel);
+      if (!queue) return { queueId: null, assigneeId: null, ruleId: rule?.id ?? null,
+        strategy: null, reason: 'capacity-exhausted' };
+    }
+  }
   const queueLike = queue as unknown as QueueLike;
   let openCounts: Record<string, number> = {};
   if (queueLike.strategy === 'LEAST_BUSY' && queueLike.memberIds.length > 0) {
@@ -221,6 +238,6 @@ export async function resolveRoute(
     assigneeId,
     ruleId: rule?.id ?? null,
     strategy: queueLike.strategy,
-    reason: rule ? 'rule' : queueLike.channel === ticket.channel ? 'channel-queue' : 'default-queue',
+    reason: overflow ? 'overflow' : rule ? 'rule' : queueLike.channel === ticket.channel ? 'channel-queue' : 'default-queue',
   };
 }

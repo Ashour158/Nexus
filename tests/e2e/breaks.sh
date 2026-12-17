@@ -86,15 +86,15 @@ run_break \
   "await Promise.resolve(null)"
 
 # ── Break 2: the approval gate approves without a record ─────────────────────
-# One character of policy: `if (!required)` becomes `if (true)`, so every
-# discount band is treated as auto-approved and no approval request is opened.
-# The quote then takes a 25% discount with nothing behind it.
+# Disable the discount-band contribution to the required approval level.
+# Without another rule on this quote, PATCH would apply the proposed 25%
+# discount and return success without ever opening the workflow.
 run_break \
   "approval-without-record" \
   "LINK quote->approval" \
-  "services/finance-service/src/lib/discount-approval.ts" \
-  '0,/  if (!required) {/s//  if (true) {/' \
-  "if (true) {"
+  "services/finance-service/src/services/quote-pricing.ts" \
+  's/band\.required ? 1 : 0/0 \/\* skipped discount tier \*\//' \
+  "skipped discount tier"
 
 # ── Break 3: the paid invoice publishes nothing ──────────────────────────────
 # invoices.service.ts:564 writes the invoice.paid outbox row inside the

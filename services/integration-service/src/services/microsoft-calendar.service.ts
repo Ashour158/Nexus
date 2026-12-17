@@ -47,6 +47,7 @@ function graphDateTime(iso: string): { dateTime: string; timeZone: string } {
 
 export interface MicrosoftCalendarEventInput {
   activityId: string;
+  reminderMinutes?: number;
   summary: string;
   start: string; // ISO datetime
   end: string; // ISO datetime
@@ -59,6 +60,8 @@ export interface MicrosoftCalendarEventInput {
 interface CalendarEntry extends GraphEvent {
   id: string;
   subject?: string;
+  start?: { dateTime: string };
+  end?: { dateTime: string };
   body?: { content?: string };
 }
 
@@ -68,12 +71,12 @@ interface GraphEvent {
 }
 
 /** Translate the shared CRM event shape into a Microsoft Graph `event` body. */
-function buildGraphEvent(input: MicrosoftCalendarEventInput): Record<string, unknown> {
-  const marker = `activityId:${input.activityId}`;
-  const desc = input.description ? `${input.description}<br/><br/>${marker}` : marker;
+export function buildGraphEvent(input: MicrosoftCalendarEventInput): Record<string, unknown> {
+  const desc = input.description ?? '';
   const body: Record<string, unknown> = {
     subject: input.summary || 'CRM Activity',
-    body: { contentType: 'HTML', content: desc },
+    body: { contentType: 'Text', content: desc },
+    ...(input.reminderMinutes == null ? {} : { isReminderOn: true, reminderMinutesBeforeStart: input.reminderMinutes }),
     start: graphDateTime(input.start),
     end: graphDateTime(input.end),
   };
@@ -91,7 +94,7 @@ function buildGraphEvent(input: MicrosoftCalendarEventInput): Record<string, unk
   // the body so an external (non-Teams) link is never lost.
   if (input.videoLink) {
     body.isOnlineMeeting = true;
-    body.body = { contentType: 'HTML', content: `${desc}<br/><br/>Join: ${input.videoLink}` };
+    body.body = { contentType: 'Text', content: `${desc}\n\nJoin: ${input.videoLink}` };
   }
   return body;
 }
@@ -220,7 +223,7 @@ export function createMicrosoftCalendarService(
       if (!resolved) throw new Error('No Microsoft calendar connection');
       let path =
         `/me/calendarView?startDateTime=${encodeURIComponent(startIso)}` +
-        `&endDateTime=${encodeURIComponent(endIso)}&$top=250&$select=id,subject,body`;
+        `&endDateTime=${encodeURIComponent(endIso)}&$top=250&$select=id,subject,body,start,end`;
       const events: CalendarEntry[] = [];
       const seen = new Set<string>();
       type Page = { value: CalendarEntry[]; '@odata.nextLink'?: string };

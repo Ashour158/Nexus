@@ -15,6 +15,7 @@ import { createTicketsService } from '../../services/tickets.service.js';
 import { createCsatService } from '../../services/csat.service.js';
 import { createQueuesService } from '../../services/queues.service.js';
 import { createArticleLinksService } from '../../services/article-links.service.js';
+import { registerSlaRoutes } from '../../routes/sla.routes.js';
 import { registerTicketRoutes } from '../../routes/tickets.routes.js';
 import { registerCsatRoutes } from '../../routes/csat.routes.js';
 import { registerQueueRoutes } from '../../routes/queues.routes.js';
@@ -49,6 +50,7 @@ export async function buildTicketApp(): Promise<TicketTestApp> {
   registerHealthRoutes(app, 'ticket-service-test', [() => checkDatabase(prisma as any)]);
 
   await registerTicketRoutes(app, tickets);
+  await registerSlaRoutes(app, tickets);
   await registerCsatRoutes(app, tickets, createCsatService(prisma as any, prisma as any));
   await registerQueueRoutes(app, createQueuesService(prisma as any));
   await registerArticleLinkRoutes(app, createArticleLinksService(prisma as any));

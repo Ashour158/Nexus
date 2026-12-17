@@ -49,7 +49,7 @@ export function InvoiceRegionalActionsPanel({
   const [paymentLink, setPaymentLink] = useState<PaymentLinkData | null>(null);
   const [compliance, setCompliance] = useState<ComplianceResultData | null>(null);
 
-  const canPay = status !== 'PAID' && status !== 'VOID';
+  const canPay = ['SENT', 'OVERDUE', 'PARTIAL'].includes(status);
 
   async function generatePaymentLink() {
     setCreatingLink(true);
@@ -133,7 +133,7 @@ export function InvoiceRegionalActionsPanel({
           </Button>
         </div>
 
-        {paymentLink ? (
+        {canPay && paymentLink ? (
           <div className="mt-3 rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs">
             <p className="font-semibold text-on-surface">
               {paymentLink.provider} · {paymentLink.amount} {paymentLink.currency || currency}

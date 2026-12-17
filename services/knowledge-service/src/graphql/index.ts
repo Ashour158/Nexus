@@ -5,6 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import { createYoga } from 'graphql-yoga';
 import { buildSubgraphSchema } from '@apollo/subgraph';
 import { parse } from 'graphql';
+import { checkPermission, PERMISSIONS } from '@nexus/service-utils';
 import { resolvers } from './resolvers.js';
 import { buildContext, VERIFIED_TENANT_HEADER } from './context.js';
 
@@ -57,6 +58,12 @@ export function registerGraphQL(fastify: FastifyInstance, prisma: any) {
       // one the caller wrote: requestContext.tenantId is filled by the global auth
       // hook after the JWT is verified. Overwrite the header both branches read, so
       // a caller that sends its own cannot choose whose rows it sees.
+      const grants = (req as any).user?.permissions ?? [];
+      const edit = checkPermission(grants, PERMISSIONS.KNOWLEDGE.MANAGE);
+      if (!edit && !checkPermission(grants, PERMISSIONS.KNOWLEDGE.READ)) {
+        return reply.code(403).send({ error: 'Knowledge read access required.' });
+      }
+      req.raw.headers['x-nexus-verified-kb-editor'] = edit ? '1' : '0';
       const verifiedTenant = (req as any).requestContext?.get?.('tenantId') ?? (req as any).user?.tenantId;
       if (typeof verifiedTenant === 'string' && verifiedTenant) {
         (req.raw.headers as Record<string, unknown>)[VERIFIED_TENANT_HEADER] = verifiedTenant;

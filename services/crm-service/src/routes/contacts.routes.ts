@@ -36,13 +36,13 @@ const ContactMassUpdateSchema = z.object({
   data: z.object({
     ownerId: z.string().cuid().optional(),
     tags: z.array(z.string()).optional(),
-    customFields: z.record(z.unknown()).optional(),
+    customFields: z.record(z.string(), z.unknown()).optional(),
   }),
 });
 const MergeContactsSchema = z.object({
   primaryId: z.string().cuid(),
   secondaryId: z.string().cuid(),
-  fieldChoices: z.record(z.string()).optional(),
+  fieldChoices: z.record(z.string(), z.string()).optional(),
 });
 const AttachmentBodySchema = z.object({
   fileName: z.string().min(1),

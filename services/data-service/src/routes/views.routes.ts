@@ -9,7 +9,7 @@ const IdParams = z.object({ id: z.string().cuid() });
 
 const CreateViewSchema = z.object({
   name: z.string().min(1).max(120),
-  filters: z.record(z.unknown()).optional(),
+  filters: z.record(z.string(), z.unknown()).optional(),
   columns: z.array(z.string()).optional(),
   sortBy: z.string().nullable().optional(),
   sortDir: z.enum(['asc', 'desc']).optional(),

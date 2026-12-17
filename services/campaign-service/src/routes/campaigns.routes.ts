@@ -28,7 +28,7 @@ const CreateBody = z.object({
   budget: z.number().nonnegative().optional(),
   ownerId: z.string().min(1),
   tags: z.array(z.string()).optional(),
-  customFields: z.record(z.unknown()).optional(),
+  customFields: z.record(z.string(), z.unknown()).optional(),
 });
 
 const UpdateBody = CreateBody.partial();

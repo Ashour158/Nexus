@@ -19,6 +19,12 @@ Run the mobile commands from the repository root with `pnpm --filter @nexus/mobi
 
 The app keeps the active session in SecureStore. Pending captures and media remain in SQLite and the private app directory after logout, partitioned by workspace and user. Use managed devices with storage protection. The queue sends operation-specific idempotency keys and checkpoints each receipt. Existing CRM endpoints do not guarantee exactly-once writes. After an ambiguous result the queue looks for a matching receipt and requests review if it cannot confirm one.
 
+## Offline prospects and retention
+
+The gateway must support lead and contact search, lead creation and activity completion. Start a field entry from Queue, choose Prospect, enter a name and email and save a visit. Sign-in must have succeeded at least once on this device. With connectivity restored, a matching email requires explicit review. Linking adds a visit without editing the existing person. Multiple ambiguous hits require a CRM review. If no match is visible the client requests a new lead using a stable operation key. Check the resulting lead and one completed visit after restarting offline, then reconnecting on each signed client.
+
+The foreground checks for due work every 30 seconds. Lost connectivity and expired authentication do not consume the retry budget. A definite service rejection may require a manual retry. Verify a full day offline followed by one acknowledged visit. Confirm names and IDs for up to twelve assigned contacts expire after one day and remain isolated across users and workspaces. When a capture syncs or is discarded, the next cleanup removes note contents, local paths and progress. File deletion is retried after interruption. Minimal operation receipts expire at the next queue cleanup after seven days. These are application retention rules, not guarantees about device backups or forensic erasure.
+
 ## Checks
 
 Run `pnpm --filter @nexus/mobile test`, `pnpm --filter @nexus/mobile lint` and `pnpm --filter @nexus/mobile typecheck`. The tests use real SQLite through Node 22.22+ and simulated HTTP responses. Metro exports can be checked with `pnpm --filter @nexus/mobile exec expo export --platform all`.

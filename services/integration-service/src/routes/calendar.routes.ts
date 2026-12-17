@@ -23,7 +23,10 @@ const CreateCalendarEvent = z.object({
   tenantId: z.string().optional(),
   userId: z.string().optional(),
   activityId: z.string().min(1),
-  summary: z.string().min(1),
+  summary: z.string().trim().min(1),
+  dealId: z.string().trim().min(1).max(128).optional(),
+  eventType: z.enum(['call','meeting','task','deadline']).optional(),
+  reminderMinutes: z.number().int().min(0).max(40320).optional(),
   start: z.string().datetime(),
   end: z.string().datetime(),
   // Optional explicit target. When omitted we pick whichever calendar the user
@@ -34,7 +37,7 @@ const CreateCalendarEvent = z.object({
   location: z.string().optional(),
   videoLink: z.string().optional(),
   attendees: z
-    .array(z.object({ email: z.string(), name: z.string().optional(), optional: z.boolean().optional() }))
+    .array(z.object({ email: z.string().email(), name: z.string().optional(), optional: z.boolean().optional() }))
     .optional(),
 });
 
@@ -49,18 +52,20 @@ export async function registerCalendarRoutes(
     '/api/v1/integrations/calendar/events',
     { preHandler: requirePermission(PERMISSIONS.INTEGRATIONS.READ) },
     async (request, reply) => {
-      const user = (request as unknown as { user: { tenantId: string } }).user;
+      const user = (request as unknown as { user: { tenantId: string; sub: string } }).user;
       const q = RangeQuery.parse(request.query);
       const where = {
         tenantId: user.tenantId,
-        syncedAt: {
+        userId: user.sub,
+        startAt: {
+          not: null,
           gte: q.start ? new Date(q.start) : undefined,
           lte: q.end ? new Date(q.end) : undefined,
         },
       };
       const data = await prisma.syncedCalendarEvent.findMany({
         where,
-        orderBy: { syncedAt: 'desc' },
+        orderBy: { startAt: 'asc' },
       });
       return reply.send({ success: true, data });
     }
@@ -114,6 +119,14 @@ export async function registerCalendarRoutes(
       const existing = await prisma.syncedCalendarEvent.findUnique({
         where: { activityId: body.activityId },
       });
+      if (existing && (existing.tenantId !== tenantId || (existing.userId && existing.userId !== userId))) {
+        return reply.code(409).send({ success: false, error: { message: 'This calendar entry belongs to another account.' } });
+      }
+      const timing = {
+        userId, summary: body.summary, startAt: new Date(body.start), endAt: new Date(body.end),
+        dealId: body.dealId, eventType: body.eventType, reminderMinutes: body.reminderMinutes,
+      };
+      if (timing.endAt <= timing.startAt) return reply.code(422).send({ success: false, error: { message: 'Choose a positive duration.' } });
       const existingExternalId = existing?.provider === target ? existing.externalId : null;
 
       let externalId: string;
@@ -127,16 +140,17 @@ export async function registerCalendarRoutes(
             description: body.description,
             location: body.location,
             videoLink: body.videoLink,
-            attendees: body.attendees,
+            attendees: body.attendees, reminderMinutes: body.reminderMinutes,
           });
           externalId = res.externalId;
         } else {
           // Google — create or update in place (matches google-calendar.service).
           const accessToken = crypto.decrypt(googleConn!.accessToken);
-          const marker = `activityId:${body.activityId}`;
           const payload: Record<string, unknown> = {
             summary: body.summary,
-            description: body.description ? `${body.description}\n\n${marker}` : marker,
+            description: [body.description, body.videoLink].filter(Boolean).join('\n'),
+            extendedProperties: { private: { activityId: body.activityId } },
+            ...(body.reminderMinutes == null ? {} : { reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: body.reminderMinutes }] } }),
             start: { dateTime: body.start },
             end: { dateTime: body.end },
             ...(body.location ? { location: body.location } : {}),
@@ -146,11 +160,11 @@ export async function registerCalendarRoutes(
           };
           const gRes = existingExternalId
             ? await calendarClient.patch<{ id?: string }>(
-                `/calendars/primary/events/${existingExternalId}`,
+                `/calendars/primary/events/${encodeURIComponent(existingExternalId)}?sendUpdates=all`,
                 payload,
                 { Authorization: `Bearer ${accessToken}` }
               )
-            : await calendarClient.post<{ id?: string }>('/calendars/primary/events', payload, {
+            : await calendarClient.post<{ id?: string }>('/calendars/primary/events?sendUpdates=all', payload, {
                 Authorization: `Bearer ${accessToken}`,
               });
           if (!gRes.id) throw new Error('Google Calendar did not return an event id');
@@ -174,9 +188,9 @@ export async function registerCalendarRoutes(
 
       const data = await prisma.syncedCalendarEvent.upsert({
         where: { activityId: body.activityId },
-        update: { externalId, provider: target, syncedAt: new Date() },
+        update: { ...timing, externalId, provider: target, syncedAt: new Date() },
         create: {
-          tenantId,
+          ...timing, tenantId,
           activityId: body.activityId,
           provider: target,
           externalId,

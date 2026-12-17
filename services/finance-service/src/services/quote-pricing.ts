@@ -1,0 +1,129 @@
+import { BusinessRuleError, callInternalService } from '@nexus/service-utils';
+import type { Quote, Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
+import type { FinancePrisma } from '../prisma.js';
+import { evaluateMarginGuardrails, loadTenantMarginRules } from '../cpq/margin-guardrails.js';
+import { computeQuoteMetrics, evaluateMatrix } from '../lib/approval-matrix.js';
+import { resolveDiscountTier } from '../lib/discount-approval.js';
+import { Money, check, precision, storable } from '../lib/settlement-engine.js';
+
+export function fields(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+type Basis = Parameters<typeof computeQuoteMetrics>[0];
+export async function approvalPolicy(db: FinancePrisma, tenantId: string, basis: Basis, marginRole?: string | null) {
+  const metrics = computeQuoteMetrics(basis);
+  const tiers = await db.quoteApprovalTier.findMany({ where: { tenantId, isActive: true }, orderBy: { level: 'asc' } });
+  const matching = tiers.filter(t =>
+    (t.minAmount != null || t.minDiscountPercent != null) &&
+    (t.minAmount == null || metrics.amount >= Number(t.minAmount)) &&
+    (t.minDiscountPercent == null || metrics.discountPct >= Number(t.minDiscountPercent)));
+  const matrix = await db.approvalMatrixRule.findMany({ where: { tenantId, object: 'quote', isActive: true } });
+  const steps = evaluateMatrix(matrix, metrics);
+  const band = resolveDiscountTier(metrics.discountPct);
+  const requiredApprovers = [...new Set([
+    ...matching.map(t => t.approverRole),
+    ...steps.flatMap(s => s.approverChain.length ? s.approverChain : [s.approverRole]),
+    marginRole,
+  ].filter((a): a is string => !!a))];
+  const level = Math.max(band.required ? 1 : 0, ...matching.map(t => t.level), steps.length, requiredApprovers.length);
+  return { metrics, level, requiredApprovers, steps, discountTier: band.tier };
+}
+
+// Allocate a document concession across taxable and exempt items. Rounded
+// cumulative shares ensure that the last cent appears on exactly one line.
+export function discountLines(quote: Pick<Quote, 'lineItems' | 'currency' | 'subtotal'>, discount: string) {
+  const rows = quote.lineItems;
+  check(Array.isArray(rows) && rows.length, 'Reprice this quote before editing the discount.');
+  const gross = new Money(quote.subtotal.toString()), requested = new Money(discount);
+  check(gross.gt(0) && requested.gte(0) && requested.lte(gross), 'Discount must lie within the gross subtotal.');
+  const scale = precision(quote.currency);
+  let basis = new Money(0), allocated = new Money(0), tax = new Money(0);
+  const lines = rows.map(value => {
+    const row = fields(value);
+    const quantity = Number(row.quantity);
+    const list = new Money(String(row.listPrice ?? -1)), rate = new Money(String(row.taxPercent ?? 0));
+    check(Number.isSafeInteger(quantity) && quantity > 0 && list.gte(0) && rate.gte(0) && rate.lte(100) &&
+      (row.taxPercent != null || !Number(row.taxAmount)), 'Reprice lines with missing list prices or tax rates.');
+    const lineGross = list.times(quantity).toDP(scale);
+    basis = basis.plus(lineGross);
+    const target = requested.times(basis).div(gross).toDP(scale);
+    const share = target.minus(allocated);
+    allocated = target;
+    const net = lineGross.minus(share), lineTax = net.times(rate).div(100).toDP(scale);
+    tax = tax.plus(lineTax);
+    return { ...row, productId: String(row.productId ?? ''), productName: String(row.productName ?? row.description ?? ''),
+      quantity, listPrice: list.toNumber(), unitPrice: net.div(quantity).toNumber(),
+      discountAmount: share.div(quantity).toNumber(), discountPercent: lineGross.gt(0) ? share.times(100).div(lineGross).toNumber() : 0,
+      total: net.toNumber(), lineTotal: net.toNumber(), taxPercent: rate.toNumber(), taxAmount: lineTax.toNumber() };
+  });
+  check(basis.eq(gross) && allocated.eq(requested), 'Reprice this quote. Its lines do not reconcile to the gross subtotal.');
+  const net = gross.minus(requested);
+  return { lines, net, discountAmount: storable(requested, quote.currency), taxAmount: storable(tax, quote.currency),
+    total: storable(net.plus(tax), quote.currency) };
+}
+
+export async function repriceDiscount(db: FinancePrisma, tenantId: string, quote: Quote, amount: string) {
+  const { lines, net, ...money } = discountLines(quote, amount);
+  const ids = lines.map(line => line.productId).filter(Boolean);
+  const products = await db.product.findMany({ where: { tenantId, id: { in: ids } }, select: { id: true, category: true, cost: true } });
+  const vendors = await db.vendorProduct.findMany({ where: { tenantId, productId: { in: ids }, isActive: true },
+    orderBy: { isPreferred: 'desc' }, select: { productId: true, costPrice: true } });
+  const margin = evaluateMarginGuardrails({
+    rules: await loadTenantMarginRules(db, tenantId), subtotal: net,
+    legalEntityId: String(fields(quote.customFields).legalEntityId ?? '') || null, priceBookId: quote.priceBookId,
+    lines: lines.map(line => {
+      const product = products.find(p => p.id === line.productId);
+      const cost = vendors.find(v => v.productId === line.productId)?.costPrice ?? product?.cost;
+      return { ...line, productCategory: product?.category, lineRevenue: new Money(line.total),
+        unitCost: cost == null ? null : new Money(cost.toString()) };
+    }),
+  });
+  const policy = await approvalPolicy(db, tenantId, { ...money, subtotal: quote.subtotal,
+    currency: quote.currency, marginTotal: margin.marginTotal }, margin.approverRole);
+  const approvalRequired = quote.approvalRequired || policy.level > 0 || margin.floorBreached;
+  return {
+    ...money, lineItems: lines, marginTotal: margin.marginTotal ?? null,
+    baseTotal: quote.exchangeRate ? quote.exchangeRate.times(money.total).toFixed(2) : null,
+    approvalRequired, requiredApprovalLevel: Math.max(policy.level, quote.requiredApprovalLevel ?? 0, approvalRequired ? 1 : 0),
+    approvalLevel: 0, approvalStatus: null, approvedAt: null, approvedById: null,
+    pricingBreakdown: { ...fields(quote.pricingBreakdown), approvalRequestId: null, approvalVersion: null,
+      approvedDecision: null, ...policy, approvalReasons: margin.breachReasons, marginPercent: margin.marginPercent ?? null } as Prisma.InputJsonObject,
+  };
+}
+
+export function canSubmitQuote(quote: Quote): boolean {
+  if (quote.status === 'DRAFT') return true;
+  if (quote.status !== 'PENDING_APPROVAL') return false;
+  const info = fields(quote.pricingBreakdown);
+  // Recover pre-binding pending quotes without replacing active discount decisions.
+  return !info.discountRequestId && (quote.approvalStatus === 'REQUEST_FAILED' ||
+    !info.approvalRequestId || info.approvalVersion !== quote.version);
+}
+
+export async function requestQuoteDecision(tenantId: string, quote: Quote, requestedBy: string, version: number) {
+  const snapshot = fields(quote.pricingBreakdown);
+  const metrics = computeQuoteMetrics(quote);
+  const response = await callInternalService<{ data?: { id?: string } }>({
+    service: 'approval-service', baseUrl: process.env.APPROVAL_SERVICE_URL ?? 'http://localhost:3014',
+    path: '/api/v1/internal/approval/requests', method: 'POST', tenantId, timeoutMs: 5000,
+    body: { module: 'quote', recordId: quote.id, requestedBy, data: {
+      entityType: 'quote', entityId: quote.id, quoteVersion: version, quoteNumber: quote.quoteNumber,
+      ownerId: quote.ownerId,
+      discountAmount: quote.discountAmount.toString(), marginTotal: quote.marginTotal?.toString() ?? null,
+      ...metrics, discountPercent: metrics.discountPct, amountExact: quote.total.toString(),
+      requiredApprovalLevel: Math.max(1, quote.requiredApprovalLevel ?? 0),
+      requiredApprovers: snapshot.requiredApprovers ?? [], discountTier: snapshot.discountTier,
+      reasons: snapshot.approvalReasons ?? [], reason: snapshot.reason ?? 'Quote review',
+    } },
+  });
+  if (!response.data?.id) throw new BusinessRuleError('No matching approval workflow. Configure a quote policy and retry.');
+  return response.data.id;
+}
+
+export function assertBoundDecision(quote: Quote, requestId?: string, actorId?: string) {
+  const info = fields(quote.pricingBreakdown);
+  check(requestId && info.approvalRequestId === requestId && info.approvalVersion === quote.version,
+    'Approval decision does not match this quote revision.');
+  check(actorId && actorId !== quote.ownerId && actorId !== 'approval-service', 'An independent named approver is required.');
+}

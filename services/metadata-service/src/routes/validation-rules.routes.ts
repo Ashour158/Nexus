@@ -9,8 +9,8 @@ import { createValidationRulesService } from '../services/validation-rules.servi
 const CreateRuleBody = z.object({
   objectType: z.string().min(1).max(40),
   name: z.string().min(1).max(200),
-  condition: z.record(z.unknown()),
-  requirement: z.record(z.unknown()),
+  condition: z.record(z.string(), z.unknown()),
+  requirement: z.record(z.string(), z.unknown()),
   errorMessage: z.string().min(1).max(1000),
 });
 

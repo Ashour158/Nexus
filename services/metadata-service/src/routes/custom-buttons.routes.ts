@@ -24,14 +24,14 @@ import {
 
 const RunWorkflowConfig = z.object({ workflowId: z.string().min(1).max(200) }).strict();
 const UpdateFieldsConfig = z
-  .object({ updates: z.record(z.unknown()).refine((u) => Object.keys(u).length > 0, 'updates must not be empty') })
+  .object({ updates: z.record(z.string(), z.unknown()).refine((u) => Object.keys(u).length > 0, 'updates must not be empty') })
   .strict();
 const OpenUrlConfig = z.object({ urlTemplate: z.string().min(1).max(2000) }).strict();
 const CallWebhookConfig = z
   .object({
     url: z.string().min(1).max(2000),
     method: z.enum(WEBHOOK_METHODS).default('POST'),
-    bodyTemplate: z.union([z.string().max(20000), z.record(z.unknown())]).optional(),
+    bodyTemplate: z.union([z.string().max(20000), z.record(z.string(), z.unknown())]).optional(),
   })
   .strict();
 
@@ -64,7 +64,7 @@ const CreateButtonBody = z.object({
   icon: z.string().max(120).optional(),
   placement: z.enum(BUTTON_PLACEMENTS).default('RECORD'),
   actionType: z.enum(BUTTON_ACTION_TYPES),
-  config: z.record(z.unknown()),
+  config: z.record(z.string(), z.unknown()),
   visibilityRoles: z.array(z.string().min(1).max(100)).max(100).default([]),
   confirmRequired: z.boolean().default(false),
   sortOrder: z.number().int().min(0).max(10000).default(0),
@@ -76,7 +76,7 @@ const UpdateButtonBody = z.object({
   icon: z.string().max(120).nullable().optional(),
   placement: z.enum(BUTTON_PLACEMENTS).optional(),
   actionType: z.enum(BUTTON_ACTION_TYPES).optional(),
-  config: z.record(z.unknown()).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
   visibilityRoles: z.array(z.string().min(1).max(100)).max(100).optional(),
   confirmRequired: z.boolean().optional(),
   sortOrder: z.number().int().min(0).max(10000).optional(),
@@ -90,7 +90,7 @@ const ResolveQuery = z.object({
 
 const ExecuteBody = z.object({
   recordId: z.string().min(1).max(200),
-  recordData: z.record(z.unknown()).default({}),
+  recordData: z.record(z.string(), z.unknown()).default({}),
 });
 
 // Execute is gated with the target module's UPDATE permission.

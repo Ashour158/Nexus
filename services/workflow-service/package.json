@@ -13,8 +13,8 @@
         "db:migrate": "prisma migrate deploy"
     },
     "dependencies": {
-        "@fastify/rate-limit": "^9.1.0",
-        "@fastify/request-context": "^5.1.0",
+        "@fastify/rate-limit": "^11.3.0",
+        "@fastify/request-context": "^7.0.6",
         "@nexus/kafka": "workspace:*",
         "@nexus/outbox": "workspace:*",
         "@nexus/service-utils": "workspace:*",
@@ -22,13 +22,13 @@
         "@nexus/validation": "workspace:*",
         "@prisma/client": "^5.15.0",
         "dotenv": "^16.4.5",
-        "fastify": "^4.28.1",
+        "fastify": "^5.12.10",
         "prom-client": "^15.1.0",
-        "zod": "^3.23.8",
-        "@fastify/swagger": "^9.0.0",
-        "@fastify/swagger-ui": "^5.0.0",
+        "zod": "^4.6.7",
+        "@fastify/swagger": "^9.10.0",
+        "@fastify/swagger-ui": "^6.1.5",
         "graphql": "^16.13.2",
-        "graphql-yoga": "^5.21.0",
+        "graphql-yoga": "^5.24.6",
         "@apollo/subgraph": "^2.13.3"
     },
     "devDependencies": {
@@ -36,6 +36,6 @@
         "prisma": "^5.22.0",
         "tsx": "^4.16.0",
         "typescript": "^5.5.3",
-        "vitest": "^1.6.0"
+        "vitest": "^4.1.12"
     }
 }

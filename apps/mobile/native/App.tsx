@@ -1,3 +1,4 @@
+import { cacheAssigned } from './src/sync';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -99,9 +100,14 @@ function Field({ session, onLogout }: { session: Session; onLogout: (email: stri
     void schedule(true).catch(() => false).then(enabled => {
       if (mounted) { setAuto(enabled); void sync(); }
     });
+    void api.get<Parameters<typeof cacheAssigned>[1]>('/api/v1/contacts?limit=12&ownerId=' + encodeURIComponent(scope.userId))
+      .then(result => { if (mounted) return cacheAssigned(scope, result); }).catch(() => undefined);
+    // Connectivity failures leave the item due. Resume without requiring
+    // another tab change when the connection returns in the foreground.
+    const timer = setInterval(() => { if (AppState.currentState === 'active') void sync(); }, 30_000);
     const sub = AppState.addEventListener('change', mode => { if (mode === 'active') void sync(); });
-    return () => { mounted = false; sub.remove(); };
-  }, [sync]);
+    return () => { mounted = false; clearInterval(timer); sub.remove(); };
+  }, [api, scope, sync]);
   async function leave(switching: boolean) {
     try {
       await auth.logout();

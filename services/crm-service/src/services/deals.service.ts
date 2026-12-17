@@ -70,7 +70,8 @@ export function deriveForecastCategory(
  */
 export function deriveStageOutcomeReconciliation(
   stage: { isWon?: boolean | null; isLost?: boolean | null; probability?: number | null },
-  existing: { status: string; lostReason?: string | null }
+  existing: { status: string; lostReason?: string | null },
+  lossReason?: string | null
 ): {
   patch: Record<string, unknown>;
   transition: 'won' | 'lost' | 'reopen' | null;
@@ -90,12 +91,12 @@ export function deriveStageOutcomeReconciliation(
     patch.actualCloseDate = new Date();
     patch.probability = 0;
     patch.forecastCategory = 'OMITTED';
-    // No reason is supplied on a drag/patch — default one so the record is never
-    // "lost for no stated reason".
-    if (!existing.lostReason) {
-      patch.lostReason = 'Moved to lost stage';
-      patch.closeReason = 'Moved to lost stage';
+    const reason = lossReason?.trim() || (existing.status === 'LOST' ? existing.lostReason : null);
+    if (!reason || reason === 'Moved to lost stage') {
+      throw new BusinessRuleError('Provide a loss reason before moving a deal to Lost.');
     }
+    patch.lostReason = reason;
+    patch.closeReason = reason;
     return { patch, transition: existing.status !== 'LOST' ? 'lost' : null };
   }
 
@@ -302,6 +303,12 @@ function computeMeddicicScore(data: MeddicicDataInput): number {
  * - `deal.lost` on `markDealLost`
  */
 export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
+  async function primaryContactId(tenantId: string, dealId: string) {
+    const primary = await prisma.dealContact?.findFirst?.({
+      where: { tenantId, dealId, isPrimary: true }, select: { contactId: true },
+    }).catch(() => undefined);
+    return primary?.contactId;
+  }
   /** Loads a deal scoped to the tenant or throws `NotFoundError`. */
   async function loadDealOrThrow(tenantId: string, id: string): Promise<Deal> {
     const row = await prisma.deal.findFirst({ where: { id, tenantId } });
@@ -397,7 +404,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
               where,
               skip: (page - 1) * limit,
               take: limit,
-              orderBy,
+              orderBy: [orderBy, { id: sortDir }],
             }),
           ]);
 
@@ -771,7 +778,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           stageOutcome = deriveStageOutcomeReconciliation(targetStage, {
             status: existing.status,
             lostReason: existing.lostReason,
-          });
+          }, data.lostReason ?? data.closeReason);
         }
       }
 
@@ -996,11 +1003,13 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           type: 'deal.won',
           tenantId,
           payload: {
+            primaryContactId: await primaryContactId(tenantId, updated.id),
             dealId: updated.id,
             ownerId: updated.ownerId,
             accountId: updated.accountId,
             stageId: updated.stageId,
             pipelineId: updated.pipelineId,
+            amountExact: updated.amount.toString(),
             amount: decimalToNumber(updated.amount),
             currency: updated.currency,
             expectedCloseDate: updated.expectedCloseDate?.toISOString() ?? null,
@@ -1019,7 +1028,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
             stageId: updated.stageId,
             pipelineId: updated.pipelineId,
             currency: updated.currency,
-            reason: updated.lostReason ?? 'Moved to lost stage',
+            reason: updated.lostReason!,
             amount: decimalToNumber(updated.amount),
             expectedCloseDate: updated.expectedCloseDate?.toISOString() ?? null,
           },
@@ -1138,7 +1147,8 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
     async moveDealToStage(
       tenantId: string,
       id: string,
-      stageId: string
+      stageId: string,
+      loss?: { reason: string; detail?: string }
     ): Promise<Deal> {
       const existing = await loadDealOrThrow(tenantId, id);
       const stage = await prisma.stage.findFirst({
@@ -1191,9 +1201,18 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       // paths so they can never disagree about whether a deal is closed.
       const { patch, transition: statusTransition } = deriveStageOutcomeReconciliation(
         stage,
-        { status: existing.status, lostReason: existing.lostReason }
+        { status: existing.status, lostReason: existing.lostReason },
+        loss?.reason
       );
       Object.assign(stageData, patch);
+      if (loss) {
+        if (!stage.isLost || stage.isWon || !loss.reason.trim()) {
+          throw new BusinessRuleError('A loss reason requires a lost stage and a non-empty reason.');
+        }
+        stageData.lostReason = loss.reason.trim();
+        stageData.closeReason = loss.reason.trim();
+        stageData.lostDetail = loss.detail?.trim() || null;
+      }
 
       const updated = await prisma.deal.update({
         where: { id },
@@ -1253,6 +1272,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           type: 'deal.won',
           tenantId,
           payload: {
+            primaryContactId: await primaryContactId(tenantId, updated.id),
             dealId: updated.id,
             ownerId: updated.ownerId,
             accountId: updated.accountId,
@@ -1261,6 +1281,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
             // measure, has nothing to group on.
             stageId: updated.stageId,
             pipelineId: updated.pipelineId,
+            amountExact: updated.amount.toString(),
             amount: decimalToNumber(updated.amount),
             currency: updated.currency,
             expectedCloseDate: updated.expectedCloseDate?.toISOString() ?? null,
@@ -1282,7 +1303,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
             stageId: updated.stageId,
             pipelineId: updated.pipelineId,
             currency: updated.currency,
-            reason: updated.lostReason ?? 'Moved to lost stage',
+            reason: updated.lostReason!,
             amount: decimalToNumber(updated.amount),
             expectedCloseDate: updated.expectedCloseDate?.toISOString() ?? null,
             probability: updated.probability,
@@ -1353,9 +1374,11 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         type: 'deal.won',
         tenantId,
         payload: {
+          primaryContactId: await primaryContactId(tenantId, updated.id),
           dealId: updated.id,
           ownerId: updated.ownerId,
           accountId: updated.accountId,
+          amountExact: updated.amount.toString(),
           amount: decimalToNumber(updated.amount),
           currency: updated.currency,
           teamSplits,

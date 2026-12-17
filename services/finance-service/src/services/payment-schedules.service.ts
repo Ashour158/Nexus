@@ -167,6 +167,12 @@ export async function runDueMilestones(db: FinancePrisma, tenantId: string, orde
       check(locked.order.accountId === order.accountId, 'The order account changed. Retry the milestone.');
       await issue(tx, tenantId, actorId, locked.order, live,
         totals(locked.order, offset, live.amount.toString()), live.dueAt, amount);
+    }, async tx => {
+      const issued = await tx.invoice.findFirst({
+        where: { tenantId, accountId: order.accountId, orderId, paymentMilestoneId: part.id },
+        select: { id: true },
+      });
+      return issued ? { value: undefined } : null;
     });
   }
   return readSchedule(db, tenantId, 'order', orderId);

@@ -51,8 +51,8 @@ export async function POST(req: NextRequest) {
 
   const mapping = readMapping(formData);
   // Explicit, mapped wizard jobs run asynchronously and post validated records
-  // to CRM. Older module-based forms retain the synchronous CRM bulk contract.
-  const wizard = formData.has('entityType') && !formData.has('module') &&
+  // to CRM. All contacts use this path, including legacy module forms.
+  const wizard = targetModule === 'contacts' || formData.has('entityType') && !formData.has('module') &&
     (targetModule === 'accounts' || targetModule === 'contacts' || targetModule === 'deals');
   const preview = wizard && formData.get('preview') === 'true';
   if (wizard) {

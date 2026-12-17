@@ -1,5 +1,6 @@
+import { NexusMark } from '@/components/ui/nexus-mark';
 import Image from 'next/image';
-import Link from 'next/link';
+import { quoteUrl, readableQuote, canRespond } from '@/lib/portal-quote';
 import { formatCurrency, formatDate } from '@/lib/format';
 import { directionFor } from '@/i18n/config';
 import { QuoteDecision } from './quote-decision';
@@ -24,6 +25,7 @@ const COPY_DIR = directionFor(COPY_LOCALE);
 
 interface PortalContext {
   entityType: string;
+  decision?: 'accepted' | 'rejected' | null;
   entityData: Record<string, unknown> | null;
   branding: { logoUrl?: string | null; primaryColor?: string; companyName?: string | null };
 }
@@ -37,54 +39,50 @@ interface PortalContext {
  * every visitor saw "Portal link unavailable".
  */
 async function getContext(token: string): Promise<PortalContext | null> {
-  const res = await fetch(`http://portal-service:3022/portal/${encodeURIComponent(token)}`, {
-    cache: 'no-store',
-    headers: { accept: 'application/json' },
-  });
-  if (!res.ok) return null;
+  const res = await fetch(quoteUrl(token), { cache: 'no-store' });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('Portal unavailable');
   const body = (await res.json()) as { data?: PortalContext };
   return body.data ?? null;
 }
 
 export default async function PortalPage({ params: pendingParams }: { params: Promise<{ token: string }> }) {
   const params = await pendingParams;
-  const ctx = await getContext(params.token);
-  if (!ctx) {
+  const ctx = await getContext(params.token).catch(() => undefined);
+  const quote = ctx?.entityData ?? null;
+  if (ctx === null) {
     return (
       <main dir={COPY_DIR} className="mx-auto max-w-2xl p-8">
+        <div className="public-brand"><NexusMark /> nexus</div>
         <h1 className="text-2xl font-semibold">Portal link unavailable</h1>
         <p className="mt-2 text-on-surface-variant">This link may have expired or been revoked.</p>
       </main>
     );
   }
-  const quote = ctx.entityData ?? {};
-  const lines = Array.isArray(quote.lineItems) ? (quote.lineItems as Array<Record<string, unknown>>) : [];
-  const color = ctx.branding.primaryColor ?? '#3B82F6';
-  /**
-   * The quote's own currency. Every figure on this page is money the customer
-   * will act on, and it used to be formatted without this argument at all, so a
-   * quote denominated in EGP printed with a dollar sign.
-   *
-   * When the payload carries no usable code, the formatting helper's default
-   * (USD) applies. That is what the page did before and it is stated here rather
-   * than fixed by inventing a fallback: a quote without a currency is a gap in
-   * the quote, not something this page should guess at.
-   */
-  const quoteCurrency =
-    typeof quote.currency === 'string' && quote.currency.trim().length > 0
-      ? quote.currency.trim().toUpperCase()
-      : undefined;
-  const money = (value: number | string) => formatCurrency(value, quoteCurrency, COPY_LOCALE);
+  if (ctx?.entityType !== 'QUOTE' || !readableQuote(quote)) {
+    return (
+      <main dir={COPY_DIR} className="access-page">
+        <section className="access-form">
+          <div className="public-brand"><NexusMark /> nexus</div>
+          <h1 className="text-2xl font-semibold">Quote temporarily unavailable</h1>
+          <p className="mt-2 text-on-surface-variant">We couldn’t connect to the service. Try opening this link again in a moment.</p>
+        </section>
+      </main>
+    );
+  }
+  const lines = quote.lineItems;
+  const money = (value: number) => formatCurrency(value, quote.currency, COPY_LOCALE);
+  const color = ctx.branding.primaryColor ?? '#1b5749';
 
   return (
-    <main dir={COPY_DIR} className="mx-auto max-w-5xl space-y-6 p-6">
-      <header className="rounded-lg border border-outline-variant bg-surface p-5" style={{ borderTop: `6px solid ${color}` }}>
-        <div className="flex items-center justify-between gap-3">
+    <main dir={COPY_DIR} className="mx-auto max-w-5xl space-y-3 p-3 sm:p-6">
+      <header className="rounded-lg border border-outline-variant bg-surface p-5" style={{ borderTop: `4px solid ${color}` }}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-sm text-on-surface-variant">{ctx.branding.companyName ?? 'Nexus'}</p>
             <h1 className="text-2xl font-semibold">Quote {String(quote.quoteNumber ?? '')}</h1>
             <p className="text-sm text-on-surface-variant">
-              Valid until {formatDate(String(quote.validUntil ?? ''), COPY_LOCALE)} · {String(quote.status ?? '')}
+              {quote.validUntil ? 'Valid until ' + formatDate(String(quote.validUntil), COPY_LOCALE) + ' · ' : ''}{quote.currency} · {quote.status}
             </p>
           </div>
           {ctx.branding.logoUrl ? (
@@ -100,9 +98,9 @@ export default async function PortalPage({ params: pendingParams }: { params: Pr
         </div>
       </header>
 
-      <section className="overflow-hidden rounded-lg border border-outline-variant bg-surface">
-        <table className="w-full text-sm">
-          <thead className="bg-surface-container-low text-left text-xs uppercase text-on-surface-variant">
+      <section className="overflow-x-auto rounded-lg border border-outline-variant bg-surface">
+        <table className="w-full min-w-[620px] text-sm">
+          <thead className="bg-surface-container-low text-start text-xs text-on-surface-variant">
             {/*
               Labels are explicit about the basis of each column. The stored
               `unitPrice`/`total` on a quote line are POST-discount (net) values,
@@ -146,22 +144,15 @@ export default async function PortalPage({ params: pendingParams }: { params: Pr
         <Metric label="Grand total" value={money(Number(quote.total ?? 0))} />
       </section>
 
-      <section className="flex flex-wrap items-start gap-2">
-        <QuoteDecision
-          token={params.token}
-          decision="accept"
-          label="Accept Quote"
-          className="rounded-md bg-success px-4 py-2 text-sm font-medium text-white"
-        />
-        <QuoteDecision
-          token={params.token}
-          decision="reject"
-          label="Reject Quote"
-          className="rounded-md border border-outline-variant px-4 py-2 text-sm font-medium"
-        />
-        <Link className="rounded-md border border-outline-variant px-4 py-2 text-sm font-medium" href={`/bff/portal/portal/${encodeURIComponent(params.token)}/download`}>
+      <section className="flex flex-wrap gap-2">
+        {canRespond(quote) ? (
+          <QuoteDecision token={params.token} version={quote.version} previous={ctx.decision} />
+        ) : (
+          <p className="w-full text-sm text-on-surface-variant">This quote is closed or expired and cannot receive another response.</p>
+        )}
+        <a className="rounded-md border border-outline-variant px-4 py-2 text-sm font-medium" href={'/api/portal/' + encodeURIComponent(params.token)} download>
           Download PDF
-        </Link>
+        </a>
       </section>
 
       {quote.terms ? (
@@ -196,7 +187,7 @@ function portalLinePricing(line: Record<string, unknown>) {
       : netUnitPrice;
   const explicitDiscount = Number(line.discountAmount);
   const lineDiscount = Number.isFinite(explicitDiscount)
-    ? explicitDiscount
+    ? explicitDiscount * quantity
     : Math.max(0, listPrice - netUnitPrice) * quantity;
   const explicitTotal = Number(line.total);
   return {

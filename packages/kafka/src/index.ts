@@ -339,10 +339,10 @@ export class NexusConsumer {
   }
 
   /** Connect the consumer and subscribe to the given topics (committed offsets). */
-  async subscribe(topics: string[]): Promise<void> {
+  async subscribe(topics: string[], fromBeginning = false): Promise<void> {
     await this.consumer.connect();
     for (const topic of topics) {
-      await this.consumer.subscribe({ topic, fromBeginning: false });
+      await this.consumer.subscribe({ topic, fromBeginning });
     }
   }
 

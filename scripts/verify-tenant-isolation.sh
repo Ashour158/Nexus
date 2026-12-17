@@ -18,7 +18,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 PRISMA="node ${ROOT}/node_modules/.pnpm/prisma@5.22.0/node_modules/prisma/build/index.js"
-VITEST="node ${ROOT}/node_modules/.pnpm/vitest@1.6.1_@types+node@20.19.39_jsdom@24.1.0_terser@5.46.2/node_modules/vitest/vitest.mjs"
+VITEST="${ROOT}/node_modules/vitest/vitest.mjs"
 TSC="node ${ROOT}/node_modules/typescript/bin/tsc"
 DB=nexus_verify_isolation
 # The role the policies name. The isolation migration binds every policy TO
@@ -219,7 +219,7 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${APP_ROLE};
 SQL
 
 say "unit: the wiring (no database)"
-(cd packages/service-utils && $VITEST run src/__tests__/tenant-scope.test.ts)
+(cd packages/service-utils && node "$VITEST" run src/__tests__/tenant-scope.test.ts)
 
 say "database: isolation in both directions, with the negative control"
 export NEXUS_TEST_ISOLATION_DATABASE_URL="$DB_URL"
@@ -227,8 +227,8 @@ export NEXUS_TEST_ISOLATION_APP_DATABASE_URL="$APP_URL"
 export NEXUS_TEST_ISOLATION_APP_PASSWORD="$APP_PASSWORD"
 
 say "database: the ticket API as the non-owner role (the per-service wiring gate)"
-(cd tests/tenant-isolation && $VITEST run)
-(cd services/ticket-service && $VITEST run src/__tests__/tenant-isolation.test.ts)
+(cd tests/tenant-isolation && node "$VITEST" run)
+(cd services/ticket-service && node "$VITEST" run src/__tests__/tenant-isolation.test.ts)
 
 say "post-condition: the SLA sweep actually reads rows and actually writes them"
 # A cross-tenant sweep that reads nothing returns 0, logs nothing and looks
@@ -236,12 +236,12 @@ say "post-condition: the SLA sweep actually reads rows and actually writes them"
 # overdue tickets and that both rows changed, with a control proving the harness
 # can tell one tenant's row from two. It is red on main before the fix, which is
 # the point: the sweep is inert there and every other gate passes.
-(cd services/ticket-service && $VITEST run src/__tests__/sla-sweep-postcondition.test.ts)
+(cd services/ticket-service && node "$VITEST" run src/__tests__/sla-sweep-postcondition.test.ts)
 
 say "database: the auth email lookups as the non-owner role"
 (cd services/auth-service && AUTH_TEST_ISOLATION_DATABASE_URL="$AUTH_DB_URL" \
   AUTH_TEST_ISOLATION_APP_DATABASE_URL="$AUTH_APP_URL" \
-  $VITEST run src/__tests__/tenant-isolation.test.ts)
+  node "$VITEST" run src/__tests__/tenant-isolation.test.ts)
 
 say "unit: the login throttle fails open with no Redis (real client, closed port)"
 # No mock here on purpose. The login harness stubs the throttle because it is not
@@ -249,7 +249,7 @@ say "unit: the login throttle fails open with no Redis (real client, closed port
 # Redis unavailable the throttle used to queue its command forever and hang the
 # login request instead of failing open. This runs the real client against a port
 # nothing listens on, so removing the bounds in login-throttle.ts turns this red.
-(cd services/auth-service && REDIS_URL="redis://127.0.0.1:6390" $VITEST run src/__tests__/login-throttle.test.ts)
+(cd services/auth-service && REDIS_URL="redis://127.0.0.1:6390" node "$VITEST" run src/__tests__/login-throttle.test.ts)
 
 say "unit: an unavailable Redis fails the request instead of hanging it (real client, closed port)"
 # The shared service factory registers the rate-limit store, so this is the
@@ -258,13 +258,13 @@ say "unit: an unavailable Redis fails the request instead of hanging it (real cl
 # bounded defaults in packages/service-utils/src/redis.ts or the store's disabled
 # offline queue in server.ts turns this red - and it HANGS rather than failing
 # fast, which is why scripts/verify-redis-bounds-control.sh exists to prove it.
-(cd packages/service-utils && REDIS_URL="redis://127.0.0.1:6391" $VITEST run src/__tests__/redis-unavailable.test.ts)
+(cd packages/service-utils && REDIS_URL="redis://127.0.0.1:6391" node "$VITEST" run src/__tests__/redis-unavailable.test.ts)
 
 say "unit: the queue keeps its unbounded blocking read (opt-outs, not omissions)"
 # A command deadline in the factory would cut off BullMQ's BRPOPLPUSH, which sits
 # idle for seconds by design. That does not fail a test, it stalls a worker, so the
 # queue's two opt-outs are asserted here and the control removes one of them.
-(cd packages/queue && $VITEST run src/__tests__/redis-options.test.ts)
+(cd packages/queue && node "$VITEST" run src/__tests__/redis-options.test.ts)
 
 say "database: the crm routes as the non-owner role, including rows written before the policy"
 # The deploy-time question: rows the owner wrote before any policy existed (the
@@ -276,7 +276,7 @@ say "database: the crm routes as the non-owner role, including rows written befo
   CRM_TEST_ISOLATION_APP_DATABASE_URL="$CRM_APP_URL" \
   CRM_TEST_SHARING_DATABASE_URL="$CRM_DB_URL" \
   CRM_TEST_SHARING_APP_DATABASE_URL="$CRM_APP_URL" \
-  $VITEST run src/__tests__/tenant-isolation.test.ts)
+  node "$VITEST" run src/__tests__/tenant-isolation.test.ts)
 
 say "record sharing on both surfaces: the HTTP routes and the GraphQL endpoint"
 # --no-file-parallelism, not one file per invocation. Every file here resets the database
@@ -294,7 +294,7 @@ say "record sharing on both surfaces: the HTTP routes and the GraphQL endpoint"
 # these three prove a refused caller is refused.
 (cd services/crm-service && CRM_TEST_SHARING_DATABASE_URL="$CRM_DB_URL" \
   CRM_TEST_SHARING_APP_DATABASE_URL="$CRM_APP_URL" \
-  $VITEST run --no-file-parallelism \
+  node "$VITEST" run --no-file-parallelism \
     src/__tests__/record-sharing.test.ts \
     src/__tests__/record-sharing-hook.e2e.test.ts \
     src/__tests__/graphql-sharing.e2e.test.ts)

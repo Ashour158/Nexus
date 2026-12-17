@@ -34,8 +34,10 @@ describeIfService('notification-service integration', () => {
     const r = await request.get('/api/v1/notifications').set('Authorization', `Bearer ${token}`);
     expect([200, 403]).toContain(r.status);
     if (r.status === 200) {
-      expect(r.body).toHaveProperty('data');
-      expect(Array.isArray(r.body.data)).toBe(true);
+      expect(r.body).toMatchObject({
+        success: true,
+        data: { data: expect.any(Array), total: expect.any(Number), page: 1, hasNextPage: expect.any(Boolean) },
+      });
     }
   });
 

@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   writable: true, error: false, retry: vi.fn(), status: 'PARTIAL', paidAmount: 400,
 }));
 vi.mock('next/navigation', () => ({ useParams: () => ({ id: 'invoice1' }) }));
+vi.mock('@/components/layout/record-tabs', () => ({ RecordTab: () => null }));
 vi.mock('@/components/ui/DualDateDisplay', () => ({ DualDateDisplay: () => null }));
 vi.mock('@/components/finance/InvoiceRegionalActionsPanel', () => ({ InvoiceRegionalActionsPanel: () => null }));
 vi.mock('@/hooks/use-confirm', () => ({ useConfirm: () => ({ ConfirmDialog: null }) }));

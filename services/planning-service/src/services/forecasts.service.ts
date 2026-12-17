@@ -1,3 +1,4 @@
+import { writablePeriod } from '../lib/forecast-period.js';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
 import { Decimal } from 'decimal.js';
 import type { PlanningPrisma } from '../prisma.js';
@@ -18,16 +19,9 @@ interface ReviewInput {
 export function createForecastsService(prisma: PlanningPrisma, producer: NexusProducer) {
   return {
     async submitForecast(tenantId: string, ownerId: string, period: string, input: ForecastInput) {
-      const submission = await prisma.forecastSubmission.upsert({
-        where: { tenantId_ownerId_period: { tenantId, ownerId, period } },
-        update: {
-          commitAmount: new Decimal(input.commitAmount).toFixed(2),
-          bestCaseAmount: new Decimal(input.bestCaseAmount).toFixed(2),
-          pipelineAmount: new Decimal(input.pipelineAmount).toFixed(2),
-          commentary: input.commentary ?? null,
-          submittedAt: new Date(),
-        },
-        create: {
+      if (!writablePeriod(period)) throw new Error('Forecast period is closed or undated');
+      const submission = await prisma.forecastSubmission.create({
+        data: {
           tenantId,
           ownerId,
           period,
@@ -41,7 +35,7 @@ export function createForecastsService(prisma: PlanningPrisma, producer: NexusPr
         type: 'forecast.submitted',
         tenantId,
         payload: { submissionId: submission.id, ownerId, period },
-      });
+      }).catch(() => console.error('Forecast saved but notification failed', submission.id));
       return submission;
     },
 

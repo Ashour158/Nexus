@@ -110,7 +110,7 @@ export const PERMISSIONS = {
   SETTINGS: { READ: 'settings:read', UPDATE: 'settings:update', WRITE: 'settings:write' },
   AUDIT: { READ: 'audit:read' },
   INTEGRATIONS: { READ: 'integrations:read', MANAGE: 'integrations:manage' },
-  BLUEPRINTS: { READ: 'blueprints:read', MANAGE: 'blueprints:manage' },
+  BLUEPRINTS: { READ: 'blueprints:read', TRANSITION: 'blueprints:transition', MANAGE: 'blueprints:manage' },
   DOCUMENTS: { READ: 'documents:read', UPDATE: 'documents:update' },
   DATA: {
     READ: 'data:read',
@@ -167,6 +167,8 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'knowledge:*',
   ],
   SALES_MANAGER: [
+    'blueprints:read',
+    'blueprints:transition',
     // Notifications are per-user, not per-record: every role reads and marks its own.
     'notifications:read',
     'notifications:update',
@@ -209,6 +211,8 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'knowledge:read',
   ],
   SALES_REP: [
+    'blueprints:read',
+    'blueprints:transition',
     // Notifications are per-user, not per-record: every role reads and marks its own.
     'notifications:read',
     'notifications:update',

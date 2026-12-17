@@ -22,7 +22,7 @@ type DealServiceAdapter = {
   update: (tenantId: string, id: string, data: Record<string, unknown>, actor?: { userId: string; userEmail?: string }, roles?: string[]) => Promise<unknown>;
   archive: (tenantId: string, id: string, deletedBy?: string, deletedByName?: string) => Promise<unknown>;
   restore: (tenantId: string, id: string) => Promise<unknown>;
-  moveStage: (tenantId: string, id: string, stageId: string) => Promise<unknown>;
+  moveStage: (tenantId: string, id: string, stageId: string, loss?: { reason: string; detail?: string }) => Promise<unknown>;
   markWon: (tenantId: string, id: string) => Promise<unknown>;
   markLost: (tenantId: string, id: string, reason: string, detail?: string) => Promise<unknown>;
 };
@@ -186,8 +186,10 @@ export function createSalesRecordsUseCase(deps: SalesRecordsUseCaseDeps) {
     return duplicates.filter((item) => item.id !== input.leadId);
   }
 
-  async function moveDealStage(ctx: EngineContext, input: { dealId: string; stageId: string }): Promise<unknown> {
-    return deps.deals.moveStage(actor(ctx).tenantId, input.dealId, input.stageId);
+  async function moveDealStage(ctx: EngineContext, input: { dealId: string; stageId: string; loss?: { reason: string; detail?: string } }): Promise<unknown> {
+    const { tenantId } = actor(ctx);
+    return input.loss ? deps.deals.moveStage(tenantId, input.dealId, input.stageId, input.loss)
+      : deps.deals.moveStage(tenantId, input.dealId, input.stageId);
   }
 
   async function markDealWon(ctx: EngineContext, input: { dealId: string }): Promise<unknown> {

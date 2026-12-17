@@ -6,6 +6,7 @@ import type { UnifiedAuditLogger } from '../lib/unified-audit.js';
 import { registerApiKeysRoutes } from './api-keys.js';
 import { registerAuditLogsRoutes } from './audit-logs.js';
 import { registerAuthRoutes } from './auth.js';
+import { registerOperationRoutes } from './operations.routes.js';
 import { registerDataOwnershipRoutes } from './data-ownership.routes.js';
 import { registerProfileRoutes } from './profile.routes.js';
 import { registerRolesRoutes } from './roles.js';
@@ -42,6 +43,7 @@ export async function registerAllRoutes(
   await registerTenantsRoutes(app, prisma);
   await registerSsoRoutes(app, prisma);
   await registerGdprRoutes(app, prisma, producer);
+  await registerOperationRoutes(app, prisma);
   await registerDataOwnershipRoutes(app, prisma, producer);
   await registerProfileRoutes(app, prisma);
   await registerPermissionsRoutes(app, prisma);

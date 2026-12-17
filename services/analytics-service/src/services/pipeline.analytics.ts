@@ -1,3 +1,4 @@
+import { reportFx } from './report-fx.js';
 import type { ClickHouseClient } from '@clickhouse/client';
 
 /**
@@ -10,6 +11,7 @@ export function createPipelineAnalyticsService(client: ClickHouseClient) {
       tenantId: string,
       pipelineId?: string
     ): Promise<{
+      baseCurrency: string | null; fxAsOf: string | null; excludedCount: number;
       totalDeals: number;
       totalValue: number;
       avgDealSize: number;
@@ -17,6 +19,7 @@ export function createPipelineAnalyticsService(client: ClickHouseClient) {
     }> {
       const filter = pipelineId ? `AND pipeline_id = {pipelineId:String}` : '';
       const params = pipelineId ? { tenantId, pipelineId } : { tenantId };
+      const fx = await reportFx(tenantId);
       const res = await client.query({
         query: `
           WITH
@@ -35,18 +38,20 @@ export function createPipelineAnalyticsService(client: ClickHouseClient) {
               GROUP BY deal_id
             ),
             deal_amount AS (
-              SELECT deal_id, argMax(if(base_amount != 0, base_amount, amount), occurred_at) AS amount
+              SELECT deal_id, argMaxIf(ifNull(${fx.amount()}, 0), occurred_at, amount != 0) AS converted,
+                argMaxIf(isNull(${fx.amount()}), occurred_at, amount != 0) AS excluded
               FROM deal_events
               WHERE tenant_id = {tenantId:String} ${filter}
               GROUP BY deal_id
             )
           SELECT
             countDistinct(cl.deal_id) AS totalDeals,
-            sum(da.amount) AS totalValue,
+            sum(da.converted) AS totalValue,
+            sum(da.excluded) AS excludedCount,
             if(
-              countDistinct(cl.deal_id) = 0,
+              countIf(da.excluded = 0) = 0,
               0,
-              sum(da.amount) / countDistinct(cl.deal_id)
+              sum(da.converted) / countIf(da.excluded = 0)
             ) AS avgDealSize,
             avg(dateDiff('day', c.created_at, cl.closed_at)) AS avgDaysInPipeline
           FROM closed cl
@@ -54,10 +59,11 @@ export function createPipelineAnalyticsService(client: ClickHouseClient) {
           INNER JOIN deal_amount da ON da.deal_id = cl.deal_id
         `,
         format: 'JSONEachRow',
-        query_params: params,
+        query_params: { ...params, ...fx.params },
       });
       const row = ((await res.json()) as Array<Record<string, string | number>>)[0] ?? {};
       return {
+        ...fx.metadata, excludedCount: Number(row.excludedCount ?? 0),
         totalDeals: Number(row.totalDeals ?? 0),
         totalValue: Number(row.totalValue ?? 0),
         avgDealSize: Number(row.avgDealSize ?? 0),
@@ -77,9 +83,10 @@ export function createPipelineAnalyticsService(client: ClickHouseClient) {
         conversionRate: number;
       }>
     > {
+      const fx = await reportFx(tenantId);
       const res = await client.query({
         query: `
-          SELECT stage_id AS stageId, countDistinct(deal_id) AS count, sum(if(base_amount != 0, base_amount, amount)) AS value
+          SELECT stage_id AS stageId, countDistinct(deal_id) AS count, sum(${fx.amount()}) AS value
           FROM deal_events
           WHERE tenant_id = {tenantId:String}
             AND occurred_at >= parseDateTime64BestEffort({from:String})
@@ -88,7 +95,7 @@ export function createPipelineAnalyticsService(client: ClickHouseClient) {
           ORDER BY count DESC
         `,
         format: 'JSONEachRow',
-        query_params: { tenantId, from: period.from, to: period.to },
+        query_params: { tenantId, from: period.from, to: period.to, ...fx.params },
       });
       const rows = (await res.json()) as Array<Record<string, string | number>>;
       const max = Math.max(1, ...rows.map((r) => Number(r.count ?? 0)));

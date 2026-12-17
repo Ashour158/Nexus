@@ -81,40 +81,28 @@ export const resolvers = {
       ctx.loaders.targetLoader.clear(id);
       return true;
     },
-    async createForecastSubmission(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const item = await ctx.prisma.forecastSubmission.create({ data: input });
-      ctx.loaders.submissionLoader.prime(item.id, item);
-      return mapSubmission(item);
+    async createForecastSubmission() {
+      throw new Error('Use the permission-checked forecast API. Original submissions are locked.');
     },
-    async updateForecastSubmission(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const item = await ctx.prisma.forecastSubmission.update({ where: { id }, data: input });
-      ctx.loaders.submissionLoader.clear(id).prime(id, item);
-      return mapSubmission(item);
+    async updateForecastSubmission() {
+      throw new Error('Use the permission-checked forecast API. Original submissions are locked.');
     },
-    async deleteForecastSubmission(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      await ctx.prisma.forecastSubmission.delete({ where: { id } });
-      ctx.loaders.submissionLoader.clear(id);
-      return true;
+    async deleteForecastSubmission() {
+      throw new Error('Use the permission-checked forecast API. Original submissions are locked.');
     },
     async createForecastReview(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
       const item = await ctx.prisma.forecastReview.create({ data: input });
       ctx.loaders.reviewLoader.prime(item.id, item);
       return mapReview(item);
     },
-    async createForecastOverride(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const item = await ctx.prisma.forecastOverride.create({ data: input });
-      ctx.loaders.overrideLoader.prime(item.id, item);
-      return mapOverride(item);
+    async createForecastOverride() {
+      throw new Error('Use the permission-checked forecast API. Original submissions are locked.');
     },
-    async updateForecastOverride(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const item = await ctx.prisma.forecastOverride.update({ where: { id }, data: input });
-      ctx.loaders.overrideLoader.clear(id).prime(id, item);
-      return mapOverride(item);
+    async updateForecastOverride() {
+      throw new Error('Use the permission-checked forecast API. Original submissions are locked.');
     },
-    async deleteForecastOverride(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      await ctx.prisma.forecastOverride.delete({ where: { id } });
-      ctx.loaders.overrideLoader.clear(id);
-      return true;
+    async deleteForecastOverride() {
+      throw new Error('Use the permission-checked forecast API. Original submissions are locked.');
     },
   },
   QuotaPlan: {

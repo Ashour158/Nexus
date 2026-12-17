@@ -107,7 +107,6 @@ await app.register(rateLimit, {
   }),
 });
 
-registerHealthRoutes(app, 'integration-service', [() => checkDatabase(pinClient)]);
 app.setErrorHandler(globalErrorHandler);
 
 // Bind the request to its tenant: the scope the scoped client reads, so the policy
@@ -125,6 +124,7 @@ const connections = createConnectionsService(scopedPrisma, crypto);
 const catalog = createCatalogService(scopedPrisma);
 const sync = createSyncService(scopedPrisma, producer, crypto);
 const erp = erpRuntime(scopedPrisma, producer, message => app.log.warn(message));
+registerHealthRoutes(app, 'integration-service', [() => checkDatabase(pinClient), erp.health]);
 const oauth = createOauthService(scopedPrisma, crypto);
 const calendar = createGoogleCalendarService(scopedPrisma, crypto);
 const microsoftCalendar = createMicrosoftCalendarService(scopedPrisma, crypto, oauth);

@@ -98,7 +98,15 @@ export async function registerRFQRoutes(
         const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
         const jwt = request.user as JwtPayload;
         const row = await commercial.getRfq(engineContextFromJwt(request.id, jwt), id);
-        return reply.send({ success: true, data: row });
+        const history = await prisma.cpqTransitionLedger.findMany({
+          where: { tenantId: jwt.tenantId, entity: 'rfq', entityId: id, status: 'SUCCEEDED' },
+          orderBy: { createdAt: 'asc' },
+          select: { id: true, action: true, actorId: true, createdAt: true, nextStatus: true },
+        });
+        const nextOwner = row.status === 'SENT' ? 'Review queue'
+          : row.status === 'REVIEWING' ? history.at(-1)?.actorId ?? 'Reviewer'
+          : ['DRAFT', 'RESPONDED'].includes(row.status) ? row.ownerId : null;
+        return reply.send({ success: true, data: { ...row, history, nextOwner } });
       });
 
       r.patch('/rfqs/:id', { preHandler: requirePermission(PERMISSIONS.QUOTES.UPDATE) }, async (request, reply) => {

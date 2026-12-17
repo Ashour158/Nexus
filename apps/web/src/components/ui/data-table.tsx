@@ -116,7 +116,7 @@ export function DataTable<T>({
 
   return (
     <div className={cn('space-y-3', className)}>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 empty:hidden">
         {columnChooser ? (
           <ColumnChooser
             allColumns={columnChooser.allColumns}
@@ -144,14 +144,14 @@ export function DataTable<T>({
         style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border-color)' }}
       >
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="crm-table w-full text-sm">
             <thead
               className="border-b text-start"
               style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-secondary)' }}
             >
               <tr>
                 {onSelect ? (
-                  <th className="px-4 py-3 w-10">
+                  <th className="px-3 py-2 w-10">
                     <input
                       type="checkbox"
                       checked={allSelected}
@@ -168,7 +168,7 @@ export function DataTable<T>({
                   <th
                     key={col.key}
                     className={cn(
-                      'px-4 py-3 text-xs font-medium uppercase tracking-wider',
+                      'px-3 py-2 text-xs font-semibold',
                       col.align === 'center' && 'text-center',
                       col.align === 'right' && 'text-end',
                       col.sortable && 'cursor-pointer select-none'
@@ -244,7 +244,7 @@ export function DataTable<T>({
                       )}
                     >
                       {onSelect ? (
-                        <td className="px-4 py-3">
+                        <td className="px-3 py-2">
                           <input
                             type="checkbox"
                             checked={selectedIds?.has(id) ?? false}
@@ -257,8 +257,9 @@ export function DataTable<T>({
                       {filteredColumns.map((col) => (
                         <td
                           key={col.key}
+                          data-label={typeof col.header === 'string' ? col.header : undefined}
                           className={cn(
-                            'px-4 py-3',
+                            'px-3 py-2',
                             col.align === 'center' && 'text-center',
                             col.align === 'right' && 'text-end'
                           )}
@@ -348,7 +349,7 @@ function TableLoadingRows({ cols, rows }: { cols: number; rows: number }) {
       {Array.from({ length: rows }).map((_, i) => (
         <tr key={i}>
           {Array.from({ length: cols }).map((_, j) => (
-            <td key={j} className="px-4 py-3">
+            <td key={j} className="px-3 py-2">
               <div className="h-4 animate-pulse rounded bg-surface-container-highest dark:bg-surface-container-highest" style={{ width: j === 0 ? '60%' : '80%' }} />
             </td>
           ))}

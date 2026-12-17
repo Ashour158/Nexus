@@ -13,7 +13,7 @@ const CreatePaymentSchema = z.object({
   method: z.enum(['STRIPE', 'BANK_TRANSFER', 'CHEQUE', 'CASH', 'OTHER']).default('STRIPE'),
   status: z.enum(['PENDING', 'COMPLETED', 'FAILED', 'REFUNDED']).default('PENDING'),
   stripePaymentIntentId: z.string().optional(),
-  metadata: z.record(z.unknown()).default({}),
+  metadata: z.record(z.string(), z.unknown()).default({}),
 });
 
 export async function registerPaymentsRoutes(

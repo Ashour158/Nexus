@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { NotFoundError } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
-import { check, dayNumber, Money, numeric, prorate, storable, uplift } from '../lib/settlement-engine.js';
+import { check, dayNumber, Money, numeric, recurringCharge, storable, uplift } from '../lib/settlement-engine.js';
 import { recordSettlement, type SettlementTx } from '../lib/settlement-events.js';
 import { allocateDocumentNumber } from '../lib/document-sequence.js';
 
@@ -77,8 +77,8 @@ export async function coTermSubscription(
     const previous = old ? new Money(old.unitPrice.toString()).times(old.quantity) : new Money(0);
     const difference = full.minus(previous);
     check(difference.gt(0), 'Choose a new product or increase the subscription value.');
-    const proration = prorate(start, effective, master.endDate, difference.toString(), master.currency);
     const months = { MONTHLY: 1, QUARTERLY: 3, ANNUAL: 12 }[input.billingPeriod];
+    const proration = recurringCharge(start, effective, master.endDate, months, difference.toString(), master.currency);
     const prior = fields(old?.customFields);
     const renewalDelta = new Money(prior.renewalDelta ?? 0).plus(difference).toFixed(2);
     const change = {
@@ -114,10 +114,16 @@ export async function generateRenewal(
     check(actorId !== 'settlement-worker' || contract.autoRenew, 'Automatic renewal is disabled.');
     check(contract.renewalDealId, 'Link a verified deal before generating a renewal.');
     const additions = await tx.subscription.findMany({
-      where: { tenantId, contractId: id, status: 'ACTIVE', endDate: end }, select: { customFields: true },
+      where: { tenantId, contractId: id, status: 'ACTIVE', endDate: end }, select: { customFields: true, billingPeriod: true },
     });
-    const basis = additions.reduce((sum, row) => sum.plus(fields(row.customFields).renewalDelta ?? 0),
-      new Money(contract.totalValue.toString()));
+    const renewedUntil = new Date(end.getTime() + contract.renewalTermDays * 86_400_000);
+    const basis = additions.reduce((sum, row) => {
+      const delta = fields(row.customFields).renewalDelta ?? '0';
+      const months = row.billingPeriod === 'MONTHLY' ? 1 : row.billingPeriod === 'QUARTERLY' ? 3 : 12;
+      // Stored deltas are per billing period, including pre-existing amendments.
+      if ([365, 366].includes(contract.renewalTermDays)) return sum.plus(new Money(delta).times(12 / months));
+      return sum.plus(recurringCharge(end, end, renewedUntil, months, delta, contract.currency).charge);
+    }, new Money(contract.totalValue.toString()));
     const total = uplift(basis.toString(), contract.annualUpliftPct.toString(), contract.currency);
     check(new Money(total).gt(0), 'Renewal requires a positive contract value.');
     const year = now.getUTCFullYear();
@@ -125,7 +131,7 @@ export async function generateRenewal(
     const name = 'Renewal · ' + contract.name;
     const line = {
       id: contract.id, productName: contract.name, description: name, quantity: 1,
-      unitPrice: total, total, lineTotal: total, discountPercent: 0, taxPercent: 0,
+      listPrice: total, unitPrice: total, total, lineTotal: total, discountPercent: 0, taxPercent: 0,
     };
     // A zero-day notice still allows review through the end of that UTC day.
     const validUntil = new Date((dayNumber(end) + 1) * 86_400_000 - 1);
@@ -137,8 +143,8 @@ export async function generateRenewal(
       // Require review and repricing before any outbound communication.
       approvalRequired: true, requiredApprovalLevel: 1,
       customFields: {
-        contractId: id, annualUpliftPct: contract.annualUpliftPct.toString(), renewalBasis: basis.toFixed(2),
-        startDate: end.toISOString(), endDate: new Date(end.getTime() + contract.renewalTermDays * 86_400_000).toISOString(),
+        contractId: id, approvalPolicyId: 'default-cpq-approval', annualUpliftPct: contract.annualUpliftPct.toString(), renewalBasis: basis.toFixed(2),
+        startDate: end.toISOString(), endDate: renewedUntil.toISOString(),
       },
     } });
     await tx.quoteRevision.create({ data: {

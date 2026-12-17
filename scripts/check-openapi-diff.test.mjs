@@ -32,3 +32,23 @@ test('empty and non-3.1 current documents fail closed', () => {
   assert.throws(() => readSpec('paths: {}', 'empty'));
   assert.throws(() => readSpec(JSON.stringify({ ...base, openapi: '3.0.3', info: { version: '1' } }), 'old'));
 });
+
+test('allows enum expansion only for schemas used exclusively as request bodies', () => {
+  const spec = structuredClone(base);
+  const operation = spec.paths['/deals'].get;
+  const schema = { $ref: '#/components/schemas/Deal' };
+  operation.requestBody = { content: { 'application/json': { schema } } };
+  spec.components.schemas.Deal.properties.id.enum = ['a', 'b'];
+  const change = (values) => {
+    const next = structuredClone(spec);
+    next.components.schemas.Deal.properties.id.enum = values;
+    return breakingChanges(spec, next);
+  };
+  assert.deepEqual(change(['a', 'c', 'b']), []);
+  assert.ok(change(['b', 'c']).length);
+  assert.ok(change(['a', 'b', 'b']).length);
+  operation.responses[200].content = { 'application/json': { schema } };
+  assert.ok(change(['a', 'b', 'c']).length);
+  delete operation.requestBody;
+  assert.ok(change(['a', 'b', 'c']).length);
+});

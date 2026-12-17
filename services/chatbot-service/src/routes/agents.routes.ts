@@ -14,21 +14,13 @@ import { Prisma } from '../../../../node_modules/.prisma/chatbot-client/index.js
 import type { ChatbotPrisma } from '../prisma.js';
 import { AGENT_CATALOG, runGroundedAgent, type GroundedAgentId } from '../agents/grounded-agents.js';
 import { redactPii } from '../agents/pii-redaction.js';
-import type { AutonomyLevel, TenantAutonomyPolicyConfig } from '../agents/autonomy.js';
+import { policySchema as UpdatePolicySchema, eligibleReviewer, checkBounds } from '../lib/advisory.js';
 
 const AgentIdSchema = z.enum([
   'whatsapp-quote-agent',
   'followup-agent',
   'data-hygiene-agent',
 ]);
-
-const UpdatePolicySchema = z.object({
-  autonomyLevel: z.enum(['DRAFT_ONLY', 'PROPOSE_APPROVE', 'AUTO_BOUNDED', 'AUTONOMOUS']),
-  vpcOnlyAi: z.boolean().default(true),
-  piiRedaction: z.boolean().default(true),
-  maxAutoAmount: z.number().nonnegative().nullable().optional(),
-  allowedActions: z.array(z.string().min(1).max(80)).default([]),
-});
 
 const RunAgentSchema = z.object({
   input: z.record(z.string(), z.unknown()).default({}),
@@ -42,7 +34,7 @@ async function resolvePolicy(
   prisma: ChatbotPrisma,
   tenantId: string,
   agentId: GroundedAgentId
-): Promise<TenantAutonomyPolicyConfig> {
+) {
   const row = await prisma.agentAutonomyPolicy.findFirst({
     where: { tenantId, agentId },
   });
@@ -50,6 +42,7 @@ async function resolvePolicy(
     return {
       agentId,
       autonomyLevel: 'PROPOSE_APPROVE',
+      currency: null, reviewerId: null,
       vpcOnlyAi: true,
       piiRedaction: true,
       maxAutoAmount: null,
@@ -58,10 +51,11 @@ async function resolvePolicy(
   }
   return {
     agentId: row.agentId,
-    autonomyLevel: row.autonomyLevel as AutonomyLevel,
+    autonomyLevel: row.autonomyLevel,
+    reviewerId: row.reviewerId, currency: row.currency,
     vpcOnlyAi: row.vpcOnlyAi,
     piiRedaction: row.piiRedaction,
-    maxAutoAmount: row.maxAutoAmount !== null ? Number(row.maxAutoAmount) : null,
+    maxAutoAmount: row.maxAutoAmount !== null ? row.maxAutoAmount.toString() : null,
     allowedActions: row.allowedActions,
   };
 }
@@ -85,7 +79,7 @@ export async function registerAgentsRoutes(
             data: {
               globalVpcOnlyAi: process.env.VPC_ONLY_AI === 'true',
               vpcLlmConfigured: Boolean(process.env.VPC_LLM_BASE_URL),
-              agents: AGENT_CATALOG,
+              agents: AGENT_CATALOG.map(a => ({ ...a, description: a.description.replace(' with reversible snapshots', '') })),
             },
           });
         }
@@ -107,7 +101,7 @@ export async function registerAgentsRoutes(
               ? {
                   ...existing,
                   maxAutoAmount:
-                    existing.maxAutoAmount !== null ? Number(existing.maxAutoAmount) : null,
+                    existing.maxAutoAmount !== null ? existing.maxAutoAmount.toString() : null,
                 }
               : {
                   id: null,
@@ -140,6 +134,13 @@ export async function registerAgentsRoutes(
             throw new ValidationError('Invalid autonomy policy', bodyParsed.error.flatten());
           }
           const d = bodyParsed.data;
+          if (d.autonomyLevel === 'AUTO_BOUNDED') {
+            const action = AGENT_CATALOG.find(a => a.id === agentParsed.data)?.defaultActionType;
+            if (!action || !d.allowedActions.includes(action) || !d.reviewerId ||
+              !await eligibleReviewer(jwt.tenantId, d.reviewerId, request.headers.authorization)) {
+              throw new BusinessRuleError('Choose the agent action and an active workspace reviewer with settings update access.');
+            }
+          }
           const saved = await prisma.agentAutonomyPolicy.upsert({
             where: {
               tenantId_agentId: { tenantId: jwt.tenantId, agentId: agentParsed.data },
@@ -152,6 +153,8 @@ export async function registerAgentsRoutes(
               piiRedaction: d.piiRedaction,
               maxAutoAmount: d.maxAutoAmount ?? null,
               allowedActions: d.allowedActions,
+              currency: d.currency ?? null,
+              reviewerId: d.reviewerId ?? null,
               updatedBy: jwt.sub,
             },
             update: {
@@ -160,6 +163,8 @@ export async function registerAgentsRoutes(
               piiRedaction: d.piiRedaction,
               maxAutoAmount: d.maxAutoAmount ?? null,
               allowedActions: d.allowedActions,
+              currency: d.currency ?? null,
+              reviewerId: d.reviewerId ?? null,
               updatedBy: jwt.sub,
             },
           });
@@ -188,9 +193,18 @@ export async function registerAgentsRoutes(
           const result = await runGroundedAgent({
             agentId: agentParsed.data,
             input: bodyParsed.data.input,
-            policy,
+            // The protected generator can only create a proposal. Its status
+            // is never evidence that a CRM or Finance mutation took place.
+            policy: { ...policy, autonomyLevel: 'DRAFT_ONLY', maxAutoAmount: null },
           });
 
+          const input = bodyParsed.data.input;
+          const estimate = result.actionType === 'QUOTE_DRAFT_CREATE'
+            ? (Array.isArray(input.items) && input.items.length && input.items.every(i => i?.unitPrice != null && i?.quantity != null)
+              ? result.proposedPayload.total : null)
+            : result.actionType === 'FOLLOWUP_TASK_CREATE' ? input.amount : null;
+          const bounds = policy.autonomyLevel === 'AUTO_BOUNDED'
+            ? checkBounds(policy, result.actionType, input.currency, estimate) + ' ' : '';
           const logged = await prisma.agentActionLog.create({
             data: {
               tenantId: jwt.tenantId,
@@ -198,17 +212,15 @@ export async function registerAgentsRoutes(
               actionType: result.actionType,
               targetEntity: result.targetEntity,
               targetId: result.targetId ?? null,
-              status: result.status,
+              status: 'PROPOSED',
               summary: result.summary,
-              reasoning: result.reasoning,
+              reasoning: bounds + result.reasoning,
               beforeSnapshot: result.beforeSnapshot
                 ? (result.beforeSnapshot as Prisma.InputJsonValue)
                 : Prisma.JsonNull,
               afterSnapshot: result.afterSnapshot as Prisma.InputJsonValue,
               proposedPayload: result.proposedPayload as Prisma.InputJsonValue,
               requestedBy: jwt.sub,
-              approvedBy: result.status === 'EXECUTED' ? 'AUTONOMY_POLICY' : null,
-              approvedAt: result.status === 'EXECUTED' ? new Date() : null,
               modelUsed: result.modelUsed,
               vpcEnforced: result.vpcEnforced,
               piiRedactedCount: result.piiRedactedCount,
@@ -221,7 +233,7 @@ export async function registerAgentsRoutes(
 
       r.get(
         '/ai/agents/actions',
-        { preHandler: requirePermission(PERMISSIONS.DEALS.READ) },
+        { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const q = request.query as { status?: string; agentId?: string };
@@ -240,7 +252,7 @@ export async function registerAgentsRoutes(
 
       r.post(
         '/ai/agents/actions/:id/approve',
-        { preHandler: requirePermission(PERMISSIONS.DEALS.UPDATE) },
+        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const { id } = request.params as { id: string };
@@ -253,10 +265,17 @@ export async function registerAgentsRoutes(
               `Cannot approve action in status ${action.status} — only PROPOSED actions can be approved`
             );
           }
+          const policy = await resolvePolicy(prisma, jwt.tenantId, AgentIdSchema.parse(action.agentId));
+          if (policy.autonomyLevel === 'DRAFT_ONLY') throw new BusinessRuleError('Draft-only policies do not support approval.');
+          if (action.requestedBy === jwt.sub ||
+              (policy.autonomyLevel === 'AUTO_BOUNDED' && (policy.reviewerId !== jwt.sub ||
+                !await eligibleReviewer(jwt.tenantId, jwt.sub, request.headers.authorization)))) {
+            throw new BusinessRuleError('An independent eligible reviewer must decide.');
+          }
           const updated = await prisma.agentActionLog.update({
-            where: { id },
+            where: { id, tenantId: jwt.tenantId, status: 'PROPOSED' },
             data: {
-              status: 'EXECUTED',
+              status: 'APPROVED',
               approvedBy: jwt.sub,
               approvedAt: new Date(),
             },
@@ -267,7 +286,7 @@ export async function registerAgentsRoutes(
 
       r.post(
         '/ai/agents/actions/:id/reject',
-        { preHandler: requirePermission(PERMISSIONS.DEALS.UPDATE) },
+        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const { id } = request.params as { id: string };
@@ -280,8 +299,14 @@ export async function registerAgentsRoutes(
               `Cannot reject action in status ${action.status} — only PROPOSED actions can be rejected`
             );
           }
+          const policy = await resolvePolicy(prisma, jwt.tenantId, AgentIdSchema.parse(action.agentId));
+          if (action.requestedBy === jwt.sub ||
+              (policy.autonomyLevel === 'AUTO_BOUNDED' && (policy.reviewerId !== jwt.sub ||
+                !await eligibleReviewer(jwt.tenantId, jwt.sub, request.headers.authorization)))) {
+            throw new BusinessRuleError('An independent eligible reviewer must decide.');
+          }
           const updated = await prisma.agentActionLog.update({
-            where: { id },
+            where: { id, tenantId: jwt.tenantId, status: 'PROPOSED' },
             data: {
               status: 'REJECTED',
               approvedBy: jwt.sub,
@@ -292,40 +317,12 @@ export async function registerAgentsRoutes(
         }
       );
 
-      /**
-       * 1-Click Undo (v2.0 Day 6):
-       * Reverses an EXECUTED agent action and returns the captured `beforeSnapshot`.
-       */
+      // Old EXECUTED rows are log entries without a domain version receipt.
       r.post(
         '/ai/agents/actions/:id/undo',
-        { preHandler: requirePermission(PERMISSIONS.DEALS.UPDATE) },
-        async (request, reply) => {
-          const jwt = request.user as JwtPayload;
-          const { id } = request.params as { id: string };
-          const action = await prisma.agentActionLog.findFirst({
-            where: { id, tenantId: jwt.tenantId },
-          });
-          if (!action) throw new NotFoundError('AgentActionLog', id);
-          if (action.status !== 'EXECUTED') {
-            throw new BusinessRuleError(
-              `Cannot undo action in status ${action.status} — only EXECUTED actions can be undone`
-            );
-          }
-          const updated = await prisma.agentActionLog.update({
-            where: { id },
-            data: {
-              status: 'UNDONE',
-              undoneBy: jwt.sub,
-              undoneAt: new Date(),
-            },
-          });
-          return reply.send({
-            success: true,
-            data: {
-              action: updated,
-              restoredSnapshot: updated.beforeSnapshot,
-            },
-          });
+        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
+        async () => {
+          throw new BusinessRuleError('No verified record version exists to restore. CRM data is unchanged.');
         }
       );
 

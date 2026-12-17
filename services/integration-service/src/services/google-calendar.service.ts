@@ -26,20 +26,21 @@ export function createGoogleCalendarService(prisma: IntegrationPrisma, crypto: F
       try {
         const accessToken = crypto.decrypt(conn.accessToken);
         const body = await client.get<{
-          items?: Array<{ id: string; etag?: string; description?: string }>;
+          items?: Array<{ id: string; etag?: string; description?: string; summary?: string; start?: { dateTime?: string }; end?: { dateTime?: string }; extendedProperties?: { private?: { activityId?: string } } }>;
         }>(
           `/calendars/primary/events?timeMin=${encodeURIComponent(timeMin)}&maxResults=250`,
           authHeader(accessToken)
         );
         let synced = 0;
         for (const e of body.items ?? []) {
-          const activityId = e.description?.match(/activityId:([a-zA-Z0-9]+)/)?.[1];
-          if (!activityId) continue;
+          const activityId = e.extendedProperties?.private?.activityId ?? e.description?.match(/activityId:([a-zA-Z0-9_-]+)/)?.[1];
+          if (!activityId || !e.start?.dateTime || !e.end?.dateTime) continue;
+          const timing = { userId, summary: e.summary, startAt: new Date(e.start.dateTime), endAt: new Date(e.end.dateTime) };
           await prisma.syncedCalendarEvent.upsert({
-            where: { activityId, tenantId, provider: 'google' },
-            update: { externalId: e.id, etag: e.etag ?? null, syncedAt: new Date() },
+            where: { activityId, tenantId, OR: [{ userId }, { userId: null }], provider: 'google' },
+            update: { ...timing, externalId: e.id, etag: e.etag ?? null, syncedAt: new Date() },
             create: {
-              tenantId,
+              ...timing, tenantId,
               activityId,
               provider: 'google',
               externalId: e.id,
@@ -88,7 +89,8 @@ export function createGoogleCalendarService(prisma: IntegrationPrisma, crypto: F
               `/calendars/primary/events/${existing.externalId}`,
               {
                 summary: activity.subject ?? 'CRM Activity',
-                description: `${activity.description ?? ''}\n\nactivityId:${activity.id}`.trim(),
+                description: activity.description ?? '',
+                extendedProperties: { private: { activityId: activity.id } },
                 start: { dateTime: startDate.toISOString() },
                 end: { dateTime: endDate.toISOString() },
               },
@@ -98,17 +100,19 @@ export function createGoogleCalendarService(prisma: IntegrationPrisma, crypto: F
               '/calendars/primary/events',
               {
                 summary: activity.subject ?? 'CRM Activity',
-                description: `${activity.description ?? ''}\n\nactivityId:${activity.id}`.trim(),
+                description: activity.description ?? '',
+                extendedProperties: { private: { activityId: activity.id } },
                 start: { dateTime: startDate.toISOString() },
                 end: { dateTime: endDate.toISOString() },
               },
               authHeader(accessToken)
             );
+        const timing = { userId, startAt: startDate, endAt: endDate, summary: activity.subject };
         return prisma.syncedCalendarEvent.upsert({
           where: { activityId: activity.id },
-          update: { externalId: body.id, etag: body.etag ?? null, syncedAt: new Date() },
+          update: { ...timing, externalId: body.id, etag: body.etag ?? null, syncedAt: new Date() },
           create: {
-            tenantId,
+            ...timing, tenantId,
             activityId: activity.id,
             provider: 'google',
             externalId: body.id,

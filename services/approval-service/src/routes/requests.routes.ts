@@ -20,7 +20,7 @@ const CreateSchema = z.object({
   module: z.string().min(1),
   recordId: z.string().min(1),
   requestedBy: z.string().min(1).optional(),
-  data: z.record(z.unknown()).default({}),
+  data: z.record(z.string(), z.unknown()).default({}),
 });
 const CommentSchema = z.object({ comment: z.string().optional() });
 const RejectSchema = z.object({ comment: z.string().min(1) });

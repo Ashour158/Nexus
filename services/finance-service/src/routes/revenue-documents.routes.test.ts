@@ -52,7 +52,7 @@ function fakePrisma() {
 
 async function appWith(permissions: string[]) {
   const app = Fastify();
-  app.decorateRequest('user', null);
+  app.decorateRequest('user', null, []);
   app.addHook('preHandler', async (request) => {
     (request as unknown as { user: unknown }).user = {
       sub: 'user_1',
@@ -113,7 +113,7 @@ describe('GET /invoices/:id/document.pdf', () => {
 
   it('falls back to the account identifier when the directory has no buyer', async () => {
     const app = Fastify();
-    app.decorateRequest('user', null);
+    app.decorateRequest('user', null, []);
     app.addHook('preHandler', async (request) => {
       (request as unknown as { user: unknown }).user = {
         sub: 'user_1',

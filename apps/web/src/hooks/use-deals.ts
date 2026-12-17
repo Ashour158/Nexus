@@ -108,10 +108,11 @@ export interface DealScoringInsights {
   ai?: DealAiPrediction | null;
 }
 
-type DealListResponse = PaginatedResult<Deal>;
+type DealListResponse = PaginatedResult<Deal> & { openTotals?: Record<string, number> };
 type TimelineResponse = PaginatedResult<TimelineEvent>;
 
 export interface DealListFilters {
+  salesSnapshot?: boolean;
   page?: number;
   limit?: number;
   pipelineId?: string;
@@ -150,6 +151,7 @@ export function usePipelineDeals(
 /** Generic paginated deals query with filtering. */
 export function useDeals(filters: DealListFilters = {}) {
   const normalized: Record<string, unknown> = {
+    view: filters.salesSnapshot ? 'salesSnapshot' : undefined,
     page: filters.page ?? 1,
     limit: filters.limit ?? 25,
     pipelineId: filters.pipelineId,
@@ -165,7 +167,20 @@ export function useDeals(filters: DealListFilters = {}) {
   };
   return useQuery<DealListResponse>({
     queryKey: dealKeys.list(normalized),
-    queryFn: () => apiClients.deals.get<DealListResponse>('/deals', { params: normalized }),
+    queryFn: async () => {
+      const first = await apiClients.deals.get<DealListResponse>('/deals', { params: normalized });
+      if (!filters.salesSnapshot || first.openTotals || first.total <= first.data.length) return first;
+      // Older servers and preview mode return ordinary pages.
+      const data = [...first.data];
+      const pages = first.totalPages || Math.ceil(first.total / (first.limit || 100));
+      for (let page = 2; page <= pages; page++) {
+        const next = await apiClients.deals.get<DealListResponse>('/deals', { params: { ...normalized, page } });
+        if (next.total !== first.total || next.page !== page) throw new Error('Deals changed. Refresh to retry.');
+        data.push(...next.data);
+      }
+      if (new Set(data.map((deal) => deal.id)).size !== data.length) throw new Error('Deals changed. Refresh to retry.');
+      return { ...first, data, total: data.length };
+    },
     staleTime: 30_000,
     placeholderData: (prev) => prev,
   });
@@ -326,6 +341,7 @@ export function useMoveDeal() {
 
   interface MoveDealVars {
     id: string;
+    loss?: { reason: string; detail?: string };
     stageId: string;
   }
   interface MoveDealContext {
@@ -333,8 +349,8 @@ export function useMoveDeal() {
   }
 
   return useMutation<Deal, Error, MoveDealVars, MoveDealContext>({
-    mutationFn: ({ id, stageId }) =>
-      api.patch<Deal>(`/deals/${id}/stage`, { stageId }),
+    mutationFn: ({ id, stageId, loss }) =>
+      api.patch<Deal>(`/deals/${id}/stage`, { stageId, loss }),
     onMutate: async ({ id, stageId }) => {
       await qc.cancelQueries({ queryKey: dealKeys.all });
 

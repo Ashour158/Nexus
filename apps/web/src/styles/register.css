@@ -1,0 +1,282 @@
+/* Available width changes when the rail collapses, even on a wide viewport. */
+.sales-register {
+  container: register / inline-size;
+  min-width: 0;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.sales-register [hidden] { display: none !important; }
+.sales-register :is(.reg-cap, .reg-tools, .reg-filters, .reg-selection, .reg-footer, .reg-scope) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 18px;
+}
+.sales-register :is(.reg-tools, .reg-filters, .reg-scope) {
+  border-block-start: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  gap: 12px;
+}
+.sales-register .reg-cap { padding-block: 16px; gap: 7px; }
+.sales-register .reg-cap h1 {
+  font-size: 26px;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -.035em;
+  margin-inline-end: 5px;
+}
+.sales-register :is(.reg-primary, .reg-tool, .reg-search, .reg-filters label) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  line-height: 1.35;
+}
+.sales-register :is(.reg-primary, .reg-tool) {
+  font-size: 13px;
+  padding: 7px;
+  border-radius: 6px;
+  font-weight: 550;
+  min-height: 34px;
+}
+.sales-register .reg-primary {
+  padding-inline: 12px;
+  color: rgb(var(--md-on-primary));
+  background: rgb(var(--md-primary));
+  font-weight: 600;
+}
+.sales-register .reg-primary:hover { filter: brightness(1.1); }
+.sales-register .reg-tool:disabled { opacity: .5; cursor: default; }
+.sales-register .reg-tool:not(:disabled):hover { background: var(--bg-tertiary); }
+.sales-register .reg-tool[data-active=true] { color: var(--accent); background: var(--selection); }
+.sales-register .reg-spacer { flex: 1; }
+.sales-register .reg-search {
+  flex: 0 1 195px;
+  margin-inline-start: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  min-height: 35px;
+  padding-inline: 9px;
+  color: var(--text-secondary);
+}
+.sales-register .reg-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--selection);
+}
+.sales-register .reg-search input {
+  width: 100%;
+  min-width: 0;
+  background: none;
+  color: var(--text-primary);
+  border: 0;
+  outline: none;
+  font: inherit;
+}
+.sales-register .reg-search input::placeholder { color: var(--text-secondary); }
+.sales-register .reg-cap :is(button, a, svg) { flex-shrink: 0; }
+.sales-register .reg-preset {
+  max-width: min(155px, 45%);
+  font-size: 13px;
+  font-weight: 550;
+  background: var(--bg-primary);
+  color: inherit;
+  padding: 6px 3px;
+}
+.sales-register :is(.reg-tools, .reg-filters) > select {
+  max-width: min(220px, 100%);
+  font-size: 13px;
+  padding: 7px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+.sales-register .reg-filters label { cursor: pointer; }
+.sales-register .reg-scope { justify-content: space-between; color: var(--text-secondary); }
+.sales-register .reg-selection {
+  border-block-start: 1px solid var(--border-color);
+  padding-block: 5px;
+  padding-inline-start: 12px;
+  background: var(--selection);
+  color: var(--accent);
+  gap: 14px;
+}
+.sales-register .reg-selection :is(.reg-primary, .reg-tool) { font-size: 12px; min-height: 30px; }
+.sales-register .reg-selection strong { font-weight: 600; }
+.sales-register .reg-selection .reg-picker { font-weight: 550; }
+.sales-register .reg-picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  min-height: 32px;
+}
+.sales-register .reg-picker:has(select):hover,
+.sales-register .reg-edit:hover { box-shadow: inset 0 -1px var(--accent); }
+.sales-register .reg-picker:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.sales-register .reg-picker select {
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 14px;
+}
+.sales-register .reg-dial {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  padding: 2px;
+  background-clip: content-box;
+}
+.sales-register :is(.reg-table, .reg-compare) {
+  table-layout: fixed;
+  width: 100%;
+  border-collapse: collapse;
+  border-block-start: 1px solid var(--border-color);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.sales-register :is(.reg-table, .reg-compare) :is(td, th) {
+  text-align: start;
+  padding: 6px 9px;
+  overflow-wrap: anywhere;
+  border-block-end: 1px solid var(--border-color);
+  vertical-align: middle;
+}
+.sales-register :is(.reg-table, .reg-compare) th {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--bg-secondary);
+  height: 37px;
+}
+.sales-register .reg-table th button:hover { text-decoration: underline; }
+.sales-register .reg-table td { height: 56px; }
+.sales-register .reg-table[data-compact=true] td { height: 43px; padding-block: 3px; }
+.sales-register .reg-table tbody tr:hover { background: var(--bg-secondary); }
+.sales-register .reg-table tbody tr[data-selected=true] { background: var(--selection); }
+.sales-register .reg-table tr[data-selected=true] .reg-check { box-shadow: inset 3px 0 var(--accent); }
+[dir=rtl] .sales-register .reg-table tr[data-selected=true] .reg-check { box-shadow: inset -3px 0 var(--accent); }
+.sales-register .reg-table .reg-check { width: 44px; text-align: center; padding-inline-end: 0; }
+.sales-register .reg-table input[type=checkbox] { width: 15px; height: 15px; cursor: pointer; vertical-align: middle; }
+.sales-register .reg-table .reg-account { width: 25%; }
+.sales-register .reg-table .reg-value { text-align: end; width: 14%; }
+.sales-register .reg-table .reg-stage { width: 16%; }
+.sales-register .reg-table .reg-date { width: 14%; }
+.sales-register .reg-table .reg-status { width: 11%; }
+.sales-register .reg-table .reg-owner { width: 72px; text-align: center; }
+.sales-register .reg-table td.reg-value { font-weight: 600; }
+.sales-register .reg-table .reg-step:not(th) { color: var(--text-secondary); }
+.sales-register .reg-identity { display: flex; gap: 10px; align-items: center; }
+.sales-register .reg-identity > div { display: grid; justify-items: start; min-width: 0; font-size: 12px; color: var(--text-secondary); }
+.sales-register .reg-identity a { color: var(--text-primary); font-weight: 600; font-size: 14px; }
+.sales-register .reg-identity a:hover { color: var(--accent); text-decoration: underline; }
+.sales-register .reg-edit {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 100%;
+  text-align: inherit;
+  overflow-wrap: anywhere;
+}
+.sales-register .reg-value .reg-edit { display: inline-block; }
+.sales-register .reg-date[data-late=true] { color: var(--late, #ab442a); }
+.dark .sales-register .reg-date[data-late=true] { color: #ffa590; }
+.sales-register .reg-date small { font-size: 11px; }
+.sales-register .reg-field {
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  font-size: 13px;
+  padding: 5px;
+}
+.sales-register .reg-compare { background: var(--bg-secondary); }
+.sales-register .reg-compare th { width: 20%; }
+.sales-register .reg-compare :is(td, th) { padding: 13px 18px; }
+.sales-register .reg-compare a { color: var(--accent); font-weight: 600; }
+.sales-register .reg-compare a:hover { text-decoration: underline; }
+.sales-register .reg-footer { font-size: 12px; color: var(--text-secondary); min-height: 50px; }
+.sales-register .reg-footer .reg-tool { font-size: 12px; padding: 5px; }
+.sales-register .reg-board { padding: 15px; background: rgb(var(--md-background)); }
+@container register (max-width: 930px) {
+  .sales-register .reg-cap { gap: 4px; padding-inline: 14px; }
+  .sales-register .reg-search { flex-basis: 155px; }
+  .sales-register .reg-table :is(td, th) { padding-inline: 5px; }
+  .sales-register .reg-table .reg-owner { width: 54px; }
+  .sales-register .reg-table .reg-check { width: 37px; }
+  .sales-register .reg-identity { gap: 7px; }
+  .sales-register .reg-table .reg-date { width: 15%; }
+}
+@container register (max-width: 800px) {
+  .sales-register :is(.reg-filter, .reg-sort) span { display: none; }
+  .sales-register .reg-selection { gap: 7px; }
+  .sales-register .reg-table .reg-identity a { font-size: 13px; }
+  .sales-register .reg-table .reg-picker { gap: 4px; }
+  .sales-register .reg-table .reg-stage { width: 18%; }
+  .sales-register .reg-table .reg-date small { display: block; width: 100%; }
+}
+@container register (max-width: 720px) {
+  .sales-register .reg-cap { padding-inline: 10px; }
+  .sales-register .reg-cap h1 { font-size: 23px; margin-inline-end: 0; }
+  .sales-register .reg-preset { max-width: 125px; }
+  .sales-register .reg-search { flex: 1 1 108px; }
+  .sales-register .reg-selection { padding-inline: 7px; }
+  .sales-register .reg-table .reg-owner { display: none; }
+  .sales-register .reg-table .reg-account { width: 29%; }
+  .sales-register .reg-table .reg-value { width: 16%; }
+  .sales-register .reg-table .reg-date { width: 13%; }
+  .sales-register .reg-table .reg-stage { width: 19%; }
+  .sales-register .reg-table .reg-check { width: 30px; }
+  .sales-register .reg-table :is(td, th) { font-size: 12px; }
+  .sales-register .reg-table .reg-dial { width: 12px; height: 12px; }
+  .sales-register .reg-table:has(.reg-status) .reg-step { display: none; }
+}
+@container register (max-width: 585px) {
+  .sales-register .reg-cap { padding: 12px; gap: 5px; }
+  .sales-register .reg-cap .reg-primary { margin-inline-start: auto; }
+  .sales-register .reg-cap .reg-search { flex: 1 0 60%; order: 2; }
+  .sales-register .reg-cap :is(.reg-filter, .reg-sort, .reg-options) { order: 3; }
+  .sales-register .reg-table :is(.reg-step, .reg-status) { display: none; }
+  .sales-register .reg-table .reg-account { width: 33%; }
+  .sales-register .reg-table .reg-value { width: 19%; }
+  .sales-register .reg-table .reg-date { width: 17%; }
+  .sales-register .reg-selection .reg-spacer { display: none; }
+  .sales-register .reg-selection { gap: 6px; }
+  .sales-register .reg-selection .reg-picker { margin-inline-start: auto; font-size: 12px; }
+  .sales-register .reg-compare :is(td, th) { padding: 10px 6px; }
+  .sales-register .reg-footer { padding-inline: 10px; gap: 4px; }
+}
+@container register (max-width: 490px) {
+  .sales-register .reg-table .reg-stage { display: none; }
+  .sales-register .reg-table .reg-account { width: 42%; }
+  .sales-register .reg-table .reg-value { width: 25%; }
+  .sales-register .reg-table .reg-date { width: 22%; }
+  .sales-register .reg-table .reg-identity a { font-size: 12.5px; }
+  .sales-register .reg-table .reg-identity { gap: 5px; }
+  .sales-register .reg-table .reg-identity > span { display: none; }
+  .sales-register .reg-table tbody :is(td, th) { font-size: 12px; }
+  .sales-register .reg-table .reg-check { width: 11%; }
+}
+@container register (max-width: 360px) {
+  .sales-register .reg-cap .reg-create span { display: none; }
+  .sales-register .reg-cap .reg-create { padding-inline: 9px; }
+  .sales-register .reg-cap .reg-search { flex-basis: 54%; }
+}
+@media (pointer: coarse) {
+  .sales-register :is(.reg-tool, .reg-primary, .reg-picker) { min-height: 42px; }
+  .sales-register .reg-edit { min-height: 30px; }
+}

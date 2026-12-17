@@ -132,6 +132,15 @@ model SyncJob {
 }
 
 model SyncedCalendarEvent {
+  userId     String?
+  startAt    DateTime?
+  endAt      DateTime?
+  summary    String?
+  dealId     String?
+  eventType  String?
+  reminderMinutes Int?
+
+  @@index([tenantId, userId, startAt])
   id         String   @id @default(cuid())
   tenantId   String
   activityId String   @unique

@@ -454,7 +454,7 @@ export const recordsBulkUpdatedEventSchema = kafkaEventBaseSchema.extend({
     tenantId: z.string().min(1),
     entityType: z.string(),
     recordIds: z.array(z.string().min(1)),
-    updatedFields: z.record(z.unknown()),
+    updatedFields: z.record(z.string(), z.unknown()),
     updatedBy: z.string().min(1),
   }),
 });
@@ -598,7 +598,7 @@ export const ENVELOPE_EVENT_TYPES = EVENT_TYPES.filter(
  */
 export const nexusEnvelopeEventSchema = kafkaEventBaseSchema.extend({
   type: z.enum(ENVELOPE_EVENT_TYPES),
-  payload: z.record(z.unknown()).optional(),
+  payload: z.record(z.string(), z.unknown()).optional(),
 });
 
 export type NexusEnvelopeEvent = z.infer<typeof nexusEnvelopeEventSchema>;

@@ -10,7 +10,7 @@ import fastifySwaggerUi from '@fastify/swagger-ui';
  * automatically from `createService`, mounting `@fastify/swagger` +
  * swagger-ui at `/docs` and serving the generated document at `/openapi.json`.
  *
- * Env-gated: set `ENABLE_SWAGGER=false` to skip (e.g. locked-down production).
+ * Set ENABLE_SWAGGER=true to expose the document and UI on a trusted deployment.
  * Safe-default: needs no per-service config — title/version derive from the
  * service name so a service that never configured swagger still gets valid docs.
  *
@@ -32,10 +32,7 @@ export interface SwaggerOptions {
 
 /**
  * Opt-IN: swagger mounts only when `ENABLE_SWAGGER=true`.
- * Default OFF because the installed `@fastify/swagger` targets Fastify 5 while
- * services run Fastify 4 — mounting it throws `FST_ERR_PLUGIN_VERSION_MISMATCH`
- * during avvio's async boot (the error escapes the try/catch → process crash).
- * Re-enable once a Fastify-4-compatible `@fastify/swagger` (v8.x) is pinned.
+ * Both routes are public when enabled, so keep them off by default.
  */
 export function isSwaggerEnabled(): boolean {
   return (process.env.ENABLE_SWAGGER ?? 'false').toLowerCase() === 'true';

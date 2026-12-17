@@ -46,7 +46,7 @@ function evaluateCondition(
   }
 }
 
-function evaluateConditions(
+export function evaluateConditions(
   conditionsJson: unknown,
   payload: Record<string, unknown>
 ): boolean {

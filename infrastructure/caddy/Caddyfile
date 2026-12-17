@@ -50,8 +50,15 @@
 	# header_up REPLACES any X-Forwarded-For the client sent, so a caller cannot
 	# choose its own rate-limit bucket by inventing an address. Caddy already
 	# ignores an incoming X-Forwarded-For from an untrusted peer, but that is a
-	# default, and the services' trustProxy hop count depends on it: written here,
+	# default, and the services' trusted proxy configuration depends on it: written here,
 	# the dependency is visible to whoever changes the topology.
+	# Keep the version prefix. Integration authenticates scoped API credentials
+	# and owns the OAuth token endpoint. Internal route denials above run first.
+	@external_v1 path /api/v1/ext/v1/*
+	reverse_proxy @external_v1 integration-service:3012 {
+		header_up X-Forwarded-For {remote_host}
+	}
+
 	reverse_proxy web:3000 {
 		header_up X-Forwarded-For {remote_host}
 	}

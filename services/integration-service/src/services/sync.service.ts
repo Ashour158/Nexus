@@ -119,11 +119,18 @@ async function runSyncJob(
       );
       processedRecords = 0;
       for (const event of events) {
-        const activityId = event.body?.content?.match(/activityId:([a-zA-Z0-9_-]+)/)?.[1];
+        // New invitations carry no CRM markers. Match the private provider mapping.
+        const linked = event.start ? await prisma.syncedCalendarEvent.findFirst({
+          where: { tenantId, userId: job.connection.userId, provider: 'microsoft', externalId: event.id },
+          select: { activityId: true },
+        }) : null;
+        const activityId = linked?.activityId ?? event.body?.content?.match(/activityId:([a-zA-Z0-9_-]+)/)?.[1];
         if (!activityId) continue;
-        const data = { externalId: event.id, etag: event['@odata.etag'] ?? null };
+        const utc = (value?: string) => value ? new Date(/(Z|[+-]\d\d:\d\d)$/.test(value) ? value : value + 'Z') : undefined;
+        const data = { userId: job.connection.userId, summary: event.subject, startAt: utc(event.start?.dateTime),
+          endAt: utc(event.end?.dateTime), externalId: event.id, etag: event['@odata.etag'] ?? null };
         await prisma.syncedCalendarEvent.upsert({
-          where: { activityId, tenantId, provider: 'microsoft' },
+          where: { activityId, tenantId, OR: [{ userId: job.connection.userId }, { userId: null }], provider: 'microsoft' },
           create: { ...data, tenantId, activityId, provider: 'microsoft' },
           update: { ...data, syncedAt: new Date() },
         });

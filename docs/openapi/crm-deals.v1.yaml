@@ -1,0 +1,841 @@
+openapi: 3.1.0
+info:
+  title: Nexus CRM deals, pipelines and forecasts
+  version: v1
+  description: |
+    CRM owns deals and pipelines. The deal quotes and quote-projections paths return read models.
+    For live quote data and mutations use the Finance service.
+    Paths are relative to crm-service. Use a tenant session with the required permissions.
+  x-nexus-api-version: v1
+x-nexus-service: crm-service
+x-nexus-prefixes:
+  - /api/v1/deals
+  - /api/v1/pipelines
+  - /api/v1/forecast
+x-nexus-undocumented: []
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/deals:
+    get:
+      operationId: crm_get_deals
+      summary: List deals visible to the caller
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: crm_post_deals
+      summary: Create a deal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DealInput' }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/dedup/groups:
+    get:
+      operationId: crm_get_deals_dedup_groups
+      summary: List potential duplicate groups
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/dedup/scan:
+    post:
+      operationId: crm_post_deals_dedup_scan
+      summary: Scan deals for duplicates
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/executive-summary:
+    get:
+      operationId: crm_get_deals_executive_summary
+      summary: Read the executive deal summary
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/export:
+    get:
+      operationId: crm_get_deals_export
+      summary: Export deals as CSV
+      responses:
+        '200':
+          description: CSV with deal headers and rows
+          content:
+            text/csv:
+              schema: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/import:
+    post:
+      operationId: crm_post_deals_import
+      summary: Import deals from JSON rows or CSV
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ImportRows' }
+          text/csv:
+            schema: { type: string }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/mass-delete:
+    delete:
+      operationId: crm_delete_deals_mass_delete
+      summary: Delete multiple deals
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/mass-update:
+    patch:
+      operationId: crm_patch_deals_mass_update
+      summary: Update multiple deals
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/merge:
+    post:
+      operationId: crm_post_deals_merge
+      summary: Merge duplicate deals
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{dealId}/activities:
+    parameters:
+      - $ref: '#/components/parameters/dealId'
+    get:
+      operationId: crm_get_deals_dealId_activities
+      summary: List deal activities
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{dealId}/competitors:
+    parameters:
+      - $ref: '#/components/parameters/dealId'
+    get:
+      operationId: crm_get_deals_dealId_competitors
+      summary: List competing vendors on a deal
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: crm_post_deals_dealId_competitors
+      summary: Add a competitor to a deal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{dealId}/competitors/{competitorId}:
+    parameters:
+      - $ref: '#/components/parameters/dealId'
+      - $ref: '#/components/parameters/competitorId'
+    delete:
+      operationId: crm_delete_deals_dealId_competitors_competitorId
+      summary: Remove a competitor from a deal
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{dealId}/notes:
+    parameters:
+      - $ref: '#/components/parameters/dealId'
+    get:
+      operationId: crm_get_deals_dealId_notes
+      summary: List deal notes
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{dealId}/room:
+    parameters:
+      - $ref: '#/components/parameters/dealId'
+    get:
+      operationId: crm_get_deals_dealId_room
+      summary: Read the shared deal room
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: crm_patch_deals_dealId_room
+      summary: Update deal room details
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{dealId}/room/documents:
+    parameters:
+      - $ref: '#/components/parameters/dealId'
+    post:
+      operationId: crm_post_deals_dealId_room_documents
+      summary: Add a document to a deal room
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{dealId}/room/documents/{docId}:
+    parameters:
+      - $ref: '#/components/parameters/dealId'
+      - $ref: '#/components/parameters/docId'
+    delete:
+      operationId: crm_delete_deals_dealId_room_documents_docId
+      summary: Remove a document from a deal room
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{dealId}/room/items:
+    parameters:
+      - $ref: '#/components/parameters/dealId'
+    post:
+      operationId: crm_post_deals_dealId_room_items
+      summary: Add a deal room item
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{dealId}/room/items/{itemId}:
+    parameters:
+      - $ref: '#/components/parameters/dealId'
+      - $ref: '#/components/parameters/itemId'
+    patch:
+      operationId: crm_patch_deals_dealId_room_items_itemId
+      summary: Update a deal room item
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: crm_delete_deals_dealId_room_items_itemId
+      summary: Remove a deal room item
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{dealId}/stakeholders:
+    parameters:
+      - $ref: '#/components/parameters/dealId'
+    get:
+      operationId: crm_get_deals_dealId_stakeholders
+      summary: List deal stakeholders
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: crm_post_deals_dealId_stakeholders
+      summary: Add a stakeholder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{dealId}/stakeholders/{id}:
+    parameters:
+      - $ref: '#/components/parameters/dealId'
+      - $ref: '#/components/parameters/id'
+    patch:
+      operationId: crm_patch_deals_dealId_stakeholders_id
+      summary: Update a stakeholder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: crm_delete_deals_dealId_stakeholders_id
+      summary: Remove a stakeholder
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: crm_get_deals_id
+      summary: Read a deal
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: crm_patch_deals_id
+      summary: Update a deal or submit changes for review
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '202': { $ref: '#/components/responses/Review' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: crm_delete_deals_id
+      summary: Delete a deal
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/attachments:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: crm_get_deals_id_attachments
+      summary: List attachments
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: crm_post_deals_id_attachments
+      summary: Attach a file to a deal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/attachments/{attachmentId}:
+    parameters:
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/attachmentId'
+    delete:
+      operationId: crm_delete_deals_id_attachments_attachmentId
+      summary: Delete an attachment
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/audit:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: crm_get_deals_id_audit
+      summary: Read the deal audit trail
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/clone:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: crm_post_deals_id_clone
+      summary: Clone a deal
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/contacts:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: crm_get_deals_id_contacts
+      summary: List linked contacts
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: crm_post_deals_id_contacts
+      summary: Link a contact
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/contacts/{contactId}:
+    parameters:
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/contactId'
+    delete:
+      operationId: crm_delete_deals_id_contacts_contactId
+      summary: Unlink a contact
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/convert-to-renewal:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: crm_post_deals_id_convert_to_renewal
+      summary: Create a renewal deal
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/documents:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: crm_get_deals_id_documents
+      summary: List deal documents
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: crm_post_deals_id_documents
+      summary: Attach a document
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/field-history:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: crm_get_deals_id_field_history
+      summary: Read field history
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/follow:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: crm_post_deals_id_follow
+      summary: Follow a deal
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: crm_delete_deals_id_follow
+      summary: Stop following a deal
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/followers:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: crm_get_deals_id_followers
+      summary: List followers
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/lost:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: crm_post_deals_id_lost
+      summary: Mark a deal as lost
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Loss' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/meddic:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    patch:
+      operationId: crm_patch_deals_id_meddic
+      summary: Update MEDDIC qualification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/outbox:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: crm_get_deals_id_outbox
+      summary: Read deal outbox events
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/products:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: crm_get_deals_id_products
+      summary: List deal line items
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: crm_post_deals_id_products
+      summary: Add a product to a deal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/quote-projections:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: crm_get_deals_id_quote_projections
+      summary: Read quote projections for a deal
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/quotes:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: crm_get_deals_id_quotes
+      summary: Read quote projections via the CRM alias
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: crm_post_deals_id_restore
+      summary: Restore a deleted deal
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/scoring-insights:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: crm_get_deals_id_scoring_insights
+      summary: Read deal scoring insights
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/stage:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    patch:
+      operationId: crm_patch_deals_id_stage
+      summary: Move a deal to a pipeline stage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StageMove' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/team:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: crm_get_deals_id_team
+      summary: List members of the deal team
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: crm_post_deals_id_team
+      summary: Add a team member
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/timeline:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: crm_get_deals_id_timeline
+      summary: Read the deal timeline
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/won:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: crm_post_deals_id_won
+      summary: Mark a deal as won
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/forecast:
+    get:
+      operationId: crm_get_forecast
+      summary: Read the sales forecast
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/forecast/attainment:
+    get:
+      operationId: crm_get_forecast_attainment
+      summary: Read quota attainment
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/forecast/hierarchy:
+    get:
+      operationId: crm_get_forecast_hierarchy
+      summary: Read the forecast by reporting hierarchy
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/forecast/rep-summary:
+    get:
+      operationId: crm_get_forecast_rep_summary
+      summary: Read the forecast by sales representative
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/forecast/whatif:
+    post:
+      operationId: crm_post_forecast_whatif
+      summary: Model a forecast scenario
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                periodKey: { type: string, default: this_quarter }
+                winDealIds: { type: array, items: { type: string } }
+                slipDealIds: { type: array, items: { type: string } }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/pipelines:
+    get:
+      operationId: crm_get_pipelines
+      summary: List pipelines
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: crm_post_pipelines
+      summary: Create a pipeline and its stages
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PipelineInput' }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/pipelines/{id}:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: crm_get_pipelines_id
+      summary: Read a pipeline
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: crm_patch_pipelines_id
+      summary: Update a pipeline
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: crm_delete_pipelines_id
+      summary: Delete a pipeline
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/pipelines/{id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: crm_post_pipelines_id_restore
+      summary: Restore a pipeline
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/pipelines/{id}/stages:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: crm_get_pipelines_id_stages
+      summary: List stages
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: crm_post_pipelines_id_stages
+      summary: Create a stage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StageInput' }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/pipelines/{id}/stages/{stageId}:
+    parameters:
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/stageId'
+    patch:
+      operationId: crm_patch_pipelines_id_stages_stageId
+      summary: Update a stage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: crm_delete_pipelines_id_stages_stageId
+      summary: Delete a stage
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/pipelines/{id}/stages/{stageId}/restore:
+    parameters:
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/stageId'
+    post:
+      operationId: crm_post_pipelines_id_stages_stageId_restore
+      summary: Restore a stage
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    attachmentId: { name: attachmentId, in: path, required: true, schema: { type: string } }
+    competitorId: { name: competitorId, in: path, required: true, schema: { type: string } }
+    contactId: { name: contactId, in: path, required: true, schema: { type: string } }
+    dealId: { name: dealId, in: path, required: true, schema: { type: string } }
+    docId: { name: docId, in: path, required: true, schema: { type: string } }
+    id: { name: id, in: path, required: true, schema: { type: string } }
+    itemId: { name: itemId, in: path, required: true, schema: { type: string } }
+    stageId: { name: stageId, in: path, required: true, schema: { type: string } }
+  schemas:
+    DealInput:
+      type: object
+      required: [name, accountId, pipelineId, stageId, ownerId]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        accountId: { type: string }
+        pipelineId: { type: string }
+        stageId: { type: string }
+        ownerId: { type: string }
+        amount: { type: number, minimum: 0 }
+        currency: { type: string, minLength: 3, maxLength: 3 }
+        probability: { type: integer, minimum: 0, maximum: 100 }
+        expectedCloseDate: { type: string, format: date-time }
+    StageMove:
+      type: object
+      required: [stageId]
+      properties:
+        stageId: { type: string }
+        loss: { $ref: '#/components/schemas/Loss' }
+    Loss:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 200 }
+        detail: { type: string, maxLength: 2000 }
+    PipelineInput:
+      type: object
+      required: [name, stages]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        stages:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/StageInput' }
+    StageInput:
+      type: object
+      required: [name]
+      anyOf:
+        - required: [order]
+        - required: [position]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        order: { type: integer, minimum: 0 }
+        position: { type: integer, minimum: 0 }
+        probability: { type: integer, minimum: 0, maximum: 100 }
+    ImportRows:
+      type: object
+      required: [rows]
+      properties:
+        rows: { type: array, minItems: 1, maxItems: 5000, items: { type: object } }
+  responses:
+    Success:
+      description: Operation completed
+      content:
+        application/json:
+          schema: { type: object }
+    Created:
+      description: Resource created
+      content:
+        application/json:
+          schema: { type: object }
+    Review:
+      description: A review or approval is pending
+      content:
+        application/json:
+          schema: { type: object }
+    Error:
+      description: The request was denied, invalid or could not be completed
+      content:
+        application/json:
+          schema: { type: object }

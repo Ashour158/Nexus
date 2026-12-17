@@ -18,7 +18,7 @@ const RecordUsageSchema = z.object({
   quantity: z.number().positive(),
   unitPrice: z.number().nonnegative().optional(),
   ts: z.string().datetime().optional(),
-  metadata: z.record(z.unknown()).default({}),
+  metadata: z.record(z.string(), z.unknown()).default({}),
 });
 
 const AggregateQuerySchema = z.object({

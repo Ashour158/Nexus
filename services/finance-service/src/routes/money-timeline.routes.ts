@@ -64,7 +64,7 @@ const TimelineQuery = z.object({
 const NoteBody = z.object({
   content: z.string().min(1),
   subject: z.string().min(1).optional(),
-  customFields: z.record(z.unknown()).optional(),
+  customFields: z.record(z.string(), z.unknown()).optional(),
 });
 const ActivityBody = z
   .object({
@@ -75,7 +75,7 @@ const ActivityBody = z
     startDate: z.string().datetime().optional(),
     endDate: z.string().datetime().optional(),
     priority: z.string().optional(),
-    customFields: z.record(z.unknown()).optional(),
+    customFields: z.record(z.string(), z.unknown()).optional(),
   })
   .passthrough();
 

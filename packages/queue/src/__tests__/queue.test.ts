@@ -14,14 +14,16 @@ const mockWorker = {
 };
 
 vi.mock('bullmq', () => ({
-  Queue: vi.fn(() => mockQueue),
-  Worker: vi.fn(() => mockWorker),
+  Queue: vi.fn(function () { return mockQueue; }),
+  Worker: vi.fn(function () { return mockWorker; }),
 }));
 
 vi.mock('ioredis', () => ({
-  Redis: vi.fn(() => ({
-    quit: vi.fn(),
-  })),
+  Redis: vi.fn(function () {
+    return {
+      quit: vi.fn(),
+    };
+  }),
 }));
 
 describe('NexusQueue', () => {

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth.store';
+import { forecastPeriod } from '@/lib/forecast-period';
 import { notify } from '@/lib/toast';
 import { AnalyticsForecastSection } from './analytics-forecast';
 import { BadgeCheck, CircleDollarSign, Gauge, Trophy } from 'lucide-react';
@@ -27,7 +28,23 @@ interface ForecastStage {
   weightedAmount: number;
 }
 
+function periodOptions(now: Date) {
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth();
+  const quarter = (delta: number) => {
+    const start = new Date(Date.UTC(year, Math.floor(month / 3) * 3 + 3 * delta, 1));
+    return start.getUTCFullYear() + '-Q' + (Math.floor(start.getUTCMonth() / 3) + 1);
+  };
+  return [forecastPeriod('this_quarter', now), forecastPeriod('next_quarter', now),
+    forecastPeriod('this_month', now), forecastPeriod('this_year', now),
+    ...[-1, -2, -3, -4].map(quarter)];
+}
+
 interface ForecastSummary {
+  own: { commitTotal: number; bestCaseTotal: number; pipelineTotal: number };
+  baseCurrency?: string | null;
+  fxAsOf?: string | null;
+  unresolved?: Record<string, number>;
   pipeline: number;
   weighted: number;
   committed: number;
@@ -40,7 +57,8 @@ type TeamRepRow = {
   repName: string;
   weightedCommit: number;
   override: number | null;
-  attainment: number;
+  attainment: number | null;
+  submitted: boolean;
 };
 
 type TeamSummaryPayload = {
@@ -59,7 +77,7 @@ interface ForecastSubmissionEntry {
 }
 
 export default function ForecastPage() {
-  const accessToken = useAuthStore((s) => s.accessToken);
+  // The HttpOnly session survives reloads even when the in-memory token is empty.
   const tenantId = useAuthStore((s) => s.tenantId);
   const userId = useAuthStore((s) => s.userId);
   const [data, setData] = useState<ForecastSummary | null>(null);
@@ -68,8 +86,12 @@ export default function ForecastPage() {
   const [teamError, setTeamError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [teamLoading, setTeamLoading] = useState(false);
-  const [period, setPeriod] = useState('this_quarter');
-  const [, setDraftOverrides] = useState<Record<string, string>>({});
+  const canManage = useAuthStore(s => s.hasPermission('deals:assign'));
+  const [periods] = useState(() => periodOptions(new Date()));
+  const [period, setPeriod] = useState(periods[0]);
+  const locked = periods.indexOf(period) >= 4;
+  const missing = Object.entries(data?.unresolved ?? {});
+  const [revision, setRevision] = useState(0);
   const [submissions, setSubmissions] = useState<ForecastSubmissionEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -80,14 +102,19 @@ export default function ForecastPage() {
 
   const authHeaders = useMemo(() => {
     const h: Record<string, string> = {};
-    if (accessToken) h.Authorization = `Bearer ${accessToken}`;
     if (tenantId) h['x-tenant-id'] = tenantId;
     return h;
-  }, [accessToken, tenantId]);
+  }, [tenantId]);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setData(null);
+    setSubmissions([]);
+    setSubmitCommit('');
+    setSubmitBestCase('');
+    setSubmitPipeline('');
+    setSubmitNotes('');
     setForecastError(null);
     fetch(`/api/crm/forecast?period=${period}`, { headers: authHeaders })
       .then(async (r) => {
@@ -124,36 +151,39 @@ export default function ForecastPage() {
   }, [period, authHeaders]);
 
   useEffect(() => {
-    if (!accessToken) {
+    if (!userId || !canManage) {
       setTeamData(null);
       setTeamError(null);
       return;
     }
+    const controller = new AbortController();
     setTeamLoading(true);
     setTeamError(null);
     const qs = new URLSearchParams({ periodKey: period }).toString();
-    fetch(`/api/planning/forecast-overrides/team-summary?${qs}`, { headers: authHeaders })
+    fetch(`/api/planning/forecast-overrides/team-summary?${qs}`, { headers: authHeaders, signal: controller.signal })
       .then(async (r) => {
         const j = (await r.json()) as {
           success?: boolean;
           data?: TeamSummaryPayload;
           error?: string;
         };
-        if (!r.ok) {
+        if (controller.signal.aborted) return;
+        if (!r.ok || j.success === false || !Array.isArray(j.data?.reps)) {
           setTeamError(typeof j.error === 'string' ? j.error : 'Could not load team summary');
           setTeamData(null);
           return;
         }
         setTeamData(j.data ?? null);
       })
-      .catch(() => setTeamError('Could not load team summary'))
-      .finally(() => setTeamLoading(false));
-  }, [period, accessToken, authHeaders]);
+      .catch(() => { if (!controller.signal.aborted) setTeamError('Could not load team summary'); })
+      .finally(() => { if (!controller.signal.aborted) setTeamLoading(false); });
+    return () => controller.abort();
+  }, [period, userId, authHeaders, canManage, revision]);
 
   const fmt = (n: number | null | undefined) =>
-    new Intl.NumberFormat('en-US', {
+    !data?.baseCurrency || n == null ? 'Unavailable' : new Intl.NumberFormat('en-US', {
       style: 'currency',
-      currency: 'USD',
+      currency: data.baseCurrency,
       maximumFractionDigits: 0,
     }).format(Number.isFinite(Number(n)) ? Number(n) : 0);
 
@@ -175,18 +205,16 @@ export default function ForecastPage() {
         body: JSON.stringify({ repId, periodKey: period, managerOverride: value, adjustedBy: userId }),
       });
       if (!res.ok) throw new Error('Failed to save override');
-      const qs = new URLSearchParams({ periodKey: period }).toString();
-      const sum = await fetch(`/api/planning/forecast-overrides/team-summary?${qs}`, { headers: authHeaders });
-      const j = (await sum.json()) as { data?: TeamSummaryPayload };
-      setTeamData(j.data ?? null);
-      setDraftOverrides((prev) => { const next = { ...prev }; delete next[repId]; return next; });
     },
-    onSuccess: () => notify.success('Override saved'),
+    onSuccess: () => {
+      setRevision(n => n + 1);
+      notify.success('Override saved');
+    },
     onError: () => notify.error('Failed to save override'),
   });
 
   useEffect(() => {
-    if (!accessToken) {
+    if (!userId) {
       setSubmissions([]);
       setHistoryError(null);
       return;
@@ -212,13 +240,14 @@ export default function ForecastPage() {
     return () => {
       cancelled = true;
     };
-  }, [period, accessToken, authHeaders]);
+  }, [period, userId, authHeaders]);
 
   const submitMutation = useMutation({
     mutationFn: async () => {
-      const commitAmount = submitCommit.trim() ? Number(submitCommit) : Number(data?.committed ?? 0);
-      const bestCaseAmount = submitBestCase.trim() ? Number(submitBestCase) : Number(data?.weighted ?? 0);
-      const pipelineAmount = submitPipeline.trim() ? Number(submitPipeline) : Number(data?.pipeline ?? 0);
+      if (!data?.own || !data.baseCurrency || missing.length || locked) throw new Error('An open period and complete exchange rates are required');
+      const commitAmount = submitCommit.trim() ? Number(submitCommit) : Number(data?.own?.commitTotal ?? 0);
+      const bestCaseAmount = submitBestCase.trim() ? Number(submitBestCase) : Number(data?.own?.bestCaseTotal ?? 0);
+      const pipelineAmount = submitPipeline.trim() ? Number(submitPipeline) : Number(data?.own?.pipelineTotal ?? 0);
       const res = await fetch('/api/forecast/submit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
@@ -235,7 +264,8 @@ export default function ForecastPage() {
       return body as ForecastSubmissionEntry;
     },
     onSuccess: (created) => {
-      setSubmissions((prev) => [created, ...prev]);
+      setSubmissions([created]);
+      setRevision(n => n + 1);
       setSubmitNotes('');
       notify.success('Forecast submitted and recorded in audit history');
     },
@@ -249,16 +279,15 @@ export default function ForecastPage() {
       <CRMPageHeader
         icon={Gauge}
         title="Sales Forecast"
-        description="Pipeline weighted by deal probability"
+        description={data?.baseCurrency ? 'Base currency ' + data.baseCurrency + ' · Rates as of ' + (data.fxAsOf?.slice(0, 10) ?? 'unavailable') : 'Base currency unavailable'}
         actions={<select
+          aria-label="Forecast period"
           value={period}
+          disabled={submitMutation.isPending || overrideMutation.isPending}
           onChange={(e) => setPeriod(e.target.value)}
           className="rounded-lg border border-outline-variant px-3 py-2 text-sm"
         >
-          <option value="this_month">This Month</option>
-          <option value="this_quarter">This Quarter</option>
-          <option value="this_year">This Year</option>
-          <option value="next_quarter">Next Quarter</option>
+          {periods.map(key => <option key={key} value={key}>{key}</option>)}
         </select>}
         metrics={data ? (
           <CRMMetricGrid>
@@ -321,13 +350,17 @@ export default function ForecastPage() {
         </>
       )}
 
-      {!accessToken ? (
+      {missing.length > 0 && <p role="alert" className="mt-3 text-sm text-warning">
+        Excluded until exchange rates are available {missing.map(([code, count]) => count + ' ' + code).join(', ')}. Refresh after correcting rates.
+      </p>}
+
+      {!canManage ? null : !userId ? (
         <p className="mt-8 text-sm text-on-surface-variant">Sign in to view team rollup and manager overrides.</p>
       ) : (
         <CRMCard
           className="mt-10"
           title="Team rollup & overrides"
-          description="Rep commits from CRM weighted totals; managers can persist an override per rep for this period."
+          description="Live category totals become locked when submitted. Manager overrides preserve the original commit."
         >
 
           {teamLoading ? (
@@ -352,29 +385,44 @@ export default function ForecastPage() {
                   <thead className="border-b border-outline-variant bg-surface-container-low">
                     <tr>
                       <th className="px-4 py-3 text-start font-medium text-on-surface-variant">Rep</th>
-                      <th className="px-4 py-3 text-end font-medium text-on-surface-variant">Weighted commit</th>
+                      <th className="px-4 py-3 text-end font-medium text-on-surface-variant">Commit</th>
                       <th className="px-4 py-3 text-end font-medium text-on-surface-variant">Override</th>
                       <th className="px-4 py-3 text-end font-medium text-on-surface-variant">% Attainment</th>
                     </tr>
                   </thead>
                   <tbody>
                     {reps.map((rep) => (
-                      <tr key={rep.repId} className="border-t border-outline-variant hover:bg-surface-container-low">
-                        <td className="px-4 py-3 font-medium text-on-surface">{rep.repName}</td>
+                      <tr key={period + rep.repId} className="border-t border-outline-variant hover:bg-surface-container-low">
+                        <td className="px-4 py-3 font-medium text-on-surface">{rep.repName} · {rep.submitted ? 'Submitted' : 'Live'}</td>
                         <td className="px-4 py-3 text-end text-on-surface">{fmt(rep.weightedCommit)}</td>
                         <td className="px-4 py-3 text-end">
                           <input
                             type="number"
+                            key={period + ':' + rep.repId + ':' + rep.override}
+                            aria-label={'Override for ' + rep.repName}
+                            min={0}
+                            step="0.01"
+                            disabled={locked || !rep.submitted || rep.repId === userId || !data?.baseCurrency || missing.length > 0 || overrideMutation.isPending}
                             defaultValue={rep.override ?? ''}
-                            onBlur={(e) => overrideMutation?.mutate({ repId: rep.repId, value: e.target.value ? Number(e.target.value) : null })}
+                            onBlur={e => {
+                              const input = e.currentTarget;
+                              const reset = () => { input.value = String(rep.override ?? ''); };
+                              if (!input.validity.valid) {
+                                reset();
+                                notify.error('Provide a nonnegative amount with up to two decimal places.');
+                                return;
+                              }
+                              const value = input.value ? Number(input.value) : null;
+                              if (value !== rep.override) overrideMutation.mutate({ repId: rep.repId, value }, { onError: reset });
+                            }}
                             placeholder="—"
                             className="w-28 rounded border border-outline-variant px-2 py-1 text-end text-sm"
                           />
                         </td>
-                        <td className={`px-4 py-3 text-end font-medium ${rep.attainment >= 100 ? 'text-success' : rep.attainment >= 70 ? 'text-warning' : 'text-error'}`}>
-                          {Number.isFinite(Number(rep.attainment))
+                        <td className={`px-4 py-3 text-end font-medium ${rep.attainment == null ? 'text-on-surface-variant' : rep.attainment >= 100 ? 'text-success' : rep.attainment >= 70 ? 'text-warning' : 'text-error'}`}>
+                          {rep.attainment != null && Number.isFinite(Number(rep.attainment))
                             ? `${Number(rep.attainment).toFixed(1)}%`
-                            : '—'}
+                            : 'Unavailable'}
                         </td>
                       </tr>
                     ))}
@@ -386,11 +434,11 @@ export default function ForecastPage() {
         </CRMCard>
       )}
 
-      {accessToken ? (
+      {userId ? (
         <CRMCard
           className="mt-10"
           title="Submit forecast & audit history"
-          description="Record an auditable commit snapshot for this period. Blank numeric fields default to the live CRM totals above."
+          description="One locked submission per period. Blank amounts use your own forecast categories. Notes are optional."
         >
           <form
             className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-4"
@@ -407,7 +455,7 @@ export default function ForecastPage() {
                 step="any"
                 value={submitCommit}
                 onChange={(e) => setSubmitCommit(e.target.value)}
-                placeholder={String(Math.round(data?.committed ?? 0))}
+                placeholder={String(Math.round(data?.own?.commitTotal ?? 0))}
                 className="mt-1 w-full rounded border border-outline-variant bg-surface px-2.5 py-1.5 text-sm text-on-surface"
               />
             </label>
@@ -419,7 +467,7 @@ export default function ForecastPage() {
                 step="any"
                 value={submitBestCase}
                 onChange={(e) => setSubmitBestCase(e.target.value)}
-                placeholder={String(Math.round(data?.weighted ?? 0))}
+                placeholder={String(Math.round(data?.own?.bestCaseTotal ?? 0))}
                 className="mt-1 w-full rounded border border-outline-variant bg-surface px-2.5 py-1.5 text-sm text-on-surface"
               />
             </label>
@@ -431,7 +479,7 @@ export default function ForecastPage() {
                 step="any"
                 value={submitPipeline}
                 onChange={(e) => setSubmitPipeline(e.target.value)}
-                placeholder={String(Math.round(data?.pipeline ?? 0))}
+                placeholder={String(Math.round(data?.own?.pipelineTotal ?? 0))}
                 className="mt-1 w-full rounded border border-outline-variant bg-surface px-2.5 py-1.5 text-sm text-on-surface"
               />
             </label>
@@ -448,10 +496,10 @@ export default function ForecastPage() {
             <div className="sm:col-span-4 flex justify-end">
               <button
                 type="submit"
-                disabled={submitMutation.isPending}
+                disabled={submitMutation.isPending || loading || historyLoading || Boolean(historyError) || !data?.own || !data.baseCurrency || missing.length > 0 || locked || submissions.length > 0}
                 className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary transition-opacity hover:opacity-90 disabled:opacity-50"
               >
-                {submitMutation.isPending ? 'Submitting…' : 'Submit Forecast'}
+                {locked || submissions.length ? 'Forecast locked' : submitMutation.isPending ? 'Submitting…' : 'Submit Forecast'}
               </button>
             </div>
           </form>

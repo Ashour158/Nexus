@@ -40,11 +40,11 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock('../../../../node_modules/.prisma/billing-client/index.js', () => ({
-  PrismaClient: vi.fn(() => mocks.prismaHealth),
+  PrismaClient: vi.fn(function () { return mocks.prismaHealth; }),
 }));
 
 vi.mock('@nexus/kafka', () => ({
-  NexusProducer: vi.fn(() => mocks.producer),
+  NexusProducer: vi.fn(function () { return mocks.producer; }),
 }));
 
 vi.mock('../prisma.js', () => ({

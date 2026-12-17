@@ -57,7 +57,7 @@ export default function DealEditPage() {
 
   if (!canUpdate) {
     return (
-      <div className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
+      <div className="mx-auto max-w-4xl">
         <div className="rounded-lg border border-warning/30 bg-warning-container p-6 text-sm text-on-warning-container">
           You do not have permission to edit deals.
         </div>
@@ -94,7 +94,7 @@ export default function DealEditPage() {
 
   if (dealQuery.isLoading) {
     return (
-      <div className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
+      <div className="mx-auto max-w-4xl">
         <Skeleton className="h-8 w-48" />
         <Skeleton className="mt-4 h-96" />
       </div>
@@ -103,7 +103,7 @@ export default function DealEditPage() {
 
   if (dealQuery.isError || !deal) {
     return (
-      <div className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
+      <div className="mx-auto max-w-4xl">
         <div className="rounded-lg border border-error/30 bg-error-container p-6 text-sm text-error">
           Failed to load deal.
         </div>
@@ -112,15 +112,15 @@ export default function DealEditPage() {
   }
 
   return (
-    <div className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
-      <div className="mb-6 flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-on-surface">Edit Deal</h1>
+    <div className="mx-auto max-w-4xl">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-semibold text-on-surface">Edit Deal</h1>
         <Button variant="secondary" onClick={() => router.push(`/deals/${dealId}`)}>
           Cancel
         </Button>
       </div>
 
-      <form onSubmit={onSubmit} className="space-y-4 rounded-xl border border-outline-variant bg-surface p-6">
+      <form onSubmit={onSubmit} className="surface-card space-y-4 p-4 sm:p-5">
         <div>
           <label className="block text-xs font-medium text-on-surface-variant">Name</label>
           <Input value={name} onChange={(e) => setName(e.target.value)} required className="mt-1" />

@@ -89,7 +89,7 @@ export async function POST(
   }
   const res = await fetch(`${FINANCE_URL}/rfqs/${params.id}/convert`, {
     method: 'POST',
-    headers: { Authorization: auth ?? '' },
+    headers: { Authorization: auth ?? '', 'idempotency-key': 'rfq-convert-' + params.id },
   });
   const data = await res.json().catch(() => ({}));
   return NextResponse.json(data, { status: res.status });

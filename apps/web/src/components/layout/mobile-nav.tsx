@@ -2,50 +2,33 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Home, Briefcase, Users, Activity, Settings } from 'lucide-react';
-import { cn } from '@/lib/cn';
+import { BriefcaseBusiness, Menu, PanelsTopLeft, Search, Users } from 'lucide-react';
+import { useUiStore } from '@/stores/ui.store';
+import { useNavLabel } from './navigation-locale';
 
-const NAV_ITEMS = [
-  { href: '/dashboard', label: 'Home', icon: Home },
-  { href: '/deals', label: 'Deals', icon: Briefcase },
-  { href: '/contacts', label: 'Contacts', icon: Users },
-  { href: '/activities', label: 'Activity', icon: Activity },
-  { href: '/settings', label: 'Settings', icon: Settings },
-];
-
-export function MobileNav() {
-  const pathname = usePathname() ?? '/';
+export function MobileNav({ onSearch }: { onSearch: () => void }) {
+  const label = useNavLabel();
+  const path = usePathname() ?? '';
+  const setOpen = useUiStore((s) => s.setSidebarOpenOnMobile);
 
   return (
-    <nav className="safe-area-inset-bottom fixed inset-x-0 bottom-0 z-40 border-t border-outline-variant bg-surface/95 backdrop-blur-md md:hidden">
-      <div className="grid h-16 grid-cols-5">
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const active =
-            pathname === item.href || (item.href !== '/' && pathname.startsWith(item.href));
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              aria-current={active ? 'page' : undefined}
-              className={cn(
-                'flex flex-col items-center justify-center gap-0.5 text-xs font-medium transition-colors',
-                active ? 'text-primary' : 'text-on-surface-variant hover:text-on-surface'
-              )}
-            >
-              <span
-                className={cn(
-                  'flex h-8 w-12 items-center justify-center rounded-full transition-colors',
-                  active && 'bg-primary-container'
-                )}
-              >
-                <Icon className={cn('h-5 w-5', active && 'text-on-primary-container')} />
-              </span>
-              {item.label}
-            </Link>
-          );
-        })}
-      </div>
+    <nav className="rail-mobile" aria-label={label('Mobile navigation')}>
+      <button type="button" onClick={() => setOpen(true)}
+        aria-controls="nexus-sidebar" aria-label={label('Open navigation')}>
+        <Menu size={20} />{label('Menu')}
+      </button>
+      <Link href="/dashboard" aria-current={path === '/dashboard' ? 'page' : undefined}>
+        <PanelsTopLeft size={20} />{label('Home')}
+      </Link>
+      <button type="button" aria-haspopup="dialog" aria-label={label('Search Nexus')} onClick={onSearch}>
+        <Search size={20} />{label('Search')}
+      </button>
+      <Link href="/deals" aria-current={path.startsWith('/deals') ? 'page' : undefined}>
+        <BriefcaseBusiness size={20} />{label('Deals', '/deals')}
+      </Link>
+      <Link href="/contacts" aria-current={path.startsWith('/contacts') ? 'page' : undefined}>
+        <Users size={20} />{label('Contacts', '/contacts')}
+      </Link>
     </nav>
   );
 }

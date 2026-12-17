@@ -236,14 +236,14 @@ export default function IntegrationsHubPage() {
         </div>
       ) : catalog.isError ? (
         <EmptyState
-          icon="⚠️"
+          icon="AlertTriangle"
           title="Couldn't load the connector catalog"
           description="The integration service didn't respond. Check your connection and try again."
           cta={{ label: 'Retry', onClick: () => catalog.refetch() }}
         />
       ) : connectors.length === 0 ? (
         <EmptyState
-          icon="🔌"
+          icon="Plug"
           title="No connectors available"
           description="No integration connectors are configured for your workspace yet."
         />

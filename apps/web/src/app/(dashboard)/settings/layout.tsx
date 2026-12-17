@@ -49,7 +49,7 @@ export default function SetupLayout({ children }: { children: React.ReactNode })
             <div key={category.id}>
               <div className="mb-1 flex items-center gap-2 px-2">
                 <CatIcon className="h-3.5 w-3.5 text-on-surface-variant" />
-                <span className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                <span className="text-xs font-semibold tracking-wide text-on-surface-variant">
                   {category.label}
                 </span>
               </div>
@@ -71,7 +71,7 @@ export default function SetupLayout({ children }: { children: React.ReactNode })
                       aria-current={active ? 'page' : undefined}
                     >
                       <Icon className="h-4 w-4 shrink-0" />
-                      <span className="flex-1 truncate">{item.label}</span>
+                      <span className="min-w-0 flex-1 break-words">{item.label}</span>
                       {item.isNew ? (
                         <span className="rounded bg-tertiary-container px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-on-tertiary-container">
                           new
@@ -112,10 +112,10 @@ export default function SetupLayout({ children }: { children: React.ReactNode })
   );
 
   return (
-    <div className="flex min-h-full items-start gap-0">
+    <div className="setup-workspace flex min-h-full items-start">
       {/* Desktop category rail */}
       <aside
-        className="sticky top-0 hidden max-h-screen w-72 shrink-0 flex-col self-start overflow-y-auto border-e border-outline-variant bg-surface-container-low md:flex"
+        className="sticky top-0 hidden max-h-screen w-52 xl:w-60 shrink-0 flex-col self-start overflow-y-auto border-e border-outline-variant bg-surface-container-low lg:flex"
         aria-label="Setup navigation"
       >
         <div className="border-b border-outline-variant px-4 py-4">
@@ -130,9 +130,9 @@ export default function SetupLayout({ children }: { children: React.ReactNode })
         {NavContent}
       </aside>
 
-      <div className="min-w-0 flex-1">
+      <div className="crm-setup min-w-0 flex-1">
         {/* Mobile category selector — opens the rail as a drawer on <md */}
-        <div className="sticky top-16 z-10 border-b border-outline-variant bg-surface/95 px-4 py-2 backdrop-blur md:hidden">
+        <div className="sticky top-0 z-10 border-b border-outline-variant bg-surface/95 px-4 py-2 backdrop-blur lg:hidden">
           <button
             type="button"
             onClick={() => setMobileNavOpen(true)}
@@ -148,7 +148,7 @@ export default function SetupLayout({ children }: { children: React.ReactNode })
 
         {/* Off-canvas drawer (always mounted so it can slide; respects reduced motion) */}
         <div
-          className={cn('fixed inset-0 z-40 md:hidden', mobileNavOpen ? '' : 'pointer-events-none')}
+          className={cn('fixed inset-0 z-50 lg:hidden', mobileNavOpen ? '' : 'invisible pointer-events-none')}
           role="dialog"
           aria-modal="true"
           aria-label="Setup navigation"
@@ -165,7 +165,7 @@ export default function SetupLayout({ children }: { children: React.ReactNode })
           <div
             className={cn(
               'absolute inset-y-0 start-0 flex w-[85%] max-w-sm flex-col bg-surface shadow-modal motion-safe:transition-transform motion-safe:duration-300 motion-safe:ease-in-out',
-              mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
+              mobileNavOpen ? 'translate-x-0' : '-translate-x-full rtl:translate-x-full'
             )}
           >
             <div className="flex items-center justify-between border-b border-outline-variant px-4 py-4">
@@ -184,7 +184,7 @@ export default function SetupLayout({ children }: { children: React.ReactNode })
           </div>
         </div>
 
-        {children}
+        <div className="setup-content">{children}</div>
       </div>
     </div>
   );

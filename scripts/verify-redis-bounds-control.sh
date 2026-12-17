@@ -23,7 +23,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-VITEST="node ${ROOT}/node_modules/.pnpm/vitest@1.6.1_@types+node@20.19.39_jsdom@24.1.0_terser@5.46.2/node_modules/vitest/vitest.mjs"
+VITEST="${ROOT}/node_modules/vitest/vitest.mjs"
 REDIS_TS=packages/service-utils/src/redis.ts
 SERVER_TS=packages/service-utils/src/server.ts
 QUEUE_TS=packages/queue/src/index.ts
@@ -67,7 +67,7 @@ fail=0
 printf '\n=== case 1: with the bounds removed, the authenticated request must miss its budget\n'
 status=0
 (cd packages/service-utils && REDIS_URL="$CLOSED_PORT" \
-  $VITEST run src/__tests__/redis-unavailable.test.ts \
+  node "$VITEST" run src/__tests__/redis-unavailable.test.ts \
   -t 'does not hang behind the rate-limit store' 2>&1 | tail -8) || status=$?
 if [ "$status" -eq 0 ]; then
   printf 'CONTROL 1 FAILED: the request answered inside its budget with the bounds removed.\n' >&2
@@ -78,7 +78,7 @@ fi
 
 printf '\n=== case 2: without the queue opt-out, the queue client must carry the command deadline\n'
 status=0
-(cd packages/queue && $VITEST run src/__tests__/redis-options.test.ts 2>&1 | tail -8) || status=$?
+(cd packages/queue && node "$VITEST" run src/__tests__/redis-options.test.ts 2>&1 | tail -8) || status=$?
 if [ "$status" -eq 0 ]; then
   printf 'CONTROL 2 FAILED: the queue client still had no command deadline with the opt-out removed.\n' >&2
   fail=1

@@ -13,6 +13,9 @@
 #   docker compose -f docker-compose.v2.yml --env-file /etc/nexus/prod.env up -d
 
 x-common-env: &common-env
+  TRUST_PROXY_HOSTS: ${TRUST_PROXY_HOSTS-caddy,web}
+  TRUST_PROXY_CIDRS: ${TRUST_PROXY_CIDRS-}
+  TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
   NODE_ENV: production
   LOG_LEVEL: ${LOG_LEVEL:-info}
   KAFKA_BROKERS: redpanda:9092
@@ -162,6 +165,7 @@ services:
     container_name: nexus-v2-auth
     restart: always
     environment:
+      NEXUS_SIGNUP_PLAN_JSON: ${NEXUS_SIGNUP_PLAN_JSON:-}
       <<: *common-env
       PORT: '3000'
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_auth
@@ -267,6 +271,7 @@ services:
     environment:
       <<: *common-env
       PORT: '3009'
+      APP_URL: https://${DOMAIN:?DOMAIN required}
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_comm
     volumes: *mesh-mounts
     depends_on: [pgbouncer, redis, redpanda]

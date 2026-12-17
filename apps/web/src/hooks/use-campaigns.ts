@@ -75,6 +75,8 @@ export interface CampaignMember {
 }
 
 export interface CampaignMetrics {
+  attribution?: { sourced: number; influenced: number; unpriced: number; revenue: Record<string, string> };
+  delivery?: { requested: number; accepted: number; failed: number; suppressed: number; bounced: number };
   campaignId: string;
   status: CampaignStatus;
   total: number;
@@ -255,7 +257,7 @@ export function useSendCampaign() {
       qc.invalidateQueries({ queryKey: campaignKeys.detail(id) });
       qc.invalidateQueries({ queryKey: campaignKeys.metrics(id) });
       qc.invalidateQueries({ queryKey: campaignKeys.lists() });
-      notify.success(`Campaign launched — ${res.requested} send(s) requested`);
+      notify.success(`${res.requested} new send request(s) queued. Delivery is pending.`);
     },
     onError: (err) => notify.error('Send failed', err.message),
   });

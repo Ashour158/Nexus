@@ -98,7 +98,7 @@ export default function AiModelsPage() {
   return (
     <div className="mx-auto max-w-3xl p-6">
       <div className="mb-6">
-        <h1 className="text-xl font-bold text-on-surface">AI Models</h1>
+        <h1 className="text-xl font-semibold text-on-surface">AI Models</h1>
         <p className="mt-0.5 text-sm text-on-surface-variant">
           Explainable prediction models for deal win and lead conversion. Retraining
           is honest — if there isn&apos;t enough labelled history yet, the model keeps

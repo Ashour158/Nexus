@@ -13,7 +13,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
         ref={ref}
         aria-invalid={invalid || undefined}
         className={cn(
-          'flex h-9 w-full rounded-md border border-border bg-background px-3 py-1 text-sm',
+          'flex h-9 w-full rounded-md border border-outline-variant bg-surface px-3 py-1 text-sm',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
           'disabled:cursor-not-allowed disabled:opacity-60',
           invalid && 'border-destructive focus-visible:ring-destructive',

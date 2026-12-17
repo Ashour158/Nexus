@@ -82,7 +82,7 @@ export default function SettingsPipelinesPage(): JSX.Element {
   return (
     <main className="space-y-4 px-6 py-6">
       <header>
-        <h1 className="text-2xl font-bold text-on-surface">Pipeline Settings</h1>
+        <h1 className="text-2xl font-semibold text-on-surface">Pipeline Settings</h1>
         <p className="text-sm text-on-surface-variant">Configure pipelines and stage progression.</p>
       </header>
 

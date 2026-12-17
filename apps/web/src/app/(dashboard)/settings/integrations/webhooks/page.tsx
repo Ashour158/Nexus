@@ -350,7 +350,7 @@ export default function WebhooksPage() {
     <div className="mx-auto max-w-5xl space-y-6 p-6">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold" style={{ color: 'var(--text-primary)' }}>
+          <h1 className="text-2xl font-semibold" style={{ color: 'var(--text-primary)' }}>
             Webhooks
           </h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
@@ -397,14 +397,14 @@ export default function WebhooksPage() {
         </div>
       ) : webhooks.isError ? (
         <EmptyState
-          icon="⚠️"
+          icon="AlertTriangle"
           title="Couldn't load webhooks"
           description="The integration service didn't respond."
           cta={{ label: 'Retry', onClick: () => webhooks.refetch() }}
         />
       ) : rows.length === 0 ? (
         <EmptyState
-          icon="🪝"
+          icon="Webhook"
           title="No webhooks yet"
           description="Create a webhook to start receiving signed event notifications at your endpoint."
           cta={

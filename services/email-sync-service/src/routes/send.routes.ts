@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { ServiceDeps, fail, tenantOf } from './types.js';
+import { ServiceDeps, fail, selfOnly, tenantOf } from './types.js';
 import { normalizeMessageId } from '../providers/mail.provider.js';
 import { upsertThread } from '../services/threading.service.js';
 import { publishEmailStored } from '../services/comm-events.service.js';
@@ -67,10 +67,11 @@ export async function sendEmail(deps: ServiceDeps, tenantId: string, input: Send
     parent = await prisma.emailMessage.findFirst({ where: { tenantId, id: input.replyToMessageId } });
   }
   if (input.threadId) {
-    threadRow = await prisma.emailThread.findFirst({ where: { tenantId, id: input.threadId } });
-    if (threadRow && !parent) {
+    threadRow = await prisma.emailThread.findFirst({ where: { tenantId, userId, id: input.threadId } });
+    if (!threadRow) return { error: { status: 404, code: 'THREAD_NOT_FOUND', message: 'Reopen the original thread and try again.' } };
+    if (!parent) {
       const inThread = await prisma.emailMessage.findMany({
-        where: { tenantId, threadId: threadRow.providerThreadId },
+        where: { tenantId, userId, threadId: threadRow.providerThreadId },
         orderBy: { sentAt: 'asc' },
       });
       parent = inThread[inThread.length - 1] ?? null;
@@ -150,7 +151,9 @@ export async function sendEmail(deps: ServiceDeps, tenantId: string, input: Send
 export function registerSendRoutes(app: FastifyInstance, deps: ServiceDeps) {
   const handler = async (req: any, reply: any, override?: Partial<SendBody>) => {
     const tenantId = tenantOf(req);
-    const result: any = await sendEmail(deps, tenantId, { ...(req.body ?? {}), ...(override ?? {}) });
+    const userId = selfOnly(req, reply, override?.userId ?? req.body?.userId);
+    if (!userId) return reply;
+    const result: any = await sendEmail(deps, tenantId, { ...(req.body ?? {}), userId });
     if (result.error) return fail(reply, result.error.status, result.error.code, result.error.message);
     return { success: true, data: result.data };
   };

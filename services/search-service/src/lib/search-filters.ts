@@ -78,6 +78,8 @@ export function buildIndexFilter(
   const fields = filterableFields(indexUid);
   const clauses: string[] = [`tenantId = '${escapeMeiliValue(tenantId)}'`];
 
+  if (indexUid === 'kb_articles') clauses.push("status = 'PUBLISHED'");
+
   for (const [param, field] of Object.entries(EQ_FIELD_BY_PARAM)) {
     const raw = (filters as Record<string, unknown>)[param];
     if (typeof raw === 'string' && raw.length > 0 && fields.has(field)) {

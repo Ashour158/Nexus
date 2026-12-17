@@ -36,7 +36,7 @@ function asTenant<T>(fn: () => Promise<T>): Promise<T> {
 
 async function buildApp(db: unknown): Promise<FastifyInstance> {
   const instance = Fastify({ logger: false });
-  instance.decorateRequest('user', null);
+  instance.decorateRequest('user', null, []);
   instance.addHook('onRequest', async (request) => {
     const sub = request.headers['x-test-user'];
     if (!sub) return; // no user at all → the permission gate must refuse

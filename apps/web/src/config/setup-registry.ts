@@ -118,6 +118,7 @@ export const SETUP_CATEGORIES: SetupCategory[] = [
       { id: 'data-sharing', label: 'Data Sharing', href: '/settings/data-sharing', icon: Share2, description: 'Org-wide default record visibility and criteria-based sharing rules.', isNew: true },
       { id: 'sso', label: 'Single Sign-On', href: '/settings/sso', icon: KeyRound, description: 'SAML/SSO configuration and tenant auth policy.' },
       { id: 'audit', label: 'Audit Log', href: '/settings/audit', icon: ScrollText, description: 'System-wide audit trail of security and data events.' },
+      { id: 'operations', label: 'Operations', href: '/settings/operations', icon: Lock, description: 'Reconcile imports, campaign mail, privacy requests and ERP postings.' },
       { id: 'data-privacy', label: 'Data Privacy', href: '/settings/data-privacy', icon: Lock, description: 'Ownership transfer, privacy actions, and consent.' },
       { id: 'gdpr', label: 'GDPR', href: '/settings/gdpr', icon: Shield, description: 'Erasure requests, privacy workflows, and compliance.' },
     ],

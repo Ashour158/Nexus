@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import type { Producer } from 'kafkajs';
 import type { FastifyBaseLogger } from 'fastify';
@@ -11,7 +12,7 @@ import { OutboxRelay } from '../relay.js';
  * keeps the test honest - it exercises the real OutboxPublisher code - without
  * pretending a stale dist is the code under test.
  */
-const OUTBOX_WRITER = '../../../../packages/outbox/src/index.js';
+const OUTBOX_WRITER = fileURLToPath(new URL('../../../../packages/outbox/src/index.ts', import.meta.url));
 const { OutboxPublisher } = (await import(OUTBOX_WRITER)) as {
   OutboxPublisher: new (serviceName: string) => {
     publish: (

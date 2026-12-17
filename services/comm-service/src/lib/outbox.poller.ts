@@ -22,8 +22,7 @@ import { getScopedPrisma } from '../prisma.js';
  *    through the tenant-scoped client, and with no tenant bound that client
  *    refuses rather than querying, so a pass without the binding is caught by the
  *    per-tenant try/catch and looks exactly like a tenant with nothing to send.
- *  - When SMTP is unconfigured the channel is a dev no-op, so sends succeed as
- *    no-ops and the email.sent event + Activity projection still fire.
+ *  - Unconfigured SMTP must not generate a successful receipt.
  */
 
 const DEFAULT_INTERVAL_MS = 30 * 1000; // every 30 seconds

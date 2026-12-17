@@ -54,7 +54,10 @@ export async function openBounceHold(tx: Tx, input: {
 // each check rather than persisting a stale copy after the first order.
 async function crmCredit(prisma: FinancePrisma, tenantId: string, accountId: string) {
   const baseUrl = process.env.CRM_SERVICE_URL;
-  if (!baseUrl || await prisma.accountCreditProfile.findFirst({ where: { tenantId, accountId } })) return null;
+  if (!baseUrl) return null;
+  const local = await prisma.accountCreditProfile.findFirst({ where: { tenantId, accountId } });
+  // An aging snapshot and a bounced instrument both create rows without a policy.
+  if (local?.creditLimit != null || local?.holdStatus === 'BLOCKED' || local?.holdStatus === 'HOLD') return undefined;
   const { data } = await callInternalService<{
     data?: { creditLimit?: string | null; currency?: string | null };
   }>({
@@ -67,9 +70,8 @@ async function crmCredit(prisma: FinancePrisma, tenantId: string, accountId: str
 
 async function checkCredit(tx: Tx, doc: CreditDocument, fallback: Awaited<ReturnType<typeof crmCredit>>) {
   const { tenantId, accountId } = doc;
-  await lockCredit(tx, tenantId, accountId);
   const local = await tx.accountCreditProfile.findFirst({ where: { tenantId, accountId } });
-  if (!local && !fallback) return null;
+  if (!local && fallback === null) return null;
   const now = new Date();
   if (local?.holdStatus === 'BLOCKED') {
     throw new NexusError('CREDIT_BLOCKED', 'Finance has blocked this account.', 422);
@@ -80,7 +82,17 @@ async function checkCredit(tx: Tx, doc: CreditDocument, fallback: Awaited<Return
     return open.id;
   }
 
-  const policy = local ?? { ...fallback!, maxOverdueDays: null };
+  if (local?.creditLimit == null && fallback === undefined) {
+    throw new NexusError('CREDIT_POLICY_CHANGED', 'Credit policy changed. Retry this document.', 409);
+  }
+  if (local?.creditLimit == null && fallback && local && local.currency !== fallback.currency) {
+    throw new NexusError('CREDIT_CURRENCY_MISMATCH', 'Reconcile the ERP and CRM credit currencies before issuing.', 422);
+  }
+  const policy = {
+    ...local, currency: local?.currency ?? fallback!.currency,
+    creditLimit: local?.creditLimit ?? fallback?.creditLimit ?? null,
+    maxOverdueDays: local?.maxOverdueDays ?? null,
+  };
   if (policy.creditLimit == null && policy.maxOverdueDays == null) return null;
   const invoices = await tx.invoice.findMany({
     where: { tenantId, accountId, status: { not: 'VOID' },
@@ -118,17 +130,23 @@ async function checkCredit(tx: Tx, doc: CreditDocument, fallback: Awaited<Return
       return null;
     }
   }
-  if (!local) await tx.accountCreditProfile.create({ data: { tenantId, accountId, ...fallback! } });
+  if (!local) await tx.accountCreditProfile.create({ data: { tenantId, accountId, currency } });
   return recordHold(tx, doc, snapshot.breachReasons.join(', '), snapshot);
 }
 
 /** Commit the hold OR the business write, never both. Dispatch only after commit. */
 export async function withCreditGate<T>(
   prisma: FinancePrisma, document: CreditDocument, execute: (tx: Tx) => Promise<T>,
+  findReplay?: (tx: Tx) => Promise<{ value: T } | null>,
 ): Promise<T> {
   const { tenantId, accountId } = document;
   const fallback = await crmCredit(prisma, tenantId, accountId);
   const outcome = await prisma.$transaction(async tx => {
+    await lockCredit(tx, tenantId, accountId);
+    // Another worker may have committed while we waited. A replay adds no
+    // exposure and must never execute the business write a second time.
+    const replay = await findReplay?.(tx);
+    if (replay) return { denied: false as const, value: replay.value };
     const holdId = await checkCredit(tx, document, fallback);
     return holdId ? { denied: true as const, holdId } : { denied: false as const, value: await execute(tx) };
   });

@@ -5,20 +5,21 @@ export interface GraphQLContext {
   prisma: KnowledgePrisma;
   tenantId: string | null;
   userId: string | null;
+  editorial?: boolean;
   loaders: {
     categoryLoader: DataLoader<string, any>;
     articleLoader: DataLoader<string, any>;
   };
 }
 
-function createLoaders(prisma: KnowledgePrisma) {
+function createLoaders(prisma: KnowledgePrisma, tenantId: string, editorial: boolean) {
   const categoryLoader = new DataLoader<string, any>(async (ids) => {
-    const items = await prisma.kbCategory.findMany({ where: { id: { in: [...ids] } } });
+    const items = await prisma.kbCategory.findMany({ where: { tenantId, id: { in: [...ids] } } });
     const map = new Map(items.map((i: any) => [i.id, i]));
     return ids.map((id) => map.get(id) ?? null);
   });
   const articleLoader = new DataLoader<string, any>(async (ids) => {
-    const items = await prisma.kbArticle.findMany({ where: { id: { in: [...ids] } } });
+    const items = await prisma.kbArticle.findMany({ where: { tenantId, status: editorial ? undefined : 'PUBLISHED', id: { in: [...ids] } } });
     const map = new Map(items.map((i: any) => [i.id, i]));
     return ids.map((id) => map.get(id) ?? null);
   });
@@ -37,7 +38,8 @@ export function buildContext(prisma: KnowledgePrisma) {
         userId = payload.sub ?? null;
       } catch { /* ignore */ }
     }
-    return { prisma, tenantId, userId, loaders: createLoaders(prisma) };
+    const editorial = request.headers.get('x-nexus-verified-kb-editor') === '1';
+    return { prisma, tenantId, userId, editorial, loaders: createLoaders(prisma, tenantId, editorial) };
   };
 }
 

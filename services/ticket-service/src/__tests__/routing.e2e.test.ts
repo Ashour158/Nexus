@@ -63,6 +63,15 @@ describeWithDb('omnichannel routing', TICKET_DB_URL, () => {
     };
   }
 
+  it('serializes concurrent requests for the last slot and uses overflow', async () => {
+    const first = await createQueue({ name: 'Primary', channel: 'EMAIL', capacity: 1, memberIds: ['first'] });
+    const second = await createQueue({ name: 'Overflow', channel: 'EMAIL', capacity: 1, memberIds: ['second'] });
+    await createRule({ name: 'Primary first', channel: 'EMAIL', queueId: first.id });
+    const results = await Promise.all([createTicket({channel:'EMAIL'}), createTicket({channel:'EMAIL'})]);
+    expect(results.map(row => row.queueId).sort()).toEqual([first.id, second.id].sort());
+    expect((await createTicket({channel:'EMAIL'})).queueId).toBeNull();
+  });
+
   it('routes a channel to a queue and round-robins the owner', async () => {
     const emailQueue = await createQueue({
       name: 'Email support',
@@ -208,6 +217,12 @@ describeWithDb('omnichannel routing', TICKET_DB_URL, () => {
       payload: { name: 'Should not exist' },
     });
     expect(denied.statusCode).toBe(403);
+
+    const sla = await ctx.app.inject({
+      method: 'POST', url: '/api/v1/sla-policies', headers: agentOnly,
+      payload: { name: 'Unauthorized', firstResponseMins: 60, resolutionMins: 120 },
+    });
+    expect(sla.statusCode).toBe(403);
 
     // Reading the queue list only needs ticket read.
     const allowed = await ctx.app.inject({

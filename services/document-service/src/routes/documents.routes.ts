@@ -32,12 +32,12 @@ function principal(request: unknown): { tenantId: string; userId: string } {
 }
 const RenderSchema = z.object({
   template: z.enum(['quote', 'contract']),
-  data: z.record(z.unknown()),
+  data: z.record(z.string(), z.unknown()),
 });
 
 const EsignSendSchema = z.object({
   documentType: z.enum(['quote', 'contract', 'agreement']),
-  data: z.record(z.unknown()),
+  data: z.record(z.string(), z.unknown()),
   signers: z.array(z.object({ name: z.string(), email: z.string().email() })),
   subject: z.string().optional(),
   message: z.string().optional(),
@@ -89,7 +89,7 @@ export function quoteToTemplateData(q: Record<string, unknown>): QuoteData {
       description: typeof row.description === 'string' ? row.description : '',
       qty: Number(row.quantity ?? 1),
       unitPrice: String(row.unitPrice ?? '0'),
-      discount: String(row.discountPercent ?? row.discount ?? '0'),
+      discount: String(row.discountPercent ?? row.discount ?? '0') + '%',
       total: String(row.total ?? '0'),
     };
   });

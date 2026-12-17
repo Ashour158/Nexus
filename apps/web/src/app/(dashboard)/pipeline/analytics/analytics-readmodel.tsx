@@ -28,7 +28,8 @@ export function AnalyticsReadModelSection() {
         <div>
           <h2 className="text-sm font-semibold text-on-surface">Analytics read-model</h2>
           <p className="text-xs text-on-surface-variant">
-            Live from the analytics service (event-sourced ClickHouse projections).
+            {summary.data?.baseCurrency ? 'Base currency ' + summary.data.baseCurrency + ' · Rates as of ' + summary.data.fxAsOf?.slice(0, 10) : 'Base currency unavailable'}
+            {summary.data?.excludedCount ? ' · Closed deals excluded for missing rates ' + summary.data.excludedCount : ''}
           </p>
         </div>
         <span className="inline-flex items-center gap-1 rounded-full bg-primary-container px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-primary">
@@ -50,22 +51,20 @@ export function AnalyticsReadModelSection() {
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <StatCard
-            label="Open deals"
+            label="Closed deals"
             value={summary.data?.totalDeals ?? 0}
             icon={<Layers className="h-5 w-5" />}
             iconBg="bg-primary-container text-primary"
           />
           <StatCard
-            label="Open pipeline value"
-            value={summary.data?.totalValue ?? 0}
-            format="currency"
+            label="Closed deal value"
+            value={summary.data?.baseCurrency ? formatCurrency(summary.data.totalValue, summary.data.baseCurrency) : 'Unavailable'}
             icon={<DollarSign className="h-5 w-5" />}
             iconBg="bg-success-container text-success"
           />
           <StatCard
             label="Avg deal size"
-            value={summary.data?.avgDealSize ?? 0}
-            format="currency"
+            value={summary.data?.baseCurrency ? formatCurrency(summary.data.avgDealSize, summary.data.baseCurrency) : 'Unavailable'}
             icon={<DollarSign className="h-5 w-5" />}
             iconBg="bg-primary-container text-primary"
           />
@@ -81,8 +80,9 @@ export function AnalyticsReadModelSection() {
 
       {!isLoading && !isError && revenue.data ? (
         <p className="text-xs text-on-surface-variant">
-          Won revenue {formatCurrency(revenue.data.totalRevenue)} across{' '}
+          Won revenue {revenue.data.baseCurrency ? formatCurrency(revenue.data.totalRevenue, revenue.data.baseCurrency) : 'unavailable'} across{' '}
           {revenue.data.wonDeals} won / {revenue.data.lostDeals} lost deals in {currentYear}.
+          {revenue.data.excludedCount ? ' Pending FX ' + revenue.data.excludedCount + ' · ' + revenue.data.missingCurrencies?.join(', ') : ''}
         </p>
       ) : null}
     </section>

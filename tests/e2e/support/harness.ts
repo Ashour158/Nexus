@@ -236,6 +236,8 @@ async function bootFinance(): Promise<ServiceUnderTest> {
   bindRequestTenant(app, enterTenantScope);
   const prisma = createFinancePrisma();
   const producer = new NexusProducer('finance-service');
+  const { startApprovalConsumer } = await import('../../../services/finance-service/src/consumers/approval.consumer.js');
+  const decisions = await startApprovalConsumer(prisma, app.log);
   await registerAllRoutes(app, prisma as any, producer as any);
   await app.ready();
   return {
@@ -244,6 +246,7 @@ async function bootFinance(): Promise<ServiceUnderTest> {
     prisma,
     close: async () => {
       await app.close();
+      await decisions.disconnect();
       await (prisma as any).$disconnect();
     },
   };

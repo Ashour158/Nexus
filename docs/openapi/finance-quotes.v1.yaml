@@ -1,0 +1,490 @@
+openapi: 3.1.0
+info:
+  title: Nexus Finance quotes and commissions
+  version: v1
+  description: |
+    Finance owns quote pricing, versions, approvals and signatures.
+    Its deal quotes path reads finance records directly, whereas CRM serves projections.
+    Paths are relative to finance-service. Use a tenant session with the required permissions.
+  x-nexus-api-version: v1
+x-nexus-service: finance-service
+x-nexus-prefixes:
+  - /api/v1/quotes
+  - /api/v1/deals
+x-nexus-undocumented: []
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/deals/{dealId}/commission:
+    parameters:
+      - $ref: '#/components/parameters/dealId'
+    get:
+      operationId: finance_get_deals_dealId_commission
+      summary: Read deal commission
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{dealId}/quotes:
+    parameters:
+      - $ref: '#/components/parameters/dealId'
+    get:
+      operationId: finance_get_deals_dealId_quotes
+      summary: List finance quotes for a deal
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes:
+    get:
+      operationId: finance_get_quotes
+      summary: List quotes
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: finance_post_quotes
+      summary: Price and create a quote
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QuoteInput' }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/archived:
+    get:
+      operationId: finance_get_quotes_archived
+      summary: List archived quotes
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/config/approval-matrix:
+    get:
+      operationId: finance_get_quotes_config_approval_matrix
+      summary: List approval matrix rules
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: finance_post_quotes_config_approval_matrix
+      summary: Create an approval matrix rule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/config/approval-matrix/{id}:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    delete:
+      operationId: finance_delete_quotes_config_approval_matrix_id
+      summary: Delete an approval matrix rule
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/config/approval-tiers:
+    get:
+      operationId: finance_get_quotes_config_approval_tiers
+      summary: List approval tiers
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: finance_post_quotes_config_approval_tiers
+      summary: Create an approval tier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/config/approval-tiers/{id}:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    delete:
+      operationId: finance_delete_quotes_config_approval_tiers_id
+      summary: Delete an approval tier
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/config/numbering:
+    get:
+      operationId: finance_get_quotes_config_numbering
+      summary: Read quote numbering settings
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      operationId: finance_put_quotes_config_numbering
+      summary: Update quote numbering settings
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: finance_get_quotes_id
+      summary: Read a quote
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: finance_patch_quotes_id
+      summary: Update a quote or request discount approval
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '202': { $ref: '#/components/responses/Review' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/accept:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: finance_post_quotes_id_accept
+      summary: Accept a quote
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/actions:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: finance_get_quotes_id_actions
+      summary: Read available quote actions
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/activities:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: finance_post_quotes_id_activities
+      summary: Record a quote activity
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/approve:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: finance_post_quotes_id_approve
+      summary: Request level approval for a quote
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/convert-order:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: finance_post_quotes_id_convert_order
+      summary: Convert a quote to an order
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/documents:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: finance_get_quotes_id_documents
+      summary: List quote documents
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/duplicate:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: finance_post_quotes_id_duplicate
+      summary: Duplicate a quote
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/esign:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: finance_get_quotes_id_esign
+      summary: Read electronic signature status
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/esign/send:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: finance_post_quotes_id_esign_send
+      summary: Send a quote for electronic signature
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recipientName, recipientEmail]
+              properties:
+                recipientName: { type: string, minLength: 1, maxLength: 200 }
+                recipientEmail: { type: string, format: email }
+                documentId: { type: string }
+                expiresAt: { type: string, format: date-time }
+                provider: { type: string, default: INTERNAL }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/notes:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: finance_get_quotes_id_notes
+      summary: Read quote notes
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: finance_post_quotes_id_notes
+      summary: Add a quote note
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Note' }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/payment-schedule:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: finance_get_quotes_id_payment_schedule
+      summary: Read the payment schedule
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: finance_post_quotes_id_payment_schedule
+      summary: Create a payment schedule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/reject:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: finance_post_quotes_id_reject
+      summary: Reject a quote with a reason
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Reason' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/render:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: finance_post_quotes_id_render
+      summary: Render a quote document
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: finance_post_quotes_id_restore
+      summary: Restore an archived quote
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/revisions:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: finance_get_quotes_id_revisions
+      summary: List quote revisions
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/send:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: finance_post_quotes_id_send
+      summary: Send a quote
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/submit-for-approval:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: finance_post_quotes_id_submit_for_approval
+      summary: Submit a quote for approval
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '202': { $ref: '#/components/responses/Review' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/timeline:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: finance_get_quotes_id_timeline
+      summary: Read the quote timeline
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/versions:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: finance_get_quotes_id_versions
+      summary: List quote versions
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: finance_post_quotes_id_versions
+      summary: Save a new quote version
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/versions/{v}:
+    parameters:
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/v'
+    get:
+      operationId: finance_get_quotes_id_versions_v
+      summary: Read a stored quote version
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/versions/{v}/diff:
+    parameters:
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/v'
+    get:
+      operationId: finance_get_quotes_id_versions_v_diff
+      summary: Compare two stored quote versions
+      parameters:
+        - name: against
+          in: query
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/quotes/{id}/void:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: finance_post_quotes_id_void
+      summary: Void a quote with a reason
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Reason' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    dealId: { name: dealId, in: path, required: true, schema: { type: string } }
+    id: { name: id, in: path, required: true, schema: { type: string } }
+    v: { name: v, in: path, required: true, schema: { type: integer, minimum: 1 } }
+  schemas:
+    QuoteInput:
+      type: object
+      required: [dealId, ownerId, accountId, name, items]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        dealId: { type: string }
+        ownerId: { type: string }
+        accountId: { type: string }
+        contactId: { type: string }
+        currency: { type: string, minLength: 3, maxLength: 3 }
+        validUntil: { type: string, format: date-time }
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [productId, quantity]
+            properties:
+              productId: { type: string }
+              quantity: { type: integer, minimum: 1 }
+    Reason:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 1000 }
+    Note:
+      type: object
+      required: [content]
+      properties:
+        content: { type: string, minLength: 1 }
+        subject: { type: string, minLength: 1 }
+  responses:
+    Success:
+      description: Operation completed
+      content:
+        application/json:
+          schema: { type: object }
+    Created:
+      description: Resource created
+      content:
+        application/json:
+          schema: { type: object }
+    Review:
+      description: A review or approval is pending
+      content:
+        application/json:
+          schema: { type: object }
+    Error:
+      description: The request was denied, invalid or could not be completed
+      content:
+        application/json:
+          schema: { type: object }

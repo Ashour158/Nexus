@@ -44,6 +44,7 @@ export const EVENT_CONTRACTS = {
   'campaign.created': { type: 'campaign.created', topics: ["nexus.analytics.events"], version: 1, payload: 'envelope', canonical: 'engagement.campaign.created.v1' },
   'campaign.launched': { type: 'campaign.launched', topics: ["nexus.analytics.events"], version: 1, payload: 'envelope', canonical: 'engagement.campaign.launched.v1' },
   'campaign.member_added': { type: 'campaign.member_added', topics: ["nexus.analytics.events"], version: 1, payload: 'envelope', canonical: 'engagement.campaign.member_added.v1' },
+  'campaign.delivery.recorded': { type: 'campaign.delivery.recorded', topics: ["nexus.comms.emails"], version: 1, payload: 'envelope', canonical: 'engagement.campaign.delivery.recorded.v1' },
   'campaign.send.requested': { type: 'campaign.send.requested', topics: ["nexus.comms.emails"], version: 1, payload: 'envelope', canonical: 'engagement.campaign.send.requested.v1' },
   'campaign.status_changed': { type: 'campaign.status_changed', topics: ["nexus.analytics.events"], version: 1, payload: 'envelope', canonical: 'engagement.campaign.status_changed.v1' },
   'campaign.updated': { type: 'campaign.updated', topics: ["nexus.analytics.events"], version: 1, payload: 'envelope', canonical: 'engagement.campaign.updated.v1' },

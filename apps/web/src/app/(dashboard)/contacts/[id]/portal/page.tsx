@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
@@ -29,13 +30,16 @@ export default function ContactPortalPage() {
     ),
   });
   const user = users.data?.find((row) => row.contactId === contactId && row.status !== 'DISABLED');
+  const [link, setLink] = useState('');
   const save = useMutation({
-    mutationFn: async (password: string) => {
-      if (user) return apiClients.portal.delete(path + '/' + user.id);
-      return apiClients.portal.post(path, {
-        contactId, accountId, email: contact?.email, password,
+    mutationFn: async (action: 'invite' | 'disable') => {
+      setLink('');
+      if (user && action === 'disable') { await apiClients.portal.delete(path + '/' + user.id); return; }
+      const invited = await apiClients.portal.post<{ inviteToken: string }>(path + '/invite', {
+        contactId, accountId, email: contact?.email,
         name: [contact?.firstName, contact?.lastName].filter(Boolean).join(' '),
       });
+      setLink(window.location.origin + '/customer#invite=' + invited.inviteToken);
     },
     gcTime: 0,
     onSuccess: async () => { await users.refetch(); save.reset(); },
@@ -72,9 +76,9 @@ export default function ContactPortalPage() {
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
-      <div className="mb-6 flex items-center justify-between">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-on-surface">
+          <h1 className="text-2xl font-semibold text-on-surface">
             Portal Access
           </h1>
           <p className="mt-1 text-sm text-on-surface-variant">
@@ -96,21 +100,15 @@ export default function ContactPortalPage() {
             <p role="status">Portal login: {user ? user.status + ' · ' + user.email : 'Not enabled'}</p>
             {hasPermission('settings:update') && (user ? (
               <Button disabled={save.isPending} onClick={() => {
-                if (window.confirm('Disable portal login for ' + user.email + '?')) save.mutate('');
+                if (window.confirm('Disable portal login for ' + user.email + '?')) save.mutate('disable');
               }}>Disable portal login</Button>
             ) : !contact.email ? <p>Add an email address first.</p> : (
-              <form className="space-y-3" onSubmit={(e) => {
-                e.preventDefault();
-                save.mutate(String(new FormData(e.currentTarget).get('password')));
-              }}>
-                <p>Set a new password and share it securely with the contact. No email will be sent.</p>
-                <label>Portal password
-                  <input name="password" autoComplete="new-password" className="ml-3 rounded border p-2"
-                    type="password" required minLength={8} />
-                </label>
-                <Button type="submit" disabled={save.isPending}>Enable portal login</Button>
-              </form>
+              <Button disabled={save.isPending} onClick={() => save.mutate('invite')}>Create invitation</Button>
             ))}
+            {user?.status === 'INVITED' && hasPermission('settings:update') && <Button variant="secondary" disabled={save.isPending} onClick={() => save.mutate('invite')}>Replace invitation</Button>}
+            {link && <label className="block">Share this single-use link securely with {contact.email}. It expires in 14 days. No email was sent.
+              <input className="w-full rounded border p-2" readOnly value={link} onFocus={e => e.currentTarget.select()} />
+            </label>}
             {save.isError && <p role="alert">Could not update access. Check the email and account, then retry.</p>}
           </>}
       </section>

@@ -283,17 +283,17 @@ Authorization is permission strings checked per route (`rbac.ts` and `route-auth
 ## 12. Testing
 
 ```bash
-pnpm test                       # vitest, every project in vitest.workspace.ts
+pnpm test                       # vitest, every project in vitest.config.ts
 pnpm --filter @nexus/crm-service test
 pnpm test:live                  # suites that need a real database (vitest.live.config.ts)
 pnpm --filter @nexus/web test:e2e   # Playwright: chromium, firefox, webkit
 ```
 
-`vitest.workspace.ts` is the single list of test projects: one per service and package, plus
+`vitest.config.ts` is the single list of test projects: one per service and package, plus
 `tenant-isolation` (needs the Postgres from the CI service container) and `e2e`
 (`tests/e2e/launch-flow.e2e.test.ts`, `tests/e2e/csv-import.e2e.test.ts`), which mount real
-route registrations on a Fastify instance and drive them with `app.inject`. 290 test files in
-total. Infra is mocked per suite through `@nexus/testing`; a suite that needs a database is
+route registrations on a Fastify instance and drive them with `app.inject`.
+Infra is mocked per suite through `@nexus/testing`; a suite that needs a database is
 excluded from the default run and named in `vitest.live.config.ts` instead.
 
 Gates that are not unit tests:

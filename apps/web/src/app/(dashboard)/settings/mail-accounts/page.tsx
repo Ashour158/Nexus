@@ -93,7 +93,7 @@ export default function MailAccountsAdminPage() {
           <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.24em] text-primary">
             <Mail className="h-4 w-4" /> Personal settings
           </p>
-          <h1 className="mt-1 text-2xl font-bold text-on-surface">Mail Accounts</h1>
+          <h1 className="mt-1 text-2xl font-semibold text-on-surface">Mail Accounts</h1>
           <p className="mt-1 text-sm text-on-surface-variant">
             Your personal sending accounts. Outbound email is sent through your default account.
           </p>

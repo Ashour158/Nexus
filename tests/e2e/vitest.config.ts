@@ -18,7 +18,8 @@ export default defineConfig({
     setupFiles: ['./support/env.ts'],
     fileParallelism: false,
     pool: 'forks',
-    poolOptions: { forks: { singleFork: true } },
+    maxWorkers: 1,
+    isolate: false,
     // @nexus/* packages and kafkajs must be transformed by Vite, not
     // externalized to Node: the `kafkajs` alias below only applies to modules
     // Vite resolves, and an externalized @nexus/kafka would load the real

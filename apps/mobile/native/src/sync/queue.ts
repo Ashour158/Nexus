@@ -9,6 +9,11 @@ export interface Database {
   getAllAsync<T>(sql: string, ...values: Bind[]): Promise<T[]>;
 }
 
+// Keep only receipt IDs for seven days of reconciliation. Pending entries
+// remain until acknowledged or discarded by the signed-in user.
+const RECEIPT_TTL = 7 * 86_400_000;
+const BOOK_TTL = 86_400_000;
+export type BookEntry = { id: string; name: string; version?: string };
 const LEASE = 120_000;
 const MATCH = 'tenantId = ? AND userId = ?';
 const BY_ID = MATCH + ' AND id = ?';
@@ -27,7 +32,7 @@ function principal(scope: Scope) {
 
 function unpack(row: Row): QueueItem {
   const { status, attempts, lastError, nextAttemptAt, remoteId } = row;
-  return { ...JSON.parse(row.payload) as Capture, status, attempts, lastError, nextAttemptAt, remoteId };
+  return { ...JSON.parse(row.payload) as Capture, match: (JSON.parse(row.progress) as Progress).match, status, attempts, lastError, nextAttemptAt, remoteId };
 }
 
 export async function openQueue(
@@ -37,6 +42,11 @@ export async function openQueue(
 ) {
   await db.execAsync(`
     PRAGMA journal_mode = WAL;
+    PRAGMA secure_delete = ON;
+    CREATE TABLE IF NOT EXISTS assigned_contacts (
+      tenantId TEXT NOT NULL, userId TEXT NOT NULL, expires INTEGER NOT NULL, entries TEXT NOT NULL,
+      PRIMARY KEY (tenantId, userId)
+    );
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS field_queue (
       tenantId TEXT NOT NULL, userId TEXT NOT NULL, id TEXT NOT NULL,
@@ -49,6 +59,18 @@ export async function openQueue(
     CREATE INDEX IF NOT EXISTS field_due ON field_queue (tenantId, userId, status, nextAttemptAt);
   `);
 
+  async function remember(scope: Scope, entries: BookEntry[]) {
+    const slim = entries.slice(0, 12).map(({ id, name, version }) => ({ id, name, version }));
+    await db.runAsync('INSERT OR REPLACE INTO assigned_contacts (tenantId,userId,expires,entries) VALUES (?,?,?,?)',
+      ...principal(scope), now() + BOOK_TTL, JSON.stringify(slim));
+  }
+
+  async function book(scope: Scope): Promise<BookEntry[]> {
+    await db.runAsync('DELETE FROM assigned_contacts WHERE expires <= ?', now());
+    const row = await db.getFirstAsync<{ entries: string }>('SELECT entries FROM assigned_contacts WHERE ' + MATCH, ...principal(scope));
+    return row ? JSON.parse(row.entries) : [];
+  }
+
   async function enqueue(scope: Scope, capture: Capture) {
     assertCapture(capture);
     const key = [...principal(scope), capture.id];
@@ -56,12 +78,13 @@ export async function openQueue(
     // session details if a caller spreads extra properties into the object.
     const payload = JSON.stringify(capture, [
       'id', 'kind', 'entity', 'entityId', 'createdAt', 'text', 'uri',
-      'mimeType', 'fileName', 'fileSize', 'baseUpdatedAt',
+      'prospect', 'firstName', 'lastName', 'email', 'mimeType', 'fileName', 'fileSize', 'baseUpdatedAt',
     ]);
     const inserted = await db.runAsync(`INSERT INTO field_queue (tenantId, userId, id, createdAt, payload)
       VALUES (?, ?, ?, ?, ?) ON CONFLICT (tenantId, userId, id) DO NOTHING`, ...key, capture.createdAt, payload);
     if (!inserted.changes) {
       const row = await db.getFirstAsync<Row>('SELECT * FROM field_queue WHERE ' + BY_ID, ...key);
+      if (row?.status === 'synced' || row?.status === 'discarded') return;
       if (row?.payload !== payload) throw new Error('A different capture already has this ID.');
     }
   }
@@ -70,11 +93,18 @@ export async function openQueue(
   // deletion of an acknowledged file, never remove an unsent attachment.
   async function cleanup(scope: Scope) {
     const key = principal(scope);
-    const rows = await db.getAllAsync<Row>('SELECT * FROM field_queue WHERE ' + MATCH + ' AND cleanup = 1', ...key);
+    await db.runAsync("DELETE FROM field_queue WHERE " + MATCH +
+      " AND status IN ('synced','discarded') AND cleanup=0 AND nextAttemptAt > 0 AND nextAttemptAt <= ?", ...key, now());
+    const rows = await db.getAllAsync<Row>("SELECT * FROM field_queue WHERE " + MATCH +
+      " AND (cleanup = 1 OR (status IN ('synced','discarded') AND nextAttemptAt=0))", ...key);
     for (const row of rows) {
       try {
         const item = unpack(row);
-        if (item.uri) await removeMedia(item);
+        // The native file remover rebuilds the path from kind and ID.
+        const receipt = JSON.stringify({ id: item.id, kind: item.kind, entity: item.entity, createdAt: item.createdAt, entityId: '', text: '' });
+        await db.runAsync("UPDATE field_queue SET payload=?, progress='{}', serverVersion=NULL, nextAttemptAt=? WHERE " + BY_ID,
+          receipt, now() + RECEIPT_TTL, ...key, row.id);
+        if (item.kind === 'photo' || item.kind === 'voice') await removeMedia(item);
         await db.runAsync('UPDATE field_queue SET cleanup = 0 WHERE ' + BY_ID, ...key, row.id);
       } catch {
         // Retain cleanup intent for the next foreground or background sync.
@@ -83,12 +113,13 @@ export async function openQueue(
   }
 
   async function listQueue(scope: Scope) {
+    await cleanup(scope);
     const rows = await db.getAllAsync<Row>('SELECT * FROM field_queue WHERE ' + MATCH +
       ' ORDER BY createdAt DESC, id DESC', ...principal(scope));
     return rows.map(unpack);
   }
 
-  async function resolveConflict(scope: Scope, id: string, decision: Resolution) {
+  async function resolveConflict(scope: Scope, id: string, decision: Resolution, reviewedId?: string) {
     const key = [...principal(scope), id];
     if (decision === 'use-server') {
       const result = await db.runAsync(`UPDATE field_queue SET status='discarded', cleanup=1, lastError=NULL
@@ -100,9 +131,16 @@ export async function openQueue(
     const row = await db.getFirstAsync<Row>(`SELECT * FROM field_queue WHERE ${BY_ID} AND status='conflict'`, ...key);
     if (!row) throw new Error('This conflict has already been handled.');
     const progress: Progress = JSON.parse(row.progress);
+    if (progress.match?.id !== reviewedId) throw new Error('Refresh the match before linking.');
     delete progress.uncertain;
     const capture: Capture = JSON.parse(row.payload);
-    if (row.serverVersion) capture.baseUpdatedAt = row.serverVersion;
+    if (progress.match) {
+      capture.entity = progress.match.entity;
+      capture.entityId = progress.match.id;
+      capture.baseUpdatedAt = progress.match.version;
+      delete capture.prospect;
+      delete progress.match;
+    } else if (row.serverVersion) capture.baseUpdatedAt = row.serverVersion;
     // The resolution covers only the version the user reviewed. Any newer
     // parent version raises a new conflict before appending another record.
     const updated = await db.runAsync(`UPDATE field_queue SET payload=?, progress=?, status='queued',
@@ -147,21 +185,22 @@ export async function openQueue(
           nextAttemptAt=0, cleanup=1 WHERE ${CLAIM}`, remote, ...claim);
         if (done.changes) result.synced++;
       } catch (error) {
-        const problem = error instanceof SyncError ? error : new SyncError('Connection interrupted. Will retry.', 'retry');
+        const problem = error instanceof SyncError ? error : new SyncError('Waiting for a connection.', 'offline');
+        const paused = problem.category === 'offline' || problem.category === 'auth';
         const status = problem.category === 'conflict' ? 'conflict'
-          : problem.category === 'failed' || (row.attempts >= 6 && problem.category !== 'auth') ? 'failed' : 'queued';
-        const due = status === 'queued' ? retryAt(now(), row.attempts, problem.retryAfterMs) : 0;
+          : problem.category === 'failed' || (row.attempts >= 6 && !paused) ? 'failed' : 'queued';
+        const due = paused ? 0 : status === 'queued' ? retryAt(now(), row.attempts, problem.retryAfterMs) : 0;
         const updated = await db.runAsync(`UPDATE field_queue SET status=?, lastError=?, nextAttemptAt=?,
-          serverVersion=? WHERE ${CLAIM}`, status, problem.message, due, problem.serverVersion ?? null, ...claim);
+          attempts=attempts-?, serverVersion=? WHERE ${CLAIM}`, status, problem.message, due, paused ? 1 : 0, problem.serverVersion ?? null, ...claim);
         if (!updated.changes) break;
         if (status === 'conflict') result.conflicts++;
         else result.failed++;
-        if (problem.category === 'auth' || problem.category === 'retry') break;
+        if (paused || problem.category === 'retry') break;
       }
     }
     await cleanup(scope);
     return result;
   }
 
-  return { enqueue, listQueue, resolveConflict, retry, sync };
+  return { remember, book, enqueue, listQueue, resolveConflict, retry, sync };
 }

@@ -77,6 +77,8 @@ export interface Ticket {
 }
 
 export interface TicketComment {
+  /** Only a delivery provider receipt can advance this beyond saved. */
+  deliveryStatus?: 'saved' | 'queued' | 'delivered' | 'failed' | null;
   id: string;
   tenantId: string;
   ticketId: string;
@@ -97,12 +99,16 @@ export interface TicketEvent {
 }
 
 export interface SlaPolicy {
+  ownerId?: string | null;
   id: string;
   tenantId: string;
   name: string;
   priority?: TicketPriority | null;
   firstResponseMins: number;
   resolutionMins: number;
+  timeZone?: string;
+  holidays?: string[];
+  workingDays?: number[];
   businessHoursOnly: boolean;
   isDefault: boolean;
   active: boolean;
@@ -153,6 +159,9 @@ export interface CreateSlaPolicyInput {
   priority?: TicketPriority | null;
   firstResponseMins: number;
   resolutionMins: number;
+  timeZone?: string;
+  holidays?: string[];
+  workingDays?: number[];
   businessHoursOnly?: boolean;
   isDefault?: boolean;
   active?: boolean;
@@ -223,9 +232,10 @@ export function useTicketHistory(id: string) {
   });
 }
 
-export function useSlaPolicies() {
+export function useSlaPolicies(enabled = true) {
   return useQuery<SlaPolicy[]>({
     queryKey: ticketKeys.slaPolicies(),
+    enabled,
     queryFn: () => apiClients.tickets.get<SlaPolicy[]>('/sla-policies'),
     staleTime: 60_000,
   });

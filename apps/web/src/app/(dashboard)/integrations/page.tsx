@@ -16,7 +16,8 @@ import {
   useTriggerSync,
   connectOAuthUrl,
   type OAuthConnection,
-  type SyncJob,
+  supportedSyncJobs,
+  type SyncJobType,
   type SyncJobStatus,
 } from '@/hooks/use-integrations';
 
@@ -33,12 +34,6 @@ const JOB_STATUS_VARIANT: Record<SyncJobStatus, StatusVariant> = {
   COMPLETED: 'success',
   FAILED: 'danger',
 };
-
-const JOB_TYPES: SyncJob['jobType'][] = [
-  'contacts_import',
-  'deals_import',
-  'contacts_export',
-];
 
 function scopeList(connection: OAuthConnection): string[] {
   if (connection.scopes?.length) return connection.scopes;
@@ -57,13 +52,17 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
 
   const [showSyncForm, setShowSyncForm] = useState(false);
   const [connectionId, setConnectionId] = useState('');
-  const [jobType, setJobType] = useState<SyncJob['jobType']>('contacts_import');
+  const [selectedJob, setSelectedJob] = useState<SyncJobType>();
 
   const connections = useMemo(
     () => connectionsQuery.data ?? [],
     [connectionsQuery.data]
   );
   const jobs = useMemo(() => jobsQuery.data ?? [], [jobsQuery.data]);
+
+  const available = connections.filter(c => supportedSyncJobs(c.provider).length > 0);
+  const choices = supportedSyncJobs(available.find(c => c.id === connectionId)?.provider);
+  const jobType = selectedJob && choices.includes(selectedJob) ? selectedJob : choices[0];
 
   const providerLabel = (id: string) =>
     connections.find((c) => c.id === id)?.provider ?? 'unknown';
@@ -72,7 +71,7 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
     <main className="mx-auto max-w-5xl space-y-6 p-6">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold" style={{ color: 'var(--text-primary)' }}>
+          <h1 className="text-2xl font-semibold" style={{ color: 'var(--text-primary)' }}>
             Connections &amp; Sync
           </h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
@@ -101,14 +100,14 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
           </div>
         ) : connectionsQuery.isError ? (
           <EmptyState
-            icon="⚠️"
+            icon="AlertTriangle"
             compact
             title="Couldn't load connections"
             cta={{ label: 'Retry', onClick: () => connectionsQuery.refetch() }}
           />
         ) : connections.length === 0 ? (
           <EmptyState
-            icon="🔌"
+            icon="Plug"
             compact
             title="No providers connected"
             description="Connect a provider from the Integration Hub to start syncing."
@@ -118,6 +117,8 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
           <div className="grid gap-4 md:grid-cols-2">
             {connections.map((connection) => {
               const scopes = scopeList(connection);
+              const latest = jobs.find(job => job.connectionId === connection.id && job.status === 'COMPLETED');
+              const lastSync = latest?.completedAt ?? connection.lastSyncedAt;
               return (
                 <article
                   key={connection.id}
@@ -151,10 +152,10 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
 
                   <dl className="mt-3 space-y-1 text-xs" style={{ color: 'var(--text-muted)' }}>
                     <div className="flex justify-between gap-2">
-                      <dt>Last sync</dt>
+                      <dt>Last successful sync</dt>
                       <dd>
-                        {connection.lastSyncAt
-                          ? formatDateTime(connection.lastSyncAt)
+                        {lastSync
+                          ? formatDateTime(lastSync)
                           : 'Never'}
                       </dd>
                     </div>
@@ -236,7 +237,7 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
             <Button
               variant="secondary"
               size="sm"
-              disabled={!canManage || connections.length === 0}
+              disabled={!canManage || available.length === 0}
               onClick={() => setShowSyncForm((v) => !v)}
             >
               Trigger sync
@@ -244,37 +245,45 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
           </div>
         </div>
 
-        {showSyncForm ? (
+        {!connectionsQuery.isLoading && (!available.length || connections.some(c => c.syncStatus === 'FAILED')) && (
+          <Link className="text-sm underline" href="/settings/integrations">
+            Connect or reconnect Google or Microsoft to sync
+          </Link>
+        )}
+        {showSyncForm && available.length > 0 ? (
           <div className="mb-3 grid gap-2 rounded-md border border-outline-variant bg-surface-container-low p-3 md:grid-cols-3">
             <select
+              aria-label="Connection"
               value={connectionId}
-              onChange={(e) => setConnectionId(e.target.value)}
+              onChange={(e) => { setConnectionId(e.target.value); setSelectedJob(undefined); }}
               className="h-9 rounded-md border border-outline-variant px-3 text-sm"
             >
               <option value="">Select connection</option>
-              {connections.map((c) => (
+              {available.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.provider} ({c.id.slice(0, 8)}…)
                 </option>
               ))}
             </select>
             <select
-              value={jobType}
-              onChange={(e) => setJobType(e.target.value as SyncJob['jobType'])}
+              aria-label="Sync job"
+              disabled={!choices.length}
+              value={jobType ?? ''}
+              onChange={(e) => setSelectedJob(e.target.value as SyncJobType)}
               className="h-9 rounded-md border border-outline-variant px-3 text-sm"
             >
-              {JOB_TYPES.map((t) => (
+              {choices.map((t) => (
                 <option key={t} value={t}>
-                  {t}
+                  {t === 'GMAIL_SYNC' ? 'Gmail' : 'Calendar'}
                 </option>
               ))}
             </select>
             <Button
               size="sm"
-              disabled={!connectionId || triggerSync.isPending}
+              disabled={!canManage || !jobType || triggerSync.isPending}
               isLoading={triggerSync.isPending}
               onClick={() =>
-                triggerSync.mutate(
+                jobType && triggerSync.mutate(
                   { connectionId, jobType },
                   { onSuccess: () => setShowSyncForm(false) }
                 )
@@ -292,7 +301,7 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
             ))}
           </div>
         ) : jobs.length === 0 ? (
-          <EmptyState icon="🔄" compact title="No sync jobs yet" />
+          <EmptyState icon="RefreshCw" compact title="No sync jobs yet" />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -309,7 +318,7 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
                 {jobs.map((job) => (
                   <tr key={job.id}>
                     <td className="px-3 py-2 capitalize">{providerLabel(job.connectionId)}</td>
-                    <td className="px-3 py-2">{job.jobType}</td>
+                    <td className="px-3 py-2">{job.jobType}{job.status === 'COMPLETED' && typeof job.processedRecords === 'number' && ` · ${job.processedRecords} records`}</td>
                     <td className="px-3 py-2">
                       <StatusBadge
                         status={job.status}

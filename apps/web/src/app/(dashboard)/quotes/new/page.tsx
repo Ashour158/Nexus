@@ -17,6 +17,9 @@ import { notify } from '@/lib/toast';
 import type { CreateQuoteInput } from '@nexus/validation';
 
 interface DealRef {
+  priceBookId?: string;
+  legalEntityId?: string;
+  customFields?: { legalEntityId?: string; priceBookId?: string };
   id: string;
   name: string;
   accountId: string;
@@ -99,15 +102,16 @@ export default function NewQuotePage(): JSX.Element {
   const createQuote = useCreateQuote();
   const submitQuote = useMutation({
     mutationFn: async () => {
-      if (!selectedDeal) throw new Error('No deal selected');
+      if (!selectedDeal || !selectedContactId) throw new Error('Choose a deal and buyer.');
       const payload: CreateQuoteInput = {
         dealId: selectedDeal.id,
         ownerId: selectedDeal.ownerId,
         accountId: selectedDeal.accountId,
-        contactId: selectedContactId || undefined,
+        contactId: selectedContactId,
+        ...pricingScope,
         templateId: selectedTemplateId || undefined,
         name: quoteName || `Quote for ${selectedDeal.name}`,
-        customFields: {},
+        customFields: pricingScope.legalEntityId ? { legalEntityId: pricingScope.legalEntityId } : {},
         currency: selectedCurrency,
         validUntil: expiryDate ? new Date(expiryDate).toISOString() : undefined,
         notes: quoteNotes || undefined,
@@ -135,7 +139,7 @@ export default function NewQuotePage(): JSX.Element {
         items: lineItems.map((li) => ({
           productId: li.productId,
           quantity: li.quantity,
-          manualOverridePrice: li.overridePrice ?? undefined,
+          manualOverridePrice: li.unitPrice !== li.listPrice ? li.unitPrice : undefined,
         })),
       };
       return createQuote.mutateAsync(payload);
@@ -162,11 +166,16 @@ export default function NewQuotePage(): JSX.Element {
   });
 
   useEffect(() => {
+    setSelectedContactId('');
     if (selectedDeal?.currency) {
       setSelectedCurrency(selectedDeal.currency);
     }
-  }, [selectedDeal?.currency]);
+  }, [selectedDeal?.currency, selectedDeal?.id]);
 
+  const pricingScope = {
+    priceBookId: selectedDeal?.priceBookId || selectedDeal?.customFields?.priceBookId || undefined,
+    legalEntityId: selectedDeal?.legalEntityId || selectedDeal?.customFields?.legalEntityId || undefined,
+  };
   const pricingResult = cpqPrice.data;
   const subtotal = lineItems.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0);
 
@@ -209,11 +218,12 @@ export default function NewQuotePage(): JSX.Element {
     if (Object.keys(errors).length > 0) {
       setLineErrors(errors);
       notify.error('Validation error', Object.values(errors)[0]);
-      return;
+      throw new Error('Check line quantities and prices.');
     }
     setLineErrors({});
     await cpqPrice.mutateAsync({
       tenantId: '',
+      ...pricingScope,
       dealId: selectedDeal.id,
       accountId: selectedDeal.accountId,
       currency: selectedCurrency,
@@ -235,7 +245,7 @@ export default function NewQuotePage(): JSX.Element {
     setStep((s) => Math.max(0, s - 1));
   }
 
-  const canNextFrom0 = Boolean(selectedDealId);
+  const canNextFrom0 = Boolean(selectedDealId && selectedContactId);
   const canNextFrom1 = lineItems.length > 0;
 
   function primaryNext() {
@@ -253,9 +263,9 @@ export default function NewQuotePage(): JSX.Element {
   }
 
   return (
-    <main className="space-y-6 px-6 py-6">
-      <header>
-        <h1 className="text-2xl font-bold text-on-surface">New quote</h1>
+    <main className="space-y-3">
+      <header className="crm-header">
+        <h1 className="text-2xl font-semibold text-on-surface">New quote</h1>
         <p className="text-sm text-on-surface-variant">
           Four-step builder: customer, products, CPQ pricing, then review and create.
         </p>
@@ -332,7 +342,7 @@ export default function NewQuotePage(): JSX.Element {
           </div>
           {selectedDeal ? (
             <div className="mt-3 grid gap-3 md:grid-cols-2">
-              <FormField label="Primary contact (linked to this quote)">
+              <FormField label="Buyer receiving this quote">
                 {({ id }) => (
                   <select
                     id={id}
@@ -340,7 +350,7 @@ export default function NewQuotePage(): JSX.Element {
                     onChange={(e) => setSelectedContactId(e.target.value)}
                     className="h-9 rounded-md border border-outline-variant bg-surface px-3 text-sm"
                   >
-                    <option value="">— No contact —</option>
+                    <option value="">Choose the buyer</option>
                     {(contactsForAccountQuery.data?.data ?? []).map((c) => (
                       <option key={c.id} value={c.id}>
                         {`${c.firstName ?? ''} ${c.lastName ?? ''}`.trim() || c.email || c.id.slice(0, 8)}
@@ -724,7 +734,7 @@ export default function NewQuotePage(): JSX.Element {
               type="button"
               onClick={() => submitQuote.mutate()}
               isLoading={submitQuote?.isPending}
-              disabled={!selectedDeal || lineItems.length === 0}
+              disabled={!selectedDeal || !selectedContactId || lineItems.length === 0}
             >
               Create quote
             </Button>

@@ -1,7 +1,10 @@
+import { reportFx } from './report-fx.js';
 import type { ClickHouseClient } from '@clickhouse/client';
 import { compileDrillDown, compileReportSpec, type CompiledColumn, type CompiledQuery } from './query.compiler.js';
 
 export interface QueryResult {
+  baseCurrency?: string | null;
+  fxAsOf?: string | null;
   columns: CompiledColumn[];
   rows: Array<Record<string, unknown>>;
 }
@@ -22,12 +25,15 @@ export class QueryExecutionError extends Error {
 export function createQueryAnalyticsService(client: ClickHouseClient) {
   /** Execute a compiled query and normalize its rows to the declared columns. */
   const execute = async (compiled: CompiledQuery): Promise<QueryResult> => {
+    const fx = compiled.sql.includes('/*fx:') ? await reportFx(String(compiled.params.tenantId)) : null;
+    const sql = fx ? compiled.sql.replace(/if\(base_currency != '', base_amount, NULL\) \/\*fx:(amount|total|mrr)\*\//g,
+      (_, column) => fx.amount(column)) : compiled.sql;
     let rows: Array<Record<string, unknown>>;
     try {
       const res = await client.query({
-        query: compiled.sql,
+        query: sql,
         format: 'JSONEachRow',
-        query_params: compiled.params,
+        query_params: { ...compiled.params, ...fx?.params },
       });
       rows = (await res.json()) as Array<Record<string, unknown>>;
     } catch (err) {
@@ -47,7 +53,7 @@ export function createQueryAnalyticsService(client: ClickHouseClient) {
       return out;
     });
 
-    return { columns: compiled.columns, rows: normalized };
+    return { ...fx?.metadata, columns: compiled.columns, rows: normalized };
   };
 
   return {

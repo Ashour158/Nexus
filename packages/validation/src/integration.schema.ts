@@ -21,7 +21,7 @@ export const UpsertConnectionSchema = z.object({
   refreshToken: z.string().optional(),
   expiresAt: z.string().datetime().optional(),
   scopes: z.array(z.string()).min(1),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const StartSyncJobSchema = z.object({

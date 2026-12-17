@@ -38,12 +38,12 @@ const fetchStub = vi.fn(async (url: string | URL | Request, init?: RequestInit) 
   calls.push({ url: target, headers });
 
   // The context read the download route does first.
-  if (target.endsWith('/api/v1/internal/revenue/quotes/quote_1')) {
+  if (target.endsWith('/api/v1/internal/quotes/quote_1')) {
     if (headers['x-service-token'] !== MESH_TOKEN) {
       return new Response(JSON.stringify({ success: false }), { status: 401 });
     }
     return new Response(
-      JSON.stringify({ success: true, data: { id: 'quote_1', quoteNumber: 'Q-1' } }),
+      JSON.stringify({ success: true, data: { id: 'quote_1', quoteNumber: 'Q-1', status: 'SENT' } }),
       { status: 200, headers: { 'content-type': 'application/json' } }
     );
   }
@@ -70,7 +70,7 @@ const fetchStub = vi.fn(async (url: string | URL | Request, init?: RequestInit) 
 
 const prisma = {
   portalToken: { update: vi.fn().mockResolvedValue({}) },
-  portalAuditLog: { create: vi.fn().mockResolvedValue({}) },
+  portalAuditLog: { findFirst: vi.fn().mockResolvedValue(null), create: vi.fn().mockResolvedValue({}) },
   portalBranding: { findUnique: vi.fn().mockResolvedValue(null) },
 };
 
@@ -112,6 +112,7 @@ describe('GET /portal/:token/download for a live quote link', () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toContain('application/pdf');
+    expect(res.headers['cache-control']).toBe('private, no-store');
     expect(res.rawPayload.subarray(0, 5).toString()).toBe('%PDF-');
 
     const docCall = calls.find((c) => c.url.includes('/documents/quotes/quote_1/pdf'));
@@ -121,16 +122,16 @@ describe('GET /portal/:token/download for a live quote link', () => {
     expect(docCall?.headers['x-tenant-id']).toBe('tenant_1');
   });
 
-  it('reports an upstream failure as a gateway failure, not as an expired link', async () => {
+  it.each([200, 502])('treats non-PDF response with upstream status %s as a gateway failure', async (status) => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string | URL | Request) =>
-        String(url).endsWith('/api/v1/internal/revenue/quotes/quote_1')
-          ? new Response(JSON.stringify({ success: true, data: { id: 'quote_1' } }), {
+        String(url).endsWith('/api/v1/internal/quotes/quote_1')
+          ? new Response(JSON.stringify({ success: true, data: { id: 'quote_1', status: 'SENT' } }), {
               status: 200,
               headers: { 'content-type': 'application/json' },
             })
-          : new Response(JSON.stringify({ success: false }), { status: 502 })
+          : new Response(JSON.stringify({ success: false }), { status })
       )
     );
 

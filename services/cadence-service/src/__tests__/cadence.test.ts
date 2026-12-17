@@ -27,13 +27,13 @@ describeIfService('cadence-service integration', () => {
     expect(r.status).toBe(401);
   });
 
-  it('GET /api/v1/cadences with auth returns array', async () => {
+  it('GET /api/v1/cadences with auth returns a list of cadences', async () => {
     // No token in the environment: these need a signed-in caller, and the
     // report should say so rather than count a silent pass.
     if (!token) return;
     const r = await request.get('/api/v1/cadences').set('Authorization', `Bearer ${token}`);
     expect([200, 403]).toContain(r.status);
-    if (r.status === 200) expect(Array.isArray(r.body)).toBe(true);
+    if (r.status === 200) expect(r.body).toMatchObject({ success: true, data: expect.any(Array) });
   });
 
   it('POST /api/v1/cadences with invalid body returns 400/422', async () => {
@@ -69,11 +69,17 @@ describeIfService('cadence-service integration', () => {
     }
   });
 
-  it('GET /api/v1/enrollments with auth returns array', async () => {
+  it('GET /api/v1/enrollments with auth returns paginated enrollments', async () => {
     // No token in the environment: these need a signed-in caller, and the
     // report should say so rather than count a silent pass.
     if (!token) return;
     const r = await request.get('/api/v1/enrollments').set('Authorization', `Bearer ${token}`);
     expect([200, 403]).toContain(r.status);
+    if (r.status === 200) {
+      expect(r.body).toMatchObject({
+        success: true,
+        data: { data: expect.any(Array), total: expect.any(Number), page: expect.any(Number), limit: expect.any(Number) },
+      });
+    }
   });
 });

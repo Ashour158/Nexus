@@ -14,13 +14,13 @@ function verifyServiceToken(req: FastifyRequest): boolean {
 
 const AssignLeadBody = z.object({
   leadId: z.string().min(1),
-  leadData: z.record(z.unknown()),
+  leadData: z.record(z.string(), z.unknown()),
 });
 
 const AssignBody = z.object({
   tenantId: z.string().min(1).optional(),
   entityType: z.enum(['lead', 'deal']),
-  fields: z.record(z.unknown()),
+  fields: z.record(z.string(), z.unknown()),
 });
 
 export async function registerTerritoryInternalRoutes(

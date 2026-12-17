@@ -36,7 +36,7 @@ const CategoryPrefSchema = z.object({
 const TestDispatchSchema = z.object({
   recipientEmail: z.string().email().optional(),
   recipientPhone: z.string().min(6).max(32).optional(),
-  variables: z.record(z.string()).optional(),
+  variables: z.record(z.string(), z.string()).optional(),
 });
 
 export async function registerRemindersRoutes(

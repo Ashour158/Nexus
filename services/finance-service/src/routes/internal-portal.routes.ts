@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { commerceSnapshot, commerceStep, approvalBody } from '../use-cases/whatsapp-commerce.js';
 import { createInvoicesService } from '../services/invoices.service.js';
 /**
@@ -35,7 +36,7 @@ import { createDiscountRequestsService } from '../services/discount-requests.ser
 import { balances } from '../services/withholding.service.js';
 import { createQuotesService } from '../services/quotes.service.js';
 import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
-import { enterTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
+import { currentInternalServiceToken, enterTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -288,6 +289,45 @@ export async function registerInternalPortalRoutes(
         if (tenantId) enterTenantScope({ tenantId });
       });
 
+      // The mail worker can only request the package pinned at send time.
+      // The public adapter forwards a signed download grant, never a document selector.
+      r.get('/internal/quote-delivery/:id', async (req, reply) => {
+        if (!verifyServiceToken(req)) return unauthorized(reply, req.id);
+        const tenantId = tenantIdFromHeader(req);
+        if (!tenantId) return badRequest(reply, req.id, 'x-tenant-id is required');
+        const { id } = z.object({ id: z.string().min(1) }).parse(req.params);
+        const quote = await prisma.quote.findFirst({ where: { id, tenantId, archivedAt: null, supersededById: null,
+          status: { in: ['SENT', 'VIEWED', 'ACCEPTED'] } } });
+        const binding = (quote?.customFields as { deliveryPackage?: { documentId: string; quoteVersion: number } } | null)?.deliveryPackage;
+        if (!quote?.sentAt || !quote.contactId || !binding?.documentId || !Number.isInteger(binding.quoteVersion)) {
+          return notFound(reply, req.id, 'Sent package');
+        }
+        const expiry = quote.expiresAt ?? quote.validUntil ?? new Date(quote.sentAt.getTime() + 14 * 86400000);
+        if (expiry.getTime() <= Date.now()) return notFound(reply, req.id, 'Sent package');
+        const document = await prisma.quoteDocument.findFirst({ where: {
+          id: binding.documentId, tenantId, quoteId: id, status: 'RENDERED',
+        } });
+        if (!document?.contentBase64 || (document.renderData as { quoteVersion?: number } | null)?.quoteVersion !== binding.quoteVersion) {
+          return notFound(reply, req.id, 'Sent package');
+        }
+        let secret: string;
+        try { secret = currentInternalServiceToken(); } catch { return unauthorized(reply, req.id); }
+        const signature = createHmac('sha256', secret).update(JSON.stringify([
+          'customer-quote-package-v1', tenantId, id, document.id, document.checksum, binding.quoteVersion,
+          quote.contactId, quote.currency, quote.total.toString(), expiry.getTime(),
+        ])).digest('base64url');
+        const grant = req.headers['x-package-grant'];
+        if (grant !== undefined) {
+          if (typeof grant !== 'string' || Buffer.byteLength(grant) !== signature.length ||
+              !timingSafeEqual(Buffer.from(grant), Buffer.from(signature))) return unauthorized(reply, req.id);
+          return reply.type('application/octet-stream')
+            .header('Content-Disposition', 'attachment; filename="quote-v' + binding.quoteVersion + '.' + document.format.toLowerCase() + '"')
+            .send(Buffer.from(document.contentBase64, 'base64'));
+        }
+        return { success: true, data: { quoteNumber: quote.quoteNumber, contactId: quote.contactId, accountId: quote.accountId,
+          currency: quote.currency, total: quote.total.toFixed(2), signature, ...binding } };
+      });
+
       r.get('/internal/whatsapp/quotes/:id', async (req, reply) => {
         if (!verifyServiceToken(req)) return unauthorized(reply, req.id);
         const tenantId = tenantIdFromHeader(req);
@@ -380,6 +420,46 @@ export async function registerInternalPortalRoutes(
         });
         if (!quote) return notFound(reply, req.id, 'Quote');
         return reply.send({ success: true, data: serializeQuote(quote as QuoteRow) });
+      });
+
+      // A token recipient signs the quote only. Converting it to an order
+      // remains an explicit sales action, unlike account-portal checkout.
+      r.post('/internal/quotes/:id/decision', async (req, reply) => {
+        if (!verifyServiceToken(req)) return unauthorized(reply, req.id);
+        const tenantId = tenantIdFromHeader(req);
+        if (!tenantId) return badRequest(reply, req.id, 'x-tenant-id is required');
+        const { id } = req.params as { id: string };
+        const body = z.object({
+          decision: z.enum(['accept', 'reject']),
+          version: z.number().int().positive(),
+          reason: z.string().max(1000).optional(),
+        }).safeParse(req.body);
+        if (!body.success) return badRequest(reply, req.id, 'Invalid decision');
+        const quote = await prisma.quote.findFirst({
+          where: { tenantId, id },
+          select: { status: true, version: true, validUntil: true, expiresAt: true },
+        });
+        if (!quote) return notFound(reply, req.id, 'Quote');
+        const { decision, version, reason } = body.data;
+        const expected = decision === 'accept' ? ['ACCEPTED', 'CONVERTED'] : ['REJECTED'];
+        if (expected.includes(quote.status)) return reply.send({ success: true, data: { status: quote.status } });
+        if (quote.version !== version || !['SENT', 'VIEWED'].includes(quote.status) ||
+            [quote.expiresAt, quote.validUntil].some((date) => date && date.getTime() <= Date.now())) {
+          return reply.code(409).send({ success: false, error: { code: 'QUOTE_CHANGED', message: 'Quote no longer eligible', requestId: req.id } });
+        }
+        const ctx = systemContext(req, tenantId, req.id);
+        // The CPQ ledger rejects a failed key permanently. Only a recorded
+        // failure advances the attempt, keeping concurrent retries on one key.
+        const key = `portal:${id}:${version}:${decision}:`;
+        const failures = await prisma.cpqTransitionLedger.count({
+          where: { tenantId, entity: 'quote', entityId: id, action: decision.toUpperCase(),
+            status: 'FAILED', idempotencyKey: { startsWith: key } },
+        });
+        const meta = { idempotencyKey: key + failures, expectedQuoteVersion: version };
+        const updated = decision === 'accept'
+          ? await commercial.acceptQuote(ctx, id, meta)
+          : await commercial.rejectQuote(ctx, id, reason || 'Declined in the customer portal', meta);
+        return reply.send({ success: true, data: { status: updated.status } });
       });
 
       // ── Accept (e-sign accept + convert-to-order) ──────────────────────────

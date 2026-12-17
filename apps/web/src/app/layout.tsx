@@ -1,21 +1,17 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
-import { Inter } from 'next/font/google';
 import { getLocale } from 'next-intl/server';
 import { cookies } from 'next/headers';
 import { directionFor, TIMEZONE_COOKIE, defaultTimeZone } from '@/i18n/config';
 import { messagesFor } from '@/i18n/messages';
 import { AppProviders } from './providers';
 import { CookieConsent } from '@/components/consent/cookie-consent';
+import '@fontsource/ibm-plex-sans/400.css';
+import '@fontsource/ibm-plex-sans/500.css';
+import '@fontsource/ibm-plex-sans/600.css';
+import '@fontsource/ibm-plex-sans/700.css';
+import '@fontsource-variable/dm-sans/wght.css';
 import './globals.css';
-
-// Nexus CRM standardises on Inter (Stitch design system). Exposed as the
-// `--font-family` CSS variable consumed by globals.css / Tailwind's `font-sans`.
-const inter = Inter({
-  subsets: ['latin'],
-  display: 'swap',
-  variable: '--font-family',
-});
 
 export const metadata: Metadata = {
   title: 'Nexus CRM',
@@ -37,7 +33,7 @@ export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
   viewportFit: 'cover',
-  themeColor: '#4f46e5',
+  themeColor: '#1c312e',
 };
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
@@ -50,7 +46,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   const messages = messagesFor(locale);
 
   return (
-    <html lang={locale} dir={dir} className={inter.variable}>
+    <html lang={locale} dir={dir}>
       <head>
         <script
           dangerouslySetInnerHTML={{
@@ -85,7 +81,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
           />
         )}
       </head>
-      <body className={inter.className}>
+      <body>
         <AppProviders locale={locale} messages={messages} timeZone={timeZone}>
           {children}
         </AppProviders>

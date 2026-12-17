@@ -14,23 +14,22 @@
   },
   "dependencies": {
     "@apollo/subgraph": "^2.13.3",
-    "@fastify/jwt": "^8.0.0",
-    "@fastify/rate-limit": "^9.1.0",
-    "@fastify/swagger": "^9.0.0",
-    "@fastify/swagger-ui": "^5.0.0",
+    "@fastify/jwt": "^10.2.9",
+    "@fastify/rate-limit": "^11.3.0",
+    "@fastify/swagger": "^9.10.0",
+    "@fastify/swagger-ui": "^6.1.5",
     "@nexus/kafka": "workspace:*",
     "@nexus/service-utils": "workspace:*",
     "@nexus/shared-types": "workspace:*",
     "@nexus/validation": "workspace:*",
     "@prisma/client": "^5.22.0",
-    "csv-parse": "^5.5.6",
     "csv-stringify": "^6.5.1",
     "dataloader": "^2.2.3",
     "dotenv": "^16.4.5",
-    "fastify": "^4.28.1",
+    "fastify": "^5.12.10",
     "graphql": "^16.13.2",
-    "graphql-yoga": "^5.21.0",
-    "zod": "^3.23.8"
+    "graphql-yoga": "^5.24.6",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
@@ -39,6 +38,6 @@
     "supertest": "^7.2.2",
     "tsx": "^4.19.0",
     "typescript": "^5.5.3",
-    "vitest": "^1.6.0"
+    "vitest": "^4.1.12"
   }
 }

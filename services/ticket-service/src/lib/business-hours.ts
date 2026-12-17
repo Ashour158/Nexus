@@ -6,7 +6,7 @@
  *   - counting only minutes that fall inside the configured business window
  *     (`businessHoursOnly: true`), skipping nights and non-business days.
  *
- * All arithmetic is done in UTC. The default window (Mon–Fri, 09:00–17:00 UTC)
+ * Elapsed time is measured in UTC. Policies can set a local time zone and holidays. The default window (Mon–Fri, 09:00–17:00 UTC)
  * is overridable via env so an operator can match their support region without
  * a code change:
  *   SLA_BUSINESS_START_HOUR  (0–23, default 9)
@@ -22,6 +22,8 @@ export interface BusinessHoursConfig {
   endHour: number;
   /** UTC weekday numbers that are business days (0=Sun … 6=Sat). */
   businessDays: ReadonlySet<number>;
+  timeZone?: string;
+  holidays?: readonly string[];
 }
 
 const MINUTE_MS = 60_000;
@@ -94,6 +96,30 @@ function nextBusinessDayStart(d: Date, cfg: BusinessHoursConfig): Date {
  * begins at the next window open.
  */
 export function addBusinessMinutes(start: Date, minutes: number, cfg: BusinessHoursConfig): Date {
+  if (cfg.timeZone || cfg.holidays?.length) {
+    // Walk real elapsed hours. A skipped or repeated wall-clock hour during
+    // daylight saving must consume zero or two hours of SLA time respectively.
+    const clock = new Intl.DateTimeFormat('en-GB', {
+      timeZone: cfg.timeZone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    });
+    const closed = new Set(cfg.holidays);
+    let at = start.getTime();
+    let left = Math.max(0, minutes) * MINUTE_MS;
+    for (let i = 0; i < 24 * 366 * 10; i++) {
+      const parts = Object.fromEntries(clock.formatToParts(at).map(({ type, value }) => [type, value]));
+      const date = [parts.year, parts.month, parts.day].join('-');
+      const localHour = Number(parts.hour);
+      const step = (60 - Number(parts.minute)) * MINUTE_MS - new Date(at).getUTCSeconds() * 1000 - new Date(at).getUTCMilliseconds();
+      if (localHour >= cfg.startHour && localHour < cfg.endHour && !closed.has(date)
+          && cfg.businessDays.has(new Date(date).getUTCDay())) {
+        if (left <= step) return new Date(at + left);
+        left -= step;
+      }
+      at += step;
+    }
+    throw new RangeError('No SLA deadline within ten years');
+  }
   let remainingMs = Math.max(0, minutes) * MINUTE_MS;
   let cursor = new Date(start.getTime());
 

@@ -5,13 +5,26 @@ import type { AuthPrisma } from '../prisma.js';
 const rule = z.object({ limit: z.number().int().min(0).max(2_000_000_000), mode: z.enum(['hard', 'soft']) });
 export const planInput = z.object({
   plan: z.string().trim().min(1).max(128), enabled: z.boolean(),
-  limits: z.record(z.enum(usageMetrics), rule),
+  limits: z.partialRecord(z.enum(usageMetrics), rule),
 });
 export const commandInput = z.object({
   metric: z.enum(usageMetrics), key: z.string().regex(/^[a-f0-9]{64}$/),
   operation: z.enum(['reserve', 'release']),
 });
 type Plan = z.infer<typeof planInput>;
+// Optional operator-owned signup template. Without one, billing provisions
+// entitlements explicitly and metered actions stay closed until that happens.
+// Match the six enforced meters in scripts/prod/metering-preflight.sh.
+// The library also reserves two names that have no live reservation path.
+export const signupMetrics = usageMetrics.filter(metric => metric !== 'rollup_fields' && metric !== 'legal_entities');
+export function signupPlan(raw = process.env.NEXUS_SIGNUP_PLAN_JSON): Plan | null {
+  if (!raw?.trim()) return null;
+  const value = planInput.parse(JSON.parse(raw));
+  if (!value.enabled || signupMetrics.some(metric => !value.limits[metric])) {
+    throw new Error('Signup plan must be enabled and specify all usage metrics');
+  }
+  return value;
+}
 const slots = new Set(['custom_modules', 'legal_entities', 'rollup_fields', 'sandboxes']);
 const deny: UsageDecision = { allowed: false, warning: false, used: 0, limit: 0, replay: false };
 

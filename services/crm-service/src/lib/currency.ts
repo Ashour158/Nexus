@@ -1,29 +1,14 @@
-/**
- * Currency conversion helper for CRM forecast roll-ups.
- *
- * Deal amounts are stored with a raw per-deal currency. To make stage / rep /
- * category forecast totals currency-correct, we convert every deal amount to the
- * tenant's base currency before summing.
- *
- * Rates + the base currency are fetched from finance-service and cached in
- * memory with a TTL so we do NOT call finance on every request.
- *
- * GUARANTEE: this module NEVER throws. If finance is unreachable, rates are
- * missing, or the currency already equals the base currency, we fall back to a
- * 1:1 conversion (baseAmount = amount) and log a rate-limited warning. A rates
- * hiccup must never break a forecast endpoint.
- *
- * This mirrors analytics-service/src/services/rates.service.ts; it is kept as a
- * small in-service helper (no new shared package) to match the audit guidance.
- */
+import { Prisma } from '../../../../node_modules/.prisma/crm-client/index.js';
 import { callInternalService } from '@nexus/service-utils';
+const Decimal = Prisma.Decimal;
 
 const FINANCE_SERVICE_URL = process.env.FINANCE_SERVICE_URL ?? 'http://finance-service:3002';
 const CACHE_TTL_MS = Number(process.env.CRM_RATES_TTL_MS ?? 10 * 60 * 1000); // 10 min
 const FETCH_TIMEOUT_MS = 5_000;
-const DEFAULT_BASE_CURRENCY = (process.env.CRM_DEFAULT_BASE_CURRENCY ?? 'USD').toUpperCase();
 
 export interface ConvertResult {
+  resolved: boolean;
+  fxAsOf: string | null;
   /** amount expressed in the tenant base currency */
   baseAmount: number;
   /** the tenant base currency code, e.g. "USD" */
@@ -33,7 +18,7 @@ export interface ConvertResult {
 interface TenantRates {
   baseCurrency: string;
   /** rate map: fromCurrency (uppercased) -> multiplier to convert INTO base currency */
-  toBase: Record<string, number>;
+  toBase: Record<string, string>;
   fetchedAt: number;
 }
 
@@ -69,59 +54,28 @@ export class RatesService {
   /** de-dupe concurrent fetches for the same tenant */
   private inflight = new Map<string, Promise<TenantRates>>();
 
-  /**
-   * Resolve the tenant base currency without a specific amount. Never throws;
-   * falls back to DEFAULT_BASE_CURRENCY on any failure.
-   */
+
   async getBaseCurrency(tenantId: string): Promise<string> {
-    try {
-      const rates = await this.getRates(tenantId);
-      return rates.baseCurrency;
-    } catch {
-      return DEFAULT_BASE_CURRENCY;
-    }
+    return (await this.getRates(tenantId)).baseCurrency;
   }
 
-  /**
-   * Convert `amount` (given in `currency`) into the tenant's base currency.
-   * Always resolves — never throws. Falls back to 1:1 on any failure.
-   */
   async convertToBase(tenantId: string, amount: number, currency: string): Promise<ConvertResult> {
-    const amt = Number.isFinite(amount) ? amount : 0;
-    const from = (currency || DEFAULT_BASE_CURRENCY).toUpperCase();
-
-    let rates: TenantRates | undefined;
-    try {
-      rates = await this.getRates(tenantId);
-    } catch (err) {
-      warnOnce(`getrates:${tenantId}`, 'Failed to load exchange rates; using 1:1 fallback', {
-        tenantId,
-        error: (err as Error)?.message,
-      });
-      rates = undefined;
+    const rates = await this.getRates(tenantId);
+    const baseCurrency = rates?.baseCurrency ?? '';
+    const fxAsOf = rates?.fetchedAt ? new Date(rates.fetchedAt).toISOString() : null;
+    const from = currency?.toUpperCase();
+    const rate = baseCurrency && from ? (from === baseCurrency ? '1' : rates?.toBase[from]) : null;
+    if (!rate || !Number.isFinite(amount)) {
+      warnOnce('unresolved:' + tenantId + ':' + from, 'Excluded amount pending conversion', { tenantId, from, baseCurrency });
+      return { baseAmount: 0, baseCurrency, fxAsOf, resolved: false };
     }
+    return { baseAmount: new Decimal(String(amount)).mul(rate).toDecimalPlaces(2).toNumber(), baseCurrency, fxAsOf, resolved: true };
+  }
 
-    if (!rates) {
-      return { baseAmount: amt, baseCurrency: from };
-    }
-
-    const base = rates.baseCurrency;
-    if (from === base) {
-      return { baseAmount: amt, baseCurrency: base };
-    }
-
-    const rate = rates.toBase[from];
-    if (typeof rate === 'number' && Number.isFinite(rate) && rate > 0) {
-      return { baseAmount: amt * rate, baseCurrency: base };
-    }
-
-    // Rate missing for this currency pair -> 1:1 into base, keep the amount.
-    warnOnce(`missingrate:${tenantId}:${from}`, 'Missing exchange rate; using 1:1 fallback', {
-      tenantId,
-      from,
-      base,
-    });
-    return { baseAmount: amt, baseCurrency: base };
+  /** A new read refreshes rates, including newly repaired currency pairs. */
+  async snapshot(tenantId: string) {
+    this.cache.delete(tenantId);
+    return this.getRates(tenantId);
   }
 
   /** Returns cached rates when fresh; otherwise fetches (de-duped) from finance. */
@@ -134,7 +88,7 @@ export class RatesService {
     const existing = this.inflight.get(tenantId);
     if (existing) return existing;
 
-    const promise = this.fetchRates(tenantId, cached)
+    const promise = this.fetchRates(tenantId)
       .then((rates) => {
         this.cache.set(tenantId, rates);
         return rates;
@@ -147,14 +101,8 @@ export class RatesService {
     return promise;
   }
 
-  /**
-   * Fetch currencies + exchange rates from finance-service. Guarded: on ANY
-   * error returns a stale cache entry if present, else a safe empty ruleset that
-   * yields 1:1 conversions.
-   */
-  private async fetchRates(tenantId: string, stale?: TenantRates): Promise<TenantRates> {
-    const fallback: TenantRates =
-      stale ?? { baseCurrency: DEFAULT_BASE_CURRENCY, toBase: {}, fetchedAt: 0 };
+  private async fetchRates(tenantId: string): Promise<TenantRates> {
+    const fallback: TenantRates = { baseCurrency: '', toBase: {}, fetchedAt: 0 };
 
     try {
       const [currencies, exchangeRates] = await Promise.all([
@@ -163,9 +111,9 @@ export class RatesService {
       ]);
 
       const baseCurrency =
-        currencies.find((c) => c?.isBase)?.code?.toUpperCase() ?? DEFAULT_BASE_CURRENCY;
+        currencies.find((c) => c?.isBase && c.isActive !== false)?.code?.toUpperCase() ?? '';
 
-      const toBase: Record<string, number> = {};
+      const toBase: Record<string, string> = {};
       const now = Date.now();
       const seenAt: Record<string, number> = {};
       for (const r of exchangeRates) {
@@ -180,7 +128,7 @@ export class RatesService {
         if (Number.isFinite(effTo) && effTo < now) continue;
         const effRank = Number.isFinite(effFrom) ? effFrom : 0;
         if (seenAt[fromC] === undefined || effRank >= seenAt[fromC]) {
-          toBase[fromC] = rate;
+          toBase[fromC] = String(r.rate);
           seenAt[fromC] = effRank;
         }
       }
@@ -192,14 +140,14 @@ export class RatesService {
         financeUrl: FINANCE_SERVICE_URL,
         error: (err as Error)?.message,
       });
-      return { ...fallback, fetchedAt: Date.now() };
+      return fallback;
     }
   }
 
   private async fetchJson<T>(path: string, tenantId: string): Promise<T> {
     // The internal rates surface, with the service token. The user route this
     // used to call requires a JWT, so every request was 401'd and the catch in
-    // fetchRates turned it into a 1:1 conversion that looked like data.
+
     const body = await callInternalService<{ success?: boolean; data?: T } | T>({
       service: 'finance-service',
       baseUrl: FINANCE_SERVICE_URL,

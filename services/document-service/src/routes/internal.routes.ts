@@ -92,7 +92,7 @@ export async function registerInternalDocumentRoutes(app: FastifyInstance): Prom
         return runInTenantScope({ tenantId }, async () => {
         const financeBase = process.env.FINANCE_SERVICE_URL ?? 'http://localhost:3002';
         const res = await fetch(
-          `${financeBase}/api/v1/internal/revenue/quotes/${encodeURIComponent(params.data.quoteId)}`,
+          `${financeBase}/api/v1/internal/quotes/${encodeURIComponent(params.data.quoteId)}`,
           {
             headers: {
               'x-service-token': currentInternalServiceToken(),
@@ -115,7 +115,13 @@ export async function registerInternalDocumentRoutes(app: FastifyInstance): Prom
           });
         }
         const body = (await res.json()) as { data?: Record<string, unknown> };
-        const pdf = await htmlToPdf(renderQuoteHtml(quoteToTemplateData(body.data ?? {})));
+        const q = body.data;
+        if (!q || !['SENT', 'VIEWED', 'ACCEPTED', 'REJECTED', 'EXPIRED', 'CONVERTED'].includes(String(q.status)) ||
+            !/^[A-Z]{3}$/.test(String(q.currency)) || q.total == null || q.subtotal == null ||
+            !Array.isArray(q.lineItems) || !q.lineItems.length) {
+          return reply.code(409).send({ success: false, error: { code: 'QUOTE_UNAVAILABLE', message: 'Quote unavailable' } });
+        }
+        const pdf = await htmlToPdf(renderQuoteHtml(quoteToTemplateData({ ...q, notes: undefined })));
         return reply.header('content-type', 'application/pdf').send(pdf);
         });
       });

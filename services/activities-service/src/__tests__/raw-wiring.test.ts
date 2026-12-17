@@ -12,14 +12,16 @@ import { checkDatabase, rawClientOf } from '@nexus/service-utils';
 import { activeTenants } from '@nexus/service-utils/prisma-tenant';
 
 vi.mock('../../../../node_modules/.prisma/activities-client/index.js', () => ({
-  PrismaClient: vi.fn(() => ({
-    $queryRaw: vi.fn(async () => [{ tenant_id: 'tenant-a' }]),
-    $executeRawUnsafe: vi.fn(async () => 0),
-    $on: vi.fn(),
-    $transaction: vi.fn(async (arg: unknown) =>
-      typeof arg === 'function' ? (arg as (tx: unknown) => Promise<unknown>)({}) : Promise.resolve([])
-    ),
-  })),
+  PrismaClient: vi.fn(function () {
+    return {
+      $queryRaw: vi.fn(async () => [{ tenant_id: 'tenant-a' }]),
+      $executeRawUnsafe: vi.fn(async () => 0),
+      $on: vi.fn(),
+      $transaction: vi.fn(async (arg: unknown) =>
+        typeof arg === 'function' ? (arg as (tx: unknown) => Promise<unknown>)({}) : Promise.resolve([])
+      ),
+    };
+  }),
 }));
 
 describe('activities raw wiring', () => {

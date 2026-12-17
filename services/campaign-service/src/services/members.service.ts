@@ -58,10 +58,39 @@ export function createMembersService(prisma: CampaignPrisma, producer: NexusProd
       return { added: result.count, requested: members.length };
     },
 
+    async eligibility(tenantId: string, id: string) {
+      const member = await prisma.campaignMember.findFirst({
+        where: { tenantId, id, sentAt: null, campaign: { status: 'RUNNING', deletedAt: null } },
+        select: { email: true, entityId: true, entityType: true },
+      });
+      if (!member) return null;
+      const suppressed = await prisma.campaignMember.findFirst({ where: {
+        tenantId, email: { equals: member.email, mode: 'insensitive' },
+        OR: [{ unsubscribedAt: { not: null } }, { bouncedAt: { not: null } }],
+      }, select: { id: true } });
+      return suppressed ? null : member;
+    },
+
+    async disposition(tenantId: string, campaignId: string, id: string, type: 'BOUNCED' | 'UNSUBSCRIBED') {
+      return prisma.$transaction(async tx => {
+        const stamp = type === 'BOUNCED' ? 'bouncedAt' : 'unsubscribedAt';
+        const member = await tx.campaignMember.findFirst({ where: { tenantId, id, campaignId } });
+        if (!member) return false;
+        const updated = await tx.campaignMember.updateMany({
+          where: { tenantId, id, campaignId, [stamp]: null }, data: { [stamp]: new Date(), status: type },
+        });
+        if (updated.count) await tx.campaignEvent.create({
+          data: { tenantId, campaignId, memberId: id, type: 'email.' + type.toLowerCase() },
+        });
+        return true;
+      });
+    },
+
     async remove(tenantId: string, campaignId: string, memberId: string) {
       const existing = await prisma.campaignMember.findFirst({ where: { tenantId, id: memberId, campaignId } });
       if (!existing) return { error: 'NOT_FOUND' as const };
-      await prisma.campaignMember.delete({ where: { id: memberId } });
+      if (existing.unsubscribedAt || existing.bouncedAt || existing.sentAt) return { error: 'LOCKED' as const };
+      await prisma.campaignMember.delete({ where: { tenantId, id: memberId, unsubscribedAt: null, bouncedAt: null, sentAt: null } });
       return { deleted: true };
     },
   };

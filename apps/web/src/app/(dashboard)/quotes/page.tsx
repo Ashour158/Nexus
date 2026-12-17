@@ -22,12 +22,10 @@ import {
 import { SavedViewsControl } from '@/components/crm/SavedViewsControl';
 import { ExportButton } from '@/components/export/ExportButton';
 import {
-  useApproveQuote,
   useArchivedQuotes,
   useDuplicateQuote,
   useQuotes,
   useRestoreQuote,
-  useSendQuote,
   useVoidQuote,
   type Quote,
 } from '@/hooks/use-quotes';
@@ -50,7 +48,6 @@ export default function QuotesPage(): JSX.Element {
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const isAdmin = roles.some((role) => role.toLowerCase() === 'admin');
   const canUseStandaloneQuoteBuilder = isAdmin || hasPermission('quotes:admin') || hasPermission('admin:*');
-  const canApprove = isAdmin || hasPermission('quotes:approve');
 
   const activeQuery = useQuotes({
     status: status || undefined,
@@ -66,10 +63,8 @@ export default function QuotesPage(): JSX.Element {
   );
   const query = view === 'archived' ? archivedQuery : activeQuery;
 
-  const sendQuote = useSendQuote();
   const duplicateQuote = useDuplicateQuote();
   const voidQuote = useVoidQuote();
-  const approveQuote = useApproveQuote();
   const restoreQuote = useRestoreQuote();
 
   const rows = query.data?.data ?? [];
@@ -134,7 +129,7 @@ export default function QuotesPage(): JSX.Element {
         eyebrow="Commercial"
         icon={FileSignature}
         title="Quotes"
-        description="The finance quote lifecycle — approve, send, duplicate, and void priced offers."
+        description="Review pricing, approvals and delivery status."
         badges={
           view === 'archived' ? (
             <span className="rounded-lg bg-surface-container-high px-3 py-2 text-xs font-semibold text-on-surface-variant">
@@ -292,25 +287,18 @@ export default function QuotesPage(): JSX.Element {
                   <td className="px-3 py-2">
                     <div className="flex justify-end gap-1">
                       {view === 'archived' ? (
-                        <Button type="button" variant="secondary" onClick={() => restoreQuote.mutate(q.id)} isLoading={restoreQuote.isPending}>
+                        hasPermission('quotes:update') && <Button type="button" variant="secondary" onClick={() => restoreQuote.mutate(q.id)} isLoading={restoreQuote.isPending}>
                           Restore
                         </Button>
                       ) : (
                         <>
-                          {q.status === 'PENDING_APPROVAL' && canApprove ? (
-                            <Button type="button" onClick={() => approveQuote.mutate(q.id)} isLoading={approveQuote.isPending}>
-                              Approve
-                            </Button>
-                          ) : null}
-                          {q.status === 'DRAFT' || q.status === 'APPROVED' ? (
-                            <Button type="button" variant="secondary" onClick={() => sendQuote.mutate(q.id)}>
-                              Send
-                            </Button>
-                          ) : null}
-                          <Button type="button" variant="secondary" onClick={() => duplicateQuote.mutate(q.id)}>
+                          {['DRAFT','APPROVED','PENDING_APPROVAL'].includes(q.status) && (
+                            <Link className="self-center px-2 text-primary underline" href={'/quotes/' + q.id}>Review next step</Link>
+                          )}
+                          {hasPermission('quotes:create') && <Button type="button" variant="secondary" onClick={() => duplicateQuote.mutate(q.id)}>
                             Duplicate
-                          </Button>
-                          <Button
+                          </Button>}
+                          {hasPermission('quotes:update') && ['DRAFT', 'SENT', 'VIEWED'].includes(q.status) && <Button
                             type="button"
                             variant="destructive"
                             onClick={async () => {
@@ -319,7 +307,7 @@ export default function QuotesPage(): JSX.Element {
                             }}
                           >
                             Void
-                          </Button>
+                          </Button>}
                         </>
                       )}
                     </div>

@@ -8,7 +8,7 @@ export interface CaptureTarget {
 }
 
 export const kindLabel = { visit: 'Visit', note: 'Note', photo: 'Photo', voice: 'Voice' } as const;
-export const recordLabel = { account: 'Account', deal: 'Deal', contact: 'Contact' } as const;
+export const recordLabel = { account: 'Account', deal: 'Deal', contact: 'Contact', lead: 'Prospect' } as const;
 
 export function elapsed(ms: number): string {
   const seconds = Math.floor(Math.max(0, ms) / 1000);

@@ -1,3 +1,4 @@
+import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -18,7 +19,7 @@ const TierSchema = z.object({
   afterMinutes: z.number().min(0),
   action: z.enum(TIER_ACTIONS as unknown as [string, ...string[]]),
   target: z.string().optional(),
-  params: z.record(z.unknown()).optional(),
+  params: z.record(z.string(), z.unknown()).optional(),
 });
 
 const RuleShape = z.object({
@@ -31,7 +32,7 @@ const RuleShape = z.object({
 });
 
 const CreateRuleSchema = RuleShape;
-const UpdateRuleSchema = RuleShape.partial();
+const UpdateRuleSchema = patchSchema(RuleShape);
 
 const ListQuerySchema = z.object({
   module: z.string().optional(),
@@ -44,7 +45,7 @@ const ListQuerySchema = z.object({
 const StartSchema = z.object({
   module: z.string().min(1).max(50).optional(),
   recordId: z.string().min(1),
-  recordData: z.record(z.unknown()).default({}),
+  recordData: z.record(z.string(), z.unknown()).default({}),
 });
 
 const InstancesQuerySchema = z.object({

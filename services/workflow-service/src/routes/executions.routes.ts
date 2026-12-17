@@ -8,6 +8,7 @@ import { createExecutionsService } from '../services/executions.service.js';
 
 const IdParamSchema = z.object({ id: z.string().cuid() });
 const ListQuerySchema = z.object({
+  workflowId: z.string().cuid().optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(25),
 });
@@ -25,7 +26,7 @@ export async function registerExecutionsRoutes(
         const parsed = ListQuerySchema.safeParse(request.query);
         if (!parsed.success) throw new ValidationError('Invalid query', parsed.error.flatten());
         const jwt = request.user as JwtPayload;
-        const result = await svc.listExecutions(jwt.tenantId, parsed.data.page, parsed.data.limit);
+        const result = await svc.listExecutions(jwt.tenantId, parsed.data.page, parsed.data.limit, parsed.data.workflowId);
         return reply.send({ success: true, data: result });
       });
 

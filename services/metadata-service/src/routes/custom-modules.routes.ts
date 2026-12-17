@@ -1,3 +1,4 @@
+import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
@@ -45,11 +46,11 @@ const CreateLayoutBody = z.object({
   sections: z.array(z.object({ title: z.string().optional(), columns: z.number().int().optional(), fields: z.array(z.string()).optional() })).default([]),
   isDefault: z.boolean().optional(),
 });
-const UpdateLayoutBody = CreateLayoutBody.partial();
-const RecordBody = z.object({ data: z.record(z.unknown()).default({}) });
+const UpdateLayoutBody = patchSchema(CreateLayoutBody);
+const RecordBody = z.object({ data: z.record(z.string(), z.unknown()).default({}) });
 const FormulaEvalBody = z.object({
   formula: z.string().min(1).max(4000),
-  record: z.record(z.unknown()).default({}),
+  record: z.record(z.string(), z.unknown()).default({}),
 });
 
 const ModuleParam = z.object({ moduleId: z.string().min(1) });

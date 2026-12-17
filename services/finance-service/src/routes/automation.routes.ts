@@ -9,11 +9,11 @@ const RuleSchema = z.object({
   name: z.string().trim().min(3),
   isActive: z.boolean().optional(),
   trigger: z.enum(['deal_stage_changed', 'rfq_received', 'deal_created', 'quote_expiring', 'discount_requested']),
-  conditions: z.record(z.unknown()).refine((value) => Object.keys(value).length > 0, 'At least one condition is required'),
+  conditions: z.record(z.string(), z.unknown()).refine((value) => Object.keys(value).length > 0, 'At least one condition is required'),
   templateId: z.string().cuid().optional().nullable(),
   priceBookId: z.string().cuid().optional().nullable(),
   actions: z.array(
-    z.record(z.unknown()).refine(
+    z.record(z.string(), z.unknown()).refine(
       (value) => ['create_quote', 'assign_owner', 'request_approval', 'render_template', 'send_notification'].includes(String(value.type ?? '')),
       'Unsupported action type'
     )

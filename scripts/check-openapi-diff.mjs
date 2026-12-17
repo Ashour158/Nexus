@@ -10,11 +10,33 @@ const methods = /^(get|head|post|put|patch|delete|options|trace)$/;
 const metadata = new Set(['description', 'summary', 'example', 'examples', 'title', 'tags', 'externalDocs']);
 const types = (schema) => [...new Set([].concat(schema.type ?? [], schema.nullable ? ['null'] : []))].sort();
 
+// Only direct request-body schemas are known inputs. A shared or indirect
+// reference could also describe a response, where new enum values can break clients.
+function requestOnlySchemas(spec) {
+  const inputs = new Set();
+  const other = new Set();
+  function collect(node, path) {
+    if (!node || typeof node !== 'object') return;
+    if (node.$ref) {
+      const [root, , method, field, content, , key] = path;
+      const input = path.length === 7 && root === 'paths' && methods.test(method)
+        && field === 'requestBody' && content === 'content' && key === 'schema';
+      (input ? inputs : other).add(node.$ref);
+    }
+    for (const [name, value] of Object.entries(node)) collect(value, [...path, name]);
+  }
+  collect(spec, []);
+  for (const ref of other) inputs.delete(ref);
+  return inputs;
+}
+
 // Conservative same-version compatibility: adding paths, operations, optional
 // fields or response codes is safe. Keep existing wire shapes stable. A new
 // major ships beside the old document, not by overwriting its info.version.
 export function breakingChanges(base, head) {
   const issues = [];
+  const oldInputs = requestOnlySchemas(base);
+  const newInputs = requestOnlySchemas(head);
   function visit(before, after, path) {
     const fail = (message) => issues.push(path + ': ' + message);
     if (isDeepStrictEqual(before, after)) return;
@@ -42,6 +64,11 @@ export function breakingChanges(base, head) {
           if (!old.has(name) && (value.required || value.$ref)) fail('new required parameter ' + name);
         }
         continue;
+      }
+      if (key === 'enum' && Array.isArray(a) && Array.isArray(b)) {
+        const ref = path.match(/^(#\/components\/schemas\/[^/]+)(?:\/properties\/[^/]+|\/items)*$/)?.[1];
+        if (oldInputs.has(ref) && newInputs.has(ref) && b.every((v) => typeof v === 'string')
+            && new Set(b).size === b.length && a.every((v) => b.includes(v))) continue;
       }
       if (key === 'required' && Array.isArray(a ?? b)) {
         if (!isDeepStrictEqual([...(a ?? [])].sort(), [...(b ?? [])].sort())) fail('required fields changed');

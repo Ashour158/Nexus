@@ -15,7 +15,7 @@ vi.mock('@/stores/auth.store', () => {
     userId: 'seller-1',
     roles: ['seller'],
     permissions: ['quotes:read'],
-    hasPermission: (permission: string) => state.permissions.includes(permission),
+    hasPermission: (permission: string) => state.permissions.includes(permission) || (mocks.canSend && permission === 'quotes:send'),
   };
   const useAuthStore = (selector?: (s: typeof state) => unknown) =>
     selector ? selector(state) : state;
@@ -25,6 +25,7 @@ vi.mock('@/stores/auth.store', () => {
 
 const mocks = vi.hoisted(() => ({
   useRFQ: vi.fn(),
+  canSend: false,
 }));
 
 vi.mock('@/hooks/use-rfqs', async () => {
@@ -53,7 +54,8 @@ describe('RFQDetailPage lifecycle surface', () => {
     vi.clearAllMocks();
   });
 
-  it('renders the preview RFQ detail with hardened lifecycle copy', async () => {
+  it.each([true, false])('checks RFQ submission and conversion controls with send permission %s', async (canSend) => {
+    mocks.canSend = canSend;
     mocks.useRFQ.mockReturnValue({
       isLoading: false,
       isError: false,
@@ -74,10 +76,10 @@ describe('RFQDetailPage lifecycle surface', () => {
     renderWithClient();
 
     expect((await screen.findAllByText('RFQ-2026-000003')).length).toBeGreaterThan(0);
-    expect(screen.getByRole('button', { name: 'Submit for review' })).toBeInTheDocument();
+    expect(Boolean(screen.queryByRole('button', { name: 'Submit for review' }))).toBe(canSend);
     expect(screen.queryByRole('button', { name: 'Send RFQ' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Convert after review' })).toBeDisabled();
-    expect(screen.getByText(/finance-service transitions/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Review history' })).toBeInTheDocument();
   });
 
   it('shows a stable missing-RFQ error state', async () => {

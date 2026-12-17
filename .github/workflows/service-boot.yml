@@ -87,7 +87,7 @@ jobs:
           version: '9.1.0'
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: 'pnpm'
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -113,16 +113,14 @@ jobs:
             --file "./services/$svc/Dockerfile" \
             --tag "nexus-boot/local/nexus-$svc:ci" \
             .
-      - name: Start it with the datastores it needs, and wait for /health
+      - name: Prepare the service database and pooler for PostgreSQL services
+        if: matrix.service != 'analytics-service'
         run: |
           set -euo pipefail
           svc="${{ matrix.service }}"
           # The compose file names images ${REGISTRY}/${GHCR_OWNER}/nexus-<svc>:${IMAGE_TAG};
           # these three make that the image just built, and nothing is pulled.
           export IMAGE_TAG=ci REGISTRY=nexus-boot GHCR_OWNER=local
-          # The service's own image is the one just built; compose's depends_on pulls in
-          # the datastores (postgres, redis, kafka, pgbouncer) and nothing else, because
-          # no service in this file depends on another service.
           # The production project is TWO files plus a profile, exactly as
           # scripts/prod/lib.sh composes it: the base file supplies the datastores'
           # images and the overlay the services. With the overlay alone, compose reports
@@ -130,10 +128,7 @@ jobs:
           compose=(docker compose -f docker-compose.yml -f docker-compose.prod.yml \
                      --env-file "$NEXUS_RUNTIME_ENV" --profile prod)
           # No --wait: compose treats the first "unhealthy" as final, so this polls
-          # instead. And no broker: every service here connects to Kafka fail-open (it
-          # logs "Kafka producer connect failed; continuing"), so a broker in a restart
-          # loop says nothing about whether the service starts, which is the question
-          # this job asks. The cold start still proves the broker path on the merge.
+          # instead.
           # Postgres first and on its own: the pooler builds its database list at start,
           # so a database created after it is up is one the pooler does not know about,
           # and the service then fails with "Can't reach database server at pgbouncer".
@@ -162,7 +157,10 @@ jobs:
           # reports clean and surfaces three steps later as a 503 that reads like a
           # service problem. If this cannot create the database, the job stops here with
           # psql's error.
-          url_var="$(echo "${svc%-service}" | tr 'a-z-' 'A-Z_')_DATABASE_URL"
+          case "$svc" in
+            audit-consumer) url_var="AUDIT_DATABASE_URL" ;;
+            *) url_var="$(echo "${svc%-service}" | tr 'a-z-' 'A-Z_')_DATABASE_URL" ;;
+          esac
           db_url="$(grep -E "^${url_var}=" "$NEXUS_RUNTIME_ENV" | head -1 | cut -d= -f2- || true)"
           if [ -z "$db_url" ]; then
             echo "::error::$url_var is not in the generated dotenv, so this job does not know which database $svc uses" >&2
@@ -322,11 +320,28 @@ jobs:
           fi
           echo "the pooler serves $db_name"
 
-          # Start Kafka so services with multiple consumers connect promptly instead of
-          # spending 60s+ in sequential KafkaJS retry loops, while still starting `$svc`
-          # with `--no-deps` so app-to-app depends_on (e.g. document -> finance) never
-          # tries to pull an unbuilt sibling image.
+      - name: Start the service with its runtime dependencies
+        run: |
+          set -euo pipefail
+          svc="${{ matrix.service }}"
+          export IMAGE_TAG=ci REGISTRY=nexus-boot GHCR_OWNER=local
+          compose=(docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+                     --env-file "$NEXUS_RUNTIME_ENV" --profile prod)
+
+          # Start Kafka for the consumers but avoid pulling unbuilt sibling services.
           "${compose[@]}" up -d --no-deps zookeeper kafka
+          if [ "$svc" = "analytics-service" ]; then
+            # Analytics queries ClickHouse at startup and on every /health check.
+            # --no-deps bypasses the compose dependency, so start it explicitly.
+            "${compose[@]}" up -d --no-deps redis clickhouse
+            clickhouse_addr="$("${compose[@]}" port clickhouse 8123)"
+            if ! curl --fail --silent --show-error --max-time 5 --retry 30 --retry-delay 2 \
+                 --retry-all-errors "http://$clickhouse_addr/?query=SELECT%201" | grep -qx '1'; then
+              echo "::error::ClickHouse did not answer SELECT 1 on its published HTTP port" >&2
+              "${compose[@]}" logs --no-color --tail 60 clickhouse >&2 || true
+              exit 1
+            fi
+          fi
           "${compose[@]}" up -d --no-deps --no-build "$svc"
       - name: Require the service's own healthcheck to pass
         # The image's healthcheck already asks /health on the port the service listens

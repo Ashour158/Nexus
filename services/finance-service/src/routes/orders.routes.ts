@@ -24,7 +24,7 @@ const OrderListQuerySchema = z.object({
   sortDir: z.enum(['asc', 'desc']).default('desc'),
 });
 
-const DeliveredQtySchema = z.record(z.coerce.number());
+const DeliveredQtySchema = z.record(z.string(), z.coerce.number());
 
 const CreateFulfillmentSchema = z.object({
   deliveredQtyByLine: DeliveredQtySchema.default({}),
@@ -53,12 +53,12 @@ const UpdateOrderSchema = z
     name: z.string().min(1).optional(),
     status: z.enum(['DRAFT', 'PENDING_APPROVAL', 'CONFIRMED', 'FULFILLING', 'FULFILLED', 'CANCELLED', 'CLOSED']).optional(),
     expectedFulfillmentAt: z.string().datetime().nullable().optional(),
-    lineItems: z.array(z.record(z.unknown())).optional(),
+    lineItems: z.array(z.record(z.string(), z.unknown())).optional(),
     subtotal: z.number().nonnegative().optional(),
     taxAmount: z.number().nonnegative().optional(),
     discountAmount: z.number().nonnegative().optional(),
     total: z.number().nonnegative().optional(),
-    customFields: z.record(z.unknown()).optional(),
+    customFields: z.record(z.string(), z.unknown()).optional(),
   })
   .refine((v) => Object.keys(v).length > 0, { message: 'At least one field is required' });
 
@@ -82,8 +82,8 @@ const CreateOrderSchema = z.object({
   total: z.number().nonnegative().default(0),
   orderedAt: z.string().datetime().optional(),
   expectedFulfillmentAt: z.string().datetime().optional(),
-  lineItems: z.array(z.record(z.unknown())).default([]),
-  customFields: z.record(z.unknown()).default({}),
+  lineItems: z.array(z.record(z.string(), z.unknown())).default([]),
+  customFields: z.record(z.string(), z.unknown()).default({}),
 });
 
 export async function registerOrdersRoutes(

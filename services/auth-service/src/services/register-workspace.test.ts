@@ -1,3 +1,4 @@
+import { signupMetrics } from './usage.service.js';
 /**
  * Signup provisioning: does registerWorkspace actually ask crm-service to fill
  * the new workspace, and does it do it only after the tenant and its admin exist?
@@ -30,6 +31,7 @@ import { registerWorkspace } from './session-auth.js';
 
 function createPrisma() {
   const prisma: any = {
+    tenantEntitlement: { create: vi.fn(async () => ({})) },
     tenant: {
       findUnique: vi.fn(async () => null),
       create: vi.fn(async ({ data }: any) => ({ id: data.id, slug: data.slug, name: data.name })),
@@ -79,6 +81,23 @@ const INPUT = {
 describe('registerWorkspace provisioning', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('provisions the configured six-metric plan in the signup transaction', async () => {
+    const prisma = createPrisma();
+    expect(signupMetrics).toHaveLength(6);
+    const limits = Object.fromEntries(signupMetrics.map(metric => [metric, { mode: 'hard', limit: 20 }]));
+    const template = { plan: 'Test', enabled: true, limits };
+    try {
+      vi.stubEnv('NEXUS_SIGNUP_PLAN_JSON', JSON.stringify(template));
+      await registerWorkspace(keyStore, prisma, request, INPUT, {});
+      expect(prisma.tenantEntitlement.create).toHaveBeenCalledWith({ data: {
+        ...template, tenantId: prisma.tenant.create.mock.calls[0][0].data.id,
+      } });
+      vi.stubEnv('NEXUS_SIGNUP_PLAN_JSON', JSON.stringify({ ...template, limits: {} }));
+      await expect(registerWorkspace(keyStore, prisma, request, INPUT, {})).rejects.toThrow('all usage metrics');
+      expect(prisma.tenant.create).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it('asks crm-service to fill the workspace it just created', async () => {

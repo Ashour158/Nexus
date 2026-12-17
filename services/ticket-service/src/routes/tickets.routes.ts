@@ -35,7 +35,7 @@ const CreateBody = z.object({
   assigneeId: z.string().optional(),
   teamId: z.string().optional(),
   tags: z.array(z.string()).optional(),
-  customFields: z.record(z.unknown()).optional(),
+  customFields: z.record(z.string(), z.unknown()).optional(),
 });
 
 const PatchBody = z.object({
@@ -44,7 +44,7 @@ const PatchBody = z.object({
   priority: z.enum(PRIORITIES).optional(),
   type: z.string().nullable().optional(),
   tags: z.array(z.string()).optional(),
-  customFields: z.record(z.unknown()).optional(),
+  customFields: z.record(z.string(), z.unknown()).optional(),
   requesterContactId: z.string().nullable().optional(),
   requesterEmail: z.string().email().nullable().optional(),
   accountId: z.string().nullable().optional(),
@@ -81,7 +81,7 @@ const SlaStatusQuery = z.object({
 });
 
 const CommentBody = z.object({
-  body: z.string().min(1),
+  body: z.string().trim().min(1),
   isInternal: z.boolean().default(false),
 });
 

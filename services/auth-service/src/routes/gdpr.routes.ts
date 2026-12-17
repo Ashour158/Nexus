@@ -1,3 +1,5 @@
+import { adminJobs, isAdmin, exportRequest } from '../lib/crm-admin-jobs.js';
+import type { JwtPayload } from '@nexus/shared-types';
 import type { FastifyInstance } from 'fastify';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { NexusProducer } from '@nexus/kafka';
@@ -17,13 +19,9 @@ export async function registerGdprRoutes(
         const body = (req.body ?? {}) as {
           subjectEmail?: string;
           subjectId?: string;
-          requestedBy?: string;
         };
         if (!body.subjectEmail && !body.subjectId) {
           return reply.status(400).send({ error: 'subjectEmail or subjectId required' });
-        }
-        if (!body.requestedBy) {
-          return reply.status(400).send({ error: 'requestedBy is required' });
         }
 
         const request = await prisma.gdprErasureRequest.create({
@@ -31,7 +29,7 @@ export async function registerGdprRoutes(
             tenantId,
             subjectEmail: body.subjectEmail,
             subjectId: body.subjectId,
-            requestedBy: body.requestedBy,
+            requestedBy: jwt.sub,
             status: 'PENDING',
           },
         });
@@ -51,7 +49,7 @@ export async function registerGdprRoutes(
         return reply.status(202).send({
           requestId: request.id,
           status: 'PENDING',
-          message: 'Erasure request queued — data will be deleted within 24 hours',
+          message: 'Erasure requested. Check the request status for completion.',
         });
       });
 
@@ -66,49 +64,17 @@ export async function registerGdprRoutes(
         return reply.send({ success: true, data: request });
       });
 
-      r.post('/gdpr/export', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (req, reply) => {
-        const jwt = (req as unknown as { user: { tenantId: string; sub: string } }).user;
-        const tenantId = jwt.tenantId;
-        if (!tenantId) return reply.status(400).send({ error: 'Missing tenant context' });
-        const body = (req.body ?? {}) as {
-          subjectEmail?: string;
-          subjectId?: string;
-          requestedBy?: string;
-        };
-        if (!body.subjectEmail && !body.subjectId) {
-          return reply.status(400).send({ error: 'subjectEmail or subjectId required' });
-        }
-        if (!body.requestedBy) {
-          return reply.status(400).send({ error: 'requestedBy is required' });
-        }
-
-        // Reuse GdprErasureRequest with EXPORT_PENDING status to track export requests
-        const request = await prisma.gdprErasureRequest.create({
-          data: {
-            tenantId,
-            subjectEmail: body.subjectEmail,
-            subjectId: body.subjectId,
-            requestedBy: body.requestedBy,
-            status: 'EXPORT_PENDING',
-          },
-        });
-
+      r.post('/gdpr/export', async (req, reply) => {
+        const jwt = req.user as JwtPayload;
+        if (!isAdmin(jwt)) return reply.code(403).send({ success: false, error: 'Administrator required' });
+        const input = exportRequest.safeParse(req.body);
+        if (!input.success) return reply.code(400).send({ success: false, error: 'Provide a subject email or CRM profile ID' });
+        const data = await adminJobs(prisma).start(jwt, input.data);
         await producer.publish('gdpr.export.requested', {
-          type: 'gdpr.export.requested',
-          tenantId,
-          payload: {
-            requestId: request.id,
-            tenantId,
-            subjectEmail: body.subjectEmail,
-            subjectId: body.subjectId,
-            requestedAt: new Date().toISOString(),
-          },
-        });
-
-        return reply.status(202).send({
-          success: true,
-          data: { requestId: request.id, status: 'EXPORT_PENDING', message: 'Data export request queued — export will be ready within 24 hours' },
-        });
+          type: 'gdpr.export.requested', tenantId: jwt.tenantId,
+          payload: { requestId: data.id, tenantId: jwt.tenantId, requestedAt: data.createdAt.toISOString() },
+        }).catch(() => req.log.warn({ jobId: data.id }, 'Export metric unavailable'));
+        return reply.status(201).send({ success: true, data: { ...data, requestId: data.id } });
       });
 
       r.get('/gdpr/erasure', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (req, reply) => {

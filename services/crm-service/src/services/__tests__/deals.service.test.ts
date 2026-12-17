@@ -105,7 +105,7 @@ function buildPrismaMock() {
     stage: { findFirst: vi.fn() },
     contact: { findMany: vi.fn(), findFirst: vi.fn() },
     dealContact: {
-      findFirst: vi.fn(),
+      findFirst: vi.fn().mockResolvedValue(null),
       findMany: vi.fn(),
       create: vi.fn(),
       updateMany: vi.fn(),
@@ -286,6 +286,7 @@ describe('markDealWon', () => {
   });
 
   it('publishes deal.won with correct payload', async () => {
+    ctx.prisma.dealContact.findFirst.mockResolvedValue({ contactId: 'buyer' });
     ctx.prisma.deal.findFirst.mockResolvedValue(makeDeal());
     ctx.prisma.deal.update.mockResolvedValue(
       makeDeal({ status: 'WON', probability: 100, currency: 'EUR' })
@@ -301,6 +302,8 @@ describe('markDealWon', () => {
       ownerId: 'user_1',
       accountId: 'acc_1',
       currency: 'EUR',
+      primaryContactId: 'buyer',
+      amountExact: '100000',
       amount: 100_000,
     });
   });
@@ -339,6 +342,19 @@ describe('moveDealToStage', () => {
     await expect(
       ctx.service.moveDealToStage(TENANT, 'deal_1', 'stage_x')
     ).rejects.toBeInstanceOf(BusinessRuleError);
+  });
+
+  it('requires a real reason before closing a deal as lost', async () => {
+    ctx.prisma.deal.findFirst.mockResolvedValue(makeDeal());
+    ctx.prisma.stage.findFirst.mockResolvedValue(makeStage({ id: 'stage_2', isLost: true }));
+    ctx.prisma.dealContact.findMany.mockResolvedValue([]);
+    ctx.prisma.activity.findMany.mockResolvedValue([]);
+    for (const loss of [undefined, { reason: ' ' }, { reason: 'Moved to lost stage' }]) {
+      await expect(ctx.service.moveDealToStage(TENANT, 'deal_1', 'stage_2', loss))
+        .rejects.toBeInstanceOf(BusinessRuleError);
+    }
+    expect(ctx.prisma.deal.update).not.toHaveBeenCalled();
+    expect(ctx.producer.publish).not.toHaveBeenCalled();
   });
 
   it('publishes deal.stage_changed with previousStageId and newStageId', async () => {

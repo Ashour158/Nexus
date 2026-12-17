@@ -92,7 +92,7 @@ export default function WhatsNewPage() {
           <Sparkles className="h-5 w-5" />
         </span>
         <div>
-          <h1 className="text-2xl font-bold text-on-surface">What&apos;s new</h1>
+          <h1 className="text-2xl font-semibold text-on-surface">What&apos;s new</h1>
           <p className="text-sm text-on-surface-variant">
             The latest improvements and additions to Nexus CRM.
           </p>

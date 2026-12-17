@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { PERMISSIONS, ValidationError, requirePermission } from '@nexus/service-utils';
+import { PERMISSIONS, ROLE_PERMISSIONS, checkPermission, ValidationError, requireAnyPermission, requirePermission } from '@nexus/service-utils';
 import { z } from 'zod';
 import type { Actor, TransitionsService } from '../services/transitions.service.js';
 
@@ -18,7 +18,13 @@ const RuleSchema = z
 const BeforeConditionsSchema = z
   .object({
     criteria: z.array(RuleSchema).optional(),
-    allowedRoles: z.array(z.string()).optional(),
+    allowedRoles: z.array(z.string().trim().min(1).refine(role => {
+      // Tenant-defined roles are checked by the actual permission guard at execution.
+      const grants = ROLE_PERMISSIONS[role];
+      return !Object.hasOwn(ROLE_PERMISSIONS, role) ||
+        (checkPermission(grants ?? [], PERMISSIONS.BLUEPRINTS.READ) &&
+          [PERMISSIONS.BLUEPRINTS.TRANSITION, PERMISSIONS.BLUEPRINTS.MANAGE].some(p => checkPermission(grants ?? [], p)));
+    }, 'The selected built-in role cannot advance blueprints')).optional(),
   })
   .passthrough();
 
@@ -42,8 +48,8 @@ const DuringConfigSchema = z
 const AfterActionsSchema = z
   .object({
     fieldUpdates: z.array(z.object({ field: z.string(), value: z.unknown() }).passthrough()).optional(),
-    alerts: z.array(z.record(z.unknown())).optional(),
-    tasks: z.array(z.record(z.unknown())).optional(),
+    alerts: z.array(z.record(z.string(), z.unknown())).optional(),
+    tasks: z.array(z.record(z.string(), z.unknown())).optional(),
     functions: z.array(z.object({ name: z.string() }).passthrough()).optional(),
   })
   .passthrough();
@@ -54,7 +60,7 @@ const EscalationConfigSchema = z
     notifyRoles: z.array(z.string()).optional(),
     reassignTo: z.string().optional(),
     message: z.string().optional(),
-    alerts: z.array(z.record(z.unknown())).optional(),
+    alerts: z.array(z.record(z.string(), z.unknown())).optional(),
   })
   .passthrough();
 
@@ -73,7 +79,7 @@ const UpdateTransitionSchema = CreateTransitionSchema.partial();
 
 const PlaybookIdParam = z.object({ id: z.string().min(1) });
 const TransitionIdParam = z.object({ id: z.string().min(1), transitionId: z.string().min(1) });
-const RecordParam = z.object({ module: z.string().min(1), recordId: z.string().min(1) });
+const RecordParam = z.object({ module: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]*$/), recordId: z.string().regex(/^[a-zA-Z0-9_-]+$/) });
 
 const AvailableQuery = z.object({
   playbookId: z.string().min(1).optional(),
@@ -82,14 +88,14 @@ const AvailableQuery = z.object({
 
 const PerformTransitionSchema = z.object({
   transitionId: z.string().min(1),
-  data: z.record(z.unknown()).optional(),
-  checklist: z.record(z.unknown()).optional(),
+  data: z.record(z.string(), z.unknown()).optional(),
+  checklist: z.record(z.string(), z.unknown()).optional(),
 });
 
 /** Resolve the calling user's identity/roles from the verified JWT. */
 function actorFrom(request: FastifyRequest): Actor {
   const user = (request as unknown as { user?: { sub?: string; roles?: string[] } }).user;
-  return { userId: user?.sub, roles: Array.isArray(user?.roles) ? user.roles : [] };
+  return { authorization: request.headers.authorization, userId: user?.sub, roles: Array.isArray(user?.roles) ? user.roles : [] };
 }
 
 export async function registerTransitionsRoutes(
@@ -179,7 +185,10 @@ export async function registerTransitionsRoutes(
 
       r.post(
         '/blueprints/records/:module/:recordId/transition',
-        { preHandler: requirePermission(PERMISSIONS.BLUEPRINTS.READ) },
+        { preHandler: [
+          requirePermission(PERMISSIONS.BLUEPRINTS.READ),
+          requireAnyPermission([PERMISSIONS.BLUEPRINTS.TRANSITION, PERMISSIONS.BLUEPRINTS.MANAGE]),
+        ] },
         async (request, reply) => {
           const p = RecordParam.safeParse(request.params);
           if (!p.success) throw new ValidationError('Invalid params', p.error.flatten());

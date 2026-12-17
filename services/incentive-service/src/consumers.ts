@@ -58,11 +58,22 @@ export function registerIncentiveConsumers(
 ): void {
   const { contests, badges, metrics, commission } = deps;
 
+  const refresh = async (event: IncentiveEvent) => {
+    const invoiceId = (event.payload as { invoiceId?: string })?.invoiceId;
+    if (invoiceId) await commission.reconcileInvoice(event.tenantId, invoiceId);
+  };
+  onWithTenant(consumer, 'invoice.paid', refresh);
+  onWithTenant(consumer, 'pdc.bounced', refresh);
+  onWithTenant(consumer, 'deal.reopened', async event => {
+    if (event.payload?.dealId) await commission.reopenDeal(event.tenantId, event.payload.dealId);
+  });
+
   // ── deal.won: keep legacy badge path AND drive contests + NEW_LOGOS ────────
   onWithTenant(consumer, 'deal.won', async (event) => {
     const e = event as unknown as IncentiveEvent;
     const payload = (e.payload ?? {}) as {
       ownerId?: string;
+      amountExact?: string;
       amount?: number | string;
       dealId?: string;
       id?: string;
@@ -103,13 +114,13 @@ export function registerIncentiveConsumers(
 
     // Commission: compute + persist a statement for the won deal. Idempotent
     // per [tenantId, dealId], so a replayed deal.won will not double-write.
-    await guard('deal.won:commission', async () => {
+    {
       const dealId = payload.dealId ?? payload.id;
       if (!dealId) return; // no deal identity → cannot make an idempotent statement
       await commission.computeForWonDeal(e.tenantId, {
         dealId,
         ownerId: payload.ownerId!,
-        amount,
+        amount: payload.amountExact ?? payload.amount ?? 0,
         currency: payload.currency,
         productId: payload.productId,
         ownerRole: payload.ownerRole,
@@ -128,7 +139,7 @@ export function registerIncentiveConsumers(
             splitPercent: s.splitPercent,
           })),
       });
-    });
+    }
   });
 
   // ── deal.created: wired for completeness. There is no ContestMetric for
@@ -190,7 +201,7 @@ export function registerIncentiveConsumers(
 }
 
 /** Topics the incentive service must subscribe to for event-driven metrics. */
-export const INCENTIVE_TOPICS = [TOPICS.DEALS, TOPICS.LEADS, TOPICS.ACTIVITIES] as const;
+export const INCENTIVE_TOPICS = [TOPICS.DEALS, TOPICS.LEADS, TOPICS.ACTIVITIES, TOPICS.PAYMENTS] as const;
 
 /**
  * Register the handlers, subscribe and start, in one place.

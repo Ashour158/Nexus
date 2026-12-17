@@ -48,14 +48,14 @@ const UpdateRuleBody = z.object({
 
 const CheckBody = z.object({
   module: ModuleEnum,
-  recordData: z.record(z.unknown()),
+  recordData: z.record(z.string(), z.unknown()),
 }).strict();
 
 const MergeBody = z.object({
   masterId: z.string().cuid(),
   mergeIds: z.array(z.string().cuid()).min(1).max(50),
   // { fieldName: winnerRecordId } — the surviving value per field.
-  fieldResolution: z.record(z.string().cuid()).optional(),
+  fieldResolution: z.record(z.string(), z.string().cuid()).optional(),
 }).strict();
 
 /**

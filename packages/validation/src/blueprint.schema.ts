@@ -1,3 +1,4 @@
+import { patchSchema } from './patch.js';
 import { z } from 'zod';
 
 export const CreatePlaybookSchema = z.object({
@@ -37,7 +38,7 @@ export const CreateTemplateSchema = z.object({
   fields: z.array(z.unknown()).default([]),
 });
 
-export const UpdateTemplateSchema = CreateTemplateSchema.partial();
+export const UpdateTemplateSchema = patchSchema(CreateTemplateSchema);
 
 const RuleSchema = z.object({
   type: z.enum(['required_field', 'min_value', 'activity_completed', 'contact_linked']),
@@ -58,7 +59,7 @@ export const ValidateTransitionSchema = z.object({
   pipelineId: z.string().min(1),
   fromStageId: z.string().min(1),
   toStageId: z.string().min(1),
-  dealSnapshot: z.record(z.unknown()),
+  dealSnapshot: z.record(z.string(), z.unknown()),
 });
 
 export type CreatePlaybookInput = z.infer<typeof CreatePlaybookSchema>;

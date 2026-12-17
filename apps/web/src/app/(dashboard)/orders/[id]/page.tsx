@@ -1,5 +1,7 @@
 'use client';
 
+import { useAuthStore } from '@/stores/auth.store';
+import { RecordTab } from '@/components/layout/record-tabs';
 import { useState, type JSX } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -36,6 +38,7 @@ export default function OrderDetailPage(): JSX.Element {
   const id = params?.id ?? '';
   const router = useRouter();
   const orderQuery = useOrder(id);
+  const canInvoice = useAuthStore(s => s.hasPermission('invoices:create'));
   const createInvoice = useCreateInvoiceFromOrder();
   const [createdInvoiceId, setCreatedInvoiceId] = useState<string | null>(null);
 
@@ -71,6 +74,7 @@ export default function OrderDetailPage(): JSX.Element {
           <header className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <div className="flex items-center gap-3">
+                <RecordTab title={order.name} />
                 <h1 className="text-xl font-semibold text-on-surface">{order.name}</h1>
                 <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${STATUS_STYLES[order.status] ?? ''}`}>
                   {order.status.replace('_', ' ')}
@@ -81,7 +85,7 @@ export default function OrderDetailPage(): JSX.Element {
               </p>
             </div>
             <div className="flex flex-col items-end gap-2">
-              <Button
+              {canInvoice && <Button
                 variant="primary"
                 onClick={handleCreateInvoice}
                 disabled={createInvoice.isPending || !INVOICEABLE.has(order.status) || schedule.data !== null || schedule.isError}
@@ -93,9 +97,9 @@ export default function OrderDetailPage(): JSX.Element {
                   <ReceiptText className="h-4 w-4" />
                 )}
                 Create Invoice
-              </Button>
+              </Button>}
               {schedule.data && <span className="text-xs text-on-surface-variant">Billed by milestone</span>}
-              {!schedule.data && !INVOICEABLE.has(order.status) && (
+              {canInvoice && !schedule.data && !INVOICEABLE.has(order.status) && (
                 <span className="text-xs text-on-surface-variant">Invoiceable once confirmed</span>
               )}
               {createdInvoiceId && (
@@ -205,7 +209,7 @@ function orderLinePricing(item: OrderLineItem) {
   const listPrice = item.listPrice == null ? netUnitPrice : finiteAmount(item.listPrice);
   const explicitDiscount = Number(item.discountAmount);
   const lineDiscount = Number.isFinite(explicitDiscount)
-    ? explicitDiscount
+    ? explicitDiscount * quantity
     : Math.max(0, listPrice - netUnitPrice) * quantity;
   const explicitTotal = Number(item.total);
   return {

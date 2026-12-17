@@ -49,8 +49,15 @@ export function SavedViewsControl({
         setSaving(false);
       }
     };
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { setOpen(false); setSaving(false); }
+    };
+    document.addEventListener('keydown', dismiss);
     document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
+    return () => {
+      document.removeEventListener('keydown', dismiss);
+      document.removeEventListener('mousedown', handler);
+    };
   }, [open]);
 
   const handleSave = () => {
@@ -69,9 +76,17 @@ export function SavedViewsControl({
   };
 
   return (
-    <div ref={wrapRef} className="relative">
+    <div ref={wrapRef} className="relative flex max-w-full flex-wrap items-center gap-2">
+      {views.slice(0, 3).map((view) => (
+        <button key={view.id} type="button" title={view.name}
+          className="hidden max-w-32 truncate border-b-2 border-transparent px-1 py-2 text-sm font-medium text-primary hover:border-primary xl:block"
+          onClick={() => { onApply(view.filters ?? {}); setOpen(false); }}>
+          {view.name}
+        </button>
+      ))}
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
         className="inline-flex h-9 items-center gap-2 rounded-md border border-outline-variant px-3 text-xs font-bold text-on-surface-variant hover:bg-surface-container-low"
       >
@@ -86,7 +101,7 @@ export function SavedViewsControl({
       </button>
 
       {open ? (
-        <div className="absolute right-0 z-40 mt-2 w-72 overflow-hidden rounded-lg border border-outline-variant bg-surface shadow-lg">
+        <div className="absolute end-0 top-full z-40 mt-2 w-72 max-md:fixed max-md:inset-x-3 max-md:top-14 max-md:w-auto overflow-hidden rounded-lg border border-outline-variant bg-surface shadow-lg">
           <div className="max-h-64 overflow-y-auto p-1">
             {viewsQuery.isLoading ? (
               <p className="px-3 py-4 text-center text-xs text-on-surface-variant">Loading views…</p>

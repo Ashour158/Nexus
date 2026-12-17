@@ -25,6 +25,14 @@ type KbArticleRecord = {
   [key: string]: unknown;
 };
 
+// Only the authorized detail view returns file contents.
+const summaryFields = {
+  id: true, tenantId: true, title: true, slug: true, body: true, authorId: true,
+  categoryId: true, tags: true, dealStages: true, status: true, version: true,
+  viewCount: true, helpfulCount: true, notHelpfulCount: true,
+  createdAt: true, updatedAt: true, publishedAt: true,
+} as const;
+
 export function createKnowledgeService(prisma: KnowledgePrisma, producer?: NexusProducer) {
   /**
    * Fire-and-forget index event for search-service. Guarded so a Kafka hiccup
@@ -33,6 +41,11 @@ export function createKnowledgeService(prisma: KnowledgePrisma, producer?: Nexus
    */
   function emitIndexEvent(type: string, article: KbArticleRecord): void {
     if (!producer) return;
+    if (article.status !== 'PUBLISHED') {
+      // Unpublishing removes the searchable document without disclosing its replacement.
+      emitDeleteEvent(article.tenantId, article.id);
+      return;
+    }
     try {
       const payload = {
         id: article.id,
@@ -106,16 +119,16 @@ export function createKnowledgeService(prisma: KnowledgePrisma, producer?: Nexus
               ]
             : undefined,
         },
-        include: { category: true },
+        select: { ...summaryFields, category: true },
         orderBy: { updatedAt: 'desc' },
       });
     },
 
-    async getArticle(tenantId: string, id: string) {
-      return prisma.kbArticle.findFirst({ where: { tenantId, id }, include: { category: true } });
+    async getArticle(tenantId: string, id: string, editorial = false) {
+      return prisma.kbArticle.findFirst({ where: { tenantId, id, status: editorial ? undefined : 'PUBLISHED' }, include: { category: true } });
     },
 
-    async createArticle(tenantId: string, authorId: string, input: { title: string; slug?: string; body: string; categoryId?: string | null; tags?: string[]; status?: 'DRAFT' | 'PUBLISHED'; dealStages?: string[] }) {
+    async createArticle(tenantId: string, authorId: string, input: { title: string; slug?: string; body: string; attachments?: { name: string; content: string }[]; categoryId?: string | null; tags?: string[]; status?: 'DRAFT' | 'PUBLISHED'; dealStages?: string[] }) {
       const status = input.status ?? 'DRAFT';
       const created = await prisma.kbArticle.create({
         data: {
@@ -124,6 +137,7 @@ export function createKnowledgeService(prisma: KnowledgePrisma, producer?: Nexus
           title: input.title,
           slug: input.slug ?? slugify(input.title),
           body: input.body,
+          attachments: input.attachments ?? [],
           categoryId: input.categoryId ?? null,
           tags: input.tags ?? [],
           status,
@@ -199,10 +213,14 @@ export function createKnowledgeService(prisma: KnowledgePrisma, producer?: Nexus
       return { id };
     },
 
-    async recordView(articleId: string, viewedBy: string, dealStage?: string) {
+    async recordView(articleId: string, viewedBy: string, dealStage: string | undefined, tenantId: string) {
       return prisma.$transaction(async (tx) => {
+        const changed = await tx.kbArticle.updateMany({
+          where: { id: articleId, tenantId, status: 'PUBLISHED' }, data: { viewCount: { increment: 1 } },
+        });
+        if (!changed.count) return null;
         await tx.kbView.create({ data: { articleId, viewedBy, dealStage: dealStage ?? null } });
-        return tx.kbArticle.update({ where: { id: articleId }, data: { viewCount: { increment: 1 } } });
+        return { id: articleId };
       });
     },
 
@@ -211,7 +229,7 @@ export function createKnowledgeService(prisma: KnowledgePrisma, producer?: Nexus
      * caller cannot vote on another tenant's article. Returns null if not found.
      */
     async recordHelpful(tenantId: string, id: string, helpful: boolean) {
-      const article = await prisma.kbArticle.findFirst({ where: { tenantId, id }, select: { id: true } });
+      const article = await prisma.kbArticle.findFirst({ where: { tenantId, id, status: 'PUBLISHED' }, select: { id: true } });
       if (!article) return null;
       return prisma.kbArticle.update({
         where: { id },
@@ -223,6 +241,7 @@ export function createKnowledgeService(prisma: KnowledgePrisma, producer?: Nexus
     async getArticlesForStage(tenantId: string, stageId: string) {
       return prisma.kbArticle.findMany({
         where: { tenantId, status: 'PUBLISHED', dealStages: { has: stageId } },
+        select: summaryFields,
         orderBy: { viewCount: 'desc' },
         take: 10,
       });
@@ -231,6 +250,7 @@ export function createKnowledgeService(prisma: KnowledgePrisma, producer?: Nexus
     async getTopArticles(tenantId: string, limit: number) {
       return prisma.kbArticle.findMany({
         where: { tenantId, status: 'PUBLISHED' },
+        select: summaryFields,
         orderBy: { viewCount: 'desc' },
         take: limit,
       });
@@ -406,6 +426,7 @@ export function createKnowledgeService(prisma: KnowledgePrisma, producer?: Nexus
         categoryIds = [categoryId, ...children.map((child) => child.id)];
       }
       const data = await prisma.kbArticle.findMany({
+        select: summaryFields,
         where: {
           tenantId,
           categoryId: { in: categoryIds },
@@ -426,7 +447,7 @@ export function createKnowledgeService(prisma: KnowledgePrisma, producer?: Nexus
       const unique = [...new Set(ids.filter(Boolean))].slice(0, 200);
       if (unique.length === 0) return [];
       const articles = await prisma.kbArticle.findMany({
-        where: { tenantId, id: { in: unique } },
+        where: { tenantId, status: 'PUBLISHED', id: { in: unique } },
         select: { id: true, title: true, slug: true, status: true, categoryId: true, updatedAt: true },
       });
       return articles;

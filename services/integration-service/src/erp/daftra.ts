@@ -4,7 +4,7 @@ import { discountPercent, assertMapping, request, taxes, type Destination, type 
 const remoteId = z.union([z.string().regex(/^\d+$/), z.number().positive().int()]).transform(String);
 const item = z.object({ id: remoteId }).catchall(z.unknown());
 const page = z.object({
-  data: z.array(z.record(z.unknown())),
+  data: z.array(z.record(z.string(), z.unknown())),
   pagination: z.object({ page_count: z.coerce.number().int().nonnegative() }),
 });
 

@@ -37,6 +37,19 @@ function queue() {
   return ready;
 }
 
+export async function assigned(scope: Scope) {
+  return (await queue()).book(scope);
+}
+export async function cacheAssigned(scope: Scope, payload: { data?: { data?: {
+  id: string; tenantId?: string; ownerId: string; firstName: string; lastName: string; updatedAt?: string;
+}[] } }) {
+  const rows = payload?.data?.data;
+  if (!Array.isArray(rows)) return;
+  await (await queue()).remember(scope, rows
+    .filter(row => row.ownerId === scope.userId && (!row.tenantId || row.tenantId === scope.tenantId))
+    .map(row => ({ id: row.id, name: [row.firstName, row.lastName].filter(Boolean).join(' '), version: row.updatedAt })));
+}
+
 export async function enqueue(scope: Scope, capture: Capture) {
   await (await queue()).enqueue(scope, capture);
 }
@@ -46,8 +59,8 @@ export async function listQueue(scope: Scope) {
 export async function retry(scope: Scope, id: string) {
   await (await queue()).retry(scope, id);
 }
-export async function resolveConflict(scope: Scope, id: string, choice: Resolution) {
-  await (await queue()).resolveConflict(scope, id, choice);
+export async function resolveConflict(scope: Scope, id: string, choice: Resolution, reviewedId?: string) {
+  await (await queue()).resolveConflict(scope, id, choice, reviewedId);
 }
 export async function syncQueue(scope: Scope, connection: Connection) {
   if (!connection.token.trim()) throw new Error('Sign in to sync.');

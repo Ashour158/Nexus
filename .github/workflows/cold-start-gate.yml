@@ -181,7 +181,7 @@ jobs:
         if: ${{ inputs.auth_tenant_smoke || inputs.deal_timeline_smoke }}
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Cold start
         id: gate

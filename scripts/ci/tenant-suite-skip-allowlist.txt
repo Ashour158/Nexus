@@ -8,5 +8,3 @@
 # Keep this list small enough that every line can be justified in review. A line that
 # stops being skipped fails the job as well, so the list cannot rot into a set of
 # exemptions nobody remembers granting.
-#
-# No entries: ticket-service's four suites all run when their databases are supplied.

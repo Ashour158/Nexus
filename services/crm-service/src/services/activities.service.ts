@@ -330,9 +330,12 @@ export function createActivitiesService(
     async completeActivity(
       tenantId: string,
       id: string,
-      outcome: string
+      outcome: string,
+      followUp?: { requestId: string; subject: string; dueDate: string }
     ): Promise<Activity> {
       const existing = await loadOrThrow(tenantId, id);
+      const key = 'task-completion/' + id + '/' + followUp?.requestId;
+      if (followUp && await prisma.idempotencyKey.findFirst({ where: { tenantId, key } })) return existing;
       if (existing.status === 'COMPLETED') {
         throw new BusinessRuleError('Activity is already completed');
       }
@@ -342,15 +345,44 @@ export function createActivitiesService(
         );
       }
 
-      const now = new Date();
-      const updated = await prisma.activity.update({
-        where: { id },
-        data: {
-          status: 'COMPLETED',
-          outcome,
-          endDate: existing.endDate ?? now,
-        },
-      });
+      const patch = { status: 'COMPLETED' as const, outcome, endDate: existing.endDate ?? new Date() };
+      let updated: Activity;
+      if (followUp) {
+        // A follow-up and its source task must advance together. Check the
+        // stored request identifier after a lost response or concurrent retry.
+        const result = await prisma.$transaction(async tx => {
+          const change = await tx.activity.updateMany({
+            where: { id, tenantId, status: existing.status, updatedAt: existing.updatedAt, deletedAt: null },
+            data: patch,
+          });
+          if (!change.count) {
+            if (await tx.idempotencyKey.findFirst({ where: { tenantId, key } })) return null;
+            throw new BusinessRuleError('The source task changed. Refresh before completing.');
+          }
+          const next = await tx.activity.create({ data: {
+            tenantId, ownerId: existing.ownerId, type: 'TASK', subject: followUp.subject,
+            priority: existing.priority, dueDate: new Date(followUp.dueDate),
+            leadId: existing.leadId, accountId: existing.accountId, contactId: existing.contactId,
+            dealId: existing.dealId, entityType: existing.entityType, entityId: existing.entityId,
+            customFields: { followUpOf: id },
+          } });
+          await tx.idempotencyKey.create({
+            data: { tenantId, key, statusCode: 200, response: { activityId: id, followUpId: next.id } },
+          });
+          return { original: await tx.activity.findFirstOrThrow({ where: { tenantId, id } }), next };
+        });
+        if (!result) return loadOrThrow(tenantId, id);
+        updated = result.original;
+        const { next } = result;
+        await producer.publish(TOPICS.ACTIVITIES, {
+          type: 'activity.created', tenantId, payload: {
+            activityId: next.id, type: next.type, ownerId: next.ownerId, dealId: next.dealId ?? undefined,
+            contactId: next.contactId ?? undefined, leadId: next.leadId ?? undefined, dueDate: next.dueDate?.toISOString(),
+          },
+        }).catch(() => undefined);
+      } else {
+        updated = await prisma.activity.update({ where: { id }, data: patch });
+      }
 
       await producer
         .publish(TOPICS.ACTIVITIES, {

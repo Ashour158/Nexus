@@ -1,3 +1,4 @@
+import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
@@ -23,7 +24,7 @@ const MemberBody = z.object({
 const MemberRoleBody = z.object({ role: z.enum(['manager', 'member']) });
 const AssignBody = z.object({
   module: z.enum(['lead', 'deal', 'account']),
-  recordData: z.record(z.unknown()),
+  recordData: z.record(z.string(), z.unknown()),
 });
 const SummaryQuery = z.object({
   amounts: z
@@ -47,7 +48,7 @@ const Paging = z.object({
 const AssignmentRuleBody = z.object({
   name: z.string().min(1),
   entityType: z.enum(['lead', 'deal', 'any']).default('lead'),
-  criteria: z.record(z.unknown()).default({}),
+  criteria: z.record(z.string(), z.unknown()).default({}),
   ownerId: z.string().nullable().optional(),
   queue: z.string().nullable().optional(),
   priority: z.number().int().default(0),
@@ -131,7 +132,7 @@ export async function registerTerritoriesRoutes(
   app.patch('/api/v1/territories/:id', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
     const { id } = Id.parse(request.params);
-    const body = TerritoryBody.partial().parse(request.body);
+    const body = patchSchema(TerritoryBody).parse(request.body);
     try {
       const data = await territories.updateTerritory(tenantId, id, body);
       if (!data) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: request.id } });
@@ -156,7 +157,7 @@ export async function registerTerritoriesRoutes(
 
   app.post('/api/v1/territories/test-assignment', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
-    const body = z.record(z.unknown()).parse(request.body);
+    const body = z.record(z.string(), z.unknown()).parse(request.body);
     return reply.send({ success: true, data: await territories.testAssignment(tenantId, body) });
   });
 

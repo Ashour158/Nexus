@@ -1,50 +1,43 @@
-# Dependency security exceptions
+# Dependency security review
 
-Gate: zero **unexplained** critical/high production advisories (`pnpm audit --prod`).
-Everything patchable in-place is pinned via `pnpm.overrides` in the root
-`package.json` (see the "hermetic gateway build + pnpm security overrides"
-commit): fast-jwt ≥6.2.4 (closed 3 criticals in the auth stack), axios ≥1.16,
-@grpc/grpc-js, basic-ftp, fast-uri, fast-xml-builder, form-data,
-nodemailer ≥7.0.11, protobufjs, ws, and xlsx pinned to the SheetJS CDN
-0.20.3 tarball (the npm registry line stopped at 0.18.5 with no patch).
+Reviewed 17 December 2026 against the release tree based on `86ea801a`. No dependency exceptions are in use. The prior pilot exceptions for Fastify, Next.js, Vitest and Vite are retired.
 
-The remaining flagged advisories, each with its justification and exit plan:
+## Evidence
 
-| Advisory | Severity | Why it is accepted for the pilot | Exit plan |
-|---|---|---|---|
-| vitest UI arbitrary file read | critical | Dev-only test runner; never installed in production images; the UI server is never run in CI | Bump with the vitest 3 migration |
-| vite `server.fs.deny` bypass | high | Dev server only; not in production images | Rides along with the vitest/vite dev-tool bump |
-| Next.js ×5 (SSRF, middleware bypass, DoS) | high | Patched only in Next 15 — a breaking major for apps/web. Mitigations: app uses the App Router (the middleware bypass advisory targets Pages Router flows); the web middleware is defense-in-depth only — every backend service independently verifies the JWT, so bypassing the middleware does not bypass auth; the app is fronted by Caddy on a single origin | Scheduled Next 14→15 migration before commercial launch |
-| Fastify content-type tab-char validation bypass | high | Patched only in fastify 5 — a breaking major across ~37 services. Mitigation: request bodies are validated by zod schemas in route handlers regardless of content-type parsing | Scheduled fastify 4→5 migration before commercial launch |
-| @opentelemetry/sdk-node Prometheus exporter crash | high | Patched only in the OTel 2.x API line (breaking for @nexus/observability). Mitigation: the Prometheus/OTLP ports are loopback-bound on the host — not reachable externally | Bundle with the OTel 2.x upgrade |
+| Check | Scope | Result |
+| --- | --- | --- |
+| GitHub Dependabot | 625 open alerts on the default branch (51 critical, 293 high, 226 medium, 55 low) | 0 matching vulnerable ranges on this candidate |
+| npm advisory bulk check | Public package names and versions resolved across the workspace and native mobile lockfiles | 0 findings |
+| Trivy 0.70.0, refreshed vulnerability database | Workspace including development dependencies | 0 findings |
+| Trivy without development dependencies | Workspace | 0 findings |
+| Trivy with and without development dependencies | Native mobile | 0 findings |
 
-Review cadence: re-run `pnpm audit --prod` in CI (security job) — any NEW
-critical/high not in this table blocks the pipeline.
+The comparison includes the declared ranges for each affected manifest and every locked version of each flagged package. Repeated advisories across services count as separate alerts. GitHub manages the alert state on the default branch. A release branch push alone leaves that state unchanged.
 
----
+The [resolution log](security/Nexus-Dependency-Triage.csv) maps each previous medium and low finding to the current versions or removal of the dependency. Identical rows from repeated dependency paths are consolidated. Counts cover dependencies in the two lockfiles. Container operating system packages, deployment configuration and production service exposure require separate assessment.
 
-## Two of these are now launch-blocking, not "pilot-acceptable"
+## Migration decisions
 
-This table was written for a pilot. Production with live customer data on
-Monday December 14, 2026 changes two of the justifications:
+- Fastify 5.12.10 and matching plugins replace Fastify 4. Request validation and tenant checks remain enabled. Verify the trusted proxy settings for the deployment using the [edge controls](security/EDGE-CONTROLS.md).
+- Zod 4.6.7 addresses [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5). The PATCH compatibility tests cover omission of fields with defaults. Existing request limits remain in force.
+- Both PDF services use Puppeteer 26.2.0 with system Chromium, removing the dependency on `extract-zip`. Service and web images use Node 24.
+- Reporting directly references the official SheetJS 0.20.3 tarball with SHA-512 integrity in the lockfile. The registry release 0.18.5 remains unsuitable.
+- The storage client uses a patched `query-string@7.1.3` to read the default export of `decode-uri-component@0.5.1`. Recheck encoded object names when updating MinIO and remove the patch once its parser handles the new export.
+- The MinIO patch adapts both its CommonJS and ESM notification readers to the streaming parser in `stream-json` 3.9.0. Check split UTF-8 records and heartbeat messages before removing it.
+- PostHog and Sentry updates removed obsolete OpenTelemetry dependency chains. The data service no longer declares the unused `csv-parse` package.
+- Next.js stays at 15.5.31. Vitest 4.1.12 uses projects in `vitest.config.ts` with Vite 6.4.6. The projects include contract checks, domain tests, ticketing and the reporting integration suite.
 
-* **Next.js ×5 (high)** — the exit plan says "scheduled Next 14→15 migration
-  before commercial launch". That date is now. The mitigations still hold (App
-  Router only, every backend verifies the JWT independently, Caddy on a single
-  origin), but the SSRF and DoS advisories are unpatched in the version we ship.
-* **Fastify content-type validation bypass (high)** — the exit plan says
-  "scheduled fastify 4→5 migration before commercial launch". Partly compensated
-  centrally now: `registerBodyGuards` in `@nexus/service-utils` rejects
-  form-encoded bodies on mutating routes (415) and rejects bodies carrying
-  `__proto__`/`constructor`/`prototype` keys (400) before any handler or zod
-  schema sees them. That covers the confusion class this advisory enables, but
-  it is a mitigation, not the patch.
+## API coverage
 
-Neither upgrade fits in the launch window (Next 15 and Fastify 5 are breaking
-majors across apps/web and ~37 services). They are listed here so the risk is
-recorded against the launch rather than inherited silently from a pilot.
+The historical [Deals v1 document](openapi/deals.v1.yaml) records how its retired operations map to current services. Use the [CRM deals](openapi/crm-deals.v1.yaml) and [Finance quotes](openapi/finance-quotes.v1.yaml) contracts for active routes. The API contract tests compare the documented operations with the routes the services register. Run them with `pnpm --dir packages/api-contract test` and run `node scripts/check-openapi-diff.mjs origin/main` for backward compatibility.
 
-Row-level security, audit immutability, central route authorization and the
-body guards are **not** exceptions and are not listed above: they are fixed in
-this repo. See `docs/security/TENANT-ISOLATION.md` for the one part that still
-needs a coordinated deploy step (forcing RLS).
+## Rechecking
+
+Install with `pnpm install --frozen-lockfile` under Node 24 and the repository's pinned pnpm. Run the following against a directory containing copies of both lockfiles in their original relative locations, once with and once without `--include-dev-deps`.
+
+```sh
+pnpm audit
+trivy fs --scanners vuln --include-dev-deps --exit-code 1 "$LOCKFILE_DIRECTORY"
+```
+
+Refresh the open Dependabot list after the change reaches the default branch. Investigate every remaining or newly reported finding before release. Rebuild and scan deployable images separately.

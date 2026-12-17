@@ -36,8 +36,7 @@ const INVITE_TTL_DAYS = 14;
  * INTERNAL (`/api/v1/internal/...`) endpoints using `x-service-token` +
  * `x-tenant-id`. Every read is scoped by BOTH tenantId and accountId (taken from
  * the verified session, never from the client) so a portal user can never see
- * another account's data. Reads are fail-open (empty list on any non-2xx) so a
- * downstream outage degrades gracefully rather than 500-ing the portal.
+ * another account's data. Record outages must not masquerade as empty accounts.
  */
 function financeBase(): string {
   return process.env.FINANCE_SERVICE_URL ?? 'http://localhost:3002';
@@ -54,26 +53,13 @@ function serviceHeaders(tenantId: string): Record<string, string> {
 }
 
 async function proxyList(url: string, tenantId: string): Promise<unknown[]> {
-  try {
-    const res = await fetch(url, { headers: serviceHeaders(tenantId) });
-    if (!res.ok) {
-      // eslint-disable-next-line no-console
-      console.warn(`[portal-service] proxy read ${url} → HTTP ${res.status}`);
-      return [];
-    }
-    const body = (await res.json().catch(() => null)) as { data?: unknown } | null;
-    const data = body?.data;
-    if (Array.isArray(data)) return data;
-    // finance list endpoints may wrap as { data: { data: [], total } }
-    if (data && typeof data === 'object' && Array.isArray((data as { data?: unknown }).data)) {
-      return (data as { data: unknown[] }).data;
-    }
-    return [];
-  } catch (err) {
-    // eslint-disable-next-line no-console
-    console.warn(`[portal-service] proxy read ${url} errored:`, (err as Error)?.message);
-    return [];
-  }
+  const res = await fetch(url, { headers: serviceHeaders(tenantId), signal: AbortSignal.timeout(8000) });
+  if (!res.ok) throw new Error('Portal records are temporarily unavailable.');
+  const body = await res.json() as { data?: unknown };
+  if (Array.isArray(body.data)) return body.data;
+  const nested = (body.data as { data?: unknown } | null)?.data;
+  if (Array.isArray(nested)) return nested;
+  throw new Error('Portal records did not include a list.');
 }
 
 export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: PortalPrisma) {
@@ -125,7 +111,7 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
         if (disabled) {
           return users.update({
             where: { ...identity, id: disabled.id, status: 'DISABLED' },
-            data: { status: 'ACTIVE', isActive: true, passwordHash: hashPassword(input.password),
+            data: { status: 'ACTIVE', isActive: true, acceptedAt: new Date(), passwordHash: hashPassword(input.password),
               inviteToken: null, inviteExpiresAt: null },
             select: PORTAL_USER_SAFE_SELECT,
           });
@@ -150,7 +136,7 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
     /**
      * Invite an external portal user. Creates the PortalUser as status=INVITED
      * with a single-use invite token and NO password (passwordHash stays null,
-     * so login is impossible until accepted + a credential is set out-of-band).
+     * so login is impossible until the customer accepts and sets a password).
      * Returns the safe row plus the raw inviteToken so the caller can hand it to
      * the invited party (email delivery is out of scope — documented hook).
      */
@@ -161,12 +147,19 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
     ) {
       const inviteToken = randomBytes(24).toString('hex');
       const inviteExpiresAt = new Date(Date.now() + INVITE_TTL_DAYS * 24 * 60 * 60 * 1000);
+      const identity = { tenantId, accountId: input.accountId, contactId: input.contactId ?? null, email: input.email.toLowerCase().trim() };
+      const reusable = await users.findFirst({ where: { ...identity, status: { in: ['DISABLED', 'INVITED'] } }, select: { id: true } });
+      if (reusable) {
+        const user = await users.update({
+          where: { id: reusable.id, ...identity, status: { in: ['DISABLED', 'INVITED'] } },
+          data: { status: 'INVITED', isActive: true, passwordHash: null, acceptedAt: null, inviteToken, inviteExpiresAt, invitedBy },
+          select: PORTAL_USER_SAFE_SELECT,
+        });
+        return { ...user, inviteToken };
+      }
       const user = await users.create({
         data: {
-          tenantId,
-          accountId: input.accountId,
-          contactId: input.contactId ?? null,
-          email: input.email.toLowerCase().trim(),
+          ...identity,
           name: input.name ?? null,
           portalRole: input.portalRole ?? 'customer',
           status: 'INVITED',
@@ -178,18 +171,12 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
         },
         select: PORTAL_USER_SAFE_SELECT,
       });
-      // Return the raw token exactly once. NOTE (documented hook): wiring this to
-      // an email/credential-setup flow is intentionally out of scope here.
+      // Return the raw token once for secure delivery to the customer.
       return { ...user, inviteToken };
     },
 
-    /**
-     * Accept an invitation by its token. Marks the user ACTIVE and clears the
-     * token. Does NOT set a password — the actual credential flow is a
-     * documented hook (see PortalUser in schema); until a credential is set the
-     * accepted user still cannot log in.
-     */
-    async acceptInvite(inviteToken: string) {
+    // Consume the invitation and activate the customer's own credential atomically.
+    async acceptInvite(inviteToken: string, password: string) {
       // The invitee is not authenticated and the token is the whole credential, so
       // the row is read through the invite pin (one transaction, read-only), then
       // the status change runs under the tenant that row names. It deliberately
@@ -207,8 +194,8 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
         // link must not both succeed, and the second must not resurrect a token
         // somebody else already cleared.
         const updated = await users.updateMany({
-          where: { id: user.id, tenantId: user.tenantId, inviteToken },
-          data: { status: 'ACTIVE', acceptedAt: new Date(), inviteToken: null, inviteExpiresAt: null },
+          where: { id: user.id, tenantId: user.tenantId, inviteToken, status: 'INVITED', isActive: true, inviteExpiresAt: { gt: new Date() } },
+          data: { status: 'ACTIVE', passwordHash: hashPassword(password), acceptedAt: new Date(), inviteToken: null, inviteExpiresAt: null },
         });
         if (updated.count === 0) {
           return { ok: false as const, code: 'NOT_FOUND' as const, message: 'Invite not found' };
@@ -273,7 +260,7 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
       await runInTenantScope({ tenantId: user.tenantId, userId: user.id }, () =>
         users.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } })
       );
-      const { token, expiresAt } = signPortalSession({ sub: user.id, tid: user.tenantId, acc: user.accountId });
+      const { token, expiresAt } = signPortalSession({ sub: user.id, tid: user.tenantId, acc: user.accountId, activation: user.acceptedAt?.getTime() });
       return {
         ok: true as const,
         data: {
@@ -286,13 +273,13 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
 
     async me(session: PortalSession) {
       const user = await users.findFirst({
-        where: { id: session.sub, tenantId: session.tid },
+        where: { id: session.sub, tenantId: session.tid, accountId: session.acc, status: 'ACTIVE', isActive: true, acceptedAt: session.activation ? new Date(session.activation) : null },
         select: { id: true, email: true, name: true, accountId: true, contactId: true, portalRole: true, status: true, tenantId: true },
       });
       return user;
     },
 
-    // ── Account-scoped read surfaces (proxied, fail-open) ────────────────────
+    // ── Account-scoped read surfaces (proxied) ────────────────────
     async listQuotes(session: PortalSession) {
       const rows = await proxyList(`${financeBase()}/api/v1/internal/accounts/${session.acc}/quotes`, session.tid);
       return narrowBySharesIfAny(session, 'quote', rows);

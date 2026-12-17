@@ -4,7 +4,16 @@ import { PrismaClient } from '../../../../node_modules/.prisma/finance-client/in
 import type { FinancePrisma } from '../prisma.js';
 import { createSchedule, processOrderMilestones, readSchedule, runDueMilestones } from '../services/payment-schedules.service.js';
 import { coTermSubscription, generateRenewal, saveRenewalTerms } from '../services/renewal-quotes.service.js';
+import { createInvoicesService } from '../services/invoices.service.js';
 import { sweepWorkspace } from '../workers/settlement.worker.js';
+
+vi.mock('@nexus/service-utils', async load => ({
+  ...await load<typeof import('@nexus/service-utils')>(),
+  callInternalService: async (input: { method?: string; path: string }) => {
+    if (input.path.includes('/internal/accounts/')) return { data: { creditLimit: null } };
+    return input.method === 'POST' ? { data: { id: 'approval-1' } } : { data: { data: [] } };
+  },
+}));
 
 const url = process.env.COMMERCIAL_TEST_FINANCE_URL ?? process.env.FINANCE_TEST_DATABASE_URL;
 function isolatedDb() {
@@ -26,7 +35,7 @@ async function cleanup(raw: PrismaClient, tenantId: string) {
       raw.quoteRevision.deleteMany({ where }), raw.quote.deleteMany({ where }),
       raw.subscription.deleteMany({ where }), raw.product.deleteMany({ where }),
       raw.contract.deleteMany({ where }), raw.documentSequence.deleteMany({ where }),
-      raw.accountCreditProfile.deleteMany({ where }),
+      raw.creditHoldRecord.deleteMany({ where }), raw.accountCreditProfile.deleteMany({ where }),
     ]);
   } finally { await raw.$disconnect(); }
 }
@@ -55,12 +64,28 @@ describe.skipIf(!url)('Schedules and renewals on isolated PostgreSQL', () => {
       const where = { tenantId, orderId: order.id };
       await fire('ON_ACCEPTANCE');
       expect(await raw.invoice.count({ where })).toBe(1);
+      const first = await raw.invoice.findFirstOrThrow({ where });
+      await raw.accountCreditProfile.updateMany({ where: { tenantId }, data: { creditLimit: '80' } });
+      await expect(createInvoicesService(db, {} as never).sendInvoice(tenantId, first.id, ownerId))
+        .rejects.toMatchObject({ code: 'CREDIT_HOLD' });
+      const hold = await raw.creditHoldRecord.findFirstOrThrow({ where: { tenantId } });
+      expect(hold.exposureSnapshot).toMatchObject({ projectedExposure: '110.01', pendingOrdersBalance: '77.01' });
+      await raw.accountCreditProfile.updateMany({ where: { tenantId }, data: { holdStatus: 'ACTIVE', creditLimit: '111' } });
       await fire('ON_DELIVERY');
       await fire('ON_DELIVERY');
       await runDueMilestones(db, tenantId, order.id, ownerId, new Date('2027-01-30'));
       expect(await raw.invoice.count({ where })).toBe(2);
       const tick = () => runDueMilestones(db, tenantId, order.id, ownerId, new Date('2027-01-31'));
+      const pending = await readSchedule(db, tenantId, 'order', order.id);
+      expect(pending?.milestones.filter(row => !row.invoiceId)).toHaveLength(1);
       await Promise.all([tick(), tick()]);
+      // A delayed worker already read this snapshot before either transaction committed.
+      // Only the first read is stale. Credit, invoicing and the final read use PostgreSQL.
+      const read = vi.spyOn(raw.paymentSchedule, 'findFirst').mockResolvedValueOnce(pending);
+      try { await tick(); } finally { read.mockRestore(); }
+      expect(await raw.creditHoldRecord.count({ where: { tenantId } })).toBe(1);
+      expect(await raw.accountCreditProfile.findFirstOrThrow({ where: { tenantId } }))
+        .toMatchObject({ holdStatus: 'ACTIVE' });
       const totals = await raw.invoice.aggregate({ where, _count: true,
         _sum: { total: true, subtotal: true, discountAmount: true, taxAmount: true } });
       expect(totals._count).toBe(3);
@@ -89,6 +114,11 @@ describe.skipIf(!url)('Schedules and renewals on isolated PostgreSQL', () => {
       expect(added.subscription.endDate).toEqual(endDate);
       const upgrade = await coTermSubscription(db, tenantId, ownerId, contract.id, { ...input, quantity: 2 });
       expect(upgrade.charge).toBe('184.00');
+      const extra = await raw.product.create({ data: { tenantId, sku: 'M', name: 'Monthly', listPrice: '100' } });
+      const monthly = await coTermSubscription(db, tenantId, ownerId, contract.id, {
+        ...input, productId: extra.id, unitPrice: '100', billingPeriod: 'MONTHLY',
+      });
+      expect(monthly.charge).toBe('600.00');
       const terms = { dealId, autoRenew: true, annualUpliftPct: '5.00', renewalNoticeDays: 30 };
       vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ success: true, data: { id: dealId, tenantId, accountId: 'wrong' } }))
         .mockResolvedValueOnce(Response.json({ success: true, data: { id: dealId, tenantId, accountId } })));
@@ -101,8 +131,8 @@ describe.skipIf(!url)('Schedules and renewals on isolated PostgreSQL', () => {
       expect(logger.warn).not.toHaveBeenCalled();
       const renewal = await generateRenewal(db, tenantId, ownerId, contract.id, due);
       expect(renewal.status).toBe('DRAFT');
-      expect(renewal.lineItems).toMatchObject([{ productName: contract.name, total: '1816.50' }]);
-      expect(renewal.total.toFixed(2)).toBe('1816.50');
+      expect(renewal.lineItems).toMatchObject([{ productName: contract.name, total: '3076.50' }]);
+      expect(renewal.total.toFixed(2)).toBe('3076.50');
       expect(await raw.quote.count({ where: { tenantId } })).toBe(1);
       expect(await raw.outboxMessage.count({ where: { tenantId, eventType: 'contract.renewing' } })).toBe(1);
     } finally {

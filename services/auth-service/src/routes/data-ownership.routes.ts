@@ -1,15 +1,8 @@
+import { adminJobs, isAdmin, transferRequest } from '../lib/crm-admin-jobs.js';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import type { NexusProducer } from '@nexus/kafka';
 import type { AuthPrisma } from '../prisma.js';
-
-function isAdmin(jwt: JwtPayload): boolean {
-  // The seeded super-admin role is `SUPER_ADMIN` (see seed-demo.mjs); the old
-  // check only accepted `admin`/`ADMIN`, so it denied the super admin on the
-  // governance routes. Accept any admin/super-admin role, case-insensitively.
-  const roles = (jwt.roles ?? []).map((r) => r.toLowerCase());
-  return roles.some((r) => r === 'admin' || r === 'super_admin' || r === 'superadmin');
-}
 
 export async function registerDataOwnershipRoutes(
   app: FastifyInstance,
@@ -17,46 +10,51 @@ export async function registerDataOwnershipRoutes(
   producer: NexusProducer
 ): Promise<void> {
   await app.register(async (r) => {
+    const jobs = adminJobs(prisma);
     r.post('/data-ownership/transfer', async (req, reply) => {
-      const jwt = (req as any).user as JwtPayload;
-      if (!isAdmin(jwt)) return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Forbidden', requestId: req.id } });
-      const { fromUserId, toUserId, modules } = req.body as { fromUserId?: string; toUserId?: string; modules?: string[] };
-      if (!fromUserId || !toUserId) {
-        return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'fromUserId and toUserId required', requestId: req.id } });
-      }
-      const [fromUser, toUser] = await Promise.all([
-        (prisma as any).user.findFirst({ where: { id: fromUserId, tenantId: jwt.tenantId } }),
-        (prisma as any).user.findFirst({ where: { id: toUserId, tenantId: jwt.tenantId } }),
-      ]);
-      if (!fromUser || !toUser) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'User not found in tenant', requestId: req.id } });
-
-      await (prisma as any).auditLog.create({
-        data: {
-          tenantId: jwt.tenantId,
-          userId: jwt.sub,
-          action: 'DATA_TRANSFER',
-          resource: 'user',
-          resourceId: fromUserId,
-          newValue: { toUserId, modules },
-        },
-      });
-
+      const jwt = req.user as JwtPayload;
+      if (!isAdmin(jwt)) return reply.code(403).send({ success: false, error: 'Administrator required' });
+      const input = transferRequest.safeParse(req.body);
+      if (!input.success) return reply.code(400).send({ success: false, error: 'Choose different users and valid CRM modules' });
+      const data = await jobs.start(jwt, input.data);
       await producer.publish('data.ownership.transfer', {
-        type: 'data.ownership.transfer',
-        tenantId: jwt.tenantId,
-        fromUserId,
-        toUserId,
-        modules: (modules ?? []).includes('all')
-          ? ['contacts', 'deals', 'leads', 'activities', 'notes', 'accounts']
-          : modules ?? [],
-        requestedBy: jwt.sub,
-        requestedAt: new Date().toISOString(),
-      });
+        type: 'data.ownership.transfer', tenantId: jwt.tenantId,
+        payload: { jobId: data.id, requestedBy: jwt.sub, modules: input.data.modules, status: data.status },
+      }).catch(() => req.log.warn({ jobId: data.id }, 'Transfer metric unavailable'));
+      return reply.code(201).send({ success: true, data });
+    });
 
-      return reply.send({
-        success: true,
-        message: `Transfer initiated from ${fromUser.firstName} to ${toUser.firstName}. Records will be reassigned within 60 seconds.`,
+    r.get('/data-ownership/users', async (req, reply) => {
+      const jwt = req.user as JwtPayload;
+      if (!isAdmin(jwt)) return reply.code(403).send({ success: false, error: 'Administrator required' });
+      const data = await prisma.user.findMany({
+        where: { tenantId: jwt.tenantId },
+        select: { id: true, firstName: true, lastName: true, isActive: true },
+        orderBy: { id: 'asc' },
       });
+      return reply.header('cache-control', 'private, no-store').send({ success: true, data });
+    });
+
+    r.get('/data-ownership/jobs', async (req, reply) => {
+      const jwt = req.user as JwtPayload;
+      if (!isAdmin(jwt)) return reply.code(403).send({ success: false, error: 'Administrator required' });
+      return reply.header('cache-control', 'no-store').send({ success: true, data: await jobs.list(jwt.tenantId) });
+    });
+
+    r.post('/data-ownership/jobs/:id/retry', async (req, reply) => {
+      const jwt = req.user as JwtPayload;
+      if (!isAdmin(jwt)) return reply.code(403).send({ success: false, error: 'Administrator required' });
+      const data = await jobs.retry(jwt, (req.params as { id: string }).id);
+      if (!data) return reply.code(409).send({ success: false, error: 'No failed job to retry' });
+      return reply.send({ success: true, data });
+    });
+
+    r.get('/data-ownership/jobs/:id/result', async (req, reply) => {
+      const jwt = req.user as JwtPayload;
+      if (!isAdmin(jwt)) return reply.code(403).send({ success: false, error: 'Administrator required' });
+      const data = await jobs.download(jwt, (req.params as { id: string }).id);
+      if (!data) return reply.code(404).send({ success: false, error: 'Export expired or unavailable' });
+      return reply.header('cache-control', 'private, no-store').send({ success: true, data });
     });
 
     // Deprecated: use POST /gdpr/erasure instead (canonical endpoint with DB record + audit trail)

@@ -26,7 +26,7 @@ import { createRecycleService } from '../services/recycle.service.js';
 const CreateRecycleItemSchema = z.object({
   module: z.string().min(1),
   recordId: z.string().min(1),
-  recordSnapshot: z.record(z.unknown()),
+  recordSnapshot: z.record(z.string(), z.unknown()),
   deletedBy: z.string().min(1),
 });
 

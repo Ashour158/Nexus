@@ -29,7 +29,7 @@ const ITEMS: ChecklistItem[] = [
 ];
 
 export function OnboardingChecklist() {
-  const { data: state, isLoading } = useOnboarding();
+  const { data: state, isLoading, refetch } = useOnboarding();
   const [collapsed, setCollapsed] = useState(false);
   const [dismissed, setDismissed] = useState(false);
 
@@ -38,7 +38,21 @@ export function OnboardingChecklist() {
   const progress = Math.round((completedCount / ITEMS.length) * 100);
 
   // Hide while loading, once onboarding is complete server-side, or if dismissed.
-  if (isLoading || dismissed || state?.completed) return null;
+  if (isLoading || dismissed || !state) return null;
+  if (state.personal && !state.personal.activatedAt) {
+    const label = state.personal.role.includes('MANAGER') ? 'Complete a team coaching follow-up'
+      : state.personal.role.includes('SUPPORT') ? 'Complete a customer check-in' : 'Complete your first follow-up';
+    return <section className="mb-5 flex flex-wrap items-center gap-4 rounded-lg border border-outline-variant bg-surface p-4">
+      <div className="flex-1"><h2 className="text-sm font-semibold">{label}</h2>
+        <p className="text-xs text-on-surface-variant">{state.personal.available
+          ? 'Open Activities, choose a task assigned to you and mark it complete.'
+          : 'We could not verify your activities. Check your access and try again.'}</p></div>
+      <Link className="text-sm font-medium text-primary" href="/activities">Open activities</Link>
+      <button type="button" className="text-sm" onClick={() => void refetch()}>Check progress</button>
+      <button type="button" aria-label="Dismiss checklist" onClick={() => setDismissed(true)}><X size={16} /></button>
+    </section>;
+  }
+  if (state.completed || state.canManage === false) return null;
 
   return (
     <div className="mb-6 overflow-hidden rounded-xl border border-primary/40 bg-surface shadow-sm">

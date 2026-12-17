@@ -112,6 +112,7 @@ export interface PinnedLoginCandidate {
   email: string;
   name: string | null;
   passwordHash: string | null;
+  acceptedAt: Date | null;
   status: string;
   isActive: boolean;
 }
@@ -136,7 +137,7 @@ export function findPortalLoginCandidates(
         accountId: true,
         email: true,
         name: true,
-        passwordHash: true,
+        passwordHash: true, acceptedAt: true,
         status: true,
         isActive: true,
       },

@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { MessageSquare, Phone, Search } from 'lucide-react';
+import { ArrowLeft, MessageSquare, Phone, Search } from 'lucide-react';
 import type { Contact } from '@nexus/shared-types';
 import { WhatsAppComposer } from '@/components/finance/WhatsAppComposer';
 import { useAuthStore } from '@/stores/auth.store';
@@ -93,7 +93,7 @@ export default function WhatsAppInboxPage(): JSX.Element {
 
   return (
     <div className="flex h-[calc(100vh-4rem)] overflow-hidden rounded-xl border border-outline-variant bg-surface">
-      <div className="flex w-80 flex-col border-e border-outline-variant">
+      <div className={`w-full flex-col border-e border-outline-variant md:w-64 xl:w-80 ${selectedContactId ? "hidden md:flex" : "flex"}`}>
         <div className="border-b border-outline-variant p-4">
           <h1 className="flex items-center gap-2 text-lg font-semibold">
             <MessageSquare className="h-5 w-5 text-success" />
@@ -143,7 +143,7 @@ export default function WhatsAppInboxPage(): JSX.Element {
         </div>
       </div>
 
-      <div className="flex flex-1 flex-col">
+      <div className={`min-w-0 flex-1 flex-col ${selectedContactId ? "flex" : "hidden md:flex"}`}>
         {!selectedContactId ? (
           <div className="flex flex-1 items-center justify-center text-on-surface-variant">
             <div className="text-center">
@@ -153,7 +153,8 @@ export default function WhatsAppInboxPage(): JSX.Element {
           </div>
         ) : (
           <>
-            <div className="flex items-center gap-3 border-b border-outline-variant bg-surface px-5 py-3">
+            <div className="flex items-center gap-3 border-b border-outline-variant bg-surface px-3 py-3">
+              <button type="button" className="p-2 md:hidden" aria-label="All conversations" onClick={() => setSelectedContactId(null)}><ArrowLeft className="h-4 w-4 rtl:rotate-180" /></button>
               <div className="flex h-9 w-9 items-center justify-center rounded-full bg-success-container text-sm font-semibold text-success">
                 {selected ? contactDisplayName(selected)[0]?.toUpperCase() : '?'}
               </div>

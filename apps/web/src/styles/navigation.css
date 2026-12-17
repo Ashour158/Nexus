@@ -1,0 +1,238 @@
+/* One fixed rail on desktop. Logical edges keep the content flush in English and Arabic. */
+.crm-shell {
+  --rail: 184px;
+  --rail-text: #e5efeb;
+  --rail-icon: #bdcfc8;
+  --rail-highlight: color-mix(in srgb, var(--nav-active) 13%, transparent);
+}
+.crm-content { padding-inline-start: var(--rail); }
+.crm-nav {
+  position: fixed;
+  inset-block: 0;
+  inset-inline-start: 0;
+  z-index: 35;
+  width: var(--rail);
+  display: flex;
+  flex-direction: column;
+  padding-inline: 10px;
+  background: var(--nav-bg);
+  color: var(--rail-text);
+  font-size: 13.5px;
+  font-weight: 450;
+  line-height: 1.4;
+}
+.crm-nav :where(a, button):focus-visible { outline: 2px solid var(--nav-active); outline-offset: -2px; }
+.rail-brand, .rail-brand a, .rail-link, .rail-actions, .rail-profile, .rail-option, .rail-preferences {
+  display: flex;
+  align-items: center;
+}
+.rail-brand {
+  justify-content: space-between;
+  flex: none;
+  padding: 17px 4px 15px;
+  padding-inline-start: 8px;
+}
+.rail-brand a {
+  gap: 7px;
+  color: white;
+  font: 800 22px/1 var(--font-heading), var(--font-family), sans-serif;
+  letter-spacing: -.05em;
+}
+.rail-brand .nexus-mark { width: 24px; height: 24px; color: var(--nav-active); }
+.rail-toggle { align-items: center; justify-content: center; color: var(--rail-icon); border-radius: 5px; width: 28px; height: 28px; }
+[dir=rtl] .rail-toggle svg { transform: scaleX(-1); }
+.rail-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  flex: 1;
+  padding-block: 0 8px;
+  scrollbar-color: #ffffff40 transparent;
+}
+.rail-list h2 {
+  font-size: 11px;
+  letter-spacing: .085em;
+  text-transform: uppercase;
+  font-weight: 550;
+  color: #a6bdb5;
+  padding: 15px 10px 6px;
+}
+[dir=rtl] .rail-list h2 { letter-spacing: normal; font-size: 12px; }
+.rail-link {
+  flex-shrink: 0;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  color: var(--rail-text);
+  text-align: start;
+  transition: background-color .12s;
+}
+.rail-link + .rail-link { margin-top: 2px; }
+.rail-link svg { flex-shrink: 0; stroke-width: 1.75; color: var(--rail-icon); }
+.crm-nav :is(.rail-link,.rail-toggle,.rail-profile):hover { background: #ffffff12; }
+.crm-nav .rail-link:is([aria-current=page],[data-active=true]) {
+  background: var(--rail-highlight);
+  color: var(--nav-active);
+  font-weight: 600;
+}
+.rail-link:is([aria-current=page],[data-active=true]) svg { color: inherit; }
+.rail-search {
+  gap: 6px;
+  padding-inline: 8px;
+  margin-bottom: 10px;
+  font-size: 12.5px;
+  font-weight: 400;
+  white-space: nowrap;
+  color: #f2f6f4;
+  border: 1px solid #ffffff23;
+  background: #ffffff0d;
+}
+.rail-search kbd {
+  margin-inline-start: auto;
+  font: 11px/1.4 var(--font-family), sans-serif;
+  background: #ffffff0d;
+  border: 1px solid #ffffff18;
+  color: #d2dfda;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.rail-actions { padding-block: 7px; flex: none; gap: 2px; }
+.rail-actions .rail-link { width: auto; flex: 1; padding-inline-end: 3px; }
+.rail-actions :is(.rail-notifications,.rail-quick) { color: var(--text-primary); }
+.rail-actions :is(.rail-notifications,.rail-quick) > div > button {
+  display: grid;
+  place-items: center;
+  width: 31px;
+  height: 32px;
+  padding: 0;
+  color: var(--rail-text);
+  background: transparent;
+}
+.rail-actions .rail-quick > div > button { background: #ffffff12; }
+.rail-actions :is(.rail-notifications,.rail-quick) > div > button:hover { background: #ffffff24; }
+.rail-actions .rail-notifications > div > button svg { color: var(--rail-icon); width: 18px; height: 18px; }
+/* These menus now open upward from the bottom of the rail. */
+.rail-actions :is(.rail-notifications,.rail-quick) > div > .absolute {
+  position: fixed;
+  inset: auto;
+  inset-inline-start: 9px;
+  bottom: 116px;
+  max-width: calc(100vw - 18px);
+  max-height: calc(100dvh - 128px);
+  overflow: auto;
+}
+.rail-actions .rail-notifications > div > .absolute { width: 24rem; }
+.rail-actions .rail-quick > div > .absolute { width: 12rem; }
+.rail-account { position: relative; }
+.crm-nav .rail-profile {
+  gap: 10px;
+  width: 100%;
+  padding: 13px 6px;
+  border-top: 1px solid #ffffff22;
+  line-height: 1.4;
+  font-weight: 550;
+}
+.rail-role { color: #aec5bc; font-size: 11.5px; font-weight: 400; text-transform: capitalize; }
+.rail-popover {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  inset-inline-start: 0;
+  width: min(260px, calc(100vw - 24px));
+  max-height: calc(100dvh - 76px);
+  overflow-y: auto;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  box-shadow: 0 6px 24px #091f1a22;
+  z-index: 5;
+}
+.rail-option { width: 100%; min-height: 38px; padding: 7px 12px; gap: 9px; text-align: start; }
+.rail-option:hover { background: var(--bg-secondary); }
+.rail-preferences { padding: 6px 10px; gap: 6px; }
+.rail-preferences > div:first-child { margin-inline-end: auto; }
+.crm-nav :is(.rail-popover,.rail-notifications,.rail-quick,[role=dialog]) :focus-visible { outline-color: var(--accent); }
+.crm-shell .rail-search-dialog { max-width: 35rem; padding: 0; border-radius: 11px; }
+.crm-shell .rail-directory { max-width: 54rem; padding: 20px; border-radius: 11px; }
+.rail-modules { columns: 3 200px; column-gap: 20px; }
+.rail-modules section { break-inside: avoid; padding-bottom: 15px; }
+.rail-modules h3 { color: var(--text-secondary); font-size: 12px; font-weight: 600; padding: 4px 8px; }
+.rail-modules a {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+  padding: 6px 8px;
+  font-size: 13.5px;
+  border-radius: 5px;
+}
+.rail-modules a svg { color: var(--text-secondary); flex-shrink: 0; }
+.rail-modules a:hover { background: var(--bg-secondary); }
+.rail-modules a[aria-current=page] { background: var(--accent-light); color: var(--accent); }
+.rail-modules small { color: var(--text-secondary); }
+.rail-mobile { display: none; }
+@media (min-width: 768px) and (max-width: 930px) {
+  .crm-shell { --rail: 162px; }
+  .crm-nav { padding-inline: 7px; }
+  .rail-search kbd { display: none; }
+  .rail-actions .rail-link { padding-inline-start: 6px; gap: 6px; font-size: 13px; }
+}
+@media (min-width: 768px) {
+  .crm-shell[data-collapsed=true] { --rail: 55px; }
+  .crm-shell[data-collapsed=true] .crm-nav { padding-inline: 7px; }
+  .crm-shell[data-collapsed=true] .rail-label { display: none; }
+  .crm-shell[data-collapsed=true] .rail-brand { flex-direction: column; gap: 9px; padding: 14px 0 8px; }
+  .crm-shell[data-collapsed=true] .rail-list h2 { height: 1px; overflow: hidden; margin: 8px 4px; padding: 0; background: #ffffff22; }
+  .crm-shell[data-collapsed=true] :is(.rail-link,.rail-profile) { padding-inline: 0; justify-content: center; }
+  .crm-shell[data-collapsed=true] .rail-actions { flex-direction: column; }
+  .crm-shell[data-collapsed=true] .rail-actions .rail-link { width: 100%; }
+  .crm-shell[data-collapsed=true] .rail-actions :is(.rail-notifications,.rail-quick) > div > .absolute {
+    inset-inline-start: calc(var(--rail) + 6px);
+    bottom: 12px;
+    max-height: calc(100dvh - 24px);
+  }
+}
+@media (max-width: 767px) {
+  .crm-shell { --rail: 0px; }
+  .crm-nav { width: min(84vw, 272px); z-index: 45; padding-bottom: env(safe-area-inset-bottom); }
+  .crm-nav[data-open=false] { display: none; }
+  .rail-cover { position: fixed; inset: 0; z-index: 44; background: #0a1c1a66; }
+  .rail-brand { padding-block: 7px; }
+  .rail-mobile {
+    position: fixed;
+    inset-inline: 0;
+    bottom: 0;
+    z-index: 20;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0,1fr));
+    border-top: 1px solid var(--border-color);
+    background: var(--bg-primary);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .rail-mobile :is(button,a) {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 5px 1px;
+    min-height: 61px;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+  }
+  .rail-mobile [aria-current=page] { color: var(--accent); font-weight: 600; box-shadow: inset 0 2px currentColor; }
+  .rail-actions :is(.rail-notifications,.rail-quick) > div > button { width: 44px; height: 44px; }
+  .rail-toggle { width: 44px; height: 44px; }
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .rail-link, .rail-option, .rail-modules a, .rail-recent button { min-height: 44px; }
+}
+@media (max-height: 440px) {
+  .rail-brand { padding-block: 2px; }
+  .rail-actions { padding-block: 1px; }
+  .rail-search { margin-bottom: 2px; }
+  .crm-nav .rail-profile { padding-block: 5px; }
+}

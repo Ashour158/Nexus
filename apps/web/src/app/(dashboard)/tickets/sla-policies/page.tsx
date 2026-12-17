@@ -32,14 +32,9 @@ function formatMins(mins: number): string {
 }
 
 export default function SlaPoliciesPage() {
-  const hasPermission = useAuthStore((s) => s.hasPermission);
-  const isDevPreview =
-    process.env.NODE_ENV === 'development' && process.env.NEXT_PUBLIC_DEV_AUTH_BYPASS !== 'false';
-  const canManage = isDevPreview || hasPermission('tickets:update') || hasPermission('tickets:*');
-  const canDelete = isDevPreview || hasPermission('tickets:delete') || hasPermission('tickets:*');
-
+  const canManage = useAuthStore((s) => s.hasPermission('settings:update'));
   const { confirm, ConfirmDialog } = useConfirm();
-  const policiesQuery = useSlaPolicies();
+  const policiesQuery = useSlaPolicies(canManage);
   const deletePolicy = useDeleteSlaPolicy();
 
   const [editing, setEditing] = useState<SlaPolicy | null>(null);
@@ -51,7 +46,7 @@ export default function SlaPoliciesPage() {
     return (
       <main className="min-h-screen px-4 py-6 sm:px-6 lg:px-8" style={{ backgroundColor: 'var(--bg-secondary)' }}>
         <EmptyState
-          icon="🔒"
+          icon="Lock"
           title="Admins only"
           description="You do not have permission to manage SLA policies."
           cta={{ label: 'Back to tickets', href: '/tickets' }}
@@ -72,7 +67,7 @@ export default function SlaPoliciesPage() {
 
       <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold" style={{ color: 'var(--text-primary)' }}>
+          <h1 className="text-2xl font-semibold" style={{ color: 'var(--text-primary)' }}>
             SLA policies
           </h1>
           <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
@@ -167,7 +162,7 @@ export default function SlaPoliciesPage() {
                 >
                   <Pencil className="h-4 w-4" />
                 </button>
-                {canDelete ? (
+                {canManage ? (
                   <button
                     type="button"
                     onClick={async () => {
@@ -187,7 +182,7 @@ export default function SlaPoliciesPage() {
         ]}
         emptyState={
           <EmptyState
-            icon="⏱️"
+            icon="Timer"
             title="No SLA policies yet"
             description="Create a policy to start enforcing response and resolution targets."
             cta={{
@@ -225,6 +220,9 @@ function SlaPolicyForm({ policy, onClose }: { policy: SlaPolicy | null; onClose:
   const [priority, setPriority] = useState<'' | TicketPriority>(policy?.priority ?? '');
   const [firstResponseMins, setFirstResponseMins] = useState(String(policy?.firstResponseMins ?? 60));
   const [resolutionMins, setResolutionMins] = useState(String(policy?.resolutionMins ?? 480));
+  const [timeZone, setTimeZone] = useState(policy?.timeZone || 'UTC');
+  const [holidays, setHolidays] = useState(policy?.holidays?.join(', ') ?? '');
+  const [workingDays, setWorkingDays] = useState(policy?.workingDays?.join(', ') ?? '');
   const [businessHoursOnly, setBusinessHoursOnly] = useState(policy?.businessHoursOnly ?? false);
   const [isDefault, setIsDefault] = useState(policy?.isDefault ?? false);
   const [active, setActive] = useState(policy?.active ?? true);
@@ -241,6 +239,9 @@ function SlaPolicyForm({ policy, onClose }: { policy: SlaPolicy | null; onClose:
       firstResponseMins: fr,
       resolutionMins: res,
       businessHoursOnly,
+      timeZone: timeZone.trim(),
+      workingDays: workingDays.split(',').map(v => v.trim()).filter(Boolean).map(Number),
+      holidays: holidays.split(',').map(v => v.trim()).filter(Boolean),
       isDefault,
       active,
     };
@@ -334,6 +335,12 @@ function SlaPolicyForm({ policy, onClose }: { policy: SlaPolicy | null; onClose:
             />
             Business hours only
           </label>
+          {businessHoursOnly && <div className="grid gap-2 text-sm">
+            <label>Time zone<input className={fieldClass} style={fieldStyle} required value={timeZone} onChange={e => setTimeZone(e.target.value)} placeholder="Africa/Cairo" /></label>
+            <label>Workdays (Sunday 0 through Saturday 6)<input className={fieldClass} style={fieldStyle} value={workingDays} onChange={e => setWorkingDays(e.target.value)} placeholder="Use service defaults" pattern="[0-6](, *[0-6])*" /></label>
+            <label>Holidays<input className={fieldClass} style={fieldStyle} value={holidays} onChange={e => setHolidays(e.target.value)} placeholder="2027-01-01, 2027-01-07" /></label>
+          </div>}
+          <p className="text-xs">Policy owner {policy?.ownerId ?? 'assigned on save'}. Saving makes you responsible for this policy.</p>
           <label className="inline-flex items-center gap-2 text-sm" style={{ color: 'var(--text-secondary)' }}>
             <input
               type="checkbox"

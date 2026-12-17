@@ -179,15 +179,10 @@ export default function ApprovalsPage() {
   return (
     <CRMModuleShell>
       <CRMPageHeader
-        eyebrow="Governance Queue"
+        eyebrow="Operations"
         icon={ShieldCheck}
-        title="Approval command center"
-        description="Review multi-level approval requests across every module, act on your queue, and govern the routing policies behind them."
-        badges={
-          <span className="rounded-lg bg-surface-container-high px-3 py-2 text-xs font-semibold text-on-surface-variant">
-            Approval engine
-          </span>
-        }
+        title="Approvals"
+        description="Review requests and manage approval rules."
         actions={
           <CRMSegmentedControl
             value={view}

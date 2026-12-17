@@ -1,98 +1,159 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
 import path from 'node:path';
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { serviceApiBase } from '@/lib/server/service-url';
 
-/**
- * Per-tenant first-run onboarding state.
- *
- * Uses the same durable JSON-file-under-`data/` mechanism as the feature-flags
- * and system-settings BFF routes, but keyed per tenant (`data/onboarding/<tenant>.json`).
- * Unlike those routes it is NOT admin-gated: onboarding progress is not sensitive
- * and the dashboard must read it for any authenticated user to decide whether to
- * surface the checklist. Writes require a bearer token (any authenticated user).
- *
- * The tenant is taken from the forwarded `x-tenant-id` header (same convention as
- * the CRM BFF routes), falling back to `default`.
- */
-
-interface OnboardingState {
-  completed: boolean;
-  /** Per-step completion, keyed by wizard step id. */
-  steps: Record<string, boolean>;
-  updatedAt: string;
+// Scope both setup and activation to a verified profile. Client headers never select a workspace.
+async function actor(req: NextRequest) {
+  const authorization = req.headers.get('authorization');
+  if (!authorization?.startsWith('Bearer ')) return null;
+  const base = serviceApiBase(process.env.AUTH_SERVICE_URL, 'http://localhost:3000');
+  const response = await fetch(base + '/profile/me', { headers: { authorization }, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(8000) });
+  if (!response.ok) return null;
+  const { data } = await response.json();
+  if (!data?.id || !/^[a-zA-Z0-9_-]{1,128}$/.test(data.tenantId ?? '') || data.isActive === false) return null;
+  const roles: string[] = (data.userRoles ?? []).map((row: { role: { name: string } }) => row.role.name.toUpperCase());
+  return { tenant: data.tenantId as string, id: data.id as string, authorization,
+    role: roles.slice().sort()[0] ?? 'MEMBER',
+    admin: roles.some(r => ['ADMIN','SUPER_ADMIN','SUPERADMIN'].includes(r)) };
 }
 
-const DEFAULT_STATE: OnboardingState = {
-  completed: false,
-  steps: {},
-  updatedAt: new Date(0).toISOString(),
-};
+type Actor = NonNullable<Awaited<ReturnType<typeof actor>>>;
 
-/** Restrict the tenant id to a safe filename component. */
-function safeTenant(raw: string | null): string {
-  const t = (raw || 'default').toLowerCase();
-  return /^[a-z0-9._-]{1,128}$/.test(t) ? t : 'default';
-}
-
-function stateFile(tenant: string): string {
-  return path.join(process.cwd(), 'data', 'onboarding', `${tenant}.json`);
-}
-
-async function readState(tenant: string): Promise<OnboardingState> {
+async function personal(user: Actor) {
+  const root = path.join(process.cwd(), 'data', 'activation', user.tenant);
+  const key = createHash('sha256').update(user.id).digest('hex');
+  const file = path.join(root, key + '.json');
+  await mkdir(root, { recursive: true });
+  const initial = { role: user.role, firstSeen: new Date().toISOString(), activatedAt: null as string | null };
   try {
-    const raw = await readFile(stateFile(tenant), 'utf8');
-    const parsed = JSON.parse(raw) as Partial<OnboardingState>;
-    return {
-      completed: Boolean(parsed.completed),
-      steps: parsed.steps && typeof parsed.steps === 'object' ? (parsed.steps as Record<string, boolean>) : {},
-      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : DEFAULT_STATE.updatedAt,
-    };
+    await writeFile(file, JSON.stringify(initial), { flag: 'wx' });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+  const progress: typeof initial = JSON.parse(await readFile(file, 'utf8'));
+  let available = true;
+  if (!progress.activatedAt) {
+    const base = serviceApiBase(process.env.CRM_SERVICE_URL, 'http://localhost:3001');
+    const query = new URLSearchParams({ ownerId: user.id, status: 'COMPLETED', limit: '1' });
+    const response = await fetch(base + '/activities?' + query, {
+      headers: { authorization: user.authorization }, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(8000),
+    }).catch(() => null);
+    available = !!response?.ok;
+    const activity = response?.ok ? (await response.json()).data?.data?.[0] : undefined;
+    if (activity?.ownerId === user.id && activity.status === 'COMPLETED') {
+      progress.activatedAt = new Date().toISOString();
+      await writeFile(file, JSON.stringify(progress));
+    }
+  }
+  return { ...progress, available };
+}
+
+async function cohorts(tenant: string) {
+  const root = path.join(process.cwd(), 'data', 'activation', tenant);
+  const results = new Map<string, { role: string; month: string; started: number; activated: number }>();
+  for (const name of await readdir(root).catch(() => [])) {
+    if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+    const { role, firstSeen, activatedAt } = JSON.parse(await readFile(path.join(root, name), 'utf8'));
+    const month = firstSeen.slice(0, 7);
+    const key = month + '/' + role;
+    const row = results.get(key) ?? { role, month, started: 0, activated: 0 };
+    row.started++;
+    if (activatedAt) row.activated++;
+    results.set(key, row);
+  }
+  return [...results.values()];
+}
+
+const steps = z.object({
+  profile: z.boolean(), pipeline: z.boolean(), team: z.boolean(), import: z.boolean(), done: z.boolean(),
+}).partial().strict();
+const progress = z.object({ completed: z.boolean(), steps, updatedAt: z.string().datetime() });
+const result = z.object({
+  success: z.literal(true),
+  data: progress.extend({
+    tenantId: z.string().regex(/^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,127}$/), canManage: z.boolean(), initialized: z.boolean(),
+  }),
+});
+
+function error(status: number, message: string) {
+  return NextResponse.json({ error: message }, { status });
+}
+
+// Legacy files are read only once, for a verified administrator whose workspace
+// has no database state. Never migrate the previous shared fallback file.
+async function legacyProgress(tenant: string) {
+  if (tenant.toLowerCase() === 'default' || !/^[a-z0-9_-][a-z0-9._-]{0,127}$/.test(tenant)) return null;
+  try {
+    const raw = await readFile(path.join(process.cwd(), 'data', 'onboarding', tenant + '.json'), 'utf8');
+    const old = progress.strict().parse(JSON.parse(raw));
+    return { steps: old.steps, completed: old.completed };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+async function proxy(req: NextRequest, patch?: { completed?: boolean; steps?: z.infer<typeof steps> }) {
+  const authorization = req.headers.get('authorization');
+  if (!authorization || !/^Bearer \S+$/i.test(authorization)) return error(401, 'Sign in to access setup.');
+  const tenant = req.headers.get('x-tenant-id');
+  const endpoint = serviceApiBase(process.env.AUTH_SERVICE_URL, 'http://localhost:3000') + '/tenants/me/onboarding';
+  const headers = { authorization, 'Content-Type': 'application/json', ...(tenant ? { 'x-tenant-id': tenant } : {}) };
+  async function send(body?: typeof patch, seed = false) {
+    const response = await fetch(endpoint + (seed ? '?seed=1' : ''), {
+      method: body ? 'PATCH' : 'GET', headers, cache: 'no-store', redirect: 'error',
+      signal: AbortSignal.timeout(8000), body: body ? JSON.stringify(body) : undefined,
+    });
+    if (response.status === 401) return error(401, 'Sign in to access setup.');
+    if (response.status === 403) return error(403, 'You do not have permission to update workspace setup.');
+    if (response.status === 409) return error(409, 'Your workspace changed. Sign in again.');
+    if (!response.ok) return error(response.status >= 400 ? response.status : 502, 'Could not access workspace setup.');
+    const parsed = result.safeParse(await response.json());
+    if (!parsed.success || (tenant && parsed.data.data.tenantId !== tenant)) {
+      return error(502, 'Could not verify workspace progress.');
+    }
+    return parsed.data.data;
+  }
+
+  try {
+    let state = await send(patch);
+    if (state instanceof NextResponse) return state;
+    if (!patch && state.canManage && !state.initialized) {
+      const legacy = await legacyProgress(state.tenantId);
+      if (legacy) {
+        state = await send(legacy, true);
+        if (state instanceof NextResponse) return state;
+      }
+    }
+    const { completed, steps, updatedAt, canManage } = state;
+    if (!canManage) {
+      // Auth allows importers to mark just this step without granting setup access.
+      if (patch && (patch.completed !== undefined || patch.steps?.import !== true ||
+          Object.keys(patch.steps).length !== 1)) {
+        return error(403, 'You do not have permission to update workspace setup.');
+      }
+      const user = await actor(req);
+      if (!user || user.tenant !== state.tenantId) return error(403, 'Could not verify your workspace.');
+      return NextResponse.json({
+        completed: true, steps: {}, updatedAt, canManage, personal: await personal(user),
+      }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+    return NextResponse.json({ completed, steps, updatedAt, canManage, cohorts: await cohorts(state.tenantId) }, { headers: { 'Cache-Control': 'no-store' } });
   } catch {
-    return { ...DEFAULT_STATE, steps: {} };
+    return error(503, 'Could not access workspace setup. Try again.');
   }
 }
 
 export async function GET(req: NextRequest) {
-  const tenant = safeTenant(req.headers.get('x-tenant-id'));
-  const state = await readState(tenant);
-  return NextResponse.json(state, { headers: { 'Cache-Control': 'no-store' } });
+  return proxy(req);
 }
 
 export async function PUT(req: NextRequest) {
-  // Any authenticated request may update onboarding progress.
-  const auth = req.headers.get('authorization') ?? '';
-  if (!auth.startsWith('Bearer ')) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-  const tenant = safeTenant(req.headers.get('x-tenant-id'));
-
-  let body: Record<string, unknown>;
-  try {
-    body = (await req.json()) as Record<string, unknown>;
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-
-  const current = await readState(tenant);
-
-  const stepsPatch =
-    body.steps && typeof body.steps === 'object'
-      ? Object.fromEntries(
-          Object.entries(body.steps as Record<string, unknown>).map(([k, v]) => [k, Boolean(v)])
-        )
-      : {};
-
-  const next: OnboardingState = {
-    completed: typeof body.completed === 'boolean' ? body.completed : current.completed,
-    steps: { ...current.steps, ...stepsPatch },
-    updatedAt: new Date().toISOString(),
-  };
-
-  try {
-    await mkdir(path.dirname(stateFile(tenant)), { recursive: true });
-    await writeFile(stateFile(tenant), JSON.stringify(next, null, 2), 'utf8');
-  } catch {
-    return NextResponse.json({ error: 'Failed to persist onboarding state' }, { status: 500 });
-  }
-  return NextResponse.json(next);
+  const body = z.object({ completed: z.boolean().optional(), steps: steps.optional() }).strict()
+    .safeParse(await req.json().catch(() => null));
+  if (!body.success) return error(400, 'Invalid setup progress.');
+  return proxy(req, body.data);
 }

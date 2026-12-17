@@ -390,6 +390,9 @@ export function createInvoicesService(
       data: UpdateInvoiceInput
     ): Promise<Invoice> {
       return withInvoice(tenantId, id, async (tx, existing) => {
+        if (existing.paymentMilestoneId && data.lineItems) {
+          throw new BusinessRuleError('Milestone invoice lines are fixed by the payment schedule.');
+        }
         if (existing.status !== 'DRAFT' && data.lineItems) {
           throw new BusinessRuleError('Only draft invoice lines can be modified');
         }
@@ -452,9 +455,11 @@ export function createInvoicesService(
       return withCreditGate(prisma, {
         tenantId, accountId: snapshot.accountId, entityType: 'INVOICE', entityId: id, orderId: snapshot.orderId ?? undefined,
         actorId, amount, currency: snapshot.currency,
+        orderAmount: snapshot.paymentMilestoneId ? snapshot.total.toString() : undefined,
       }, async tx => {
         const existing = await lockInvoice(tx, tenantId, id);
-        if (existing.status !== 'DRAFT' || balances(existing).netPayableAmount !== amount) {
+        if (existing.status !== 'DRAFT' || balances(existing).netPayableAmount !== amount ||
+            existing.total.toString() !== snapshot.total.toString() || existing.orderId !== snapshot.orderId) {
           throw new BusinessRuleError('The invoice changed. Refresh it before issuing.');
         }
         assertTransition('invoice', existing.status, 'SENT');

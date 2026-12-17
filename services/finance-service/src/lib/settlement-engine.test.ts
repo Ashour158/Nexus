@@ -1,8 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { allocateSchedule, milestoneTotals, Money, prorate, scheduleBody, uplift } from './settlement-engine.js';
+import { allocateSchedule, milestoneTotals, Money, prorate, recurringCharge, scheduleBody, uplift } from './settlement-engine.js';
 
 const milestone = { label: 'Deposit', trigger: 'ON_ACCEPTANCE' as const };
 const percents = (...parts: string[]) => ({ milestones: parts.map(percentage => ({ ...milestone, percentage })) });
+
+describe('Recurring charges', () => {
+  const start = new Date('2027-01-01'), end = new Date('2028-01-01');
+  it('counts multiple billing periods through expiry and rounds only the combined amount', () => {
+    const july = new Date('2027-07-01');
+    expect(recurringCharge(start, july, end, 1, '100', 'USD').charge).toBe('600.00');
+    expect(recurringCharge(start, july, end, 3, '300', 'USD').charge).toBe('600.00');
+    expect(recurringCharge(start, new Date('2027-07-16'), end, 1, '100', 'USD').charge).toBe('551.61');
+    expect(recurringCharge(new Date('2028-01-31'), new Date('2028-02-29'),
+      new Date('2028-03-31'), 1, '100', 'USD').charge).toBe('100.00');
+  });
+});
 
 describe('Payment schedule arithmetic', () => {
   it('uses exact percentages, cumulative rounding and reconciles every document component', () => {

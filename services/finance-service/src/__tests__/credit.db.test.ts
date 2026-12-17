@@ -8,7 +8,8 @@ import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.
 import { creditProfiles } from '../use-cases/credit-profile.js';
 import { handleCreditDecision, resolveCreditHold } from '../use-cases/credit-approval.js';
 
-const approval = vi.hoisted(() => vi.fn(async (request: { method?: string }) =>
+const approval = vi.hoisted(() => vi.fn(async (request: { method?: string; path?: string }) =>
+  request.path?.includes('/internal/accounts/') ? { data: { currency: 'EGP', creditLimit: '100' } } :
   request.method === 'POST' ? { data: { id: 'approval-1' } } : { data: { data: [] } }));
 vi.mock('@nexus/service-utils', async importOriginal => ({
   ...await importOriginal<typeof import('@nexus/service-utils')>(), callInternalService: approval,
@@ -83,6 +84,21 @@ describe.skipIf(!url)('Credit hold on isolated PostgreSQL', () => {
           currency: 'EGP', creditLimit: null, maxOverdueDays: null, holdStatus: 'BLOCKED',
         });
         await expect(order()).rejects.toMatchObject({ code: 'CREDIT_BLOCKED' });
+        const erpFirst = randomUUID();
+        vi.stubEnv('CRM_SERVICE_URL', 'http://crm.invalid');
+        try {
+          await profile.ingestAging(tenantId, { ...snapshot, accountId: erpFirst, externalOpenArBalance: '90' });
+          const create = () => orders.createOrder(ctx, {
+            accountId: erpFirst, name: 'ERP first', ownerId: 'sales', currency: 'EGP', status: 'DRAFT',
+            lineItems: [], customFields: {}, total: 20, subtotal: 20, taxAmount: 0, discountAmount: 0,
+          });
+          await expect(create()).rejects.toMatchObject({ code: 'CREDIT_HOLD' });
+          const [blocked] = await profile.listHolds(tenantId, { accountId: erpFirst, limit: 1, page: 1 });
+          expect(blocked?.exposureSnapshot).toMatchObject({ projectedExposure: '110', creditLimit: '100' });
+          await resolveCreditHold(prisma, tenantId, blocked!.id, 'manager', { action: 'RELEASED', reason: 'Raise limit' });
+          await profile.save(tenantId, erpFirst, 'manager', { currency: 'EGP', creditLimit: '125', maxOverdueDays: null });
+          await expect(create()).resolves.toMatchObject({ accountId: erpFirst });
+        } finally { vi.unstubAllEnvs(); }
       });
       const otherTenant = randomUUID();
       await runInTenantScope({ tenantId: otherTenant }, async () => {

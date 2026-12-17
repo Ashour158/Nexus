@@ -18,8 +18,10 @@ import { describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
 import { registerInternalRevenueRoutes } from './internal-revenue.routes.js';
 
-/** The seven paths services/integration-service/src/services/finance-gateway.ts builds. */
+/** The paths services/integration-service/src/services/finance-gateway.ts builds. */
 const GATEWAY_PATHS: Array<{ method: 'GET' | 'POST'; url: string }> = [
+  { method: 'POST', url: '/api/v1/internal/revenue/quotes/quote_1/send' },
+  { method: 'POST', url: '/api/v1/internal/revenue/invoices/inv_1/capture' },
   { method: 'GET', url: '/api/v1/internal/revenue/quotes' },
   { method: 'GET', url: '/api/v1/internal/revenue/quotes/quote_1' },
   { method: 'POST', url: '/api/v1/internal/revenue/quotes' },

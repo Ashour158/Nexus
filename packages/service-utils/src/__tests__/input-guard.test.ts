@@ -2,14 +2,14 @@ import { describe, it, expect } from 'vitest';
 import { findForbiddenBodyKey, registerBodyGuards } from '../input-guard.js';
 
 /** Minimal stand-in for a Fastify instance: capture the hook, then call it. */
-function harness() {
+function harness(oauthTokenForm = false) {
   let hook: ((request: any, reply: any) => unknown) | undefined;
   const app = {
     addHook: (_name: 'preValidation', fn: (request: any, reply: any) => unknown) => {
       hook = fn;
     },
   };
-  registerBodyGuards(app as never);
+  registerBodyGuards(app as never, { oauthTokenForm });
   const reply = (() => {
     const sent: { code?: number; body?: any } = {};
     const api = {
@@ -76,6 +76,21 @@ describe('registerBodyGuards', () => {
     const h = harness();
     await h.call({ headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: { a: '1' } });
     expect(h.sent.code).toBe(415);
+  });
+
+  it('allows OAuth forms only on the integration token endpoint and retains unsafe-key checks', async () => {
+    const form = { method: 'POST', url: '/api/v1/ext/v1/oauth/token',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: { grant_type: 'client_credentials' } };
+    for (const [enabled, request, status] of [
+      [false, form, 415],
+      [true, form, undefined],
+      [true, { ...form, url: form.url + '/other' }, 415],
+      [true, { ...form, body: JSON.parse('{"constructor":true}') }, 400],
+    ] as const) {
+      const h = harness(enabled);
+      await h.call(request);
+      expect(h.sent.code).toBe(status);
+    }
   });
 
   it('lets a clean JSON body through', async () => {

@@ -36,6 +36,9 @@
  *   plan include X". They compose — run both.
  */
 
+import { createHash } from 'node:crypto';
+import { callInternalService } from './internal-client.js';
+import { NexusError } from './errors.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { createHttpClient, type NexusHttpClient } from './http-client.js';
@@ -171,3 +174,61 @@ export function requireEntitlement(featureKey: string, opts: RequireEntitlementO
     }
   };
 }
+
+// Plan config is cached in identity. Usage decisions always reach its transactional
+// ledger, even on cache hits. Never cache remaining capacity in individual replicas.
+export const usageMetrics = [
+  'custom_modules', 'sandboxes', 'rollup_fields', 'legal_entities', 'workflow_runs',
+  'whatsapp_conversations', 'e_invoices', 'ai_agent_runs',
+] as const;
+export type UsageMetric = typeof usageMetrics[number];
+export interface UsageCommand {
+  metric: UsageMetric;
+  key: string;
+  operation: 'reserve' | 'release';
+}
+export interface UsageDecision {
+  allowed: boolean;
+  used: number;
+  limit: number;
+  warning: boolean;
+  replay: boolean;
+}
+type UsageTransport = (tenantId: string, command: UsageCommand) => Promise<UsageDecision>;
+const remoteUsage: UsageTransport = async (tenantId, command) => {
+  const { data } = await callInternalService<{ data: UsageDecision }>({
+    service: 'auth-service', baseUrl: process.env.AUTH_SERVICE_URL ?? 'http://auth-service:3000',
+    tenantId, method: 'POST', path: '/api/v1/internal/usage', body: command,
+  });
+  if (!data || typeof data.allowed !== 'boolean' || !Number.isSafeInteger(data.used) ||
+      !Number.isSafeInteger(data.limit)) throw Error('Invalid usage response');
+  return data;
+};
+
+export class EntitlementGuard {
+  constructor(private readonly transport: UsageTransport = remoteUsage) {}
+
+  async check(tenantId: string, metric: UsageMetric, key: string, operation: UsageCommand['operation'] = 'reserve') {
+    if (!tenantId?.trim() || !key?.trim()) throw new NexusError('ENTITLEMENT_UNAVAILABLE', 'Missing usage identity', 503);
+    let result: UsageDecision;
+    try {
+      result = await this.transport(tenantId, { metric, operation, key: createHash('sha256').update(key).digest('hex') });
+    } catch {
+      throw new NexusError('ENTITLEMENT_UNAVAILABLE', 'Unable to verify usage limits', 503);
+    }
+    if (!result.allowed) throw new NexusError('PLAN_LIMIT_REACHED', 'Usage limit reached for ' + metric, 403, result);
+    if (result.warning && !result.replay) process.emitWarning('Soft usage limit exceeded for ' + metric, { code: 'PLAN_SOFT_LIMIT' });
+    return result;
+  }
+
+  async allocate<T>(tenantId: string, metric: UsageMetric, key: string, persist: () => Promise<T>) {
+    const receipt = await this.check(tenantId, metric, key);
+    try {
+      return await persist();
+    } catch (error) {
+      if (!receipt.replay) await this.check(tenantId, metric, key, 'release');
+      throw error;
+    }
+  }
+}
+export const usageGuard = new EntitlementGuard();

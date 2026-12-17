@@ -1,3 +1,4 @@
+import { usageGuard } from '@nexus/service-utils';
 import { ConflictError, NotFoundError, ValidationError } from '@nexus/service-utils';
 import { Prisma } from '../../../../node_modules/.prisma/metadata-client/index.js';
 import type {
@@ -103,7 +104,7 @@ export function createCustomModulesService(prisma: MetadataPrisma) {
         throw new ValidationError('Invalid module', { issues: ['apiName must start with a letter and contain only letters, digits, or underscores.'] });
       }
       try {
-        return await prisma.customModule.create({
+        const create = () => prisma.customModule.create({
           data: {
             tenantId,
             apiName: data.apiName,
@@ -114,6 +115,7 @@ export function createCustomModulesService(prisma: MetadataPrisma) {
             isActive: data.isActive ?? true,
           },
         });
+        return await (data.isActive === false ? create() : usageGuard.allocate(tenantId, 'custom_modules', data.apiName, create));
       } catch (err) {
         if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === P2002) {
           throw new ConflictError('CustomModule', 'apiName');
@@ -122,22 +124,29 @@ export function createCustomModulesService(prisma: MetadataPrisma) {
       }
     },
     async updateModule(tenantId: string, id: string, data: UpdateModuleInput): Promise<CustomModule> {
-      await loadModule(tenantId, id);
+      const previous = await loadModule(tenantId, id);
       const update: Prisma.CustomModuleUpdateInput = {};
       if (data.label !== undefined) update.label = data.label;
       if (data.pluralLabel !== undefined) update.pluralLabel = data.pluralLabel;
       if (data.description !== undefined) update.description = data.description;
       if (data.icon !== undefined) update.icon = data.icon;
       if (data.isActive !== undefined) update.isActive = data.isActive;
-      return prisma.customModule.update({ where: { id }, data: update });
+      const write = () => prisma.customModule.update({ where: { id }, data: update });
+      const next = data.isActive ?? previous.isActive;
+      const key = previous.apiName;
+      if (next && !previous.isActive) return usageGuard.allocate(tenantId, 'custom_modules', key, write);
+      const row = await write();
+      if (!next && previous.isActive) await usageGuard.check(tenantId, 'custom_modules', key, 'release');
+      return row;
     },
     async deleteModule(tenantId: string, id: string): Promise<void> {
-      await loadModule(tenantId, id);
+      const previous = await loadModule(tenantId, id);
       // Cascade delete children (no DB-level FK cascade defined; do it explicitly).
       await prisma.customModuleField.deleteMany({ where: { tenantId, moduleId: id } });
       await prisma.customModuleLayout.deleteMany({ where: { tenantId, moduleId: id } });
       await prisma.customRecord.deleteMany({ where: { tenantId, moduleId: id } });
       await prisma.customModule.delete({ where: { id } });
+      if (previous.isActive) await usageGuard.check(tenantId, 'custom_modules', previous.apiName, 'release');
     },
 
     // ── Fields ───────────────────────────────────────────────────────────────

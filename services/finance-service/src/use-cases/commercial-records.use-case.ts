@@ -184,6 +184,7 @@ type CpqTransitionCommand = {
 };
 
 type CpqTransitionMeta = {
+  approvedQuoteVersion?: number;
   idempotencyKey?: string;
   correlationId?: string;
   source?: string;
@@ -2059,7 +2060,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           idempotencyKey: meta.idempotencyKey,
           payload: { now: ctx.now },
         });
-        const quote = await quotes.sendQuote(actor(ctx).tenantId, id);
+        const quote = await quotes.sendQuote(actor(ctx).tenantId, id, meta.approvedQuoteVersion);
         await emitCommercialEvent(ctx, {
           type: 'quote.sent',
           aggregateType: 'quote',

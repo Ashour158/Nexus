@@ -1,3 +1,5 @@
+import { usageGuard } from '@nexus/service-utils';
+import { randomUUID } from 'node:crypto';
 import { GraphQLScalarType, Kind } from 'graphql';
 import type { GraphQLContext } from './context.js';
 
@@ -92,7 +94,9 @@ export const resolvers = {
       return true;
     },
     async createWorkflowExecution(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      return ctx.prisma.workflowExecution.create({ data: input });
+      if (!ctx.tenantId) throw new Error('Workspace required');
+      await usageGuard.check(ctx.tenantId, 'workflow_runs', randomUUID());
+      return ctx.prisma.workflowExecution.create({ data: { ...input, tenantId: ctx.tenantId } });
     },
     async updateWorkflowExecution(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
       return ctx.prisma.workflowExecution.update({ where: tenantUpdateWhere(id, ctx), data: input });

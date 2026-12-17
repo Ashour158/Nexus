@@ -184,7 +184,7 @@ describe('in-memory store', () => {
     expect(found?.id).toBe(created.id);
     expect(await store.findByToken('nx_live_' + 'x'.repeat(40))).toBeNull();
 
-    await store.markUsed(created.id, new Date('2026-12-10T10:00:00Z'));
+    await store.markUsed(created.tenantId, created.id, new Date('2026-12-10T10:00:00Z'));
     expect(store.rows()[0]?.lastUsedAt).toEqual(new Date('2026-12-10T10:00:00Z'));
   });
 

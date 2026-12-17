@@ -1,3 +1,4 @@
+import { usageGuard } from '@nexus/service-utils';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -178,6 +179,7 @@ export async function registerZatcaRoutes(
     };
 
     const adapter = getTaxComplianceAdapter(driver);
+    await usageGuard.check(tenantId, 'e_invoices', id);
     const result = await adapter.submit(canonicalInvoice);
 
     // Advance the LegalEntity's monotonic ICV and PIH hash chain on accepted clearance/reporting.

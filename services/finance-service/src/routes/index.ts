@@ -1,3 +1,4 @@
+import { registerPublicObjectReads } from './public-object-reads.js';
 import { registerCreditRoutes } from './credit.routes.js';
 import { registerSettlementRoutes } from './settlement.routes.js';
 import { registerScheduleRoutes } from './schedules.routes.js';
@@ -79,5 +80,6 @@ export async function registerAllRoutes(
   await registerGuidedSellingRoutes(app, prisma);
   await registerRevenueDocumentRoutes(app, prisma, { seller: envSellerParty });
   await registerInternalRatesRoutes(app, prisma);
+  await registerPublicObjectReads(app, prisma);
   await registerInternalRevenueRoutes(app, prisma, producer);
 }

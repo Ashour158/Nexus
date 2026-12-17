@@ -481,6 +481,21 @@ export function createInvoicesService(
     },
 
     async recordPayment(tenantId: string, invoiceId: string, data: RecordPaymentInput): Promise<Payment & { replayed?: boolean }> {
+      if (data.gateway === 'PUBLIC_API') {
+        return (
+          await withInvoice(tenantId, invoiceId, async (tx, current) => {
+            const due = new Decimal(current.total.toString()).minus(current.paidAmount?.toString() ?? 0);
+            if (
+              !['SENT', 'OVERDUE', 'PARTIAL'].includes(current.status) ||
+              current.currency !== data.currency ||
+              due.lt(data.amount)
+            ) {
+              throw new BusinessRuleError('Capture exceeds the outstanding invoice balance');
+            }
+            return applyLockedReceipt(tx, outbox, current, data);
+          })
+        ).payment;
+      }
       return (await applyReceipt(tenantId, invoiceId, data)).payment;
     },
 

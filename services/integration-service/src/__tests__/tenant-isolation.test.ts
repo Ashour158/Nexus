@@ -15,6 +15,9 @@
  * Skips itself, loudly, when the two URLs are absent. The matrix job supplies them and
  * fails on any skip, so a skip there is a wiring fault rather than a quiet green.
  */
+import { randomUUID } from 'node:crypto';
+import { oauthIssuer, challenge } from '../api-tokens/oauth.js';
+import { createPrismaApiTokenStore } from '../api-tokens/store.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createTenantScopedClient, runInTenantScope } from '@nexus/service-utils';
 import { PrismaClient } from '../../../../node_modules/.prisma/integration-client/index.js';
@@ -34,8 +37,8 @@ vi.mock('node:dns/promises', () => ({
 // integration-service schema in it, and pointing this suite at it fails on
 // "The table public.WebhookSubscription does not exist" - which is exactly the skip
 // this suite exists to stop being mistaken for a pass.
-const OWNER_URL = process.env.NEXUS_TEST_INTEGRATION_DATABASE_URL ?? '';
-const APP_URL = process.env.NEXUS_TEST_ISOLATION_APP_DATABASE_URL ?? '';
+const OWNER_URL = process.env.NEXUS_TEST_INTEGRATION_OWNER_DATABASE_URL ?? process.env.NEXUS_TEST_INTEGRATION_DATABASE_URL ?? '';
+const APP_URL = process.env.NEXUS_TEST_INTEGRATION_APP_DATABASE_URL ?? process.env.NEXUS_TEST_ISOLATION_APP_DATABASE_URL ?? '';
 const KEY = '12345678901234567890123456789012';
 const SECRET_A = 'a'.repeat(64);
 const SECRET_B = 'b'.repeat(64);
@@ -103,6 +106,50 @@ describeWithDb('webhook drain under RLS', OWNER_URL && APP_URL, () => {
     await owner?.webhookSubscription.deleteMany({ where: { tenantId: { in: ['tenant-a', 'tenant-b'] } } });
     await owner?.$disconnect();
     await appClient?.$disconnect();
+  });
+
+  it('redeems one concurrent PKCE grant under nexus_app and revokes on replay or client removal', async () => {
+    const scoped = createTenantScopedClient(appClient);
+    const issuer = oauthIssuer(scoped, appClient);
+    const store = createPrismaApiTokenStore(scoped as never, appClient);
+    const tenantId = randomUUID();
+    const actor = { sub: 'admin', tenantId };
+    const redirect = 'https://example.test/callback';
+    try {
+      const { client_id, client_secret } = await runInTenantScope(actor, () => issuer.create(actor, {
+        name: 'Warehouse', scopes: ['reports:read'], grant_types: ['authorization_code','client_credentials'],
+        redirect_uris: [redirect],
+      }));
+      expect(await runInTenantScope({ tenantId: 'other' }, () =>
+        scoped.publicOAuthClient.findFirst({ where: { id: client_id } }))).toBeNull();
+      expect(await issuer.issue(client_id, 'wrong', { grant_type: 'client_credentials' })).toEqual({ error: 'invalid_client' });
+      const machine = await issuer.issue(client_id, client_secret, { grant_type: 'client_credentials' });
+      if (!('access_token' in machine)) throw new Error('Expected client credentials token');
+      expect(await store.findByToken(machine.access_token!)).toMatchObject({ tenantId, scopes: ['reports:read'], revokedAt: null });
+      const verifier = 'x'.repeat(50);
+      const result = await runInTenantScope(actor, () => issuer.authorize(actor, {
+        client_id, response_type: 'code', redirect_uri: redirect, scope: 'reports:read', state: 's',
+        code_challenge: challenge(verifier), code_challenge_method: 'S256',
+      }, true));
+      const code = new URL(result.redirect!).searchParams.get('code')!;
+      const exchange = { grant_type: 'authorization_code' as const, code, redirect_uri: redirect, code_verifier: verifier };
+      expect(await issuer.issue(client_id, client_secret, { ...exchange, code_verifier: 'y'.repeat(50) })).toEqual({ error: 'invalid_grant' });
+      const outcomes = await Promise.all([issuer.issue(client_id, client_secret, exchange), issuer.issue(client_id, client_secret, exchange)]);
+      expect(outcomes.filter(o => 'access_token' in o)).toHaveLength(1);
+      expect(outcomes).toContainEqual({ error: 'invalid_grant' });
+      const issued = outcomes.find(o => 'access_token' in o);
+      if (!issued || !('access_token' in issued)) throw new Error('Expected one code exchange');
+      expect((await store.findByToken(issued.access_token!))?.revokedAt).toBeInstanceOf(Date);
+      await runInTenantScope(actor, () => issuer.revoke(tenantId, client_id));
+      expect((await store.findByToken(machine.access_token!))?.revokedAt).toBeInstanceOf(Date);
+      expect(await issuer.issue(client_id, client_secret, { grant_type: 'client_credentials' })).toEqual({ error: 'invalid_client' });
+    } finally {
+      await runInTenantScope(actor, () => scoped.$transaction(async tx => {
+        await tx.apiToken.deleteMany({ where: { tenantId } });
+        await tx.publicAuthorizationCode.deleteMany({ where: { tenantId } });
+        await tx.publicOAuthClient.deleteMany({ where: { tenantId } });
+      }));
+    }
   });
 
   it('finds nothing when no tenant is bound, which is what a cross-tenant read must not do silently', async () => {

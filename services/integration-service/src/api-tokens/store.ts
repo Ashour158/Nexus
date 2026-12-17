@@ -26,7 +26,7 @@ export interface ApiTokenStore {
   }): Promise<{ record: ApiTokenRecord; token: string }>;
   list(tenantId: string): Promise<ApiTokenRecord[]>;
   revoke(tenantId: string, id: string, revokedBy?: string | null): Promise<ApiTokenRecord | null>;
-  markUsed(id: string, at?: Date): Promise<void>;
+  markUsed(tenantId: string, id: string, at?: Date): Promise<void>;
   /**
    * Issue a replacement for a token. The old secret keeps working for
    * `graceSeconds` and then stops, so a caller can deploy the new one without a
@@ -97,9 +97,9 @@ export function createInMemoryApiTokenStore(): ApiTokenStore & {
       return publicRecord(row);
     },
 
-    async markUsed(id: string, at = new Date()) {
+    async markUsed(tenantId: string, id: string, at = new Date()) {
       const row = rows.find((candidate) => candidate.id === id);
-      if (row) row.lastUsedAt = at;
+      if (row?.tenantId === tenantId) row.lastUsedAt = at;
     },
 
     async rotate(tenantId, id, options = {}) {
@@ -221,15 +221,15 @@ export function createPrismaApiTokenStore(raw: {
       return publicRecord(map(row));
     },
 
-    async markUsed(id: string, at = new Date()) {
+    async markUsed(tenantId: string, id: string, at = new Date()) {
       // Best-effort bookkeeping: a failed update must not fail the request.
-      await raw.apiToken.updateMany({ where: { id }, data: { lastUsedAt: at } });
+      await raw.apiToken.updateMany({ where: { tenantId, id }, data: { lastUsedAt: at } });
     },
 
     async rotate(tenantId, id, options = {}) {
       const now = options.now ?? (() => new Date());
       const existing = await raw.apiToken.findFirst({ where: { id, tenantId } });
-      if (!existing || existing.revokedAt) return null;
+      if (!existing || existing.revokedAt || existing.oauthClientId) return null;
       const graceSeconds = Math.max(0, options.graceSeconds ?? 3600);
       const retiredAt = new Date(now().getTime() + graceSeconds * 1000);
       const currentExpiry = (existing.expiresAt as Date | null) ?? null;

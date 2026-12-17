@@ -12,13 +12,11 @@ info:
     A token is bound to one tenant and carries an explicit scope list. Read and
     write are separate grants; a `quotes:write` token cannot read quotes.
 
-    **What this API will not do.** It never sends a document to a customer and
-    never moves money. `POST /ext/quotes/{id}/send` and
-    `POST /ext/invoices/{id}/capture` answer `202 PENDING_HUMAN_APPROVAL` with a
-    `humanActionRequired` field and perform no side effect. Those actions happen
-    in the Nexus app, by a person.
+    Versioned /ext/v1 writes require an Idempotency-Key. Quote send and
+    invoice capture also require a matching human approval. Capture records
+    an external payment reference. No card details are accepted.
 
-    Writes accept `Idempotency-Key`; a retry with the same key replays the first
+    Legacy writes accept `Idempotency-Key`; a retry with the same key replays the first
     response instead of creating a second record.
 servers:
   - url: /api/v1
@@ -31,6 +29,344 @@ tags:
   - name: products
   - name: webhooks
 paths:
+  /ext/v1/oauth/token:
+    post:
+      security: [{ clientCredentials: [] }]
+      summary: Exchange client credentials or a single-use S256 authorization code
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [grant_type]
+              properties:
+                grant_type: { type: string, enum: [client_credentials, authorization_code] }
+                scope: { type: string }
+                code: { type: string }
+                redirect_uri: { type: string, format: uri }
+                code_verifier: { type: string }
+      responses:
+        '200': { description: Bearer token with its granted scopes and lifetime }
+        '400': { description: Invalid grant or request }
+        '401': { description: Invalid client }
+  /ext/v1/whoami:
+    get:
+      summary: Identify the authorized tenant and scopes
+      responses:
+        '200': { description: Token principal }
+  /ext/v1/accounts:
+    get:
+      summary: List accounts with crm:accounts:read
+      parameters:
+        - { name: cursor, in: query, schema: { type: string }, description: Opaque token from the preceding page }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 25 } }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectPage' }
+        '429': { description: Token rate limit exceeded }
+  /ext/v1/accounts/{id}:
+    get:
+      summary: Read one record with crm:accounts:read
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': { description: Record }
+        '404': { description: Unknown or inaccessible record }
+  /ext/v1/contacts:
+    get:
+      summary: List contacts with crm:contacts:read
+      parameters:
+        - { name: cursor, in: query, schema: { type: string }, description: Opaque token from the preceding page }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 25 } }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectPage' }
+        '429': { description: Token rate limit exceeded }
+  /ext/v1/contacts/{id}:
+    get:
+      summary: Read one record with crm:contacts:read
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': { description: Record }
+        '404': { description: Unknown or inaccessible record }
+  /ext/v1/leads:
+    get:
+      summary: List leads with crm:leads:read
+      parameters:
+        - { name: cursor, in: query, schema: { type: string }, description: Opaque token from the preceding page }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 25 } }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectPage' }
+        '429': { description: Token rate limit exceeded }
+  /ext/v1/leads/{id}:
+    get:
+      summary: Read one record with crm:leads:read
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': { description: Record }
+        '404': { description: Unknown or inaccessible record }
+  /ext/v1/deals:
+    get:
+      summary: List deals with crm:deals:read
+      parameters:
+        - { name: cursor, in: query, schema: { type: string }, description: Opaque token from the preceding page }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 25 } }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectPage' }
+        '429': { description: Token rate limit exceeded }
+  /ext/v1/deals/{id}:
+    get:
+      summary: Read one record with crm:deals:read
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': { description: Record }
+        '404': { description: Unknown or inaccessible record }
+  /ext/v1/activities:
+    get:
+      summary: List activities with crm:activities:read
+      parameters:
+        - { name: cursor, in: query, schema: { type: string }, description: Opaque token from the preceding page }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 25 } }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectPage' }
+        '429': { description: Token rate limit exceeded }
+  /ext/v1/activities/{id}:
+    get:
+      summary: Read one record with crm:activities:read
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': { description: Record }
+        '404': { description: Unknown or inaccessible record }
+  /ext/v1/notes:
+    get:
+      summary: List notes with crm:notes:read
+      parameters:
+        - { name: cursor, in: query, schema: { type: string }, description: Opaque token from the preceding page }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 25 } }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectPage' }
+        '429': { description: Token rate limit exceeded }
+  /ext/v1/notes/{id}:
+    get:
+      summary: Read one record with crm:notes:read
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': { description: Record }
+        '404': { description: Unknown or inaccessible record }
+  /ext/v1/tickets:
+    get:
+      summary: List tickets with crm:tickets:read
+      parameters:
+        - { name: cursor, in: query, schema: { type: string }, description: Opaque token from the preceding page }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 25 } }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectPage' }
+        '429': { description: Token rate limit exceeded }
+  /ext/v1/tickets/{id}:
+    get:
+      summary: Read one record with crm:tickets:read
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': { description: Record }
+        '404': { description: Unknown or inaccessible record }
+  /ext/v1/products:
+    get:
+      summary: List products with revenue:products:read
+      parameters:
+        - { name: cursor, in: query, schema: { type: string }, description: Opaque token from the preceding page }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 25 } }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectPage' }
+        '429': { description: Token rate limit exceeded }
+  /ext/v1/products/{id}:
+    get:
+      summary: Read one record with revenue:products:read
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': { description: Record }
+        '404': { description: Unknown or inaccessible record }
+  /ext/v1/quotes:
+    get:
+      summary: List quotes with revenue:quotes:read
+      parameters:
+        - { name: cursor, in: query, schema: { type: string }, description: Opaque token from the preceding page }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 25 } }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectPage' }
+        '429': { description: Token rate limit exceeded }
+    post:
+      summary: Create with revenue:quotes:write
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 1, maxLength: 200 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateQuote' }
+      responses:
+        '201': { description: Created }
+  /ext/v1/quotes/{id}:
+    get:
+      summary: Read one record with revenue:quotes:read
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': { description: Record }
+        '404': { description: Unknown or inaccessible record }
+  /ext/v1/quotes/{id}/send:
+    post:
+      summary: Execute an approved action with revenue:quotes:write
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 1, maxLength: 200 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ApprovedSend' }
+      responses:
+        '200': { description: Approved action recorded }
+        '403': { description: Missing scope or approval }
+        '409': { description: State or idempotency conflict }
+  /ext/v1/orders:
+    get:
+      summary: List orders with revenue:orders:read
+      parameters:
+        - { name: cursor, in: query, schema: { type: string }, description: Opaque token from the preceding page }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 25 } }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectPage' }
+        '429': { description: Token rate limit exceeded }
+  /ext/v1/orders/{id}:
+    get:
+      summary: Read one record with revenue:orders:read
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': { description: Record }
+        '404': { description: Unknown or inaccessible record }
+  /ext/v1/invoices:
+    get:
+      summary: List invoices with revenue:invoices:read
+      parameters:
+        - { name: cursor, in: query, schema: { type: string }, description: Opaque token from the preceding page }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 25 } }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectPage' }
+        '429': { description: Token rate limit exceeded }
+    post:
+      summary: Create with revenue:invoices:write
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 1, maxLength: 200 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateInvoice' }
+      responses:
+        '201': { description: Created }
+  /ext/v1/invoices/{id}:
+    get:
+      summary: Read one record with revenue:invoices:read
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': { description: Record }
+        '404': { description: Unknown or inaccessible record }
+  /ext/v1/invoices/{id}/capture:
+    post:
+      summary: Execute an approved action with revenue:invoices:write
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 1, maxLength: 200 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ApprovedCapture' }
+      responses:
+        '200': { description: Approved action recorded }
+        '403': { description: Missing scope or approval }
+        '409': { description: State or idempotency conflict }
+  /ext/v1/payments:
+    get:
+      summary: List payments with revenue:payments:read
+      parameters:
+        - { name: cursor, in: query, schema: { type: string }, description: Opaque token from the preceding page }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 25 } }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectPage' }
+        '429': { description: Token rate limit exceeded }
+  /ext/v1/payments/{id}:
+    get:
+      summary: Read one record with revenue:payments:read
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': { description: Record }
+        '404': { description: Unknown or inaccessible record }
+  /ext/v1/custom-objects/{apiName}:
+    get:
+      summary: List custom-objects with crm:custom-objects:read
+      parameters:
+        - { name: apiName, in: path, required: true, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string }, description: Opaque token from the preceding page }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 25 } }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectPage' }
+        '429': { description: Token rate limit exceeded }
+  /ext/v1/custom-objects/{apiName}/{id}:
+    get:
+      summary: Read one record with crm:custom-objects:read
+      parameters:
+        - { name: apiName, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': { description: Record }
+        '404': { description: Unknown or inaccessible record }
+  /ext/v1/reports:
+    get:
+      summary: List reports with reports:read
+      parameters:
+        - { name: cursor, in: query, schema: { type: string }, description: Opaque token from the preceding page }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 25 } }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectPage' }
+        '429': { description: Token rate limit exceeded }
+  /ext/v1/reports/{id}:
+    get:
+      summary: Read one record with reports:read
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': { description: Record }
+        '404': { description: Unknown or inaccessible record }
+  /ext/v1/webhooks:
+    get:
+      summary: List webhooks with webhooks:read
+      parameters:
+        - { name: cursor, in: query, schema: { type: string }, description: Opaque token from the preceding page }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 25 } }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectPage' }
+        '429': { description: Token rate limit exceeded }
+    post:
+      summary: Create with webhooks:write
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 1, maxLength: 200 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterWebhook' }
+      responses:
+        '201': { description: Created }
   /ext/whoami:
     get:
       tags: [identity]
@@ -266,6 +602,7 @@ paths:
 
 components:
   securitySchemes:
+    clientCredentials: { type: http, scheme: basic }
     apiToken:
       type: http
       scheme: bearer
@@ -277,6 +614,30 @@ components:
       required: true
       schema: { type: string }
   schemas:
+    ApprovedSend:
+      type: object
+      required: [approvalRequestId]
+      properties:
+        approvalRequestId: { type: string }
+    ApprovedCapture:
+      type: object
+      required: [approvalRequestId, amount, currency, method, reference]
+      properties:
+        approvalRequestId: { type: string }
+        amount: { type: string, pattern: '^[0-9]{1,12}([.][0-9]{1,2})?$' }
+        currency: { type: string, pattern: '^[A-Z]{3}$' }
+        method: { type: string, enum: [BANK_TRANSFER, CREDIT_CARD, ACH, CHECK, WIRE, CRYPTO, OTHER] }
+        reference: { type: string }
+    RegisterWebhook:
+      type: object
+      required: [name, targetUrl, events]
+      properties:
+        name: { type: string }
+        targetUrl: { type: string, format: uri }
+        events:
+          type: array
+          minItems: 1
+          items: { type: string, enum: ["account.created","account.deleted","account.updated","activity.completed","activity.created","activity.deleted","activity.updated","contact.created","contact.deleted","contact.updated","deal.created","deal.deleted","deal.lost","deal.reopened","deal.stage_changed","deal.updated","deal.won","integration.sync.completed","integration.sync.failed","integration.sync.started","lead.archived","lead.assigned","lead.converted","lead.created","lead.qualified","lead.restored","lead.updated","quote.accepted","quote.approved","quote.converted_to_order","quote.created","quote.created_from_rfq","quote.expired","quote.rejected","quote.revision_created","quote.sent","quote.signature_requested","quote.signed","quote.submitted_for_approval","quote.updated","quote.voided"] }
     Success:
       type: object
       required: [success]
@@ -364,6 +725,17 @@ components:
               discountPercent: { type: number, minimum: 0, maximum: 100, default: 0 }
               taxPercent: { type: number, minimum: 0, maximum: 100, default: 0 }
   responses:
+    ObjectPage:
+      description: A tenant-scoped page ordered by record ID
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [success, data, nextCursor]
+            properties:
+              success: { type: boolean }
+              data: { type: array, items: { type: object } }
+              nextCursor: { type: [string, 'null'] }
     Unauthorized:
       description: Missing, unknown, expired or revoked token
       content:

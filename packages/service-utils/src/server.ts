@@ -73,6 +73,8 @@ export interface ServiceConfig {
   jwtPublicKey?: KeyObject | string;
   /** Additional URL prefixes that should skip JWT verification. */
   publicPrefixes?: string[];
+  /** Return true only for a verified external principal governed by its own limiter. */
+  usesExternalTokenLimit?: (request: object) => Promise<boolean>;
   /**
    * Audit publisher override, for tests only. Left undefined everywhere in
    * production: the trail then uses the shared Kafka producer, exactly as
@@ -308,6 +310,10 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
       // and marking the container unhealthy (→ restart loops under an orchestrator).
       allowList: (req: any) => {
         const path = pathOnly(req.url);
+        if (config.usesExternalTokenLimit && path.startsWith('/api/v1/ext/') &&
+            path !== '/api/v1/ext/v1/oauth/token') {
+          return config.usesExternalTokenLimit(req);
+        }
         if (
           path.startsWith('/health') ||
           path.startsWith('/metrics') ||
@@ -647,7 +653,10 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
 
   // Reject prototype-pollution keys and non-JSON bodies before any handler or
   // route validator sees them (see input-guard.ts).
-  registerBodyGuards(app as unknown as Parameters<typeof registerBodyGuards>[0], { logger: app.log });
+  registerBodyGuards(app as unknown as Parameters<typeof registerBodyGuards>[0], {
+    logger: app.log,
+    oauthTokenForm: config.name === 'integration-service',
+  });
 
   // RR-H18 — uniform validation. A zod-aware validator compiler so any route
   // that declares a zod schema (`{ schema: { body: zodSchema } }`) validates

@@ -48,6 +48,7 @@ function b64url(buf: Buffer): string {
 }
 
 export interface PortalSession {
+  activation?: number;
   sub: string; // PortalUser id
   tid: string; // tenantId
   acc: string; // accountId

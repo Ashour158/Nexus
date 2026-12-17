@@ -231,7 +231,7 @@ describeWithDb('public portal surfaces under row-level security', PORTAL_APP_URL
     const accepted = await ctx.app.inject({
       method: 'POST',
       url: '/portal/invite/accept',
-      payload: { inviteToken: invited.inviteToken },
+      payload: { password: 'invited-customer-password', inviteToken: invited.inviteToken },
     });
     expect(accepted.statusCode).toBe(200);
     expect(accepted.json().data).toMatchObject({ id: invited.id, status: 'ACTIVE' });
@@ -239,19 +239,29 @@ describeWithDb('public portal surfaces under row-level security', PORTAL_APP_URL
     expect(accepted.json().data).not.toHaveProperty('inviteToken');
     const cleared = await ctx.owner.portalUser.findUnique({ where: { id: invited.id } });
     expect(cleared?.inviteToken).toBeNull();
+    const login = await ctx.app.inject({ method: 'POST', url: '/portal/auth/login', payload: {
+      email: invited.email, password: 'invited-customer-password',
+    } });
+    expect(login.statusCode).toBe(200);
+    const headers = { authorization: 'Bearer ' + login.json().data.token };
+    expect((await ctx.app.inject({ method: 'GET', url: '/portal/me', headers })).statusCode).toBe(200);
+    await ctx.owner.portalUser.update({ where: { id: invited.id }, data: { status: 'DISABLED', isActive: false } });
+    for (const resource of ['orders', 'invoices', 'tickets']) {
+      expect((await ctx.app.inject({ method: 'GET', url: '/portal/' + resource, headers })).statusCode).toBe(401);
+    }
 
     // Second click: the token is gone, and the pin admits nothing.
     const again = await ctx.app.inject({
       method: 'POST',
       url: '/portal/invite/accept',
-      payload: { inviteToken: invited.inviteToken },
+      payload: { password: 'invited-customer-password', inviteToken: invited.inviteToken },
     });
     expect(again.statusCode).toBe(404);
 
     const bogus = await ctx.app.inject({
       method: 'POST',
       url: '/portal/invite/accept',
-      payload: { inviteToken: 'b'.repeat(48) },
+      payload: { password: 'invited-customer-password', inviteToken: 'b'.repeat(48) },
     });
     expect(bogus.statusCode).toBe(404);
   });
@@ -369,7 +379,7 @@ describeWithDb('public portal surfaces under row-level security', PORTAL_APP_URL
       const broken = await ctx.app.inject({
         method: 'POST',
         url: '/portal/invite/accept',
-        payload: { inviteToken: pending.inviteToken },
+        payload: { password: 'invited-customer-password', inviteToken: pending.inviteToken },
       });
       expect(broken.statusCode).toBe(404);
     } finally {
@@ -381,7 +391,7 @@ describeWithDb('public portal surfaces under row-level security', PORTAL_APP_URL
     const restored = await ctx.app.inject({
       method: 'POST',
       url: '/portal/invite/accept',
-      payload: { inviteToken: pending.inviteToken },
+      payload: { password: 'invited-customer-password', inviteToken: pending.inviteToken },
     });
     expect(restored.statusCode).toBe(200);
   });

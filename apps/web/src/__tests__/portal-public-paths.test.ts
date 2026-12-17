@@ -12,6 +12,8 @@ const TOKEN = '/portal/cjld3k9q10000abcd1234efgh';
 
 describe('what middleware lets through without a session', () => {
   it('lets an anonymous customer reach a token page', () => {
+    expect(isPublicPath('/customer')).toBe(true);
+    expect(isPublicPath('/customer/settings')).toBe(false);
     expect(isPublicPath(TOKEN)).toBe(true);
     expect(isPublicPath(`${TOKEN}/`)).toBe(true);
   });

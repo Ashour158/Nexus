@@ -97,6 +97,7 @@ export const SETUP_CATEGORIES: SetupCategory[] = [
       { id: 'margin-rules', label: 'CPQ Margin Guardrails', href: '/settings/margin-rules', icon: Percent, description: 'Minimum gross-margin floors by product, category, price book, or legal entity.', isNew: true },
       { id: 'modules', label: 'Modules & Pipelines', href: '/settings/modules', icon: Boxes, description: 'Modules, record models, and Canvas layouts.' },
       { id: 'pipelines', label: 'Pipelines', href: '/settings/pipelines', icon: Layers, description: 'Pipeline definitions, stages, and default pipeline.' },
+      { id: 'customization', label: 'System & Feature Customization', href: '/settings/customization', icon: Palette, description: 'Turn CRM modules & features ON/OFF, customize branding, and rename terminology.', isNew: true },
       { id: 'flags', label: 'Feature Flags', href: '/settings/flags', icon: ToggleLeft, description: 'Runtime feature-flag toggles per tenant/environment.' },
       { id: 'health', label: 'System Health', href: '/settings/health', icon: Activity, description: 'Live per-service health, latency, and queue depth.' },
       { id: 'tenants', label: 'Tenants', href: '/settings/tenants', icon: Building2, description: 'Tenant management, provisioning, and configuration.' },

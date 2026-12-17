@@ -31,6 +31,7 @@ model KbArticle {
   title      String
   slug       String
   body       String
+  attachments Json @default("[]")
   tags       String[]
   status     ArticleStatus @default(DRAFT)
   authorId   String

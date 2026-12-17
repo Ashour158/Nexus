@@ -48,7 +48,7 @@ const PERMISSION_BY_TYPE: Record<SearchType, string> = {
   leads: PERMISSIONS.LEADS.READ,
   activities: PERMISSIONS.ACTIVITIES.READ,
   quotes: PERMISSIONS.QUOTES.READ,
-  kb_articles: PERMISSIONS.SETTINGS.READ,
+  kb_articles: PERMISSIONS.KNOWLEDGE.READ,
 };
 
 const DEFAULT_TYPES: SearchType[] = ['deals', 'contacts', 'accounts', 'leads'];
@@ -232,6 +232,6 @@ export async function registerSearchRoutes(
     registerEntity('quotes', 'quotes', PERMISSIONS.QUOTES.READ);
     // Knowledge-base search. Uses SETTINGS.READ to mirror knowledge-service's
     // own permission model for KB content.
-    registerEntity('kb', 'kb_articles', PERMISSIONS.SETTINGS.READ);
+    registerEntity('kb', 'kb_articles', PERMISSIONS.KNOWLEDGE.READ);
   }, { prefix: '/api/v1' });
 }

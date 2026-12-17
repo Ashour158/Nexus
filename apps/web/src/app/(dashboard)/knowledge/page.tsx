@@ -1,6 +1,9 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import Link from 'next/link';
+import { useKnowledgeArticles, type KnowledgeArticle } from '@/hooks/use-knowledge';
+import { useAuthStore } from '@/stores/auth.store';
 import { ExportButton } from '@/components/export/ExportButton';
 import { BookOpen, Search } from 'lucide-react';
 import {
@@ -11,34 +14,14 @@ import {
   CRMToolbar,
 } from '@/components/ui/crm';
 
-interface Article {
-  id: string;
-  title: string;
-  category: string;
-  content: string;
-  views: number;
-  updatedAt: string;
-}
-
 export default function KnowledgePage() {
-  const [articles, setArticles] = useState<Article[]>([]);
   const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(true);
-
-  const fetchArticles = (q = '') => {
-    setLoading(true);
-    fetch(`/api/knowledge/articles${q ? `?q=${encodeURIComponent(q)}` : ''}`)
-      .then((r) => r.json())
-      .then((d) => {
-        setArticles(d.data || []);
-        setLoading(false);
-      })
-      .catch(() => setLoading(false));
-  };
-
-  useEffect(() => {
-    fetchArticles();
-  }, []);
+  const [search, fetchArticles] = useState('');
+  const [status, setStatus] = useState<KnowledgeArticle['status']>('PUBLISHED');
+  const canManage = useAuthStore(s => s.hasPermission('knowledge:manage'));
+  const { data: articles = [], isLoading: loading, isError } = useKnowledgeArticles({
+    status: canManage ? status : 'PUBLISHED', search,
+  });
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -51,15 +34,25 @@ export default function KnowledgePage() {
         icon={BookOpen}
         title="Knowledge Base"
         description="Sales playbooks, battle cards, and product docs"
-        actions={<ExportButton module="knowledge" />}
+        actions={<div className="flex items-center gap-2">
+          {canManage && <Link href="/knowledge/new" className="rounded-lg bg-primary px-3 py-2 text-sm text-on-primary">New article</Link>}
+          <ExportButton module="knowledge" />
+        </div>}
       />
       <CRMToolbar>
       <form onSubmit={handleSearch} className="flex w-full gap-2">
+        {canManage && <select aria-label="Publication status" value={status}
+          className="rounded-lg border border-outline-variant bg-surface px-2 text-sm"
+          onChange={e => setStatus(e.target.value as KnowledgeArticle['status'])}>
+          <option value="PUBLISHED">Published</option>
+          <option value="DRAFT">Drafts</option>
+          <option value="ARCHIVED">Archived</option>
+        </select>}
         <input className="flex-1 rounded-lg border border-outline-variant px-3 py-2 text-sm" placeholder="Search articles..." value={query} onChange={(e) => setQuery(e.target.value)} />
         <button type="submit" className="rounded-lg bg-primary px-4 py-2 text-sm text-on-primary">Search</button>
       </form>
       </CRMToolbar>
-      {loading ? (
+      {isError ? <p role="alert">Could not load articles.</p> : loading ? (
         <div className="space-y-3">{[1, 2, 3].map((i) => <div key={i} className="h-20 animate-pulse rounded-xl bg-surface-container-high" />)}</div>
       ) : articles.length === 0 ? (
         <CRMEmptyState
@@ -68,7 +61,7 @@ export default function KnowledgePage() {
           description={`No results for "${query}". Try different keywords`}
           action={(
             <button
-              onClick={() => { setQuery(''); fetchArticles(); }}
+              onClick={() => { setQuery(''); fetchArticles(''); }}
               className="rounded-lg bg-primary px-4 py-2 text-sm font-bold text-on-primary hover:bg-primary/90"
             >
               Clear search
@@ -78,19 +71,19 @@ export default function KnowledgePage() {
       ) : (
         <div className="space-y-3">
           {articles.map((a) => (
-            <div key={a.id} className="cursor-pointer rounded-xl border border-outline-variant bg-surface p-4 transition-shadow hover:shadow-sm">
+            <Link href={'/knowledge/' + a.id} key={a.id} className="block cursor-pointer rounded-xl border border-outline-variant bg-surface p-4 transition-shadow hover:shadow-sm">
               <div className="flex items-start justify-between">
                 <div>
-                  <CRMStatusBadge tone="blue">{a.category}</CRMStatusBadge>
+                  <CRMStatusBadge tone="blue">{a.category?.name ?? a.status}</CRMStatusBadge>
                   <h3 className="mt-2 font-medium text-on-surface">{a.title}</h3>
-                  <p className="mt-1 line-clamp-2 text-sm text-on-surface-variant">{a.content.slice(0, 120)}...</p>
+                  <p className="mt-1 line-clamp-2 text-sm text-on-surface-variant">{a.body.slice(0, 120)}...</p>
                 </div>
               </div>
               <div className="mt-3 flex justify-between text-xs text-on-surface-variant">
-                <span>{a.views} views</span>
+                <span>{a.viewCount ?? a.views ?? 0} views</span>
                 <span>{new Date(a.updatedAt).toLocaleDateString()}</span>
               </div>
-            </div>
+            </Link>
           ))}
         </div>
       )}

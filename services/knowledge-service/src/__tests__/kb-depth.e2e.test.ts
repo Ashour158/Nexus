@@ -55,6 +55,7 @@ describeWithDb('knowledge base depth', KB_DB_URL, () => {
     categoryId?: string;
     tags?: string[];
     status?: 'DRAFT' | 'PUBLISHED';
+    attachments?: {name:string; content:string}[];
   }): Promise<string> {
     const res = await ctx.app.inject({
       method: 'POST',
@@ -209,6 +210,24 @@ describeWithDb('knowledge base depth', KB_DB_URL, () => {
       headers: { 'x-service-token': INTERNAL_SERVICE_TOKEN, 'x-tenant-id': TENANT_B },
     });
     expect(JSON.parse(otherTenant.payload).data.items).toHaveLength(0);
+  });
+
+  it('isolates attachments and drafts until an editor publishes', async () => {
+    const reader = authHeader(ctx.app,{ roles: ['SALES_REP'], permissions: ROLE_PERMISSIONS.SALES_REP });
+    const files = [{name:'notes.txt', content: Buffer.from('editor notes').toString('base64')}];
+    const id = await createArticle({title:'Confidential',body:'Editorial text',status:'DRAFT',attachments:files});
+    const base = '/api/v1/knowledge/articles/' + id;
+    const get = (url: string, headers = reader) => ctx.app.inject({method:'GET',url,headers});
+    expect((await get(base)).statusCode).toBe(404);
+    expect((await get(base,admin)).json().data.attachments).toEqual(files);
+    expect((await get('/api/v1/knowledge/articles?status=DRAFT')).json().data).toEqual([]);
+    expect((await get('/api/v1/knowledge/search?q=Confidential&status=DRAFT')).json().data).toEqual([]);
+    // Readers have no write grant for the view counter. Even an editor must
+    // not record a draft view as published engagement.
+    expect((await ctx.app.inject({method:'POST',url:base+'/view',headers:reader})).statusCode).toBe(403);
+    expect((await ctx.app.inject({method:'POST',url:base+'/view',headers:admin})).statusCode).toBe(404);
+    expect((await ctx.app.inject({method:'POST',url:base+'/publish',headers:admin})).statusCode).toBe(200);
+    expect((await get(base)).json().data.attachments).toEqual(files);
   });
 
   it('lets an agent read the KB and refuses the write', async () => {

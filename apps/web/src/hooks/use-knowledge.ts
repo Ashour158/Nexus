@@ -4,6 +4,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
+import { useAuthStore } from '@/stores/auth.store';
 import { notify } from '@/lib/toast';
 
 /**
@@ -21,6 +22,9 @@ export interface KnowledgeArticle {
   status: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
   authorId: string;
   views: number;
+  viewCount?: number;
+  category?: { name: string } | null;
+  attachments?: { name: string; content: string }[];
   dealStages?: string[];
   createdAt: string;
   updatedAt: string;
@@ -50,6 +54,10 @@ export const knowledgeKeys = {
   categories: () => [...knowledgeKeys.all, 'categories'] as const,
 };
 
+function useKnowledgeScope() {
+  return useAuthStore(s => [s.tenantId, s.userId, s.hasPermission('knowledge:manage')].join('/'));
+}
+
 export function useKnowledgeArticles(filters: KnowledgeFilters = {}) {
   const normalized: Record<string, unknown> = {
     categoryId: filters.categoryId,
@@ -57,7 +65,7 @@ export function useKnowledgeArticles(filters: KnowledgeFilters = {}) {
     search: filters.search?.trim() || undefined,
   };
   return useQuery<KnowledgeArticle[]>({
-    queryKey: knowledgeKeys.list(normalized),
+    queryKey: [...knowledgeKeys.list(normalized), useKnowledgeScope()],
     queryFn: () =>
       apiClients.knowledge.get<KnowledgeArticle[]>('/knowledge/articles', {
         params: normalized,
@@ -68,7 +76,7 @@ export function useKnowledgeArticles(filters: KnowledgeFilters = {}) {
 
 export function useKnowledgeArticle(id: string) {
   return useQuery<KnowledgeArticle>({
-    queryKey: knowledgeKeys.detail(id),
+    queryKey: [...knowledgeKeys.detail(id), useKnowledgeScope()],
     queryFn: () =>
       apiClients.knowledge.get<KnowledgeArticle>(`/knowledge/articles/${id}`),
     enabled: Boolean(id),

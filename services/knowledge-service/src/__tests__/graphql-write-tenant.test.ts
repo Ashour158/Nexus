@@ -14,6 +14,7 @@ function ctxFor(tenantId: string | null) {
   const ctx = {
     tenantId,
     userId: 'user-1',
+    editorial: true,
     prisma: { kbCategory: { create }, kbArticle: { create } },
     loaders: {
       categoryLoader: { prime: vi.fn() },
@@ -37,6 +38,13 @@ describe('knowledge-service GraphQL writes require a verified tenant', () => {
     await expect(
       resolvers.Mutation.createKbArticle(undefined, { input: { title: 'Art' } }, ctx)
     ).rejects.toThrow(/Mutation\.createKbArticle refused: no verified tenant/);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('refuses writer mutations from a reader', async () => {
+    const { ctx, create } = ctxFor('tenant-a');
+    ctx.editorial = false;
+    await expect(resolvers.Mutation.createKbArticle(undefined, {input:{ title:'Reader draft' }}, ctx)).rejects.toThrow('management');
     expect(create).not.toHaveBeenCalled();
   });
 

@@ -72,7 +72,7 @@ export async function registerInternalSearchSourceRoutes(
         // Keyset paging on `id` — unique, immutable and totally ordered, so a
         // long backfill cannot skip or repeat a row as articles are written.
         const items = await runInTenantScope({ tenantId }, () => prisma.kbArticle.findMany({
-          where: { tenantId },
+          where: { tenantId, status: 'PUBLISHED' },
           select: {
             id: true,
             tenantId: true,

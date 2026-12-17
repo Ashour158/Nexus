@@ -24,7 +24,8 @@ export default function KnowledgeArticlePage() {
   const router = useRouter();
   const id = params?.id ?? '';
   const hasPermission = useAuthStore((s) => s.hasPermission);
-  const canRead = hasPermission('documents:read');
+  const canRead = hasPermission('knowledge:read');
+  const canManage = hasPermission('knowledge:manage');
   const { confirm, ConfirmDialog } = useConfirm();
   const articleQuery = useKnowledgeArticle(id);
   const updateArticle = useUpdateKnowledgeArticle();
@@ -116,7 +117,7 @@ export default function KnowledgeArticlePage() {
               {article.updatedAt ? new Date(article.updatedAt).toLocaleDateString() : '—'}
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          {canManage && <div className="flex flex-wrap gap-2">
             {editing ? (
               <>
                 <Button type="button" onClick={saveEdit} disabled={updateArticle.isPending}>
@@ -181,7 +182,7 @@ export default function KnowledgeArticlePage() {
                 </Button>
               </>
             )}
-          </div>
+          </div>}
         </div>
 
         {editing ? (
@@ -197,6 +198,14 @@ export default function KnowledgeArticlePage() {
           </div>
         )}
 
+        {art.attachments?.length ? (
+          <section aria-label="Article attachments" className="space-y-2">
+            <h2 className="font-medium">Attachments</h2>
+            {art.attachments.map((file, i) => <a key={i} download={file.name}
+              className="block text-sm text-primary underline"
+              href={'data:application/octet-stream;base64,' + file.content}>{file.name}</a>)}
+          </section>
+        ) : null}
         <div className="flex flex-wrap gap-2">
           <button
             onClick={() => navigator.clipboard.writeText(window.location.href)}

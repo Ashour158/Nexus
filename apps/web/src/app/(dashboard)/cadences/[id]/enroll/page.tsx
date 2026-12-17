@@ -121,7 +121,7 @@ export default function EnrollPage() {
           <span> / </span>
           <span>Enroll</span>
         </div>
-        <h1 className="mt-1 text-2xl font-bold text-on-surface">
+        <h1 className="mt-1 text-2xl font-semibold text-on-surface">
           Enroll in {cadence.name}
         </h1>
         <p className="text-sm text-on-surface-variant">

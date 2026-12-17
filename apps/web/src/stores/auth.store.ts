@@ -11,8 +11,24 @@ import { persist, createJSONStorage } from 'zustand/middleware';
  * `checkPermission()` semantics in `@nexus/service-utils/rbac` (wildcard `*`
  * and resource-wildcards like `deals:*`).
  *
- * Persisted to localStorage so the session survives page refreshes.
+ * Only session metadata is persisted to sessionStorage across page refreshes.
  */
+
+// Match service-utils/rbac.checkPermission without loading the server package.
+// The backend still applies ownership and sharing rules to each record.
+const scopes = ['own', 'team', 'all'] as const;
+
+function grantsPermission(grants: string[], required: string): boolean {
+  if (grants.includes(required)) return true;
+  const resource = required.split(':')[0];
+  if (!resource) return false;
+  if (grants.includes(resource + ':*')) return true;
+
+  const rank = scopes.findIndex((scope) => required.endsWith(':' + scope));
+  const base = rank < 0 ? required : required.slice(0, required.lastIndexOf(':'));
+  if (grants.includes(base)) return true;
+  return scopes.some((scope, index) => index >= rank && grants.includes(base + ':' + scope));
+}
 
 interface SetSessionPayload {
   accessToken: string;
@@ -96,20 +112,7 @@ export const useAuthStore = create<AuthState>()(
           roles: [],
           permissions: [],
         }),
-      hasPermission: (permission) => {
-        // Admins (SUPER_ADMIN / admin role, or the `*` wildcard) can do anything.
-        // Defer to isAdmin() FIRST so permission-gated buttons and nav never hide
-        // from an admin — e.g. after a hard refresh where the persisted
-        // `permissions` array hasn't rehydrated yet, or for an admin whose token
-        // carries the role but not an explicit `*` permission.
-        if (get().isAdmin()) return true;
-        const owned = get().permissions;
-        if (owned.length === 0) return false;
-        if (owned.includes('*')) return true;
-        if (owned.includes(permission)) return true;
-        const [resource] = permission.split(':');
-        return resource ? owned.includes(`${resource}:*`) : false;
-      },
+      hasPermission: (permission) => get().isAdmin() || grantsPermission(get().permissions, permission),
       isAdmin: () => {
         if (get().permissions.includes('*')) return true;
         return (get().roles ?? []).some((r) => {

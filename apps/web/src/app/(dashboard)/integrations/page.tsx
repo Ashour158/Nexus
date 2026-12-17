@@ -71,7 +71,7 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
     <main className="mx-auto max-w-5xl space-y-6 p-6">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold" style={{ color: 'var(--text-primary)' }}>
+          <h1 className="text-2xl font-semibold" style={{ color: 'var(--text-primary)' }}>
             Connections &amp; Sync
           </h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
@@ -100,14 +100,14 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
           </div>
         ) : connectionsQuery.isError ? (
           <EmptyState
-            icon="⚠️"
+            icon="AlertTriangle"
             compact
             title="Couldn't load connections"
             cta={{ label: 'Retry', onClick: () => connectionsQuery.refetch() }}
           />
         ) : connections.length === 0 ? (
           <EmptyState
-            icon="🔌"
+            icon="Plug"
             compact
             title="No providers connected"
             description="Connect a provider from the Integration Hub to start syncing."
@@ -301,7 +301,7 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
             ))}
           </div>
         ) : jobs.length === 0 ? (
-          <EmptyState icon="🔄" compact title="No sync jobs yet" />
+          <EmptyState icon="RefreshCw" compact title="No sync jobs yet" />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">

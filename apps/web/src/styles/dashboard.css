@@ -1,0 +1,410 @@
+/* The shell owns app navigation. Dashboard sections share a continuous work surface. */
+.sales-dashboard {
+  --pad: 24px;
+  --paper: rgb(var(--md-surface));
+  --ink: rgb(var(--md-on-surface));
+  --line: rgb(var(--md-outline-variant));
+  --sub: rgb(var(--md-on-surface-variant));
+  --soft: rgb(var(--md-surface-container-low));
+  --mint: var(--selection, rgb(var(--md-primary-container)));
+  --hit: rgb(var(--md-primary));
+  --late: light-dark(#a6462c,#ffa78c);
+  --selected-edge: 3px;
+  container: sales / inline-size;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+[dir=rtl] .sales-dashboard { --selected-edge: -3px; }
+.sales-dashboard * { min-width: 0; }
+.sales-dashboard .ln { display: flex; align-items: center; gap: 9px; }
+.sales-dashboard .end { margin-inline-start: auto; }
+.sales-dashboard .apart { justify-content: space-between; }
+.sales-dashboard .small { font-size: 12px; color: var(--sub); }
+.sales-dashboard .late { color: var(--late); }
+.sales-dashboard :is(.issue, .closeItem, .taskLine, .mine, .keyrow button, .barset button):hover {
+  background-color: var(--soft);
+}
+.sales-dashboard :is(.gross, .showRows, .undoTask, .overviewLine a, .saveTask, .clearStage):hover { text-decoration: underline; }
+.sales-dashboard .taskForm button:disabled { cursor: not-allowed; opacity: .5; }
+.sales-dashboard .gross { display: flex; flex-wrap: wrap; }
+.sales-dashboard .overviewLine { flex-wrap: wrap; }
+.sales-dashboard .dashhead { flex-wrap: wrap; }
+.sales-dashboard .keyrow button { display: flex; }
+.sales-dashboard .barset button { align-items: center; }
+.sales-dashboard .metricSwitch button { border-radius: 5px; }
+.sales-dashboard .taskForm .saveTask { font-weight: 600; padding: 6px 10px; }
+.sales-dashboard .personal  >  div:first-child { max-width: 65%; }
+.sales-dashboard .swatch { width: 8px; height: 8px; border-radius: 100%; flex: none; }
+.sales-dashboard .overviewLine select { max-width: 100%; }
+.sales-dashboard h2 { font: 600 16px/1.4 var(--font-heading), sans-serif; letter-spacing: -.38px; }
+.sales-dashboard .dashhead {
+  display: flex;
+  gap: 22px;
+  align-items: center;
+  padding: 0 var(--pad);
+  min-height: 64px;
+  border-bottom: 1px solid var(--line);
+}
+.sales-dashboard .dashhead h1 { font-size: 24px; font-weight: 650; letter-spacing: -.9px; }
+.sales-dashboard .dashhead .stamp { font-size: 12px; color: var(--sub); gap: 6px; }
+.sales-dashboard .dashhead .stamp svg { width: 15px; }
+.sales-dashboard .switcher { display: flex; align-self: stretch; gap: 16px; }
+.sales-dashboard .switcher button {
+  position: relative;
+  border-radius: 0;
+  font-weight: 500;
+  color: var(--sub);
+  padding-inline: 3px;
+}
+.sales-dashboard .switcher button[aria-pressed=true] {
+  color: var(--hit);
+  font-weight: 600;
+  box-shadow: inset 0 -2.5px var(--hit);
+}
+.sales-dashboard .snapshot {
+  padding: 24px var(--pad);
+  display: grid;
+  grid-template-columns: minmax(213px, 1fr) minmax(0, 1.92fr);
+  gap: 22px;
+  background: var(--soft);
+  border-bottom: 1px solid var(--line);
+}
+.sales-dashboard .snapshot h2 { font-size: 14px; letter-spacing: -.15px; }
+.sales-dashboard .overview {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  border-inline-end: 1px solid var(--line);
+  gap: 6px;
+}
+.sales-dashboard .gross {
+  font: 550 32px/1.24 var(--font-heading), sans-serif;
+  align-items: baseline;
+  gap: 8px;
+  text-align: start;
+  justify-self: start;
+}
+.sales-dashboard .gross strong { font-weight: 600; letter-spacing: -1.15px; }
+.sales-dashboard .gross span { font: 500 15px var(--font-family), sans-serif; color: var(--sub); }
+.sales-dashboard .overviewLine { display: flex; align-items: center; gap: 9px; font-size: 13px; color: var(--sub); }
+.sales-dashboard .overviewLine select { color: var(--ink); background: var(--soft); padding: 4px 0; font-weight: 550; }
+.sales-dashboard .overviewLine a { color: var(--hit); font-weight: 550; padding-block: 4px; }
+.sales-dashboard .segments { display: flex; flex-direction: column; justify-content: space-between; gap: 10px; }
+.sales-dashboard .segments .clearStage { font-size: 12px; color: var(--hit); font-weight: 550; }
+.sales-dashboard .ribbon {
+  display: flex;
+  gap: 3px;
+  align-items: stretch;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--soft);
+  height: 17px;
+}
+.sales-dashboard .ribbon .piece { border-radius: 0; height: 100%; flex-basis: 0; transition: opacity .15s ease; }
+.sales-dashboard .ribbon .piece:not(:disabled):hover { filter: brightness(.9); }
+.sales-dashboard .ribbon .piece.ghost { opacity: .27; }
+.sales-dashboard .ribbon .piece:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.sales-dashboard .keyrow { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 4px; }
+.sales-dashboard .keyrow button { align-items: flex-start; flex-direction: column; gap: 2px; padding: 2px 0; text-align: start; }
+.sales-dashboard .keyrow .ln { font-size: 12px; gap: 6px; color: var(--sub); }
+.sales-dashboard .keyrow [aria-pressed=true] .ln { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.sales-dashboard .keyrow b { font-size: 14px; padding-inline-start: 14px; font-weight: 600; }
+.sales-dashboard .analysis {
+  display: grid;
+  grid-template-columns: minmax(0, 1.56fr) minmax(0, 1fr);
+  border-bottom: 1px solid var(--line);
+}
+.sales-dashboard .analysis > section { padding: 20px var(--pad) 16px; }
+.sales-dashboard .closeplot { border-inline-end: 1px solid var(--line); }
+.sales-dashboard .metricSwitch {
+  display: flex;
+  gap: 0;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  padding: 2px;
+  border-radius: 7px;
+}
+.sales-dashboard .metricSwitch button { font-size: 12px; font-weight: 500; color: var(--sub); padding: 4px 10px; }
+.sales-dashboard .metricSwitch button[aria-pressed=true] {
+  background: var(--paper);
+  box-shadow: 0 1px 3px #10231d24;
+  color: var(--hit);
+  font-weight: 600;
+}
+.sales-dashboard .barset { margin-top: 9px; }
+.sales-dashboard .barset button {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 102px minmax(0, 1fr) minmax(78px, auto);
+  gap: 11px;
+  padding: 0 9px;
+  text-align: start;
+  min-height: 46px;
+  border-radius: 6px;
+}
+.sales-dashboard .barset button[aria-pressed=true] {
+  background: var(--mint);
+  box-shadow: inset var(--selected-edge) 0 var(--hit);
+}
+.sales-dashboard .barset button[aria-pressed=true] .bname { font-weight: 600; color: var(--hit); }
+.sales-dashboard .barset button b { font-weight: 550; text-align: end; }
+.sales-dashboard .barset .bname { font-size: 13px; font-weight: 500; }
+.sales-dashboard .barset .bname small { display: block; color: var(--sub); font-weight: 400; font-size: 11.5px; }
+.sales-dashboard .barset .track { background: light-dark(#edf1ef, #37463e); height: 13px; display: flex; border-radius: 3px; }
+.sales-dashboard .barset .track span { background: light-dark(#469484, #77b8a6); border-radius: 3px; }
+.sales-dashboard .barset [aria-pressed=true] .track span { background: light-dark(#17634f, #9dd8b7); }
+.sales-dashboard .barset button:first-child .track span { background: light-dark(#cb7756, #e49678); }
+.sales-dashboard .attention > .ln { min-height: 32px; }
+.sales-dashboard .risks { margin-top: 8px; }
+.sales-dashboard :is(.issue, .taskLine) {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  min-height: 62px;
+  padding: 9px 0;
+  text-align: start;
+  border-radius: 0;
+}
+.sales-dashboard .issue+.issue { border-top: 1px solid var(--line); }
+.sales-dashboard :is(.issue, .closeItem, .taskLine) b { font-size: 14px; font-weight: 550; display: block; }
+.sales-dashboard :is(.issue, .closeItem, .taskLine) .small {
+  display: block;
+  font-size: 12px;
+  margin-top: 2px;
+  line-height: 1.38;
+}
+.sales-dashboard .issue svg:last-child { margin-inline-start: auto; color: var(--sub); width: 14px; }
+.sales-dashboard .issue.urgent .small { color: var(--late); }
+.sales-dashboard .focusDeals { padding: 0 var(--pad) 16px; }
+.sales-dashboard .focusTitle { min-height: 59px; gap: 12px; flex-wrap: wrap; padding-block: 12px; }
+.sales-dashboard .showRows { padding: 4px; font-size: 12.5px; color: var(--hit); font-weight: 600; }
+.sales-dashboard .showRows svg { width: 14px; }
+.sales-dashboard .closeItem {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 1.45fr .88fr .85fr .6fr 1.2fr 28px;
+  width: 100%;
+  gap: 12px;
+  text-align: start;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  min-height: 59px;
+  padding: 7px 0;
+  overflow-wrap: anywhere;
+}
+.sales-dashboard .closeItem .tag { gap: 6px; font-size: 12.5px; }
+.sales-dashboard .closeItem .face { width: 26px; height: 26px; }
+.sales-dashboard .closeItem .nextAction { color: var(--sub); font-size: 12.5px; }
+.sales-dashboard .closeItem .cost { text-align: end; padding-inline-end: 9px; }
+.sales-dashboard .personal {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  padding: 22px var(--pad);
+  min-height: 132px;
+  background: light-dark(#f8f6ed, #273531);
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+}
+.sales-dashboard .personal h2 { font-weight: 550; font-size: 27px; letter-spacing: -1px; margin: 6px 0; }
+.sales-dashboard .personal .eyeline { font-size: 12.5px; font-weight: 550; color: var(--hit); }
+.sales-dashboard .personal .river { position: absolute; inset-inline-end: 0; bottom: 0; width: min(53%, 351px); z-index: -1; }
+.sales-dashboard .sky { display: block; width: 100%; height: auto; }
+.sales-dashboard .sky .birds { stroke: var(--sub); }
+.sales-dashboard .personal .river:before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to right, light-dark(#f8f6ed, #273531), transparent 45%);
+}
+.sales-dashboard .outstanding { font-size: 14px; color: var(--sub); }
+.sales-dashboard .dayGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 38%) minmax(0, 1fr);
+  border-bottom: 1px solid var(--line);
+}
+.sales-dashboard .schedule { border-inline-end: 1px solid var(--line); padding: 18px 0; }
+.sales-dashboard .schedule > .ln, .sales-dashboard .lastAction { padding: 0 18px; }
+.sales-dashboard .agendaHeading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--sub);
+  padding: 13px 18px 5px;
+}
+.sales-dashboard .agendaHeading:after { content: ""; height: 1px; flex: 1; background: var(--line); }
+.sales-dashboard .taskLine { min-height: 57px; padding: 10px 18px; gap: 10px; }
+.sales-dashboard .taskLine[aria-pressed=true] { background: var(--mint); box-shadow: inset var(--selected-edge) 0 var(--hit); }
+.sales-dashboard .taskLine time {
+  margin-inline-start: auto;
+  font-size: 11.5px;
+  color: var(--sub);
+  align-self: flex-start;
+  padding-top: 2px;
+}
+.sales-dashboard .lastAction {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--sub);
+  margin-top: 7px;
+}
+.sales-dashboard .undoTask { flex: none; white-space: nowrap; color: var(--hit); font-weight: 600; padding: 5px; }
+.sales-dashboard .taskDetail { padding: 19px var(--pad); display: flex; flex-direction: column; gap: 16px; }
+.sales-dashboard .who h2 { font-size: 18px; }
+.sales-dashboard .message { border-top: 1px solid var(--line); padding-top: 15px; }
+.sales-dashboard .taskForm { display: grid; gap: 11px; margin-top: 12px; }
+.sales-dashboard .taskForm label { font-size: 12px; font-weight: 550; display: grid; gap: 5px; }
+.sales-dashboard .taskForm :is(input[type=text], textarea) {
+  width: 100%;
+  font-size: 13.5px;
+  font-weight: 400;
+  border: 1px solid light-dark(#d2dbd5, #485953);
+  padding: 8px 10px;
+  resize: vertical;
+  border-radius: 6px;
+}
+.sales-dashboard .taskTools { justify-content: flex-end; flex-wrap: wrap; }
+.sales-dashboard .taskTools .saved { margin-inline-end: auto; }
+.sales-dashboard .taskTools .saveTask { color: var(--hit); }
+.sales-dashboard .dueEdit { width: 100%; min-height: 40px; gap: 6px 12px; flex-wrap: wrap; font-size: 12px; color: var(--sub); }
+.sales-dashboard .taskForm .dueEdit label { display: flex; align-items: center; gap: 7px; }
+.sales-dashboard .dueEdit input {
+  color: var(--ink);
+  border-bottom: 1px dashed var(--line);
+  padding: 5px 0;
+  background: var(--paper);
+}
+.sales-dashboard .dueEdit .flag { font-weight: 500; color: var(--late); }
+.sales-dashboard .dayGrid.finished { grid-template-columns: 1fr; }
+.sales-dashboard .dayGrid.finished .schedule { border: 0; }
+.sales-dashboard .mine span { font-weight: 550; }
+.sales-dashboard .mine {
+  display: flex;
+  width: 100%;
+  padding: 17px var(--pad);
+  gap: 10px;
+  border-radius: 0;
+  color: var(--hit);
+  font-size: 13px;
+}
+.sales-dashboard .mine b { margin-inline-start: auto; color: var(--ink); font-weight: 550; }
+.sales-dashboard .quiet { font-size: 13px; color: var(--sub); padding: 20px 0; }
+.sales-dashboard .schedule .quiet { padding: 16px; }
+.sales-dashboard button:not(:disabled) { transition: background-color .13s ease; }
+@container sales (max-width:745px){
+ .sales-dashboard .snapshot { gap: 14px; grid-template-columns: 195px 1fr; padding-block: 18px; }
+ .sales-dashboard .gross { font-size: 27px; }
+ .sales-dashboard .keyrow { grid-template-columns: 1fr 1fr; gap: 4px 10px; }
+ .sales-dashboard .keyrow button { display: flex; flex-direction: row; justify-content: space-between; align-items: center; }
+ .sales-dashboard .keyrow b { padding-inline-start: 0; font-size: 12px; }
+ .sales-dashboard .dashhead { gap: 14px; }
+ .sales-dashboard .switcher { gap: 10px; }
+ .sales-dashboard .analysis { grid-template-columns: 1.3fr 1fr; }
+ .sales-dashboard .barset button {
+   grid-template-columns: 87px minmax(30px, 1fr) 71px;
+   gap: 7px;
+   padding-inline: 6px;
+   font-size: 12px;
+ }
+ .sales-dashboard .issue { gap: 7px; }
+ .sales-dashboard .issue svg:last-child, .sales-dashboard .attention > .ln .small { display: none; }
+ .sales-dashboard .closeItem { grid-template-columns: 1.35fr .95fr .82fr .53fr 26px; gap: 8px; }
+ .sales-dashboard .closeItem .nextAction { display: none; }
+ .sales-dashboard .schedule .taskLine { padding-inline: 11px; gap: 7px; }
+ .sales-dashboard .taskLine { flex-wrap: wrap; }
+ .sales-dashboard .taskLine > span:not(.mark) { flex: 1; }
+ .sales-dashboard .schedule .ln { padding-inline: 10px; }
+ .sales-dashboard .taskLine time { font-size: 11px; }
+ .sales-dashboard .schedule .completion { font-size: 11px; }
+}
+
+@container sales (max-width:610px){
+ .sales-dashboard .analysis { grid-template-columns: 1fr; }
+ .sales-dashboard .analysis .closeplot { border-inline-end: 0; border-bottom: 1px solid var(--line); }
+ .sales-dashboard .analysis > section { padding-block: 14px; }
+ .sales-dashboard .attention .risks { display: flex; gap: 14px; }
+ .sales-dashboard .risks .issue { flex: 1; align-items: flex-start; border: 0; }
+ .sales-dashboard .snapshot { display: flex; flex-direction: column; gap: 14px; }
+ .sales-dashboard .overview { border: 0; display: grid; grid-template-columns: 1fr auto; gap: 3px 6px; }
+ .sales-dashboard .overviewLine { justify-content: flex-end; }
+ .sales-dashboard .keyrow { grid-template-columns: repeat(4, 1fr); }
+ .sales-dashboard .keyrow button { display: grid; gap: 2px; }
+ .sales-dashboard .keyrow b { padding-inline-start: 14px; }
+ .sales-dashboard .dayGrid { grid-template-columns: 42% minmax(0, 1fr); }
+ .sales-dashboard .personal h2 { font-size: 24px; }
+ .sales-dashboard .personal .river { width: 46%; }
+ .sales-dashboard .taskLine .mark { display: none; }
+ .sales-dashboard .taskLine time { font-size: 11.5px; }
+ .sales-dashboard .schedule .completion { display: none; }
+ .sales-dashboard .focusTitle { gap: 5px 10px; }
+ .sales-dashboard .closeItem { grid-template-columns: 1.25fr .85fr .8fr .54fr; }
+ .sales-dashboard .closeItem .face { display: none; }
+}
+@container sales (max-width:515px){
+ .sales-dashboard .dashhead { gap: 3px 9px; flex-wrap: wrap; padding: 8px 10px 0; }
+ .sales-dashboard .dashhead h1 { font-size: 21px; }
+ .sales-dashboard .switcher { order: 4; flex: 1 0 100%; height: 40px; }
+ .sales-dashboard .keyrow { grid-template-columns: repeat(2, 1fr); gap: 4px 16px; }
+ .sales-dashboard .keyrow button { display: flex; }
+ .sales-dashboard .keyrow b { padding: 0; }
+ .sales-dashboard .overview { display: flex; gap: 5px; }
+ .sales-dashboard .overviewLine { justify-content: flex-start; }
+ .sales-dashboard .attention .risks { display: block; margin: 0; }
+ .sales-dashboard .risks .issue { min-height: 50px; align-items: center; gap: 11px; }
+ .sales-dashboard .issue svg:last-child { display: block; }
+ .sales-dashboard .closeItem { grid-template-columns: 1fr 78px 48px; }
+ .sales-dashboard .closeItem .tag { display: none; }
+ .sales-dashboard .personal .river { width: 48%; opacity: .75; }
+ .sales-dashboard .personal { min-height: 117px; align-items: flex-start; padding-top: 14px; }
+ .sales-dashboard .personal h2 { font-size: 21px; }
+ .sales-dashboard .outstanding { font-size: 12px; max-width: 165px; }
+ .sales-dashboard .dayGrid { display: block; }
+ .sales-dashboard .schedule { padding-block: 14px; border: 0; border-bottom: 1px solid var(--line); }
+ .sales-dashboard .schedule .completion, .sales-dashboard .taskLine .mark { display: block; }
+ .sales-dashboard .taskLine { min-height: 52px; }
+ .sales-dashboard .mine { flex-wrap: wrap; }
+ .sales-dashboard .mine b { font-size: 12px; }
+ .sales-dashboard .agendaHeading { padding-block: 7px 2px; }
+
+}
+@media(prefers-reduced-motion:reduce){.sales-dashboard button:not(:disabled){transition:none}}
+.sales-dashboard .message p { font-size: 14px; line-height: 1.55; margin-block-start: 10px; }
+.sales-dashboard .dashhead h1 { font-family: var(--font-heading), sans-serif; }
+.sales-dashboard .overview { padding-inline-end: 12px; }
+.sales-dashboard .agendaHeading.late { color: var(--late); }
+.sales-dashboard .schedule .agendaHeading { font-family: var(--font-family), sans-serif; }
+.sales-dashboard .message p, .sales-dashboard .overview, .sales-dashboard .barset, .sales-dashboard .taskDetail, .sales-dashboard .schedule {
+  overflow-wrap: anywhere;
+}
+.sales-dashboard .taskForm .dueEdit input { max-width: 100%; }
+.sales-dashboard .taskForm .dueEdit label { flex-wrap: wrap; }
+@media (pointer:coarse) {
+ .sales-dashboard :is(.metricSwitch button, .switcher button, .saveTask, .taskTools button, .keyrow button, .overviewLine select) {
+   min-height: 44px;
+ }
+}
+.sales-dashboard .taskForm :is(input, textarea) { color: var(--ink); background: var(--paper); }
+.sales-dashboard .taskTools { font-size: 13px; }
+.sales-dashboard .mine { border-bottom: 1px solid var(--line); }
+.sales-dashboard :where(button, a) { text-underline-offset: 3px; }
+[dir=rtl] .sales-dashboard .river { transform: scaleX(-1); }
+[dir=rtl] .sales-dashboard .issue svg { transform: rotate(180deg); }
+@container sales (max-width:745px) {
+ .sales-dashboard :is(.dashhead, .analysis > section, .focusDeals, .snapshot, .personal, .taskDetail, .mine) { --pad: 16px; }
+ .sales-dashboard .dashhead .stamp { display: none; }
+}
+@container sales (max-width:515px) {
+ .sales-dashboard :is(.dashhead, .analysis > section, .focusDeals, .snapshot, .personal, .taskDetail, .mine) { --pad: 14px; }
+ .sales-dashboard .dashhead h1 { margin-inline-end: auto; }
+ .sales-dashboard .switcher { justify-content: start; }
+ .sales-dashboard .taskForm :is(input, textarea) { font-size: 16px; }
+ .sales-dashboard .keyrow button { flex-wrap: wrap; }
+}

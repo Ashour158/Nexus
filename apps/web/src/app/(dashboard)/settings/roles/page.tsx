@@ -185,7 +185,7 @@ export default function AdminRolesPage() {
     <div className="space-y-4">
       {ConfirmDialog}
       <div className="flex items-center justify-between">
-        <h2 className="text-2xl font-bold">Roles &amp; Permissions</h2>
+        <h1 className="text-2xl font-semibold">Roles &amp; Permissions</h1>
         <button
           onClick={() => setShowCreate(true)}
           className="rounded bg-primary px-3 py-2 text-sm hover:bg-primary"

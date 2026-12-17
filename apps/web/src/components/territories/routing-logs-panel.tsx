@@ -77,7 +77,7 @@ export function RoutingLogsPanel() {
         </div>
       ) : isError ? (
         <EmptyState
-          icon="⚠️"
+          icon="AlertTriangle"
           title="Couldn't load routing logs"
           description="The territory service may be unavailable."
           cta={{ label: 'Retry', onClick: () => void refetch() }}
@@ -85,7 +85,7 @@ export function RoutingLogsPanel() {
         />
       ) : logs.length === 0 ? (
         <EmptyState
-          icon="🧭"
+          icon="Compass"
           title="No routing decisions yet"
           description="Routing logs appear here as leads and accounts are routed to territories."
           compact

@@ -10,6 +10,9 @@ import { SessionKeeper } from '@/components/auth/session-keeper';
 import { I18nProvider } from '@/i18n/provider';
 import type { Messages } from '@/i18n/messages';
 import { directionFor } from '@/i18n/config';
+import { installCsrfFetch } from '@/lib/csrf-fetch';
+
+installCsrfFetch();
 
 /**
  * Top-level client providers — React Query + global toast rendering.

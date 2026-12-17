@@ -3,7 +3,7 @@ import { useAuthStore } from '@/stores/auth.store';
 
 /**
  * First-run onboarding state — calls the Next.js BFF at `/api/onboarding`
- * (per-tenant JSON store). Progress + completion persist server-side so the
+ * (tenant settings in Auth). Progress + completion persist server-side so the
  * wizard resumes and the dashboard checklist hides once onboarding is done.
  */
 
@@ -11,6 +11,7 @@ export interface OnboardingState {
   personal?: { role: string; firstSeen: string; activatedAt: string | null; available: boolean };
   cohorts?: { month: string; role: string; started: number; activated: number }[];
   completed: boolean;
+  canManage: boolean;
   steps: Record<string, boolean>;
   updatedAt: string;
 }
@@ -29,7 +30,7 @@ function useHeaders(): Record<string, string> {
   const tenantId = useAuthStore((s) => s.tenantId);
   return {
     ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-    'x-tenant-id': tenantId ?? 'default',
+    ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
     'Content-Type': 'application/json',
   };
 }
@@ -41,11 +42,12 @@ export function useOnboarding() {
   return useQuery<OnboardingState>({
     queryKey: key,
     queryFn: async () => {
-      const res = await fetch('/api/onboarding', { headers: h });
+      const res = await fetch('/api/onboarding', { headers: h, cache: 'no-store' });
       if (!res.ok) throw new Error('Failed to load onboarding state');
       return (await res.json()) as OnboardingState;
     },
-    staleTime: 30_000,
+    refetchOnWindowFocus: 'always',
+    refetchOnMount: 'always',
   });
 }
 

@@ -56,7 +56,7 @@ export default function GdprPage() {
 
   return (
     <div className="max-w-3xl p-6">
-      <h1 className="mb-2 text-xl font-bold text-on-surface ">GDPR Data Erasure</h1>
+      <h1 className="mb-2 text-xl font-semibold text-on-surface ">GDPR Data Erasure</h1>
       <p className="mb-6 text-sm text-on-surface-variant dark:text-on-surface-variant">
         Submit a right-to-erasure request across all NEXUS services.
       </p>

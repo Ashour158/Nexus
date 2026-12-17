@@ -75,7 +75,7 @@ export default function OrgChartPage() {
           <Users className="h-5 w-5" />
         </span>
         <div>
-          <h1 className="text-xl font-bold text-on-surface">Org Chart</h1>
+          <h1 className="text-xl font-semibold text-on-surface">Org Chart</h1>
           <p className="mt-0.5 text-sm text-on-surface-variant">Reporting hierarchy across your organization.</p>
         </div>
       </div>

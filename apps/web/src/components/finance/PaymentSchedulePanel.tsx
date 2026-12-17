@@ -37,7 +37,13 @@ export function usePaymentSchedule(source: Source, id: string) {
   const path = schedulePath(source, id);
   return useQuery({
     queryKey: ['payment-schedule', tenantId, path], enabled: !!id, retry: false,
-    queryFn: () => apiClients.finance.get<Schedule | null>(path),
+    queryFn: async () => {
+      const schedule = await apiClients.finance.get<Schedule | null>(path);
+      if (schedule != null && !Array.isArray(schedule.milestones)) {
+        throw new Error('Invalid payment schedule.');
+      }
+      return schedule;
+    },
   });
 }
 

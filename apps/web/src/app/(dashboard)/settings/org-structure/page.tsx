@@ -247,7 +247,7 @@ function DepartmentsTab({ canEdit }: { canEdit: boolean }) {
       {form ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-on-surface/40 p-4">
           <form onSubmit={submit} className="w-full max-w-lg rounded-xl border border-outline-variant bg-surface p-5 shadow-xl">
-            <div className="mb-4 flex items-center justify-between">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <h3 className="text-base font-semibold text-on-surface">
                 {form.id ? 'Edit department' : 'New department'}
               </h3>
@@ -497,7 +497,7 @@ function LevelsTab({ canEdit }: { canEdit: boolean }) {
       {form ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-on-surface/40 p-4">
           <form onSubmit={submit} className="w-full max-w-md rounded-xl border border-outline-variant bg-surface p-5 shadow-xl">
-            <div className="mb-4 flex items-center justify-between">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <h3 className="text-base font-semibold text-on-surface">{form.id ? 'Edit level' : 'New level'}</h3>
               <button type="button" onClick={() => setForm(null)} className="text-on-surface-variant hover:text-on-surface">
                 <X className="h-5 w-5" />
@@ -578,7 +578,7 @@ export default function OrgStructurePage() {
           <Network className="h-5 w-5" />
         </span>
         <div>
-          <h1 className="text-xl font-bold text-on-surface">Org Structure</h1>
+          <h1 className="text-xl font-semibold text-on-surface">Org Structure</h1>
           <p className="mt-0.5 text-sm text-on-surface-variant">Departments and seniority levels for your organization.</p>
         </div>
       </div>

@@ -22,7 +22,7 @@ export default function TeamsIntegrationPage() {
 
   return (
     <main className="max-w-4xl space-y-4 p-4">
-      <h1 className="text-2xl font-bold text-on-surface ">Teams Integration</h1>
+      <h1 className="text-2xl font-semibold text-on-surface ">Teams Integration</h1>
       <section className="space-y-3 rounded-xl border border-outline-variant bg-surface p-4 dark:border-outline-variant dark:bg-surface">
         <div className="flex items-center justify-between"><p className="text-sm dark:text-outline">Status: <strong>{connected ? 'Connected' : 'Disconnected'}</strong></p>{connected ? <Button onClick={() => disconnect.mutate()} variant="secondary" className="border-error/40 text-error hover:bg-error-container dark:border-error/60 ">Disconnect</Button> : <Button onClick={() => connect.mutate()}>Connect with OAuth</Button>}</div>
         <h2 className="font-semibold text-on-surface ">Notification rules</h2>

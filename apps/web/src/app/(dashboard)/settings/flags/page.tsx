@@ -121,7 +121,7 @@ export default function AdminFlagsPage() {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <h2 className="text-2xl font-bold">Feature Flags</h2>
+          <h1 className="text-2xl font-semibold">Feature Flags</h1>
           {saving ? <span className="text-xs text-on-surface-variant">Saving…</span> : null}
         </div>
         <button onClick={() => setOpen(true)} className="rounded bg-primary px-3 py-2 text-sm">Create flag</button>

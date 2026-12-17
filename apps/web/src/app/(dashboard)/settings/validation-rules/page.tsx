@@ -199,7 +199,7 @@ export default function AdminValidationRulesPage() {
               <LockKeyhole className="h-4 w-4" />
               Admin controlled policy
             </p>
-            <h1 className="mt-2 text-3xl font-bold tracking-tight text-on-surface">System Field Validation Rules</h1>
+            <h1 className="mt-2 text-3xl font-semibold tracking-tight text-on-surface">System Field Validation Rules</h1>
             <p className="mt-3 max-w-4xl text-sm leading-6 text-outline">
               Choose which fields are optional or required across the CRM. These rules are global policy, owned by the
               admin panel, and are consumed by module forms, imports, and API validation paths as each service is

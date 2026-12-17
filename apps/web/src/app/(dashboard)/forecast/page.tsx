@@ -77,7 +77,7 @@ interface ForecastSubmissionEntry {
 }
 
 export default function ForecastPage() {
-  const accessToken = useAuthStore((s) => s.accessToken);
+  // The HttpOnly session survives reloads even when the in-memory token is empty.
   const tenantId = useAuthStore((s) => s.tenantId);
   const userId = useAuthStore((s) => s.userId);
   const [data, setData] = useState<ForecastSummary | null>(null);
@@ -102,10 +102,9 @@ export default function ForecastPage() {
 
   const authHeaders = useMemo(() => {
     const h: Record<string, string> = {};
-    if (accessToken) h.Authorization = `Bearer ${accessToken}`;
     if (tenantId) h['x-tenant-id'] = tenantId;
     return h;
-  }, [accessToken, tenantId]);
+  }, [tenantId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -152,7 +151,7 @@ export default function ForecastPage() {
   }, [period, authHeaders]);
 
   useEffect(() => {
-    if (!accessToken || !canManage) {
+    if (!userId || !canManage) {
       setTeamData(null);
       setTeamError(null);
       return;
@@ -179,7 +178,7 @@ export default function ForecastPage() {
       .catch(() => { if (!controller.signal.aborted) setTeamError('Could not load team summary'); })
       .finally(() => { if (!controller.signal.aborted) setTeamLoading(false); });
     return () => controller.abort();
-  }, [period, accessToken, authHeaders, canManage, revision]);
+  }, [period, userId, authHeaders, canManage, revision]);
 
   const fmt = (n: number | null | undefined) =>
     !data?.baseCurrency || n == null ? 'Unavailable' : new Intl.NumberFormat('en-US', {
@@ -215,7 +214,7 @@ export default function ForecastPage() {
   });
 
   useEffect(() => {
-    if (!accessToken) {
+    if (!userId) {
       setSubmissions([]);
       setHistoryError(null);
       return;
@@ -241,7 +240,7 @@ export default function ForecastPage() {
     return () => {
       cancelled = true;
     };
-  }, [period, accessToken, authHeaders]);
+  }, [period, userId, authHeaders]);
 
   const submitMutation = useMutation({
     mutationFn: async () => {
@@ -355,7 +354,7 @@ export default function ForecastPage() {
         Excluded until exchange rates are available {missing.map(([code, count]) => count + ' ' + code).join(', ')}. Refresh after correcting rates.
       </p>}
 
-      {!canManage ? null : !accessToken ? (
+      {!canManage ? null : !userId ? (
         <p className="mt-8 text-sm text-on-surface-variant">Sign in to view team rollup and manager overrides.</p>
       ) : (
         <CRMCard
@@ -435,7 +434,7 @@ export default function ForecastPage() {
         </CRMCard>
       )}
 
-      {accessToken ? (
+      {userId ? (
         <CRMCard
           className="mt-10"
           title="Submit forecast & audit history"

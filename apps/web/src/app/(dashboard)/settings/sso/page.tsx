@@ -64,7 +64,7 @@ export default function SsoPage() {
 
   return (
     <div className="max-w-2xl p-6">
-      <h1 className="mb-2 text-xl font-bold text-on-surface ">Single Sign-On (SSO)</h1>
+      <h1 className="mb-2 text-xl font-semibold text-on-surface ">Single Sign-On (SSO)</h1>
       <p className="mb-6 text-sm text-on-surface-variant dark:text-on-surface-variant">
         Configure SAML 2.0 or Azure AD SSO for enterprise login.
       </p>

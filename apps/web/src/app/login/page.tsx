@@ -1,5 +1,6 @@
 'use client';
 
+import { NexusMark } from '@/components/ui/nexus-mark';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import axios from 'axios';
@@ -56,8 +57,7 @@ export default function LoginPage() {
     router.replace(searchParams.get('redirect') ?? '/');
   }, [router, searchParams, setSession]);
 
-  const authUrl =
-    process.env.NEXT_PUBLIC_AUTH_URL ?? 'http://localhost:3010/api/v1';
+  const authUrl = '/api/auth/public';
 
   /** POST /auth/login (optionally scoped to a workspace) and run the shared
    * post-auth sequence. Returns nothing; throws are handled by the caller. */
@@ -134,12 +134,13 @@ export default function LoginPage() {
   const multiWorkspace = workspaces.length > 1;
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-md items-center px-6">
+    <main className="access-page">
       <form
         onSubmit={onSubmit}
-        className="w-full rounded-lg border border-outline-variant bg-surface p-6 shadow-sm"
+        className="access-form"
       >
-        <h1 className="text-xl font-bold text-on-surface">{t('auth.title')}</h1>
+        <div className="public-brand"><NexusMark /> nexus</div>
+        <h1 className="text-3xl font-semibold text-on-surface">{t('auth.title')}</h1>
         <p className="mt-1 text-sm text-on-surface-variant">
           {t('auth.subtitle')}
         </p>

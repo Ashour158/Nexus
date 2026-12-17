@@ -14,16 +14,27 @@ it('keeps a new invitee independent from workspace setup and verifies their own 
   try {
     let id = 'admin';
     let taskOwner = 'other';
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json({ data: url.includes('profile/me')
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url.includes('tenants/me/onboarding')
+      ? init?.method === 'PATCH' && id !== 'admin' && !String(init.body).includes('import')
+        ? new Response(null, { status: 403 })
+        : Response.json({ success: true, data: { tenantId: 'workspace', initialized: true,
+            completed: true, canManage: id === 'admin', steps: {}, updatedAt: new Date().toISOString() } })
+      : Response.json({ data: url.includes('profile/me')
       ? { id, tenantId: 'workspace', userRoles: [{ role: { name: id === 'admin' ? 'ADMIN' : 'SALES_REP' } }] }
       : { data: [{ ownerId: taskOwner, status: 'COMPLETED' }] } })));
     const req = () => new NextRequest('https://example.test/api/onboarding', {
-      headers: { authorization: 'Bearer test', 'x-tenant-id': 'wrong' }, method: 'PUT', body: JSON.stringify({ completed: true }),
+      headers: { authorization: 'Bearer test', 'x-tenant-id': 'workspace' }, method: 'PUT', body: JSON.stringify({ completed: true }),
     });
     expect((await PUT(req())).status).toBe(200);
     id = 'invited';
     expect((await PUT(req())).status).toBe(403);
     expect((await (await GET(req())).json()).personal.activatedAt).toBeNull();
+    const imported = await PUT(new NextRequest('https://example.test/api/onboarding', {
+      headers: { authorization: 'Bearer test', 'x-tenant-id': 'workspace' },
+      method: 'PUT', body: JSON.stringify({ steps: { import: true } }),
+    }));
+    expect(imported.status).toBe(200);
+    expect(await imported.json()).toMatchObject({ canManage: false, personal: { role: 'SALES_REP' } });
     taskOwner = id;
     expect((await (await GET(req())).json()).personal.activatedAt).toBeTruthy();
     id = 'admin';

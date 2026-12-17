@@ -127,6 +127,7 @@ export const MESH_CAPABILITY_POLICY: readonly MeshCapabilityEntry[] = [
   { service: 'finance-service', method: 'POST', path: '/internal/cpq/reconcile-transitions', capability: 'finance-service.cpq.reconcile-transitions.write', issuers: [] },
   { service: 'finance-service', method: 'GET', path: '/internal/events/finance', capability: 'finance-service.events.finance.read', issuers: [] },
   { service: 'finance-service', method: 'POST', path: '/internal/quotes/:id/accept', capability: 'finance-service.quotes.id.accept.write', issuers: [] },
+  { service: 'finance-service', method: 'POST', path: '/internal/quotes/:id/decision', capability: 'finance-service.quotes.id.decision.write', issuers: [] },
   { service: 'finance-service', method: 'POST', path: '/internal/quotes/:id/mark-viewed', capability: 'finance-service.quotes.id.mark-viewed.write', issuers: [] },
   { service: 'finance-service', method: 'POST', path: '/internal/quotes/:id/reject', capability: 'finance-service.quotes.id.reject.write', issuers: [] },
   { service: 'finance-service', method: 'GET', path: '/internal/quotes/:id', capability: 'finance-service.quotes.id.read', issuers: [] },

@@ -52,7 +52,7 @@ export function OnboardingChecklist() {
       <button type="button" aria-label="Dismiss checklist" onClick={() => setDismissed(true)}><X size={16} /></button>
     </section>;
   }
-  if (state.completed) return null;
+  if (state.completed || state.canManage === false) return null;
 
   return (
     <div className="mb-6 overflow-hidden rounded-xl border border-primary/40 bg-surface shadow-sm">

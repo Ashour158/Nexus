@@ -46,6 +46,14 @@ describe('settlement controls', () => {
   });
   afterEach(cleanup);
 
+  it('keeps malformed schedules out of the editor and reports the failure', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce([]);
+    mount(<PaymentSchedulePanel source="quotes" document={doc} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the payment schedule.');
+    expect(screen.queryByRole('button', { name: 'Split into milestones' })).toBeNull();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
   it('rejects a fractional discrepancy and preserves the entered precision and UTC date', async () => {
     mount(<PaymentSchedulePanel source="quotes" document={doc} />);
     fireEvent.click(await button('Split into milestones'));

@@ -58,8 +58,8 @@ function sanitizeEmailBody(html: string): string {
 
 export default function InboxPage() {
   const userId = useAuthStore((s) => s.userId);
-  const accessToken = useAuthStore(s => s.accessToken);
-  const headers = { Authorization: 'Bearer ' + accessToken, 'x-user-id': userId ?? '' };
+  // Same-origin middleware authenticates requests from the HttpOnly session after reload.
+  const headers = { 'x-user-id': userId ?? '' };
   const [selectedThread, setSelectedThread] = useState<Thread | null>(null);
   const [showCompose, setShowCompose] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -77,7 +77,7 @@ export default function InboxPage() {
       const res = await fetch('/api/email/connection', { headers });
       return res.json();
     },
-    enabled: Boolean(userId && accessToken),
+    enabled: Boolean(userId),
   });
 
   const { data: threads = [], isLoading, refetch } = useQuery<Thread[]>({

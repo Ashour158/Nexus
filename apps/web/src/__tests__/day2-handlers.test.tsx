@@ -57,15 +57,18 @@ it('provisions and disables the linked contact only', async () => {
     { id: 'other', contactId: 'c2', status: 'ACTIVE' },
     { id: 'u', contactId: 'c1', status: 'ACTIVE' },
   ]).mockResolvedValue([]);
+  client.post.mockResolvedValueOnce({ inviteToken: 'invite-once' });
   show(<ContactPortal />);
-  fireEvent.change(await screen.findByLabelText('Portal password'), { target: { value: 'test-only-value' } });
-  fireEvent.click(screen.getByText('Enable portal login'));
+  fireEvent.click(await screen.findByText('Create invitation'));
+  const link = await screen.findByDisplayValue(window.location.origin + '/customer#invite=invite-once');
+  expect(link).toHaveAttribute('readonly');
   const disable = await screen.findByText('Disable portal login');
-  expect(client.post).toHaveBeenCalledWith('/api/v1/portal/users', expect.objectContaining({ contactId: 'c1', accountId: 'a' }));
+  expect(client.post).toHaveBeenCalledWith('/api/v1/portal/users/invite', { contactId: 'c1', accountId: 'a', email: 'user@example.com', name: '' });
   vi.stubGlobal('confirm', () => true);
   await waitFor(() => expect(disable).toBeEnabled());
   fireEvent.click(disable);
-  await screen.findByText('Enable portal login');
+  await screen.findByText('Create invitation');
+  expect(link).not.toBeInTheDocument();
   expect(client.delete).toHaveBeenCalledWith('/api/v1/portal/users/u');
 });
 

@@ -141,7 +141,7 @@ export default function SettingsUsersPage(): JSX.Element {
     <main className="space-y-4 px-6 py-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-on-surface">User Management</h1>
+          <h1 className="text-2xl font-semibold text-on-surface">User Management</h1>
           <p className="text-sm text-on-surface-variant">Invite users, manage role and account status.</p>
         </div>
         <Button type="button" onClick={() => setInviteOpen(true)}>

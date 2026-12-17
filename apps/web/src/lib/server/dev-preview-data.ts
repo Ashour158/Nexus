@@ -48,6 +48,8 @@ type QuoteAutomationRule = {
 };
 
 type DevStage = {
+  isWon?: boolean;
+  isLost?: boolean;
   id: string;
   name: string;
   order: number;
@@ -657,7 +659,8 @@ function createInitialState(): DevPreviewState {
           { id: 'stage-qualified', name: 'Qualified', order: 2, probability: 30, rottenDays: 21, color: '#2563eb' },
           { id: 'stage-proposal', name: 'Proposal', order: 3, probability: 55, rottenDays: 21, color: '#7c3aed' },
           { id: 'stage-negotiation', name: 'Negotiation', order: 4, probability: 75, rottenDays: 14, color: '#f59e0b' },
-          { id: 'stage-won', name: 'Closed Won', order: 5, probability: 100, rottenDays: 0, color: '#10b981' },
+          { id: 'stage-won', name: 'Closed Won', order: 5, probability: 100, isWon: true, rottenDays: 0, color: '#10b981' },
+          { id: 'stage-lost', name: 'Closed Lost', order: 6, probability: 0, isLost: true, rottenDays: 0, color: '#b24646' },
         ],
       },
       {

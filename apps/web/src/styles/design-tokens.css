@@ -1,158 +1,150 @@
-/*
- * Nexus CRM — Stitch design system tokens.
- *
- * A Material-3 style token set seeded from Nexus Indigo (#4F46E5) over a slate
- * neutral canvas, mirroring the Stitch "Nexus CRM Design System" project. Every
- * token is stored as space-separated RGB channels so Tailwind can apply opacity
- * modifiers (e.g. `bg-primary/20`, `ring-primary/30`) via
- * `rgb(var(--md-*) / <alpha-value>)`.
- *
- * postcss hoists this @import above the @tailwind directives, so keeping the
- * declarations outside @layer guarantees they win the cascade.
- */
+/* Nexus CRM. Space-separated RGB channels support Tailwind opacity modifiers. */
 :root {
+  color-scheme: light;
+  --nav-bg: #1c312e;
+  --nav-active: #c4e897;
+  --selection: #edf6f1;
   /* ---- Neutral surfaces (tonal elevation) ---- */
-  --md-background: 247 248 252;
+  --md-background: 247 249 246;
   --md-surface: 255 255 255;
-  --md-surface-dim: 220 216 229;
+  --md-surface-dim: 221 229 223;
   --md-surface-bright: 255 255 255;
   --md-surface-container-lowest: 255 255 255;
-  --md-surface-container-low: 248 249 252;
-  --md-surface-container: 241 242 249;
-  --md-surface-container-high: 234 236 245;
-  --md-surface-container-highest: 227 230 241;
-  --md-on-surface: 27 27 36;
-  --md-on-surface-variant: 69 69 90;
-  --md-inverse-surface: 47 47 57;
-  --md-inverse-on-surface: 243 239 252;
-  /* #6b6979 — darkened from #777587: this token also renders as small TEXT
-     in list metadata, and 4.26:1 on light surfaces fails WCAG AA (needs 4.5).
-     Now 5.09:1 on the lightest surface (#f8f9fc). */
-  --md-outline: 107 105 121;
-  --md-outline-variant: 205 207 224;
+  --md-surface-container-low: 247 249 246;
+  --md-surface-container: 240 244 241;
+  --md-surface-container-high: 234 240 236;
+  --md-surface-container-highest: 223 232 226;
+  --md-on-surface: 34 51 47;
+  --md-on-surface-variant: 84 102 95;
+  --md-inverse-surface: 28 49 46;
+  --md-inverse-on-surface: 242 246 244;
+  --md-outline: 102 122 114;
+  --md-outline-variant: 223 231 225;
 
-  /* ---- Primary (Nexus Indigo) ---- */
-  --md-primary: 79 70 229;
+  /* ---- Primary (Nexus forest) ---- */
+  --md-primary: 27 87 73;
   --md-on-primary: 255 255 255;
-  --md-primary-container: 224 231 255;
-  --md-on-primary-container: 38 35 122;
-  --md-inverse-primary: 165 180 252;
-  --md-primary-fixed-dim: 199 210 254;
+  --md-primary-container: 226 241 233;
+  --md-on-primary-container: 17 84 63;
+  --md-inverse-primary: 167 219 197;
+  --md-primary-fixed-dim: 172 212 189;
 
   /* ---- Secondary ---- */
-  --md-secondary: 91 100 114;
+  --md-secondary: 73 100 93;
   --md-on-secondary: 255 255 255;
-  --md-secondary-container: 221 227 240;
-  --md-on-secondary-container: 43 50 64;
+  --md-secondary-container: 231 238 235;
+  --md-on-secondary-container: 40 72 62;
 
   /* ---- Tertiary (muted violet accent) ---- */
-  --md-tertiary: 107 93 138;
+  --md-tertiary: 121 83 154;
   --md-on-tertiary: 255 255 255;
-  --md-tertiary-container: 235 224 255;
-  --md-on-tertiary-container: 58 45 92;
+  --md-tertiary-container: 240 232 246;
+  --md-on-tertiary-container: 96 56 128;
 
   /* ---- Semantic ---- */
-  --md-success: 22 163 74;
+  --md-success: 19 114 78;
   --md-on-success: 255 255 255;
-  --md-success-container: 220 252 231;
-  --md-on-success-container: 20 83 45;
+  --md-success-container: 224 243 232;
+  --md-on-success-container: 21 88 61;
 
-  --md-warning: 217 119 6;
+  --md-warning: 151 81 21;
   --md-on-warning: 255 255 255;
-  --md-warning-container: 255 237 213;
-  --md-on-warning-container: 124 45 18;
+  --md-warning-container: 251 239 220;
+  --md-on-warning-container: 133 71 24;
 
-  --md-error: 220 38 38;
+  --md-error: 173 64 45;
   --md-on-error: 255 255 255;
-  --md-error-container: 254 226 226;
-  --md-on-error-container: 127 29 29;
+  --md-error-container: 250 231 226;
+  --md-on-error-container: 140 48 30;
 
-  --md-info: 37 99 235;
+  --md-info: 46 103 155;
   --md-on-info: 255 255 255;
-  --md-info-container: 219 234 254;
-  --md-on-info-container: 30 58 138;
+  --md-info-container: 226 238 250;
+  --md-on-info-container: 34 81 122;
 
   /* ---- Legacy aliases (kept so existing token consumers recolor) ---- */
-  --color-primary: #4f46e5;
-  --color-primary-dark: #4338ca;
-  --color-success: #16a34a;
-  --color-warning: #d97706;
-  --color-danger: #dc2626;
-  --color-surface: #ffffff;
-  --color-background: #f7f8fc;
-  --color-text-primary: #1b1b24;
-  --color-text-secondary: #45455a;
+  --color-primary: rgb(var(--md-primary));
+  --color-primary-dark: #143f35;
+  --color-success: rgb(var(--md-success));
+  --color-warning: rgb(var(--md-warning));
+  --color-danger: rgb(var(--md-error));
+  --color-surface: rgb(var(--md-surface));
+  --color-background: rgb(var(--md-background));
+  --color-text-primary: rgb(var(--md-on-surface));
+  --color-text-secondary: rgb(var(--md-on-surface-variant));
   --spacing-base: 4px;
-  --font-family: 'Inter', system-ui, sans-serif;
 }
 
 .dark {
-  /* ---- Neutral surfaces (deep "Void" slate; elevation lightens surface) ---- */
-  --md-background: 11 11 18;
-  --md-surface: 19 19 24;
-  --md-surface-dim: 19 19 24;
-  --md-surface-bright: 58 57 66;
-  --md-surface-container-lowest: 14 14 20;
-  --md-surface-container-low: 26 26 33;
-  --md-surface-container: 30 30 38;
-  --md-surface-container-high: 41 41 51;
-  --md-surface-container-highest: 52 52 63;
-  --md-on-surface: 229 225 233;
-  --md-on-surface-variant: 200 197 214;
-  --md-inverse-surface: 229 225 233;
-  --md-inverse-on-surface: 47 47 57;
-  --md-outline: 146 143 161;
-  --md-outline-variant: 69 69 90;
+  color-scheme: dark;
+  --nav-bg: #10201e;
+  --selection: #233f37;
+  /* ---- Neutral surfaces ---- */
+  --md-background: 27 35 33;
+  --md-surface: 32 41 39;
+  --md-surface-dim: 18 27 24;
+  --md-surface-bright: 54 70 65;
+  --md-surface-container-lowest: 21 30 27;
+  --md-surface-container-low: 27 35 33;
+  --md-surface-container: 41 53 47;
+  --md-surface-container-high: 49 65 58;
+  --md-surface-container-highest: 60 81 71;
+  --md-on-surface: 239 243 239;
+  --md-on-surface-variant: 182 200 192;
+  --md-inverse-surface: 236 239 234;
+  --md-inverse-on-surface: 23 39 32;
+  --md-outline: 163 185 174;
+  --md-outline-variant: 57 71 66;
 
   /* ---- Primary ---- */
-  --md-primary: 165 180 252;
-  --md-on-primary: 33 33 94;
-  --md-primary-container: 55 48 163;
-  --md-on-primary-container: 224 231 255;
-  --md-inverse-primary: 79 70 229;
-  --md-primary-fixed-dim: 79 70 229;
+  --md-primary: 167 219 197;
+  --md-on-primary: 20 54 43;
+  --md-primary-container: 35 67 57;
+  --md-on-primary-container: 199 239 217;
+  --md-inverse-primary: 25 84 67;
+  --md-primary-fixed-dim: 145 199 169;
 
   /* ---- Secondary ---- */
-  --md-secondary: 193 199 214;
-  --md-on-secondary: 43 50 64;
-  --md-secondary-container: 59 66 80;
-  --md-on-secondary-container: 221 227 240;
+  --md-secondary: 193 211 201;
+  --md-on-secondary: 27 50 39;
+  --md-secondary-container: 48 67 61;
+  --md-on-secondary-container: 211 232 222;
 
   /* ---- Tertiary ---- */
-  --md-tertiary: 212 196 245;
+  --md-tertiary: 215 189 232;
   --md-on-tertiary: 58 45 92;
-  --md-tertiary-container: 74 61 107;
-  --md-on-tertiary-container: 235 224 255;
+  --md-tertiary-container: 73 60 87;
+  --md-on-tertiary-container: 234 214 249;
 
   /* ---- Semantic ---- */
-  --md-success: 74 222 128;
+  --md-success: 139 223 186;
   --md-on-success: 5 46 22;
-  --md-success-container: 20 83 45;
-  --md-on-success-container: 220 252 231;
+  --md-success-container: 30 73 56;
+  --md-on-success-container: 202 245 220;
 
-  --md-warning: 251 191 36;
+  --md-warning: 239 184 116;
   --md-on-warning: 69 26 3;
-  --md-warning-container: 124 45 18;
-  --md-on-warning-container: 255 237 213;
+  --md-warning-container: 83 57 31;
+  --md-on-warning-container: 255 225 187;
 
-  --md-error: 248 113 113;
+  --md-error: 255 167 140;
   --md-on-error: 69 10 10;
-  --md-error-container: 127 29 29;
-  --md-on-error-container: 254 226 226;
+  --md-error-container: 84 46 40;
+  --md-on-error-container: 255 219 212;
 
-  --md-info: 96 165 250;
+  --md-info: 137 191 237;
   --md-on-info: 15 23 42;
-  --md-info-container: 30 58 138;
-  --md-on-info-container: 219 234 254;
+  --md-info-container: 35 62 83;
+  --md-on-info-container: 201 230 255;
 
   /* ---- Legacy aliases ---- */
-  --color-primary: #a5b4fc;
-  --color-primary-dark: #818cf8;
-  --color-success: #4ade80;
-  --color-warning: #fbbf24;
-  --color-danger: #f87171;
-  --color-surface: #131318;
-  --color-background: #0b0b12;
-  --color-text-primary: #e5e1e9;
-  --color-text-secondary: #c8c5d6;
+  --color-primary: rgb(var(--md-primary));
+  --color-primary-dark: #c3ead7;
+  --color-success: rgb(var(--md-success));
+  --color-warning: rgb(var(--md-warning));
+  --color-danger: rgb(var(--md-error));
+  --color-surface: rgb(var(--md-surface));
+  --color-background: rgb(var(--md-background));
+  --color-text-primary: rgb(var(--md-on-surface));
+  --color-text-secondary: rgb(var(--md-on-surface-variant));
 }

@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { NexusMark } from '@/components/ui/nexus-mark';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -16,9 +17,10 @@ import {
 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
-import { useUpsertCompany, type CompanyUpsert } from '@/hooks/use-org';
+import { useCompany, useUpsertCompany, type CompanyUpsert } from '@/hooks/use-org';
 import { useCreatePipeline } from '@/hooks/use-pipelines';
 import { useInviteUser, useRoles } from '@/hooks/use-users';
+import { HydrationGate } from '@/components/hydration-gate';
 import { useOnboarding, useUpdateOnboarding } from '@/hooks/use-onboarding';
 
 /**
@@ -43,7 +45,7 @@ const STEPS = [
 ] as const;
 
 const inputClass =
-  'w-full rounded-md border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4f46e5]';
+  'w-full rounded-md border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary';
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -71,8 +73,13 @@ function Banner({ kind, text }: { kind: 'ok' | 'err'; text: string }) {
 }
 
 export default function OnboardingPage() {
+  return <HydrationGate><SetupWizard /></HydrationGate>;
+}
+
+function SetupWizard() {
   const router = useRouter();
-  const { data: state } = useOnboarding();
+  const { data: state, isLoading, isError, refetch } = useOnboarding();
+  const initialized = useRef(false);
   const updateOnboarding = useUpdateOnboarding();
 
   const [stepIndex, setStepIndex] = useState(0);
@@ -81,32 +88,48 @@ export default function OnboardingPage() {
   // Mark the wizard as "seen" so middleware stops force-redirecting here — this
   // is what lets the user skip freely without bouncing back into a loop.
   useEffect(() => {
-    document.cookie = 'nexus_onboarding_seen=1; path=/; max-age=31536000; samesite=lax; secure';
+    document.cookie = 'nexus_onboarding_seen=1; path=/; max-age=31536000; samesite=lax' + (location.protocol === 'https:' ? '; secure' : '');
   }, []);
 
   // If the server-side store already reports onboarding complete (returning
   // user who simply lacked the cookie), flag it and send them into the app.
   useEffect(() => {
+    if (state?.canManage === false) {
+      // A rep may leave setup without completing it for everyone else.
+      router.replace('/dashboard');
+      return;
+    }
     if (state?.completed) {
       document.cookie = 'nexus_onboarded=1; path=/; max-age=31536000; samesite=lax; secure';
       router.replace('/dashboard');
     }
-  }, [state?.completed, router]);
+  }, [state?.completed, state?.canManage, router]);
 
-  // Seed local completion state from the persisted store once loaded.
   useEffect(() => {
-    if (state?.steps) setDoneSteps((prev) => ({ ...state.steps, ...prev }));
-  }, [state?.steps]);
+    if (!state || state.completed || state.canManage === false) return;
+    const saved = state.steps ?? {};
+    setDoneSteps((prev) => ({ ...prev, ...saved }));
+    if (initialized.current) return;
+    initialized.current = true;
+    const target = new URLSearchParams(window.location.search).get('step');
+    const requested = STEPS.findIndex((step) => step.id === target && step.id !== 'done');
+    const next = STEPS.findIndex((step) => !saved[step.id]);
+    setStepIndex(requested >= 0 ? requested : next < 0 ? STEPS.length - 1 : next);
+  }, [state]);
 
   const step = STEPS[stepIndex];
 
-  function persist(patch: { steps?: Record<string, boolean>; completed?: boolean }) {
-    updateOnboarding.mutate(patch);
-  }
+  const [unsavedSteps, setUnsavedSteps] = useState<Record<string, boolean>>({});
 
   function markStepDone(id: string) {
-    setDoneSteps((prev) => ({ ...prev, [id]: true }));
-    persist({ steps: { [id]: true } });
+    const steps = { ...unsavedSteps, [id]: true };
+    setDoneSteps((prev) => ({ ...prev, ...steps }));
+    saveSteps(steps);
+  }
+
+  function saveSteps(steps: Record<string, boolean>) {
+    setUnsavedSteps(steps);
+    updateOnboarding.mutate({ steps }, { onSuccess: () => setUnsavedSteps({}) });
   }
 
   function goNext() {
@@ -120,9 +143,9 @@ export default function OnboardingPage() {
     // Persist completion server-side BEFORE dropping the cookie / navigating,
     // otherwise a slow or failed update leaves the tenant marked incomplete.
     try {
-      await updateOnboarding.mutateAsync({ completed: true, steps: { done: true } });
+      await updateOnboarding.mutateAsync({ completed: true, steps: { ...unsavedSteps, done: true } });
     } catch {
-      // Best-effort: still let the user into the app if persistence fails.
+      return;
     }
     document.cookie = 'nexus_onboarded=1; path=/; max-age=31536000; samesite=lax; secure';
     router.push('/dashboard');
@@ -132,14 +155,15 @@ export default function OnboardingPage() {
   // (company profile + first pipeline) are already done.
   const requiredStepsDone = Boolean(doneSteps.profile) && Boolean(doneSteps.pipeline);
   function canNavigateTo(i: number) {
-    return i <= stepIndex || requiredStepsDone;
+    return i === STEPS.length - 1 ? requiredStepsDone : i <= stepIndex || requiredStepsDone;
   }
 
   return (
-    <main className="min-h-screen bg-surface-container-low">
+    <main className="onboarding-page min-h-screen bg-surface-container-low">
       <div className="mx-auto max-w-2xl px-4 py-10 sm:py-14">
         <header className="mb-8 text-center">
-          <h1 className="text-2xl font-bold text-on-surface">Welcome to NEXUS</h1>
+          <div className="public-brand mb-5 justify-center"><NexusMark /> nexus</div>
+          <h1 className="text-2xl font-semibold text-on-surface">Welcome to Nexus</h1>
           <p className="mt-1 text-sm text-on-surface-variant">
             A few quick steps to set up your workspace. You can skip optional steps and finish later.
           </p>
@@ -160,7 +184,7 @@ export default function OnboardingPage() {
                   onClick={() => { if (reachable) setStepIndex(i); }}
                   className={`flex h-10 w-10 items-center justify-center rounded-full border-2 transition-colors disabled:cursor-not-allowed ${
                     isActive
-                      ? 'border-[#4f46e5] bg-[#4f46e5] text-white'
+                      ? 'border-primary bg-primary text-white'
                       : isComplete
                         ? 'border-success bg-success text-white'
                         : 'border-outline-variant bg-surface text-on-surface-variant'
@@ -183,10 +207,24 @@ export default function OnboardingPage() {
         </ol>
 
         <div className="rounded-2xl border border-outline-variant bg-surface p-6 shadow-sm">
+          {updateOnboarding.isError && (
+            <div role="alert" className="mb-4 flex flex-wrap items-center gap-2 text-sm text-error">
+              {updateOnboarding.error.message || 'Couldn’t save your setup progress.'}
+              <button className="underline" onClick={() => updateOnboarding.variables?.completed
+                ? void completeOnboarding() : saveSteps(unsavedSteps)}>Retry saving progress</button>
+            </div>
+          )}
+          {isLoading ? <p role="status">Loading your setup…</p> : isError ? (
+            <div role="alert">Couldn’t load setup. <button className="underline" onClick={() => void refetch()}>Retry</button></div>
+          ) : state?.canManage === false ? (
+            <p role="status">Opening your dashboard…</p>
+          ) : <>
           {step.id === 'profile' ? (
             <CompanyStep onSaved={() => { markStepDone('profile'); goNext(); }} />
           ) : null}
-          {step.id === 'pipeline' ? (
+          {step.id === 'pipeline' && doneSteps.pipeline ? (
+            <div>Pipeline created. <Button onClick={goNext}>Continue</Button></div>
+          ) : step.id === 'pipeline' ? (
             <PipelineStep onCreated={() => { markStepDone('pipeline'); goNext(); }} onBack={goBack} />
           ) : null}
           {step.id === 'team' ? (
@@ -197,11 +235,15 @@ export default function OnboardingPage() {
             />
           ) : null}
           {step.id === 'import' ? (
-            <ImportStep onNext={goNext} onBack={goBack} />
+            <>
+              {doneSteps.import && <Banner kind="ok" text="Import completed." />}
+              <ImportStep onNext={() => requiredStepsDone ? goNext() : setStepIndex(doneSteps.profile ? 1 : 0)} onBack={goBack} />
+            </>
           ) : null}
           {step.id === 'done' ? (
             <DoneStep onFinish={completeOnboarding} isSaving={updateOnboarding.isPending} />
           ) : null}
+          </>}
         </div>
 
         {/* Skip is a first-class exit, not fine print. Onboarding is forced on
@@ -212,7 +254,7 @@ export default function OnboardingPage() {
             colour, giving no affordance at all. */}
         <div className="mt-6 flex justify-center">
           <Link
-            href="/"
+            href="/dashboard"
             className="inline-flex h-10 items-center justify-center rounded-lg border border-outline-variant bg-surface px-4 text-sm font-semibold text-on-surface transition hover:bg-surface-container-high focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
           >
             Skip setup — go to dashboard
@@ -228,11 +270,18 @@ export default function OnboardingPage() {
 /* -------------------------------------------------------------------------- */
 
 function CompanyStep({ onSaved }: { onSaved: () => void }) {
+  const company = useCompany();
+  if (company.isLoading) return <p role="status">Loading company…</p>;
+  if (company.isError) return <p role="alert">Couldn’t load company settings. <button className="underline" onClick={() => void company.refetch()}>Retry</button></p>;
+  return <CompanyForm initial={company.data} onSaved={onSaved} />;
+}
+
+function CompanyForm({ initial, onSaved }: { initial?: CompanyUpsert | null; onSaved: () => void }) {
   const upsert = useUpsertCompany();
   const [form, setForm] = useState<Pick<CompanyUpsert, 'name' | 'industry' | 'logoUrl'>>({
-    name: '',
-    industry: '',
-    logoUrl: '',
+    name: initial?.name ?? '',
+    industry: initial?.industry ?? '',
+    logoUrl: initial?.logoUrl ?? '',
   });
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
@@ -288,7 +337,7 @@ function CompanyStep({ onSaved }: { onSaved: () => void }) {
         </Field>
       </div>
       <div className="mt-6 flex items-center justify-end">
-        <Button type="submit" isLoading={upsert.isPending} className="bg-[#4f46e5] hover:bg-[#0f6fd4]">
+        <Button type="submit" isLoading={upsert.isPending} className="bg-primary hover:bg-primary/90">
           Save &amp; continue <ArrowRight className="h-4 w-4" />
         </Button>
       </div>
@@ -350,7 +399,7 @@ function PipelineStep({ onCreated, onBack }: { onCreated: () => void; onBack: ()
         <Button type="button" variant="ghost" onClick={onBack}>
           <ArrowLeft className="h-4 w-4" /> Back
         </Button>
-        <Button type="submit" isLoading={createPipeline.isPending} className="bg-[#4f46e5] hover:bg-[#0f6fd4]">
+        <Button type="submit" isLoading={createPipeline.isPending} className="bg-primary hover:bg-primary/90">
           Create &amp; continue <ArrowRight className="h-4 w-4" />
         </Button>
       </div>
@@ -459,7 +508,7 @@ function TeamStep({
           <Button type="button" variant="outline" onClick={onNext}>
             {invited ? 'Continue' : 'Skip'}
           </Button>
-          <Button type="submit" isLoading={invite.isPending} className="bg-[#4f46e5] hover:bg-[#0f6fd4]">
+          <Button type="submit" isLoading={invite.isPending} className="bg-primary hover:bg-primary/90">
             Send invite
           </Button>
         </div>
@@ -484,9 +533,9 @@ function ImportStep({ onNext, onBack }: { onNext: () => void; onBack: () => void
         href="/settings/migration"
         target="_blank"
         rel="noopener noreferrer"
-        className="flex items-center gap-3 rounded-xl border-2 border-dashed border-outline-variant p-5 transition-colors hover:border-[#4f46e5] hover:bg-primary-container/40"
+        className="flex items-center gap-3 rounded-xl border-2 border-dashed border-outline-variant p-5 transition-colors hover:border-primary hover:bg-primary-container/40"
       >
-        <span className="flex h-11 w-11 items-center justify-center rounded-lg bg-primary-container text-[#4f46e5]">
+        <span className="flex h-11 w-11 items-center justify-center rounded-lg bg-primary-container text-primary">
           <Upload className="h-5 w-5" />
         </span>
         <span>
@@ -499,7 +548,7 @@ function ImportStep({ onNext, onBack }: { onNext: () => void; onBack: () => void
         <Button type="button" variant="ghost" onClick={onBack}>
           <ArrowLeft className="h-4 w-4" /> Back
         </Button>
-        <Button type="button" onClick={onNext} className="bg-[#4f46e5] hover:bg-[#0f6fd4]">
+        <Button type="button" onClick={onNext} className="bg-primary hover:bg-primary/90">
           Continue <ArrowRight className="h-4 w-4" />
         </Button>
       </div>
@@ -532,7 +581,7 @@ function DoneStep({ onFinish, isSaving }: { onFinish: () => void; isSaving: bool
           <Link
             key={l.href}
             href={l.href}
-            className="rounded-lg border border-outline-variant px-4 py-3 text-sm font-medium text-on-surface transition-colors hover:border-[#4f46e5] hover:text-[#4f46e5]"
+            className="rounded-lg border border-outline-variant px-4 py-3 text-sm font-medium text-on-surface transition-colors hover:border-primary hover:text-primary"
           >
             {l.label}
           </Link>
@@ -543,7 +592,7 @@ function DoneStep({ onFinish, isSaving }: { onFinish: () => void; isSaving: bool
         onClick={onFinish}
         isLoading={isSaving}
         fullWidth
-        className="bg-[#4f46e5] hover:bg-[#0f6fd4]"
+        className="bg-primary hover:bg-primary/90"
       >
         Finish &amp; go to dashboard
       </Button>

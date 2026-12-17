@@ -12,6 +12,16 @@ import { ROLE_PERMISSIONS } from '../rbac.js';
 const perms = (role: string): string[] => ROLE_PERMISSIONS[role] ?? [];
 
 describe('resolveRouteRequirement', () => {
+  it('permits sales to advance a record without granting blueprint design access', () => {
+    const run = '/api/v1/blueprints/records/:module/:recordId/transition';
+    for (const role of ['SALES_REP', 'SALES_MANAGER']) {
+      expect(evaluateRouteAccess(perms(role), 'POST', run).allowed).toBe(true);
+      expect(evaluateRouteAccess(perms(role), 'POST', '/api/v1/blueprints/playbooks').allowed).toBe(false);
+      expect(evaluateRouteAccess(perms(role), 'PATCH', '/api/v1/blueprints/transitions/x').allowed).toBe(false);
+    }
+    expect(evaluateRouteAccess(['blueprints:read'], 'POST', run).allowed).toBe(false);
+  });
+
   it('maps a core CRM resource and its kind', () => {
     const req = resolveRouteRequirement('GET', '/api/v1/contacts/abc');
     expect(req.enforced).toBe(true);

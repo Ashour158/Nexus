@@ -27,6 +27,7 @@ function tenantId(): string {
 
 /** Caller identity resolved from the JWT in the route layer. */
 export interface Actor {
+  authorization?: string;
   userId?: string;
   roles: string[];
 }
@@ -169,12 +170,10 @@ export function createTransitionsService(
         orderBy: { createdAt: 'asc' },
       });
 
-      // Fetch the record snapshot once for Before-criteria evaluation. When the
-      // snapshot is unavailable we SKIP criteria (do not falsely block) and flag
-      // it, so a CRM outage degrades gracefully to role-only gating.
+      // An unavailable record blocks both preview and execution.
       const snapshot =
         candidates.length > 0
-          ? await fetchRecordSnapshot(module, recordId, tenantId(), log)
+          ? await fetchRecordSnapshot(module, recordId, tenantId(), log, actor.authorization)
           : null;
 
       const transitions = candidates.map((t) => {
@@ -281,18 +280,12 @@ export function createTransitionsService(
         );
       }
 
-      // BEFORE — entry criteria against the record snapshot merged with submitted
-      // During data (so criteria can reference just-entered values).
-      const snapshot = await fetchRecordSnapshot(module, recordId, tid, log);
-      if (snapshot) {
-        const merged = { ...snapshot, ...data };
-        const criteriaErrors = evalCriteria(before.criteria, merged);
-        if (criteriaErrors.length > 0) {
-          throw new ValidationError('Transition entry criteria not met', {
-            phase: 'before',
-            errors: criteriaErrors,
-          });
-        }
+      // Before checks must see the saved record. Submitted fields cannot
+      // override the facts that authorize the transition.
+      const snapshot = await fetchRecordSnapshot(module, recordId, tid, log, actor.authorization);
+      const criteriaErrors = evalCriteria(before.criteria, snapshot);
+      if (criteriaErrors.length > 0) {
+        throw new ValidationError('Transition entry criteria not met', { phase: 'before', errors: criteriaErrors });
       }
 
       // DURING — mandatory fields / actions / checklist.

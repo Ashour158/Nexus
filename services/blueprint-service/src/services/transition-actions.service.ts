@@ -1,3 +1,4 @@
+import { NexusError, NotFoundError } from '@nexus/service-utils';
 import type { NexusProducer } from '@nexus/kafka';
 import { TOPICS } from '@nexus/kafka';
 
@@ -28,7 +29,8 @@ export interface TransitionActionContext {
 type ActionRecord = Record<string, unknown>;
 
 function crmBaseUrl(): string {
-  return process.env.CRM_SERVICE_URL ?? 'http://localhost:3001/api/v1';
+  const base = (process.env.CRM_SERVICE_URL ?? 'http://localhost:3001').replace(/\/+$/, '');
+  return base.endsWith('/api/v1') ? base : base + '/api/v1';
 }
 
 function notificationBaseUrl(): string {
@@ -331,38 +333,30 @@ export async function executeEscalation(
   return count;
 }
 
-/**
- * Best-effort snapshot fetch of the underlying CRM record, used to evaluate
- * Before criteria. On any failure returns `null` so callers can decide to skip
- * criteria evaluation rather than falsely block a transition.
- */
+/** Read through the same sharing checks as the signed-in caller. */
 export async function fetchRecordSnapshot(
-  module: string,
-  recordId: string,
-  tenantId: string,
-  log: LoggerLike
-): Promise<Record<string, unknown> | null> {
+  module: string, recordId: string, tenantId: string, log: LoggerLike, authorization?: string,
+): Promise<Record<string, unknown>> {
+  if (!authorization) throw new NexusError('MISSING_ACTOR', 'Sign in before checking this record.', 401);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 6_000);
   try {
-    const headers: Record<string, string> = { 'x-tenant-id': tenantId };
-    const token = process.env.INTERNAL_SERVICE_TOKEN;
-    if (token) headers['x-internal-service-token'] = token;
-    const res = await fetch(`${crmBaseUrl()}/${modulePath(module)}/${recordId}`, {
-      method: 'GET',
-      headers,
-      signal: controller.signal,
+    const res = await fetch(crmBaseUrl() + '/' + modulePath(module) + '/' + encodeURIComponent(recordId), {
+      headers: { authorization, 'x-tenant-id': tenantId },
+      signal: controller.signal, redirect: 'error',
     });
-    if (!res.ok) return null;
-    const json = (await res.json()) as Record<string, unknown>;
-    // CRM envelopes responses as { success, data } — unwrap when present.
-    const data = (json && typeof json === 'object' && 'data' in json ? json.data : json) as
-      | Record<string, unknown>
-      | null;
-    return data && typeof data === 'object' ? data : null;
+    if (res.status === 404) throw new NotFoundError(module, recordId);
+    if (res.status === 401 || res.status === 403) throw new NexusError('RECORD_FORBIDDEN', 'Record access denied.', res.status);
+    if (!res.ok) throw new Error('CRM unavailable');
+    const json = await res.json() as { success?: boolean; data?: Record<string, unknown> };
+    const data = json?.data;
+    if (json?.success === false || !data || data.id !== recordId ||
+        (data.tenantId !== undefined && data.tenantId !== tenantId)) throw new Error('Invalid CRM record');
+    return data;
   } catch (err) {
-    log.warn({ err, module, recordId }, 'blueprint record snapshot fetch failed');
-    return null;
+    if (err instanceof NexusError || err instanceof NotFoundError) throw err;
+    log.warn({ module, recordId }, 'blueprint record snapshot unavailable');
+    throw new NexusError('RECORD_CHECK_UNAVAILABLE', 'CRM record could not be verified. Retry the transition.', 503);
   } finally {
     clearTimeout(timeout);
   }

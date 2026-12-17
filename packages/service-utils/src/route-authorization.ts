@@ -132,6 +132,7 @@ export const PATH_SEGMENT_ALIASES: Readonly<Record<string, string>> = {
   duplicates: 'contacts',
   'duplicate-rules': 'contacts',
   reports: 'analytics',
+  operations: 'settings',
   // Service depth: CSAT, queues and routing rules are ticket work, so they
   // inherit the ticket permissions instead of inventing new strings no role
   // grants. (`knowledge` deliberately stays unmapped: KB reads are gated
@@ -242,6 +243,13 @@ export function resolveRouteRequirement(method: string, rawPath: string): RouteR
     if (!bucket) continue;
     for (const permission of bucket.read) read.add(permission);
     for (const permission of bucket.write) write.add(permission);
+  }
+  // Running an assigned transition must never confer blueprint design rights.
+  if (resources.includes('blueprints')) {
+    const path = rawPath.split(/[?#]/)[0] ?? '';
+    if (method.toUpperCase() !== 'POST' || !/^(?:\/api)?(?:\/v[0-9]+)?\/blueprints\/records\/[^/]+\/[^/]+\/transition\/?$/.test(path)) {
+      write.delete(PERMISSIONS.BLUEPRINTS.TRANSITION);
+    }
   }
   return { enforced: true, kind, resources, read: [...read], write: [...write] };
 }

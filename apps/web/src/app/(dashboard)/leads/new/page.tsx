@@ -179,7 +179,7 @@ export default function NewLeadPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-3">
       <CRMPageHeader
         eyebrow="Lead intake"
         icon={Target}
@@ -205,8 +205,8 @@ export default function NewLeadPage() {
         }
       />
 
-      <form onSubmit={onSubmit} className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <div className="space-y-6">
+      <form onSubmit={onSubmit} className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="space-y-3">
           <CRMFormSection
             title="Identity"
             description="Required fields are kept minimal so sales teams can capture quickly without losing quality."
@@ -252,7 +252,7 @@ export default function NewLeadPage() {
           </CRMFormSection>
         </div>
 
-        <div className="space-y-6">
+        <div className="space-y-3">
           <CRMSidePanel title="Creation checklist" description="The same side-panel pattern should be reused for every record creation workflow.">
             <div className="space-y-3 text-sm">
               <CheckItem done={Boolean(draft.firstName && draft.lastName)} label="Identity captured" />

@@ -1,5 +1,6 @@
 'use client';
 
+import { RecordTab } from '@/components/layout/record-tabs';
 import { useParams, useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -37,6 +38,21 @@ function unwrapRows<T>(value: unknown): T[] {
 }
 
 export default function LeadDetailPage() {
+  const canRead = useAuthStore((s) => process.env.NODE_ENV === 'development' || s.hasPermission('leads:read') || s.hasPermission('leads:*'));
+  if (!canRead) {
+    return (
+      <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
+        <div className="rounded-lg border border-warning/30 bg-warning-container p-6 text-sm text-on-warning-container">
+          You do not have permission to view leads.
+        </div>
+      </div>
+    );
+  }
+
+  return <LeadDetailPageContent />;
+}
+
+function LeadDetailPageContent() {
   const params = useParams();
   const router = useRouter();
   const leadId = params.id as string;
@@ -45,7 +61,6 @@ export default function LeadDetailPage() {
   const queryClient = useQueryClient();
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const isDevPreview = process.env.NODE_ENV === 'development';
-  const canRead = isDevPreview || hasPermission('leads:read') || hasPermission('leads:*');
   const canConvert = isDevPreview || hasPermission('leads:convert') || hasPermission('leads:*');
   const canUpdate = isDevPreview || hasPermission('leads:update') || hasPermission('leads:*');
   const leadQuery = useLead(leadId);
@@ -106,16 +121,6 @@ export default function LeadDetailPage() {
 
   const lead = leadQuery.data;
 
-  if (!canRead) {
-    return (
-      <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
-        <div className="rounded-lg border border-warning/30 bg-warning-container p-6 text-sm text-on-warning-container">
-          You do not have permission to view leads.
-        </div>
-      </div>
-    );
-  }
-
   if (leadQuery.isLoading) {
     return (
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
@@ -157,9 +162,10 @@ export default function LeadDetailPage() {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+      <div className="crm-header mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-3xl font-bold text-on-surface">
+          <RecordTab title={[lead.firstName, lead.lastName].filter(Boolean).join(' ')} />
+          <h1 className="text-2xl font-semibold text-on-surface">
             {lead.firstName} {lead.lastName}
           </h1>
           <p className="mt-1 text-sm text-on-surface-variant">
@@ -188,7 +194,7 @@ export default function LeadDetailPage() {
         </div>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-3">
+      <div className="grid gap-3 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-1">
           <DynamicRecordLayout
             module="lead"

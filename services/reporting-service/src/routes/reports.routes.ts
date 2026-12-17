@@ -1,3 +1,4 @@
+import { readSalesPerformance } from '../lib/sales-performance.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
@@ -112,10 +113,22 @@ export async function registerReportsRoutes(
     return reply.send({ success: true, data: await reports.deleteSchedule(tenantId, id) });
   });
 
-  app.get('/api/v1/reports/performance', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
+  app.get('/api/v1/reports/performance', { preHandler: requirePermission(PERMISSIONS.DEALS.READ) }, async (request, reply) => {
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
-    const data = await reports.getPerformanceReport(tenantId);
-    return reply.send({ success: true, data });
+    if (!request.headers.authorization) return reply.code(401).send({ success: false });
+    const day = z.string().date().optional();
+    const query = z.object({
+      dateFrom: day, dateTo: day, user: z.string().optional(), stage: z.string().optional(),
+      currency: z.string().optional(), search: z.string().optional(),
+    }).strict().refine(({ dateFrom, dateTo }) => !dateFrom || !dateTo || dateFrom <= dateTo).safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ success: false, error: 'Unsupported sales report filter' });
+    try {
+      const data = await readSalesPerformance(tenantId, request.headers.authorization, query.data);
+      return reply.send({ success: true, data });
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      return reply.code(status === 401 || status === 403 ? status : 502).send({ success: false, error: 'Sales report unavailable' });
+    }
   });
 
   app.get('/api/v1/reports/manager', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {

@@ -1,0 +1,55 @@
+import { summarizeDeals, type CanonicalDeal } from './canonical-deals.js';
+
+export type SalesRow = Omit<CanonicalDeal, 'amount'> & { expectedCloseDate?: string; currency?: string; accountName?: string; amount?: number | string | null };
+type Filters = { dateFrom?: string; dateTo?: string; user?: string; stage?: string; currency?: string; search?: string };
+
+export function salesPerformance(deals: SalesRow[], filters: Filters = {}) {
+  const rows = deals.map(d => ({
+    id: d.id, date: (d.status === 'WON' || d.status === 'LOST' ? d.actualCloseDate : d.expectedCloseDate) ?? '',
+    customer: d.name ?? 'Unnamed deal', customerSubtitle: d.accountName ?? '',
+    ownerId: d.ownerId ?? '', ownerName: d.ownerId ?? 'Unassigned',
+    currency: d.currency ?? '', dealValue: d.amount == null ? null : Number(d.amount),
+    status: d.status === 'WON' ? 'CLOSED WON' : d.status === 'LOST' ? 'CLOSED LOST' : 'IN PROGRESS',
+    probability: d.probability ?? 0,
+  }));
+  const allowed = (sel: string | undefined, value: string) => !sel || sel === 'all' || sel === value;
+  const search = filters.search?.trim().toLowerCase();
+  const performance = rows.filter(r => {
+    const day = r.date.slice(0, 10);
+    return (!filters.dateFrom || day >= filters.dateFrom) && (!filters.dateTo || (!!day && day <= filters.dateTo))
+      && allowed(filters.user, r.ownerId) && allowed(filters.stage, r.status) && allowed(filters.currency, r.currency)
+      && (!search || [r.customer, r.customerSubtitle, r.ownerName].some(v => v.toLowerCase().includes(search)));
+  });
+  const buckets = new Map<string, CanonicalDeal[]>();
+  for (const r of performance) {
+    if (r.dealValue == null || !Number.isFinite(r.dealValue) || !/^[A-Z]{3}$/.test(r.currency)) continue;
+    const group = buckets.get(r.currency) ?? [];
+    group.push({ id: r.id, amount: r.dealValue, probability: r.probability,
+      status: r.status === 'CLOSED WON' ? 'WON' : r.status === 'CLOSED LOST' ? 'LOST' : 'OPEN' });
+    buckets.set(r.currency, group);
+  }
+  const totals = Array.from(buckets, ([currency, data]) => ({ currency, ...summarizeDeals(data) }));
+  const wonDeals = performance.filter(r => r.status === 'CLOSED WON').length;
+  const lostDeals = performance.filter(r => r.status === 'CLOSED LOST').length;
+  const decided = wonDeals + lostDeals;
+  const single = totals.length === 1 && totals[0]?.totalDeals === performance.length ? totals[0] : undefined;
+  return {
+    ...single, performance, totals, territory: [], events: [], wonDeals, lostDeals, totalDeals: performance.length,
+    openDeals: performance.length - decided, winRatePct: decided ? 100 * wonDeals / decided : 0,
+    owners: [...new Set(rows.map(r => r.ownerId))], currencies: [...new Set(rows.map(r => r.currency).filter(Boolean))],
+    source: 'crm-sales-snapshot', generatedAt: new Date().toISOString(),
+  };
+}
+
+// Use the caller's normal read scope, sharing rules and field masks. Never fall back
+// to an unscoped tenant snapshot when CRM denies a read or is unavailable.
+export async function readSalesPerformance(tenantId: string, authorization: string, filters: Filters) {
+  const base = (process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001').replace(/\/+$/, '').replace(/\/api\/v1$/, '');
+  const response = await fetch(base + '/api/v1/deals?view=salesSnapshot&limit=100', {
+    headers: { authorization, 'x-tenant-id': tenantId }, signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw Object.assign(new Error('Unable to load sales'), { status: response.status });
+  const body = await response.json() as { data?: { data?: SalesRow[]; total?: number } };
+  if (!Array.isArray(body.data?.data) || body.data.total !== body.data.data.length) throw new Error('Incomplete sales snapshot');
+  return salesPerformance(body.data.data, filters);
+}

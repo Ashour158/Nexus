@@ -151,9 +151,6 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
     const crmController = new AbortController();
     const crmTimer = setTimeout(() => crmController.abort(), FETCH_TIMEOUT_MS);
     try {
-      // Guard the whole cross-service call: a transport failure (e.g. CRM_SERVICE_URL
-      // unset -> localhost refused) or a hung peer must degrade to empty reps, not
-      // hang/500 the endpoint.
       const crmRes = await fetch(`${crmBase}/api/v1/forecast/rep-summary?${qs}`, {
         headers: {
           authorization: request.headers.authorization ?? '',
@@ -161,11 +158,12 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
         },
         signal: crmController.signal,
       });
+      if (crmRes.status === 403) return reply.code(403).send({ success: false, error: 'No access to team forecast' });
       const crmBody = (await crmRes.json()) as {
         success?: boolean;
         data?: typeof repForecasts;
       };
-      if (!crmRes.ok || !Array.isArray(crmBody.data)) throw new Error('CRM unavailable');
+      if (!crmRes.ok || crmBody.success === false || !Array.isArray(crmBody.data)) throw new Error('CRM unavailable');
       repForecasts = crmBody.data;
     } catch {
       return reply.code(503).send({ success: false, error: 'Rep forecasts unavailable' });

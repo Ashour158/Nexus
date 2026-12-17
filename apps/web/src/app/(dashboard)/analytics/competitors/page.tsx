@@ -34,9 +34,9 @@ export default function CompetitorAnalyticsPage() {
 
   return (
     <div className="max-w-3xl p-6">
-      <div className="mb-6 flex items-center justify-between">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-on-surface">Competitor Intelligence</h1>
+          <h1 className="text-2xl font-semibold text-on-surface">Competitor Intelligence</h1>
           <p className="mt-1 text-sm text-on-surface-variant">Win/loss performance against competitors</p>
         </div>
       </div>

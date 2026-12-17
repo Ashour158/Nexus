@@ -74,7 +74,7 @@ export default function ManagerDashboardPage() {
     return (
       <main className="space-y-6">
         <header>
-          <h1 className="text-2xl font-bold text-on-surface">Manager Dashboard</h1>
+          <h1 className="text-2xl font-semibold text-on-surface">Manager Dashboard</h1>
           <p className="text-sm text-on-surface-variant">Team forecast, coaching insights, and risk concentration.</p>
         </header>
         <div className="py-12 text-center text-on-surface-variant">Loading reports...</div>
@@ -86,7 +86,7 @@ export default function ManagerDashboardPage() {
     return (
       <main className="space-y-6">
         <header>
-          <h1 className="text-2xl font-bold text-on-surface">Manager Dashboard</h1>
+          <h1 className="text-2xl font-semibold text-on-surface">Manager Dashboard</h1>
           <p className="text-sm text-on-surface-variant">Team forecast, coaching insights, and risk concentration.</p>
         </header>
         <EmptyState
@@ -101,7 +101,7 @@ export default function ManagerDashboardPage() {
   return (
     <main className="space-y-6">
       <header>
-        <h1 className="text-2xl font-bold text-on-surface">Manager Dashboard</h1>
+        <h1 className="text-2xl font-semibold text-on-surface">Manager Dashboard</h1>
         <p className="text-sm text-on-surface-variant">Team forecast, coaching insights, and risk concentration.</p>
       </header>
 

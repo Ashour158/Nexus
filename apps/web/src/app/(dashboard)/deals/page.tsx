@@ -1,560 +1,288 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import { useConfirm } from '@/hooks/use-confirm';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import type { Stage } from '@nexus/shared-types';
-import { Briefcase, CircleDollarSign, Columns3, LayoutGrid, List, Layers3, Trash2, Trophy } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { useSearchParams } from 'next/navigation';
+import {
+  ArrowUpDown, Briefcase, Columns3, Ellipsis, LayoutGrid, List, ListFilter, Plus, RefreshCw, Search,
+} from 'lucide-react';
+import { DealPreview } from '@/components/deals/deal-preview';
+import { DealRegister } from '@/components/deals/deal-register';
+import { cairoDay, closePeriods, stageInfo } from '@/components/dashboard/sales-model';
+import { matchesCloseDate, sortDeals, statusOptions, userName, type RegisterSort, type StatusFilter } from '@/components/deals/register-data';
 import { TableSkeleton } from '@/components/ui/skeleton';
 import { PipelineBoard } from '@/components/deals/pipeline-board';
 import { KanbanBoard } from '@/components/deals/KanbanBoard';
 import { ExportButton } from '@/components/export/ExportButton';
 import { ImportButton } from '@/components/export/ImportButton';
 import { SavedViewsControl } from '@/components/crm/SavedViewsControl';
-import { DataTable } from '@/components/ui/data-table';
-import { StatusBadge } from '@/components/ui/status-badge';
-import { Avatar } from '@/components/ui/avatar';
-import { FilterBar } from '@/components/ui/filter-bar';
 import { usePipelines, useStages } from '@/hooks/use-pipelines';
-import { useDeals, useDeleteDeal, useUpdateDeal, usePipelineDeals, useMoveDeal } from '@/hooks/use-deals';
+import { useLossReason } from '@/components/deals/loss-reason';
+import { useDeals, usePipelineDeals, useMoveDeal } from '@/hooks/use-deals';
 import { useUsers } from '@/hooks/use-users';
 import { usePipelineStore } from '@/stores/pipeline.store';
 import { useAuthStore } from '@/stores/auth.store';
-import { formatCurrency, formatDate } from '@/lib/format';
-import { cn } from '@/lib/cn';
-import { useColumnVisibility } from '@/components/ui/column-chooser';
-import { EditableCell, EditableSelectCell } from '@/components/ui/editable-cell';
-import {
-  CRMCard,
-  CRMEmptyState,
-  CRMErrorState,
-  CRMMetricCard,
-  CRMMetricGrid,
-  CRMPageHeader,
-  CRMSegmentedControl,
-  CRMToolbar,
-} from '@/components/ui/crm';
+import { ColumnChooser, useColumnVisibility } from '@/components/ui/column-chooser';
+import { CRMEmptyState, CRMErrorState, CRMSegmentedControl } from '@/components/ui/crm';
+import '@/styles/register.css';
 
-const statusLabelMap: Record<string, string> = {
-  OPEN: 'IN PROGRESS',
-  WON: 'CLOSED WON',
-  LOST: 'CLOSED LOST',
-  DORMANT: 'PENDING',
-};
+const columns = [
+  { key: 'account', label: 'Company' },
+  { key: 'stage', label: 'Stage' },
+  { key: 'amount', label: 'Value' },
+  { key: 'expectedCloseDate', label: 'Close date' },
+  { key: 'nextStep', label: 'Next step' },
+  { key: 'owner', label: 'Owner' },
+  { key: 'status', label: 'Status in all deals' },
+];
+const pageSize = 25;
+type View = 'list' | 'pipeline' | 'board';
+
+function readStatus(value: unknown): StatusFilter {
+  return typeof value === 'string' && Object.hasOwn(statusOptions, value) ? value as StatusFilter : '';
+}
+
+const text = (value: unknown) => typeof value === 'string' ? value : '';
 
 export default function DealsPage() {
-  const { confirm, ConfirmDialog } = useConfirm();
-  const [view, setView] = useState<'pipeline' | 'board' | 'list'>('pipeline');
-  const [stageFilter, setStageFilter] = useState('');
-  const [ownerFilter, setOwnerFilter] = useState('');
-  const [search, setSearch] = useState('');
-  const [renewalsOnly, setRenewalsOnly] = useState(false);
-  const [expiringSoon, setExpiringSoon] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  return <Suspense fallback={<TableSkeleton rows={8} cols={6} />}><DealsRoute /></Suspense>;
+}
+
+function DealsRoute() {
+  const query = useSearchParams()?.toString() ?? '';
+  // Remount when a new dashboard link targets the already-open register.
+  return <DealsWorkspace key={query} params={new URLSearchParams(query)} />;
+}
+
+function DealsWorkspace({ params }: { params: URLSearchParams }) {
+  const [view, setView] = useState<View>('list');
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const [tools, setTools] = useState(false);
+  const [compact, setCompact] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [sortBy, setSortBy] = useState<RegisterSort>('updatedAt');
+  const [ascending, setAscending] = useState(false);
   const [page, setPage] = useState(1);
+  const [filters, setFilters] = useState(() => ({
+    search: params.get('search') ?? '',
+    ownerId: params.get('ownerId') ?? '',
+    stageId: params.get('stageId') ?? '',
+    status: readStatus(params.get('status') ?? 'OPEN'),
+    currency: params.get('currency') ?? '',
+    closeFrom: params.get('closeFrom') ?? '',
+    closeTo: params.get('closeTo') ?? '',
+    closeMissing: params.get('closeMissing') === '1',
+    renewalsOnly: false,
+    expiringSoon: false,
+  }));
 
-  const dealCols = useColumnVisibility('deals', [
-    { key: 'name', label: 'Deal Name' },
-    { key: 'account', label: 'Company' },
-    { key: 'stage', label: 'Stage' },
-    { key: 'amount', label: 'Amount' },
-    { key: 'owner', label: 'Owner' },
-    { key: 'status', label: 'Status' },
-    { key: 'expectedCloseDate', label: 'Close Date' },
-  ]);
-
+  const { search, ownerId, stageId, status, currency, closeFrom, closeTo, closeMissing, renewalsOnly, expiringSoon } = filters;
+  const scoped = Boolean(currency || closeFrom || closeTo || closeMissing);
+  const userId = useAuthStore(s => s.userId);
+  const canMove = useAuthStore(s => s.hasPermission('deals:update')) || process.env.NODE_ENV === 'development';
+  const dealCols = useColumnVisibility('deals', columns);
   const pipelinesQuery = usePipelines();
-  const activePipelineId = usePipelineStore((s) => s.activePipelineId);
-  const setActivePipeline = usePipelineStore((s) => s.setActivePipeline);
-
-  const pipelines = useMemo(() => pipelinesQuery.data ?? [], [pipelinesQuery.data]);
-  const resolvedPipelineId = useMemo(() => {
-    if (activePipelineId && pipelines.some((p) => p.id === activePipelineId)) {
-      return activePipelineId;
-    }
-    return pipelines[0]?.id ?? null;
-  }, [activePipelineId, pipelines]);
+  const pipelines = pipelinesQuery.data ?? [];
+  const activePipeline = usePipelineStore(s => s.activePipelineId);
+  const setActivePipeline = usePipelineStore(s => s.setActivePipeline);
+  const pipelineId = pipelines.find(p => p.id === activePipeline)?.id ?? pipelines[0]?.id;
+  const stagesQuery = useStages(pipelineId);
+  const stages = stagesQuery.data ?? [];
+  const owners = useUsers({ limit: 100 }).data?.data ?? [];
+  const contractEndBefore = useMemo(() => expiringSoon ? new Date(Date.now() + 90 * 86_400_000).toISOString() : undefined, [expiringSoon]);
+  const move = useMoveDeal();
+  const lossPrompt = useLossReason();
 
   useEffect(() => {
-    if (resolvedPipelineId && resolvedPipelineId !== activePipelineId) {
-      setActivePipeline(resolvedPipelineId);
-    }
-  }, [resolvedPipelineId, activePipelineId, setActivePipeline]);
+    if (pipelineId && pipelineId !== activePipeline) setActivePipeline(pipelineId);
+  }, [pipelineId, activePipeline, setActivePipeline]);
 
-  const stagesQuery = useStages(resolvedPipelineId);
-  const stages: Stage[] = stagesQuery.data ?? [];
-
-  // "Expiring soon" = contracts ending within the next 90 days. Memoized so
-  // the ISO cutoff is stable across renders (it would otherwise change the
-  // query key every render and refetch continuously).
-  const contractEndBefore = useMemo(() => {
-    if (!expiringSoon) return undefined;
-    return new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString();
-  }, [expiringSoon]);
-
-  const dealsQuery = useDeals({
-    pipelineId: resolvedPipelineId ?? undefined,
-    stageId: stageFilter || undefined,
-    ownerId: ownerFilter || undefined,
-    search: search || undefined,
-    isRenewal: renewalsOnly || undefined,
-    contractEndBefore,
-    page,
-    limit: 25,
-    sortBy: 'updatedAt',
-    sortDir: 'desc',
+  // Currency and close dates aren't server filters. For dashboard drills use
+  // the same complete sales snapshot, then filter and page that snapshot locally.
+  const query = useDeals(scoped ? { salesSnapshot: true, limit: 100 } : {
+    pipelineId, stageId: stageId || undefined, ownerId: ownerId || undefined, status: status || undefined,
+    search: search || undefined, isRenewal: renewalsOnly || undefined, contractEndBefore,
+    page, limit: pageSize, sortBy, sortDir: ascending ? 'asc' : 'desc',
   });
+  const board = usePipelineDeals(view === 'list' ? '' : pipelineId ?? '');
+  const source = query.data?.data ?? [];
+  const stageLabels = scoped ? stageInfo(source, pipelines) : null;
+  const owner = owners.find(o => o.id === ownerId);
+  const matches = scoped ? sortDeals(source.filter(d =>
+    (!status || d.status === status) && (!ownerId || ownerId === d.ownerId) &&
+    (!stageId || stageId === d.stageId) && (!currency || currency === d.currency) &&
+    (!renewalsOnly || d.isRenewal) && (!contractEndBefore || (d.contractEndDate && d.contractEndDate <= contractEndBefore)) &&
+    matchesCloseDate(d, closeFrom, closeTo, closeMissing) && d.name.toLowerCase().includes(search.trim().toLowerCase())
+  ), sortBy, ascending) : source;
+  const total = scoped ? matches.length : query.data?.total ?? matches.length;
+  const pageDeals = scoped ? matches.slice((page - 1) * pageSize, page * pageSize) : matches;
+  const loading = query.isLoading || query.isPlaceholderData || (!scoped && pipelinesQuery.isLoading);
+  const boardLoading = pipelinesQuery.isLoading || stagesQuery.isLoading || board.isLoading;
+  const filtered = Boolean(stageId || ownerId || renewalsOnly || expiringSoon || scoped);
 
-  const usersQuery = useUsers({ limit: 200 });
-  const owners = usersQuery.data?.data ?? [];
+  useEffect(() => {
+    if (!loading && !query.isError && page > 1 && (page - 1) * pageSize >= total) {
+      setPage(Math.max(1, Math.ceil(total / pageSize)));
+    }
+  }, [loading, page, total, query.isError]);
 
-  const deleteMutation = useDeleteDeal();
-  const updateDeal = useUpdateDeal();
-  const moveDeal = useMoveDeal();
-
-  // Board (Kanban) data — shares the pipeline deals query key with the Pipeline
-  // view, so switching between them is deduped (no extra fetch).
-  const boardDealsQuery = usePipelineDeals(resolvedPipelineId ?? '');
-  const hasPermission = useAuthStore((s) => s.hasPermission);
-  const isDevPreview = process.env.NODE_ENV === 'development';
-  const canMoveDeals = isDevPreview || hasPermission('deals:update') || hasPermission('deals:*');
-
-  const toggleSelection = (id: string, checked: boolean) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (checked) next.add(id);
-      else next.delete(id);
-      return next;
+  const modify = (patch: Partial<typeof filters>) => {
+    setPage(1);
+    setFilters(prev => ({ ...prev, ...patch }));
+  };
+  const reset = (patch: Partial<typeof filters> = {}) => {
+    modify({
+      ownerId: '', search: '', stageId: '', renewalsOnly: false, expiringSoon: false,
+      currency: '', closeMissing: false, closeTo: '', closeFrom: '', status: 'OPEN', ...patch,
     });
   };
-
-  const toggleAll = (checked: boolean) => {
-    if (checked) {
-      setSelectedIds(new Set(dealsQuery.data?.data.map((d) => d.id) ?? []));
-    } else {
-      setSelectedIds(new Set());
-    }
+  const sort = (key: RegisterSort) => {
+    setPage(1);
+    setAscending(key === sortBy ? !ascending : key === 'expectedCloseDate');
+    setSortBy(key);
+  };
+  const viewPreset = scoped ? 'scope' : ownerId && ownerId === userId && status === 'OPEN' ? 'mine' : status;
+  const preset = (value: string) => {
+    if (value === 'mine') reset({ ownerId: userId ?? '' });
+    else if (value === 'week' || value === 'overdue') {
+      const period = closePeriods(cairoDay(new Date())).find(p => p.id === value);
+      reset({ closeFrom: period?.from ?? '', closeTo: period?.to ?? '' });
+    } else reset({ status: readStatus(value) });
+  };
+  const refetch = () => {
+    void query.refetch();
+    if (view !== 'list' && pipelineId) void board.refetch();
   };
 
-  const isLoading = pipelinesQuery.isLoading || stagesQuery.isLoading || dealsQuery.isLoading;
-
-  // Presentation-only roll-ups over the deals already loaded for the current
-  // page/filters. Nothing here triggers a fetch.
-  const pageDeals = useMemo(() => dealsQuery.data?.data ?? [], [dealsQuery.data]);
-  const pageStats = useMemo(() => {
-    const pageValue = pageDeals.reduce((sum, deal) => sum + Number(deal.amount ?? 0), 0);
-    const open = pageDeals.filter((deal) => deal.status === 'OPEN').length;
-    const won = pageDeals.filter((deal) => deal.status === 'WON').length;
-    return { pageValue, open, won };
-  }, [pageDeals]);
-
   return (
-    <main className="min-h-screen space-y-6 bg-surface-container-low px-4 py-6 sm:px-6 lg:px-8">
-      <CRMPageHeader
-        eyebrow="Revenue pipeline"
-        icon={Briefcase}
-        title="Deals"
-        description="Manage your pipeline and track deal progress across stages, owners, and renewal windows."
-        actions={
-          <Link href="/deals/new">
-            <Button type="button">New deal</Button>
-          </Link>
-        }
-        metrics={
-          <CRMMetricGrid>
-            <CRMMetricCard
-              icon={Layers3}
-              label="Total deals"
-              value={(dealsQuery.data?.total ?? pageDeals.length).toLocaleString()}
-              note="matching filters"
-            />
-            <CRMMetricCard
-              icon={CircleDollarSign}
-              label="Page value"
-              value={formatCurrency(pageStats.pageValue, pageDeals[0]?.currency)}
-              note={`${pageDeals.length} shown`}
-            />
-            <CRMMetricCard icon={List} label="Open" value={pageStats.open} note="on this page" tone="amber" />
-            <CRMMetricCard icon={Trophy} label="Won" value={pageStats.won} note="on this page" tone="emerald" />
-          </CRMMetricGrid>
-        }
-      />
-
-      <CRMToolbar>
-        <CRMSegmentedControl<'pipeline' | 'board' | 'list'>
-          value={view}
-          options={[
-            { value: 'pipeline', label: 'Pipeline', icon: LayoutGrid },
-            { value: 'board', label: 'Board', icon: Columns3 },
-            { value: 'list', label: 'List', icon: List },
-          ]}
-          onChange={setView}
+    <section className="sales-register">
+      <div className="reg-cap">
+        <h1>Deals</h1>
+        {view === 'list' ? (
+          <select className="reg-preset" aria-label="Deal view" value={viewPreset} onChange={e => preset(e.target.value)}>
+            {scoped && <option value="scope">Filtered deals</option>}
+            <option value="OPEN">All open deals</option>
+            <option value="">All deals</option>
+            {userId && <option value="mine">My deals</option>}
+            <option value="week">Closing this week</option>
+            <option value="overdue">Overdue</option>
+            <option value="WON">Closed won</option>
+            <option value="LOST">Closed lost</option>
+            <option value="DORMANT">Dormant</option>
+          </select>
+        ) : <button type="button" className="reg-tool" onClick={() => setView('list')}><List size={16} /> List</button>}
+        <label className="reg-search">
+          <Search size={16} />
+          <input type="search" value={search} onChange={e => modify({ search: e.target.value })}
+            aria-label={view === 'list' ? 'Find a deal' : 'Find loaded deals'}
+            placeholder={view === 'list' ? 'Find a deal' : 'Find loaded deals'} />
+        </label>
+        <button type="button" className="reg-tool reg-filter" aria-label="Filter deals" aria-expanded={filterOpen}
+          aria-controls="register-filters" data-active={filtered || filterOpen} onClick={() => setFilterOpen(!filterOpen)}>
+          <ListFilter size={16} /><span>Filter</span>
+        </button>
+        {view === 'list' && (
+          <button type="button" className="reg-tool reg-sort"
+            aria-label={sortBy === 'amount' && !ascending ? 'Restore recent order' : 'Sort by highest value'}
+            onClick={() => sort(sortBy === 'amount' && !ascending ? 'updatedAt' : 'amount')}>
+            <ArrowUpDown size={16} /><span>{sortBy === 'amount' && !ascending ? 'Recent first' : 'Highest value'}</span>
+          </button>
+        )}
+        <button type="button" className="reg-tool reg-options" title="Views, columns, import and export" aria-expanded={tools}
+          aria-label="More deal tools" aria-controls="register-tools" onClick={() => setTools(!tools)}><Ellipsis size={18} /></button>
+        <Link href="/deals/new" className="reg-primary reg-create" aria-label="New deal"><Plus size={16} /> <span>New deal</span></Link>
+      </div>
+      <div id="register-tools" className="reg-tools" hidden={!tools}>
+        <CRMSegmentedControl<View> value={view}
+          options={[{ value: 'list', label: 'List', icon: List }, { value: 'pipeline', label: 'Pipeline', icon: LayoutGrid }, { value: 'board', label: 'Board', icon: Columns3 }]}
+          onChange={next => {
+            if (view !== next) {
+              setView(next);
+              modify({ status: next === 'list' ? 'OPEN' : '', currency: '', closeFrom: '', closeTo: '', closeMissing: false });
+              setTools(next !== 'list');
+            }
+          }}
         />
-        <div className="flex flex-wrap items-center gap-2">
-          <ImportButton module="deals" onImported={() => void dealsQuery.refetch()} />
-          <ExportButton module="deals" />
-          <SavedViewsControl
-            entityType="deal"
-            currentFilters={{ search, stageId: stageFilter, ownerId: ownerFilter }}
-            onApply={(f) => {
-              setSearch(typeof f.search === 'string' ? f.search : '');
-              setStageFilter(typeof f.stageId === 'string' ? f.stageId : '');
-              setOwnerFilter(typeof f.ownerId === 'string' ? f.ownerId : '');
-              setPage(1);
-            }}
-          />
-          {pipelines.length > 1 ? (
-            <select
-              value={resolvedPipelineId ?? ''}
-              aria-label="Select pipeline"
-              onChange={(e) => setActivePipeline(e.target.value)}
-              className="h-11 rounded-lg border border-outline-variant bg-surface-container-low px-3 text-sm text-on-surface outline-none transition focus:border-primary focus:bg-surface focus:ring-2 focus:ring-primary/30"
-            >
-              {pipelines.map((p) => (
-                <option key={p.id} value={p.id}>{p.name}</option>
-              ))}
-            </select>
-          ) : null}
+        {pipelines.length > 1 && (
+          <select aria-label="Select pipeline" value={scoped ? '' : pipelineId ?? ''}
+            onChange={e => { reset(); setActivePipeline(e.target.value); }}>
+            {scoped && <option disabled value="">All pipelines</option>}
+            {pipelines.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        )}
+        {view === 'list' && <ColumnChooser allColumns={dealCols.allColumns} visibleKeys={dealCols.visibleKeys}
+          onChange={dealCols.setVisibleKeys} onReset={dealCols.reset} />}
+        <ImportButton module="deals" onImported={refetch} />
+        <ExportButton module="deals" />
+        <SavedViewsControl entityType="deal" currentFilters={filters}
+          onApply={f => {
+            setView('list');
+            reset({
+              search: text(f.search), stageId: text(f.stageId), ownerId: text(f.ownerId), status: readStatus(f.status),
+              currency: text(f.currency), closeFrom: text(f.closeFrom), closeTo: text(f.closeTo), closeMissing: f.closeMissing === true,
+              renewalsOnly: f.renewalsOnly === true, expiringSoon: f.expiringSoon === true,
+            });
+          }} />
+        <button type="button" className="reg-tool" onClick={refetch} title="Refresh deals" aria-label="Refresh deals"><RefreshCw size={16} /></button>
+      </div>
+      {scoped && (
+        <div className="reg-scope">
+          <span>{[status && statusOptions[status], currency, ownerId && (owner ? userName(owner) : 'Selected owner'),
+            stageId && (stageLabels?.get(stageId)?.name || stages.find(s => s.id === stageId)?.name || 'Selected stage'),
+            closeMissing ? 'No close date' : [closeFrom && 'From ' + closeFrom, closeTo && 'Through ' + closeTo].filter(Boolean).join(' '),
+            'Across pipelines'].filter(Boolean).join(' · ')}</span>
+          <button type="button" className="reg-tool" onClick={() => reset()}>Clear filters</button>
         </div>
-      </CRMToolbar>
-
+      )}
+      <div className="reg-filters" id="register-filters" hidden={!filterOpen}>
+        <select value={ownerId} aria-label="Filter by owner" onChange={e => modify({ ownerId: e.target.value })}>
+          <option value="">All owners</option>
+          {ownerId && !owners.some(u => u.id === ownerId) && <option value={ownerId}>{ownerId === userId ? 'Me' : 'Selected owner'}</option>}
+          {owners.map(u => <option key={u.id} value={u.id}>{userName(u)}</option>)}
+        </select>
+        <select value={stageId} aria-label="Filter by stage" onChange={e => modify({ stageId: e.target.value })}>
+          <option value="">All stages</option>
+          {stageId && !stages.some(s => s.id === stageId) && <option value={stageId}>Selected stage</option>}
+          {stages.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+        </select>
+        <label><input type="checkbox" checked={renewalsOnly} onChange={e => modify({ renewalsOnly: e.target.checked })} /> Renewals</label>
+        <label><input type="checkbox" checked={expiringSoon} onChange={e => modify({ expiringSoon: e.target.checked })} /> Expiring in 90 days</label>
+        <button type="button" className="reg-tool" onClick={() => reset()}>Clear filters</button>
+      </div>
       {view === 'list' ? (
-        <div className="space-y-4">
-          <CRMCard>
-          <FilterBar
-            searchPlaceholder="Search deals..."
-            searchValue={search}
-            onSearchChange={(v) => { setSearch(v); setPage(1); }}
-            onRefresh={() => dealsQuery.refetch()}
-            filters={[
-              {
-                label: 'Stage',
-                value: stageFilter,
-                options: [{ label: 'All Stages', value: '' }, ...stages.map((s) => ({ label: s.name, value: s.id }))],
-                onChange: (v) => { setStageFilter(v); setPage(1); },
-              },
-              {
-                label: 'Owner',
-                value: ownerFilter,
-                options: [{ label: 'All Owners', value: '' }, ...owners.map((u) => ({ label: `${u.firstName} ${u.lastName}`, value: u.id }))],
-                onChange: (v) => { setOwnerFilter(v); setPage(1); },
-              },
-            ]}
-          />
-
-          <div className="mt-4 flex flex-wrap items-center gap-2">
-            <FilterChip
-              active={renewalsOnly}
-              onClick={() => { setRenewalsOnly((v) => !v); setPage(1); }}
-            >
-              Renewals
-            </FilterChip>
-            <FilterChip
-              active={expiringSoon}
-              onClick={() => { setExpiringSoon((v) => !v); setPage(1); }}
-            >
-              Expiring in 90 days
-            </FilterChip>
-          </div>
-          </CRMCard>
-
-          <DataTable
-            data={dealsQuery.data?.data ?? []}
-            keyExtractor={(row) => row.id}
-            columns={[
-              {
-                key: 'name',
-                header: 'Deal Name',
-                cell: (row) => (
-                  <EditableCell
-                    value={row.name}
-                    onSave={(v) => updateDeal.mutate({ id: row.id, data: { name: v } })}
-                  >
-                    <Link href={`/deals/${row.id}`} className="font-medium text-on-surface hover:text-primary hover:underline">
-                      {row.name}
-                    </Link>
-                  </EditableCell>
-                ),
-              },
-              {
-                key: 'account',
-                header: 'Company',
-                cell: (row) => (
-                  <div className="flex items-center gap-2">
-                    <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-surface-container-high text-[10px] font-bold text-on-surface-variant dark:bg-surface-container-high dark:text-on-surface-variant">
-                      {(row as unknown as Record<string, string>)['accountName']?.[0] ?? 'C'}
-                    </span>
-                    <span className="text-on-surface-variant">{(row as unknown as Record<string, string>)['accountName'] ?? '—'}</span>
-                  </div>
-                ),
-              },
-              {
-                key: 'stage',
-                header: 'Stage',
-                cell: (row) => {
-                  const stage = stages.find((s) => s.id === row.stageId);
-                  return (
-                    <EditableSelectCell
-                      value={row.stageId}
-                      options={stages.map((s) => ({ label: s.name, value: s.id }))}
-                      onSave={(v) => updateDeal.mutate({ id: row.id, data: { stageId: v } })}
-                    >
-                      <span className="text-on-surface-variant">{stage?.name ?? '—'}</span>
-                    </EditableSelectCell>
-                  );
-                },
-              },
-              {
-                key: 'amount',
-                header: 'Amount',
-                align: 'right',
-                cell: (row) => (
-                  <EditableCell
-                    value={String(row.amount ?? 0)}
-                    onSave={(v) => {
-                      const num = Number(v);
-                      if (!Number.isNaN(num)) {
-                        updateDeal.mutate({ id: row.id, data: { amount: num } });
-                      }
-                    }}
-                  >
-                    <span className="font-semibold text-on-surface">{formatCurrency(row.amount, row.currency)}</span>
-                  </EditableCell>
-                ),
-              },
-              {
-                key: 'owner',
-                header: 'Owner',
-                cell: (row) => {
-                  const owner = owners.find((u) => u.id === row.ownerId);
-                  const name = owner ? `${owner.firstName} ${owner.lastName}` : row.ownerId;
-                  return (
-                    <EditableSelectCell
-                      value={row.ownerId}
-                      options={owners.map((u) => ({ label: `${u.firstName} ${u.lastName}`, value: u.id }))}
-                      onSave={(v) => updateDeal.mutate({ id: row.id, data: { ownerId: v } })}
-                    >
-                      <div className="flex items-center gap-2">
-                        <Avatar name={name} size="sm" />
-                        <span className="text-on-surface-variant">{name}</span>
-                      </div>
-                    </EditableSelectCell>
-                  );
-                },
-              },
-              {
-                key: 'status',
-                header: 'Status',
-                align: 'center',
-                cell: (row) => (
-                  <EditableSelectCell
-                    value={row.status}
-                    options={[
-                      { label: 'IN PROGRESS', value: 'OPEN' },
-                      { label: 'CLOSED WON', value: 'WON' },
-                      { label: 'CLOSED LOST', value: 'LOST' },
-                      { label: 'PENDING', value: 'DORMANT' },
-                    ]}
-                    onSave={(v) => updateDeal.mutate({ id: row.id, data: { status: v } })}
-                  >
-                    <StatusBadge status={statusLabelMap[row.status] ?? row.status} icon />
-                  </EditableSelectCell>
-                ),
-              },
-              {
-                key: 'expectedCloseDate',
-                header: 'Close Date',
-                cell: (row) => (
-                  <EditableCell
-                    value={row.expectedCloseDate ? new Date(row.expectedCloseDate).toISOString().slice(0, 10) : ''}
-                    onSave={(v) => updateDeal.mutate({ id: row.id, data: { expectedCloseDate: v ? new Date(v).toISOString() : undefined } })}
-                  >
-                    <span className="text-on-surface-variant">{formatDate(row.expectedCloseDate)}</span>
-                  </EditableCell>
-                ),
-              },
-            ]}
-            loading={dealsQuery.isLoading}
-            emptyState={
-              <CRMEmptyState
-                icon={Briefcase}
-                title="No deals found"
-                description="Try adjusting your filters or create a new deal."
-                action={
-                  <Link href="/deals/new">
-                    <Button type="button">New deal</Button>
-                  </Link>
-                }
-              />
-            }
-            selectedIds={selectedIds}
-            onSelect={toggleSelection}
-            onSelectAll={toggleAll}
-            bulkActions={
-              <>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (await confirm(`Delete ${selectedIds.size} deals?`, 'Delete Deals')) {
-                      selectedIds.forEach((id) => deleteMutation.mutate(id));
-                      setSelectedIds(new Set());
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-error hover:bg-error-container "
-                >
-                  <Trash2 className="h-3.5 w-3.5" /> Delete
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedIds(new Set());
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-on-surface-variant hover:bg-surface-container-high dark:hover:bg-surface-container-highest"
-                >
-                  Clear
-                </button>
-              </>
-            }
-            pagination={
-              dealsQuery.data
-                ? {
-                    page,
-                    pageSize: 25,
-                    total: dealsQuery.data.total,
-                    onPageChange: setPage,
-                  }
-                : undefined
-            }
-            columnChooser={{
-              allColumns: dealCols.allColumns,
-              visibleKeys: dealCols.visibleKeys,
-              onChange: dealCols.setVisibleKeys,
-              onReset: dealCols.reset,
-            }}
-          />
-        </div>
-      ) : view === 'board' ? (
-        <>
-          {isLoading || boardDealsQuery.isLoading ? (
-            <CRMCard padded={false}>
-              <TableSkeleton rows={6} cols={5} />
-            </CRMCard>
-          ) : pipelinesQuery.isError ? (
-            <ErrorBanner message="Failed to load pipelines. Try again." />
-          ) : !resolvedPipelineId ? (
-            <CRMCard padded={false}>
-              <CRMEmptyState
-                icon={LayoutGrid}
-                title="No pipelines configured yet"
-                description="Ask an administrator to create a pipeline in Settings."
-              />
-            </CRMCard>
-          ) : stagesQuery.isError ? (
-            <ErrorBanner message="Failed to load stages for this pipeline." />
-          ) : stages.length === 0 ? (
-            <CRMCard padded={false}>
-              <CRMEmptyState
-                icon={Columns3}
-                title="This pipeline has no stages yet"
-                description="Add stages in pipeline settings to start tracking deals."
-              />
-            </CRMCard>
-          ) : boardDealsQuery.isError ? (
-            <ErrorBanner message="Failed to load deals for this board." />
-          ) : (boardDealsQuery.data?.data.length ?? 0) === 0 ? (
-            <CRMCard padded={false}>
-              <CRMEmptyState
-                icon={Briefcase}
-                title="No deals in this pipeline yet"
-                description="Create a deal to see it on the board."
-                action={
-                  <Link href="/deals/new">
-                    <Button type="button">New deal</Button>
-                  </Link>
-                }
-              />
-            </CRMCard>
-          ) : (
-            <KanbanBoard
-              stages={stages}
-              deals={boardDealsQuery.data?.data ?? []}
-              owners={owners}
-              canMove={canMoveDeals}
-              onMove={(dealId, stageId) => moveDeal.mutate({ id: dealId, stageId })}
-            />
-          )}
-        </>
+        loading ? <TableSkeleton rows={8} cols={6} /> : query.isError ? (
+          <CRMErrorState title="Deals unavailable" description="Try reloading the register." action={<button className="reg-tool" onClick={refetch}>Retry</button>} />
+        ) : pageDeals.length ? (
+          <DealRegister key={JSON.stringify([filters, page, sortBy, ascending, pipelineId])} deals={pageDeals} allMatches={scoped ? matches : undefined} owners={owners}
+            visible={dealCols.visibleKeys} editable={canMove} sortBy={sortBy} ascending={ascending} sort={sort} showStatus={status !== 'OPEN'}
+            page={page} setPage={setPage} total={total} pageSize={pageSize} compact={compact} setCompact={setCompact} />
+        ) : (
+          <CRMEmptyState icon={Briefcase} title="No deals found" description="Try another view or create a deal."
+            action={<button className="reg-tool" onClick={() => reset({ status: '' })}>Show all deals</button>} />
+        )
       ) : (
-        <>
-          {isLoading ? (
-            <CRMCard padded={false}>
-              <TableSkeleton rows={8} cols={5} />
-            </CRMCard>
-          ) : pipelinesQuery.isError ? (
-            <ErrorBanner message="Failed to load pipelines. Try again." />
-          ) : !resolvedPipelineId ? (
-            <CRMCard padded={false}>
-              <CRMEmptyState
-                icon={LayoutGrid}
-                title="No pipelines configured yet"
-                description="Ask an administrator to create a pipeline in Settings."
-              />
-            </CRMCard>
-          ) : stagesQuery.isError ? (
-            <ErrorBanner message="Failed to load stages for this pipeline." />
-          ) : stages.length === 0 ? (
-            <CRMCard padded={false}>
-              <CRMEmptyState
-                icon={Columns3}
-                title="This pipeline has no stages yet"
-                description="Add stages in pipeline settings to start tracking deals."
-              />
-            </CRMCard>
-          ) : (
-            <div className="-mx-4 overflow-x-auto px-4 rtl:flex-row-reverse" style={{ direction: 'inherit' }}>
-              <div className="min-w-max pb-4">
-                <PipelineBoard pipelineId={resolvedPipelineId} stages={stages} />
-              </div>
-            </div>
-          )}
-        </>
+        <div className="reg-board">
+          {boardLoading ? <TableSkeleton rows={6} cols={5} />
+            : pipelinesQuery.isError || stagesQuery.isError || board.isError ? <CRMErrorState title="Couldn’t load the board" description="Check your connection and try again." />
+            : !pipelineId || !stages.length ? <CRMEmptyState icon={Columns3} title="No stages configured" description="Configure a pipeline and stages in Settings." />
+            : view === 'board' ? (
+              <KanbanBoard stages={stages} owners={owners} canMove={canMove}
+                deals={(board.data?.data ?? []).filter(d =>
+                  (!ownerId || d.ownerId === ownerId) && (!stageId || d.stageId === stageId) &&
+                  (!renewalsOnly || d.isRenewal) && (!contractEndBefore || (d.contractEndDate && d.contractEndDate <= contractEndBefore)) &&
+                  d.name.toLowerCase().includes(search.trim().toLowerCase()))}
+                onMove={(id, stageId) => {
+                  const target = stages.find(stage => stage.id === stageId);
+                  if (target) lossPrompt.request(target, 1, loss => move.mutate({ id, stageId, loss }));
+                }} />
+            ) : (
+              <PipelineBoard pipelineId={pipelineId} stages={stages} search={search} stageId={stageId} ownerId={ownerId}
+                renewalsOnly={renewalsOnly} contractEndBefore={contractEndBefore} onDealClick={d => setPreviewId(d.id)} />
+            )}
+        </div>
       )}
-      {ConfirmDialog}
-    </main>
-  );
-}
-
-function FilterChip({
-  active,
-  onClick,
-  children,
-}: {
-  active: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      className={cn(
-        'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition',
-        active
-          ? 'border-primary bg-primary-container text-on-primary-container'
-          : 'border-outline-variant text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface'
-      )}
-    >
-      {children}
-    </button>
-  );
-}
-
-function ErrorBanner({ message }: { message: string }) {
-  return (
-    <div role="alert">
-      <CRMErrorState title="Unable to load data" description={message} />
-    </div>
+      {lossPrompt.dialog}
+      <DealPreview deal={board.data?.data.find(d => d.id === previewId)} stages={stages} owners={owners} onClose={() => setPreviewId(null)} />
+    </section>
   );
 }

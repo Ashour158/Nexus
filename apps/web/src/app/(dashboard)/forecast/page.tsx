@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth.store';
+import { forecastPeriod } from '@/lib/forecast-period';
 import { notify } from '@/lib/toast';
 import { AnalyticsForecastSection } from './analytics-forecast';
 import { BadgeCheck, CircleDollarSign, Gauge, Trophy } from 'lucide-react';
@@ -34,7 +35,8 @@ function periodOptions(now: Date) {
     const start = new Date(Date.UTC(year, Math.floor(month / 3) * 3 + 3 * delta, 1));
     return start.getUTCFullYear() + '-Q' + (Math.floor(start.getUTCMonth() / 3) + 1);
   };
-  return [quarter(0), quarter(1), now.toISOString().slice(0, 7), String(year),
+  return [forecastPeriod('this_quarter', now), forecastPeriod('next_quarter', now),
+    forecastPeriod('this_month', now), forecastPeriod('this_year', now),
     ...[-1, -2, -3, -4].map(quarter)];
 }
 
@@ -90,7 +92,6 @@ export default function ForecastPage() {
   const locked = periods.indexOf(period) >= 4;
   const missing = Object.entries(data?.unresolved ?? {});
   const [revision, setRevision] = useState(0);
-  const [, setDraftOverrides] = useState<Record<string, string>>({});
   const [submissions, setSubmissions] = useState<ForecastSubmissionEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -167,7 +168,8 @@ export default function ForecastPage() {
           data?: TeamSummaryPayload;
           error?: string;
         };
-        if (!r.ok) {
+        if (controller.signal.aborted) return;
+        if (!r.ok || j.success === false || !Array.isArray(j.data?.reps)) {
           setTeamError(typeof j.error === 'string' ? j.error : 'Could not load team summary');
           setTeamData(null);
           return;
@@ -204,13 +206,11 @@ export default function ForecastPage() {
         body: JSON.stringify({ repId, periodKey: period, managerOverride: value, adjustedBy: userId }),
       });
       if (!res.ok) throw new Error('Failed to save override');
-      const qs = new URLSearchParams({ periodKey: period }).toString();
-      const sum = await fetch(`/api/planning/forecast-overrides/team-summary?${qs}`, { headers: authHeaders });
-      const j = (await sum.json()) as { data?: TeamSummaryPayload };
-      setTeamData(j.data ?? null);
-      setDraftOverrides((prev) => { const next = { ...prev }; delete next[repId]; return next; });
     },
-    onSuccess: () => notify.success('Override saved'),
+    onSuccess: () => {
+      setRevision(n => n + 1);
+      notify.success('Override saved');
+    },
     onError: () => notify.error('Failed to save override'),
   });
 
@@ -282,6 +282,7 @@ export default function ForecastPage() {
         title="Sales Forecast"
         description={data?.baseCurrency ? 'Base currency ' + data.baseCurrency + ' · Rates as of ' + (data.fxAsOf?.slice(0, 10) ?? 'unavailable') : 'Base currency unavailable'}
         actions={<select
+          aria-label="Forecast period"
           value={period}
           disabled={submitMutation.isPending || overrideMutation.isPending}
           onChange={(e) => setPeriod(e.target.value)}
@@ -398,11 +399,22 @@ export default function ForecastPage() {
                         <td className="px-4 py-3 text-end">
                           <input
                             type="number"
-                            disabled={locked || !rep.submitted || rep.repId === userId}
+                            key={period + ':' + rep.repId + ':' + rep.override}
+                            aria-label={'Override for ' + rep.repName}
+                            min={0}
+                            step="0.01"
+                            disabled={locked || !rep.submitted || rep.repId === userId || !data?.baseCurrency || missing.length > 0 || overrideMutation.isPending}
                             defaultValue={rep.override ?? ''}
                             onBlur={e => {
-                              const value = e.target.value ? Number(e.target.value) : null;
-                              if (value !== rep.override) overrideMutation.mutate({ repId: rep.repId, value });
+                              const input = e.currentTarget;
+                              const reset = () => { input.value = String(rep.override ?? ''); };
+                              if (!input.validity.valid) {
+                                reset();
+                                notify.error('Provide a nonnegative amount with up to two decimal places.');
+                                return;
+                              }
+                              const value = input.value ? Number(input.value) : null;
+                              if (value !== rep.override) overrideMutation.mutate({ repId: rep.repId, value }, { onError: reset });
                             }}
                             placeholder="—"
                             className="w-28 rounded border border-outline-variant px-2 py-1 text-end text-sm"

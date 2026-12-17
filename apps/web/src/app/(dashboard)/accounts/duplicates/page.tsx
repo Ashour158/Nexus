@@ -104,7 +104,7 @@ export default function AccountDuplicatesPage() {
     <main className="space-y-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-on-surface">Duplicate Account Center</h1>
+          <h1 className="text-2xl font-semibold text-on-surface">Duplicate Account Center</h1>
           <p className="text-sm text-on-surface-variant">Find and merge duplicate companies. Merges are admin/manager only.</p>
         </div>
         <Link href="/accounts" className="rounded-lg border border-outline-variant px-3 py-2 text-sm font-bold text-on-surface hover:bg-surface-container-low">

@@ -11,11 +11,12 @@ import { useForecast } from '@/hooks/use-analytics';
 
 const currencyFmt = (currency: string, value: string | number) => {
   const n = typeof value === 'string' ? Number(value) : value;
+  if (!/^[A-Z]{3}$/.test(currency) || !Number.isFinite(n)) return 'Unavailable';
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency,
     maximumFractionDigits: 0,
-  }).format(Number.isFinite(n) ? n : 0);
+  }).format(n);
 };
 
 export function AnalyticsForecastSection() {

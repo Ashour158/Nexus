@@ -44,7 +44,7 @@ Real gate commands (do not rename — these are the repo's actual scripts):
 | Job | Command | What it resolves to |
 | --- | --- | --- |
 | `quality` | `pnpm lint` + `pnpm typecheck` | `turbo lint` / `turbo typecheck` across the workspace |
-| `test` | `pnpm test` | `vitest run --workspace vitest.workspace.ts` |
+| `test` | `pnpm test` | `vitest run` |
 | `build` | `pnpm build` | `turbo build` (packages → services → web) |
 
 Extra `main`-only jobs already present: `docker` (build+push images to GHCR),

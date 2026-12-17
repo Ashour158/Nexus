@@ -8,7 +8,7 @@ Two kinds of suite live here, and they prove different things.
 | `csv-import.e2e.test.ts` | same shape, crm import routes | the import path. |
 | `core-loop.e2e.test.ts` | **three real services** (crm, finance, approval) on **three real PostgreSQL databases**, real Prisma clients, real internal HTTP, real outbox relay | lead -> deal -> quote -> discount approval -> order -> invoice -> payment, with every assertion read out of the database rather than out of the service's own response. |
 
-The first two run in `pnpm test` (the `e2e` project in `vitest.workspace.ts`). The
+The first two run in `pnpm test` (the `e2e` project in `vitest.config.ts`). The
 core loop does not: it needs three migrated databases and about ten seconds of
 boot, so it runs from its own config and its own command.
 

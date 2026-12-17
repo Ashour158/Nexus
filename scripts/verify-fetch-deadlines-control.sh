@@ -16,7 +16,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-VITEST="node ${ROOT}/node_modules/.pnpm/vitest@1.6.1_@types+node@20.19.39_jsdom@24.1.0_terser@5.46.2/node_modules/vitest/vitest.mjs"
+VITEST="${ROOT}/node_modules/vitest/vitest.mjs"
 VERIFY_TS=packages/service-utils/src/verify-token.ts
 COMM_TS=services/auth-service/src/lib/comm-broadcast.ts
 
@@ -48,7 +48,7 @@ fail=0
 
 printf '\n=== the JWKS fetch with the deadline removed must go red\n'
 status=0
-(cd packages/service-utils && $VITEST run src/__tests__/verify-token-deadline.test.ts 2>&1 | tail -8) || status=$?
+(cd packages/service-utils && node "$VITEST" run src/__tests__/verify-token-deadline.test.ts 2>&1 | tail -8) || status=$?
 if [ "$status" -eq 0 ]; then
   printf 'CONTROL FAILED: the JWKS suite passed without a deadline.\n' >&2
   fail=1
@@ -58,7 +58,7 @@ fi
 
 printf '\n=== the comm broadcast with the deadline removed must go red\n'
 status=0
-(cd services/auth-service && $VITEST run src/__tests__/comm-broadcast-deadline.test.ts 2>&1 | tail -8) || status=$?
+(cd services/auth-service && node "$VITEST" run src/__tests__/comm-broadcast-deadline.test.ts 2>&1 | tail -8) || status=$?
 if [ "$status" -eq 0 ]; then
   printf 'CONTROL FAILED: the comm-broadcast suite passed without a deadline.\n' >&2
   fail=1

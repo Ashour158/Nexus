@@ -1,6 +1,20 @@
-import { vi } from 'vitest';
+import { vi, type Mock } from 'vitest';
 
-export function buildMockPrisma() {
+type MockDelegate = Record<
+  'findUnique' | 'findFirst' | 'findMany' | 'create' | 'update' | 'upsert' | 'delete' | 'count',
+  Mock
+>;
+
+export function buildMockPrisma(): {
+  customFieldDefinition: MockDelegate & { deleteMany: Mock };
+  fieldPermission: MockDelegate;
+  validationRule: MockDelegate;
+  fieldChangeLog: MockDelegate;
+  duplicateGroup: MockDelegate;
+  duplicateRecord: MockDelegate;
+  $transaction: Mock<(ops: unknown[]) => Promise<unknown[]>>;
+  $queryRaw: Mock;
+} {
   return {
     customFieldDefinition: {
       findUnique: vi.fn(),

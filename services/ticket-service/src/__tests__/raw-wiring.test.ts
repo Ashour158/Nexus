@@ -11,16 +11,18 @@ import { describe, it, expect, vi, beforeAll } from 'vitest';
 import { checkDatabase, createTenantScopedClient, rawClientOf } from '@nexus/service-utils';
 
 vi.mock('../../../../node_modules/.prisma/ticket-client/index.js', () => ({
-  PrismaClient: vi.fn(() => ({
-    $queryRaw: vi.fn(async () => [{ tenant_id: 'tenant-a' }]),
-    $queryRawUnsafe: vi.fn(async () => [{ ok: 1 }]),
-    $executeRawUnsafe: vi.fn(async () => 0),
-    $on: vi.fn(),
-    $transaction: vi.fn(async (arg: unknown) =>
-      typeof arg === 'function' ? (arg as (tx: unknown) => Promise<unknown>)({}) : Promise.resolve([])
-    ),
-    $read: {},
-  })),
+  PrismaClient: vi.fn(function () {
+    return {
+      $queryRaw: vi.fn(async () => [{ tenant_id: 'tenant-a' }]),
+      $queryRawUnsafe: vi.fn(async () => [{ ok: 1 }]),
+      $executeRawUnsafe: vi.fn(async () => 0),
+      $on: vi.fn(),
+      $transaction: vi.fn(async (arg: unknown) =>
+        typeof arg === 'function' ? (arg as (tx: unknown) => Promise<unknown>)({}) : Promise.resolve([])
+      ),
+      $read: {},
+    };
+  }),
 }));
 
 describe('ticket raw wiring', () => {

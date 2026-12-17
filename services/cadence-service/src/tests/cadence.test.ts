@@ -46,13 +46,13 @@ vi.mock('@nexus/service-utils', async (importOriginal) => {
 });
 
 vi.mock('@nexus/kafka', () => ({
-  NexusProducer: vi.fn(() => mocks.producer),
-  NexusConsumer: vi.fn(() => mocks.consumer),
+  NexusProducer: vi.fn(function () { return mocks.producer; }),
+  NexusConsumer: vi.fn(function () { return mocks.consumer; }),
   TOPICS: { ACTIVITIES: 'activities' },
 }));
 
 vi.mock('../../../node_modules/.prisma/cadence-client/index.js', () => ({
-  PrismaClient: vi.fn(() => mocks.prisma),
+  PrismaClient: vi.fn(function () { return mocks.prisma; }),
 }));
 
 vi.mock('../prisma.js', () => ({

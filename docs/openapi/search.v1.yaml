@@ -176,6 +176,30 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
 components:
   schemas:
+    Error:
+      type: object
+      properties:
+        success: { const: false }
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+            requestId: { type: string }
+    SearchResultInput:
+      description: Saved searches require name and query. Reindex requests accept optional batch limits.
+      type: object
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        query: { type: string, minLength: 1, maxLength: 500 }
+        entityType: { type: string, maxLength: 50 }
+        filters: { type: object }
+        pageSize: { type: integer, minimum: 1, maximum: 1000 }
+        maxPerIndex: { type: integer, minimum: 1 }
+        tenantId:
+          type: string
+          minLength: 1
+          description: Only a super-admin can select another tenant when reindexing.
     EnvelopeContact:
       type: object
       properties:

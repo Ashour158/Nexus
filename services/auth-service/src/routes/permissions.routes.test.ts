@@ -6,12 +6,14 @@ import { registerPermissionsRoutes } from './permissions.routes.js';
 // and the route 500s. The unit under test is the route + permission
 // resolution, so replace the cache with a pass-through.
 vi.mock('@nexus/cache', () => ({
-  NexusCache: vi.fn(() => ({
-    cacheAside: vi.fn(
-      async (_key: string, factory: () => Promise<unknown>) => factory()
-    ),
-    disconnect: vi.fn().mockResolvedValue(undefined),
-  })),
+  NexusCache: vi.fn(function () {
+    return {
+      cacheAside: vi.fn(
+        async (_key: string, factory: () => Promise<unknown>) => factory()
+      ),
+      disconnect: vi.fn().mockResolvedValue(undefined),
+    };
+  }),
 }));
 
 function createMockPrisma() {

@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { defineWorkspace } from 'vitest/config';
+import { defineConfig, type TestProjectConfiguration } from 'vitest/config';
 
 // Absolute, because each project's setupFiles resolve against its own `root` and the file
 // lives at the workspace root. See the file's header for what it prints and why.
@@ -12,7 +12,7 @@ const CRASH_ATTRIBUTION_SETUP = fileURLToPath(
  * Workspace roots use `services/*` (this monorepo layout). Prompt 10 referenced
  * `apps/*-service`; those paths do not exist here.
  */
-export default defineWorkspace([
+const projects: TestProjectConfiguration[] = [
   {
     test: {
       name: 'mobile',
@@ -312,6 +312,21 @@ export default defineWorkspace([
     },
   },
   {
+    extends: 'services/ticket-service/vitest.config.ts',
+    test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
+      // Generous limits: the whole 130+-file workspace runs in parallel on a
+      // developer machine, and suites that import a full service graph can
+      // spend >10s in transform under CPU contention. Not a license for
+      // infra waits — infra is mocked; see the per-suite mocks.
+      hookTimeout: 120_000,
+      testTimeout: 60_000,
+      name: 'ticket-service',
+      root: './services/ticket-service',
+      include: ['src/**/*.test.ts'],
+    },
+  },
+  {
     extends: 'services/planning-service/vitest.config.ts',
     test: {
       setupFiles: [CRASH_ATTRIBUTION_SETUP],
@@ -353,7 +368,7 @@ export default defineWorkspace([
       testTimeout: 60_000,
       name: 'reporting-service',
       root: './services/reporting-service',
-      include: ['src/**/*.test.ts'],
+      include: ['src/**/*.test.ts', 'test/**/*.test.ts'],
       // The two *.live-db.test.ts suites need a real Postgres they can write
       // to (they create and drop tables). They never ran in CI, they only
       // reported green while skipping. They now run from
@@ -606,6 +621,35 @@ export default defineWorkspace([
     },
   },
   {
+    extends: 'packages/api-contract/vitest.config.ts',
+    test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
+      // Generous limits: the whole 130+-file workspace runs in parallel on a
+      // developer machine, and suites that import a full service graph can
+      // spend >10s in transform under CPU contention. Not a license for
+      // infra waits — infra is mocked; see the per-suite mocks.
+      hookTimeout: 120_000,
+      testTimeout: 60_000,
+      name: 'api-contract',
+      root: './packages/api-contract',
+      include: ['src/**/*.test.ts'],
+    },
+  },
+  {
+    test: {
+      setupFiles: [CRASH_ATTRIBUTION_SETUP],
+      // Generous limits: the whole 130+-file workspace runs in parallel on a
+      // developer machine, and suites that import a full service graph can
+      // spend >10s in transform under CPU contention. Not a license for
+      // infra waits — infra is mocked; see the per-suite mocks.
+      hookTimeout: 120_000,
+      testTimeout: 60_000,
+      name: 'domain-core',
+      root: './packages/domain-core',
+      include: ['src/**/*.test.ts'],
+    },
+  },
+  {
     extends: 'packages/feature-flags/vitest.config.ts',
     test: {
       setupFiles: [CRASH_ATTRIBUTION_SETUP],
@@ -689,4 +733,6 @@ export default defineWorkspace([
       hookTimeout: 30_000,
     },
   },
-]);
+];
+
+export default defineConfig({ test: { projects } });

@@ -77,7 +77,7 @@ try {
   }
   // Sharing/lookup fixtures and reporting DDL reuse names inside their own database.
   const args = [resolve('node_modules/vitest/vitest.mjs'), 'run', '--config', 'vitest.config.ts',
-    '--pool=forks', '--maxWorkers=2', '--minWorkers=1', '--hookTimeout=30000',
+    '--pool=forks', '--maxWorkers=2', '--hookTimeout=30000',
     '--reporter=json', '--outputFile=' + resolve(output)];
   if (['AUTH', 'CRM', 'REPORTING', 'FINANCE', 'STORAGE'].includes(base)) args.push('--no-file-parallelism');
   if (base === 'REPORTING') args.push('--testTimeout=600000');

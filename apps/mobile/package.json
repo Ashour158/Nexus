@@ -11,9 +11,9 @@
     "bundle": "pnpm --dir native run bundle",
     "typecheck": "pnpm --dir native run typecheck",
     "lint": "pnpm --dir native run lint",
-    "test": "vitest run native/src --maxWorkers=1 --minWorkers=1"
+    "test": "vitest run native/src --maxWorkers=1"
   },
   "devDependencies": {
-    "vitest": "^3.2.6"
+    "vitest": "^4.1.12"
   }
 }

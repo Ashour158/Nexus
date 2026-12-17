@@ -43,8 +43,7 @@ APP_PASSWORD="${NEXUS_APP_PASSWORD:-app-password}"
 PINS_MIGRATION=20261210140000_public_surface_policies
 
 PRISMA="node ${ROOT}/node_modules/.pnpm/prisma@5.22.0/node_modules/prisma/build/index.js"
-VITEST="node ${ROOT}/node_modules/.pnpm/vitest@1.6.1_@types+node@20.19.39_jsdom@24.1.0_terser@5.46.2/node_modules/vitest/vitest.mjs"
-[ -f "${ROOT}/node_modules/.bin/vitest" ] && VITEST="${ROOT}/node_modules/.bin/vitest"
+VITEST="${ROOT}/node_modules/vitest/vitest.mjs"
 [ -f "${ROOT}/node_modules/.bin/prisma" ] && PRISMA="${ROOT}/node_modules/.bin/prisma"
 
 say() { printf '\n=== %s\n' "$*"; }
@@ -105,7 +104,7 @@ run_suite() {
   say "suite: ${svc}"
   (
     cd "services/${svc}"
-    env "${app_var}=${app_url}" "${owner_var}=${db_url}" $VITEST run src/__tests__/public-surfaces.e2e.test.ts
+    env "${app_var}=${app_url}" "${owner_var}=${db_url}" node "$VITEST" run src/__tests__/public-surfaces.e2e.test.ts
   ) >"$log" 2>&1
   status=$?
   cat "$log"

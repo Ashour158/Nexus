@@ -549,10 +549,8 @@ jobs:
           # and attribute it, without changing what pull requests execute.
           if [ "${SINGLE_FORK:-}" = "1" ]; then
             echo "single fork: file parallelism disabled for this run"
-            # The `--` matters: without it pnpm reads --no-file-parallelism as
-            # one of its own options and exits 1 before vitest ever starts,
-            # which looks like a failing run and tested nothing.
-            pnpm test -- --no-file-parallelism
+            # Pass the flag directly to Vitest so it applies to every project.
+            pnpm exec vitest run --no-file-parallelism
           else
             pnpm test
           fi
@@ -590,7 +588,7 @@ jobs:
       # three real databases.
       #
       # The suite has existed since #170 and has run nowhere. It is not in
-      # vitest.workspace.ts (that `e2e` project collects csv-import and
+      # vitest.config.ts (that `e2e` project collects csv-import and
       # launch-flow, which mount a fake store), and no workflow referenced it, so
       # `pnpm test` never touched it. It went red on main when the tenant-scoped
       # client started refusing unscoped queries, and nothing said so. A walk that

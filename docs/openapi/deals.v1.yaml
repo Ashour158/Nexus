@@ -1,19 +1,15 @@
-# Deals API v1
-#
-# Generated from the routes deals-service registers, then maintained by
-# hand. packages/api-contract fails the build when this document and that
-# service disagree in either direction: an operation here that no route
-# answers, or a route in scope that this document never mentions.
-#
-# Deals, pipelines and the quote projections the deal view reads.
+# Historical Deals API v1. Keep the original operations for compatibility checks.
 openapi: 3.1.0
 info:
-  title: Nexus Deals API
+  title: Nexus Deals API (retired)
   version: v1
   description: |
-    Tenant-scoped, permission-guarded HTTP surface for deals, pipelines and the quote projections the deal view reads.
-    Every response carries `success`; errors carry `error.code`,
-    `error.message` and `error.requestId`.
+    This document records the retired deals-service. Its /api/v1/data routes
+    are no longer served. The operations below preserve the original contract.
+    See crm-deals.v1.yaml for deals, pipelines and forecasts under /api/v1.
+    CRM serves deal quote projections at /api/v1/deals/{id}/quote-projections.
+    There are no equivalent standalone account or contact projection routes.
+    See finance-quotes.v1.yaml for live quotes at /api/v1/quotes.
   x-nexus-api-version: v1
 x-nexus-service: deals-service
 x-nexus-prefixes:
@@ -492,6 +488,16 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
 components:
   schemas:
+    Error:
+      type: object
+      properties:
+        success: { const: false }
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+            requestId: { type: string }
     EnvelopeContact:
       type: object
       properties:

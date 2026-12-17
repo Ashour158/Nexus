@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "turbo dev",
     "build": "turbo build",
-    "test": "vitest run --workspace vitest.workspace.ts",
+    "test": "vitest run",
     "test:core-loop": "cd tests/e2e && vitest run --config vitest.config.ts",
     "test:live": "vitest run --config vitest.live.config.ts",
     "lint": "turbo lint",
@@ -26,10 +26,10 @@
     "@types/pg": "^8.11.10",
     "eslint": "^9.5.0",
     "pg": "^8.23.1",
-    "tsx": "^4.21.0",
-    "turbo": "^2.0.9",
+    "tsx": "^4.23.16",
+    "turbo": "^2.11.17",
     "typescript": "^5.5.3",
-    "vitest": "^3.2.6",
+    "vitest": "^4.1.12",
     "yaml": "2.8.3",
     "zod": "^4.6.7"
   },
@@ -52,7 +52,7 @@
       "fast-uri": "^4.2.4",
       "fast-xml-builder": ">=1.1.7",
       "form-data": ">=4.0.6",
-      "protobufjs": ">=7.6.1",
+      "protobufjs": "^8.8.1",
       "ws": "^8.23.0",
       "@fastify/busboy": "^3.2.7",
       "@xmldom/xmldom@0.8": "^0.8.15",
@@ -67,13 +67,32 @@
       "postcss@8": "^8.5.35",
       "prosemirror-view": "^1.44.4",
       "socket.io-parser@4": "^4.2.7",
-      "source-map-js": "^1.3.0"
+      "source-map-js": "^1.3.0",
+      "@babel/core@7": "^7.29.6",
+      "fast-copy@3": "^3.1.0",
+      "fast-xml-parser@5": "^5.12.1",
+      "fflate@0.4": "0.4.9",
+      "flat-cache@3": "4.0.1",
+      "glob@10": "^14.0.9",
+      "glob@13": "^14.0.9",
+      "minimatch@9": "^11.0.13",
+      "minimatch@10": "^11.0.13",
+      "moment@2": "^2.31.0",
+      "postcss-selector-parser@6": "^6.1.5",
+      "qs@6": "^6.16.1",
+      "semver@6": "^6.3.2",
+      "semver@7": "^7.8.6",
+      "stream-json@1": "3.9.0",
+      "terser@5": "^5.51.3",
+      "tsx@4": "^4.23.16",
+      "uuid@9": "11.1.1"
     },
     "auditConfig": {
       "ignoreCves": []
     },
     "patchedDependencies": {
-      "query-string@7.1.3": "packages/patches/query-string@7.1.3.patch"
+      "query-string@7.1.3": "packages/patches/query-string@7.1.3.patch",
+      "minio@8.0.7": "packages/patches/minio@8.0.7.patch"
     }
   }
 }

@@ -60,7 +60,7 @@ vi.mock('@nexus/service-utils', async (importOriginal) => {
 });
 
 vi.mock('../../../../node_modules/.prisma/storage-client/index.js', () => ({
-  PrismaClient: vi.fn(() => harness.prismaHealth),
+  PrismaClient: vi.fn(function () { return harness.prismaHealth; }),
 }));
 
 vi.mock('../prisma.js', () => ({

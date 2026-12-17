@@ -18,7 +18,7 @@
 ## Release gates
 
 1. **Release engineering** should run the branch as a single remote CI candidate, including container scans and the full database posture scripts. The local checks do not cover every CI job. Some service suites skipped tests that require live services or additional isolation fixtures. The full Bash mutation suite was not run. Preserve a verified pre-upgrade backup and the previous image IDs. Rehearse a full stack restore and app rollback in staging before approving production.
-2. **Security and service owners** should confirm the [dependency review](SECURITY-EXCEPTIONS.md) after integration and scan the deployed images. The refreshed lockfile scans found no high or critical items. Review the remaining medium and low findings by runtime exposure.
+2. **Security and service owners** should confirm the [dependency review](SECURITY-EXCEPTIONS.md) after integration and scan the deployed images. The refreshed scans found no vulnerabilities in either lockfile, including development dependencies.
 3. **Operations** should apply service migrations followed by shared tenant functions, isolation policies and app/relay grants. Run the metering preflight against the populated inventory. Configure `NEXUS_SIGNUP_PLAN_JSON` from a billing-approved plan or provision each tenant via the usage API. The template requires a plan name, enabled flag and limit plus hard or soft mode for custom modules, sandboxes, workflow runs, WhatsApp conversations, e-invoices and AI runs. Do not infer commercial limits from example data.
 4. **CRM and sales managers** should validate stored role arrays and refresh sessions. Sales reps who run mandatory blueprints need `blueprints:read` and `blueprints:transition`. Existing explicit grants remain untouched. Confirm independent approvers and entity assignments. The [reconciliation runbook](runbooks/CRM_RECONCILIATION.md) covers transfer, export, forecast and payroll boundaries.
 5. **Integration owners** should verify the deployed gateway with a real OAuth client, sandbox clearance, ERP callbacks and broker recovery. Compare accepted and suppressed messages against provider receipts. Check the calendar and WhatsApp flows using approved test accounts. Review evidence on Android and iOS devices. Keep AI execution disabled.
@@ -29,15 +29,15 @@ Use separate, disposable databases. The [core test setup](../tests/e2e/README.md
 
 For campaign verification, provide `NEXUS_TEST_CAMPAIGN_DATABASE_URL` and `NEXUS_TEST_COMM_DATABASE_URL` to the respective delivery and consumer database tests. The tests simulate a rejecting producer and an unavailable consent lookup. They verify durable intent, duplicate replay, suppressed delivery and reconciliation. A live broker and a sandbox mailbox are still required to prove recovery across processes.
 
-## Critical dependency triage
+## Dependency review
 
 | Owner | Scope | Resolved lockfile versions |
 | --- | --- | --- |
 | Web engineering | Next.js monitoring and build integrations | @sentry/nextjs 10.78.2 |
 | Platform engineering | Process invocation, token parsing and forwarded addresses | cross-spawn 7.1.2, fast-jwt 6.3.8, proxy-addr 2.0.8 |
-| Developer tooling | Test runner, worker pool and bundler | vitest 3.2.7, tinypool 2.2.0, vite 6.4.6 |
+| Developer tooling | Test runner and bundler | vitest 4.1.12, vite 6.4.6 |
 
-Next.js remains pinned by the lockfile to 15.5.31. The candidate contains no recorded waiver for a critical dependency.
+Next.js remains pinned by the lockfile to 15.5.31. The candidate contains no dependency waivers.
 
 ## Phase 10 · Sales and customer handoffs
 

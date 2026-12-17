@@ -1,5 +1,6 @@
 'use client';
 
+import { RfqReview } from '@/components/finance/RfqReview';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
@@ -12,7 +13,6 @@ import {
   type RFQLineItem,
 } from '@/hooks/use-rfqs';
 import { formatCurrency, formatDate } from '@/lib/format';
-import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
 
 export default function RFQDetailPage() {
@@ -28,8 +28,8 @@ export default function RFQDetailPage() {
 
   const rfq = detail.data;
   const status = String(rfq?.status ?? '');
-  const canSubmitForReview = ['DRAFT', 'RETURNED'].includes(status);
-  const canConvertToQuote = ['READY_FOR_QUOTE', 'RESPONDED', 'REVIEWING'].includes(status);
+  const canSubmitForReview = status === 'DRAFT' && hasPermission('quotes:send');
+  const canConvertToQuote = ['READY_FOR_QUOTE', 'RESPONDED'].includes(status) && hasPermission('quotes:create');
 
   useEffect(() => {
     setIsHydrated(true);
@@ -92,7 +92,7 @@ export default function RFQDetailPage() {
             Status: <strong>{rfq.status}</strong> · {rfq.currency}
           </p>
           <p className="mt-1 text-xs text-on-surface-variant">
-            Review lifecycle is controlled by finance-service transitions; this page only submits safe BFF actions.
+            {rfq.nextOwner ? 'Next owner · ' + rfq.nextOwner : 'Review history below'}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -100,10 +100,7 @@ export default function RFQDetailPage() {
             <Button
               type="button"
               onClick={() =>
-                send.mutate(rfq.id, {
-                  onSuccess: () => notify.success('RFQ submitted for review'),
-                  onError: (err) => notify.error('Submit failed', err.message),
-                })
+                send.mutate(rfq.id)
               }
               disabled={send.isPending}
             >
@@ -117,10 +114,8 @@ export default function RFQDetailPage() {
               onClick={() =>
                 convert.mutate(rfq.id, {
                   onSuccess: (res) => {
-                    notify.success('Converted to quote');
                     router.push(`/quotes/${res.quoteId}`);
                   },
-                  onError: (err) => notify.error('Convert failed', err.message),
                 })
               }
               disabled={convert.isPending}
@@ -142,6 +137,7 @@ export default function RFQDetailPage() {
           )}
         </div>
       </header>
+      <RfqReview key={rfq.updatedAt} rfq={rfq} />
 
       <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Metric label="RFQ Number" value={rfq.rfqNumber} />

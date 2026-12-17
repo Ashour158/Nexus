@@ -292,7 +292,7 @@ export function useSendQuote() {
       qc.invalidateQueries({ queryKey: quoteKeys.detail(quote.id) });
       qc.invalidateQueries({ queryKey: quoteKeys.lists() });
       qc.invalidateQueries({ queryKey: quoteKeys.forDeal(quote.dealId) });
-      notify.success('Quote sent');
+      notify.success('Quote released for email. Check delivery status.');
     },
     onError: (err) => {
       notify.error('Failed to send quote', err.message);

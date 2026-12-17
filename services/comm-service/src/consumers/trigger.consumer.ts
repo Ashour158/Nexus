@@ -1,3 +1,4 @@
+import { queueQuoteDelivery } from '../services/quote-delivery.js';
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { ActivityCreatedEvent, DealWonEvent, QuoteSentEvent } from '@nexus/shared-types';
 import { fetchContactEmail, fetchDealPrimaryContactEmail } from '../lib/crm-client.js';
@@ -38,35 +39,7 @@ export async function startTriggerConsumer(deps: TriggerConsumerDeps): Promise<N
   consumer.on('quote.sent', tenantBound('quote.sent', async (event) => {
     const { tenantId } = event;
     const payload = event.payload as QuoteSentEvent['payload'];
-    const to =
-      payload.recipientEmail?.trim() ||
-      (await fetchDealPrimaryContactEmail(tenantId, payload.dealId));
-    if (!to) {
-      deps.log.warn({ tenantId, quoteId: payload.quoteId }, 'quote.sent: no recipient email');
-      return;
-    }
-    const tpl = await deps.prisma.emailTemplate.findFirst({
-      where: { tenantId, category: 'QUOTE', isActive: true },
-    });
-    const vars: Record<string, string> = {
-      quoteId: payload.quoteId,
-      dealId: payload.dealId,
-      total: String(payload.total),
-      currency: 'USD',
-    };
-    const subject = tpl ? renderSafe(deps.templates, tpl, vars).subject : `Quote ${payload.quoteId} is ready`;
-    const html = tpl
-      ? renderSafe(deps.templates, tpl, vars).htmlBody
-      : `<p>Your quote <strong>${payload.quoteId}</strong> for deal <strong>${payload.dealId}</strong> is ready.</p><p>Total: USD ${payload.total}</p>`;
-    await deps.outbox.queueEmail(tenantId, {
-      to,
-      subject,
-      htmlBody: html,
-      entityType: 'QUOTE',
-      entityId: payload.quoteId,
-      templateId: tpl?.id,
-    });
-    await deps.outbox.processQueue(tenantId);
+    await queueQuoteDelivery(deps, tenantId, payload.quoteId, false, payload);
   }));
 
   consumer.on('deal.won', tenantBound('deal.won', async (event) => {

@@ -1,3 +1,5 @@
+import { registerQuoteDocumentRoutes } from './quote-documents.routes.js';
+import { registerRFQRoutes } from './rfq.routes.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
 import { Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
@@ -93,7 +95,7 @@ function createMockPrisma(overrides: Record<string, unknown> = {}) {
       create: vi.fn(async ({ data }) => ({ id: 'env_1', ...data })),
     },
     quoteDocument: {
-      findFirst: vi.fn(async () => ({ id: 'doc_1', quoteId: 'quote_1', status: 'RENDERED' })),
+      findFirst: vi.fn(async () => ({ id: 'doc_1', quoteId: 'quote_1', status: 'RENDERED', renderData: { quoteVersion: 1 }, contentBase64: 'cGRm' })),
     },
     product: {
       findFirst: vi.fn(async () => ({ id: 'prod_1', name: 'Product', sku: 'SKU-1', listPrice: new Prisma.Decimal(100), currency: 'USD', billingType: 'ONE_TIME' })),
@@ -140,6 +142,7 @@ function createMockPrisma(overrides: Record<string, unknown> = {}) {
       findMany: vi.fn(async () => []),
       findFirst: vi.fn(async () => null),
     },
+    approvalMatrixRule: { findMany: vi.fn(async () => []) },
     quoteApprovalTier: {
       findMany: vi.fn(async () => []),
     },
@@ -446,5 +449,58 @@ describe('CPQ transition route', () => {
         eventType: 'drq.requested',
       }),
     }));
+  });
+});
+
+describe('Seller handoff', () => {
+  it.each([
+    ['APPROVED', false, ['SEND_TO_CUSTOMER', 'REQUEST_SIGNATURE']],
+    ['SENT', false, ['REQUEST_SIGNATURE']],
+    ['VIEWED', false, []],
+    ['ACCEPTED', false, ['CONVERT_TO_ORDER']],
+    ['ACCEPTED', true, []],
+  ] as const)('uses current transition rules for %s with pending signature %s', async (status, pending, expected) => {
+    const quote = makeQuote({ status, expiresAt: new Date(Date.now() + 86400000) });
+    const db = createMockPrisma({
+      quote: { findFirst: () => quote, findFirstOrThrow: () => quote },
+      quoteRevision: { findFirst: () => ({ version: quote.version, status }) },
+      quoteESignEnvelope: { findFirst: () => pending ? { id: 'pending' } : null },
+    });
+    const app = createTestApp(db);
+    await registerQuoteDocumentRoutes(app, db as never, makeProducer() as never);
+    const res = await app.inject({ method: 'GET', url: '/api/v1/quotes/quote_1/actions' });
+    expect(res.json().data?.allowed).toEqual(expected);
+    await app.close();
+  });
+
+  it('returns the RFQ with the reason, allows revision and converts the response', async () => {
+    const base = createMockPrisma();
+    const id = 'c' + 'a'.repeat(24);
+    const row = { ...await base.rFQ.findFirst(), status: 'DRAFT', id };
+    const db = createMockPrisma({ rFQ: {
+      findFirst: async () => ({ ...row }),
+      update: async ({ data }: any) => {
+        for (const [key, value] of Object.entries(data)) if (value !== undefined) Object.assign(row, { [key]: value });
+        return { ...row };
+      },
+    } });
+    const app = createTestApp(db);
+    await registerRFQRoutes(app, db as never, makeProducer() as never);
+    const post = async (action: string, payload: Record<string,string> = {}) => {
+      const res = await app.inject({ method: 'POST', url: '/api/v1/rfqs/' + id + '/' + action, payload });
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json().data;
+    };
+    await post('send');
+    await post('review');
+    expect((await post('return', { reason: 'Need SKU confirmation' })).internalNotes).toContain('Need SKU confirmation');
+    const revise = await app.inject({ method: 'PATCH', url: '/api/v1/rfqs/' + id, payload: { title: 'Confirmed SKU' } });
+    expect(revise.statusCode).toBe(200);
+    await post('send');
+    await post('review');
+    expect((await post('respond', { summary: 'Vendor approved' })).vendorResponses[0].summary).toBe('Vendor approved');
+    expect((await post('convert')).quoteId).toBe('quote_created');
+    expect(db.quote.create).toHaveBeenCalledTimes(1);
+    await app.close();
   });
 });

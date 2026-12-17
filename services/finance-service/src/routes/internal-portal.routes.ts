@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { commerceSnapshot, commerceStep, approvalBody } from '../use-cases/whatsapp-commerce.js';
 import { createInvoicesService } from '../services/invoices.service.js';
 /**
@@ -286,6 +287,45 @@ export async function registerInternalPortalRoutes(
         if (!verifyInternalServiceToken(request.headers['x-service-token'])) return;
         const tenantId = tenantIdFromHeader(request);
         if (tenantId) enterTenantScope({ tenantId });
+      });
+
+      // The mail worker can only request the package pinned at send time.
+      // The public adapter forwards a signed download grant, never a document selector.
+      r.get('/internal/quote-delivery/:id', async (req, reply) => {
+        if (!verifyServiceToken(req)) return unauthorized(reply, req.id);
+        const tenantId = tenantIdFromHeader(req);
+        if (!tenantId) return badRequest(reply, req.id, 'x-tenant-id is required');
+        const { id } = z.object({ id: z.string().min(1) }).parse(req.params);
+        const quote = await prisma.quote.findFirst({ where: { id, tenantId, archivedAt: null, supersededById: null,
+          status: { in: ['SENT', 'VIEWED', 'ACCEPTED'] } } });
+        const binding = (quote?.customFields as { deliveryPackage?: { documentId: string; quoteVersion: number } } | null)?.deliveryPackage;
+        if (!quote?.sentAt || !quote.contactId || !binding?.documentId || !Number.isInteger(binding.quoteVersion)) {
+          return notFound(reply, req.id, 'Sent package');
+        }
+        const expiry = quote.expiresAt ?? quote.validUntil ?? new Date(quote.sentAt.getTime() + 14 * 86400000);
+        if (expiry.getTime() <= Date.now()) return notFound(reply, req.id, 'Sent package');
+        const document = await prisma.quoteDocument.findFirst({ where: {
+          id: binding.documentId, tenantId, quoteId: id, status: 'RENDERED',
+        } });
+        if (!document?.contentBase64 || (document.renderData as { quoteVersion?: number } | null)?.quoteVersion !== binding.quoteVersion) {
+          return notFound(reply, req.id, 'Sent package');
+        }
+        const secret = process.env.INTERNAL_SERVICE_TOKEN;
+        if (!secret) return unauthorized(reply, req.id);
+        const signature = createHmac('sha256', secret).update(JSON.stringify([
+          'customer-quote-package-v1', tenantId, id, document.id, document.checksum, binding.quoteVersion,
+          quote.contactId, quote.currency, quote.total.toString(), expiry.getTime(),
+        ])).digest('base64url');
+        const grant = req.headers['x-package-grant'];
+        if (grant !== undefined) {
+          if (typeof grant !== 'string' || Buffer.byteLength(grant) !== signature.length ||
+              !timingSafeEqual(Buffer.from(grant), Buffer.from(signature))) return unauthorized(reply, req.id);
+          return reply.type('application/octet-stream')
+            .header('Content-Disposition', 'attachment; filename="quote-v' + binding.quoteVersion + '.' + document.format.toLowerCase() + '"')
+            .send(Buffer.from(document.contentBase64, 'base64'));
+        }
+        return { success: true, data: { quoteNumber: quote.quoteNumber, contactId: quote.contactId, accountId: quote.accountId,
+          currency: quote.currency, total: quote.total.toFixed(2), signature, ...binding } };
       });
 
       r.get('/internal/whatsapp/quotes/:id', async (req, reply) => {

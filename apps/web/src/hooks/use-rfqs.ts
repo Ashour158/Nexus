@@ -30,6 +30,9 @@ export interface RFQ {
   accountId?: string | null;
   contactId?: string | null;
   ownerId: string;
+  nextOwner?: string | null;
+  vendorResponses?: { summary?: string; recordedById?: string; recordedAt?: string }[];
+  history?: { id: string; action: string; actorId: string; createdAt: string }[];
   requiredByDate?: string | null;
   lineItems?: RFQLineItem[];
   internalNotes?: string | null;
@@ -160,7 +163,7 @@ export function useSendRFQ() {
     onSuccess: (_d, id) => {
       qc.invalidateQueries({ queryKey: rfqKeys.detail(id) });
       qc.invalidateQueries({ queryKey: rfqKeys.lists() });
-      notify.success('RFQ sent');
+      notify.success('RFQ submitted for review');
     },
     onError: (err) => {
       notify.error('Failed to send RFQ', err.message);
@@ -177,7 +180,8 @@ export function useConvertRFQToQuote() {
   const qc = useQueryClient();
   return useMutation<ConvertRFQResult, Error, string>({
     mutationFn: (id) => postRfqRelative<ConvertRFQResult>(`/rfqs/${id}/convert`),
-    onSuccess: () => {
+    onSuccess: (_, id) => {
+      qc.invalidateQueries({ queryKey: rfqKeys.detail(id) });
       qc.invalidateQueries({ queryKey: rfqKeys.lists() });
       notify.success('RFQ converted to quote');
     },

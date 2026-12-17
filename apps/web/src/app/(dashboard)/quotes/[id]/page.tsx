@@ -1,5 +1,6 @@
 'use client';
 
+import { QuoteHandoff, useQuoteActions } from '@/components/finance/QuoteHandoff';
 import Link from 'next/link';
 import { useEffect, useState, type FormEvent, type JSX } from 'react';
 import { useParams, useRouter } from 'next/navigation';
@@ -56,6 +57,7 @@ export default function QuoteDetailPage(): JSX.Element {
   const templates = useQuoteTemplates({ enabled: canManageQuotePackages });
   const documents = useQuoteDocuments(quoteId);
   const envelopes = useQuoteESignEnvelopes(quoteId);
+  const actions = useQuoteActions(q.data, documents.data?.[0]?.id, envelopes.data?.[0]?.status);
   const renderDocument = useRenderQuoteDocument();
   const sendSignature = useSendQuoteForSignature();
   const [voidReason, setVoidReason] = useState('');
@@ -175,10 +177,7 @@ export default function QuoteDetailPage(): JSX.Element {
   const latestRevision = (revisions.data ?? [])[0];
 
   function onSend() {
-    sendQuote.mutate(quote.id, {
-      onSuccess: () => notify.success('Quote sent'),
-      onError: (e) => notify.error('Send failed', e.message),
-    });
+    sendQuote.mutate(quote.id);
   }
 
   function onVoid(e: FormEvent) {
@@ -226,12 +225,12 @@ export default function QuoteDetailPage(): JSX.Element {
     });
   }
 
-  const canSend = quote.status === 'DRAFT' || quote.status === 'APPROVED';
+  const canSend = actions.allowed.includes('SEND_TO_CUSTOMER') && hasPermission('quotes:send');
   const canVoid =
     quote.status !== 'VOID' &&
     quote.status !== 'CONVERTED' &&
     quote.status !== 'ACCEPTED';
-  const canConvert = quote.status === 'ACCEPTED' || quote.status === 'APPROVED';
+  const canConvert = actions.allowed.includes('CONVERT_TO_ORDER') && hasPermission('quotes:update');
 
   return (
     <main className="space-y-6 px-6 py-6">
@@ -298,6 +297,8 @@ export default function QuoteDetailPage(): JSX.Element {
           ) : null}
         </div>
       </header>
+      <QuoteHandoff quote={quote} actions={actions} />
+
 
       {showVoid ? (
         <form
@@ -372,7 +373,7 @@ export default function QuoteDetailPage(): JSX.Element {
         <div className="rounded-lg border border-outline-variant bg-surface p-4">
           <h2 className="text-sm font-semibold text-on-surface">Quote package</h2>
           <p className="mt-1 text-xs text-on-surface-variant">
-            Seller view keeps package artifacts read-only; template governance stays with admin quote settings.
+            The current revision needs a rendered package before sending.
           </p>
           {canManageQuotePackages ? (
             <div className="mt-3 grid gap-3">
@@ -413,6 +414,10 @@ export default function QuoteDetailPage(): JSX.Element {
             </div>
           ) : (
             <dl className="mt-3 space-y-2 text-sm text-on-surface-variant">
+              {hasPermission('quotes:update') && ['DRAFT','APPROVED'].includes(quote.status) && (
+                <div><dt>Customer PDF</dt><dd><Button type="button" isLoading={renderDocument.isPending}
+                  onClick={() => renderDocument.mutate({ quoteId: quote.id, format: 'PDF' })}>Prepare PDF</Button></dd></div>
+              )}
               <div className="flex justify-between gap-2">
                 <dt>Latest package</dt>
                 <dd className="text-right">{latestDocument?.fileName ?? 'No package rendered'}</dd>
@@ -440,7 +445,7 @@ export default function QuoteDetailPage(): JSX.Element {
             <Button
               type="button"
               variant="secondary"
-              disabled={!signerName.trim() || !signerEmail.trim() || !['SENT', 'VIEWED', 'ACCEPTED'].includes(quote.status)}
+              disabled={!signerName.trim() || !signerEmail.trim() || !hasPermission('quotes:send') || !actions.allowed.includes('REQUEST_SIGNATURE') || !latestDocument}
               isLoading={sendSignature.isPending}
               onClick={() =>
                 sendSignature.mutate({

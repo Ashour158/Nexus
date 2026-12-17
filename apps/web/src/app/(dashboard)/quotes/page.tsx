@@ -22,12 +22,10 @@ import {
 import { SavedViewsControl } from '@/components/crm/SavedViewsControl';
 import { ExportButton } from '@/components/export/ExportButton';
 import {
-  useApproveQuote,
   useArchivedQuotes,
   useDuplicateQuote,
   useQuotes,
   useRestoreQuote,
-  useSendQuote,
   useVoidQuote,
   type Quote,
 } from '@/hooks/use-quotes';
@@ -50,7 +48,6 @@ export default function QuotesPage(): JSX.Element {
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const isAdmin = roles.some((role) => role.toLowerCase() === 'admin');
   const canUseStandaloneQuoteBuilder = isAdmin || hasPermission('quotes:admin') || hasPermission('admin:*');
-  const canApprove = isAdmin || hasPermission('quotes:approve');
 
   const activeQuery = useQuotes({
     status: status || undefined,
@@ -66,10 +63,8 @@ export default function QuotesPage(): JSX.Element {
   );
   const query = view === 'archived' ? archivedQuery : activeQuery;
 
-  const sendQuote = useSendQuote();
   const duplicateQuote = useDuplicateQuote();
   const voidQuote = useVoidQuote();
-  const approveQuote = useApproveQuote();
   const restoreQuote = useRestoreQuote();
 
   const rows = query.data?.data ?? [];
@@ -297,16 +292,9 @@ export default function QuotesPage(): JSX.Element {
                         </Button>
                       ) : (
                         <>
-                          {q.status === 'PENDING_APPROVAL' && canApprove ? (
-                            <Button type="button" onClick={() => approveQuote.mutate(q.id)} isLoading={approveQuote.isPending}>
-                              Approve
-                            </Button>
-                          ) : null}
-                          {q.status === 'DRAFT' || q.status === 'APPROVED' ? (
-                            <Button type="button" variant="secondary" onClick={() => sendQuote.mutate(q.id)}>
-                              Send
-                            </Button>
-                          ) : null}
+                          {['DRAFT','APPROVED','PENDING_APPROVAL'].includes(q.status) && (
+                            <Link className="self-center px-2 text-primary underline" href={'/quotes/' + q.id}>Review next step</Link>
+                          )}
                           <Button type="button" variant="secondary" onClick={() => duplicateQuote.mutate(q.id)}>
                             Duplicate
                           </Button>

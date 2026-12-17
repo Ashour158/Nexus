@@ -1,0 +1,19 @@
+{
+  "name": "@nexus/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "postinstall": "pnpm --dir native install --frozen-lockfile --ignore-scripts",
+    "start": "pnpm --dir native run start",
+    "android": "pnpm --dir native run android",
+    "ios": "pnpm --dir native run ios",
+    "build": "pnpm --dir native run build",
+    "bundle": "pnpm --dir native run bundle",
+    "typecheck": "pnpm --dir native run typecheck",
+    "lint": "pnpm --dir native run lint",
+    "test": "vitest run native/src --maxWorkers=1 --minWorkers=1"
+  },
+  "devDependencies": {
+    "vitest": "^1.6.0"
+  }
+}

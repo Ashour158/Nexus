@@ -1,33 +1,137 @@
-﻿'use client';
+'use client';
 
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth.store';
 import { notify } from '@/lib/toast';
-import { ShieldAlert } from 'lucide-react';
+
+type Job = {
+  id: string; kind: 'TRANSFER' | 'EXPORT'; status: string; summary: string;
+  requestedBy: string; createdAt: string; attempts: number; expiresAt?: string;
+};
+type Member = { id: string; firstName: string; lastName: string; isActive: boolean };
+const choices = ['accounts', 'contacts', 'leads', 'deals', 'activities'];
+const field = 'w-full rounded-lg border border-outline-variant bg-surface px-3 py-2 text-sm';
+const action = 'rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary disabled:opacity-50';
+const card = 'space-y-3 rounded-xl border border-outline-variant bg-surface p-5';
 
 export default function DataPrivacyPage() {
-  const token = useAuthStore((s) => s.accessToken);
-  const isAdmin = useAuthStore((s) => s.isAdmin);
-  // The erasure endpoint requires `requestedBy` for the audit trail and rejects
-  // the request without it. This button previously POSTed to a misspelled path
-  // ("gdpe-erasure") with a `contactEmail` field the API does not accept, so it
-  // failed twice over — and only ever surfaced as a toast.
-  const currentUserEmail = useAuthStore((s) => s.email ?? '');
-  const [transferFrom, setTransferFrom] = useState('');
-  const [transferTo, setTransferTo] = useState('');
-  const [modules, setModules] = useState<string[]>(['all']);
-  const [gdprEmail, setGdprEmail] = useState('');
-  const [gdprReason, setGdprReason] = useState('');
-  const [confirmed, setConfirmed] = useState(false);
+  const token = useAuthStore(s => s.accessToken);
+  const tenant = useAuthStore(s => s.tenantId);
+  const user = useAuthStore(s => s.userId);
+  const allowed = useAuthStore(s => s.isAdmin());
+  const [fromUserId, from] = useState('');
+  const [toUserId, to] = useState('');
+  const [modules, select] = useState(choices);
+  const [subject, setSubject] = useState('');
+  const [gdprEmail, eraseEmail] = useState('');
+  const [reason, setReason] = useState('');
+  const [confirmed, confirm] = useState(false);
+  const enabled = Boolean(token && tenant && allowed);
 
-  const { data: teamData } = useQuery({ queryKey: ['team'], queryFn: () => fetch('/api/auth/profile/team', { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()) });
+  async function api<T,>(path: string, body?: unknown): Promise<T> {
+    const response = await fetch('/api/auth/' + path, {
+      method: body ? 'POST' : 'GET', cache: 'no-store',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const value = await response.json();
+    if (!response.ok || value.success === false) throw new Error(
+      typeof value.error === 'string' ? value.error : value.error?.message ?? 'Request failed. Check the job list before retrying.'
+    );
+    return value.data ?? value;
+  }
 
-  const transfer = useMutation({ mutationFn: () => fetch('/api/auth/data-ownership/transfer', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ fromUserId: transferFrom, toUserId: transferTo, modules }) }).then((r) => r.json()), onSuccess: (res) => res.success ? notify.success(res.message || 'Transfer initiated') : notify.error('Transfer failed', res.error) });
-  const gdprErase = useMutation({ mutationFn: () => fetch('/api/auth/gdpr/erasure', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ subjectEmail: gdprEmail, requestedBy: currentUserEmail, reason: gdprReason }) }).then((r) => r.json()), onSuccess: (res) => res.success ? notify.success(res.message || 'Erasure request submitted') : notify.error('Request failed', res.error) });
+  const team = useQuery({
+    queryKey: ['ownership-users', tenant, user], enabled,
+    queryFn: () => api<Member[]>('data-ownership/users'),
+  });
+  const jobs = useQuery({
+    queryKey: ['ownership-jobs', tenant, user], enabled,
+    queryFn: () => api<Job[]>('data-ownership/jobs'), refetchInterval: 15000,
+  });
+  const submit = useMutation({
+    mutationFn: ({ path, body }: { path: string; body: object }) => api<Job>(path, body),
+    onSuccess: job => {
+      if (job.status === 'FAILED') notify.error('Job needs attention', job.summary);
+      else notify.success(job.summary);
+      if (job.kind === 'EXPORT') setSubject('');
+    },
+    onError: (error: Error) => notify.error('Could not confirm completion', error.message),
+    onSettled: () => jobs.refetch(),
+  });
+  const erase = useMutation({
+    mutationFn: () => api<{ requestId: string }>('gdpr/erasure', { subjectEmail: gdprEmail, reason }),
+    onSuccess: row => { notify.success('Erasure requested', row.requestId); confirm(false); },
+    onError: (error: Error) => notify.error('Request failed', error.message),
+  });
 
-  if (!isAdmin()) return <div className="flex flex-col items-center justify-center py-20"><ShieldAlert className="mb-4 h-12 w-12 text-outline" /><h2 className="text-lg font-semibold text-on-surface-variant">Admin Access Required</h2></div>;
+  async function download(job: Job) {
+    try {
+      const report = await api<unknown>('data-ownership/jobs/' + job.id + '/result');
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
+      link.download = 'crm-profiles-' + job.id + '.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+    } catch {
+      notify.error('Download unavailable', 'Check the expiry or request a new export.');
+    }
+  }
 
-  const users = (teamData?.data || []) as Array<{ id: string; firstName: string; lastName: string; email: string }>;
-
-  return <div className="mx-auto max-w-3xl space-y-8 px-4 py-6"><div><h1 className="text-2xl font-bold text-on-surface">Data Ownership & Privacy</h1></div><div className="rounded-2xl border border-outline-variant bg-surface p-6 shadow-sm"><div className="grid grid-cols-2 gap-4"><select value={transferFrom} onChange={(e) => setTransferFrom(e.target.value)} className="rounded-lg border px-3 py-2 text-sm"><option value="">Transfer FROM</option>{users.map((u) => <option key={u.id} value={u.id}>{u.firstName} {u.lastName}</option>)}</select><select value={transferTo} onChange={(e) => setTransferTo(e.target.value)} className="rounded-lg border px-3 py-2 text-sm"><option value="">Transfer TO</option>{users.filter((u) => u.id !== transferFrom).map((u) => <option key={u.id} value={u.id}>{u.firstName} {u.lastName}</option>)}</select></div><div className="mt-3 flex flex-wrap gap-2">{['all', 'contacts', 'deals', 'leads', 'accounts', 'activities'].map((mod) => <button key={mod} type="button" onClick={() => { if (mod === 'all') setModules(['all']); else setModules((prev) => prev.includes(mod) ? prev.filter((m) => m !== mod && m !== 'all') : [...prev.filter((m) => m !== 'all'), mod]); }} className={`rounded-lg px-3 py-1.5 text-sm ${modules.includes(mod) || (mod !== 'all' && modules.includes('all')) ? 'bg-primary text-white' : 'bg-surface-container-high'}`}>{mod}</button>)}</div><button onClick={() => transfer.mutate()} disabled={!transferFrom || !transferTo} className="mt-4 w-full rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-white disabled:opacity-50">{transfer.isPending ? 'Initiating transfer...' : 'Transfer Records'}</button></div><div className="rounded-2xl border border-error/30 bg-surface p-6 shadow-sm"><input type="email" value={gdprEmail} onChange={(e) => setGdprEmail(e.target.value)} placeholder="person@example.com" className="w-full rounded-lg border px-3 py-2 text-sm" /><textarea value={gdprReason} onChange={(e) => setGdprReason(e.target.value)} rows={2} placeholder="Reason" className="mt-3 w-full resize-none rounded-lg border px-3 py-2 text-sm" /><label className="mt-3 flex items-start gap-3"><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} /><span className="text-sm text-on-surface-variant">I confirm this erasure is legally required and irreversible.</span></label><button onClick={() => gdprErase.mutate()} disabled={!gdprEmail || !confirmed} className="mt-4 w-full rounded-lg bg-error px-4 py-2.5 text-sm font-medium text-white disabled:opacity-50">{gdprErase.isPending ? 'Submitting...' : 'Submit Erasure Request'}</button></div></div>;}
+  if (!allowed) return <p className="p-8">Administrator access required.</p>;
+  return <main className="mx-auto max-w-4xl space-y-5 px-4 py-6 text-on-surface">
+    <h1 className="text-2xl font-bold">Data ownership &amp; privacy</h1>
+    <div className="grid gap-4 lg:grid-cols-2">
+      <section className={card}>
+        <h2 className="font-semibold">Transfer CRM ownership</h2>
+        <p className="text-sm text-on-surface-variant">Note authors and historical activity creators stay unchanged.</p>
+        <select className={field} aria-label="Current owner" value={fromUserId} onChange={e => from(e.target.value)}>
+          <option value="">Current owner</option>
+          {team.data?.map(m => <option key={m.id} value={m.id}>{m.firstName} {m.lastName}{!m.isActive && ' (inactive)'}</option>)}
+        </select>
+        <select className={field} aria-label="New owner" value={toUserId} onChange={e => to(e.target.value)}>
+          <option value="">New owner</option>
+          {team.data?.filter(m => m.isActive && m.id !== fromUserId).map(m => <option key={m.id} value={m.id}>{m.firstName} {m.lastName}</option>)}
+        </select>
+        {team.isError && <p role="alert">Team members unavailable.</p>}
+        <div className="flex flex-wrap gap-3">{choices.map(item =>
+          <label key={item} className="text-sm capitalize"><input type="checkbox" checked={modules.includes(item)}
+            onChange={e => select(e.target.checked ? [...modules, item] : modules.filter(m => m !== item))} /> {item}</label>
+        )}</div>
+        <button className={action} disabled={!fromUserId || !toUserId || toUserId === fromUserId || !modules.length || submit.isPending}
+          onClick={() => submit.mutate({ path: 'data-ownership/transfer', body: { fromUserId, toUserId, modules } })}>Transfer selected records</button>
+      </section>
+      <section className={card}>
+        <h2 className="font-semibold">Export CRM profiles</h2>
+        <p className="text-sm text-on-surface-variant">Download matching contact and lead IDs, names, email and phone. Other services, notes and communications are outside this export.</p>
+        <input className={field} aria-label="Email or CRM profile ID" value={subject} onChange={e => setSubject(e.target.value)} placeholder="Email or CRM profile ID" />
+        <button className={action} disabled={!subject.trim() || submit.isPending}
+          onClick={() => submit.mutate({ path: 'gdpr/export', body: subject.includes('@') ? { subjectEmail: subject } : { subjectId: subject } })}>Prepare JSON export</button>
+      </section>
+    </div>
+    <section className={card}>
+      <h2 className="font-semibold">Recent jobs</h2>
+      {jobs.isError ? <p role="alert">Job history unavailable.</p> : jobs.isLoading ? <p>Loading…</p> : !jobs.data?.length ? <p>No jobs yet.</p> : jobs.data.map(job =>
+        <article key={job.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-outline-variant pt-3 text-sm">
+          <div>
+            <strong>{job.kind} · {job.status}</strong>
+            <p>{job.summary}</p>
+            <p className="text-xs text-on-surface-variant">{new Date(job.createdAt).toLocaleString()} · {job.requestedBy} · Attempt {job.attempts}</p>
+            {job.expiresAt && <p className="text-xs">Download expiry {new Date(job.expiresAt).toLocaleString()}</p>}
+          </div>
+          {job.status === 'FAILED' && <button className={action} disabled={submit.isPending}
+            onClick={() => submit.mutate({ path: 'data-ownership/jobs/' + job.id + '/retry', body: {} })}>Retry job</button>}
+          {job.kind === 'EXPORT' && job.status === 'COMPLETED' && <button className={action} onClick={() => download(job)}>Download JSON</button>}
+        </article>)}
+    </section>
+    <section className={card}>
+      <h2 className="font-semibold">Request erasure</h2>
+      <input className={field} type="email" value={gdprEmail} onChange={e => eraseEmail(e.target.value)} placeholder="person@example.com" aria-label="Erasure subject email" />
+      <textarea className={field} value={reason} onChange={e => setReason(e.target.value)} placeholder="Reason" aria-label="Reason" />
+      <label className="block text-sm"><input type="checkbox" checked={confirmed} onChange={e => confirm(e.target.checked)} /> I confirm this erasure is required and irreversible.</label>
+      <button className="rounded-lg bg-error px-4 py-2 text-sm text-white disabled:opacity-50" onClick={() => erase.mutate()}
+        disabled={!gdprEmail || !confirmed || erase.isPending}>Submit erasure request</button>
+    </section>
+  </main>;
+}

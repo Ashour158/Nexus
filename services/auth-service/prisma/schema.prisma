@@ -440,3 +440,26 @@ model UsageClaim {
   @@unique([tenantId, metric, keyHash])
   @@index([tenantId, expiresAt])
 }
+
+/// Admin-only CRM data jobs. Encrypted input and export payloads are never
+/// returned by the listing API. Transfer evidence remains after expiry.
+model CrmAdminJob {
+  id          String   @id @default(cuid())
+  tenantId    String
+  kind        String
+  status      String   @default("RUNNING")
+  requestedBy String
+  summary     String
+  input       String?
+  result      String?
+  counts      Json?
+  attempts    Int      @default(1)
+  completedAt DateTime?
+  expiresAt   DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([id, tenantId])
+  @@index([tenantId, createdAt])
+  @@index([tenantId, status, updatedAt])
+}

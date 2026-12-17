@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { createOutboxService } from '../services/outbox.service.js';
 
 const ListOutboxQuery = PaginationSchema.extend({
+  campaignOnly: z.literal('true').optional(),
   status: z.string().optional(),
   channel: z.string().optional(),
   dateFrom: z.coerce.date().optional(),
@@ -42,6 +43,12 @@ export async function registerOutboxRoutes(
 ): Promise<void> {
   await app.register(
     async (r) => {
+      r.post('/outbox/campaign/:id/retry', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
+        const { id } = z.object({ id: z.string().regex(/^campaign-[a-f0-9]{64}$/) }).parse(request.params);
+        const result = await outbox.retryHeld((request.user as JwtPayload).tenantId, id);
+        return reply.code(result.count ? 202 : 409).send({ success: !!result.count });
+      });
+
       r.get(
         '/outbox',
         { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
@@ -52,7 +59,7 @@ export async function registerOutboxRoutes(
           const { page, limit, status, channel, dateFrom, dateTo } = parsed.data;
           const result = await outbox.listOutbox(
             jwt.tenantId,
-            { status, channel, dateFrom, dateTo },
+            { status, channel, dateFrom, dateTo, campaignOnly: parsed.data.campaignOnly === 'true' },
             { page, limit }
           );
           return reply.send({ success: true, data: result });

@@ -277,6 +277,11 @@ export interface QuoteSentEvent extends KafkaEventBase {
     dealId: string;
     accountId: string;
     total: number;
+    totalExact?: string;
+    quoteVersion?: number;
+    contactId?: string | null;
+    currency?: string;
+    documentId?: string | null;
     recipientEmail?: string;
   };
 }

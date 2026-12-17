@@ -41,6 +41,7 @@
   {"type":"campaign.created","context":"engagement","topics":["nexus.analytics.events"],"version":1,"payload":"envelope"},
   {"type":"campaign.launched","context":"engagement","topics":["nexus.analytics.events"],"version":1,"payload":"envelope"},
   {"type":"campaign.member_added","context":"engagement","topics":["nexus.analytics.events"],"version":1,"payload":"envelope"},
+  {"type":"campaign.delivery.recorded","context":"engagement","topics":["nexus.comms.emails"],"version":1,"payload":"envelope"},
   {"type":"campaign.send.requested","context":"engagement","topics":["nexus.comms.emails"],"version":1,"payload":"envelope"},
   {"type":"campaign.status_changed","context":"engagement","topics":["nexus.analytics.events"],"version":1,"payload":"envelope"},
   {"type":"campaign.updated","context":"engagement","topics":["nexus.analytics.events"],"version":1,"payload":"envelope"},

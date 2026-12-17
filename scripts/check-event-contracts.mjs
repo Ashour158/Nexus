@@ -607,7 +607,7 @@ function extractFile(root, file, source, topics, serviceConstants = new Map()) {
 
   for (const match of clean.matchAll(/\bOUTBOX_MUTATION_PUBLISHES\s*=\s*\[/g)) {
     const open = clean.indexOf('[', match.index);
-    const close = matchingEnd(clean, open);
+    const close = matchingEnd(clean, open, '[', ']');
     if (close === -1) continue;
     for (const entry of splitTopLevel(clean.slice(open + 1, close))) {
       const inner = entry.trim().replace(/^\{/, '').replace(/\}$/, '');

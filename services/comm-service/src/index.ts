@@ -1,3 +1,5 @@
+import { registerQuoteDelivery } from './services/quote-delivery.js';
+import { startCampaignConsumer } from './consumers/campaign.consumer.js';
 import { registerInboundSmsRoutes } from './routes/inbound-sms.routes.js';
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
@@ -139,6 +141,10 @@ try {
   app.log.warn({ err }, 'Kafka consumer start failed; HTTP-only mode');
 }
 
+const campaignConsumer = await startCampaignConsumer(prisma).catch(err => {
+  app.log.error({ err }, 'Campaign delivery unavailable. Restore Kafka and restart the consumer.');
+  return null;
+});
 const gdprConsumer = await startGdprConsumer(prisma).catch((err) => {
   app.log.warn({ err }, 'GDPR consumer start failed; continuing');
   return null;
@@ -176,6 +182,7 @@ app.addHook('onClose', async () => {
     await triggerConsumer?.disconnect();
   } catch { /* ignore */ }
   try {
+    await campaignConsumer?.disconnect();
     await gdprConsumer?.disconnect();
   } catch { /* ignore */ }
   try {
@@ -192,6 +199,7 @@ await startService(app, port, async (a) => {
   await registerTemplatesRoutes(a, templates);
   await registerSequencesRoutes(a, sequences);
   await registerOutboxRoutes(a, outbox);
+  registerQuoteDelivery(a, { prisma, outbox, templates, log: app.log });
   await registerMailAccountsRoutes(a, mailAccounts);
   await registerWebhookRoutes(a, outbox, scopedPrisma, prisma);
   await registerInternalOutboxRoutes(a, outbox);

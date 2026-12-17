@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
+import { enterTenantScope, verifyInternalServiceToken, PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { createMembersService } from '../services/members.service.js';
 
 const CampaignId = z.object({ id: z.string().cuid() });
@@ -28,6 +28,15 @@ export async function registerMembersRoutes(
   app: FastifyInstance,
   members: ReturnType<typeof createMembersService>
 ) {
+  app.get('/api/v1/internal/campaigns/eligibility/:memberId', async (request, reply) => {
+    if (!verifyInternalServiceToken(request.headers['x-service-token'])) return reply.code(401).send({ success: false });
+    const tenantId = request.headers['x-tenant-id'];
+    if (typeof tenantId !== 'string' || !tenantId) return reply.code(400).send({ success: false });
+    enterTenantScope({ tenantId });
+    const { memberId } = z.object({ memberId: z.string().cuid() }).parse(request.params);
+    return { success: true, data: await members.eligibility(tenantId, memberId) };
+  });
+
   app.get('/api/v1/campaigns/:id/members', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.READ) }, async (request, reply) => {
     const { id } = CampaignId.parse(request.params);
     const q = ListQuery.parse(request.query);
@@ -52,9 +61,17 @@ export async function registerMembersRoutes(
     return reply.code(201).send({ success: true, data: result });
   });
 
+  app.post('/api/v1/campaigns/:id/members/:memberId/disposition', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.UPDATE) }, async (request, reply) => {
+    const { id, memberId } = MemberParams.parse(request.params);
+    const { status } = z.object({ status: z.enum(['BOUNCED','UNSUBSCRIBED']) }).parse(request.body);
+    if (!await members.disposition(tenantOf(request), id, memberId, status)) return notFound(reply, request);
+    return reply.send({ success: true, data: { memberId, status } });
+  });
+
   app.delete('/api/v1/campaigns/:id/members/:memberId', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.UPDATE) }, async (request, reply) => {
     const { id, memberId } = MemberParams.parse(request.params);
     const result = await members.remove(tenantOf(request), id, memberId);
+    if (result.error === 'LOCKED') return reply.code(409).send({ success: false, error: { message: 'Delivery history must be retained.' } });
     if ('error' in result) return notFound(reply, request);
     return reply.send({ success: true, data: result });
   });

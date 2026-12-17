@@ -115,7 +115,7 @@ export async function registerCreditNotesRoutes(
             const tenantId = jwt.tenantId;
             const eventType = 'credit_note.issued';
             await tx.outboxMessage.create({ data: {
-              tenantId, topic: TOPICS.INVOICES, key: invoice.id, aggregateId: creditNote.id, eventType,
+              tenantId, topic: TOPICS.INVOICES, key: invoice.id, aggregateId: creditNote.id, eventType: 'credit_note.issued',
               headers: { eventType, tenantId, source: 'billing-service' },
               payload: {
                 tenantId, legalEntityId: parsed.data.legalEntityId, creditNoteId: creditNote.id,

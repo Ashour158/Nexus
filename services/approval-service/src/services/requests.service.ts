@@ -459,6 +459,12 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
           tenantId,
           payload: { requestId, currentStep: nextStep },
         });
+        if (req.module === 'quote' && nextStep > req.currentStep) {
+          await producer.publish(TOPICS.QUOTES, {
+            type: 'quote.approval.advanced', tenantId,
+            payload: { requestId, quoteId: req.recordId, currentStep: nextStep, approvedById: approverId },
+          });
+        }
       }
       return this.getRequest(tenantId, requestId);
     },

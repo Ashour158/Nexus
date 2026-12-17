@@ -299,21 +299,15 @@ function MembersTab({ campaignId }: { campaignId: string }) {
   }
 
   function handleBulkImport() {
-    const emails = bulkText
-      .split(/[\s,;]+/)
-      .map((e) => e.trim())
-      .filter(Boolean);
-    if (emails.length === 0) {
-      notify.error('Paste at least one email address');
-      return;
+    const payload: MemberInput[] = [];
+    for (const line of bulkText.trim().split(/\r?\n/)) {
+      const [record, address, extra] = line.split(',').map(value => value.trim());
+      if (!record || !address || extra !== undefined || !/^[^@\s]+@[^@\s]+$/.test(address)) {
+        notify.error('Each line needs a CRM record ID and email separated by a comma.');
+        return;
+      }
+      payload.push({ entityType: bulkType, entityId: record, email: address });
     }
-    // Emails pasted in bulk carry no CRM id, so the email doubles as the
-    // dedup key (composite unique is tenant+campaign+entityType+entityId).
-    const payload: MemberInput[] = emails.map((e) => ({
-      entityType: bulkType,
-      entityId: e.toLowerCase(),
-      email: e,
-    }));
     add.mutate(
       { id: campaignId, members: payload, bulk: true },
       { onSuccess: () => setBulkText('') }
@@ -433,7 +427,7 @@ function MembersTab({ campaignId }: { campaignId: string }) {
           </div>
         </CRMCard>
 
-        <CRMCard title="Bulk import" description="Paste emails separated by commas, spaces, or new lines.">
+        <CRMCard title="Bulk import" description="One CRM record ID and email per line. We verify the recipient before sending.">
           <div className="space-y-3">
             <select
               value={bulkType}
@@ -447,7 +441,7 @@ function MembersTab({ campaignId }: { campaignId: string }) {
               value={bulkText}
               onChange={(e) => setBulkText(e.target.value)}
               rows={5}
-              placeholder="a@x.com, b@y.com&#10;c@z.com"
+              placeholder="contact-id, buyer@example.com"
               className="w-full rounded-lg border border-outline-variant bg-surface-container-low px-3 py-2 text-sm text-on-surface outline-none focus:border-primary focus:bg-surface focus:ring-2 focus:ring-primary/30"
             />
             <button
@@ -511,10 +505,18 @@ function MetricsTab({ campaignId }: { campaignId: string }) {
   return (
     <div className="space-y-6">
       <CRMMetricGrid className="grid-cols-2 lg:grid-cols-3">
+        {metrics.attribution && <div className="col-span-full text-sm">
+          <strong>{metrics.attribution.sourced} wins from the last eligible click</strong> · {metrics.attribution.influenced} other wins influenced
+          <div>{Object.entries(metrics.attribution.revenue).map(([currency, total]) => currency + ' ' + total).join(' · ')}</div>
+          {metrics.attribution.unpriced > 0 && <div>{metrics.attribution.unpriced} wins lack confirmed amounts</div>}
+        </div>}
+        {metrics.delivery && <p className="col-span-full text-sm text-on-surface-variant" role="status">
+          {metrics.delivery.requested} requested · {metrics.delivery.accepted} accepted · {metrics.delivery.suppressed} suppressed · {metrics.delivery.failed} failed · {metrics.delivery.bounced} bounced
+        </p>}
         <CRMMetricCard icon={Users} label="Total" value={metrics.total} tone="slate" />
         <CRMMetricCard
           icon={Send}
-          label="Delivery rate"
+          label="Accepted by mail service"
           value={formatPct(metrics.rates.deliveryRate)}
           tone="blue"
         />

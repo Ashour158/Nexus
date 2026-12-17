@@ -1,3 +1,4 @@
+import { campaignReceipt, canDeliver } from '../consumers/campaign.consumer.js';
 import { buildEmailThreadHeaders } from '../lib/thread-headers.js';
 import type { PaginatedResult } from '@nexus/shared-types';
 import { NotFoundError } from '@nexus/service-utils';
@@ -51,6 +52,7 @@ export function createOutboxService(
       tenantId: row.tenantId,
       payload: {
         messageId, to: row.to,
+        ...(row.entityType === 'CAMPAIGN_MEMBER' ? { memberId: row.entityId } : {}),
         leadId: row.entityType?.toUpperCase() === 'LEAD' ? row.entityId : undefined,
       },
     });
@@ -134,6 +136,19 @@ export function createOutboxService(
               data: { status: 'PROCESSING' },
             });
             if (claim.count !== 1) return 'skipped';
+            if (row.entityType === 'CAMPAIGN_MEMBER') {
+              const allowed = await canDeliver(tenantId, row.entityId!, row.to).catch(() => null);
+              if (allowed !== true) {
+                await prisma.$transaction(async tx => {
+                  await tx.commOutbox.update({ where: { id: row.id, tenantId }, data: {
+                    status: allowed === null ? 'HELD' : 'SUPPRESSED',
+                    errorMessage: allowed === null ? 'Eligibility check unavailable' : null,
+                  } });
+                  if (allowed === false) await campaignReceipt(tx, tenantId, row.id, row.entityId!, 'SUPPRESSED');
+                });
+                return 'skipped';
+              }
+            }
             if (row.channel === 'EMAIL') {
               // Send through the user's own MailAccount when one is attached;
               // otherwise use the global/system SMTP transport. A bad user
@@ -158,6 +173,13 @@ export function createOutboxService(
               });
             } else if (row.channel === 'SMS') {
               await sms.send({ to: row.to, body: row.body });
+            }
+            if (row.entityType === 'CAMPAIGN_MEMBER') {
+              await prisma.$transaction(async tx => {
+                await tx.commOutbox.update({ where: { tenantId, id: row.id }, data: { status: 'SENT', sentAt: new Date(), errorMessage: null } });
+                await campaignReceipt(tx, tenantId, row.id, row.entityId, 'SENT');
+              });
+              return 'sent';
             }
             await (prisma as any).commOutbox.update({
               where: { id: row.id },
@@ -200,6 +222,16 @@ export function createOutboxService(
             const msg = rejected.reason instanceof Error
               ? rejected.reason.message
               : String(rejected.reason);
+            if (chunk[r].entityType === 'CAMPAIGN_MEMBER') {
+              const row = chunk[r];
+              await prisma.$transaction(async tx => {
+                const updated = await tx.commOutbox.updateMany({ where: { tenantId, id: row.id, status: 'PROCESSING' },
+                  data: { status: 'FAILED', errorMessage: msg } });
+                if (updated.count) await campaignReceipt(tx, tenantId, row.id, row.entityId, 'FAILED');
+              });
+              failed++;
+              continue;
+            }
             await (prisma as any).commOutbox.update({
               where: { id: chunk[r].id },
               data: { status: 'FAILED', errorMessage: msg },
@@ -234,9 +266,17 @@ export function createOutboxService(
       if (result.count) await publishTracking(client, messageId, false);
     },
 
+    async retryHeld(tenantId: string, id: string) {
+      return prisma.commOutbox.updateMany({
+        where: { tenantId, id, entityType: 'CAMPAIGN_MEMBER', status: 'HELD', sentAt: null },
+        data: { status: 'QUEUED', errorMessage: null },
+      });
+    },
+
     async listOutbox(
       tenantId: string,
       filters: {
+        campaignOnly?: boolean;
         status?: string;
         channel?: string;
         dateFrom?: Date;
@@ -245,6 +285,7 @@ export function createOutboxService(
       pagination: { page: number; limit: number }
     ): Promise<PaginatedResult<CommOutbox>> {
       const where: any = { tenantId };
+      if (filters.campaignOnly) where.entityType = 'CAMPAIGN_MEMBER';
       if (filters.status) where.status = filters.status;
       if (filters.channel) where.channel = filters.channel;
       if (filters.dateFrom || filters.dateTo) {

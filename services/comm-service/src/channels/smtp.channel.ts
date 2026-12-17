@@ -81,13 +81,10 @@ export function createSmtpChannel(log: {
     process.env.SMTP_FROM?.trim() || 'Nexus CRM <no-reply@nexuscrm.local>';
 
   if (!host) {
-    log.warn('SMTP_HOST not configured — outbound email is skipped (dev mode).');
+    log.warn('SMTP_HOST not configured. Email delivery will be marked failed.');
     return {
-      async send(envelope) {
-        log.info(
-          { to: envelope.to, subject: envelope.subject, hasIcs: Boolean(envelope.ics) },
-          '[smtp] skipped (no SMTP)'
-        );
+      async send() {
+        throw new Error('SMTP transport is not configured.');
       },
     };
   }

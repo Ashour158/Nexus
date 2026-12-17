@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { CampaignPrisma } from '../prisma.js';
 
 type MemberStatus = 'PENDING' | 'SENT' | 'OPENED' | 'CLICKED' | 'BOUNCED' | 'UNSUBSCRIBED' | 'CONVERTED';
@@ -21,111 +22,76 @@ interface EngagementEvent {
 }
 
 export function createEngagementService(prisma: CampaignPrisma) {
-  // Resolve the CampaignMember(s) an inbound email event refers to. Prefers an
-  // explicit memberId (echoed from our own send.requested), then
-  // campaignId+email, then email across running campaigns.
-  async function resolveMembers(tenantId: string, p: Record<string, unknown>) {
-    const memberId = (p.memberId ?? p.campaignMemberId) as string | undefined;
-    if (memberId) {
-      const m = await prisma.campaignMember.findFirst({ where: { tenantId, id: memberId } });
-      return m ? [m] : [];
-    }
-    const email = (p.email ?? p.to ?? p.recipient) as string | undefined;
-    const campaignId = p.campaignId as string | undefined;
-    if (email && campaignId) {
-      return prisma.campaignMember.findMany({ where: { tenantId, campaignId, email }, take: 500 });
-    }
-    if (email) {
-      return prisma.campaignMember.findMany({
-        where: { tenantId, email, campaign: { status: 'RUNNING' } },
-        take: 500,
+  async function record(tenantId: string, memberId: string, type: string, status?: MemberStatus,
+    stamp?: string, sentAt = new Date()) {
+    await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "CampaignMember" WHERE id=${memberId} AND "tenantId"=${tenantId} FOR UPDATE`;
+      const member = await tx.campaignMember.findFirst({ where: { tenantId, id: memberId } });
+      if (!member) return;
+      const id = createHash('sha256').update(JSON.stringify([tenantId, memberId, type])).digest('hex');
+      const result = await tx.campaignEvent.createMany({
+        data: [{ id, tenantId, campaignId: member.campaignId, memberId, type }], skipDuplicates: true,
       });
-    }
-    return [];
-  }
-
-  async function applyStatus(
-    tenantId: string,
-    memberId: string,
-    campaignId: string,
-    next: MemberStatus,
-    stampField: string | null,
-    eventType: string,
-    raw: Record<string, unknown>
-  ) {
-    const member = await prisma.campaignMember.findFirst({ where: { tenantId, id: memberId } });
-    if (!member) return;
-    const data: Record<string, unknown> = {};
-    if (RANK[next] > RANK[member.status as MemberStatus]) data.status = next;
-    if (stampField) data[stampField] = new Date();
-    if (Object.keys(data).length > 0) {
-      await prisma.campaignMember.update({ where: { id: memberId }, data });
-    }
-    await prisma.campaignEvent.create({
-      data: { tenantId, campaignId, memberId, type: eventType, data: raw as any },
+      if (!result.count || !status || !stamp) return;
+      await tx.campaignMember.update({ where: { id: memberId, tenantId }, data: {
+        ...(RANK[status] > RANK[member.status] ? { status } : {}), [stamp]: sentAt,
+      } });
     });
   }
 
-  const EMAIL_MAP: Record<string, { status: MemberStatus; stamp: string | null }> = {
-    'email.sent': { status: 'SENT', stamp: 'sentAt' },
-    'email.opened': { status: 'OPENED', stamp: 'openedAt' },
-    'email.clicked': { status: 'CLICKED', stamp: 'clickedAt' },
-    'email.bounced': { status: 'BOUNCED', stamp: 'bouncedAt' },
-    'email.unsubscribed': { status: 'UNSUBSCRIBED', stamp: 'unsubscribedAt' },
-  };
-
   return {
-    // Handle an inbound email engagement event (email.sent/opened/clicked/
-    // bounced/unsubscribed). Fully guarded so a bad event never crashes the
-    // consumer loop.
-    async handleEmailEvent(eventType: string, event: EngagementEvent) {
-      try {
-        const map = EMAIL_MAP[eventType];
-        if (!map || !event.tenantId) return;
-        const p = (event.payload ?? {}) as Record<string, unknown>;
-        const members = await resolveMembers(event.tenantId, p);
-        for (const m of members) {
-          await applyStatus(event.tenantId, m.id, m.campaignId, map.status, map.stamp, eventType, p);
-        }
-      } catch {
-        /* swallow — engagement is best-effort */
-      }
+    async handleReceipt(event: EngagementEvent) {
+      const p = event.payload as { memberId: string; status: string; occurredAt: string };
+      if (!p?.memberId || !['SUPPRESSED','FAILED','SENT'].includes(p.status)) return;
+      if (p.status === 'SENT') return record(event.tenantId, p.memberId, 'email.sent', 'SENT', 'sentAt', new Date(p.occurredAt));
+      return record(event.tenantId, p.memberId, 'delivery.' + p.status.toLowerCase());
     },
 
-    // Attribution: when a deal is created/won, if its contact/lead is a member
-    // of any campaign, stamp convertedDealId + CONVERTED.
-    async handleDealEvent(eventType: string, event: EngagementEvent) {
-      try {
-        if (!event.tenantId) return;
-        const p = (event.payload ?? {}) as Record<string, unknown>;
-        const dealId = (p.dealId ?? p.id) as string | undefined;
-        const entityIds = [p.contactId, p.primaryContactId, p.leadId, p.entityId].filter(
-          (x): x is string => typeof x === 'string' && x.length > 0
-        );
-        if (entityIds.length === 0) return;
-        const members = await prisma.campaignMember.findMany({
-          where: { tenantId: event.tenantId, entityId: { in: entityIds } },
-          take: 1000,
+    async handleEmailEvent(type: string, event: EngagementEvent) {
+      const p = event.payload as { memberId?: string };
+      // A shared email address is not evidence of a campaign interaction.
+      if (!p?.memberId) return;
+      if (type === 'email.sent') return record(event.tenantId, p.memberId, type, 'SENT', 'sentAt');
+      if (type === 'email.opened') return record(event.tenantId, p.memberId, type, 'OPENED', 'openedAt');
+      if (type === 'email.clicked') return record(event.tenantId, p.memberId, type, 'CLICKED', 'clickedAt');
+      if (type === 'email.bounced') return record(event.tenantId, p.memberId, type, 'BOUNCED', 'bouncedAt');
+      if (type === 'email.unsubscribed') return record(event.tenantId, p.memberId, type, 'UNSUBSCRIBED', 'unsubscribedAt');
+    },
+
+    // Last eligible click wins. Never infer an open or click from a CRM edit.
+    async handleDealEvent(type: string, event: EngagementEvent) {
+      if (type !== 'deal.won') return;
+      const { tenantId } = event;
+      const p = event.payload as { dealId: string; contactId?: string; primaryContactId?: string; leadId?: string; currency?: string; amountExact?: string };
+      const ids = [p?.contactId,p?.primaryContactId,p?.leadId].filter((v): v is string => !!v);
+      if (!p?.dealId || !ids.length) return;
+      const wonAt = new Date((event as EngagementEvent & { timestamp?: string }).timestamp ?? Date.now());
+      await prisma.$transaction(async tx => {
+        const touches = await tx.campaignMember.findMany({
+          where: { tenantId, entityId: { in: ids }, sentAt: { lte: wonAt }, clickedAt: { lte: wonAt },
+            bouncedAt: null, unsubscribedAt: null, campaign: { deletedAt: null } },
+          orderBy: [{ clickedAt: 'desc' }, { id: 'asc' }],
         });
-        for (const m of members) {
-          if (m.status === 'CONVERTED') continue;
-          await prisma.campaignMember.update({
-            where: { id: m.id },
-            data: { status: 'CONVERTED', convertedAt: new Date(), convertedDealId: dealId ?? null },
-          });
-          await prisma.campaignEvent.create({
-            data: {
-              tenantId: event.tenantId,
-              campaignId: m.campaignId,
-              memberId: m.id,
-              type: 'converted',
-              data: { dealId, eventType },
-            },
-          });
-        }
-      } catch {
-        /* swallow — attribution is best-effort */
-      }
+        const eligible = touches.filter(t => t.clickedAt! >= t.sentAt! &&
+          (t.entityType === 'LEAD' ? t.entityId === p.leadId : [p.contactId, p.primaryContactId].includes(t.entityId)));
+        const member = eligible[0];
+        if (!member) return;
+        const id = createHash('sha256').update(JSON.stringify([tenantId,'won',p.dealId])).digest('hex');
+        const inserted = await tx.campaignEvent.createMany({ skipDuplicates: true,
+          data: [{ id, tenantId, campaignId: member.campaignId, memberId: member.id, type: 'converted', data: {
+            dealId: p.dealId, amount: p.amountExact ?? null, currency: p.currency ?? null,
+          } }],
+        });
+        if (!inserted.count) return;
+        const influenced = new Map(eligible.slice(1).filter(t => t.campaignId !== member.campaignId).map(t => [t.campaignId, t]));
+        if (influenced.size) await tx.campaignEvent.createMany({ data: [...influenced.values()].map(t => ({
+          tenantId, campaignId: t.campaignId, memberId: t.id, type: 'influenced', data: { dealId: p.dealId },
+        })) });
+        await tx.campaignMember.updateMany({
+          where: { tenantId, id: member.id, convertedAt: null },
+          data: { status: 'CONVERTED', convertedAt: wonAt, convertedDealId: p.dealId },
+        });
+      });
     },
   };
 }

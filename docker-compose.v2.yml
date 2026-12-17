@@ -267,6 +267,7 @@ services:
     environment:
       <<: *common-env
       PORT: '3009'
+      APP_URL: https://${DOMAIN:?DOMAIN required}
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_comm
     volumes: *mesh-mounts
     depends_on: [pgbouncer, redis, redpanda]

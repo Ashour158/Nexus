@@ -1,3 +1,4 @@
+import { publicCapture, publicSend } from '../use-cases/public-revenue.js';
 import { agingSnapshot, creditProfiles } from '../use-cases/credit-profile.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -29,9 +30,7 @@ import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.
  * `x-tenant-id`, which integration-service sets from the API token's own tenant
  * binding — a token cannot choose its tenant.
  *
- * What it deliberately does NOT expose: sending to a customer, approving,
- * capturing or refunding money. Those stop for a human, and there is no internal
- * endpoint that could be called around that.
+ * Outbound actions require a decision matched against approval-service.
  */
 
 function serviceTokenOk(request: FastifyRequest): boolean {
@@ -118,6 +117,26 @@ export async function registerInternalRevenueRoutes(
     });
 
     // ── Quotes ───────────────────────────────────────────────────────────────
+    function outbound(request: FastifyRequest) {
+      const tenantId = tenantFromHeaders(request);
+      const token = request.headers['x-api-token-id'];
+      const key = request.headers['idempotency-key'];
+      if (typeof token !== 'string' || !token.trim() || typeof key !== 'string' || !key.trim()) {
+        throw new ValidationError('API token ID and idempotency key required');
+      }
+      return { id: IdParams.parse(request.params).id, ctx: serviceActorContext(request, tenantId) };
+    }
+
+    r.post('/internal/revenue/quotes/:id/send', async request => {
+      const { ctx, id } = outbound(request);
+      return { success: true, data: await publicSend(prisma, commercial, ctx, id, request.body) };
+    });
+
+    r.post('/internal/revenue/invoices/:id/capture', async request => {
+      const { ctx, id } = outbound(request);
+      return { success: true, data: await publicCapture(prisma, invoices, ctx, id, request.body) };
+    });
+
     r.post('/internal/revenue/erp/aging', async (request, reply) => {
       const parsed = agingSnapshot.safeParse(request.body);
       if (!parsed.success) throw new ValidationError('Invalid AR snapshot');
@@ -216,8 +235,7 @@ export async function registerInternalRevenueRoutes(
       const tenantId = tenantFromHeaders(request);
       const parsed = CreateInvoiceSchema.safeParse(request.body);
       if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
-      // Created as DRAFT only — there is no status field on this input and no
-      // send/capture endpoint on this surface.
+      // Creation always starts as a draft.
       const invoice = await invoices.createInvoice(tenantId, parsed.data);
       return reply.code(201).send({ success: true, data: invoice });
     });

@@ -1,3 +1,4 @@
+import { PUBLIC_SCOPES } from './scopes.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 /**
@@ -160,8 +161,7 @@ export const API_SCOPES = [
   'invoices:read',
   'invoices:write',
   'products:read',
-  'webhooks:read',
-  'webhooks:write',
+  ...PUBLIC_SCOPES,
 ] as const;
 
 export type ApiScope = (typeof API_SCOPES)[number];

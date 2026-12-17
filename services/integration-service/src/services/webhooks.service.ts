@@ -257,9 +257,12 @@ export function createWebhooksService(deps: {
   }
 
   return {
-    async listSubscriptions() {
+    async listSubscriptions(page?: { afterId?: string; limit: number }) {
       const rows = await prisma.webhookSubscription.findMany({
-    take: 500, orderBy: { createdAt: 'desc' } });
+        take: page?.limit ?? 500,
+        orderBy: page ? { id: 'asc' } : { createdAt: 'desc' },
+        where: page?.afterId ? { id: { gt: page.afterId } } : {},
+      });
       return rows.map(({ secret: _s, ...r }) => r);
     },
 

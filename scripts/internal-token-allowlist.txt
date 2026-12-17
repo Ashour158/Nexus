@@ -29,7 +29,6 @@ services/crm-service/src/lib/territory-client.ts | sends the header to another s
 services/crm-service/src/routes/internal.routes.ts | route gate; converts to verifyInternalServiceToken()
 services/data-service/src/services/export.service.ts | sends the header to another service
 services/data-service/src/services/recycle.service.ts | sends the header to another service
-services/integration-service/src/services/finance-gateway.ts | sends the header to another service
 services/integration-service/src/services/geocoding.service.ts | sends the header to another service
 services/planning-service/src/lib/org-subtree.ts | sends the header to another service
 services/planning-service/src/routes/forecast-override.routes.ts | route gate; converts to verifyInternalServiceToken()

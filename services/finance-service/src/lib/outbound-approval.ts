@@ -164,9 +164,11 @@ export function evaluateOutbound(req: OutboundRequest): OutboundEvaluation {
     };
   }
 
-  // 4. Customer-facing sends are only ever made by a human, never by a token,
-  //    service or scheduled job acting in the company's name.
-  if (isSend && req.actor.kind !== 'HUMAN') {
+  // The integration route resolves a named person's action-specific decision
+  // from approval-service before delegating the approved quote revision.
+  const delegatedQuote = req.actor.kind === 'API_TOKEN' && req.action === 'quote.send' &&
+    req.approval?.scope?.includes('quote.send') && req.approval.approvedAt && approvalCovers(req);
+  if (isSend && req.actor.kind !== 'HUMAN' && !delegatedQuote) {
     reasons.push(
       'Sending to a customer requires a human actor; request came from ' + req.actor.kind
     );

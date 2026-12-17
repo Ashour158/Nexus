@@ -30,7 +30,7 @@ function invitationRow(overrides: Record<string, unknown> = {}) {
     tokenHash: hash('a'.repeat(43)),
     invitedBy: 'usr_admin',
     acceptedBy: null,
-    expiresAt: new Date('2026-12-17T09:00:00.000Z'),
+    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
     acceptedAt: null,
     revokedAt: null,
     pendingEmail: 'new.person@example.com',

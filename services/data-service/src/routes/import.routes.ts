@@ -1,4 +1,5 @@
-import type { FastifyInstance } from 'fastify';
+import { previewCrm } from '../services/import-preview.js';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { NexusProducer } from '@nexus/kafka';
@@ -35,20 +36,19 @@ export async function registerImportRoutes(
   const service = createImportService(prisma, producer);
   const templates = createMappingTemplateService(prisma);
 
-  app.post('/api/v1/import/:module', { preHandler: requirePermission(PERMISSIONS.DATA.IMPORT) }, async (request, reply) => {
+  async function submit(request: FastifyRequest, reply: FastifyReply, crm: boolean) {
     const { module } = ModuleParams.parse(request.params);
 
-    // CRM modules are written by crm-service now. This engine published events
-    // that nothing consumed, so it reported imported=N and stored nothing.
-    // Retired rather than taught to write, so there is exactly one import path
-    // per module and no way to point a script at the one that lies.
+    // Keep CRM disabled on the legacy event-only endpoint. The explicit CRM
+    // job endpoint validates each row and waits for the CRM write to succeed.
+    if (crm) z.enum(['accounts', 'contacts', 'deals']).parse(module);
     const CRM_IMPORT_REPLACEMENTS: Record<string, string> = {
       contacts: '/api/v1/contacts/bulk',
       accounts: '/api/v1/accounts/bulk',
       deals: '/api/v1/deals/import',
     };
     const replacement = CRM_IMPORT_REPLACEMENTS[module];
-    if (replacement) {
+    if (!crm && replacement) {
       return reply.code(410).send({
         success: false,
         error: {
@@ -61,7 +61,10 @@ export async function registerImportRoutes(
 
     const body = CreateBody.parse(request.body);
     const user = (request as any).user as { tenantId: string; sub?: string; userId?: string };
-    const createdBy = user.userId ?? user.sub ?? 'system';
+    const createdBy = user.sub ?? user.userId ?? 'system';
+    if (crm && (!request.headers.authorization || createdBy === 'system')) {
+      return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Sign in to import CRM records.' } });
+    }
 
     // Resolve the effective mapping: a saved template (if referenced) drives the
     // column→field map + transforms; an explicit fieldMap overrides/supplements
@@ -83,9 +86,29 @@ export async function registerImportRoutes(
 
     const job = await service.createJob(user.tenantId, module, body.fileName, createdBy, fieldMap);
     const buffer = Buffer.from(body.csvBase64, 'base64');
-    void service.processJob(job.id, buffer, transforms);
+    void service.processJob(job.id, buffer, transforms, request.headers.authorization);
     return reply.code(202).send({ success: true, data: job });
-  });
+  }
+
+  app.post('/api/v1/import/:module', { preHandler: requirePermission(PERMISSIONS.DATA.IMPORT) },
+    (request, reply) => submit(request, reply, false));
+  app.post('/api/v1/import/crm/:module/preview', { bodyLimit: 8_000_000, preHandler: requirePermission(PERMISSIONS.DATA.IMPORT) },
+    async (request, reply) => {
+      const { module } = z.object({ module: z.enum(['contacts', 'accounts', 'deals']) }).parse(request.params);
+      const body = CreateBody.parse(request.body);
+      const { user } = request as FastifyRequest & { user: { tenantId: string; sub: string } };
+      try {
+        const result = await previewCrm({ module, tenantId: user.tenantId, createdBy: user.sub },
+          request.headers.authorization, Buffer.from(body.csvBase64, 'base64'), body.fieldMap ?? {});
+        return { success: true, data: result };
+      } catch (err) {
+        return reply.code(422).send({ success: false, error: {
+          code: 'INVALID_PREVIEW', message: err instanceof Error ? err.message : 'Could not preview CSV.',
+        } });
+      }
+    });
+  app.post('/api/v1/import/crm/:module', { bodyLimit: 8_000_000, preHandler: requirePermission(PERMISSIONS.DATA.IMPORT) },
+    (request, reply) => submit(request, reply, true));
 
   app.get('/api/v1/import/jobs/:id', { preHandler: requirePermission(PERMISSIONS.DATA.IMPORT) }, async (request, reply) => {
     const { id } = JobParams.parse(request.params);

@@ -1,0 +1,96 @@
+import { createHash } from 'node:crypto';
+import { Prisma } from '../../../../node_modules/.prisma/data-client/index.js';
+import { CreateAccountSchema, CreateContactSchema, CreateDealSchema } from '@nexus/validation';
+
+export interface CrmImport {
+  tenantId: string;
+  createdBy: string;
+  module: string;
+}
+
+export const crmBase = () => (process.env.CRM_SERVICE_URL ?? 'http://localhost:3001').replace(/\/+$/, '').replace(/\/api\/v1$/, '') + '/api/v1';
+
+export async function readCrm(job: CrmImport, authorization: string | undefined, path: string) {
+  if (!authorization) throw new Error('Sign in before checking the CRM.');
+  const response = await fetch(crmBase() + '/' + path, {
+    headers: { authorization, 'x-tenant-id': job.tenantId },
+    redirect: 'error', signal: AbortSignal.timeout(15_000),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result?.success || !result.data) throw new Error('Unable to read CRM records. Check your access and retry.');
+  return result.data;
+}
+
+export async function initialStage(job: CrmImport, token?: string): Promise<{ pipelineId: string; stageId: string }> {
+  const list = await readCrm(job, token, 'pipelines');
+  if (!Array.isArray(list)) throw new Error('Could not load pipelines.');
+  const pipeline = list.find(p => p.isDefault) ?? list[0];
+  const stage = pipeline?.stages?.find((s: {isWon?: boolean; isLost?: boolean}) => !s.isWon && !s.isLost);
+  if (!pipeline?.id || !stage?.id) throw new Error('Create an open stage in the default pipeline or supply pipelineId and stageId.');
+  return { pipelineId: pipeline.id, stageId: stage.id };
+}
+
+function prepareDeal(value: Record<string, unknown>) {
+  const amount = String(value.amount ?? '').trim();
+  if (!/^\d{1,16}(?:\.\d{1,2})?$/.test(amount)) throw new Error('Use a non-negative deal amount with up to two decimal places.');
+  const exact = new Prisma.Decimal(amount);
+  // CRM accepts a JSON number. Never send a value that changes at this boundary.
+  if (!exact.eq(String(exact.toNumber()))) throw new Error('Deal amount exceeds the precision of the CRM import API.');
+  const currency = String(value.currency ?? '').toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Use a three-letter currency code.');
+  const date = value.expectedCloseDate ? String(value.expectedCloseDate) : undefined;
+  if (date && (!/^\d{4}-\d{2}-\d{2}(?:T.*Z)?$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+    new Date(date).toISOString().slice(0, 10) !== date.slice(0, 10))) throw new Error('Invalid expectedCloseDate. Use YYYY-MM-DD.');
+  if (value.probability != null && !/^\d{1,3}$/.test(String(value.probability))) throw new Error('Probability must be a whole percentage.');
+  return {
+    ...value, amount: exact.toNumber(), currency, source: 'IMPORT',
+    probability: value.probability != null ? Number(value.probability) : undefined,
+    expectedCloseDate: date ? new Date(date).toISOString() : undefined,
+  };
+}
+
+// Only the owning CRM service creates records. It applies permissions, tenant
+// checks and validation, and publishes the domain event after persistence.
+export async function createCrmRow(
+  job: CrmImport,
+  value: Record<string, unknown>,
+  authorization: string | undefined,
+  seen: Set<string>,
+  getStage = () => initialStage(job, authorization)
+) {
+  if (!authorization) throw new Error('CRM import needs an authenticated user. Run this job manually.');
+  const schema = job.module === 'contacts' ? CreateContactSchema : job.module === 'deals' ? CreateDealSchema : CreateAccountSchema;
+  if (job.module === 'deals') {
+    if (!!value.pipelineId !== !!value.stageId) throw new Error('Supply both pipelineId and stageId, or omit both.');
+    value = prepareDeal(value);
+    if (!value.pipelineId) value = { ...value, ...await getStage() };
+  }
+  const result = schema.safeParse({ ...value, ownerId: job.createdBy });
+  if (!result.success) {
+    throw new Error(result.error.issues.map(i => i.path.join('.') + ' · ' + i.message).join(', '));
+  }
+  const body = JSON.stringify(result.data);
+  // Stable when an interrupted upload or a rejected row is resubmitted.
+  const key = 'csv-' + createHash('sha256').update(JSON.stringify([job.tenantId, job.module, body])).digest('hex');
+  if (seen.has(key)) throw new Error('Identical row already included in this file.');
+  seen.add(key);
+  const res = await fetch(crmBase() + '/' + job.module, {
+    method: 'POST',
+    headers: {
+      authorization,
+      'x-tenant-id': job.tenantId,
+      'content-type': 'application/json',
+      'idempotency-key': key,
+    },
+    body,
+    redirect: 'error',
+    signal: AbortSignal.timeout(30_000),
+  });
+  const response = await res.json().catch(() => null) as {
+    success?: boolean; data?: { id?: string; tenantId?: string }; error?: { message?: string }
+  } | null;
+  if (!res.ok || response?.success !== true || !response.data?.id ||
+      (response.data.tenantId && response.data.tenantId !== job.tenantId)) {
+    throw new Error(response?.error?.message || 'CRM did not confirm creation (' + res.status + ').');
+  }
+}

@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { serviceApiBase } from '@/lib/server/service-url';
 import { getImportJob } from '@/lib/server/import-jobs';
 
-const DATA_SERVICE = process.env.DATA_SERVICE_URL || 'http://localhost:3015';
+const DATA_SERVICE = serviceApiBase(process.env.DATA_SERVICE_URL, 'http://localhost:3015');
 
 export async function GET(req: NextRequest, { params: pendingParams }: { params: Promise<{ jobId: string }> }) {
   const params = await pendingParams;
@@ -19,7 +20,7 @@ export async function GET(req: NextRequest, { params: pendingParams }: { params:
   }
 
   const tenantId = req.headers.get('x-tenant-id') || 'default';
-  const res = await fetch(`${DATA_SERVICE}/api/v1/import/jobs/${params.jobId}`, {
+  const res = await fetch(`${DATA_SERVICE}/import/jobs/${encodeURIComponent(params.jobId)}`, {
     headers: { 'x-tenant-id': tenantId, authorization: req.headers.get('authorization') ?? '' },
   });
   const data = await res.json();

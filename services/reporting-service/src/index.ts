@@ -1,3 +1,4 @@
+import { registerObjectReads } from './routes/public-objects.routes.js';
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
 import { createService, startService, globalErrorHandler, registerHealthRoutes, checkDatabase, requestTenantScopeHook } from '@nexus/service-utils';
@@ -66,6 +67,7 @@ app.addHook('onClose', async () => {
   await prisma.$disconnect();
 });
 
+registerObjectReads(app, scopedPrisma);
 await registerGraphQL(app, scopedPrisma);
 
 await startService(app, port, async (a) => {

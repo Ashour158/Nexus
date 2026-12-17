@@ -406,3 +406,37 @@ model Level {
   @@unique([tenantId, rank])
   @@unique([id, tenantId])
 }
+/// Provisioned by billing operations. Never read limits from editable tenant settings.
+model TenantEntitlement {
+  id String @id @default(cuid())
+  tenantId String @unique
+  plan String
+  limits Json
+  enabled Boolean @default(true)
+  updatedAt DateTime @updatedAt
+  @@unique([id, tenantId])
+}
+
+model UsageCounter {
+  id String @id @default(cuid())
+  tenantId String
+  metric String
+  period String
+  used Int @default(0)
+  updatedAt DateTime @updatedAt
+  @@unique([id, tenantId])
+  @@unique([tenantId, metric, period])
+}
+
+model UsageClaim {
+  id String @id @default(cuid())
+  tenantId String
+  metric String
+  keyHash String
+  period String
+  expiresAt DateTime?
+  createdAt DateTime @default(now())
+  @@unique([id, tenantId])
+  @@unique([tenantId, metric, keyHash])
+  @@index([tenantId, expiresAt])
+}

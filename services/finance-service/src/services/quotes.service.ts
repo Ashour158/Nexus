@@ -634,7 +634,7 @@ export function createQuotesService(
       return updated;
     },
 
-    async sendQuote(tenantId: string, id: string): Promise<Quote> {
+    async sendQuote(tenantId: string, id: string, approvedVersion?: number): Promise<Quote> {
       const existing = await loadOrThrow(tenantId, id);
       assertInStatus(existing, ['DRAFT', 'APPROVED'], 'send');
       if (existing.expiresAt && existing.expiresAt.getTime() <= Date.now()) {
@@ -646,7 +646,7 @@ export function createQuotesService(
 
       const now = new Date();
       const updated = await prisma.quote.update({
-        where: { id },
+        where: { id, tenantId, version: approvedVersion ?? existing.version, status: existing.status },
         data: {
           status: 'SENT',
           sentAt: now,

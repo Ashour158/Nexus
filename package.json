@@ -29,7 +29,7 @@
     "tsx": "^4.21.0",
     "turbo": "^2.0.9",
     "typescript": "^5.5.3",
-    "vitest": "^1.6.0",
+    "vitest": "^3.2.6",
     "yaml": "2.8.3",
     "zod": "^3.23.8"
   },
@@ -40,7 +40,12 @@
   "packageManager": "pnpm@9.1.0",
   "pnpm": {
     "overrides": {
-      "fast-jwt": ">=6.2.4",
+      "fast-jwt": "^6.3.0",
+      "cross-spawn@7": "^7.1.1",
+      "proxy-addr@2": "^2.0.8",
+      "vite": "^6.4.6",
+      "tinypool": "^2.1.2",
+      "js-yaml@4": "^4.3.2",
       "axios": ">=1.16.0",
       "@grpc/grpc-js": ">=1.14.4",
       "basic-ftp": ">=5.3.1",

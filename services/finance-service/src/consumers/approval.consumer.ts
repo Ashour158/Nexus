@@ -69,32 +69,35 @@ export async function handleApprovalApproved(
   const entityType = String(payload.entityType ?? '');
   const entityId = String(payload.entityId ?? '');
 
-  if (module !== 'quote.discount_request' && entityType !== 'quote') {
+  if (module !== 'quote.discount_request' && module !== 'quote') {
     log.info({ module, entityType, entityId }, 'Approval event not for quote; ignoring');
     return;
   }
   const discountRequest = module === 'quote.discount_request' && recordId
     ? await prisma.discountRequest.findFirst({ where: { id: recordId, tenantId } })
     : null;
-  const quoteId = entityId || discountRequest?.quoteId || recordId;
+  if (module === 'quote.discount_request' && !discountRequest) return;
+  const quoteId = discountRequest?.quoteId ?? recordId;
+  const requestId = String(payload.requestId ?? payload.approvalRequestId ?? '');
+  if (!requestId || !quoteId || (entityId && entityId !== quoteId)) return;
 
   const actorId = String(payload.approvedById ?? payload.actorId ?? 'approval-service');
   const authority = commercialAuthority(prisma, producer);
   const ctx = systemContext(event, actorId);
-  const idempotencyKey = String(payload.eventId ?? `${recordId || quoteId}.approved`);
+  const idempotencyKey = String(payload.eventId ?? requestId + '.approved');
   const correlationId = String(payload.correlationId ?? payload.eventId ?? (recordId || quoteId));
   const sourceEventId = String(payload.eventId ?? '');
 
   const updated = discountRequest
     ? (await authority.approveDiscountRequestFromApproval(ctx, discountRequest.id, {
-        approvalRequestId: recordId || String(payload.approvalRequestId ?? ''),
+        approvalRequestId: requestId,
         idempotencyKey,
         correlationId,
         sourceEventId,
         approvedById: actorId,
       })).quote
     : await authority.approveQuoteFromApproval(ctx, quoteId, {
-        approvalRequestId: recordId || String(payload.approvalRequestId ?? ''),
+        approvalRequestId: requestId,
         idempotencyKey,
         correlationId,
         sourceEventId,
@@ -118,25 +121,27 @@ export async function handleApprovalRejected(
   const module = String(payload.module ?? '');
   if (module === CREDIT_MODULE) return handleCreditDecision(prisma, tenantId, payload, false);
   const recordId = String(payload.recordId ?? '');
-  const entityType = String(payload.entityType ?? '');
   const entityId = String(payload.entityId ?? '');
 
-  if (module !== 'quote.discount_request' && (entityType !== 'quote' || !entityId)) return;
+  if (module !== 'quote.discount_request' && module !== 'quote') return;
   const discountRequest = module === 'quote.discount_request' && recordId
     ? await prisma.discountRequest.findFirst({ where: { id: recordId, tenantId } })
     : null;
-  const quoteId = entityId || discountRequest?.quoteId || recordId;
+  if (module === 'quote.discount_request' && !discountRequest) return;
+  const quoteId = discountRequest?.quoteId ?? recordId;
+  const requestId = String(payload.requestId ?? payload.approvalRequestId ?? '');
+  if (!requestId || !quoteId || (entityId && entityId !== quoteId)) return;
   const actorId = String(payload.rejectedById ?? payload.actorId ?? 'approval-service');
   const reason = String(payload.comment ?? payload.rejectionReason ?? 'Rejected by approval workflow');
   const authority = commercialAuthority(prisma, producer);
   const ctx = systemContext(event, actorId);
-  const idempotencyKey = String(payload.eventId ?? `${recordId || quoteId}.rejected`);
+  const idempotencyKey = String(payload.eventId ?? requestId + '.rejected');
   const correlationId = String(payload.correlationId ?? payload.eventId ?? (recordId || quoteId));
   const sourceEventId = String(payload.eventId ?? '');
 
   const updated = discountRequest
     ? await authority.rejectDiscountRequestFromApproval(ctx, discountRequest.id, {
-        approvalRequestId: recordId || String(payload.approvalRequestId ?? ''),
+        approvalRequestId: requestId,
         idempotencyKey,
         correlationId,
         sourceEventId,
@@ -144,7 +149,7 @@ export async function handleApprovalRejected(
         rejectionReason: reason,
       })
     : await authority.rejectQuoteFromApproval(ctx, quoteId, {
-        approvalRequestId: recordId || String(payload.approvalRequestId ?? ''),
+        approvalRequestId: requestId,
         idempotencyKey,
         correlationId,
         sourceEventId,

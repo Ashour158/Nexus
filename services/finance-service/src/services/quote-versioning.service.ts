@@ -11,10 +11,10 @@ import type { EngineContext } from '@nexus/domain-core';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
 import { BusinessRuleError, NotFoundError } from '@nexus/service-utils';
 import { Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
+import { canSubmitQuote, requestQuoteDecision } from './quote-pricing.js';
 import type { FinancePrisma } from '../prisma.js';
 import {
   computeQuoteMetrics,
-  createMatrixApprovalRequest,
   evaluateMatrix,
   type ApprovalMatrixRuleShape,
 } from '../lib/approval-matrix.js';
@@ -126,6 +126,7 @@ export function createQuoteVersioningService(prisma: FinancePrisma, producer: Ne
       const tenantId = actor(ctx).tenantId;
       const quote = await loadQuote(tenantId, quoteId);
       const version = await nextVersion(tenantId, quoteId, Number(quote.version ?? 1));
+      if (quote.status === 'PENDING_APPROVAL') throw new BusinessRuleError('Wait for a decision before creating a new version.');
       const snapshot = await buildSnapshot(tenantId, quoteId, quote as unknown as Record<string, unknown>, { version });
 
       const revision = await prisma.$transaction(async (tx) => {
@@ -140,7 +141,7 @@ export function createQuoteVersioningService(prisma: FinancePrisma, producer: Ne
             createdById: actor(ctx).userId,
           },
         });
-        await tx.quote.update({ where: { id: quoteId }, data: { version } });
+        await tx.quote.update({ where: { id: quoteId, tenantId, status: quote.status, version: quote.version }, data: { version } });
         return created;
       });
 
@@ -169,17 +170,12 @@ export function createQuoteVersioningService(prisma: FinancePrisma, producer: Ne
       };
     },
 
-    /**
-     * B2 approval matrix: evaluate ApprovalMatrixRule rows against the quote's
-     * discount%/margin%/amount, open an approval request per matched step via
-     * approval-service, and drive the quote into PENDING_APPROVAL with
-     * requiredApprovalLevel = number of matched steps (cleared level-by-level by
-     * the existing `approveQuoteLevel` flow). A snapshot version is recorded.
-     */
+    // A single bound request lets approval-service enforce every matched
+    // level. Separate requests previously released the quote on the first vote.
     async submitForApprovalMatrix(ctx: EngineContext, quoteId: string, quoteReference?: string) {
       const tenantId = actor(ctx).tenantId;
       const quote = await loadQuote(tenantId, quoteId);
-      if (quote.status !== 'DRAFT') {
+      if (!canSubmitQuote(quote)) {
         throw new BusinessRuleError(`Quote cannot be submitted for approval from status ${quote.status}`);
       }
 
@@ -197,65 +193,36 @@ export function createQuoteVersioningService(prisma: FinancePrisma, producer: Ne
       })) as unknown as ApprovalMatrixRuleShape[];
       const steps = evaluateMatrix(rules, metrics);
 
-      if (steps.length === 0) {
+      if (steps.length === 0 && !quote.approvalRequired) {
         // Nothing in the matrix applies — no approval gate. Leave the quote as-is
         // so the caller can proceed (e.g. straight to send).
         return { requiresApproval: false, quote, metrics, steps: [], approvalRequests: [] as Array<Record<string, unknown>> };
       }
 
-      const reference = quoteReference ?? quote.quoteNumber;
-      const approvalRequests: Array<Record<string, unknown>> = [];
-      for (const step of steps) {
-        let requestId: string;
-        try {
-          requestId = await createMatrixApprovalRequest(
-            tenantId,
-            quoteId,
-            reference,
-            actor(ctx).userId,
-            step,
-            metrics
-          );
-        } catch (err) {
-          // The step exists locally and matched, so it must be created remotely.
-          // A failure here blocks the submit and names the step: moving the quote
-          // to PENDING_APPROVAL anyway leaves it waiting on an approval nobody
-          // can grant.
-          const status = (err as { status?: unknown } | null)?.status;
-          const code = (err as { code?: unknown } | null)?.code;
-          const prefix = [typeof code === 'string' ? code : undefined, typeof status === 'number' ? String(status) : undefined]
-            .filter(Boolean)
-            .join(' ');
-          const message = err instanceof Error ? err.message : String(err);
-          const detail = prefix ? `${prefix}: ${message}` : message;
-          throw new BusinessRuleError(
-            `Approval step "${step.ruleName}" (level ${step.level}, approver ${step.approverRole ?? step.approverChain.join(" > ")}) could not be created in approval-service: ${detail}. The quote was not submitted for approval.`,
-            { step: step.ruleName, level: step.level, ruleId: step.ruleId }
-          );
-        }
-        approvalRequests.push({
-          ruleId: step.ruleId,
-          ruleName: step.ruleName,
-          level: step.level,
-          approverRole: step.approverRole,
-          approverChain: step.approverChain,
-          approvalRequestId: requestId,
-        });
-      }
-
       const version = await nextVersion(tenantId, quoteId, Number(quote.version ?? 1));
+      const prior = asRecord(quote.pricingBreakdown);
+      const requiredApprovers = [...new Set([
+        ...(Array.isArray(prior.requiredApprovers) ? prior.requiredApprovers.map(String) : []),
+        ...steps.flatMap(s => s.approverChain.length ? s.approverChain : s.approverRole ? [s.approverRole] : []),
+      ])];
+      const requiredApprovalLevel = Math.max(1, quote.requiredApprovalLevel, steps.length, requiredApprovers.length);
+      const approvalRequestId = await requestQuoteDecision(tenantId, {
+        ...quote, quoteNumber: quoteReference ?? quote.quoteNumber, requiredApprovalLevel,
+        pricingBreakdown: { ...prior, requiredApprovers } as Prisma.JsonObject,
+      }, actor(ctx).userId, version);
+      const approvalRequests = [{ approvalRequestId, requiredApprovalLevel, requiredApprovers }];
       const updated = await prisma.$transaction(async (tx) => {
         const q = await tx.quote.update({
-          where: { id: quoteId },
+          where: { id: quoteId, tenantId, status: quote.status, version: quote.version },
           data: {
             status: 'PENDING_APPROVAL',
             approvalRequired: true,
             approvalStatus: 'PENDING',
-            requiredApprovalLevel: steps.length,
+            requiredApprovalLevel,
             approvalLevel: 0,
             version,
             pricingBreakdown: {
-              ...asRecord(quote.pricingBreakdown),
+              ...prior, approvalRequestId, approvalVersion: version, requiredApprovers,
               approvalMatrix: { metrics, steps: approvalRequests, submittedAt: ctx.now.toISOString() },
             } as Prisma.InputJsonValue,
           },
@@ -267,7 +234,7 @@ export function createQuoteVersioningService(prisma: FinancePrisma, producer: Ne
             version,
             reason: 'quote.submitted_for_approval.matrix',
             status: 'PENDING_APPROVAL',
-            snapshot: jsonSafe({ ...(quote as unknown as Record<string, unknown>), status: 'PENDING_APPROVAL', version, approvalMatrix: approvalRequests }),
+            snapshot: jsonSafe({ ...q, approvalMatrix: approvalRequests }),
             createdById: actor(ctx).userId,
           },
         });
@@ -278,7 +245,7 @@ export function createQuoteVersioningService(prisma: FinancePrisma, producer: Ne
         quoteId,
         previousStatus: quote.status,
         status: 'PENDING_APPROVAL',
-        requiredApprovalLevel: steps.length,
+        requiredApprovalLevel,
         approvalMatrix: approvalRequests,
         metrics,
       });

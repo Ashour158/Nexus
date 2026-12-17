@@ -949,6 +949,8 @@ export const QuoteLineItemSchema = z.object({
 });
 
 export const CreateQuoteSchema = z.object({
+  legalEntityId: z.string().min(1).optional(),
+  priceBookId: z.string().min(1).optional(),
   rfqId: z.string().cuid().optional(),
   dealId: z.string().cuid(),
   ownerId: z.string().cuid(),
@@ -981,6 +983,7 @@ export const CreateQuoteSchema = z.object({
 });
 
 export const UpdateQuoteSchema = z.object({
+  contactId: z.string().cuid().optional(),
   name: z.string().min(1).max(200).optional(),
   validUntil: z.string().datetime().nullable().optional(),
   terms: z.string().max(10_000).optional(),

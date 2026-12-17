@@ -24,6 +24,8 @@ import type {
 import { buildQuoteDocxBuffer } from '../lib/docx-generator.js';
 import { generatePDF } from '../lib/pdf-generator.js';
 import type { DiscountRequestsService } from '../services/discount-requests.service.js';
+import { assertBoundDecision, repriceDiscount, canSubmitQuote, requestQuoteDecision } from '../services/quote-pricing.js';
+import { replaceQuoteLines } from '../services/quotes.service.js';
 import type { QuotesService } from '../services/quotes.service.js';
 import { allocateDocumentNumber, type SqlRunner } from '../lib/document-sequence.js';
 
@@ -537,20 +539,6 @@ async function commitPromoRedemptions(
   }
 }
 
-function quoteApprovalMessage(check: Awaited<ReturnType<DiscountApprovalCheck>>) {
-  const head = `Discount of ${check.actualDiscountPercent.toFixed(1)}% exceeds the ${check.thresholdPercent}% threshold.`;
-  // Say what actually happened. "Approval request created" was printed even when
-  // no request existed, which is how a permanently blocked quote looked like a
-  // normal pending approval.
-  if (check.blockedReason) {
-    return `${head} The approval request could not be created, so the quote was not updated: ${check.blockedReason}`;
-  }
-  if (check.requestId) {
-    return `${head} Approval request ${check.requestId} created and pending.`;
-  }
-  return `${head} An approval is required, but no approval request exists for this quote. The quote was not updated.`;
-}
-
 function escapeHtml(value: unknown) {
   return String(value ?? '')
     .replaceAll('&', '&amp;')
@@ -676,7 +664,7 @@ function compactPayload(payload: Record<string, unknown>) {
 }
 
 export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDeps) {
-  const { prisma, producer, quotes, discountRequests, pricingEngine, checkDiscountApproval } = deps;
+  const { prisma, producer, quotes, discountRequests, pricingEngine } = deps;
 
   async function emitCommercialEvent(
     ctx: EngineContext,
@@ -948,7 +936,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       'CANCEL',
       'CONVERT_TO_QUOTE',
     ].includes(command.action)) {
-      const rfq = await prisma.rFQ.findFirst({ where: { id: command.entityId, tenantId: command.tenantId } });
+      const rfq = await prisma.rFQ.findFirst({ where: { id: command.entityId, tenantId: command.tenantId, deletedAt: null } });
       if (!rfq) throw new NotFoundError('RFQ', command.entityId);
       if (command.action === 'SUBMIT_FOR_REVIEW' && !['DRAFT'].includes(String(rfq.status))) {
         throw new BusinessRuleError(`RFQ cannot be submitted for review from status ${rfq.status}`);
@@ -1018,11 +1006,11 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
     if (command.entity === 'quote' && command.action === 'SUBMIT_FOR_APPROVAL') {
       const quote = await prisma.quote.findFirst({ where: { id: command.entityId, tenantId: command.tenantId } });
       if (!quote) throw new NotFoundError('Quote', command.entityId);
-      if (!['DRAFT'].includes(quote.status)) {
+      if (!canSubmitQuote(quote)) {
         throw new BusinessRuleError(`Quote cannot be submitted for approval from status ${quote.status}`);
       }
       const customFields = customFieldsOf(quote.customFields);
-      if (!hasApprovalPathMetadata(customFields) && !hasText(command.payload?.approvalRequestId)) {
+      if (!hasApprovalPathMetadata(customFields) && !quote.approvalRequired) {
         throw new BusinessRuleError('Quote approval submission requires approval policy or approval request reference');
       }
       return quote;
@@ -1137,7 +1125,11 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (!rendered) {
         throw new BusinessRuleError('Quote must have a rendered customer package before sending');
       }
-      return quote;
+      if (!quote.contactId) throw new BusinessRuleError('Choose the buyer on the quote before sending.');
+      if (customFieldsOf(rendered.renderData).quoteVersion !== quote.version || !rendered.contentBase64) {
+        throw new BusinessRuleError('Render the current quote version before sending.');
+      }
+      return { ...quote, packageId: rendered.id };
     }
 
     if (command.entity === 'quote' && command.action === 'REQUEST_SIGNATURE') {
@@ -1262,7 +1254,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         ] as Prisma.InputJsonValue;
       }
       const updated = await prisma.rFQ.update({
-        where: { id: rfq.id },
+        where: { id: rfq.id, tenantId, status: rfq.status, updatedAt: rfq.updatedAt, deletedAt: null },
         data: updateData,
       });
       await emitCommercialEvent(ctx, {
@@ -1288,17 +1280,9 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
   return {
     transitionCpqEntity,
 
-    /**
-     * Direct, level-aware manager approval of a quote sitting in PENDING_APPROVAL.
-     * Advances `approvalLevel` by one; only once it reaches `requiredApprovalLevel`
-     * does the quote flip to APPROVED (and become sendable). Multi-tier quotes need
-     * one call per level (each from a `quotes:approve` holder). This is the in-app
-     * counterpart to `approveQuoteFromApproval`, which is driven by the external
-     * approval-service workflow.
-     */
+    // Only approval-service owns quorum, sequencing and approver identities.
     async approveQuoteLevel(ctx: EngineContext, id: string) {
       const tenantId = actor(ctx).tenantId;
-      const userId = actor(ctx).userId;
       const quote = await prisma.quote.findFirst({ where: { id, tenantId } });
       if (!quote) throw new NotFoundError('Quote', id);
       if (quote.status !== 'PENDING_APPROVAL') {
@@ -1319,57 +1303,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           `No exchange rate ${quote.currency}->${quote.baseCurrency}: this quote has no base-currency total, so it cannot be approved until a rate for that pair exists`
         );
       }
-      const required = Number(quote.requiredApprovalLevel ?? 0);
-      const nextLevel = Number(quote.approvalLevel ?? 0) + 1;
-      const fullyApproved = nextLevel >= required;
-      const nextVersion = Number(quote.version ?? 1) + 1;
-      const updated = await prisma.quote.update({
-        where: { id: quote.id },
-        data: {
-          approvalLevel: nextLevel,
-          status: fullyApproved ? 'APPROVED' : 'PENDING_APPROVAL',
-          approvalStatus: fullyApproved ? 'APPROVED' : 'PENDING',
-          approvedById: fullyApproved ? userId : quote.approvedById,
-          approvedAt: fullyApproved ? ctx.now : quote.approvedAt,
-          version: nextVersion,
-        },
-      });
-      await prisma.quoteRevision
-        .create({
-          data: {
-            tenantId,
-            quoteId: quote.id,
-            version: nextVersion,
-            reason: fullyApproved ? 'quote.approved' : 'quote.approval.level',
-            status: updated.status,
-            snapshot: quoteRevisionSnapshot(quote as unknown as Record<string, unknown>, {
-              status: updated.status,
-              approvalStatus: updated.approvalStatus,
-              approvalLevel: nextLevel,
-              requiredApprovalLevel: required,
-              approvedById: userId,
-              version: nextVersion,
-            }),
-            createdById: userId,
-          },
-        })
-        .catch((err: unknown) => {
-          if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') return undefined;
-          throw err;
-        });
-      await emitCommercialEvent(ctx, {
-        type: fullyApproved ? 'quote.approved' : 'quote.approval.advanced',
-        aggregateType: 'quote',
-        aggregateId: quote.id,
-        payload: {
-          quoteId: quote.id,
-          approvalLevel: nextLevel,
-          requiredApprovalLevel: required,
-          status: updated.status,
-          approvedById: userId,
-        },
-      });
-      return updated;
+      throw new BusinessRuleError('Decide the linked request in Approvals. A quote cannot be approved directly.');
     },
 
     async approveQuoteFromApproval(ctx: EngineContext, quoteId: string, input: ApprovalTransitionInput) {
@@ -1399,37 +1333,46 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           },
         }) as Awaited<ReturnType<typeof prisma.quote.findFirst>>;
         if (!quote) throw new NotFoundError('Quote', quoteId);
-        if (quote.status === 'APPROVED') return quote;
+        assertBoundDecision(quote, input.approvalRequestId, input.approvedById);
+        if (quote.baseCurrency && quote.currency !== quote.baseCurrency && (!quote.exchangeRate || quote.baseTotal == null)) {
+          throw new BusinessRuleError('No exchange rate for this quote. Reprice before approval.');
+        }
         const nextVersion = Number(quote.version ?? 1) + 1;
-        const updated = await prisma.quote.update({
-          where: { id: quote.id },
-          data: {
-            status: 'APPROVED',
-            approvalStatus: 'APPROVED',
-            approvedById: input.approvedById ?? actor(ctx).userId,
-            approvedAt: ctx.now,
-            version: nextVersion,
-          },
-        });
-        await prisma.quoteRevision.create({
-          data: {
-            tenantId,
-            quoteId: quote.id,
-            version: nextVersion,
-            reason: 'quote.approved',
-            status: 'APPROVED',
-            snapshot: quoteRevisionSnapshot(quote as unknown as Record<string, unknown>, {
+        const updated = await prisma.$transaction(async tx => {
+          const row = await tx.quote.update({
+            where: { id: quote.id, tenantId, status: 'PENDING_APPROVAL', version: quote.version },
+            data: {
               status: 'APPROVED',
+              approvalLevel: quote.requiredApprovalLevel,
+              pricingBreakdown: { ...customFieldsOf(quote.pricingBreakdown), approvedDecision: {
+                requestId: input.approvalRequestId, approvedById: input.approvedById, version: quote.version,
+                discountAmount: String(quote.discountAmount), marginTotal: quote.marginTotal?.toString() ?? null,
+                reason: customFieldsOf(quote.pricingBreakdown).reason ?? 'Quote review',
+              } } as Prisma.InputJsonValue,
               approvalStatus: 'APPROVED',
-              approvedAt: ctx.now.toISOString(),
-              approvalRequestId: input.approvalRequestId ?? null,
+              approvedById: input.approvedById ?? actor(ctx).userId,
+              approvedAt: ctx.now,
               version: nextVersion,
-            }),
-            createdById: input.approvedById ?? actor(ctx).userId,
-          },
-        }).catch((err: unknown) => {
-          if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') return undefined;
-          throw err;
+            },
+          });
+          await tx.quoteRevision.create({
+            data: {
+              tenantId,
+              quoteId: quote.id,
+              version: nextVersion,
+              reason: 'quote.approved',
+              status: 'APPROVED',
+              snapshot: quoteRevisionSnapshot(row as unknown as Record<string, unknown>, {
+                status: 'APPROVED',
+                approvalStatus: 'APPROVED',
+                approvedAt: ctx.now.toISOString(),
+                approvalRequestId: input.approvalRequestId ?? null,
+                version: nextVersion,
+              }),
+              createdById: input.approvedById ?? actor(ctx).userId,
+            },
+          });
+          return row;
         });
         await emitCommercialEvent(ctx, {
           type: 'quote.approved',
@@ -1476,9 +1419,9 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         },
       }) as Awaited<ReturnType<typeof prisma.quote.findFirst>>;
       if (!quote) throw new NotFoundError('Quote', quoteId);
-      if (quote.status === 'REJECTED') return quote;
+      assertBoundDecision(quote, input.approvalRequestId, input.rejectedById);
       const updated = await prisma.quote.update({
-        where: { id: quote.id },
+        where: { id: quote.id, tenantId, status: 'PENDING_APPROVAL', version: quote.version },
         data: {
           status: 'REJECTED',
           approvalStatus: 'REJECTED',
@@ -1530,18 +1473,23 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         },
       }) as Awaited<ReturnType<typeof prisma.quote.findFirst>>;
       if (!quote) throw new NotFoundError('Quote', quoteId);
-      const updated = await prisma.quote.update({
-        where: { id: quote.id },
-        data: {
-          status: 'PENDING_APPROVAL',
-          approvalRequired: true,
-          approvalStatus: 'PENDING',
-          pricingBreakdown: {
-            ...customFieldsOf(quote.pricingBreakdown),
-            approvalRequestId: input.approvalRequestId ?? null,
-          } as Prisma.InputJsonValue,
-          version: { increment: 1 },
-        },
+      const version = quote.version + 1;
+      const approvalRequestId = await requestQuoteDecision(tenantId, quote, actor(ctx).userId, version);
+      const updated = await prisma.$transaction(async tx => {
+        const row = await tx.quote.update({
+          where: { id: quote.id, tenantId, version: quote.version, status: quote.status },
+          data: {
+            status: 'PENDING_APPROVAL', approvalRequired: true, approvalStatus: 'PENDING',
+            pricingBreakdown: { ...customFieldsOf(quote.pricingBreakdown), approvalRequestId,
+              approvalVersion: version } as Prisma.InputJsonValue,
+            version,
+          },
+        });
+        await tx.quoteRevision.create({ data: {
+          tenantId, quoteId, version, status: row.status, reason: 'quote.submitted_for_approval',
+          snapshot: jsonSafe(row), createdById: actor(ctx).userId,
+        } });
+        return row;
       });
       await emitCommercialEvent(ctx, {
         type: 'quote.submitted_for_approval',
@@ -1549,10 +1497,10 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         aggregateId: quote.id,
         payload: {
           quoteId: quote.id,
-          approvalRequestId: input.approvalRequestId,
+          approvalRequestId,
           previousStatus: quote.status,
           status: 'PENDING_APPROVAL',
-          metadata: transitionMetadata(input, transitionLedgerId),
+          metadata: transitionMetadata({ ...input, approvalRequestId }, transitionLedgerId),
         },
       });
       return updated;
@@ -1585,7 +1533,10 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         },
       }) as Awaited<ReturnType<typeof prisma.discountRequest.findFirst>>;
       if (!request) throw new NotFoundError('DiscountRequest', discountRequestId);
-      const approvalRequestId = input.approvalRequestId ?? request.approvalRequestId;
+      if (request.approvalRequestId && input.approvalRequestId && request.approvalRequestId !== input.approvalRequestId) {
+        throw new BusinessRuleError('Cannot replace the linked approval request.');
+      }
+      const approvalRequestId = request.approvalRequestId ?? input.approvalRequestId;
       if (!hasText(approvalRequestId)) {
         throw new BusinessRuleError('DRQ submit requires an approval request reference');
       }
@@ -1662,13 +1613,34 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (!revision || revision.version !== quote.version) {
         throw new BusinessRuleError('DRQ quote revision is stale, superseded, or missing');
       }
-      const approvedRequest = await prisma.discountRequest.update({
-        where: { id: request.id },
-        data: {
-          status: 'APPROVED',
-          approvedById: input.approvedById ?? actor(ctx).userId,
-          approvedAt: ctx.now,
-        },
+      if (!request.approvalRequestId || request.approvalRequestId !== input.approvalRequestId ||
+          !input.approvedById || [request.requestedById, quote.ownerId].includes(input.approvedById) ||
+          quote.status !== 'PENDING_APPROVAL' || customFieldsOf(quote.pricingBreakdown).discountRequestId !== request.id) {
+        throw new BusinessRuleError('Approval does not match the pending discount request and quote.');
+      }
+      const nextVersion = quote.version + 1;
+      const repriced = await repriceDiscount(prisma, tenantId, quote, request.requestedDiscountAmount.toString());
+      const { approvedRequest, updatedQuote, createdRevision } = await prisma.$transaction(async tx => {
+        const approvedRequest = await tx.discountRequest.update({
+          where: { id: request.id, tenantId, status: 'PENDING', approvalRequestId: input.approvalRequestId },
+          data: { status: 'APPROVED', approvedById: input.approvedById, approvedAt: ctx.now },
+        });
+        const updatedQuote = await tx.quote.update({
+          where: { id: quote.id, tenantId, version: quote.version, status: 'PENDING_APPROVAL' },
+          data: {
+            ...repriced, status: 'DRAFT', version: nextVersion,
+            pricingBreakdown: { ...repriced.pricingBreakdown, appliedDiscountRequestId: request.id,
+              discountRequestId: null, reason: request.reasonNotes ?? request.reasonCode,
+              renderedPackageInvalidatedAt: ctx.now.toISOString() },
+          },
+        });
+        await replaceQuoteLines(tx, updatedQuote);
+        const createdRevision = await tx.quoteRevision.create({ data: {
+          tenantId, quoteId: quote.id, version: nextVersion, reason: 'discount_request.approved',
+          status: updatedQuote.status, snapshot: jsonSafe({ ...updatedQuote, discountRequestId: request.id,
+            approvalRequestId: input.approvalRequestId }), createdById: input.approvedById,
+        } });
+        return { approvedRequest, updatedQuote, createdRevision };
       });
       await emitCommercialEvent(ctx, {
         type: 'drq.approved',
@@ -1683,43 +1655,6 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         },
       });
 
-      const nextVersion = Number(quote.version ?? 1) + 1;
-      const requestedDiscountAmount = Number(request.requestedDiscountAmount ?? 0);
-      const nextTotal = Number(quote.subtotal) - requestedDiscountAmount + Number(quote.taxAmount);
-      const updatedQuote = await prisma.quote.update({
-        where: { id: quote.id },
-        data: {
-          status: 'DRAFT',
-          approvalRequired: false,
-          approvalStatus: null,
-          discountAmount: new Prisma.Decimal(requestedDiscountAmount),
-          total: new Prisma.Decimal(nextTotal),
-          version: nextVersion,
-          pricingBreakdown: {
-            ...(quote.pricingBreakdown as Record<string, unknown>),
-            appliedDiscountRequestId: request.id,
-            renderedPackageInvalidatedAt: ctx.now.toISOString(),
-          } as Prisma.InputJsonValue,
-        },
-      });
-      const createdRevision = await prisma.quoteRevision.create({
-        data: {
-          tenantId,
-          quoteId: quote.id,
-          version: nextVersion,
-          reason: 'discount_request.approved',
-          status: updatedQuote.status,
-          snapshot: quoteRevisionSnapshot(quote as unknown as Record<string, unknown>, {
-            status: updatedQuote.status,
-            version: nextVersion,
-            discountAmount: String(requestedDiscountAmount),
-            total: String(nextTotal),
-            discountRequestId: request.id,
-            approvalRequestId: input.approvalRequestId ?? null,
-          }),
-          createdById: input.approvedById ?? actor(ctx).userId,
-        },
-      });
       await emitCommercialEvent(ctx, {
         type: 'quote.revision_created',
         aggregateType: 'quote',
@@ -1776,14 +1711,24 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         },
       }) as Awaited<ReturnType<typeof prisma.discountRequest.findFirst>>;
       if (!request) throw new NotFoundError('DiscountRequest', discountRequestId);
-      const updated = await prisma.discountRequest.update({
-        where: { id: request.id },
-        data: {
-          status: 'REJECTED',
-          rejectedById: input.rejectedById ?? actor(ctx).userId,
-          rejectedAt: ctx.now,
-          rejectionReason: reason,
-        },
+      if (!request.approvalRequestId || request.approvalRequestId !== input.approvalRequestId) {
+        throw new BusinessRuleError('Rejection does not match the pending discount request.');
+      }
+      const updated = await prisma.$transaction(async tx => {
+        await tx.quote.update({
+          where: { id: request.quoteId, tenantId, status: 'PENDING_APPROVAL',
+            pricingBreakdown: { path: ['discountRequestId'], equals: request.id } },
+          data: { status: 'DRAFT', approvalStatus: null, approvalRequired: true },
+        });
+        return tx.discountRequest.update({
+          where: { id: request.id, tenantId, status: 'PENDING' },
+          data: {
+            status: 'REJECTED',
+            rejectedById: input.rejectedById ?? actor(ctx).userId,
+            rejectedAt: ctx.now,
+            rejectionReason: reason,
+          },
+        });
       });
       await emitCommercialEvent(ctx, {
         type: 'drq.rejected',
@@ -1843,9 +1788,12 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         }
       }
       // Price Books (feature 1): threaded when supplied on the create payload.
-      const priceBookId = (data as { priceBookId?: string | null }).priceBookId ?? null;
+      const priceBookId = data.priceBookId ?? null;
+      const legalEntityId = data.legalEntityId ??
+        (typeof customFields.legalEntityId === 'string' ? customFields.legalEntityId : undefined);
+      if (legalEntityId) customFields.legalEntityId = legalEntityId;
       const pricing = await pricingEngine.calculate({
-        tenantId,
+        tenantId, legalEntityId,
         dealId: data.dealId,
         accountId: data.accountId,
         currency: data.currency,
@@ -1868,18 +1816,20 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
 
       const quote = await quotes.createQuote(
         tenantId,
-        { ...data, priceBookId, customFields },
+        { ...data, priceBookId, customFields, requestedById: actor(ctx).userId },
         pricing
       );
       const discountRequest =
-        pricing.approvalRequired && data.discountRequest
+        pricing.approvalRequired && data.discountRequest &&
+          data.discountRequest.requestedDiscountPercent > (Number(quote.subtotal) > 0 ?
+            Number(quote.discountAmount) / Number(quote.subtotal) * 100 : 0)
           ? await discountRequests.createDiscountRequest(
               tenantId,
               {
                 quoteId: quote.id,
                 requestedById: data.ownerId,
                 ...data.discountRequest,
-                quoteRevisionId: data.discountRequest.quoteRevisionId ?? (await prisma.quoteRevision.findFirst({
+                quoteRevisionId: (await prisma.quoteRevision.findFirst({
                   where: { tenantId, quoteId: quote.id },
                   orderBy: { version: 'desc' },
                 }))?.id ?? '',
@@ -2000,29 +1950,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
 
     async updateQuote(ctx: EngineContext, id: string, data: UpdateQuoteInput) {
       const tenantId = actor(ctx).tenantId;
-      const existing = await quotes.getQuoteById(tenantId, id);
-      if (data.discountAmount !== undefined) {
-        const subtotal =
-          data.subtotal !== undefined ? data.subtotal : Number(existing.subtotal);
-        const check = await checkDiscountApproval(
-          prisma,
-          tenantId,
-          id,
-          subtotal,
-          data.discountAmount,
-          actor(ctx).userId,
-          existing.quoteNumber ?? id
-        );
-        if (check.required) {
-          return {
-            requiresApproval: true as const,
-            approval: check,
-            message: quoteApprovalMessage(check),
-          };
-        }
-      }
-
-      const quote = await quotes.updateQuote(tenantId, id, data);
+      const quote = await quotes.updateQuote(tenantId, id, data, actor(ctx).userId);
       await emitCommercialEvent(ctx, {
         type: 'quote.updated',
         aggregateType: 'quote',
@@ -2038,6 +1966,15 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           currency: quote.currency,
         },
       });
+      if (quote.status === 'PENDING_APPROVAL') {
+        const requestId = customFieldsOf(quote.pricingBreakdown).approvalRequestId;
+        return {
+          requiresApproval: true as const, quote,
+          approval: { required: true, requestId: typeof requestId === 'string' ? requestId : undefined },
+          message: requestId ? 'Repriced quote saved and submitted for approval.' :
+            'Repriced quote saved and blocked. Check the approval policy and retry submission.',
+        };
+      }
       return {
         requiresApproval: false as const,
         quote,
@@ -2051,7 +1988,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         action: 'SEND_TO_CUSTOMER',
         ...meta,
       }, async (transitionLedgerId) => {
-        await transitionCpqEntity({
+        const source = await transitionCpqEntity({
           tenantId: actor(ctx).tenantId,
           actorId: actor(ctx).userId,
           entity: 'quote',
@@ -2059,14 +1996,20 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           action: 'SEND_TO_CUSTOMER',
           idempotencyKey: meta.idempotencyKey,
           payload: { now: ctx.now },
-        });
-        const quote = await quotes.sendQuote(actor(ctx).tenantId, id, meta.approvedQuoteVersion);
+        }) as { version: number; packageId: string };
+        if (meta.approvedQuoteVersion != null && source.version !== meta.approvedQuoteVersion) {
+          throw new BusinessRuleError('The approved quote has changed.');
+        }
+        const quote = await quotes.sendQuote(actor(ctx).tenantId, id, source.version, source.packageId);
         await emitCommercialEvent(ctx, {
           type: 'quote.sent',
           aggregateType: 'quote',
           aggregateId: quote.id,
           payload: {
             quoteId: quote.id,
+            quoteVersion: source.version,
+            documentId: source.packageId,
+            totalExact: quote.total.toFixed(2),
             quoteNumber: quote.quoteNumber,
             accountId: quote.accountId,
             contactId: quote.contactId,
@@ -2534,7 +2477,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         fieldErrors({ lineItems: ['RFQ update requires at least one normalized line item.'] });
       }
       const updated = await prisma.rFQ.update({
-        where: { id: existing.id },
+        where: { id: existing.id, tenantId, status: 'DRAFT', updatedAt: existing.updatedAt, deletedAt: null },
         data: {
           title: data.title ?? undefined,
           dealId: data.dealId ?? undefined,

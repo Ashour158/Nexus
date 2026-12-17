@@ -9,19 +9,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { Prisma } from '../../../../../node_modules/.prisma/finance-client/index.js';
 import { createDiscountRequestsService } from '../discount-requests.service.js';
 
 const INTERNAL = '/api/v1/internal/approval/requests';
-
-function dec(v: number) {
-  return {
-    valueOf: () => v,
-    lte: (o: number) => v <= o,
-    times: (n: number) => dec(v * n),
-    div: (n: number) => dec(v / n),
-    toString: () => String(v),
-  } as never;
-}
 
 function fakePrisma(quote: Record<string, unknown>) {
   const stored: Record<string, unknown>[] = [];
@@ -77,8 +68,8 @@ const quote = {
   id: 'quote-1',
   tenantId: 'tenant-1',
   status: 'DRAFT',
-  subtotal: dec(1000),
-  discountAmount: dec(0),
+  subtotal: new Prisma.Decimal('1000.01'),
+  discountAmount: new Prisma.Decimal(0),
   quoteNumber: 'Q-1',
   accountId: 'acc-1',
   contactId: null,
@@ -119,6 +110,7 @@ describe('a discount request ends up with an approval someone can act on', () =>
     );
 
     expect((created as { approvalRequestId?: string }).approvalRequestId).toBe('req-1');
+    expect(created.requestedDiscountAmount.toString()).toBe('300');
     expect(seen).toHaveLength(1);
     expect(seen[0]).toContain('POST /api/v1/internal/approval/requests');
     expect(seen[0]).toContain('auth=none');

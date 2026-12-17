@@ -195,6 +195,7 @@ describe('quote create requests approval on the internal surface', () => {
 
   function makePrismaWithTiers() {
     const prisma = makePrisma() as unknown as Record<string, unknown>;
+    prisma.approvalMatrixRule = { findMany: vi.fn(async () => []) };
     prisma.quoteApprovalTier = { findMany: vi.fn(async () => []) };
     return prisma as unknown as ReturnType<typeof makePrisma>;
   }

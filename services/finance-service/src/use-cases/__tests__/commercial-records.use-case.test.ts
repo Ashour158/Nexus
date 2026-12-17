@@ -70,6 +70,11 @@ function makeQuote(overrides: Record<string, unknown> = {}) {
 
 function makeUseCase(overrides: Record<string, unknown> = {}) {
   const prisma = {
+    product: { findMany: vi.fn(async () => []) },
+    vendorProduct: { findMany: vi.fn(async () => []) },
+    quoteApprovalTier: { findMany: vi.fn(async () => []) },
+    approvalMatrixRule: { findMany: vi.fn(async () => []) },
+    quoteLine: { deleteMany: vi.fn(), createMany: vi.fn() },
     rFQ: {
       count: vi.fn(async () => 0),
       findMany: vi.fn(),
@@ -157,14 +162,7 @@ function makeUseCase(overrides: Record<string, unknown> = {}) {
       create: vi.fn(async ({ data }) => ({ id: 'ledger_1', ...data })),
       update: vi.fn(async ({ where, data }) => ({ id: where.id, ...data })),
     },
-    $transaction: vi.fn(async (fn) => fn({
-      salesOrder: {
-        create: vi.fn(async ({ data }) => ({ id: 'order_1', ...data })),
-      },
-      quote: {
-        update: vi.fn(async ({ where, data }) => ({ id: where.id, ...data })),
-      },
-    })),
+    $transaction: vi.fn(async (fn): Promise<unknown> => fn(prisma)),
     ...overrides.prisma as object,
   };
   const quotes = {
@@ -260,7 +258,7 @@ describe('commercial records use case', () => {
     expect(prisma.quote.update).not.toHaveBeenCalled();
   });
 
-  it('approves a quote whose base figures exist', async () => {
+  it('requires a bound workflow even when base figures exist', async () => {
     const { useCase } = makeUseCase({
       prisma: {
         quote: {
@@ -280,8 +278,8 @@ describe('commercial records use case', () => {
       },
     });
 
-    const updated = await useCase.approveQuoteLevel(ctx, 'quote_1');
-    expect(updated.status).toBe('APPROVED');
+    await expect(useCase.approveQuoteLevel(ctx, 'quote_1')).rejects.toThrow('linked request');
+    await expect(useCase.approveQuoteLevel(ctx, 'quote_1')).rejects.toThrow('linked request');
   });
 
   it('requires a DRQ payload when CPQ flags quote approval', async () => {
@@ -333,7 +331,7 @@ describe('commercial records use case', () => {
   });
 
   it('allows standalone quote creation and resolves the default approval policy', async () => {
-    const { useCase, quotes } = makeUseCase();
+    const { useCase, quotes, pricingEngine } = makeUseCase();
 
     const result = await useCase.createQuote(ctx, {
       dealId: 'deal_1',
@@ -343,9 +341,10 @@ describe('commercial records use case', () => {
       currency: 'USD',
       items: [{ productId: 'prod_1', quantity: 1 }],
       appliedPromos: [],
-      customFields: {},
+      customFields: { legalEntityId: 'entity-a' },
     });
 
+    expect(pricingEngine.calculate).toHaveBeenCalledWith(expect.objectContaining({ legalEntityId: 'entity-a' }));
     expect(result.quote).toBeDefined();
     expect(quotes.createQuote).toHaveBeenCalledWith(
       'tenant_1',
@@ -797,7 +796,8 @@ describe('commercial records use case', () => {
     const { useCase, prisma } = makeUseCase({
       prisma: {
         quote: {
-          findFirst: vi.fn(async () => makeQuote({ status: 'PENDING_APPROVAL', approvalRequired: true, approvalStatus: 'PENDING' })),
+          findFirst: vi.fn(async () => makeQuote({ status: 'PENDING_APPROVAL', approvalRequired: true, approvalStatus: 'PENDING',
+            pricingBreakdown: { approvalRequestId: 'approval_1', approvalVersion: 1 } })),
           update: vi.fn(async ({ where, data }) => ({ id: where.id, status: 'APPROVED', ...data })),
         },
       },
@@ -811,7 +811,7 @@ describe('commercial records use case', () => {
 
     expect(result.status).toBe('APPROVED');
     expect(prisma.quote.update).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 'quote_1' },
+      where: { id: 'quote_1', tenantId: 'tenant_1', status: 'PENDING_APPROVAL', version: 1 },
       data: expect.objectContaining({ status: 'APPROVED', approvalStatus: 'APPROVED' }),
     }));
     expectOutboxEvent(prisma, 'quote.approved');
@@ -841,7 +841,9 @@ describe('commercial records use case', () => {
     const { useCase, prisma } = makeUseCase({
       prisma: {
         quote: {
-          findFirst: vi.fn(async () => makeQuote({ status: 'PENDING_APPROVAL', version: 1, discountAmount: new Prisma.Decimal(0), total: new Prisma.Decimal(100) })),
+          findFirst: vi.fn(async () => makeQuote({ status: 'PENDING_APPROVAL', version: 1, pricingBreakdown: { discountRequestId: 'drq_1' },
+            lineItems: [{ productId: 'prod_1', productName: 'Part', listPrice: 100, quantity: 1, taxPercent: 15 }],
+            discountAmount: new Prisma.Decimal(0), total: new Prisma.Decimal(115) })),
           update: vi.fn(async ({ where, data }) => ({ id: where.id, version: 2, status: 'DRAFT', ...data })),
         },
         quoteRevision: {
@@ -858,6 +860,8 @@ describe('commercial records use case', () => {
     });
 
     expect(result.discountRequest.status).toBe('APPROVED');
+    expect(result.quote).toMatchObject({ taxAmount: '12.75', total: '97.75',
+      lineItems: [expect.objectContaining({ unitPrice: 85, taxAmount: 12.75 })] });
     expect(prisma.quoteRevision.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
         quoteId: 'quote_1',
@@ -872,7 +876,8 @@ describe('commercial records use case', () => {
     const { useCase, prisma } = makeUseCase({
       prisma: {
         quote: {
-          findFirst: vi.fn(async () => makeQuote({ status: 'PENDING_APPROVAL', approvalRequired: true, approvalStatus: 'PENDING' })),
+          findFirst: vi.fn(async () => makeQuote({ status: 'PENDING_APPROVAL', approvalRequired: true, approvalStatus: 'PENDING',
+            pricingBreakdown: { approvalRequestId: 'approval_quote_1', approvalVersion: 1 } })),
           update: vi.fn(async ({ where, data }) => ({ id: where.id, ...data })),
         },
       },

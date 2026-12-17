@@ -156,10 +156,13 @@ export function createDiscountRequestsService(
         throw new BusinessRuleError('Discount request requires at least one approver level');
       }
 
-      const requestedById = data.requestedById ?? fallbackRequesterId;
+      const requestedById = fallbackRequesterId;
+      if (data.quoteRevisionId && !await prisma.quoteRevision.findFirst({
+        where: { id: data.quoteRevisionId, tenantId, quoteId: quote.id, version: quote.version },
+      })) throw new BusinessRuleError('Discount request must reference the current quote revision.');
       const requestedDiscountAmount = quote.subtotal
         .times(data.requestedDiscountPercent)
-        .div(100);
+        .div(100).toDecimalPlaces(2);
       const currentPercent = currentDiscountPercent(
         quote.subtotal,
         quote.discountAmount
@@ -195,23 +198,24 @@ export function createDiscountRequestsService(
             businessImpact: data.businessImpact ?? null,
             competitorName: data.competitorName ?? null,
             expiresAt: data.expiresAt ? new Date(data.expiresAt) : null,
-            customFields: customFields as Prisma.InputJsonValue,
+            customFields: { ...customFields, quoteRevisionId: data.quoteRevisionId } as Prisma.InputJsonValue,
           },
         });
         await tx.quote.update({
-          where: { id: quote.id },
+          where: { id: quote.id, tenantId, status: quote.status, version: quote.version },
           data: {
             status: 'PENDING_APPROVAL',
             approvalRequired: true,
             approvalStatus: 'PENDING',
             pricingBreakdown: {
               ...(quote.pricingBreakdown as Record<string, unknown>),
+              approvalRequestId: null, approvalVersion: null,
               discountRequestId: request.id,
               requestedDiscountPercent: data.requestedDiscountPercent,
               discountReasonCode: data.reasonCode,
               winningProbabilityIfApproved: data.winningProbabilityIfApproved,
             } as Prisma.InputJsonValue,
-            version: { increment: 1 },
+            // This request references the current priced revision. Only applying it advances the version.
           },
         });
         return request;
@@ -224,7 +228,7 @@ export function createDiscountRequestsService(
         requestedById,
         data: {
           quoteId: quote.id,
-          quoteNumber: quote.quoteNumber,
+          quoteNumber: quote.quoteNumber, quoteVersion: quote.version, ownerId: quote.ownerId,
           accountId: quote.accountId,
           contactId: quote.contactId,
           dealId: quote.dealId,

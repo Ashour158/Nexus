@@ -302,6 +302,12 @@ function computeMeddicicScore(data: MeddicicDataInput): number {
  * - `deal.lost` on `markDealLost`
  */
 export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
+  async function primaryContactId(tenantId: string, dealId: string) {
+    const primary = await prisma.dealContact?.findFirst?.({
+      where: { tenantId, dealId, isPrimary: true }, select: { contactId: true },
+    }).catch(() => undefined);
+    return primary?.contactId;
+  }
   /** Loads a deal scoped to the tenant or throws `NotFoundError`. */
   async function loadDealOrThrow(tenantId: string, id: string): Promise<Deal> {
     const row = await prisma.deal.findFirst({ where: { id, tenantId } });
@@ -996,6 +1002,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           type: 'deal.won',
           tenantId,
           payload: {
+            primaryContactId: await primaryContactId(tenantId, updated.id),
             dealId: updated.id,
             ownerId: updated.ownerId,
             accountId: updated.accountId,
@@ -1253,6 +1260,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           type: 'deal.won',
           tenantId,
           payload: {
+            primaryContactId: await primaryContactId(tenantId, updated.id),
             dealId: updated.id,
             ownerId: updated.ownerId,
             accountId: updated.accountId,
@@ -1353,6 +1361,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         type: 'deal.won',
         tenantId,
         payload: {
+          primaryContactId: await primaryContactId(tenantId, updated.id),
           dealId: updated.id,
           ownerId: updated.ownerId,
           accountId: updated.accountId,

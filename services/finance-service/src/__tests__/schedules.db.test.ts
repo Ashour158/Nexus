@@ -76,7 +76,16 @@ describe.skipIf(!url)('Schedules and renewals on isolated PostgreSQL', () => {
       await runDueMilestones(db, tenantId, order.id, ownerId, new Date('2027-01-30'));
       expect(await raw.invoice.count({ where })).toBe(2);
       const tick = () => runDueMilestones(db, tenantId, order.id, ownerId, new Date('2027-01-31'));
+      const pending = await readSchedule(db, tenantId, 'order', order.id);
+      expect(pending?.milestones.filter(row => !row.invoiceId)).toHaveLength(1);
       await Promise.all([tick(), tick()]);
+      // A delayed worker already read this snapshot before either transaction committed.
+      // Only the first read is stale. Credit, invoicing and the final read use PostgreSQL.
+      const read = vi.spyOn(raw.paymentSchedule, 'findFirst').mockResolvedValueOnce(pending);
+      try { await tick(); } finally { read.mockRestore(); }
+      expect(await raw.creditHoldRecord.count({ where: { tenantId } })).toBe(1);
+      expect(await raw.accountCreditProfile.findFirstOrThrow({ where: { tenantId } }))
+        .toMatchObject({ holdStatus: 'ACTIVE' });
       const totals = await raw.invoice.aggregate({ where, _count: true,
         _sum: { total: true, subtotal: true, discountAmount: true, taxAmount: true } });
       expect(totals._count).toBe(3);

@@ -70,7 +70,6 @@ async function crmCredit(prisma: FinancePrisma, tenantId: string, accountId: str
 
 async function checkCredit(tx: Tx, doc: CreditDocument, fallback: Awaited<ReturnType<typeof crmCredit>>) {
   const { tenantId, accountId } = doc;
-  await lockCredit(tx, tenantId, accountId);
   const local = await tx.accountCreditProfile.findFirst({ where: { tenantId, accountId } });
   if (!local && fallback === null) return null;
   const now = new Date();
@@ -138,10 +137,16 @@ async function checkCredit(tx: Tx, doc: CreditDocument, fallback: Awaited<Return
 /** Commit the hold OR the business write, never both. Dispatch only after commit. */
 export async function withCreditGate<T>(
   prisma: FinancePrisma, document: CreditDocument, execute: (tx: Tx) => Promise<T>,
+  findReplay?: (tx: Tx) => Promise<{ value: T } | null>,
 ): Promise<T> {
   const { tenantId, accountId } = document;
   const fallback = await crmCredit(prisma, tenantId, accountId);
   const outcome = await prisma.$transaction(async tx => {
+    await lockCredit(tx, tenantId, accountId);
+    // Another worker may have committed while we waited. A replay adds no
+    // exposure and must never execute the business write a second time.
+    const replay = await findReplay?.(tx);
+    if (replay) return { denied: false as const, value: replay.value };
     const holdId = await checkCredit(tx, document, fallback);
     return holdId ? { denied: true as const, holdId } : { denied: false as const, value: await execute(tx) };
   });

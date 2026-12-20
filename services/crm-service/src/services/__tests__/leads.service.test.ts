@@ -332,4 +332,23 @@ describe('leads service hardening', () => {
 
     await expect(ctx.service.restoreLead(TENANT, 'missing')).rejects.toBeInstanceOf(NotFoundError);
   });
+
+  it('rejects converting an UNQUALIFIED lead before opening a transaction', async () => {
+    ctx.prisma.lead.findFirst.mockResolvedValueOnce(makeLead({ status: 'UNQUALIFIED' }));
+
+    await expect(
+      ctx.service.convertLead(TENANT, 'lead_1', { createDeal: false } as never)
+    ).rejects.toThrow(/Unqualified leads/);
+    expect(ctx.prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects converting a Do Not Contact lead before opening a transaction', async () => {
+    ctx.prisma.lead.findFirst.mockResolvedValueOnce(makeLead({ doNotContact: true }));
+
+    await expect(
+      ctx.service.convertLead(TENANT, 'lead_1', { createDeal: false } as never)
+    ).rejects.toThrow(/Do Not Contact/);
+    expect(ctx.prisma.$transaction).not.toHaveBeenCalled();
+  });
 });
+

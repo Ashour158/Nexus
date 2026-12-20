@@ -1317,6 +1317,13 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
             dealId: updated.id,
             ownerId: updated.ownerId,
             accountId: updated.accountId,
+            stageId: updated.stageId,
+            pipelineId: updated.pipelineId,
+            currency: updated.currency,
+            expectedCloseDate: updated.expectedCloseDate?.toISOString() ?? null,
+            probability: updated.probability,
+            forecastCategory: updated.forecastCategory,
+            previousStatus: existing.status,
             status: updated.status,
           },
         });

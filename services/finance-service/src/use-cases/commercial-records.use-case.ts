@@ -1001,6 +1001,20 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (['VOID', 'EXPIRED', 'CONVERTED', 'REJECTED'].includes(String(latestRevision.status))) {
         throw new BusinessRuleError(`Quote revision ${latestRevision.version} cannot be converted in status ${latestRevision.status}`);
       }
+      if (prisma.salesOrder?.findFirst) {
+        const existingOrder = await prisma.salesOrder.findFirst({
+          where: {
+            tenantId: command.tenantId,
+            quoteId: quote.id,
+            status: { not: 'CANCELLED' },
+          },
+        });
+        if (existingOrder) {
+          throw new BusinessRuleError(
+            `Quote already converted to active order ${existingOrder.orderNumber ?? existingOrder.id}`
+          );
+        }
+      }
       return quote;
     }
 

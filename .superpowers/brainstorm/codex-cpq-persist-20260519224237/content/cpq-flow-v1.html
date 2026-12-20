@@ -1,0 +1,92 @@
+<h2>CPQ / RFQ Flow Redesign</h2>
+<p class="subtitle">This screen shows the target business logic and where each responsibility should live before we implement.</p>
+
+<div class="section">
+  <h3>Recommended Journey: Seller-Focused Commercial Workspace</h3>
+  <div class="mockup">
+    <div class="mockup-header">RFQ to Quote to Signed Quote</div>
+    <div class="mockup-body">
+      <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:10px;align-items:stretch">
+        <div style="border:2px solid #137fec;border-radius:10px;padding:12px;background:#eff6ff">
+          <strong>1. Deal</strong>
+          <p style="font-size:12px;color:#475569">Select account, contact or lead context.</p>
+        </div>
+        <div style="border:2px solid #137fec;border-radius:10px;padding:12px;background:#eff6ff">
+          <strong>2. RFQ</strong>
+          <p style="font-size:12px;color:#475569">Add requested products, quantities, requirements, files, target dates.</p>
+        </div>
+        <div style="border:2px solid #f59e0b;border-radius:10px;padding:12px;background:#fffbeb">
+          <strong>3. Review</strong>
+          <p style="font-size:12px;color:#475569">Pricing, margin, stock, tax, terms and policy checks.</p>
+        </div>
+        <div style="border:2px solid #f59e0b;border-radius:10px;padding:12px;background:#fffbeb">
+          <strong>4. Approval</strong>
+          <p style="font-size:12px;color:#475569">Live approval map: sales manager, finance, legal as required.</p>
+        </div>
+        <div style="border:2px solid #10b981;border-radius:10px;padding:12px;background:#ecfdf5">
+          <strong>5. Approved Quote</strong>
+          <p style="font-size:12px;color:#475569">System renders the governed template automatically.</p>
+        </div>
+        <div style="border:2px solid #10b981;border-radius:10px;padding:12px;background:#ecfdf5">
+          <strong>6. Send / Sign</strong>
+          <p style="font-size:12px;color:#475569">Download PDF, email to customer, portal share, or e-sign.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="split">
+  <div class="mockup">
+    <div class="mockup-header">User Quote Page</div>
+    <div class="mockup-body">
+      <div style="display:grid;grid-template-columns:1.5fr .8fr;gap:16px">
+        <div>
+          <div class="placeholder" style="height:56px">Quote header, status, approval path map</div>
+          <div class="placeholder" style="height:120px;margin-top:12px">Customer-facing quote summary and line items</div>
+          <div class="placeholder" style="height:92px;margin-top:12px">DRQ request panel only when discount is needed</div>
+        </div>
+        <div>
+          <div class="placeholder" style="height:90px">Allowed actions</div>
+          <div class="placeholder" style="height:90px;margin-top:12px">Next approval / next customer action</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="mockup">
+    <div class="mockup-header">Admin / Settings</div>
+    <div class="mockup-body">
+      <div class="placeholder" style="height:70px">Quote template/package selection</div>
+      <div class="placeholder" style="height:70px;margin-top:12px">Governance rules, template versions, rendered package audit</div>
+      <div class="placeholder" style="height:70px;margin-top:12px">Approval policies and role permissions</div>
+    </div>
+  </div>
+</div>
+
+<div class="section">
+  <h3>Decision Options</h3>
+  <p class="subtitle">Click the option that matches how strict you want the CPQ flow to be.</p>
+  <div class="options">
+    <div class="option" data-choice="a" onclick="toggleSelect(this)">
+      <div class="letter">A</div>
+      <div class="content">
+        <h3>Strict Workflow First</h3>
+        <p>Users cannot create quotes directly. They must start from deal/RFQ, pass review, then approval, then render/send.</p>
+      </div>
+    </div>
+    <div class="option" data-choice="b" onclick="toggleSelect(this)">
+      <div class="letter">B</div>
+      <div class="content">
+        <h3>Hybrid Workflow</h3>
+        <p>Users may create draft quotes directly, but rendering, sending, discounts and signing remain workflow-controlled.</p>
+      </div>
+    </div>
+    <div class="option" data-choice="c" onclick="toggleSelect(this)">
+      <div class="letter">C</div>
+      <div class="content">
+        <h3>Flexible Seller Mode</h3>
+        <p>Users can edit most quote details freely; governance runs warnings and blocks only critical violations.</p>
+      </div>
+    </div>
+  </div>
+</div>

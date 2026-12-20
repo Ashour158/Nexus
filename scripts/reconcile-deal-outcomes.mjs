@@ -21,7 +21,25 @@
  * Requires DATABASE_URL for the CRM database. Run inside the crm-service
  * container so it uses the same connection string as the app.
  */
-import { PrismaClient } from '@prisma/client';
+// crm-service generates a DEDICATED client (`.prisma/crm-client`), not the
+// default `@prisma/client`. Resolve that first and fall back for local runs.
+// NOTE: this is the RAW client on purpose — the app wraps it with a tenant
+// extension that fail-closes without a tenant in AsyncLocalStorage, and this
+// reconciliation deliberately sweeps ACROSS tenants.
+const { PrismaClient } = await (async () => {
+  for (const p of [
+    '/app/node_modules/.prisma/crm-client/index.js',
+    '../node_modules/.prisma/crm-client/index.js',
+    '@prisma/client',
+  ]) {
+    try {
+      return await import(p);
+    } catch {
+      /* try next */
+    }
+  }
+  throw new Error('Could not resolve a Prisma client for the CRM database');
+})();
 
 const APPLY = process.argv.includes('--apply');
 const prisma = new PrismaClient();

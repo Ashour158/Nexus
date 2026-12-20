@@ -4,11 +4,28 @@ const ALGO = 'aes-256-gcm';
 const IV_LEN = 12;
 const TAG_LEN = 16;
 
-export function createFieldCrypto(keyUtf8: string) {
-  const key = Buffer.from(keyUtf8, 'utf8');
-  if (key.length !== 32) {
-    throw new Error('INTEGRATION_SECRET_KEY must be exactly 32 UTF-8 bytes.');
+export function deriveAes256Key(rawKey: string): Buffer {
+  const utf8 = Buffer.from(rawKey, 'utf8');
+  if (utf8.length === 32) return utf8;
+
+  if (/^[0-9a-fA-F]{64}$/.test(rawKey)) {
+    const hex = Buffer.from(rawKey, 'hex');
+    if (hex.length === 32) return hex;
   }
+
+  // Matches `openssl rand -base64 32` used by scripts/prod/secrets-init.sh for ENCRYPTION_MASTER_KEY.
+  if (/^[A-Za-z0-9+/]{42,44}={0,2}$/.test(rawKey)) {
+    const b64 = Buffer.from(rawKey, 'base64');
+    if (b64.length === 32) return b64;
+  }
+
+  throw new Error(
+    'INTEGRATION_SECRET_KEY must be 32 UTF-8 bytes, 64 hex characters, or 32-byte base64.'
+  );
+}
+
+export function createFieldCrypto(keyInput: string) {
+  const key = deriveAes256Key(keyInput);
   return {
     encrypt(plain: string): string {
       const iv = randomBytes(IV_LEN);

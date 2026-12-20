@@ -71,14 +71,14 @@ registerObjectReads(app, scopedPrisma);
 await registerGraphQL(app, scopedPrisma);
 
 await startService(app, port, async (a) => {
-  await registerReportsRoutes(a, reports, prisma);
-  await registerSavedReportsRoutes(a, prisma);
-  await registerDashboardsRoutes(a, prisma);
-  await registerFunnelRoutes(a, prisma);
-  await registerBiRoutes(a, prisma);
-  await registerAnnotationRoutes(a, prisma);
-  await registerExportRoutes(a, reports, prisma);
-  await registerSalesReportsRoutes(a, prisma);
+  await registerReportsRoutes(a, reports, scopedPrisma);
+  await registerSavedReportsRoutes(a, scopedPrisma);
+  await registerDashboardsRoutes(a, scopedPrisma);
+  await registerFunnelRoutes(a, scopedPrisma);
+  await registerBiRoutes(a, scopedPrisma);
+  await registerAnnotationRoutes(a, scopedPrisma);
+  await registerExportRoutes(a, reports, scopedPrisma);
+  await registerSalesReportsRoutes(a, scopedPrisma);
 
   // Start background jobs (non-blocking)
   try {

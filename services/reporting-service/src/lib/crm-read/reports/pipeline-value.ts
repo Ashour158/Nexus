@@ -59,6 +59,9 @@ const FROM_STAGE = `FROM "Deal" d
 
 const AGE_DAYS = `COALESCE(AVG(EXTRACT(EPOCH FROM ((now() AT TIME ZONE 'UTC') - d."createdAt")) / 86400.0), 0)::text`;
 const ROTTEN = `COUNT(*) FILTER (WHERE d."createdAt" < (now() AT TIME ZONE 'UTC') - make_interval(days => s."rottenDays"))::int`;
+/** Canonical weighted-revenue rule shared with crm-service effectiveProbability():
+ *  stage probability wins when present, else deal probability, else 0 (explicit 0% stays 0). */
+const WEIGHTED = `SUM(d."amount" * LEAST(100, GREATEST(0, COALESCE(s."probability", d."probability", 0))) / 100.0)`;
 
 function build(params: SalesReportParams): ReportQuery[] {
   const summaryParams = new SqlParams();
@@ -68,7 +71,7 @@ function build(params: SalesReportParams): ReportQuery[] {
     sql: `SELECT
         COUNT(*)::int AS "openDeals",
         COALESCE(SUM(d."amount"), 0)::text AS "pipelineValue",
-        COALESCE(SUM(d."amount" * d."probability" / 100.0), 0)::text AS "weightedValue",
+        COALESCE(${WEIGHTED}, 0)::text AS "weightedValue",
         COALESCE(AVG(d."amount"), 0)::text AS "avgDealSize",
         ${AGE_DAYS} AS "avgAgeDays",
         ${ROTTEN} AS "rottenDeals"
@@ -87,7 +90,7 @@ function build(params: SalesReportParams): ReportQuery[] {
         s."order" AS "stageOrder",
         COUNT(*)::int AS "openDeals",
         COALESCE(SUM(d."amount"), 0)::text AS "pipelineValue",
-        COALESCE(SUM(d."amount" * d."probability" / 100.0), 0)::text AS "weightedValue",
+        COALESCE(${WEIGHTED}, 0)::text AS "weightedValue",
         COALESCE(AVG(d."amount"), 0)::text AS "avgDealSize",
         ${AGE_DAYS} AS "avgAgeDays",
         ${ROTTEN} AS "rottenDeals"
@@ -108,7 +111,7 @@ function build(params: SalesReportParams): ReportQuery[] {
         ${ownerNameExpr('u', 'd."ownerId"')} AS "ownerName",
         COUNT(*)::int AS "openDeals",
         COALESCE(SUM(d."amount"), 0)::text AS "pipelineValue",
-        COALESCE(SUM(d."amount" * d."probability" / 100.0), 0)::text AS "weightedValue",
+        COALESCE(${WEIGHTED}, 0)::text AS "weightedValue",
         ${AGE_DAYS} AS "avgAgeDays"
       ${FROM_STAGE}
       LEFT JOIN "User" u ON u."id" = d."ownerId" AND u."tenantId" = d."tenantId"

@@ -72,12 +72,45 @@ try {
 } catch (err) {
   app.log.warn({ err }, 'ensureCurrencyColumns failed; continuing (projections fall back to 1:1)');
 }
-try {
-  await startAnalyticsConsumer(clickhouse);
-  app.log.info('Analytics consumer started');
-} catch (err) {
-  app.log.warn({ err }, 'Analytics consumer failed to start; continuing in HTTP-only mode');
+let consumerRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let closing = false;
+
+app.addHook('onClose', async () => {
+  closing = true;
+  if (consumerRetryTimer) {
+    clearTimeout(consumerRetryTimer);
+    consumerRetryTimer = null;
+  }
+});
+
+async function connectAnalyticsConsumer(attempt = 1): Promise<void> {
+  if (closing) return;
+  const maxAttempts = 10;
+  try {
+    await startAnalyticsConsumer(clickhouse);
+    app.log.info({ attempt }, 'Analytics consumer started');
+  } catch (err) {
+    if (attempt >= maxAttempts || closing) {
+      app.log.warn(
+        { err, attempt },
+        'Analytics consumer failed to start after retries; continuing in HTTP-only mode'
+      );
+      return;
+    }
+    const delayMs = Math.min(30_000, 3_000 * 2 ** (attempt - 1));
+    app.log.warn(
+      { err, attempt, retryInMs: delayMs },
+      'Analytics consumer failed to start; scheduling retry'
+    );
+    consumerRetryTimer = setTimeout(() => {
+      consumerRetryTimer = null;
+      void connectAnalyticsConsumer(attempt + 1);
+    }, delayMs);
+    consumerRetryTimer.unref();
+  }
 }
+
+void connectAnalyticsConsumer();
 
 await registerGraphQL(app);
 

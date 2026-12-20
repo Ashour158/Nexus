@@ -55,7 +55,11 @@ const OWNER_COLUMNS = [
   amount('bestCaseValue', 'Best case'),
 ];
 
-const WEIGHTED = `SUM(d."amount" * d."probability" / 100.0)`;
+/** Canonical weighted-revenue rule shared with crm-service effectiveProbability():
+ *  stage probability wins when present, else deal probability, else 0 (explicit 0% stays 0). */
+const WEIGHTED = `SUM(d."amount" * LEAST(100, GREATEST(0, COALESCE(s."probability", d."probability", 0))) / 100.0)`;
+const FROM_DEAL_STAGE = `FROM "Deal" d
+      LEFT JOIN "Stage" s ON s."id" = d."stageId" AND s."tenantId" = d."tenantId"`;
 const CATEGORY_SUM = (category: string) =>
   `COALESCE(SUM(d."amount") FILTER (WHERE d."forecastCategory" = '${category}'), 0)::text`;
 
@@ -83,7 +87,7 @@ function build(params: SalesReportParams): ReportQuery[] {
         ${CATEGORY_SUM('COMMIT')} AS "commitValue",
         ${CATEGORY_SUM('BEST_CASE')} AS "bestCaseValue",
         ${CATEGORY_SUM('PIPELINE')} AS "pipelineValue"
-      FROM "Deal" d
+      ${FROM_DEAL_STAGE}
       WHERE ${summaryWhere.join(' AND ')}`,
     params: summaryParams.all,
   };
@@ -97,7 +101,7 @@ function build(params: SalesReportParams): ReportQuery[] {
         COUNT(*)::int AS "dealCount",
         COALESCE(SUM(d."amount"), 0)::text AS "totalValue",
         COALESCE(${WEIGHTED}, 0)::text AS "weightedValue"
-      FROM "Deal" d
+      ${FROM_DEAL_STAGE}
       WHERE ${monthWhere.join(' AND ')}
       GROUP BY 1, 2
       ORDER BY 1 ASC, 2 ASC`,
@@ -137,7 +141,7 @@ function build(params: SalesReportParams): ReportQuery[] {
         COALESCE(${WEIGHTED}, 0)::text AS "weightedValue",
         ${CATEGORY_SUM('COMMIT')} AS "commitValue",
         ${CATEGORY_SUM('BEST_CASE')} AS "bestCaseValue"
-      FROM "Deal" d
+      ${FROM_DEAL_STAGE}
       LEFT JOIN "User" u ON u."id" = d."ownerId" AND u."tenantId" = d."tenantId"
       WHERE ${ownerWhere.join(' AND ')}
       GROUP BY d."ownerId", u."firstName", u."lastName"

@@ -216,4 +216,32 @@ describe('analytics deal.created deal_id (defect 2)', () => {
     expect(rows[0].deal_id).toBe(DEAL_ID);
     expect(rows[0].event_type).toBe('deal.won');
   });
+
+  it('records explicit 0% probability_set and normalized expected_close_date on deal.stage_changed', async () => {
+    const { consumer, rowsFor } = await start();
+    await consumer.deliver({
+      type: 'deal.stage_changed',
+      tenantId: TENANT,
+      eventId: 'stage-zero-prob',
+      timestamp: '2026-12-20T10:00:00.000Z',
+      payload: {
+        dealId: DEAL_ID,
+        ownerId: 'user_owner',
+        accountId: 'acct_1',
+        pipelineId: 'pipe_1',
+        stageId: 'stage_zero',
+        currency: 'USD',
+        probability: 0,
+        expectedCloseDate: '2027-03-15T00:00:00.000Z',
+        forecastCategory: 'PIPELINE',
+      },
+    });
+
+    const rows = rowsFor('deal_events');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].probability).toBe(0);
+    expect(rows[0].probability_set).toBe(1);
+    expect(rows[0].expected_close_date).toBe('2027-03-15');
+  });
 });
+

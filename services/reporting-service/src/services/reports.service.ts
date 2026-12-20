@@ -342,21 +342,74 @@ export function createReportsService(prisma: ReportingPrisma) {
       const live = forecast !== null || pipeline !== null || activity !== null;
       const snap = live ? null : await snapshotFallbackMetrics(prisma, tenantId);
 
+      const resolvedPipeline =
+        pipeline ??
+        (snap
+          ? {
+              totalDeals: snap.totalDeals,
+              totalValue: snap.totalValue,
+              avgDealSize: snap.avgDealSize,
+              avgDaysInPipeline: 0,
+            }
+          : null);
+
+      const pipelineRisk: Array<{ stage: string; bucket: string; severity: 'HIGH' | 'MEDIUM'; detail: string }> = [];
+      const coachingOpportunities: Array<{ rep: string; metric: string; deviation: string }> = [];
+
+      if (resolvedPipeline) {
+        const avgDays = Number(resolvedPipeline.avgDaysInPipeline ?? 0);
+        if (avgDays > 30) {
+          pipelineRisk.push({
+            stage: 'All Open Stages',
+            bucket: 'Velocity',
+            severity: avgDays > 60 ? 'HIGH' : 'MEDIUM',
+            detail: `Average pipeline age is ${Math.round(avgDays)} days`,
+          });
+          coachingOpportunities.push({
+            rep: 'Team Average',
+            metric: 'Pipeline velocity',
+            deviation: `${Math.round(avgDays)} avg days in pipeline (target ≤ 30d)`,
+          });
+        }
+      }
+      if (forecast) {
+        const winRatePct = Number((forecast as { winRatePct?: number; winRate?: number }).winRatePct ?? (forecast as { winRate?: number }).winRate ?? 0);
+        const totalPipe = Number((forecast as { totalPipeline?: string | number }).totalPipeline ?? 0);
+        const weightedPipe = Number((forecast as { weightedPipeline?: string | number }).weightedPipeline ?? 0);
+        if (totalPipe > 0 && weightedPipe / totalPipe < 0.25) {
+          pipelineRisk.push({
+            stage: 'Early Funnel',
+            bucket: 'Coverage',
+            severity: 'MEDIUM',
+            detail: `Weighted coverage is ${Math.round((weightedPipe / totalPipe) * 100)}% of total open pipeline`,
+          });
+        }
+        if (winRatePct > 0 && winRatePct < 20) {
+          coachingOpportunities.push({
+            rep: 'Team Average',
+            metric: 'Win rate',
+            deviation: `${winRatePct.toFixed(1)}% trailing win rate (target ≥ 20%)`,
+          });
+        }
+      }
+      if (activity) {
+        const total = Number((activity as { total?: number }).total ?? 0);
+        const completed = Number((activity as { completed?: number }).completed ?? 0);
+        if (total > 0 && completed / total < 0.6) {
+          coachingOpportunities.push({
+            rep: 'Team Average',
+            metric: 'Activity completion',
+            deviation: `${Math.round((completed / total) * 100)}% completed (${completed}/${total})`,
+          });
+        }
+      }
+
       return {
         forecast: forecast ? [forecast] : [],
-        pipeline:
-          pipeline ??
-          (snap
-            ? {
-                totalDeals: snap.totalDeals,
-                totalValue: snap.totalValue,
-                avgDealSize: snap.avgDealSize,
-                avgDaysInPipeline: 0,
-              }
-            : null),
+        pipeline: resolvedPipeline,
         activity: activity ?? null,
-        pipelineRisk: [] as unknown[],
-        coachingOpportunities: [] as unknown[],
+        pipelineRisk,
+        coachingOpportunities,
         period: 'current_quarter',
         source: live ? 'analytics' : 'snapshot',
       };

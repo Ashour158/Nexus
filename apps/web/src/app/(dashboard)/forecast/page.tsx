@@ -6,6 +6,7 @@ import { useAuthStore } from '@/stores/auth.store';
 import { forecastPeriod } from '@/lib/forecast-period';
 import { notify } from '@/lib/toast';
 import { AnalyticsForecastSection } from './analytics-forecast';
+import { ForecastHierarchySection } from './forecast-hierarchy';
 import { BadgeCheck, CircleDollarSign, Gauge, Trophy } from 'lucide-react';
 import {
   CRMCard,
@@ -444,6 +445,8 @@ export default function ForecastPage() {
           ) : null}
         </CRMCard>
       )}
+
+      <ForecastHierarchySection period={period} currency={data?.baseCurrency ?? 'USD'} />
 
       {userId ? (
         <CRMCard

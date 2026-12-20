@@ -31,12 +31,12 @@ export async function startEnrollment(db: CadencePrisma, identity: Identity, fir
   return db.$transaction(async tx => {
     const now = new Date(Math.max(Date.now(), previous.enrolledAt.getTime() + 1));
     const changed = await tx.cadenceEnrollment.updateMany({
-      where: { ...identity, id: previous.id, status: previous.status, enrolledAt: previous.enrolledAt },
+      where: { ...identity, tenantId, id: previous.id, status: previous.status, enrolledAt: previous.enrolledAt },
       data: { currentStep: first.stepPosition, status: 'ACTIVE', enrolledAt: now, exitedAt: null, exitReason: null },
     });
     if (!changed.count) return { outcome: 'already' as const };
     await tx.stepExecution.updateMany({
-      where: { enrollmentId: previous.id, status: { in: ['PENDING', 'AWAITING_REP'] } },
+      where: { enrollmentId: previous.id, enrollment: { tenantId }, status: { in: ['PENDING', 'AWAITING_REP'] } },
       data: { status: 'SKIPPED', result: 'prior run ended', executedAt: now },
     });
     await tx.stepExecution.create({ data: { enrollmentId: previous.id, createdAt: now, ...first } });

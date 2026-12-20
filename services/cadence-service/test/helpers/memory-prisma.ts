@@ -11,6 +11,10 @@ type Row = Record<string, any>;
 export function matchesWhere(row: Row, where: Row = {}): boolean {
   return Object.entries(where).every(([key, value]) => {
     if (value && typeof value === 'object' && !(value instanceof Date)) {
+      if (Object.keys(value).some(k => !['lte','gte','lt','gt','not'].includes(k))) {
+        return !!row[key] && matchesWhere(row[key], value);
+      }
+      if ('not' in value && row[key] === value.not) return false;
       if ('lte' in value && !(row[key] <= value.lte)) return false;
       if ('gte' in value && !(row[key] >= value.gte)) return false;
       if ('lt' in value && !(row[key] < value.lt)) return false;
@@ -45,6 +49,23 @@ export function memoryTable(rows: Row[], idPrefix = 'row') {
     async findFirst(args: Row = {}) {
       const found = rows.find((row) => matchesWhere(row, args.where));
       return found ?? null;
+    },
+    async findFirstOrThrow(args: Row = {}) {
+      const found = rows.find((row) => matchesWhere(row, args.where));
+      if (!found) throw new Error('No matching row');
+      return found;
+    },
+    async createMany({ data, skipDuplicates }: { data: Row[]; skipDuplicates?: boolean }) {
+      let count = 0;
+      for (const row of data) {
+        if (row.id && rows.some(item => item.id === row.id)) {
+          if (skipDuplicates) continue;
+          throw new Error('Duplicate id');
+        }
+        rows.push({ ...row });
+        count++;
+      }
+      return { count };
     },
     async findUnique(args: Row = {}) {
       const found = rows.find((row) => matchesWhere(row, args.where));
@@ -84,5 +105,17 @@ export function memoryPrisma(spec: Record<string, Row[]>): Record<string, any> {
   for (const [name, rows] of Object.entries(spec)) {
     prisma[name] = memoryTable(rows, name);
   }
+  prisma.$transaction = async (run: (tx: typeof prisma) => Promise<unknown>) => {
+    const snapshot = structuredClone(spec);
+    try {
+      return await run(prisma);
+    } catch (error) {
+      for (const [table, rows] of Object.entries(snapshot)) {
+        const original = spec[table]!;
+        original.splice(0, original.length, ...rows);
+      }
+      throw error;
+    }
+  };
   return prisma;
 }

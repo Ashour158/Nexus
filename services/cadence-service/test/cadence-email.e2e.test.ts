@@ -17,11 +17,14 @@
  * an Authorization header, was 401'd, read that as "no email on the record", and
  * recorded the step SKIPPED. Nothing was ever delivered.
  */
+import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { registerInternalReportingRoutes } from '../../crm-service/src/routes/internal-reporting.routes';
 import { registerInternalOutboxRoutes } from '../../comm-service/src/routes/internal-outbox.routes';
 import { createOutboxService } from '../../comm-service/src/services/outbox.service';
+import { createEnrollmentsService } from '../src/services/enrollments.service';
+import { registerInternalRoutes } from '../src/routes/internal.routes';
 import { createQueueService } from '../src/services/queue.service';
 import { memoryPrisma } from './helpers/memory-prisma';
 
@@ -37,7 +40,9 @@ interface SentEmail {
 }
 
 interface TestRig {
+  crmPrisma: Record<string, any>;
   cadencePrisma: Record<string, any>;
+  outbox: ReturnType<typeof createOutboxService>;
   commPrisma: Record<string, any>;
   crmUrl: string;
   commUrl: string;
@@ -60,6 +65,7 @@ async function listen(app: FastifyInstance): Promise<string> {
 }
 
 describe('cadence email step end to end', () => {
+  let cadenceApp: FastifyInstance;
   let crmApp: FastifyInstance;
   let commApp: FastifyInstance;
   let rejectingApp: FastifyInstance;
@@ -109,6 +115,7 @@ describe('cadence email step end to end', () => {
 
     rig = {
       crmPrisma,
+      outbox,
       cadencePrisma: memoryPrisma({
         stepExecution: [],
         cadenceStep: [],
@@ -124,7 +131,8 @@ describe('cadence email step end to end', () => {
       crmRequests,
       seedStep({ objectType = 'CONTACT', objectId, stepType = 'EMAIL', subject = 'Quick question', body = '<p>Hello</p>' }) {
         const enrollmentId = `enr_${rig.cadencePrisma.stepExecution.rows.length + 1}`;
-        const executionId = `exe_${rig.cadencePrisma.stepExecution.rows.length + 1}`;
+        const executionId = 'c' + String(rig.cadencePrisma.stepExecution.rows.length + 1).padStart(24, '0');
+        const enrolledAt = new Date(Date.now() - 120_000);
         const enrollment = {
           id: enrollmentId,
           tenantId: TENANT,
@@ -134,7 +142,8 @@ describe('cadence email step end to end', () => {
           ownerId: 'user_1',
           status: 'ACTIVE',
           currentStep: 0,
-          cadence: { id: 'cad_1', name: 'Welcome', status: 'ACTIVE' },
+          enrolledAt,
+          cadence: { id: 'cad_1', tenantId: TENANT, name: 'Welcome', isActive: true },
         };
         rig.cadencePrisma.cadenceEnrollment.rows.push(enrollment);
         rig.cadencePrisma.cadenceStep.rows.push({
@@ -155,6 +164,7 @@ describe('cadence email step end to end', () => {
           stepPosition: 0,
           stepType,
           status: 'PENDING',
+          createdAt: enrolledAt,
           scheduledAt: new Date(Date.now() - 60_000),
           attempts: 0,
           variant: 'A',
@@ -173,6 +183,8 @@ describe('cadence email step end to end', () => {
       email: 'ada@example.com',
       phone: '+201000000001',
       mobile: null,
+      isActive: true,
+      consents: [],
       doNotEmail: false,
       doNotCall: false,
       deletedAt: null,
@@ -184,16 +196,29 @@ describe('cadence email step end to end', () => {
       lastName: 'Hopper',
       email: 'grace@example.com',
       phone: '+201000000002',
+      convertedAt: null,
+      status: 'NEW',
       doNotContact: false,
       deletedAt: null,
     });
 
+    (crmPrisma as any).contact.rows.push({
+      ...(crmPrisma as any).contact.rows[0], id: 'con_other_tenant', tenantId: 'other', email: 'other@example.test',
+    });
+
+    // The outbox asks cadence for a fresh eligibility decision immediately
+    // before delivery, including for a completed last step.
+    cadenceApp = Fastify({ logger: false });
+    await registerInternalRoutes(cadenceApp, createEnrollmentsService(rig.cadencePrisma as any,
+      { publish: async () => undefined } as never));
+    process.env.CADENCE_SERVICE_URL = await listen(cadenceApp);
     process.env.CRM_SERVICE_URL = crmUrl;
     process.env.COMM_SERVICE_URL = commUrl;
     process.env.REJECTING_CRM_URL = rejectingUrl;
   });
 
   afterAll(async () => {
+    await cadenceApp.close();
     await crmApp.close();
     await commApp.close();
     await rejectingApp.close();
@@ -238,9 +263,10 @@ describe('cadence email step end to end', () => {
     const result = await queue().processQueue();
     expect(result.processed).toBe(1);
 
-    const execution = rig.cadencePrisma.stepExecution.rows.find((row) => row.id === executionId);
+    const execution = rig.cadencePrisma.stepExecution.rows.find((row: Row) => row.id === executionId);
     expect(execution?.status).toBe('EXECUTED');
-    expect(execution?.result).toBe('ok');
+    expect(execution?.result).toBe('queued:' + createHash('sha256').update('ada@example.com').digest('hex'));
+    expect(execution?.enrollment.status).toBe('COMPLETED');
 
     // The email was queued for the contact's address, not skipped.
     const queued = rig.commPrisma.commOutbox.rows;
@@ -248,25 +274,59 @@ describe('cadence email step end to end', () => {
     expect(queued[0]).toMatchObject({
       tenantId: TENANT,
       channel: 'EMAIL',
+      id: 'cadence-' + executionId,
+      entityType: 'CONTACT',
+      entityId: 'con_ada',
       to: 'ada@example.com',
       subject: 'Quick question',
       status: 'QUEUED',
     });
 
     // ...and the outbox worker hands it to the mail channel.
-    const outbox = createOutboxService(
-      rig.commPrisma as any,
-      { async send(message: SentEmail) { rig.sent.push(message); return { messageId: 'smtp' }; } } as any,
-      { async send() { return { id: 'sms' }; } } as any
-    );
-    const flush = await outbox.processQueue(TENANT);
+    const flush = await rig.outbox.processQueue(TENANT);
     expect(flush.sent).toBe(1);
+    expect((await rig.outbox.processQueue(TENANT)).sent).toBe(0);
     expect(rig.sent).toHaveLength(1);
     expect(rig.sent[0]).toMatchObject({
       to: 'ada@example.com',
       subject: 'Quick question',
       html: '<p>Hello</p>',
     });
+  });
+
+  it.each(['consent withdrawn', 'cadence disabled'] as const)('suppresses before dispatch when %s after queueing', async reason => {
+    rig.seedStep({ objectId: 'con_ada' });
+    await queue().processQueue();
+    expect(rig.commPrisma.commOutbox.rows[0]?.status).toBe('QUEUED');
+    const contact = rig.crmPrisma.contact.rows.find((row: Row) => row.id === 'con_ada');
+    try {
+      if (reason === 'consent withdrawn') {
+        contact.consents = [{ channel: 'EMAIL', status: 'WITHDRAWN', withdrawnAt: new Date(), expiresAt: null }];
+      } else {
+        rig.cadencePrisma.cadenceEnrollment.rows[0].cadence.isActive = false;
+      }
+      expect((await rig.outbox.processQueue(TENANT)).sent).toBe(0);
+      expect(rig.commPrisma.commOutbox.rows[0]?.status).toBe('SUPPRESSED');
+      expect(rig.sent).toHaveLength(0);
+    } finally {
+      contact.consents = [];
+    }
+  });
+
+  it('does not run an inactive template or deliver through an unrelated tenant', async () => {
+    const { executionId } = rig.seedStep({ objectId: 'con_ada' });
+    const row = rig.cadencePrisma.stepExecution.rows[0];
+    row.enrollment.cadence.isActive = false;
+    await queue().processQueue();
+    expect(row.status).toBe('PENDING');
+    expect(rig.crmRequests).toHaveLength(0);
+    expect(rig.commPrisma.commOutbox.rows).toHaveLength(0);
+    row.enrollment.cadence.isActive = true;
+    await queue().processQueue();
+    expect(row.status).toBe('EXECUTED');
+    const enrollmentService = createEnrollmentsService(rig.cadencePrisma as never, {} as never);
+    expect(await enrollmentService.eligible('other-tenant', executionId)).toBe(false);
+    expect(await enrollmentService.eligible(TENANT, executionId)).toBe(true);
   });
 
   it('calls CRM on the internal service-token path, never with a Bearer header', async () => {
@@ -286,7 +346,7 @@ describe('cadence email step end to end', () => {
     const { executionId } = rig.seedStep({ objectType: 'LEAD', objectId: 'lea_grace' });
     await queue().processQueue();
 
-    const execution = rig.cadencePrisma.stepExecution.rows.find((row) => row.id === executionId);
+    const execution = rig.cadencePrisma.stepExecution.rows.find((row: Row) => row.id === executionId);
     expect(execution?.status).toBe('EXECUTED');
     expect(rig.commPrisma.commOutbox.rows[0]).toMatchObject({ to: 'grace@example.com' });
   });
@@ -298,7 +358,7 @@ describe('cadence email step end to end', () => {
       const { executionId } = rig.seedStep({ objectId: 'con_ada' });
       await queue().processQueue();
 
-      const execution = rig.cadencePrisma.stepExecution.rows.find((row) => row.id === executionId);
+      const execution = rig.cadencePrisma.stepExecution.rows.find((row: Row) => row.id === executionId);
       expect(execution?.status).toBe('SKIPPED');
       expect(String(execution?.result)).toContain('opted out');
       expect(rig.commPrisma.commOutbox.rows).toHaveLength(0);
@@ -313,7 +373,7 @@ describe('cadence email step end to end', () => {
 
     await queue().processQueue();
 
-    const execution = rig.cadencePrisma.stepExecution.rows.find((row) => row.id === executionId);
+    const execution = rig.cadencePrisma.stepExecution.rows.find((row: Row) => row.id === executionId);
     // A rejected lookup is NOT "this record has no email": the step must not
     // advance the sequence as if it had been handled.
     expect(execution?.status).toBe('PENDING');
@@ -328,7 +388,7 @@ describe('cadence email step end to end', () => {
     const { executionId } = rig.seedStep({ objectId: 'con_other_tenant' });
     await queue().processQueue();
 
-    const execution = rig.cadencePrisma.stepExecution.rows.find((row) => row.id === executionId);
+    const execution = rig.cadencePrisma.stepExecution.rows.find((row: Row) => row.id === executionId);
     expect(execution?.status).toBe('SKIPPED');
     expect(String(execution?.result)).toContain('not found');
     expect(rig.commPrisma.commOutbox.rows).toHaveLength(0);

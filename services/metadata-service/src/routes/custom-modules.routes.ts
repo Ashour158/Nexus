@@ -241,7 +241,7 @@ export async function registerCustomModulesRoutes(app: FastifyInstance, prisma: 
         const { archived } = z.object({ archived: z.boolean() }).parse(request.body);
         const where = { id, moduleId, tenantId: jwt.tenantId, ownerId: customOwner(jwt, true) };
         const changed = await prisma.customRecord.updateMany({
-          where: { ...where, archivedAt: archived ? null : { not: null } },
+          where: { ...where, tenantId: jwt.tenantId, archivedAt: archived ? null : { not: null } },
           data: { archivedAt: archived ? new Date() : null },
         });
         if (!changed.count && !(await prisma.customRecord.findFirst({ where, select: { id: true } }))) {

@@ -490,3 +490,11 @@ export class NexusConsumer {
 // AU-5 cause-chain propagation (see causation.ts).
 export { runWithCausation, getCausation, parseCausation } from './causation.js';
 export type { CausationContext } from './causation.js';
+export { startConsumerWithRetry } from './consumer-retry.js';
+export type {
+  RetryableConsumer,
+  ConsumerRetryLogger,
+  StartConsumerWithRetryOptions,
+  ManagedConsumerHandle,
+} from './consumer-retry.js';
+

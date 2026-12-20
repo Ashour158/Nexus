@@ -268,4 +268,16 @@ describe('quote create requests approval on the internal surface', () => {
       expect.objectContaining({ data: { approvalStatus: 'REQUEST_FAILED' } })
     );
   });
+
+  it('blocks acceptQuote when approvalRequired is true and approvalStatus is not APPROVED', async () => {
+    const prisma = makePrisma();
+    prisma.quote.findFirst.mockResolvedValueOnce(
+      makeQuote({ id: 'q_unapproved', status: 'SENT', approvalRequired: true, approvalStatus: 'PENDING' })
+    );
+    const svc = createQuotesService(prisma as never, makeProducer() as never);
+
+    await expect(svc.acceptQuote(TENANT, 'q_unapproved')).rejects.toThrow(BusinessRuleError);
+    expect(prisma.quote.update).not.toHaveBeenCalled();
+  });
 });
+

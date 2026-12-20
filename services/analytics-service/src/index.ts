@@ -18,6 +18,7 @@ import { registerQueryAnalyticsRoutes } from './routes/query.routes.js';
 import { registerInternalAnalyticsRoutes } from './routes/internal.routes.js';
 import { registerAdminRoutes } from './routes/admin.routes.js';
 import { registerGraphQL } from './graphql/index.js';
+import { startConsumerWithRetry } from '@nexus/kafka';
 import { startAnalyticsConsumer } from './consumers/events.consumer.js';
 import { ensureCurrencyColumns } from './ddl/ensure-currency-columns.js';
 import { ensureReadModelTables } from './ddl/ensure-read-model-tables.js';
@@ -72,12 +73,14 @@ try {
 } catch (err) {
   app.log.warn({ err }, 'ensureCurrencyColumns failed; continuing (projections fall back to 1:1)');
 }
-try {
-  await startAnalyticsConsumer(clickhouse);
-  app.log.info('Analytics consumer started');
-} catch (err) {
-  app.log.warn({ err }, 'Analytics consumer failed to start; continuing in HTTP-only mode');
-}
+const analyticsConsumer = await startConsumerWithRetry({
+  name: 'Analytics consumer',
+  start: () => startAnalyticsConsumer(clickhouse),
+  log: app.log,
+});
+app.addHook('onClose', async () => {
+  await analyticsConsumer.stop();
+});
 
 await registerGraphQL(app);
 

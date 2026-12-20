@@ -8,7 +8,7 @@ import {
   setEntitlementResolver,
 } from '@nexus/service-utils';
 import { PrismaClient } from '../../../node_modules/.prisma/billing-client/index.js';
-import { NexusProducer } from '@nexus/kafka';
+import { NexusProducer, startConsumerWithRetry } from '@nexus/kafka';
 import type { FastifyInstance } from 'fastify';
 import { createBillingPrisma, createBillingRawClient } from './prisma.js';
 import { registerAllBillingRoutes } from './routes/index.js';
@@ -58,27 +58,21 @@ export async function buildServer(): Promise<{
 
   // finance-service is the quote-to-cash system-of-record. Mirror its
   // `subscription.created` events into billing so billing/Stripe reflect the
-  // SoR. Best-effort: if the consumer fails to start, billing keeps serving.
-  let financeSubscriptionConsumer: Awaited<
-    ReturnType<typeof startFinanceSubscriptionConsumer>
-  > | null = null;
-  try {
-    financeSubscriptionConsumer = await startFinanceSubscriptionConsumer(prisma, app.log, producer);
-    app.log.info('Finance subscription consumer started');
-  } catch (err) {
-    app.log.warn({ err }, 'Finance subscription consumer failed to start; continuing without SoR mirroring');
-  }
+  // SoR. Bounded exponential-backoff retry recovers from transient Kafka boot races.
+  const financeSubscriptionConsumer = await startConsumerWithRetry({
+    name: 'Finance subscription consumer',
+    start: () => startFinanceSubscriptionConsumer(prisma, app.log, producer),
+    log: app.log,
+  });
 
   // finance's invoice.created: record which AR document belongs to this billing
   // invoice. The two are different documents with independent ids, so the link has
-  // to be written rather than derived. Best-effort like the mirror above.
-  let financeInvoiceConsumer: Awaited<ReturnType<typeof startFinanceInvoiceConsumer>> | null = null;
-  try {
-    financeInvoiceConsumer = await startFinanceInvoiceConsumer(prisma, app.log);
-    app.log.info('Finance invoice link consumer started');
-  } catch (err) {
-    app.log.warn({ err }, 'Finance invoice link consumer failed to start; continuing');
-  }
+  // to be written rather than derived.
+  const financeInvoiceConsumer = await startConsumerWithRetry({
+    name: 'Finance invoice link consumer',
+    start: () => startFinanceInvoiceConsumer(prisma, app.log),
+    log: app.log,
+  });
 
   // Subscription lifecycle poller (COM-05): renewals + dunning. Fail-safe —
   // a start failure must never break the service.
@@ -107,12 +101,8 @@ export async function buildServer(): Promise<{
     } catch {
       /* ignore */
     }
-    try {
-      await financeSubscriptionConsumer?.disconnect();
-      await financeInvoiceConsumer?.disconnect();
-    } catch {
-      /* ignore */
-    }
+    await financeSubscriptionConsumer.stop();
+    await financeInvoiceConsumer.stop();
   });
 
   await registerAllBillingRoutes(app, prisma, producer, entitlementResolver, createBillingRawClient());

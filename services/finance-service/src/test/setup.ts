@@ -18,6 +18,10 @@ vi.mock('@nexus/kafka', () => ({
     connect = vi.fn();
     disconnect = vi.fn();
   },
+  startConsumerWithRetry: vi.fn(async () => ({
+    getConsumer: () => null,
+    stop: vi.fn(async () => {}),
+  })),
   TOPICS: {
     LEADS: 'nexus.crm.leads',
     CONTACTS: 'nexus.crm.contacts',

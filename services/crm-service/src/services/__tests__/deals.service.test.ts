@@ -323,6 +323,60 @@ describe('markDealWon', () => {
       ctx.service.markDealWon(OTHER_TENANT, 'deal_1')
     ).rejects.toBeInstanceOf(NotFoundError);
   });
+
+  it('enforces Blueprint transition and moves deal to pipeline isWon stage when defined', async () => {
+    ctx.prisma.deal.findFirst.mockResolvedValue(makeDeal({ stageId: 'stage_open' }));
+    ctx.prisma.stage.findFirst.mockResolvedValue({
+      id: 'stage_won',
+      tenantId: TENANT,
+      pipelineId: 'pipe_1',
+      isWon: true,
+      isLost: false,
+      probability: 100,
+    });
+    ctx.prisma.deal.update.mockResolvedValue(
+      makeDeal({ status: 'WON', stageId: 'stage_won', probability: 100 })
+    );
+
+    await ctx.service.markDealWon(TENANT, 'deal_1');
+
+    expect(mockAssertValidStageTransition).toHaveBeenCalledWith(
+      TENANT,
+      'pipe_1',
+      'stage_open',
+      'stage_won',
+      expect.objectContaining({ amount: 100_000, name: 'Acme Expansion' }),
+      { toStageIsTerminal: true }
+    );
+    expect(ctx.prisma.deal.update.mock.calls[0][0].data.stageId).toBe('stage_won');
+    expect(ctx.producer.publish.mock.calls[0][1].payload).toMatchObject({
+      dealId: 'deal_1',
+      stageId: 'stage_won',
+      pipelineId: 'pipe_1',
+      probability: 100,
+    });
+  });
+
+  it('blocks markDealWon when Blueprint rejects transition to the Won stage', async () => {
+    ctx.prisma.deal.findFirst.mockResolvedValue(makeDeal({ stageId: 'stage_open' }));
+    ctx.prisma.stage.findFirst.mockResolvedValue({
+      id: 'stage_won',
+      tenantId: TENANT,
+      pipelineId: 'pipe_1',
+      isWon: true,
+      isLost: false,
+      probability: 100,
+    });
+    mockAssertValidStageTransition.mockRejectedValueOnce(
+      new BusinessRuleError('Blueprint requires accepted quote before Closed Won')
+    );
+
+    await expect(ctx.service.markDealWon(TENANT, 'deal_1')).rejects.toThrow(
+      /Blueprint requires accepted quote/
+    );
+    expect(ctx.prisma.deal.update).not.toHaveBeenCalled();
+    expect(ctx.producer.publish).not.toHaveBeenCalled();
+  });
 });
 
 // ─── moveDealToStage ─────────────────────────────────────────────────────────

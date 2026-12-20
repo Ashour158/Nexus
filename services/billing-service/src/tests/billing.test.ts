@@ -45,6 +45,10 @@ vi.mock('../../../../node_modules/.prisma/billing-client/index.js', () => ({
 
 vi.mock('@nexus/kafka', () => ({
   NexusProducer: vi.fn(function () { return mocks.producer; }),
+  startConsumerWithRetry: vi.fn(async () => ({
+    getConsumer: () => null,
+    stop: vi.fn(async () => {}),
+  })),
 }));
 
 vi.mock('../prisma.js', () => ({

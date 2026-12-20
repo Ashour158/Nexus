@@ -671,6 +671,12 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       // Replays load the receipt even if the original pipeline has since closed.
       let dealStage: { probability: number; pipeline: { currency: string } } | null = null;
       if (lead.status !== 'CONVERTED') {
+        if (lead.status === 'UNQUALIFIED') {
+          throw new BusinessRuleError('Unqualified leads must be re-qualified before conversion.');
+        }
+        if (lead.doNotContact) {
+          throw new BusinessRuleError('Cannot convert a Do Not Contact lead.');
+        }
         if (input.createDeal && (!input.pipelineId || !input.stageId)) {
           throw new BusinessRuleError('Select a pipeline and starting stage to create a deal.');
         }

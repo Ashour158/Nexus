@@ -1323,6 +1323,13 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
             dealId: updated.id,
             ownerId: updated.ownerId,
             accountId: updated.accountId,
+            stageId: updated.stageId,
+            pipelineId: updated.pipelineId,
+            currency: updated.currency,
+            expectedCloseDate: updated.expectedCloseDate?.toISOString() ?? null,
+            probability: updated.probability,
+            forecastCategory: updated.forecastCategory,
+            previousStatus: existing.status,
             status: updated.status,
           },
         });
@@ -1345,6 +1352,50 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         throw new BusinessRuleError('Cannot mark a lost deal as won');
       }
 
+      // Commercial closure policy (P0-06): if the pipeline defines a Won stage,
+      // enforce the exact same Blueprint transition checks as moveDealToStage so
+      // POST /deals/:id/won can never bypass mandatory closure gates, and keep
+      // stageId synchronized with status=WON.
+      const wonStage = prisma.stage?.findFirst
+        ? await prisma.stage.findFirst({
+            where: { tenantId, pipelineId: existing.pipelineId, isWon: true },
+          })
+        : null;
+      if (wonStage && wonStage.id !== existing.stageId) {
+        const [contacts, activities] = await Promise.all([
+          prisma.dealContact?.findMany
+            ? prisma.dealContact.findMany({ where: { dealId: id }, include: { contact: true } })
+            : Promise.resolve([]),
+          prisma.activity?.findMany
+            ? prisma.activity.findMany({ where: { dealId: id, tenantId } })
+            : Promise.resolve([]),
+        ]);
+        const safeContacts = contacts ?? [];
+        const safeActivities = activities ?? [];
+        await assertValidStageTransition(
+          tenantId,
+          existing.pipelineId,
+          existing.stageId,
+          wonStage.id,
+          {
+            amount: Number(existing.amount),
+            name: existing.name,
+            expectedCloseDate: existing.expectedCloseDate?.toISOString(),
+            probability: existing.probability,
+            contactId: safeContacts.find(c => c.isPrimary)?.contactId,
+            linkedContacts: safeContacts.map(c => ({ id: c.contactId })),
+            completedActivityTypes: safeActivities
+              .filter(a => a.status === 'COMPLETED')
+              .map(a => a.type),
+            activities: safeActivities.map(a => ({
+              type: a.type,
+              completed: a.status === 'COMPLETED',
+            })),
+          },
+          { toStageIsTerminal: true }
+        );
+      }
+
       const updated = await prisma.deal.update({
         where: { id },
         data: {
@@ -1352,6 +1403,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           actualCloseDate: new Date(),
           probability: 100,
           forecastCategory: 'CLOSED',
+          ...(wonStage ? { stageId: wonStage.id } : {}),
           version: { increment: 1 },
         },
       });
@@ -1384,9 +1436,13 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           dealId: updated.id,
           ownerId: updated.ownerId,
           accountId: updated.accountId,
+          stageId: updated.stageId,
+          pipelineId: updated.pipelineId,
           amountExact: updated.amount.toString(),
           amount: decimalToNumber(updated.amount),
           currency: updated.currency,
+          expectedCloseDate: updated.expectedCloseDate?.toISOString() ?? null,
+          probability: updated.probability,
           teamSplits,
         },
       });
@@ -1412,6 +1468,46 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         throw new BusinessRuleError('Cannot mark a won deal as lost');
       }
 
+      const lostStage = prisma.stage?.findFirst
+        ? await prisma.stage.findFirst({
+            where: { tenantId, pipelineId: existing.pipelineId, isLost: true },
+          })
+        : null;
+      if (lostStage && lostStage.id !== existing.stageId) {
+        const [contacts, activities] = await Promise.all([
+          prisma.dealContact?.findMany
+            ? prisma.dealContact.findMany({ where: { dealId: id }, include: { contact: true } })
+            : Promise.resolve([]),
+          prisma.activity?.findMany
+            ? prisma.activity.findMany({ where: { dealId: id, tenantId } })
+            : Promise.resolve([]),
+        ]);
+        const safeContacts = contacts ?? [];
+        const safeActivities = activities ?? [];
+        await assertValidStageTransition(
+          tenantId,
+          existing.pipelineId,
+          existing.stageId,
+          lostStage.id,
+          {
+            amount: Number(existing.amount),
+            name: existing.name,
+            expectedCloseDate: existing.expectedCloseDate?.toISOString(),
+            probability: existing.probability,
+            contactId: safeContacts.find(c => c.isPrimary)?.contactId,
+            linkedContacts: safeContacts.map(c => ({ id: c.contactId })),
+            completedActivityTypes: safeActivities
+              .filter(a => a.status === 'COMPLETED')
+              .map(a => a.type),
+            activities: safeActivities.map(a => ({
+              type: a.type,
+              completed: a.status === 'COMPLETED',
+            })),
+          },
+          { toStageIsTerminal: true }
+        );
+      }
+
       const updated = await prisma.deal.update({
         where: { id },
         data: {
@@ -1422,6 +1518,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           lostReason: reason,
           lostDetail: detail ?? null,
           closeReason: reason,
+          ...(lostStage ? { stageId: lostStage.id } : {}),
           version: { increment: 1 },
         },
       });
@@ -1432,6 +1529,10 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         payload: {
           dealId: updated.id,
           ownerId: updated.ownerId,
+          accountId: updated.accountId,
+          stageId: updated.stageId,
+          pipelineId: updated.pipelineId,
+          currency: updated.currency,
           reason,
           amount: decimalToNumber(updated.amount),
           expectedCloseDate: updated.expectedCloseDate?.toISOString() ?? null,

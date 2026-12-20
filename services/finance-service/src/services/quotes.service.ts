@@ -643,6 +643,11 @@ export function createQuotesService(
     async acceptQuote(tenantId: string, id: string, expectedVersion?: number): Promise<Quote> {
       const existing = await loadOrThrow(tenantId, id);
       assertInStatus(existing, ['SENT', 'VIEWED'], 'accept');
+      if (existing.approvalRequired && existing.approvalStatus !== 'APPROVED') {
+        throw new BusinessRuleError(
+          'Quote requires approval before it can be accepted'
+        );
+      }
       if (expectedVersion !== undefined && existing.version !== expectedVersion) {
         throw new ConflictError('Quote', 'version');
       }

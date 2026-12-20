@@ -59,6 +59,8 @@ type AccountTab =
   | 'deals'
   | 'quotes'
   | 'orders'
+  | 'contracts'
+  | 'tickets'
   | 'documents'
   | 'hierarchy'
   | 'governance'
@@ -157,6 +159,22 @@ function AccountDetailPageContent() {
     queryFn: () => api.get<Record<string, unknown>[]>(`/accounts/${accountId}/duplicates`),
     enabled: Boolean(accountId) && tab === 'duplicates',
   });
+  const contractsQuery = useQuery<PaginatedResult<Record<string, unknown>>>({
+    queryKey: ['accounts', accountId, 'contracts'],
+    queryFn: () =>
+      api.get<PaginatedResult<Record<string, unknown>>>(
+        `/contracts?accountId=${encodeURIComponent(accountId)}&limit=50`
+      ),
+    enabled: Boolean(accountId) && tab === 'contracts',
+  });
+  const ticketsQuery = useQuery<PaginatedResult<Record<string, unknown>>>({
+    queryKey: ['accounts', accountId, 'tickets'],
+    queryFn: () =>
+      api.get<PaginatedResult<Record<string, unknown>>>(
+        `/tickets?accountId=${encodeURIComponent(accountId)}&limit=50`
+      ),
+    enabled: Boolean(accountId) && tab === 'tickets',
+  });
   const uploadDocument = useMutation({
     mutationFn: async (file: File) => {
       const contentBase64 = await fileToBase64(file);
@@ -204,6 +222,8 @@ function AccountDetailPageContent() {
     { id: 'timeline', label: 'Timeline' },
     { id: 'quotes', label: 'CPQ Quotes' },
     { id: 'orders', label: 'Orders' },
+    { id: 'contracts', label: 'Contracts' },
+    { id: 'tickets', label: 'Support Tickets' },
     { id: 'documents', label: 'Documents' },
     { id: 'contacts', label: 'Contacts' },
     { id: 'committee', label: 'Buying Committee' },
@@ -415,6 +435,8 @@ function AccountDetailPageContent() {
           )}
           {tab === 'quotes' && <CommercialTab icon="quote" rows={quotesQuery.data?.data ?? []} isLoading={quotesQuery.isLoading} empty="No quotes linked to this account." />}
           {tab === 'orders' && <CommercialTab icon="order" rows={ordersQuery.data?.data ?? []} isLoading={ordersQuery.isLoading} empty="No orders linked to this account." />}
+          {tab === 'contracts' && <RecordsTab rows={contractsQuery.data?.data ?? []} isLoading={contractsQuery.isLoading} title="No contracts linked to this account" icon="CTR" />}
+          {tab === 'tickets' && <RecordsTab rows={ticketsQuery.data?.data ?? []} isLoading={ticketsQuery.isLoading} title="No support tickets linked to this account" icon="TKT" />}
           {tab === 'documents' && (
             <DocumentsTab
               rows={documentsQuery.data ?? []}

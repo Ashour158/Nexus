@@ -80,7 +80,9 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
   const myPendingStep = steps.find(
     (s) => s.status === 'PENDING' && s.approverId === currentUserId
   );
-  const canDecide = request?.status === 'PENDING' && Boolean(myPendingStep);
+  const canDecide =
+    (request?.status === 'PENDING' || request?.status === 'ESCALATED') &&
+    Boolean(myPendingStep);
   const canCancel =
     (request?.status === 'PENDING' || request?.status === 'ESCALATED') &&
     (isAdmin || request?.requestedBy === currentUserId);

@@ -28,16 +28,20 @@ export default function PipelineAnalyticsPage() {
     retry: false,
   });
 
-  const funnel = useMemo(() => reportData?.funnel ?? [], [reportData]);
-  const dealFlow = useMemo(() => reportData?.dealFlow ?? [], [reportData]);
-  const stageDays = useMemo(() => reportData?.stageDays ?? [], [reportData]);
-  const cohort = useMemo(() => reportData?.cohort ?? [], [reportData]);
-  const stats = useMemo(() => reportData?.stats ?? {}, [reportData]);
+  const payload = useMemo(() => reportData?.data ?? reportData ?? null, [reportData]);
+  const funnel = useMemo(() => payload?.funnel ?? [], [payload]);
+  const dealFlow = useMemo(() => payload?.dealFlow ?? [], [payload]);
+  const stageDays = useMemo(() => payload?.stageDays ?? [], [payload]);
+  const cohort = useMemo(() => payload?.cohort ?? [], [payload]);
+  const stats = useMemo(() => payload?.stats ?? {}, [payload]);
 
   const avgPipelineDays = useMemo(() => {
+    if (typeof stats.avgPipelineDays === 'number' && Number.isFinite(stats.avgPipelineDays)) {
+      return Math.round(stats.avgPipelineDays);
+    }
     if (stageDays.length === 0) return 0;
-    return Math.round(stageDays.reduce((sum: number, s: any) => sum + s.days, 0) * 1.35);
-  }, [stageDays]);
+    return Math.round(stageDays.reduce((sum: number, s: any) => sum + Number(s.days ?? 0), 0));
+  }, [stageDays, stats.avgPipelineDays]);
 
   if (isLoading) {
     return (
@@ -101,7 +105,7 @@ export default function PipelineAnalyticsPage() {
         <StatCard
           label="Average days in pipeline"
           value={avgPipelineDays}
-          delta={-4.2}
+          delta={typeof stats.avgPipelineDaysDelta === 'number' ? stats.avgPipelineDaysDelta : undefined}
           icon={<Hourglass className="h-5 w-5" />}
           iconBg="bg-warning-container text-warning"
         />
@@ -109,17 +113,17 @@ export default function PipelineAnalyticsPage() {
           label="Avg days per stage"
           value={
             stageDays.length > 0
-              ? Math.round(stageDays.reduce((s: number, r: any) => s + r.days, 0) / stageDays.length)
+              ? Math.round(stageDays.reduce((s: number, r: any) => s + Number(r.days ?? 0), 0) / stageDays.length)
               : 0
           }
-          delta={2.4}
+          delta={typeof stats.avgStageDaysDelta === 'number' ? stats.avgStageDaysDelta : undefined}
           icon={<Gauge className="h-5 w-5" />}
           iconBg="bg-primary-container text-primary"
         />
         <StatCard
           label="Deals stalled >14 days"
           value={stats.stalled ?? 0}
-          delta={11.1}
+          delta={typeof stats.stalledDelta === 'number' ? stats.stalledDelta : undefined}
           icon={<AlertTriangle className="h-5 w-5" />}
           iconBg="bg-error-container text-error"
         />
@@ -127,7 +131,7 @@ export default function PipelineAnalyticsPage() {
           label="Projected close this month"
           value={stats.projectedClose ?? 0}
           format="currency"
-          delta={6.5}
+          delta={typeof stats.projectedCloseDelta === 'number' ? stats.projectedCloseDelta : undefined}
           icon={<Target className="h-5 w-5" />}
           iconBg="bg-success-container text-success"
         />

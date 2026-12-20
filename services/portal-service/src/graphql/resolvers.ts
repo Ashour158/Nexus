@@ -29,16 +29,8 @@ export const resolvers = {
     },
   },
   Mutation: {
-    async createPortalToken(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const item = await ctx.prisma.portalToken.create({ data: input });
-      ctx.loaders.tokenLoader.prime(item.id, item);
-      return mapToken(item);
-    },
-    async revokePortalToken(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      await ctx.prisma.portalToken.delete({ where: { id } });
-      ctx.loaders.tokenLoader.clear(id);
-      return true;
-    },
+    async createPortalToken() { throw new Error('Use the authorized portal token route'); },
+    async revokePortalToken() { throw new Error('Use the authorized portal token route'); },
     async updatePortalBranding(_parent: unknown, { tenantId, input }: { tenantId: string; input: any }, ctx: GraphQLContext) {
       const item = await ctx.prisma.portalBranding.upsert({
         where: { tenantId },
@@ -48,13 +40,10 @@ export const resolvers = {
       ctx.loaders.brandingLoader.prime(item.id, item);
       return item;
     },
-    async createPortalAuditLog(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const item = await ctx.prisma.portalAuditLog.create({ data: input });
-      ctx.loaders.auditLogLoader.prime(item.id, item);
-      return item;
-    },
+    async createPortalAuditLog() { throw new Error('Portal audit records are written by the service'); },
   },
   PortalToken: {
+    token: () => { throw new Error('Use the authorized portal token route'); },
     async __resolveReference(reference: { id: string }, ctx: GraphQLContext) {
       const item = await ctx.loaders.tokenLoader.load(reference.id);
       return item ? mapToken(item) : null;
@@ -66,6 +55,7 @@ export const resolvers = {
     },
   },
   PortalAuditLog: {
+    token: () => { throw new Error('Portal audit credentials are private'); },
     async __resolveReference(reference: { id: string }, ctx: GraphQLContext) {
       return ctx.loaders.auditLogLoader.load(reference.id);
     },

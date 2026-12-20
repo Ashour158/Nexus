@@ -1,52 +1,47 @@
-﻿import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { serviceApiBase } from '@/lib/server/service-url';
+import { amount, failure, forecastHeaders } from '../contract';
+import { readForecastQuery } from '../read';
 
-function getMonday(d: Date): Date {
-  const date = new Date(d);
-  const day = date.getDay();
-  const diff = date.getDate() - day + (day === 0 ? -6 : 1);
-  date.setDate(diff);
-  return date;
-}
+const team = z.object({
+  success: z.literal(true),
+  data: z.object({ reps: z.array(z.object({
+    repId: z.string().min(1),
+    repName: z.string(),
+    quota: amount.nullable(),
+    repCommit: amount,
+    bestCase: amount.nullable(),
+    pipeline: amount,
+    submitted: z.boolean(),
+    submittedAt: z.string().datetime({ offset: true }).nullable(),
+  })) }),
+});
 
 export async function GET(req: NextRequest) {
+  const headers = forecastHeaders(req);
+  if (!headers) return failure(401, '');
+  const query = readForecastQuery(req.nextUrl.searchParams);
+  if (!query.success) return failure(400, 'Invalid forecast period, owner or page.');
+  const { period, ownerId, page, limit } = query.data;
   try {
-    const auth = req.headers.get('authorization') ?? '';
-    const weekOf = getMonday(new Date()).toISOString().split('T')[0];
-
-    const [teamRes, rollupRes] = await Promise.allSettled([
-      fetch(`${process.env.PLANNING_SERVICE_URL}/api/v1/team`, {
-        headers: auth ? { Authorization: auth } : undefined,
-        cache: 'no-store',
-      }),
-      fetch(`${process.env.PLANNING_SERVICE_URL}/api/v1/forecasts/rollup?period=${encodeURIComponent(weekOf)}`, {
-        headers: auth ? { Authorization: auth } : undefined,
-        cache: 'no-store',
-      }),
-    ]);
-
-    const team = teamRes.status === 'fulfilled' && teamRes.value.ok ? await teamRes.value.json() : [];
-    const rollup = rollupRes.status === 'fulfilled' && rollupRes.value.ok ? await rollupRes.value.json() : { data: { owners: [] } };
-
-    const members = Array.isArray(team?.data) ? team.data : Array.isArray(team) ? team : [];
-    const owners = Array.isArray(rollup?.data?.owners) ? rollup.data.owners : [];
-    const subMap = new Map<string, any>(owners.map((o: any) => [o.ownerId, o]));
-
-    return NextResponse.json(
-      members.map((m: any) => {
-        const sub = subMap.get(m.userId) as any;
-        return {
-          userId: m.userId,
-          name: m.name ?? m.userId,
-          quota: Number(m.quota ?? m.targetValue ?? 0),
-          commit: Number(sub?.commit ?? 0),
-          bestCase: Number(sub?.bestCase ?? 0),
-          pipeline: Number(sub?.pipeline ?? 0),
-          submitted: Boolean(sub),
-          submittedAt: sub?.submittedAt ?? null,
-        };
-      })
-    );
-  } catch (err: any) {
-    return NextResponse.json({ error: err?.message ?? 'Failed to load team forecast' }, { status: 500 });
+    const base = serviceApiBase(process.env.PLANNING_SERVICE_URL, 'http://localhost:3020');
+    const response = await fetch(`${base}/forecast-overrides/team-summary?periodKey=${period}`, {
+      headers, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) return failure(response.status, 'Could not load the team forecast.');
+    const result = team.safeParse(await response.json());
+    if (!result.success) return failure(502, 'The team forecast was incomplete.');
+    const visible = result.data.data.reps.filter(rep => !ownerId || rep.repId === ownerId);
+    const rows = visible.slice((page - 1) * limit, page * limit).map(rep => ({
+      userId: rep.repId, name: rep.repName, quota: rep.quota,
+      commit: rep.repCommit, bestCase: rep.bestCase, pipeline: rep.pipeline,
+      submitted: rep.submitted, submittedAt: rep.submittedAt,
+    }));
+    return NextResponse.json(rows, { headers: {
+      'Cache-Control': 'no-store', 'X-Has-Next-Page': String(page * limit < visible.length),
+    } });
+  } catch {
+    return failure(502, 'Could not load the team forecast.');
   }
 }

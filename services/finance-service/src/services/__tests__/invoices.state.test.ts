@@ -230,3 +230,29 @@ describe('line-item totals rounding', () => {
     expect(Number(written.total)).toBe(114.07);
   });
 });
+
+describe('invoice issuance evidence', () => {
+  it('timestamps first send without replacing an earlier issue time', async () => {
+    const issuedAt = new Date('2026-01-01T12:00:00Z');
+    const { service } = serviceFor(invoiceRow({ issuedAt, submissionState: 'CLEARED' }));
+    const saved = await service.sendInvoice(TENANT, 'inv_1');
+    expect(saved.issuedAt).toEqual(issuedAt);
+    expect(saved.sentAt).toBeInstanceOf(Date);
+  });
+  it.each([{ status: 'SENT' }, { status: 'DRAFT', submissionState: 'SUBMITTING' },
+    { status: 'DRAFT', clearedAt: new Date() }])('refuses content edits after posting %o', async row => {
+    const { service, prisma } = serviceFor(invoiceRow(row));
+    await expect(service.updateInvoice(TENANT, 'inv_1', { notes: 'changed' } as never)).rejects.toThrow('fixed');
+    expect(prisma.invoice.update).not.toHaveBeenCalled();
+  });
+  it('writes one void event and refuses to void a tax submission', async () => {
+    const { service, prisma } = serviceFor(invoiceRow());
+    const saved = await service.voidInvoice(TENANT, 'inv_1');
+    expect(saved.voidedAt).toBeInstanceOf(Date);
+    expect(JSON.stringify(prisma.$executeRaw.mock.calls)).toContain('invoice.voided');
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    const issued = serviceFor(invoiceRow({ submissionState: 'REVIEW' }));
+    await expect(issued.service.voidInvoice(TENANT, 'inv_1')).rejects.toThrow('tax submission');
+    expect(issued.prisma.invoice.update).not.toHaveBeenCalled();
+  });
+});

@@ -28,11 +28,10 @@ describeIfService('data-service integration', () => {
   });
 
   it('GET /api/v1/audit/:module/:recordId with auth returns paginated logs', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request.get('/api/v1/audit/contacts/test-contact').query({ page: 1, limit: 5 }).set('Authorization', `Bearer ${token}`);
-    expect([200, 403]).toContain(r.status);
+    expect(r.status).toBe(200);
+    expect(r.body.success).toBe(true);
     if (r.status === 200) {
       expect(r.body).toMatchObject({
         success: true,
@@ -47,11 +46,10 @@ describeIfService('data-service integration', () => {
   });
 
   it('GET /api/v1/recycle with auth returns paginated items', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request.get('/api/v1/recycle').set('Authorization', `Bearer ${token}`);
-    expect([200, 403]).toContain(r.status);
+    expect(r.status).toBe(200);
+    expect(r.body.success).toBe(true);
     if (r.status === 200) {
       expect(r.body).toMatchObject({
         success: true,

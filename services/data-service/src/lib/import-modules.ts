@@ -37,7 +37,8 @@ export const MODULE_CONFIGS: Record<string, ModuleConfig> = {
     topic: TOPICS.LEADS,
     eventType: 'lead.created',
     fields: {
-      firstName: { type: 'string' },
+      firstName: { required: true, type: 'string' },
+      jobTitle: { type: 'string' },
       lastName: { required: true, type: 'string' },
       email: { type: 'email' },
       company: { type: 'string' },
@@ -131,6 +132,17 @@ export function validateRow(
   const value: Record<string, unknown> = {};
   const problems: string[] = [];
 
+  // CRM templates must not add permissions, ownership, consent or lifecycle fields.
+  if (Object.values(MODULE_CONFIGS).includes(config)) {
+    if (Object.keys(mapped).some(field => !Object.hasOwn(config.fields, field))) {
+      return { ok: false, error: 'Unsupported destination field.' };
+    }
+    for (const [field, cell] of Object.entries(mapped)) {
+      if (/^\s*[=+@-]/.test(cell) && !(field === 'phone' && /^\+[0-9][0-9 ().-]*$/.test(cell))) {
+        return { ok: false, error: field + ' must be plain text.' };
+      }
+    }
+  }
   // Carry over any mapped keys not explicitly modeled (best-effort passthrough).
   for (const [key, raw] of Object.entries(mapped)) {
     if (!(key in config.fields)) value[key] = raw;

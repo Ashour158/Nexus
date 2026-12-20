@@ -47,6 +47,36 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const tenantId = useAuthStore(s => s.tenantId);
   const userId = useAuthStore(s => s.userId);
+  const [navigation, setNavigation] = useState<{ tenantId: string; userId: string; terms: Record<string, string>; flags: Record<string, boolean> }>();
+  useEffect(() => {
+    if (!tenantId || !userId) return;
+    let controller: AbortController | undefined;
+    const refresh = () => {
+      controller?.abort();
+      controller = new AbortController();
+      const signal = controller.signal;
+      const load = (url: string) => fetch(url, { signal, cache: 'no-store' })
+        .then(r => r.ok ? r.json() : null).then(body => body?.data ?? {}).catch(() => ({}));
+      void Promise.all([load('/bff/auth/workspace-navigation'), load('/bff/metadata/feature-flags/navigation')])
+        .then(([terms, flags]) => { if (!signal.aborted) setNavigation({ tenantId, userId, terms, flags }); });
+    };
+    refresh();
+    window.addEventListener('nexus-navigation', refresh);
+    return () => { controller?.abort(); window.removeEventListener('nexus-navigation', refresh); };
+  }, [tenantId, userId]);
+  const current = navigation && navigation.tenantId === tenantId && navigation.userId === userId ? navigation : undefined;
+  const terms = current?.terms ?? {};
+  const names: Record<string, string> = {
+    '/deals': terms.termDeals, '/quotes': terms.termQuotes, '/contacts': terms.termContacts,
+    '/accounts': terms.termAccounts, '/leads': terms.termLeads, '/tickets': terms.termTickets,
+  };
+  const switches: Record<string, string> = {
+    deals: 'SALES_PIPELINES', pipeline: 'SALES_PIPELINES', products: 'PRODUCT_CATALOG',
+    commissions: 'COMMISSION_TRACKER', reports: 'ADVANCED_REPORTING', analytics: 'ADVANCED_REPORTING',
+    workflows: 'VISUAL_WORKFLOWS', modules: 'CUSTOM_MODULES', forecast: 'RULE_FORECASTING',
+    sequences: 'EMAIL_SEQUENCES', whatsapp: 'WHATSAPP_INTEGRATION', calling: 'CALLING_MODULE',
+  };
+  const visible = (href: string) => current?.flags[switches[href.split('/')[1]]] !== false;
   const [custom, setCustom] = useState<Destination[]>([]);
   useEffect(() => {
     setCustom([]);
@@ -105,7 +135,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   }
 
   function destination([href, title, Icon]: Destination) {
-    const name = label(title, href);
+    if (!visible(href)) return null;
+    const name = names[href] || label(title, href);
     return (
       <Link key={href} href={href} className="rail-link" title={name} aria-label={name}
         aria-current={active?.[0] === href ? 'page' : undefined} onClick={() => setMobileOpen(false)}>
@@ -123,7 +154,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         <div className="rail-brand">
           <Link href="/dashboard" aria-label="Nexus CRM" onClick={() => setMobileOpen(false)}>
             <NexusMark />
-            <span className="rail-label">nexus</span>
+            <span className="rail-label">{terms.workspaceName || 'nexus'}</span>
           </Link>
           <button type="button" className="rail-toggle hidden md:flex" onClick={toggle}
             aria-label={collapseLabel} title={collapseLabel + ' (Ctrl+B)'}>
@@ -160,7 +191,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         </div>
         <AccountMenu />
       </aside>
-      {modules && <ModuleDirectory onOpenChange={setModules} />}
+      {modules && <ModuleDirectory names={names} visible={visible} onOpenChange={setModules} />}
     </>
   );
 }

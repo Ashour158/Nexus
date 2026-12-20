@@ -1,3 +1,4 @@
+import { externalProvidersEnabled } from '../lib/external-providers.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { Decimal } from 'decimal.js';
 import { z } from 'zod';
@@ -72,6 +73,7 @@ export async function registerRegionalPaymentsRoutes(
     request: FastifyRequest,
     reply: FastifyReply
   ) {
+    if (!externalProvidersEnabled()) return reply.code(503).send({ success: false, error: 'Payment gateways are disabled' });
     const adapter = getRegionalPaymentGateway(provider);
     const rawBody = readRawBody(request);
 
@@ -190,6 +192,7 @@ export async function registerRegionalPaymentsRoutes(
         { preHandler: requirePermission(PERMISSIONS.INVOICES.UPDATE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
+          if (!externalProvidersEnabled()) return reply.code(503).send({ success: false, error: 'Payment gateways are disabled' });
           const parsed = CreatePaymentLinkSchema.safeParse(request.body ?? {});
           if (!parsed.success) {
             throw new ValidationError('Invalid payment link request', parsed.error.flatten());

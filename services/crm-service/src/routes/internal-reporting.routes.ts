@@ -29,9 +29,14 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
         const to = q.to ? new Date(q.to) : undefined;
         const pipelineId = q.pipelineId;
 
+        if (q.snapshot === 'true') {
+          const snapshot = await openPipelineStages(prisma, tenantId, pipelineId);
+          return reply.send({ success: true, snapshot });
+        }
+
         const deals = await prisma.deal.findMany({
           where: {
-            tenantId,
+            tenantId, deletedAt: null,
             ...(from || to
               ? {
                   createdAt: {
@@ -245,4 +250,18 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
     },
     { prefix: '/api/v1' }
   );
+}
+
+// Restrict example IDs only after counting the entire open pipeline.
+export async function openPipelineStages(prisma: Pick<CrmPrisma, '$queryRaw'>, tenantId: string, pipelineId?: string) {
+  const filter = pipelineId && pipelineId !== 'all' ? pipelineId : null;
+  return prisma.$queryRaw`
+    SELECT s.name AS stage, d.currency, count(*)::int AS "dealCount",
+           sum(d.amount)::text AS "totalValue",
+           (array_agg(d.id ORDER BY d."createdAt" DESC, d.id))[1:100] AS "dealIds"
+      FROM "Deal" d JOIN "Stage" s ON s.id = d."stageId" AND s."tenantId" = d."tenantId"
+      WHERE d."tenantId" = ${tenantId} AND d."deletedAt" IS NULL AND d.status = 'OPEN'
+        AND (${filter}::text IS NULL OR d."pipelineId" = ${filter})
+      GROUP BY s.name, d.currency
+  `;
 }

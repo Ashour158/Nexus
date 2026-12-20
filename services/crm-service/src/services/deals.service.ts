@@ -135,6 +135,7 @@ export type DealContactWithContact = Prisma.DealContactGetPayload<{
 
 /** Filters for `listDeals` (derived from `DealListQuerySchema`). */
 export interface DealListFilters {
+  forecastWindow?: { start: Date; end: Date };
   pipelineId?: string;
   stageId?: string;
   ownerId?: string;
@@ -190,6 +191,9 @@ function buildDealListWhere(
     where.deletedAt = {};
   }
 
+  if (filters.forecastWindow) {
+    where.expectedCloseDate = { gte: filters.forecastWindow.start, lte: filters.forecastWindow.end };
+  }
   if (filters.pipelineId) where.pipelineId = filters.pipelineId;
   if (filters.stageId) where.stageId = filters.stageId;
   if (filters.ownerId) where.ownerId = filters.ownerId;
@@ -381,10 +385,12 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       // Intersect the ownership-scope fragment with the filter-derived where.
       // `own`/`team` add an `ownerId` constraint; `all` (or omitted) adds nothing.
       // This is ADDITIVE to the tenantId isolation already baked into where.
-      const where = {
-        ...buildDealListWhere(tenantId, filters),
-        ...(access?.ownershipWhere ?? {}),
-      } as Prisma.DealWhereInput;
+      const where = buildDealListWhere(tenantId, filters);
+      if (access?.ownershipWhere) {
+        // An explicit owner filter must narrow a team grant, never replace it.
+        if (filters.ownerId) where.AND = [access.ownershipWhere];
+        else Object.assign(where, access.ownershipWhere);
+      }
       const { page, limit, sortDir } = pagination;
       const sortField = resolveSortField(pagination.sortBy);
       const orderBy: Prisma.DealOrderByWithRelationInput = {
@@ -1491,11 +1497,10 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       const now = Date.now();
       const DAY_MS = 24 * 60 * 60 * 1000;
 
-      // Stage age proxied by updatedAt (stage moves bump updatedAt), matching
-      // the rotten-deals poller convention.
+      // The stage-entry clock survives scoring and unrelated edits.
       const stageAgeDays = Math.max(
         0,
-        Math.floor((now - deal.updatedAt.getTime()) / DAY_MS)
+        Math.floor((now - deal.stageEnteredAt.getTime()) / DAY_MS)
       );
       const rottenDays = deal.stage?.rottenDays ?? null;
 

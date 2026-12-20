@@ -171,6 +171,7 @@ export default function SystemCustomizationPage() {
         body: JSON.stringify({ flags: nextFlags }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      window.dispatchEvent(new Event('nexus-navigation'));
       notify.success('Feature configuration saved');
     } catch {
       setFlags(prevFlags);
@@ -211,12 +212,14 @@ export default function SystemCustomizationPage() {
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({
           settings: {
-            ...rawSettings,
+            revision: rawSettings.revision,
             customization: branding,
           },
         }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setRawSettings((await res.json()).settings);
+      window.dispatchEvent(new Event('nexus-navigation'));
       notify.success('Workspace branding & terminology saved');
     } catch (err) {
       notify.error('Failed to save branding', err instanceof Error ? err.message : undefined);

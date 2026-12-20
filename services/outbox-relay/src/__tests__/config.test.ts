@@ -53,6 +53,7 @@ describe('getServiceConfigs', () => {
       WORKFLOW_DATABASE_URL: url('nexus_workflow'),
       BILLING_DATABASE_URL: url('nexus_billing'),
       CAMPAIGN_DATABASE_URL: url('nexus_campaign'),
+      TICKET_DATABASE_URL: url('nexus_ticket'),
       COMM_DATABASE_URL: url('nexus_comm'),
       DOCUMENT_DATABASE_URL: url('nexus_document'),
       CADENCE_DATABASE_URL: url('nexus_cadence'),
@@ -64,7 +65,7 @@ describe('getServiceConfigs', () => {
     });
 
     const configs = getServiceConfigs(everything);
-    expect(configs.length).toBe(19);
+    expect(configs.length).toBe(20);
 
     const phantom = configs
       .map((c) => c.name)

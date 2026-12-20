@@ -1,3 +1,4 @@
+import { externalProvidersEnabled } from '../lib/external-providers.js';
 import Stripe from 'stripe';
 import { Decimal } from 'decimal.js';
 import type { BillingPrisma } from '../prisma.js';
@@ -36,6 +37,7 @@ let warnedStubMode = false;
  * (no outbound charges) and thereafter stays quiet.
  */
 export function getStripe(log?: LoggerLike): Stripe | null {
+  if (!externalProvidersEnabled()) return null;
   const key = process.env.STRIPE_SECRET_KEY;
   if (!key) {
     if (!warnedStubMode) {

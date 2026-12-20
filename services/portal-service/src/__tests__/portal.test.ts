@@ -28,11 +28,10 @@ describeIfService('portal-service integration', () => {
   });
 
   it('GET /api/v1/portal/tokens enforces settings permissions', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request.get('/api/v1/portal/tokens').set('Authorization', `Bearer ${token}`);
-    expect([200, 403]).toContain(r.status);
+    expect(r.status).toBe(200);
+    expect(r.body.success).toBe(true);
   });
 
   it('Error shape is { success: false }', async () => {

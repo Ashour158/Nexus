@@ -391,6 +391,8 @@ model Deal {
   pipeline          Pipeline          @relation(fields: [pipelineId], references: [id])
   stageId           String
   stage             Stage             @relation(fields: [stageId], references: [id])
+  stageEnteredAt    DateTime          @default(now())
+  rottenAlertedAt   DateTime?
   name              String
   amount            Decimal           @default(0) @db.Decimal(18, 2)
   currency          String            @default("USD")
@@ -912,6 +914,7 @@ model Activity {
   subject      String
   description  String?
   status       ActivityStatus   @default(PLANNED)
+  completedAt  DateTime?
   priority     ActivityPriority @default(NORMAL)
   dueDate      DateTime?
   startDate    DateTime?

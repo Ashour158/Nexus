@@ -82,8 +82,8 @@ export async function registerTasksRoutes(
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const q = PaginationSchema.parse(request.query);
-          const start = new Date(); start.setHours(0, 0, 0, 0);
-          const end = new Date(); end.setHours(23, 59, 59, 999);
+          const start = new Date(); start.setUTCHours(0, 0, 0, 0);
+          const end = new Date(start); end.setUTCHours(23, 59, 59, 999);
           const [total, rows] = await Promise.all([
             prisma.activity.count({ where: { tenantId: jwt.tenantId, type: 'TASK', dueDate: { gte: start, lte: end } } }),
             prisma.activity.findMany({

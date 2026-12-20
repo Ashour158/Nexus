@@ -1,3 +1,4 @@
+import { externalProvidersEnabled } from '../lib/external-providers.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import Stripe from 'stripe';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
@@ -25,6 +26,7 @@ export async function registerWebhooksRoutes(
           config: { rawBody: true },
         },
         async (request: FastifyRequest, reply: FastifyReply) => {
+          if (!externalProvidersEnabled()) return reply.code(503).send({ success: false, error: 'Stripe is disabled' });
           const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
           const stripeKey = process.env.STRIPE_SECRET_KEY;
 

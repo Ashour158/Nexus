@@ -163,6 +163,9 @@ export function createCampaignsService(prisma: CampaignPrisma, producer: NexusPr
       if (!TRANSITIONS[from].includes(target)) {
         return { error: 'INVALID_TRANSITION' as const, from, to: target };
       }
+      if (target === 'SCHEDULED' && (!existing.scheduledAt || existing.scheduledAt <= new Date())) {
+        throw new NexusError('SCHEDULE_REQUIRED', 'Choose a future launch time before scheduling.', 422);
+      }
       const data: Prisma.CampaignUpdateInput = { status: target };
       if (target === 'RUNNING' && !existing.startedAt) data.startedAt = new Date();
       if (target === 'COMPLETED') data.completedAt = new Date();
@@ -177,11 +180,15 @@ export function createCampaignsService(prisma: CampaignPrisma, producer: NexusPr
 
     // Persist one delivery intent per address in the same transaction as the
     // state change. Retrying launch cannot generate a second send for a member.
-    async send(tenantId: string, id: string) {
+    async send(tenantId: string, id: string, dueAt?: Date) {
       return prisma.$transaction(async tx => {
         await tx.$queryRaw`SELECT id FROM "Campaign" WHERE id=${id} AND "tenantId"=${tenantId} FOR UPDATE`;
         const existing = await tx.campaign.findFirst({ where: { tenantId, id, deletedAt: null } });
         if (!existing) return { error: 'NOT_FOUND' as const };
+        // Recheck inside the launch lock in case a user paused or moved the schedule.
+        if (dueAt && (existing.status !== 'SCHEDULED' || !existing.scheduledAt || existing.scheduledAt > dueAt)) {
+          return { error: 'INVALID_TRANSITION' as const, from: existing.status, to: 'RUNNING' as const };
+        }
         const from = existing.status;
         if (from !== 'RUNNING' && !TRANSITIONS[from].includes('RUNNING')) {
           return { error: 'INVALID_TRANSITION' as const, from, to: 'RUNNING' as const };

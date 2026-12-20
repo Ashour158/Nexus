@@ -589,6 +589,14 @@ enum SubscriptionStatus {
 }
 
 model Invoice {
+  issuedAt       DateTime?
+  sentAt         DateTime?
+  voidedAt       DateTime?
+  overdueAt      DateTime?
+  clearedAt      DateTime?
+  submissionRef  String?
+  submissionState String?
+  @@index([tenantId, status, dueDate])
   withholdingAmount Decimal @default(0) @db.Decimal(18,2)
   pendingChequeAmount Decimal @default(0) @db.Decimal(18,2)
   withholdingRuleId String?
@@ -647,6 +655,8 @@ model Invoice {
 }
 
 model ZatcaSubmission {
+  legalEntityId String?
+  documentSnapshot Json?
   id              String   @id @default(cuid())
   tenantId        String
   invoiceId       String   @unique

@@ -1,3 +1,4 @@
+import { checkDocumentCurrency, checkOrderAmounts } from '../lib/settlement-engine.js';
 import { withCreditGate } from './credit-gate.js';
 import { processOrderMilestones } from '../services/payment-schedules.service.js';
 import { createHash } from 'node:crypto';
@@ -1087,7 +1088,8 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (!latestRevision || latestRevision.version !== quote.version) {
         throw new BusinessRuleError('Quote revision is stale, superseded, or missing');
       }
-      const expiry = quote.expiresAt ?? quote.validUntil;
+      const expiry = [quote.expiresAt, quote.validUntil].filter((date): date is Date => !!date)
+        .sort((a, b) => a.getTime() - b.getTime())[0];
       const force = command.payload?.force === true;
       const systemOrAdminAuthority = command.actorId === 'system'
         || hasText(command.payload?.systemAuthority)
@@ -2054,7 +2056,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         }) as Awaited<ReturnType<typeof prisma.quote.findFirst>>;
         if (!quote) throw new NotFoundError('Quote', id);
         const updated = await prisma.quote.update({
-          where: { id: quote.id },
+          where: { id: quote.id, tenantId: actor(ctx).tenantId, version: quote.version, status: quote.status },
           data: {
             status: 'EXPIRED',
             // Archive-on-terminal: expired quotes leave the hot list.
@@ -2120,11 +2122,15 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       const skipped: Array<{ quoteId: string; reason: string }> = [];
       for (const quote of candidates) {
         try {
-          const result = await this.expireQuote(ctx, quote.id, {
-            idempotencyKey: `quote-expire:${quote.id}:${expiryBucket(ctx.now)}`,
-            correlationId: ctx.audit.correlationId ?? ctx.audit.requestId,
-            source: 'quote-expiry-job',
-            reason: 'validity expired',
+          // Keep status, revision, transition ledger and event in one commit.
+          const result = await prisma.$transaction(async tx => {
+            const commands = createCommercialRecordsUseCase({ ...deps, prisma: tx as FinancePrisma });
+            return commands.expireQuote(ctx, quote.id, {
+              idempotencyKey: 'quote-expire:' + quote.id + ':' + quote.version,
+              correlationId: ctx.audit.correlationId ?? ctx.audit.requestId,
+              source: 'quote-expiry-job',
+              reason: 'validity expired',
+            });
           }) as Record<string, unknown>;
           results.push({ quoteId: quote.id, transitionLedgerId: result.transitionLedgerId as string | undefined });
         } catch (error) {
@@ -2707,6 +2713,11 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (sourceType !== 'MANUAL') {
         throw new BusinessRuleError('Manual order creation requires sourceType=MANUAL');
       }
+      checkDocumentCurrency(data.currency);
+      checkOrderAmounts(data);
+      if (!['DRAFT', 'PENDING_APPROVAL', 'CONFIRMED'].includes(data.status)) {
+        throw new BusinessRuleError('New orders cannot start fulfilled, closed or cancelled.');
+      }
       // BL-04: allocate the order number and insert atomically (race-free/gapless).
       const order = await withCreditGate(prisma, {
         tenantId, accountId: data.accountId, actorId: actor(ctx).userId,
@@ -2795,6 +2806,14 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         );
       }
 
+      if (wantsAmountEdit || data.status === 'CONFIRMED') {
+        checkDocumentCurrency(order.currency);
+        checkOrderAmounts({ ...order, ...data });
+      }
+      if (data.customFields && ['legalEntityId', 'category', 'taxClassification'].some(key =>
+        key in data.customFields! && data.customFields![key] !== customFieldsOf(order.customFields)[key])) {
+        throw new BusinessRuleError('Order issuer and tax scope are fixed.');
+      }
       const update: Prisma.SalesOrderUpdateInput = {};
       if (data.name !== undefined) update.name = data.name;
       if (data.expectedFulfillmentAt !== undefined) {
@@ -2875,8 +2894,14 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (!hasText(reason)) {
         throw new BusinessRuleError('Order cancellation requires a reason');
       }
-      const updated = await prisma.salesOrder.update({
-        where: { id: order.id },
+      const updated = await prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${order.id} FOR UPDATE`;
+        if (await tx.invoice.findFirst({ where: { tenantId, orderId: order.id, status: { not: 'VOID' } } }) ||
+            await tx.orderFulfillment.findFirst({ where: { tenantId, orderId: order.id, status: { not: 'CANCELLED' } } })) {
+          throw new BusinessRuleError('Reconcile active invoices and deliveries before cancelling this order.');
+        }
+        return tx.salesOrder.update({
+        where: { id: order.id, tenantId, status: current, updatedAt: order.updatedAt },
         data: {
           status: 'CANCELLED',
           cancelledAt: ctx.now,
@@ -2886,6 +2911,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             cancelledById: actor(ctx).userId,
           } as Prisma.InputJsonValue,
         },
+        });
       });
       await emitCommercialEvent(ctx, {
         type: 'order.cancelled',
@@ -2922,6 +2948,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         payload: { now: ctx.now },
       }) as Awaited<ReturnType<typeof prisma.quote.findFirst>>;
       if (!quote) throw new NotFoundError('Quote', quoteId);
+      checkDocumentCurrency(quote.currency);
       const pendingSignature = await prisma.quoteESignEnvelope.findFirst({
         where: { tenantId, quoteId: quote.id, status: { in: ['SENT', 'VIEWED'] } },
       });

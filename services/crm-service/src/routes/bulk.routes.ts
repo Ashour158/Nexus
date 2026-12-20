@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { NexusProducer } from '@nexus/kafka';
-import { PERMISSIONS, requirePermission, checkPermission } from '@nexus/service-utils';
+import { PERMISSIONS, checkPermission } from '@nexus/service-utils';
 import { DomainError, type EngineContext } from '@nexus/domain-core';
 import { z } from 'zod';
 import type { CrmPrisma } from '../prisma.js';
@@ -34,16 +34,16 @@ const BulkDeleteSchema = z.object({
 const BulkTagSchema = z.object({
   entityType: EntityTypeSchema,
   ids: z.array(z.string().min(1)).min(1).max(500),
-  addTags: z.array(z.string().min(1)).optional().default([]),
-  removeTags: z.array(z.string().min(1)).optional().default([]),
+  addTags: z.array(z.string().trim().min(1).max(100)).max(50).optional().default([]),
+  removeTags: z.array(z.string().trim().min(1).max(100)).max(50).optional().default([]),
 });
 
 const BulkReassignSchema = z.object({
   entityType: z.enum(['contact', 'deal', 'lead', 'account', 'all']),
-  ids: z.array(z.string().min(1)).max(1000).optional(),
+  ids: z.array(z.string().min(1)).min(1).max(1000).optional(),
   toUserId: z.string().min(1),
   fromUserId: z.string().min(1).optional(),
-});
+}).refine(value => Boolean(value.ids) !== Boolean(value.fromUserId), 'Provide either ids or fromUserId.');
 
 export async function registerBulkRoutes(
   app: FastifyInstance,
@@ -105,10 +105,10 @@ export async function registerBulkRoutes(
 
   await app.register(async (r) => {
     r.addHook('preHandler', async (req, reply) => {
-      if (!(req as any).user) return reply.code(401).send({ success: false, error: 'Unauthorized' });
+      if (!(req as any).user?.tenantId || !(req as any).user?.sub) return reply.code(401).send({ success: false, error: 'Unauthorized' });
     });
 
-    r.post('/bulk/update', { preHandler: requirePermission(PERMISSIONS.DEALS.UPDATE) }, async (req, reply) => {
+    r.post('/bulk/update', async (req, reply) => {
       const jwt = (req as any).user as { tenantId: string; sub: string; permissions: string[] };
       const parse = BulkUpdateSchema.safeParse(req.body);
       if (!parse.success) {
@@ -122,14 +122,14 @@ export async function registerBulkRoutes(
       }
 
       try {
-        const result = await bulkUseCase.bulkUpdate(engineContextFromJwt(req, jwt), { entityType, ids, updates });
+        const result = await bulkUseCase.bulkUpdate(engineContextFromJwt(req, jwt), { authorization: req.headers.authorization, entityType, ids, updates });
         return reply.send({ success: true, data: result });
       } catch (error) {
         return sendDomainError(reply, error, req.id);
       }
     });
 
-    r.post('/bulk/delete', { preHandler: requirePermission(PERMISSIONS.DEALS.DELETE) }, async (req, reply) => {
+    r.post('/bulk/delete', async (req, reply) => {
       const jwt = (req as any).user as { tenantId: string; sub: string; roles: string[]; permissions: string[] };
       const parse = BulkDeleteSchema.safeParse(req.body);
       if (!parse.success) {
@@ -141,14 +141,14 @@ export async function registerBulkRoutes(
         return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: `Permission required: ${requiredPerm}`, requestId: req.id } });
       }
       try {
-        const result = await bulkUseCase.bulkDelete(engineContextFromJwt(req, jwt), { entityType, ids, hard });
+        const result = await bulkUseCase.bulkDelete(engineContextFromJwt(req, jwt), { authorization: req.headers.authorization, entityType, ids, hard });
         return reply.send({ success: true, data: result });
       } catch (error) {
         return sendDomainError(reply, error, req.id);
       }
     });
 
-    r.post('/bulk/tag', { preHandler: requirePermission(PERMISSIONS.DEALS.UPDATE) }, async (req, reply) => {
+    r.post('/bulk/tag', async (req, reply) => {
       const jwt = (req as any).user as { tenantId: string; sub: string; permissions: string[] };
       const parse = BulkTagSchema.safeParse(req.body);
       if (!parse.success) {
@@ -162,14 +162,14 @@ export async function registerBulkRoutes(
       }
 
       try {
-        const result = await bulkUseCase.bulkTag(engineContextFromJwt(req, jwt), { entityType, ids, addTags, removeTags });
+        const result = await bulkUseCase.bulkTag(engineContextFromJwt(req, jwt), { authorization: req.headers.authorization, entityType, ids, addTags, removeTags });
         return reply.send({ success: true, data: result });
       } catch (error) {
         return sendDomainError(reply, error, req.id);
       }
     });
 
-    r.post('/bulk/reassign', { preHandler: requirePermission(PERMISSIONS.DEALS.UPDATE) }, async (req, reply) => {
+    r.post('/bulk/reassign', async (req, reply) => {
       const jwt = (req as any).user as { tenantId: string; roles: string[]; sub: string; permissions: string[] };
       const parse = BulkReassignSchema.safeParse(req.body);
       if (!parse.success) {
@@ -186,7 +186,7 @@ export async function registerBulkRoutes(
       }
 
       try {
-        const results = await bulkUseCase.bulkReassign(engineContextFromJwt(req, jwt), { entityType, ids, toUserId, fromUserId });
+        const results = await bulkUseCase.bulkReassign(engineContextFromJwt(req, jwt), { authorization: req.headers.authorization, entityType, ids, toUserId, fromUserId });
         return reply.send({ success: true, data: results });
       } catch (error) {
         return sendDomainError(reply, error, req.id);

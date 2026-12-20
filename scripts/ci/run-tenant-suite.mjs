@@ -34,19 +34,22 @@ if (base === 'REPORTING') {
 }
 
 // The HTTP suites return early on authenticated cases without a token. Sign
-// a role-limited principal using the same test secret as the local server.
+// a test principal using the same test secret as the local server.
 function token() {
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   const claims = {
     sub: 'suite-user', tenantId: 'suite-tenant', email: 'suite@example.test',
-    roles: ['USER'], permissions: base === 'FINANCE' ? ['invoices:read', 'invoices:update'] : [],
+    roles: ['USER'],
+    // A short-lived full-access fixture exercises success paths. Separate tests
+    // assert the rejection of unauthenticated and restricted requests.
+    permissions: base === 'FINANCE' ? ['invoices:read', 'invoices:update'] : ['*'],
     exp: Math.floor(Date.now() / 1000) + 1200,
   };
   const data = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode(claims);
   return data + '.' + createHmac('sha256', env.JWT_SECRET).update(data).digest('base64url');
 }
 
-const http = ['PORTAL', 'CHATBOT', 'INCENTIVE', 'KNOWLEDGE', 'CADENCE', 'COMM', 'TERRITORY', 'PLANNING', 'FINANCE'];
+const http = ['DATA', 'NOTIFICATION', 'PORTAL', 'CHATBOT', 'INCENTIVE', 'KNOWLEDGE', 'CADENCE', 'COMM', 'TERRITORY', 'PLANNING', 'FINANCE'];
 let server;
 try {
   if (http.includes(base)) {
@@ -80,6 +83,8 @@ try {
     '--pool=forks', '--maxWorkers=2', '--hookTimeout=30000',
     '--reporter=json', '--outputFile=' + resolve(output)];
   if (['AUTH', 'CRM', 'REPORTING', 'FINANCE', 'STORAGE'].includes(base)) args.push('--no-file-parallelism');
+  // The cross-service guided import is mandatory in the CRM leg below.
+  if (base === 'DATA') args.push('--exclude', 'tests/csv-crm.integration.test.ts');
   if (base === 'REPORTING') args.push('--testTimeout=600000');
   const tests = spawn(process.execPath, args, { cwd, stdio: 'inherit', env });
   const [status] = await once(tests, 'exit');

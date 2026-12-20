@@ -13,6 +13,7 @@ interface OwnerLookup {
 }
 
 interface NotificationRequestDeps {
+  schedule?: (tenantId: string, message: unknown) => Promise<void>;
   inApp: InAppChannel;
   email: EmailChannel;
   prefs: PreferencesService;
@@ -77,6 +78,11 @@ export async function startNotificationRequestConsumer(
     payload?: unknown;
   }) => {
     const payload = (event.payload ?? {}) as NotificationRequestedPayload;
+    if (payload.channel === 'reminder') {
+      if (!deps.schedule) throw new Error('Reminder scheduler is unavailable');
+      await deps.schedule(event.tenantId, payload);
+      return;
+    }
     const recipientId = firstString(payload.recipientId, payload.userId);
     const explicitTo = firstString(payload.to);
     if (!recipientId && !explicitTo) {

@@ -15,11 +15,11 @@ type AnyBody = Record<string, unknown> & {
 function authHeaders(authToken: string | undefined): Record<string, string> {
   // Export runs on behalf of the requesting user against each source service's
   // end-user-gated list routes, so forward the caller's JWT (they hold
-  // <module>:read). Fall back to the service token only if no caller auth given.
+  // <module>:read). Never substitute a service credential.
   if (authToken && authToken.trim()) {
     return { Authorization: authToken.startsWith('Bearer ') ? authToken : `Bearer ${authToken}` };
   }
-  return { Authorization: `Bearer ${process.env.INTERNAL_SERVICE_TOKEN ?? ''}` };
+  throw new Error('An authenticated user is required for export.');
 }
 
 // ── Module → source-service routing ────────────────────────────────────────
@@ -46,7 +46,7 @@ const MODULE_ROUTES: Record<string, ModuleRoute> = {
   accounts: { baseUrl: crmUrl, path: 'accounts', service: 'crm-service' },
   deals: { baseUrl: crmUrl, path: 'deals', service: 'crm-service' },
   activities: { baseUrl: crmUrl, path: 'activities', service: 'crm-service' },
-  tasks: { baseUrl: crmUrl, path: 'tasks', service: 'crm-service' },
+  tasks: { baseUrl: crmUrl, path: 'activities', service: 'crm-service' },
   notes: { baseUrl: crmUrl, path: 'notes', service: 'crm-service' },
   // Finance service (3002)
   quotes: { baseUrl: financeUrl, path: 'quotes', service: 'finance-service' },
@@ -61,6 +61,18 @@ const MODULE_ROUTES: Record<string, ModuleRoute> = {
   campaigns: { baseUrl: campaignUrl, path: 'campaigns', service: 'campaign-service' },
   // Knowledge service (3023) — list lives under /knowledge/articles
   knowledge: { baseUrl: knowledgeUrl, path: 'knowledge/articles', service: 'knowledge-service' },
+};
+
+// The normal list route applies row sharing and field masks. Keep its masks
+// intact and exclude nested records, internal metadata and custom fields.
+const CRM_COLUMNS: Record<string, string[]> = {
+  tasks: ['id', 'subject', 'status', 'priority', 'ownerId', 'dueDate', 'completedAt', 'createdAt', 'updatedAt'],
+  activities: ['id', 'type', 'subject', 'status', 'priority', 'ownerId', 'dueDate', 'completedAt', 'createdAt', 'updatedAt'],
+  tickets: ['id', 'number', 'subject', 'status', 'priority', 'assigneeId', 'createdAt', 'updatedAt'],
+  leads: ['id', 'code', 'firstName', 'lastName', 'email', 'phone', 'company', 'jobTitle', 'status', 'source', 'rating', 'ownerId', 'createdAt', 'updatedAt'],
+  contacts: ['id', 'firstName', 'lastName', 'email', 'phone', 'accountId', 'ownerId', 'createdAt', 'updatedAt'],
+  accounts: ['id', 'name', 'industry', 'phone', 'website', 'ownerId', 'createdAt', 'updatedAt'],
+  deals: ['id', 'name', 'accountId', 'ownerId', 'pipelineId', 'stageId', 'amount', 'currency', 'probability', 'status', 'expectedCloseDate', 'createdAt', 'updatedAt'],
 };
 
 function resolveRoute(module: string): ModuleRoute {
@@ -95,7 +107,7 @@ export interface ScheduledExportSupport {
 /** Whether a scheduled (no-user) export of this module can read anything at all. */
 export function scheduledExportSupport(module: string): ScheduledExportSupport {
   const route = resolveRoute(module);
-  if (SCHEDULED_EXPORT_SOURCES[module]) return { supported: true, service: route.service };
+  if (Object.hasOwn(SCHEDULED_EXPORT_SOURCES, module)) return { supported: true, service: route.service };
   return {
     supported: false,
     service: route.service,
@@ -174,7 +186,9 @@ async function fetchAllRows(
   authToken: string | undefined
 ): Promise<Record<string, unknown>[]> {
   const route = resolveRoute(module);
-  const base = route.baseUrl();
+  if (!Object.hasOwn(MODULE_ROUTES, module)) throw new Error('Unsupported export module.');
+  const base = route.baseUrl().replace(/\/+$/, '').replace(/\/api\/v1$/, '');
+  const deadline = Date.now() + 60_000;
   // List endpoints commonly cap `limit` (crm: >100 → 422), so page at 100.
   const pageSize = 100;
   const maxPages = 1000; // safety cap → ≤100k rows, prevents runaway loops
@@ -183,6 +197,7 @@ async function fetchAllRows(
   const rows: Record<string, unknown>[] = [];
 
   while (hasMore && page <= maxPages) {
+    if (Date.now() > deadline) throw new Error('Export timed out. Narrow your filters.');
     const params = new URLSearchParams();
     params.set('page', String(page));
     params.set('limit', String(pageSize));
@@ -190,11 +205,13 @@ async function fetchAllRows(
       // Skip empty / sentinel filters — an empty string or 'ALL' forwarded to
       // a source service's `.enum().optional()` query schema would 422.
       if (v === undefined || v === null || v === '' || v === 'ALL') continue;
+      if (['page', 'limit', 'view', 'includeDeleted', 'tenantId'].includes(k)) continue;
       params.set(k, String(v));
     }
 
+    if (module === 'tasks') params.set('type', 'TASK');
     const res = await fetch(`${base}/api/v1/${route.path}?${params.toString()}`, {
-      headers: authHeaders(authToken),
+      headers: authHeaders(authToken), redirect: 'error', signal: AbortSignal.timeout(15_000),
     });
     if (!res.ok) {
       throw new Error(`Export fetch failed for module ${module} (status ${res.status})`);
@@ -213,20 +230,70 @@ async function fetchAllRows(
     const meta = pageMeta(body);
     if (typeof meta.hasNextPage === 'boolean') {
       hasMore = meta.hasNextPage;
-    } else if (typeof meta.totalPages === 'number' && typeof meta.page === 'number') {
-      hasMore = meta.page < meta.totalPages;
+    } else if (typeof meta.totalPages === 'number') {
+      hasMore = page < meta.totalPages;
     } else if (typeof meta.total === 'number') {
       const limit = typeof meta.limit === 'number' ? meta.limit : pageSize;
       hasMore = page * limit < meta.total;
     } else {
       hasMore = false; // unpaginated endpoint returned the full array
     }
-    // Guard: if the endpoint ignored paging and returned < a full page, stop.
-    if (pageRows.length < pageSize) hasMore = false;
     page += 1;
   }
 
+  if (hasMore) throw new Error('Too many records. Narrow your filters.');
   return rows;
+}
+
+// Read only fields that still exist on the active module, with the caller's
+// settings and data permissions. Never enumerate the stored JSON keys.
+async function customRecords(tenantId: string, moduleId: unknown, token?: string) {
+  if (typeof moduleId !== 'string' || !/^c[a-z0-9]{8,63}$/.test(moduleId)) throw new Error('Invalid module ID.');
+  const base = (process.env.METADATA_SERVICE_URL ?? 'http://localhost:3004').replace(/\/+$/, '').replace(/\/api\/v1$/, '');
+  const get = async (suffix: string) => {
+    const response = await fetch(base + '/api/v1/custom-modules/' + moduleId + suffix, {
+      headers: authHeaders(token), redirect: 'error', signal: AbortSignal.timeout(10_000),
+    });
+    const body = await response.json();
+    if (!response.ok || body?.success !== true) throw new Error('Custom module unavailable.');
+    return body;
+  };
+  const { data: mod } = await get('');
+  if (!mod?.isActive || mod.id !== moduleId || mod.tenantId !== tenantId) throw new Error('Module unavailable.');
+  const { data: fields } = await get('/fields');
+  if (!Array.isArray(fields) || fields.length > 60 || fields.some(field =>
+    field.tenantId !== tenantId || field.moduleId !== moduleId || !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(field.apiName))) {
+    throw new Error('Invalid module fields.');
+  }
+  const names: string[] = fields.filter(field => ['TEXT', 'NUMBER', 'BOOLEAN', 'DATE', 'DATETIME', 'PICKLIST'].includes(field.type))
+    .map(field => field.apiName);
+  const rows: Record<string, unknown>[] = [];
+  const seen = new Set<string>();
+  const deadline = Date.now() + 45_000;
+  for (let page = 1; ; page++) {
+    if (page > 50 || Date.now() > deadline) throw new Error('Custom exports are limited to 5,000 records.');
+    const { data, pagination } = await get('/records?pageSize=100&page=' + page);
+    if (!Array.isArray(data) || !Number.isInteger(pagination?.totalPages) || pagination.page !== page) {
+      throw new Error('Custom records unavailable.');
+    }
+    for (const row of data) {
+      if (row.tenantId !== tenantId || row.moduleId !== moduleId || !row.id || seen.has(row.id)) {
+        throw new Error('Custom records changed or unavailable.');
+      }
+      seen.add(row.id);
+      const record: Record<string, unknown> = { id: row.id, updatedAt: row.updatedAt };
+      for (const name of names) {
+        const value = row.data?.[name];
+        record['field.' + name] = ['string', 'number', 'boolean'].includes(typeof value) ? value : null;
+      }
+      rows.push(record);
+    }
+    if (page >= pagination.totalPages) {
+      if (pagination.total !== rows.length) throw new Error('Custom records changed during export.');
+      break;
+    }
+  }
+  return { rows, columns: ['id', 'updatedAt', ...names.map(name => 'field.' + name)] };
 }
 
 export function createExportService(_prisma: DataPrisma) {
@@ -249,14 +316,23 @@ export function createExportService(_prisma: DataPrisma) {
      * the payload plus a row count so scheduled runs can record it.
      */
     async exportData(
-      _tenantId: string,
+      tenantId: string,
       module: string,
       filters: Record<string, unknown> | undefined,
       columns: string[] | undefined,
       format: ExportFormat,
       authToken?: string
     ): Promise<ExportResult> {
-      const rows = await fetchAllRows(module, filters, authToken);
+      const custom = module === 'custom-records' ? await customRecords(tenantId, filters?.moduleId, authToken) : undefined;
+      const allowed = custom?.columns ?? (Object.hasOwn(CRM_COLUMNS, module) ? CRM_COLUMNS[module] : undefined);
+      if (allowed) {
+        if (columns?.some(column => !allowed.includes(column))) throw new Error('Unsupported export field.');
+        if (!columns?.length) columns = allowed;
+      }
+      const rows = custom?.rows ?? await fetchAllRows(module, filters, authToken);
+      if (rows.some(row => row.tenantId != null && row.tenantId !== tenantId)) {
+        throw new Error('Workspace mismatch during export.');
+      }
 
       if (format === 'json') {
         const projected =

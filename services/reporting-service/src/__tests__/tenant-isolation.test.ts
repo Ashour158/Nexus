@@ -21,7 +21,8 @@
  * route tests, and named as a gap in the branch description.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createTenantScopedClient, provisionTenantTable, runInTenantScope } from '@nexus/service-utils';
+import { createService, createTenantScopedClient, provisionTenantTable, requestTenantScopeHook, runInTenantScope } from '@nexus/service-utils';
+import { registerBiRoutes } from '../routes/bi.routes.js';
 import { PrismaClient } from '../../../../node_modules/.prisma/reporting-client/index.js';
 
 const OWNER_URL = process.env.NEXUS_TEST_ISOLATION_DATABASE_URL ?? '';
@@ -102,3 +103,41 @@ describeWithDb('reporting-service: savedReport is bound to the tenant in scope',
     await expect(scoped.savedReport.findMany({})).rejects.toThrow();
   });
 });
+
+it.skipIf(!APP_URL || new URL(APP_URL).username !== 'nexus_app')(
+  'BI routes bind a JWT tenant and refuse foreign reads, exports and writes', async () => {
+    const database = new PrismaClient({ datasources: { db: { url: APP_URL } } });
+    const client = createTenantScopedClient(database);
+    const api = await createService({
+      name: 'reporting-service', port: 0, jwtSecret: 'isolated-db-test-key-that-is-long-enough',
+      corsOrigins: ['http://localhost:3000'],
+    });
+    api.addHook('preHandler', requestTenantScopeHook());
+    await registerBiRoutes(api, client);
+    const asTenant = (tenantId: string) => ({
+      authorization: 'Bearer ' + (api as any).jwt.sign({ tenantId, sub: 'owner', roles: ['ADMIN'], permissions: ['*'] }),
+    });
+    const base = '/api/v1/bi/reports';
+    try {
+      const created = await api.inject({ method: 'POST', url: base, headers: asTenant(TENANT_A), payload: {
+        name: 'Open pipeline', isShared: true,
+        spec: { dataset: 'deals', perRecord: true, dimensions: [{ field: 'stage_id' }] },
+      } });
+      expect(created.statusCode, created.body).toBe(201);
+      const url = base + '/' + created.json().data.id;
+      const read = await api.inject({ method: 'GET', url, headers: asTenant(TENANT_A) });
+      expect(read.json().data.spec.perRecord).toBe(true);
+      for (const suffix of ['', '/export', '/schedules']) {
+        expect((await api.inject({ method: 'GET', url: url + suffix, headers: asTenant(TENANT_B) })).statusCode).toBe(404);
+      }
+      expect((await api.inject({ method: 'PATCH', url, headers: asTenant(TENANT_B), payload: { name: 'other' } })).statusCode).toBe(404);
+      expect((await api.inject({ method: 'DELETE', url, headers: asTenant(TENANT_B) })).statusCode).toBe(404);
+    } finally {
+      await runInTenantScope({ tenantId: TENANT_A }, () => client.biSavedReport.deleteMany({
+        where: { tenantId: TENANT_A, ownerId: 'owner', name: 'Open pipeline' },
+      }));
+      await api.close();
+      await database.$disconnect();
+    }
+  }
+);

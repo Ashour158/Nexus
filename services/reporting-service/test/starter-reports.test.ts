@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest';
+import { STARTER_TEMPLATES } from '../../../apps/web/src/app/(dashboard)/analytics/reports/builder/starters.js';
+import { compileDrillDown, compileReportSpec } from '../../analytics-service/src/services/query.compiler.js';
+import { validateReportSpec } from '../src/lib/report-spec.js';
+
+describe('Report Studio starter contracts', () => {
+  it('covers the six business datasets', () => {
+    expect(STARTER_TEMPLATES.map((s) => s.dataset)).toEqual([
+      'deals', 'invoices', 'quotes', 'leads', 'tickets', 'commissions',
+    ]);
+  });
+
+  it.each(STARTER_TEMPLATES)('persists and compiles $dataset at record grain', (template) => {
+    const saved = validateReportSpec({
+      ...template,
+      measures: template.measures.map(({ field, agg, alias }) => ({ field, agg, alias })),
+    });
+    expect(saved.errors).toEqual([]);
+    expect(saved.spec?.perRecord).toBe(true);
+    const key = template.measures.find((m) => m.agg === 'count')!.field;
+    for (const compile of [compileReportSpec, compileDrillDown]) {
+      const { sql, params } = compile(saved.spec, 'first-tenant');
+      expect(params).toMatchObject({ tenantId: 'first-tenant' });
+      expect(sql).toContain(`WHERE e.tenant_id = {tenantId:String} AND e.${key} != ''`);
+      expect(sql).toContain(`GROUP BY e.tenant_id, e.${key}`);
+      expect(sql).not.toContain('first-tenant');
+      expect(sql).toContain('tuple(e.occurred_at,');
+      expect(sql).not.toContain('event_id');
+      if (template.measures.some(m => m.agg === 'sum')) {
+        expect(sql).toContain('argMaxIf(e.base_amount,');
+        expect(sql).toContain('argMaxIf(e.base_currency,');
+      }
+      expect(compile(saved.spec, 'second-tenant').params.tenantId).toBe('second-tenant');
+      switch (template.dataset) {
+        case 'deals':
+          expect(sql).toContain("e.event_type IN ('deal.created', 'deal.updated')) AS amount");
+          expect(sql).toContain("e.event_type != ''");
+          expect(sql).toContain("'deal.won', 'deal.lost')) IN ('deal.created', 'deal.reopened')");
+          expect(sql).toContain('argMaxIf(e.stage_id');
+          break;
+        case 'invoices':
+          expect(sql).toContain("e.event_type = 'invoice.sent') AS total");
+          expect(sql).toContain("e.event_type = 'invoice.created') AS currency");
+          expect(sql).not.toContain('invoice.paid');
+          break;
+        case 'tickets':
+          expect(sql).toContain("e.priority != '') AS priority");
+          break;
+        case 'leads':
+          expect(sql).toContain('argMinIf(e.source');
+          break;
+        case 'quotes':
+          expect(sql).toContain('argMaxIf(e.event_type');
+          break;
+        case 'commissions':
+          expect(sql).toContain("e.event_type = 'commission.calculated') AS amount");
+          break;
+      }
+    }
+  });
+
+  it('applies filters after selecting a record and keeps event reports unchanged', () => {
+    const base = { dataset: 'tickets', dimensions: [{ field: 'priority' }],
+      filters: [{ field: 'priority', op: 'eq', value: 'HIGH' }] };
+    const { sql } = compileReportSpec({ ...base, perRecord: true }, 'tenant');
+    expect(sql.indexOf('priority = {')).toBeGreaterThan(sql.indexOf('GROUP BY e.tenant_id, e.ticket_id'));
+    expect(compileReportSpec(base, 'tenant').sql).not.toContain('argMaxIf');
+    expect(validateReportSpec({ ...base, perRecord: 'true' }).valid).toBe(false);
+  });
+});

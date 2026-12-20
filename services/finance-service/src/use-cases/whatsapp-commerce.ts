@@ -1,3 +1,4 @@
+import { externalProvidersEnabled } from '../lib/external-providers.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { EngineContext } from '@nexus/domain-core';
@@ -84,6 +85,7 @@ export async function commerceStep(
   prisma: FinancePrisma, commercial: Commercial, billing: Billing, context: EngineContext,
   quoteId: string, step: 'approve' | 'clear' | 'link', input: Approval,
 ) {
+  if (!externalProvidersEnabled()) throw new NexusError('PROVIDER_DISABLED', 'External checkout is disabled.', 503);
   const tenantId = context.audit.actor.tenantId;
   const { quote, recipientPhone, quoteHash } = await load(prisma, tenantId, quoteId);
   check(input.otpVerified && recipientPhone === input.senderE164 && quoteHash === input.quoteHash,

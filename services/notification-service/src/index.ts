@@ -1,3 +1,5 @@
+import { acceptSchedule, startReminderWorker } from './services/reminder-schedule.js';
+import { externalProvidersEnabled } from '@nexus/service-utils';
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
 import rateLimit from '@fastify/rate-limit';
@@ -29,7 +31,7 @@ import { startNotificationRequestConsumer } from './consumers/notification-reque
 import { registerNotificationsRoutes } from './routes/notifications.routes.js';
 import { registerPreferencesRoutes } from './routes/preferences.routes.js';
 import { createPreferencesService } from './services/preferences.service.js';
-import { createRemindersService } from './services/reminders.service.js';
+import { createRemindersService, resolveReminderChannels } from './services/reminders.service.js';
 import { registerRemindersRoutes } from './routes/reminders.routes.js';
 import { registerWhatsAppWebhookRoutes } from './routes/whatsapp-webhook.routes.js';
 import { registerGraphQL } from './graphql/index.js';
@@ -56,6 +58,7 @@ if (!jwtSecret || jwtSecret.length < 32) {
   );
 }
 
+const providersEnabled = externalProvidersEnabled();
 const app = await createService({
   name: 'notification-service',
   port,
@@ -114,15 +117,23 @@ registerHealthRoutes(app, 'notification-service', [
 
 app.setErrorHandler(globalErrorHandler);
 
-const email = createEmailChannel(app.log);
+const email: ReturnType<typeof createEmailChannel> = providersEnabled
+  ? createEmailChannel(app.log)
+  : { isConfigured: () => false, send: async () => {} };
 // SMS + push channels are fully env-gated. With no provider config they are
 // guarded no-ops (see sms.channel.ts / push.channel.ts) and never throw, so
 // existing email + in-app behaviour is unchanged.
-const sms = createSmsChannel(app.log);
-const push = createPushChannel(app.log);
+const sms: ReturnType<typeof createSmsChannel> = providersEnabled
+  ? createSmsChannel(app.log)
+  : { isConfigured: () => false, send: async () => {} };
+const push: ReturnType<typeof createPushChannel> = providersEnabled
+  ? createPushChannel(app.log)
+  : { isConfigured: () => false, send: async () => {} };
 // WhatsApp channel — env-gated (Twilio WhatsApp or WhatsApp Cloud API). A
 // guarded no-op when unconfigured; never throws.
-const whatsapp = createWhatsAppChannel(app.log);
+const whatsapp: ReturnType<typeof createWhatsAppChannel> = providersEnabled
+  ? createWhatsAppChannel(app.log)
+  : { isConfigured: () => false, send: async () => {} };
 
 // NOT-04: each channel factory already logs a WARN on startup when its provider
 // creds are missing (see the *.channel.ts files). Additionally surface a
@@ -154,6 +165,16 @@ const inApp = createInAppChannel(prisma, kafkaProducer);
 // Per-user notification preferences (NOT-11). Enforcement in the consumers is
 // fail-open — a preference-lookup error never drops a notification.
 const prefs = createPreferencesService(prisma);
+const reminders = createRemindersService(prisma);
+async function stagnantEnabled(tenantId: string, userId: string) {
+  const policy = await reminders.getPolicy(tenantId, 'DEAL_STAGNANT');
+  if (!policy?.enabled) return false;
+  const overrides = await reminders.getCategoryPreferences(tenantId, userId);
+  return resolveReminderChannels({
+    policy, userGlobalPrefs: await prefs.getEffectivePreferences(tenantId, userId),
+    userCategoryOverrides: overrides.DEAL_STAGNANT,
+  }).includes('IN_APP');
+}
 
 /**
  * Resolves an owner's contact info from the auth-service. Best-effort; any
@@ -203,7 +224,7 @@ async function lookupOwner(
 // the HTTP surface still works for reading / marking-read.
 let leadConsumer: Awaited<ReturnType<typeof startLeadConsumer>> | undefined;
 try {
-  await startDealConsumer({ inApp, email, sms, push, whatsapp, prefs, lookupOwner, log: app.log });
+  await startDealConsumer({ stagnantEnabled, inApp, email, sms, push, whatsapp, prefs, lookupOwner, log: app.log });
   await startActivityConsumer({ inApp, log: app.log });
   await startQuoteConsumer({ inApp, email, sms, push, whatsapp, prefs, log: app.log });
   await startNoteConsumer({ inApp, log: app.log });
@@ -216,7 +237,7 @@ try {
   await startBlueprintConsumer({ inApp, log: app.log });
   // Generic notification requests from other services (workflow automation
   // NOTIFY/EMAIL, finance auto-quote send_notification) → real in-app + email.
-  await startNotificationRequestConsumer({ inApp, email, prefs, lookupOwner, log: app.log });
+  await startNotificationRequestConsumer({ schedule: (tenantId, body) => acceptSchedule(prisma, tenantId, body), inApp, email, prefs, lookupOwner, log: app.log });
   leadConsumer = await startLeadConsumer({ inApp, email, sms, push, whatsapp, prefs, lookupOwner, log: app.log });
 } catch (err) {
   app.log.warn({ err }, 'Kafka consumers failed to start; HTTP-only mode');
@@ -234,7 +255,14 @@ app.addHook('onClose', async () => {
 
 await registerGraphQL(app, prisma);
 
-const reminders = createRemindersService(prisma);
+// Automatic reminders use the in-app channel only until external delivery is approved.
+const unavailable = async () => { throw new Error('External reminders are disabled'); };
+const stopReminders = startReminderWorker({
+  db: prisma, policies: reminders, prefs,
+  dispatcher: { inApp, available: () => false, email: { send: unavailable },
+    whatsapp: { send: unavailable }, sms: { send: unavailable } },
+}, prismaHealth, app.log);
+app.addHook('onClose', stopReminders);
 
 await startService(app, port, async (a) => {
   await registerNotificationsRoutes(a, prisma);
@@ -243,6 +271,7 @@ await startService(app, port, async (a) => {
   await registerPreferencesRoutes(a, prefs);
   // Configurable system-wide optional reminders (mail & messaging) + per-event preferences.
   await registerRemindersRoutes(a, reminders, prefs, {
+    available: channel => ({ EMAIL: email, SMS: sms, WHATSAPP: whatsapp, PUSH: push } as Record<string, { isConfigured(): boolean }>)[channel]?.isConfigured() ?? false,
     inApp,
     email: { send: (to, subject, html) => email.send({ to, subject, html }) },
     whatsapp: { send: (to, body) => whatsapp.send({ to, body }) },

@@ -50,16 +50,40 @@ describe('bulk records use-case', () => {
     const result = await useCase.bulkUpdate(ctx, {
       entityType: 'contact',
       ids: ['contact_1', 'contact_2'],
-      updates: { ownerId: 'usr_owner', email: 'blocked@example.com' },
+      updates: { city: 'Cairo' },
     });
 
     expect(result.updated).toBe(2);
     expect(deps.services.contact.update).toHaveBeenCalledTimes(2);
-    expect(deps.services.contact.update).toHaveBeenCalledWith('tenant_test', 'contact_1', { ownerId: 'usr_owner' }, 'usr_test');
+    expect(deps.services.contact.update).toHaveBeenCalledWith('tenant_test', 'contact_1', { city: 'Cairo' }, 'usr_test');
     expect(deps.producer.publish).toHaveBeenCalledWith('nexus.crm.contacts', expect.objectContaining({
       type: 'contact.bulk.updated', tenantId: 'tenant_test', count: 2,
       payload: expect.objectContaining({ ids: ['contact_1', 'contact_2'], count: 2 }),
     }));
+  });
+
+  it('isolates row failures, deduplicates IDs and publishes only confirmed changes', async () => {
+    const deps = makeDeps();
+    deps.services.contact.update.mockRejectedValueOnce(new Error('private exception'));
+    const useCase = createBulkRecordsUseCase(deps as never);
+    const result = await useCase.bulkUpdate(createTestEngineContext(), {
+      entityType: 'contact', ids: ['a', 'a', 'b'], updates: { city: 'Cairo' },
+    });
+    expect(result).toMatchObject({ updated: 1, skipped: [{ id: 'a', code: 'UNCONFIRMED' }] });
+    expect(JSON.stringify(result)).not.toContain('private exception');
+    expect(deps.services.contact.update).toHaveBeenCalledTimes(2);
+    expect(deps.producer.publish).toHaveBeenCalledWith('nexus.crm.contacts', expect.objectContaining({ ids: ['b'], count: 1 }));
+  });
+
+  it('does not permit generic updates to bypass reassignment or lifecycle checks', async () => {
+    const deps = makeDeps();
+    const useCase = createBulkRecordsUseCase(deps as never);
+    for (const updates of [{ ownerId: 'foreign' }, { status: 'CONVERTED' }]) {
+      await expect(useCase.bulkUpdate(createTestEngineContext(), {
+        entityType: 'lead', ids: ['a'], updates,
+      })).rejects.toMatchObject({ code: 'UNSUPPORTED_FIELD' });
+    }
+    expect(deps.services.lead.update).not.toHaveBeenCalled();
   });
 
   it('requires target user to belong to the tenant for bulk reassign', async () => {

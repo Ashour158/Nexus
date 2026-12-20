@@ -1,6 +1,12 @@
 import { Decimal } from 'decimal.js';
 import type { BillingPrisma } from '../prisma.js';
 
+export const billingCurrencies = ['USD', 'EUR', 'GBP', 'EGP', 'AED', 'SAR', 'QAR'] as const;
+export function preciseAmount(value: number) {
+  const amount = new Decimal(value);
+  return amount.dp() <= 2 && amount.abs().lt('10000000000000');
+}
+
 /** Coerce any Prisma.Decimal | number | string | null into a decimal.js Decimal. */
 export function toDecimal(value: unknown): Decimal {
   if (value == null) return new Decimal(0);

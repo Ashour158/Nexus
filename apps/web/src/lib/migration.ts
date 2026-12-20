@@ -2,6 +2,7 @@ import { readImportCsv as readCsv } from '@nexus/validation';
 export { readCsv };
 
 export const targets = {
+  leads: ['firstName', 'lastName', 'email', 'phone', 'company', 'jobTitle'],
   contacts: ['firstName', 'lastName', 'email', 'phone', 'accountId'],
   deals: ['name', 'accountId', 'amount', 'currency', 'expectedCloseDate', 'probability', 'pipelineId', 'stageId'],
   accounts: ['name', 'website', 'industry', 'phone'],
@@ -18,7 +19,7 @@ export type ImportJob = {
 export function mappingError(entity: EntityType, fields: string[]) {
   const names = fields.filter(Boolean);
   if (entity === 'deals' && names.includes('pipelineId') !== names.includes('stageId')) return 'Map both pipelineId and stageId, or skip both.';
-  const required = entity === 'deals' ? ['name', 'accountId', 'amount', 'currency'] : entity === 'contacts' ? ['lastName', 'firstName', 'accountId'] : ['name'];
+  const required = entity === 'leads' ? ['firstName', 'lastName'] : entity === 'deals' ? ['name', 'accountId', 'amount', 'currency'] : entity === 'contacts' ? ['lastName', 'firstName', 'accountId'] : ['name'];
   if (names.some(field => !targets[entity].includes(field))) return 'Unsupported destination field.';
   const missing = required.filter(field => !names.includes(field));
   if (missing.length) return 'Map ' + missing.join(', ') + ' to continue.';
@@ -113,6 +114,9 @@ export const starters = [
 
 export function starterCsv(entity: EntityType, example: typeof starters[number]) {
   const accountId = 'REPLACE_WITH_ACCOUNT_ID';
+  if (entity === 'leads') return spreadsheetCsv([
+    targets.leads, ['Alex', 'Morgan', 'buyer@example.test', '0012345678', example.account, 'Buyer'],
+  ]);
   if (entity === 'accounts') return spreadsheetCsv([
     ['name', 'industry', 'website'], [example.account, example.industry, 'https://example.test'],
   ]);

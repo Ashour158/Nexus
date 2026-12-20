@@ -60,6 +60,8 @@ jobs:
         # Add a service here when its isolation suite is wired; the job is written so a
         # new entry needs nothing else.
         service:
+          - notification-service
+          - data-service
           - ticket-service
           - integration-service
           # Batch one, 2026-12-16: the services with a single migration, smallest blast

@@ -74,6 +74,8 @@ export interface PinnedPortalToken {
   entityType: 'QUOTE' | 'CONTRACT' | 'INVOICE' | 'ACCOUNT';
   entityId: string;
   expiresAt: Date;
+  quoteVersion: number | null;
+  quoteStatus: string | null;
 }
 
 /** The share-link row a token names, or null when no row carries that token. */

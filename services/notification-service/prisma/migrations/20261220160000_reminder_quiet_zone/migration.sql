@@ -1,0 +1,1 @@
+ALTER TABLE "ReminderPolicy" ADD COLUMN "quietTimeZone" TEXT NOT NULL DEFAULT 'UTC';

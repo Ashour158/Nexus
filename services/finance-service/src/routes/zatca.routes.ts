@@ -33,8 +33,7 @@ async function resolveLegalEntityForInvoice(
   }
 
   return prisma.legalEntity.findFirst({
-    where: { tenantId, isActive: true },
-    orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+    where: { tenantId, isActive: true, isDefault: true },
   });
 }
 

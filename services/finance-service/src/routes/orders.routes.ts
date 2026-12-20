@@ -24,7 +24,7 @@ const OrderListQuerySchema = z.object({
   sortDir: z.enum(['asc', 'desc']).default('desc'),
 });
 
-const DeliveredQtySchema = z.record(z.string(), z.coerce.number());
+const DeliveredQtySchema = z.record(z.string(), z.coerce.number().positive());
 
 const CreateFulfillmentSchema = z.object({
   deliveredQtyByLine: DeliveredQtySchema.default({}),
@@ -51,7 +51,7 @@ const UpdateFulfillmentSchema = z
 const UpdateOrderSchema = z
   .object({
     name: z.string().min(1).optional(),
-    status: z.enum(['DRAFT', 'PENDING_APPROVAL', 'CONFIRMED', 'FULFILLING', 'FULFILLED', 'CANCELLED', 'CLOSED']).optional(),
+    status: z.enum(['PENDING_APPROVAL', 'CONFIRMED', 'CLOSED']).optional(),
     expectedFulfillmentAt: z.string().datetime().nullable().optional(),
     lineItems: z.array(z.record(z.string(), z.unknown())).optional(),
     subtotal: z.number().nonnegative().optional(),

@@ -1,3 +1,4 @@
+import { preciseAmount, billingCurrencies } from '../lib/billing-math.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -9,8 +10,8 @@ const IdParamSchema = z.object({ id: z.string().cuid() });
 const CreatePlanSchema = z.object({
   name: z.string().min(1),
   description: z.string().optional(),
-  amount: z.number().positive(),
-  currency: z.string().length(3).default('USD'),
+  amount: z.number().positive().refine(preciseAmount),
+  currency: z.enum(billingCurrencies).default('USD'),
   // Optional plan-level tax rate as a PERCENT (e.g. 15 = 15%). When omitted the
   // renewal/trial invoices fall back to BILLING_DEFAULT_TAX_RATE_PERCENT, then 0.
   taxRate: z.number().min(0).max(100).optional(),

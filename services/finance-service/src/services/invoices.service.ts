@@ -1,3 +1,4 @@
+import { checkDocumentCurrency } from '../lib/settlement-engine.js';
 import { Decimal } from 'decimal.js';
 import type { PaginatedResult } from '@nexus/shared-types';
 import {
@@ -70,6 +71,7 @@ function computeTotals(items: InvoiceLineItemInput[]): InvoiceTotals {
   const roundedDiscount = roundMoney(discountTotal);
   const roundedTax = roundMoney(taxTotal);
   const total = roundMoney(roundedSubtotal.minus(roundedDiscount).plus(roundedTax));
+  if (!total.isFinite() || total.lt(0) || total.gte('10000000000000')) throw new BusinessRuleError('Invoice total is out of range.');
   return {
     subtotal: roundedSubtotal,
     discountAmount: roundedDiscount,
@@ -172,6 +174,7 @@ export function createInvoicesService(
   }
 
   async function ensureVoidable(tx: Prisma.TransactionClient, invoice: Invoice) {
+    if (invoice.submissionState || invoice.clearedAt) throw new BusinessRuleError('Reconcile the tax submission before correcting this invoice.');
     if (invoice.status === 'PAID') throw new BusinessRuleError('Cannot void a paid invoice');
     assertTransition('invoice', invoice.status, 'VOID');
     if (invoice.status === 'PARTIAL' || new Decimal(invoice.paidAmount?.toString() ?? 0).gt(0) ||
@@ -179,6 +182,20 @@ export function createInvoicesService(
         await tx.payment.count({ where: { tenantId: invoice.tenantId, invoiceId: invoice.id, status: 'COMPLETED' } })) {
       throw new BusinessRuleError('Cannot void an invoice with recorded payments. Reconcile the receipts first.');
     }
+  }
+
+  async function voidLocked(tx: Prisma.TransactionClient, invoice: Invoice) {
+    if (invoice.status === 'VOID') return invoice;
+    await ensureVoidable(tx, invoice);
+    const { tenantId, id, accountId } = invoice;
+    const voidedAt = new Date();
+    const updated = await tx.invoice.update({ where: { id, tenantId }, data: { status: 'VOID', voidedAt } });
+    await outbox.schedule(tx as never, {
+      topic: TOPICS.INVOICES, tenantId, aggregateId: id, correlationId: 'invoice.voided:' + id,
+      headers: { eventType: 'invoice.voided', source: 'finance-service', tenantId },
+      payload: { invoiceId: id, accountId, previousStatus: invoice.status, voidedAt: voidedAt.toISOString() },
+    });
+    return updated;
   }
 
   function applyReceipt(tenantId: string, invoiceId: string, input?: RecordPaymentInput, actor?: string) {
@@ -252,6 +269,7 @@ export function createInvoicesService(
       data: CreateInvoiceInput,
       actorId?: string
     ): Promise<Invoice> {
+      checkDocumentCurrency(data.currency);
       if (data.lineItems.length === 0) {
         throw new BusinessRuleError('Invoice must have at least one line item');
       }
@@ -317,6 +335,7 @@ export function createInvoicesService(
         });
         if (!order) throw new NotFoundError('SalesOrder', orderId);
 
+        checkDocumentCurrency(order.currency);
         const scheduled = await prisma.paymentSchedule.findFirst({
           where: { tenantId, OR: [{ orderId }, ...(order.quoteId ? [{ quoteId: order.quoteId }] : [])] },
         });
@@ -337,6 +356,10 @@ export function createInvoicesService(
           amount: new Decimal(order.total.toString()).minus(wht.withholdingAmount.toString()).toFixed(2),
         }, async tx => {
           await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE id = ${orderId} AND "tenantId" = ${tenantId} FOR UPDATE`;
+          const current = await tx.salesOrder.findFirst({ where: { id: orderId, tenantId, updatedAt: order.updatedAt } });
+          if (!current || !['CONFIRMED', 'FULFILLING', 'FULFILLED', 'CLOSED'].includes(current.status)) {
+            throw new BusinessRuleError('The order changed. Refresh it before invoicing.');
+          }
           if (await tx.paymentSchedule.findFirst({
             where: { tenantId, OR: [{ orderId }, ...(order.quoteId ? [{ quoteId: order.quoteId }] : [])] },
           })) throw new BusinessRuleError('Use the payment schedule to invoice this order.');
@@ -403,7 +426,11 @@ export function createInvoicesService(
         // reach a human-only state (PAID) at all.
         if (data.status !== undefined && data.status !== existing.status) {
           assertStatusUpdate('invoice', existing.status, data.status);
-          if (data.status === 'VOID') await ensureVoidable(tx, existing);
+          if (data.status === 'OVERDUE') throw new BusinessRuleError('Overdue status is derived from the due date.');
+          if (data.status === 'VOID') {
+            if (Object.keys(data).some(key => key !== 'status')) throw new BusinessRuleError('Void without editing the invoice.');
+            return voidLocked(tx, existing);
+          }
           if (existing.status === 'VOID') {
             throw new BusinessRuleError('A voided invoice cannot be reopened');
           }
@@ -417,8 +444,14 @@ export function createInvoicesService(
         if (data.status === 'SENT' && existing.status !== 'SENT') {
           throw new BusinessRuleError('Use the send action to issue an invoice.');
         }
+        if ((existing.status !== 'DRAFT' || existing.issuedAt || existing.submissionState || existing.clearedAt) &&
+            Object.keys(data).some(key => key !== 'status')) {
+          throw new BusinessRuleError('Issued and submitted invoice details are fixed. Use a correction.');
+        }
+        if (data.status === existing.status && Object.keys(data).length === 1) return existing;
         const scopeChanged = data.customFields !== undefined &&
           JSON.stringify(taxScope(data.customFields)) !== JSON.stringify(taxScope(existing.customFields));
+        if (existing.orderId && (scopeChanged || data.lineItems)) throw new BusinessRuleError('Order-derived lines and tax scope are fixed.');
         if (scopeChanged && existing.status !== 'DRAFT') throw new BusinessRuleError('Issued invoice tax scope is fixed.');
         const update: Prisma.InvoiceUncheckedUpdateInput = {};
         if (data.status !== undefined) update.status = data.status;
@@ -451,6 +484,7 @@ export function createInvoicesService(
     async sendInvoice(tenantId: string, id: string, actorId?: string): Promise<Invoice> {
       const snapshot = await loadOrThrow(tenantId, id);
       if (snapshot.status !== 'DRAFT') throw new BusinessRuleError('Only draft invoices can be sent');
+      checkDocumentCurrency(snapshot.currency);
       const amount = balances(snapshot).netPayableAmount;
       return withCreditGate(prisma, {
         tenantId, accountId: snapshot.accountId, entityType: 'INVOICE', entityId: id, orderId: snapshot.orderId ?? undefined,
@@ -463,12 +497,17 @@ export function createInvoicesService(
           throw new BusinessRuleError('The invoice changed. Refresh it before issuing.');
         }
         assertTransition('invoice', existing.status, 'SENT');
-        const updated = await tx.invoice.update({ where: { id, tenantId }, data: { status: 'SENT' } });
+        if (existing.submissionState && existing.submissionState !== 'CLEARED') {
+          throw new BusinessRuleError('Reconcile tax clearance before sending the invoice.');
+        }
+        const sentAt = new Date();
+        const issuedAt = existing.issuedAt ?? sentAt;
+        const updated = await tx.invoice.update({ where: { id, tenantId }, data: { status: 'SENT', issuedAt, sentAt } });
         await outbox.schedule(tx as never, {
           topic: TOPICS.INVOICES, tenantId, aggregateId: id, correlationId: 'invoice.sent:' + id,
           headers: { eventType: 'invoice.sent', source: 'finance-service', tenantId },
           payload: { invoiceId: id, accountId: updated.accountId, total: new Decimal(amount).toNumber(),
-            sentAt: updated.updatedAt.toISOString() },
+            issuedAt: issuedAt.toISOString(), sentAt: sentAt.toISOString() },
         });
         return updated;
       });
@@ -479,10 +518,7 @@ export function createInvoicesService(
     },
 
     async voidInvoice(tenantId: string, id: string): Promise<Invoice> {
-      return withInvoice(tenantId, id, async (tx, invoice) => {
-        await ensureVoidable(tx, invoice);
-        return tx.invoice.update({ where: { id, tenantId }, data: { status: 'VOID' } });
-      });
+      return withInvoice(tenantId, id, voidLocked);
     },
 
     async recordPayment(tenantId: string, invoiceId: string, data: RecordPaymentInput): Promise<Payment & { replayed?: boolean }> {

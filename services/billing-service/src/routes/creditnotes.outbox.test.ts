@@ -27,5 +27,11 @@ it('persists a credit and its entity in the same transaction even with no produc
       legalEntityId: 'company', financeInvoiceId: 'linked', creditNoteId: 'cn',
     }),
   }) });
+  for (const change of [{ amount: 0.001 }, { currency: 'EUR' }, { amount: 11 }, { reason: ' ' }]) {
+    const rejected = await app.inject({ method: 'POST', url: '/api/v1/billing/invoices/' + invoiceId + '/credit-notes',
+      payload: { legalEntityId: 'company', amount: 1, reason: 'return', ...change } });
+    expect(rejected.statusCode).toBeGreaterThanOrEqual(400);
+  }
+  expect(write).toHaveBeenCalledTimes(1);
   await app.close();
 });

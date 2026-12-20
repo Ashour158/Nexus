@@ -11,7 +11,7 @@ name: Deploy to Staging
 #   STAGING_SSH_PORT                              optional, default 22
 #   DEPLOY_PATH                                   clone location on the host, default /srv/nexus
 #   SLACK_WEBHOOK_URL                             optional failure notice
-# With the SSH secrets unset the job is a green no-op.
+# A missing staging target blocks promotion.
 
 on:
   workflow_run:
@@ -45,7 +45,8 @@ jobs:
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::STAGING_HOST/STAGING_USER/STAGING_SSH_KEY are not set; nothing will be deployed."
+            echo "::error::Staging host or SSH configuration missing. No deployment was verified."
+            exit 1
           fi
 
       - name: Deploy via SSH
@@ -53,7 +54,7 @@ jobs:
         if: steps.check.outputs.configured == 'true'
         uses: appleboy/ssh-action@v1
         env:
-          IMAGE_TAG_VALUE: ${{ github.sha }}
+          IMAGE_TAG_VALUE: ${{ github.event.workflow_run.head_sha }}
         with:
           host: ${{ secrets.STAGING_HOST }}
           username: ${{ secrets.STAGING_USER }}
@@ -162,6 +163,7 @@ jobs:
             fi
 
       - name: Verify
+        id: verify
         if: steps.ssh_deploy.outcome == 'success'
         uses: appleboy/ssh-action@v1
         with:
@@ -175,6 +177,12 @@ jobs:
             cd "${{ secrets.DEPLOY_PATH || '/srv/nexus' }}"
             NEXUS_ENV_FILE=/etc/nexus/staging.env \
               bash scripts/prod/health-gate.sh --timeout 600 --env-file /etc/nexus/staging.env
+
+      - name: Require deployment evidence
+        if: always()
+        run: |
+          test "${{ steps.ssh_deploy.outcome }}" = success
+          test "${{ steps.verify.outcome }}" = success
 
       - name: Notify on failure
         if: failure()

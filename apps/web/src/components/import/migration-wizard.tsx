@@ -22,6 +22,27 @@ function downloadCsv(content: string, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+async function workbookFile(selected: File) {
+  const data = await selected.arrayBuffer();
+  const worker = new Worker(new URL('./workbook.worker.ts', import.meta.url), { type: 'module' });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const [headers, ...rows] = await new Promise<string[][]>((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('Workbook took too long to read.')), 12_000);
+      worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data.rows);
+      worker.onerror = () => reject(new Error('Workbook could not be loaded.'));
+      worker.postMessage(data, [data]);
+    });
+    const csv = uploadCsv({ headers: headers!, rows });
+    const file = new File([csv], selected.name.replace(/\.xlsx$/i, '.csv'), { type: 'text/csv' });
+    if (file.size > 5_000_000) throw new Error('The worksheet exceeds 5 MB of text.');
+    return file;
+  } finally {
+    clearTimeout(timer);
+    worker.terminate();
+  }
+}
+
 function CompanyDirectory() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -49,10 +70,10 @@ function CompanyDirectory() {
   );
 }
 
-export function MigrationWizard({ onClose }: { onClose?: () => void }) {
+export function MigrationWizard({ onClose, initialEntity = 'contacts', onImported }: { onClose?: () => void; initialEntity?: EntityType; onImported?: () => void }) {
   const [step, setStep] = useState<MigrationStep>(onClose ? 'upload' : 'source');
   const [source, setSource] = useState<MigrationSource>('salesforce');
-  const [entityType, setEntityType] = useState<EntityType>('contacts');
+  const [entityType, setEntityType] = useState<EntityType>(initialEntity);
   const [mappings, setMappings] = useState<ColumnMapping[]>([]);
   const [csv, setCsv] = useState<ReturnType<typeof readCsv>>({ headers: [], rows: [] });
   const [file, setFile] = useState<File | null>(null);
@@ -81,21 +102,23 @@ export function MigrationWizard({ onClose }: { onClose?: () => void }) {
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const selected = e.target.files?.[0];
     e.target.value = '';
-    if (!selected) return;
+    if (!selected || checking) return;
+    setChecking(true);
     try {
-      if (selected.size > 5_000_000) throw new Error('Choose a CSV up to 5 MB.');
-      const parsed = readCsv(new TextDecoder('utf-8', { fatal: true }).decode(await selected.arrayBuffer()));
+      if (selected.size > 5_000_000) throw new Error('Choose a CSV or XLSX up to 5 MB.');
+      const upload = /\.xlsx$/i.test(selected.name) ? await workbookFile(selected) : selected;
+      const parsed = readCsv(new TextDecoder('utf-8', { fatal: true }).decode(await upload.arrayBuffer()));
       if (parsed.rows.length > 5000) throw new Error('Choose up to 5,000 rows per upload.');
       setMatches([]);
       setSkip(true);
-      setFile(selected);
+      setFile(upload);
       setCsv(parsed);
       setMappings(parsed.headers.map(sourceField => ({ sourceField, nexusField: suggestTarget(entityType, sourceField) })));
       setError('');
       setStep('mapping');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not read the CSV.');
-    }
+      setError(err instanceof Error ? err.message : 'Could not read the file.');
+    } finally { setChecking(false); }
   };
 
   function uploadBody(original: File, data: ReturnType<typeof readCsv>) {
@@ -168,7 +191,10 @@ export function MigrationWizard({ onClose }: { onClose?: () => void }) {
           timer = setTimeout(poll, 1500);
         } else {
           setStep('done');
-          if (snapshot.imported) void qc.invalidateQueries({ queryKey: [entityType] });
+          if (snapshot.imported) {
+            void qc.invalidateQueries({ queryKey: [entityType] });
+            onImported?.();
+          }
           if (!onClose && importState(snapshot) === 'complete') updateOnboarding({ steps: { import: true } });
         }
       } catch {
@@ -177,7 +203,7 @@ export function MigrationWizard({ onClose }: { onClose?: () => void }) {
     };
     void poll();
     return () => { stopped = true; controller.abort(); clearTimeout(timer); };
-  }, [jobId, step, error, entityType, qc, updateOnboarding, onClose]);
+  }, [jobId, step, error, entityType, qc, updateOnboarding, onClose, onImported]);
 
   const downloadRejected = () => {
     const content = job && rejectedCsv(pending, job);
@@ -190,7 +216,7 @@ export function MigrationWizard({ onClose }: { onClose?: () => void }) {
       {!onClose && <>
       <h1 className="mb-2 text-xl font-semibold text-on-surface">CRM Migration Wizard</h1>
       <p className="mb-6 text-sm text-on-surface-variant">
-        Import contacts, accounts and deals from Salesforce, HubSpot, or CSV exports
+        Import leads, contacts, accounts and deals from Salesforce, HubSpot, or CSV exports
       </p>
 
       </>}
@@ -232,7 +258,7 @@ export function MigrationWizard({ onClose }: { onClose?: () => void }) {
             {([
               { id: 'salesforce', label: 'Salesforce', desc: 'Export as CSV from reports' },
               { id: 'hubspot', label: 'HubSpot', desc: 'Export from contacts or companies' },
-              { id: 'csv', label: 'Generic CSV', desc: 'Any spreadsheet export' },
+              { id: 'csv', label: 'CSV or Excel', desc: 'Plain text or XLSX file' },
             ] as const).map((src) => (
               <button
                 key={src.id}
@@ -247,7 +273,9 @@ export function MigrationWizard({ onClose }: { onClose?: () => void }) {
               </button>
             ))}
           </div>
-          <div className="mb-4 flex gap-3">
+          <div className="mb-4 flex flex-wrap gap-3">
+            <button type="button" onClick={() => setEntityType('leads')}
+              className={entityType === 'leads' ? 'rounded-lg bg-primary px-4 py-2 text-sm text-on-primary' : 'rounded-lg bg-surface-container-high px-4 py-2 text-sm text-on-surface-variant'}>Leads</button>
             <button
               type="button"
               onClick={() => setEntityType('contacts')}
@@ -283,16 +311,28 @@ export function MigrationWizard({ onClose }: { onClose?: () => void }) {
         </div>
       ) : null}
 
-      {((entityType !== 'accounts' && (step === 'upload' || step === 'mapping')) ||
+      {((entityType !== 'accounts' && entityType !== 'leads' && (step === 'upload' || step === 'mapping')) ||
         (entityType === 'accounts' && step === 'done' && !!job?.imported)) && <CompanyDirectory />}
 
       {step === 'upload' ? (
         <div>
-          <h2 className="mb-2 font-semibold text-on-surface">Upload your {entityType} CSV file</h2>
+          <h2 className="mb-2 font-semibold text-on-surface">Upload your {entityType} CSV or Excel file</h2>
           <section className="my-4 space-y-2 text-sm">
             <h3 className="font-medium">Download a starter CSV for {entityType}</h3>
-            <p className="text-xs text-on-surface-variant">Replace the example row with your data. Upload up to 5,000 rows or 5 MB.</p>
+            <p className="text-xs text-on-surface-variant">Replace the example row with your data. Use one sheet with all cells formatted as text. Upload up to 5,000 rows or 5 MB.</p>
             <div className="flex flex-wrap gap-3">
+              <button type="button" className="text-primary underline" onClick={async () => {
+                try {
+                  const { writeWorkbook } = await import('./workbook');
+                  const sample = readCsv(starterCsv(entityType, starters[0]!));
+                  const bytes = writeWorkbook([sample.headers, ...sample.rows]);
+                  const link = document.createElement('a');
+                  link.href = URL.createObjectURL(new Blob([bytes]));
+                  link.download = entityType + '-v1.xlsx';
+                  link.click();
+                  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+                } catch { setError('Could not prepare workbook.'); }
+              }}>Excel template</button>
               {starters.map(example => (
                 <button type="button" key={example.label} className="text-primary underline"
                   onClick={() => downloadCsv(starterCsv(entityType, example), entityType + '-' + example.industry + '.csv')}>
@@ -302,10 +342,10 @@ export function MigrationWizard({ onClose }: { onClose?: () => void }) {
             </div>
           </section>
           <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-outline-variant p-10">
-            <span className="text-sm font-medium text-on-surface-variant">Click to upload CSV</span>
-            <input aria-label="Choose CSV" type="file" accept=".csv" className="hidden" onChange={handleFileUpload} />
+            <span className="text-sm font-medium text-on-surface-variant">{checking ? 'Reading file…' : 'Click to upload CSV or XLSX'}</span>
+            <input aria-label="Choose CSV" type="file" accept=".csv,.xlsx" disabled={checking} className="hidden" onChange={handleFileUpload} />
           </label>
-          {!onClose && <button className="mt-3 text-primary" onClick={() => { setError(''); setStep('source'); }}>Change destination</button>}
+          {!onClose && <button className="mt-3 text-primary" disabled={checking} onClick={() => { setError(''); setStep('source'); }}>Change destination</button>}
         </div>
       ) : null}
 
@@ -476,7 +516,7 @@ export function MigrationWizard({ onClose }: { onClose?: () => void }) {
           )}
           <div className="flex flex-wrap gap-3">
             {job.imported > 0 && (onClose
-              ? <button className="text-primary" onClick={onClose}>View contacts</button>
+              ? <button className="text-primary" onClick={onClose}>View {entityType}</button>
               : <a className="text-primary" href={'/' + entityType}>View {entityType}</a>)}
             <button className="rounded-md bg-primary px-4 py-2 text-on-primary" onClick={() => {
               setJob(null);

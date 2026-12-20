@@ -61,7 +61,7 @@ async function fixture() {
     quote: { findFirst: () => quote, findFirstOrThrow: () => quote },
     salesOrder: { findFirstOrThrow: () => order },
     legalEntity: { findFirst: () => entity, findFirstOrThrow: () => entity, update: vi.fn() },
-    invoice: { findFirstOrThrow: () => invoice, update: vi.fn() },
+    invoice: { findFirstOrThrow: () => invoice, update: vi.fn(), updateMany: vi.fn() },
     zatcaSubmission: { findFirst: vi.fn(), create: vi.fn() }, outboxMessage: { create: vi.fn() },
     $queryRaw: () => [{ nextSequence: 2 }], $transaction: (fn: (tx: unknown) => unknown) => fn(db),
   };
@@ -223,11 +223,16 @@ it('uses the same locked clearance for ordinary invoices, denied reservations an
     invoiceType: 'STANDARD', documentUuid: 'document', correlationId: 'req-1',
   });
   const transaction = vi.spyOn(db, '$transaction');
+  invoice.createdAt = new Date('2001-01-01T00:00:00Z');
   mocks.meter.mockRejectedValueOnce(new Error('quota'));
   await expect(submit()).rejects.toThrow('quota');
   expect(transaction).not.toHaveBeenCalled();
   expect(mocks.submit).not.toHaveBeenCalled();
   await submit();
+  expect(mocks.submit).toHaveBeenCalledWith(expect.objectContaining({ issueDate: expect.not.stringMatching(/^2001/) }));
+  expect(db.invoice.update).toHaveBeenCalledWith(expect.objectContaining({
+    data: expect.objectContaining({ issuedAt: expect.any(Date), clearedAt: expect.any(Date), submissionState: 'CLEARED' }),
+  }));
   db.zatcaSubmission.findFirst.mockResolvedValueOnce({ status: 'CLEARED', zatcaUuid: 'document' });
   await expect(submit()).resolves.toMatchObject({ replay: true, documentUuid: 'document' });
   expect(mocks.submit).toHaveBeenCalledTimes(1);
@@ -235,4 +240,18 @@ it('uses the same locked clearance for ordinary invoices, denied reservations an
   expect(db.outboxMessage.create).toHaveBeenCalledWith(expect.objectContaining({
     data: expect.objectContaining({ eventType: 'invoice.cleared', payload: expect.objectContaining({ legalEntityId: 'seller' }) }),
   }));
+});
+
+it('blocks the next submission if committing an accepted invoice fails', async () => {
+  const { db, invoice } = await fixture();
+  const submit = () => submitInvoice(db as never, invoice as never, {
+    tenantId, legalEntityId: 'seller', buyer: { name: 'Buyer' }, driver: 'ZATCA_SA_V2',
+    invoiceType: 'STANDARD', documentUuid: 'document', correlationId: 'req-1',
+  });
+  db.outboxMessage.create.mockRejectedValueOnce(new Error('lost commit'));
+  db.invoice.updateMany.mockImplementation(({ data }) => Object.assign(invoice, data));
+  await expect(submit()).rejects.toThrow('lost commit');
+  expect(invoice).toHaveProperty('submissionState', 'REVIEW');
+  await expect(submit()).rejects.toThrow('Reconcile');
+  expect(mocks.submit).toHaveBeenCalledTimes(1);
 });

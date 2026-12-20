@@ -2,7 +2,8 @@ import type { GraphQLContext } from './context.js';
 
 export const resolvers = {
   Query: {
-    async pipelineAnalytics(_parent: unknown, { tenantId, pipelineId }: { tenantId: string; pipelineId?: string }, _ctx: GraphQLContext) {
+    async pipelineAnalytics(_parent: unknown, { tenantId, pipelineId }: { tenantId: string; pipelineId?: string }, ctx: GraphQLContext) {
+      if (!ctx.tenantId || tenantId !== ctx.tenantId) throw new Error('Invalid tenant');
       return {
         id: `pipeline-${tenantId}-${pipelineId ?? 'all'}`,
         tenantId,
@@ -16,7 +17,8 @@ export const resolvers = {
         updatedAt: new Date().toISOString(),
       };
     },
-    async revenueAnalytics(_parent: unknown, { tenantId, period }: { tenantId: string; period: string }, _ctx: GraphQLContext) {
+    async revenueAnalytics(_parent: unknown, { tenantId, period }: { tenantId: string; period: string }, ctx: GraphQLContext) {
+      if (!ctx.tenantId || tenantId !== ctx.tenantId) throw new Error('Invalid tenant');
       return {
         id: `revenue-${tenantId}-${period}`,
         tenantId,
@@ -29,7 +31,8 @@ export const resolvers = {
         updatedAt: new Date().toISOString(),
       };
     },
-    async activityAnalytics(_parent: unknown, { tenantId, ownerId }: { tenantId: string; ownerId?: string }, _ctx: GraphQLContext) {
+    async activityAnalytics(_parent: unknown, { tenantId, ownerId }: { tenantId: string; ownerId?: string }, ctx: GraphQLContext) {
+      if (!ctx.tenantId || tenantId !== ctx.tenantId) throw new Error('Invalid tenant');
       return {
         id: `activity-${tenantId}-${ownerId ?? 'all'}`,
         tenantId,
@@ -42,7 +45,8 @@ export const resolvers = {
         updatedAt: new Date().toISOString(),
       };
     },
-    async forecastAnalytics(_parent: unknown, { tenantId, period }: { tenantId: string; period: string }, _ctx: GraphQLContext) {
+    async forecastAnalytics(_parent: unknown, { tenantId, period }: { tenantId: string; period: string }, ctx: GraphQLContext) {
+      if (!ctx.tenantId || tenantId !== ctx.tenantId) throw new Error('Invalid tenant');
       return {
         id: `forecast-${tenantId}-${period}`,
         tenantId,

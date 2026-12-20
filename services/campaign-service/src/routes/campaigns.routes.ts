@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
+import { checkPermission, externalProvidersEnabled, PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { createCampaignsService } from '../services/campaigns.service.js';
 
 const Id = z.object({ id: z.string().cuid() });
@@ -86,6 +86,11 @@ export async function registerCampaignsRoutes(
   app.post('/api/v1/campaigns/:id/status', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.UPDATE) }, async (request, reply) => {
     const { id } = Id.parse(request.params);
     const { status } = StatusBody.parse(request.body);
+    if (status === 'SCHEDULED' || status === 'RUNNING') {
+      const user = (request as { user?: { permissions?: string[] } }).user;
+      if (!checkPermission(user?.permissions ?? [], PERMISSIONS.CAMPAIGNS.SEND)) return reply.code(403).send({ success: false });
+      if (!externalProvidersEnabled()) return reply.code(503).send({ success: false, error: { code: 'PROVIDER_DISABLED' } });
+    }
     const result = await campaigns.changeStatus(tenantOf(request), id, status);
     if ('error' in result) {
       if (result.error === 'NOT_FOUND') return notFound(reply, request);

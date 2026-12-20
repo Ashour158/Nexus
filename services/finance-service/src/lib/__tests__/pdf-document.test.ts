@@ -229,7 +229,7 @@ describe('invoice document', () => {
 });
 
 describe('mapping stored rows', () => {
-  it('maps a quote row and derives the amount due from payments', () => {
+  it('uses the invoice issue time and derives the amount due from payments', () => {
     const model = invoiceDocumentModel(
       {
         invoiceNumber: 'INV-2026-000043',
@@ -243,7 +243,8 @@ describe('mapping stored rows', () => {
         dueDate: new Date('2027-01-09T00:00:00Z'),
         notes: null,
         lineItems: [{ description: 'Consulting', quantity: 1, unitPrice: 1000, taxPercent: 14, total: 1000 }],
-        createdAt: new Date('2026-12-10T00:00:00Z'),
+        createdAt: new Date('2026-11-10T00:00:00Z'),
+        issuedAt: new Date('2026-12-10T00:00:00Z'),
       },
       { seller: SELLER, buyer: BUYER }
     );

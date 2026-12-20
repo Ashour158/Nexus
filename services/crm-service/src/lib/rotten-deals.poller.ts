@@ -3,26 +3,12 @@ import { activeTenants } from '@nexus/service-utils/prisma-tenant';
 import type { CrmPrisma } from '../prisma.js';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
 
-/**
- * Stage-gating rotten-deal detector (additive, FAIL-SAFE).
- *
- * Periodically scans OPEN deals and flags those that have sat idle in their
- * current stage longer than the stage's `rottenDays`. Idle time is measured
- * from the deal's `updatedAt` (the last mutation, which stage moves bump) as a
- * proxy for stage-entry time. For each newly-rotten deal we publish a
- * `deal.rotten` event to {@link TOPICS.DEALS}. Nothing is deleted, and no save
- * is ever hard-failed by this poller.
- *
- * SAFETY:
- *  - The whole tick is wrapped in try/catch; a failing tick logs and returns.
- *  - The interval is `unref()`d so it never keeps the process alive on shutdown.
- *  - Per-deal publish failures are swallowed so one bad deal can't stall the tick.
- *  - Batched + capped so a large backlog can't monopolise the DB.
- */
-
+// Stage entry is maintained by the database so every write path, including bulk
+// changes, starts a new stay. Queue the event atomically with marking that stay.
+export const OUTBOX_MUTATION_PUBLISHES = [{ topic: TOPICS.DEALS, eventType: 'deal.rotten' }] as const;
 const DEFAULT_INTERVAL_MS = 60 * 60 * 1000; // hourly
 const MAX_DEALS_PER_TICK = 500;
-const DAY_MS = 24 * 60 * 60 * 1000;
+
 
 export interface RottenDealsPoller {
   stop(): void;
@@ -32,71 +18,37 @@ export interface RottenDealsPoller {
   sweep(): Promise<number>;
 }
 
-async function detectRottenDeals(
-  prisma: CrmPrisma,
-  producer: NexusProducer,
-  tenantId: string
-): Promise<number> {
-  // Only OPEN, non-deleted deals can rot. The soft-delete extension already
-  // filters deletedAt on reads. The tenant predicate is explicit as well as
-  // enforced by the binding: a sweep that reads nothing must be a bug, not a
-  // quiet success.
-  const deals = await prisma.deal.findMany({
-    where: { tenantId, status: 'OPEN' },
-    select: {
-      id: true,
-      tenantId: true,
-      ownerId: true,
-      accountId: true,
-      stageId: true,
-      updatedAt: true,
-    },
-    take: MAX_DEALS_PER_TICK,
-    orderBy: { updatedAt: 'asc' },
-  });
-
-  if (deals.length === 0) return 0;
-
-  const stageIds = [...new Set(deals.map((d) => d.stageId))];
-  const stages = await prisma.stage.findMany({
-    where: { id: { in: stageIds } },
-    select: { id: true, rottenDays: true },
-  });
-  const rottenDaysByStage = new Map<string, number>();
-  for (const s of stages) rottenDaysByStage.set(s.id, s.rottenDays);
-
-  const now = Date.now();
-  let rottenCount = 0;
-
-  for (const deal of deals) {
-    const rottenDays = rottenDaysByStage.get(deal.stageId);
-    // No stage / no threshold configured => cannot rot.
-    if (rottenDays === undefined || rottenDays <= 0) continue;
-
-    const idleDays = Math.floor((now - deal.updatedAt.getTime()) / DAY_MS);
-    if (idleDays < rottenDays) continue;
-
-    rottenCount += 1;
-    try {
-      await producer.publish(TOPICS.DEALS, {
-        type: 'deal.rotten',
-        tenantId: deal.tenantId,
-        payload: {
-          dealId: deal.id,
-          ownerId: deal.ownerId,
-          accountId: deal.accountId,
-          stageId: deal.stageId,
-          idleDays,
-          rottenDays,
-          detectedAt: new Date().toISOString(),
-        },
-      });
-    } catch {
-      // Never let a single publish failure abort the scan.
-    }
-  }
-
-  return rottenCount;
+async function detectRottenDeals(prisma: CrmPrisma, tenantId: string): Promise<number> {
+  // Apply stage thresholds before the batch limit. Concurrent workers skip
+  // claimed rows, and a rejected outbox insert rolls back the entire claim.
+  return prisma.$executeRaw`
+    WITH due AS (
+      SELECT d.id, s."rottenDays"
+      FROM "Deal" d JOIN "Stage" s ON s.id = d."stageId" AND s."tenantId" = d."tenantId"
+      WHERE d."tenantId" = ${tenantId} AND d.status = 'OPEN'
+        AND d."deletedAt" IS NULL AND d."rottenAlertedAt" IS NULL
+        AND s."deletedAt" IS NULL AND s."rottenDays" > 0
+        AND d."stageEnteredAt" <= (now() AT TIME ZONE 'UTC') - s."rottenDays" * interval '1 day'
+      ORDER BY d."stageEnteredAt", d.id LIMIT ${MAX_DEALS_PER_TICK}
+      FOR UPDATE OF d SKIP LOCKED
+    ), claimed AS (
+      UPDATE "Deal" d SET "rottenAlertedAt" = now() AT TIME ZONE 'UTC'
+      FROM due WHERE d.id = due.id AND d."tenantId" = ${tenantId}
+      RETURNING d.id, d."tenantId", d."ownerId", d."accountId", d."stageId",
+                d."stageEnteredAt", d."rottenAlertedAt", due."rottenDays"
+    )
+    INSERT INTO "OutboxMessage" (
+      id, topic, "tenantId", "aggregateId", "eventType", headers, payload, status, "createdAt", "updatedAt"
+    )
+    SELECT gen_random_uuid()::text, ${TOPICS.DEALS}, "tenantId", id, 'deal.rotten',
+      jsonb_build_object('eventType', 'deal.rotten', 'tenantId', "tenantId", 'source', 'crm-service'),
+      jsonb_build_object('dealId', id, 'ownerId', "ownerId", 'accountId', "accountId",
+        'stageId', "stageId", 'rottenDays', "rottenDays",
+        'idleDays', floor(extract(epoch FROM ("rottenAlertedAt" - "stageEnteredAt")) / 86400),
+        'detectedAt', "rottenAlertedAt" AT TIME ZONE 'UTC'),
+      'PENDING', now(), now()
+    FROM claimed
+  `;
 }
 
 /**
@@ -106,14 +58,14 @@ async function detectRottenDeals(
  */
 export function startRottenDealsPoller(
   prisma: CrmPrisma,
-  producer: NexusProducer,
+  _producer: NexusProducer,
   opts: { intervalMs?: number; pinClient?: UnscopedClient<object> } = {}
 ): RottenDealsPoller {
   const intervalMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS;
 
   const runOnce = async (tenantId: string): Promise<number> => {
     try {
-      return await detectRottenDeals(prisma, producer, tenantId);
+      return await detectRottenDeals(prisma, tenantId);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn(`[rotten-deals] detection tick failed for tenant ${tenantId}; continuing`, err);

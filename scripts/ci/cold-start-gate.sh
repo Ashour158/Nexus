@@ -226,6 +226,8 @@ fi
 export KC_HOSTNAME_STRICT=false
 export KEYCLOAK_HOSTNAME=
 export NEXUS_ENV_FILE="$ENV_FILE"
+# Dedicated loopback bindings avoid colliding with other runner HTTPS listeners.
+export NEXUS_EDGE_HTTP=127.0.0.1:18080 NEXUS_EDGE_HTTPS=127.0.0.1:18443
 
 # Render with the same dotenv and profile the rest of the gate will use.
 # Capture stdout and withhold raw stderr: either can include runtime values.

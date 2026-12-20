@@ -52,6 +52,12 @@ export interface Invoice {
   outstandingAmount?: string;
   dueDate?: string | null;
   paidAt?: string | null;
+  issuedAt?: string | null;
+  sentAt?: string | null;
+  clearedAt?: string | null;
+  voidedAt?: string | null;
+  overdueAt?: string | null;
+  submissionState?: string | null;
   notes?: string | null;
   lineItems: InvoiceLineItem[];
   customFields?: Record<string, unknown>;

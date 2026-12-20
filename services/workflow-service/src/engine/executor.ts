@@ -74,11 +74,15 @@ export class WorkflowExecutor {
     const nodeById = new Map(nodes.map((n) => [n.id, n]));
     let currentNodeId: string | null = execution.currentNodeId ?? nodes[0]?.id ?? null;
 
+    const { _workflowChain, ...triggerPayload } = (execution.triggerPayload ?? {}) as Record<string, unknown>;
+    const chain = _workflowChain as { depth?: number; rootEventId?: string } | undefined;
     const context: ExecutionContext = {
       tenantId: execution.tenantId,
       executionId: execution.id,
       workflowId: execution.workflowId,
-      triggerPayload: (execution.triggerPayload ?? {}) as Record<string, unknown>,
+      triggerPayload,
+      causationDepth: typeof chain?.depth === 'number' ? chain.depth : 0,
+      rootEventId: typeof chain?.rootEventId === 'string' ? chain.rootEventId : undefined,
       currentNodeId,
       producer: this.producer,
       sla: createSlaService(this.prisma, this.producer),

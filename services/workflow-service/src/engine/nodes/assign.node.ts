@@ -37,6 +37,7 @@ export async function handleAssignNode(
         },
       },
     },
-    context
+    context,
+    true
   );
 }

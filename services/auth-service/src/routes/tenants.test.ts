@@ -54,6 +54,16 @@ describe('Setup permissions', () => {
       expect((await patch({ settings: { theme: 'green', onboarding: {} } }, '/api/v1/tenants/me')).statusCode).toBe(200);
       expect(settings).toMatchObject({ theme: 'green', onboarding: { completed: true, steps: { import: true, profile: true } } });
       expect(db.auditLog.create).toHaveBeenCalledTimes(3);
+      const url = '/api/v1/tenants/me/workspace';
+      const change = { customization: { termDeals: 'Opportunities' }, revision: 0 };
+      expect((await patch(change, url)).statusCode).toBe(200);
+      expect((await patch(change, url)).statusCode).toBe(409);
+      expect((await patch({ settings: { workspace: { forged: true } } }, '/api/v1/tenants/me')).statusCode).toBe(200);
+      permissions.length = 0;
+      expect((await patch(change, url)).statusCode).toBe(403);
+      const nav = await app.inject({ method: 'GET', url: '/api/v1/workspace-navigation' });
+      expect(nav.json()).toEqual({ data: change.customization });
+      expect(settings).toMatchObject({ workspace: { revision: 1, updatedBy: 'user' } });
       db.user.findFirst.mockResolvedValueOnce(null);
       expect((await patch({ completed: false })).statusCode).toBe(401);
     } finally {
@@ -97,12 +107,9 @@ describe.skipIf(!qa)('Setup concurrency on local QA PostgreSQL', () => {
         await Promise.all([a.app.close(), b.app.close()]);
       }
     } finally {
-      try {
-        await first.auditLog.deleteMany({ where: { tenantId: tenant.id } });
-        await first.tenant.delete({ where: { id: tenant.id } });
-      } finally {
-        await Promise.all([first.$disconnect(), second.$disconnect()]);
-      }
+      // The migrated schema enforces append-only history. Keep this unique
+      // fixture with its audit trail until the isolated QA database is retired.
+      await Promise.all([first.$disconnect(), second.$disconnect()]);
     }
   }, 30000);
 });

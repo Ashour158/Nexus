@@ -9,7 +9,7 @@ import {
   BusinessRuleError,
 } from '@nexus/service-utils';
 import type { BillingPrisma } from '../prisma.js';
-import { computeInvoiceBalance } from '../lib/billing-math.js';
+import { billingCurrencies, preciseAmount, computeInvoiceBalance } from '../lib/billing-math.js';
 
 const IdParamSchema = z.object({ id: z.string().cuid() });
 
@@ -25,8 +25,8 @@ const CreateInvoiceSchema = z.object({
   customerId: z.string().min(1),
   subscriptionId: z.string().cuid().optional(),
   number: z.string().min(1),
-  amount: z.number().nonnegative(),
-  currency: z.string().length(3).default('USD'),
+  amount: z.number().nonnegative().refine(preciseAmount),
+  currency: z.enum(billingCurrencies).default('USD'),
   dueDate: z.string().datetime().optional(),
   lineItems: z.array(LineItemSchema).default([]),
   stripeInvoiceId: z.string().optional(),
@@ -106,7 +106,7 @@ export async function registerInvoicesRoutes(
             throw new BusinessRuleError('Only DRAFT invoices can be finalized');
           }
           const invoice = await prisma.invoice.update({
-            where: { id },
+            where: { id, tenantId: jwt.tenantId, status: 'DRAFT' },
             data: { status: 'OPEN' },
           });
           return reply.send({ success: true, data: invoice });
@@ -120,16 +120,17 @@ export async function registerInvoicesRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          const existing = await prisma.invoice.findFirst({
-            where: { id, tenantId: jwt.tenantId, deletedAt: null },
-          });
-          if (!existing) throw new NotFoundError('Invoice not found');
-          if (existing.status === 'VOID' || existing.status === 'PAID') {
-            throw new BusinessRuleError(`Invoice cannot be voided from status ${existing.status}`);
-          }
-          const invoice = await prisma.invoice.update({
-            where: { id },
-            data: { status: 'VOID' },
+          const invoice = await prisma.$transaction(async tx => {
+            await tx.$queryRaw`SELECT id FROM "Invoice" WHERE "tenantId"=${jwt.tenantId} AND id=${id} FOR UPDATE`;
+            const existing = await tx.invoice.findFirst({
+              where: { id, tenantId: jwt.tenantId, deletedAt: null }, include: { payments: true, creditNotes: true },
+            });
+            if (!existing) throw new NotFoundError('Invoice not found');
+            if (['VOID', 'PAID'].includes(existing.status) || existing.payments.some(p => p.status === 'COMPLETED') ||
+                existing.creditNotes.some(note => note.status === 'ISSUED')) {
+              throw new BusinessRuleError('Cannot void a settled, credited or void invoice.');
+            }
+            return tx.invoice.update({ where: { id, tenantId: jwt.tenantId }, data: { status: 'VOID' } });
           });
           return reply.send({ success: true, data: invoice });
         }

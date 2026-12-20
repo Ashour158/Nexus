@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Prisma } from '../../../../node_modules/.prisma/data-client/index.js';
-import { CreateAccountSchema, CreateContactSchema, CreateDealSchema } from '@nexus/validation';
+import { CreateAccountSchema, CreateContactSchema, CreateDealSchema, CreateLeadSchema } from '@nexus/validation';
 
 export interface CrmImport {
   tenantId: string;
@@ -59,7 +59,8 @@ export async function createCrmRow(
   getStage = () => initialStage(job, authorization)
 ) {
   if (!authorization) throw new Error('CRM import needs an authenticated user. Run this job manually.');
-  const schema = job.module === 'contacts' ? CreateContactSchema : job.module === 'deals' ? CreateDealSchema : CreateAccountSchema;
+  if (job.module === 'leads') value = { ...value, source: 'IMPORT' };
+  const schema = job.module === 'leads' ? CreateLeadSchema : job.module === 'contacts' ? CreateContactSchema : job.module === 'deals' ? CreateDealSchema : CreateAccountSchema;
   if (job.module === 'deals') {
     if (!!value.pipelineId !== !!value.stageId) throw new Error('Supply both pipelineId and stageId, or omit both.');
     value = prepareDeal(value);

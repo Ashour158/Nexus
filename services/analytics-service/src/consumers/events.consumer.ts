@@ -92,7 +92,7 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
     return { baseAmount, baseCurrency, currency };
   }
 
-  consumer.on('deal.created', async (event) => {
+  const projectDealSnapshot = async (event: NexusKafkaEvent) => {
     const p = asObj(event.payload);
     const dealId = requireDealId(event);
     const { baseAmount, baseCurrency } = await attachBaseAmount(event, 'amount');
@@ -104,7 +104,7 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
         owner_id: String(p.ownerId ?? ''),
         account_id: String(p.accountId ?? ''),
         pipeline_id: String(p.pipelineId ?? ''),
-        stage_id: String(p.stageId ?? ''),
+        stage_id: String(p.stageId ?? p.newStageId ?? ''),
         event_type: event.type,
         amount: Number(p.amount ?? 0),
         currency: String(p.currency ?? 'USD'),
@@ -116,8 +116,14 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
       }],
       format: 'JSONEachRow',
     });
-    await dealsProjection.project(event);
-  });
+    if (event.type === 'deal.created') await dealsProjection.project(event);
+  };
+  consumer.on('deal.created', projectDealSnapshot);
+  consumer.on('deal.updated', projectDealSnapshot);
+  consumer.on('deal.archived', projectDealSnapshot);
+  consumer.on('deal.deleted', projectDealSnapshot);
+  consumer.on('deal.restored', projectDealSnapshot);
+  consumer.on('deal.reopened', projectDealSnapshot);
 
   consumer.on('deal.stage_changed', async (event) => {
     const p = asObj(event.payload);
@@ -135,7 +141,7 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
         // a blank industry).
         account_id: String(p.accountId ?? ''),
         pipeline_id: String(p.pipelineId ?? ''),
-        stage_id: String(p.stageId ?? ''),
+        stage_id: String(p.stageId ?? p.newStageId ?? ''),
         event_type: event.type,
         // amount stays 0 DELIBERATELY. deal_events is append-only and the `deals`
         // dataset has no baseWhere, so an unfiltered sum(amount) spans every event
@@ -254,7 +260,7 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
       table: 'quote_events',
       values: [{
         tenant_id: event.tenantId,
-        quote_id: String(p.quoteId ?? ''),
+        quote_id: String(p.quoteId ?? p.id ?? ''),
         deal_id: String(p.dealId ?? ''),
         account_id: String(p.accountId ?? ''),
         event_type: event.type,
@@ -288,7 +294,7 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
       table: 'invoice_events',
       values: [{
         tenant_id: event.tenantId,
-        invoice_id: String(p.invoiceId ?? ''),
+        invoice_id: String(p.invoiceId ?? p.id ?? ''),
         account_id: String(p.accountId ?? ''),
         event_type: event.type,
         total: rawTotal,
@@ -296,7 +302,7 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
         base_amount: baseAmount,
         base_currency: baseCurrency,
         status,
-        occurred_at: chDateTime(event.timestamp),
+        occurred_at: chDateTime(status === 'SENT' ? p.sentAt ?? event.timestamp : event.timestamp),
       }],
       format: 'JSONEachRow',
     });

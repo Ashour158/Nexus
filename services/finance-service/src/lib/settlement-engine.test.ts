@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allocateSchedule, milestoneTotals, Money, prorate, recurringCharge, scheduleBody, uplift } from './settlement-engine.js';
+import { checkDocumentCurrency, checkOrderAmounts, allocateSchedule, milestoneTotals, Money, prorate, recurringCharge, scheduleBody, uplift } from './settlement-engine.js';
 
 const milestone = { label: 'Deposit', trigger: 'ON_ACCEPTANCE' as const };
 const percents = (...parts: string[]) => ({ milestones: parts.map(percentage => ({ ...milestone, percentage })) });
@@ -67,4 +67,12 @@ describe('Contract amendments', () => {
     expect(uplift('99999999999999.99', '0', 'EGP')).toBe('99999999999999.99');
     expect(() => uplift('100.10', '5', 'BHD')).toThrow('exactly');
   });
+});
+
+it('rejects unsupported ledger scales, fractional cents and inconsistent posted totals', () => {
+  for (const currency of ['KWD', 'JPY', 'ZZZ']) expect(() => checkDocumentCurrency(currency)).toThrow();
+  const order = { subtotal: 0.1, taxAmount: 0.2, discountAmount: 0, total: 0.3 };
+  expect(() => checkOrderAmounts(order)).not.toThrow();
+  expect(() => checkOrderAmounts({ ...order, subtotal: 0.101 })).toThrow('decimal places');
+  expect(() => checkOrderAmounts({ ...order, total: 0.31 })).toThrow('Order total');
 });

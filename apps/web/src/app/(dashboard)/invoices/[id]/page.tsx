@@ -80,7 +80,7 @@ export default function InvoiceDetailPage() {
     Decimal.max(0, inv.outstandingAmount ?? net.minus(paid).minus(pending));
   const canPay = hasPermission('invoices:update') && balance.gt(0) &&
     ['SENT', 'OVERDUE', 'PARTIAL'].includes(inv.status);
-  const canVoid = hasPermission('invoices:void') && paid.isZero() && pending.isZero() &&
+  const canVoid = !inv.submissionState && !inv.clearedAt && hasPermission('invoices:void') && paid.isZero() && pending.isZero() &&
     !['VOID', 'PAID', 'PARTIAL'].includes(inv.status) && paymentsQuery.isSuccess &&
     !payments.some(p => p.status === 'COMPLETED');
 
@@ -334,6 +334,15 @@ export default function InvoiceDetailPage() {
                   <DualDateDisplay date={inv.createdAt} showHijri className="text-on-surface" />
                 </dd>
               </div>
+              {Object.entries({ Issued: inv.issuedAt, Sent: inv.sentAt, Cleared: inv.clearedAt,
+                Overdue: inv.overdueAt, Paid: inv.paidAt, Voided: inv.voidedAt }).map(([label, date]) =>
+                date && <div key={label} className="flex justify-between gap-2">
+                  <dt>{label}</dt>
+                  <dd><time dateTime={date}>{new Date(date).toLocaleString()}</time></dd>
+                </div>)}
+              {inv.submissionState && <div className="flex justify-between gap-2">
+                <dt>Tax submission</dt><dd>{inv.submissionState}</dd>
+              </div>}
             </dl>
           </div>
 

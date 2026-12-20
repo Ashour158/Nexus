@@ -2,6 +2,7 @@ import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
 import { createExecutionsService } from '../services/executions.service.js';
 import type { NexusProducer } from '@nexus/kafka';
+import { readCausationDepth, readRootEventId, TICKET_TOPIC } from './automation.consumer.js';
 import { onWithTenant } from './tenant.js';
 
 interface TriggerCondition {
@@ -68,12 +69,25 @@ export async function startTriggerConsumer(
   const consumer = new NexusConsumer('workflow-service.triggers');
   const executions = createExecutionsService(prisma, producer);
 
+  const bounded = (event: { eventId?: string; type: string; tenantId: string; payload: Record<string, unknown> }) => {
+    const depth = readCausationDepth(event);
+    const configured = Number(process.env.AUTOMATION_MAX_CAUSATION_DEPTH);
+    if (depth >= (Number.isSafeInteger(configured) && configured > 0 ? configured : 5)) {
+      log?.warn?.({ eventId: event.eventId, tenantId: event.tenantId, depth }, 'Stopped recursive workflow');
+      return null;
+    }
+    const rootEventId = readRootEventId(event) ?? event.eventId;
+    return { ...event.payload, _workflowChain: { depth, rootEventId } };
+  };
+
   const onEvent = async (event: {
     type: string;
     tenantId: string;
     eventId?: string;
     payload: Record<string, unknown>;
   }) => {
+    const payload = bounded(event);
+    if (!payload) return;
     const active = await prisma.workflowTemplate.findMany({
       where: { tenantId: event.tenantId, trigger: event.type, isActive: true },
       select: { id: true, triggerConditions: true },
@@ -92,7 +106,7 @@ export async function startTriggerConsumer(
         event.tenantId,
         wf.id,
         event.type,
-        event.payload,
+        payload,
         event.eventId
       );
       if (!execution) {
@@ -118,6 +132,13 @@ export async function startTriggerConsumer(
   onWithTenant(consumer, 'lead.created', onEvent);
   onWithTenant(consumer, 'activity.created', onEvent);
   onWithTenant(consumer, 'activity.completed', onEvent);
+  onWithTenant(consumer, 'invoice.created', onEvent);
+  onWithTenant(consumer, 'invoice.paid', onEvent);
+  onWithTenant(consumer, 'invoice.overdue', onEvent);
+  onWithTenant(consumer, 'invoice.cleared', onEvent);
+  onWithTenant(consumer, 'invoice.voided', onEvent);
+  onWithTenant(consumer, 'ticket.created', onEvent);
+  onWithTenant(consumer, 'ticket.closed', onEvent);
   onWithTenant(consumer, 'quote.created', onEvent);
   onWithTenant(consumer, 'quote.sent', onEvent);
   onWithTenant(consumer, 'quote.accepted', onEvent);
@@ -148,6 +169,8 @@ export async function startTriggerConsumer(
     eventId?: string;
     payload: Record<string, unknown>;
   }) => {
+    const payload = bounded(event);
+    if (!payload) return;
     const workflowId = event.payload.workflowId;
     if (typeof workflowId !== 'string' || workflowId.length === 0) return;
     const wf = await prisma.workflowTemplate.findFirst({
@@ -162,7 +185,7 @@ export async function startTriggerConsumer(
       event.tenantId,
       wf.id,
       event.type,
-      event.payload,
+      payload,
       event.eventId
     );
     if (!execution) return;
@@ -175,6 +198,9 @@ export async function startTriggerConsumer(
     TOPICS.LEADS,
     TOPICS.ACTIVITIES,
     TOPICS.QUOTES,
+    TOPICS.INVOICES,
+    TOPICS.PAYMENTS,
+    TICKET_TOPIC,
     TOPICS.CONTACTS,
     TOPICS.ACCOUNTS,
     TOPICS.NOTIFICATIONS,

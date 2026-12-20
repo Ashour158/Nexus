@@ -35,6 +35,16 @@ export async function registerFeatureFlagsRoutes(
 
   await app.register(
     async (r) => {
+      // Only presentation switches. Never disclose user or tenant targeting lists.
+      r.get('/feature-flags/navigation', async (request, reply) => {
+        const jwt = request.user as JwtPayload;
+        if (!jwt?.tenantId || !jwt.sub) return reply.code(401).send({ success: false });
+        const flags = await service.listFlags(jwt.tenantId);
+        return reply.header('Cache-Control', 'no-store').send({
+          data: Object.fromEntries(flags.filter(f => /^[A-Z][A-Z0-9_]+$/.test(f.key)).map(f => [f.key, f.enabled])),
+        });
+      });
+
       // List all durable flags for the tenant.
       r.get(
         '/feature-flags',

@@ -336,7 +336,9 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         .catch(() => undefined);
 
       // Territory assignment (synchronous for immediate UX)
-      const assignment = await assignLeadToTerritory(prisma, tenantId, created);
+      // A guided import preserves its assigned owner and cannot enroll recipients.
+      const imported = data.source === 'IMPORT';
+      const assignment = imported ? null : await assignLeadToTerritory(prisma, tenantId, created);
       if (assignment) {
         await prisma.lead.update({
           where: { id: created.id },
@@ -374,7 +376,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       // We only consult the standalone territory-service as a fallback when the
       // native router did not assign, and only override the owner when the caller
       // did not explicitly choose one (territoryId enrichment always applies).
-      if (!assignment && isTerritoryRoutingEnabled()) {
+      if (!imported && !assignment && isTerritoryRoutingEnabled()) {
         const routing = await assignTerritory(tenantId, 'lead', {
           country: created.country ?? undefined,
           city: created.city ?? undefined,
@@ -424,7 +426,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       }
 
       // Cadence auto-enroll on lead.created — independent of territory routing.
-      if (isCadenceEnrollEnabled()) {
+      if (!imported && isCadenceEnrollEnabled()) {
         await autoEnrollCadence(tenantId, 'lead.created', {
           objectType: 'LEAD',
           objectId: created.id,

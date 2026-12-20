@@ -1,3 +1,4 @@
+import { externalProvidersEnabled } from '@nexus/service-utils';
 import { registerQuoteDelivery } from './services/quote-delivery.js';
 import { startCampaignConsumer } from './consumers/campaign.consumer.js';
 import { registerInboundSmsRoutes } from './routes/inbound-sms.routes.js';
@@ -61,6 +62,7 @@ if (!jwtSecret || jwtSecret.length < 32) {
   throw new Error('JWT_SECRET must be set to at least 32 characters.');
 }
 
+const providersEnabled = externalProvidersEnabled();
 const app = await createService({
   name: 'comm-service',
   port,
@@ -136,12 +138,12 @@ const sequences = createSequencesService(prisma, smtp, templates);
 
 let triggerConsumer: Awaited<ReturnType<typeof startTriggerConsumer>> | null = null;
 try {
-  triggerConsumer = await startTriggerConsumer({ prisma, outbox, templates, smtp, log: app.log });
+  if (providersEnabled) triggerConsumer = await startTriggerConsumer({ prisma, outbox, templates, smtp, log: app.log });
 } catch (err) {
   app.log.warn({ err }, 'Kafka consumer start failed; HTTP-only mode');
 }
 
-const campaignConsumer = await startCampaignConsumer(prisma).catch(err => {
+const campaignConsumer = !providersEnabled ? null : await startCampaignConsumer(prisma).catch(err => {
   app.log.error({ err }, 'Campaign delivery unavailable. Restore Kafka and restart the consumer.');
   return null;
 });
@@ -153,7 +155,7 @@ const gdprConsumer = await startGdprConsumer(prisma).catch((err) => {
 // Sequence-step poller: advances enrolled contacts through due steps on schedule.
 // Fail-open — a start failure must never break the service.
 let sequencePoller: Awaited<ReturnType<typeof startSequencePoller>> | null = null;
-try {
+if (providersEnabled) try {
   sequencePoller = await startSequencePoller(sequences, app.log);
   app.log.info('comm-service sequence poller running');
 } catch (err) {
@@ -164,7 +166,7 @@ try {
 // schedule so queued emails send without a manual trigger. Fail-open — a start
 // failure must never break the service.
 let outboxPoller: Awaited<ReturnType<typeof startOutboxPoller>> | null = null;
-try {
+if (providersEnabled) try {
   outboxPoller = await startOutboxPoller(outbox, app.log);
   app.log.info('comm-service outbox poller running');
 } catch (err) {

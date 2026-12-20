@@ -138,7 +138,7 @@ async function computeRepRows(
   const ownerIds = [...bucketsByOwner.keys()];
   const profiles = ownerIds.length
     ? await prisma.user.findMany({
-        where: { id: { in: ownerIds } },
+        where: { tenantId, id: { in: ownerIds } },
         select: { id: true, firstName: true, lastName: true },
       })
     : [];

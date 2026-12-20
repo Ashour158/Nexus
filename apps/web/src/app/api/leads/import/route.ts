@@ -1,3 +1,5 @@
+import { serviceApiBase } from '@/lib/server/service-url';
+import { mappingError, readCsv } from '@/lib/migration';
 import { NextRequest, NextResponse } from 'next/server';
 import {
   DEV_PREVIEW_ENABLED,
@@ -8,9 +10,7 @@ import {
   validateDevObject,
 } from '@/lib/server/dev-preview-data';
 
-const CRM_URL = process.env.CRM_SERVICE_URL
-  ? `${process.env.CRM_SERVICE_URL}/api/v1`
-  : process.env.NEXT_PUBLIC_CRM_URL ?? 'http://localhost:3001/api/v1';
+const DATA_URL = serviceApiBase(process.env.DATA_SERVICE_URL, 'http://localhost:3015');
 
 function parseCsv(text: string) {
   const rows: string[][] = [];
@@ -70,16 +70,24 @@ export async function POST(req: NextRequest) {
   if (!DEV_PREVIEW_ENABLED) {
     const auth = req.headers.get('authorization');
     if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const res = await fetch(`${CRM_URL}/leads/import`, {
-      method: 'POST',
-      headers: {
-        Authorization: auth,
-        'Content-Type': req.headers.get('content-type') ?? 'text/csv',
-        'x-tenant-id': req.headers.get('x-tenant-id') ?? 'default',
-      },
-      body: await req.text(),
+    if (Number(req.headers.get('content-length')) > 5_000_000) return NextResponse.json({ error: 'Use a CSV up to 5 MB.' }, { status: 413 });
+    const bytes = Buffer.from(await req.arrayBuffer());
+    if (bytes.length > 5_000_000) return NextResponse.json({ error: 'Use a CSV up to 5 MB.' }, { status: 413 });
+    let columns: string[];
+    try {
+      const parsed = readCsv(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      columns = parsed.headers;
+      if (parsed.rows.length > 5000 || mappingError('leads', columns)) throw new Error('Invalid lead file.');
+    } catch {
+      return NextResponse.json({ error: 'Use the leads CSV template and up to 5,000 rows.' }, { status: 400 });
+    }
+    const res = await fetch(DATA_URL + '/import/crm/leads', {
+      method: 'POST', redirect: 'error',
+      headers: { Authorization: auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileName: 'leads.csv', csvBase64: bytes.toString('base64'),
+        fieldMap: Object.fromEntries(columns.map(key => [key, key])) }),
     });
-    return NextResponse.json(await res.json().catch(() => ({})), { status: res.status });
+    return NextResponse.json(await res.json(), { status: res.status });
   }
 
   const state = getDevPreviewState();

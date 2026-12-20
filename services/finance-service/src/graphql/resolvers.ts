@@ -253,23 +253,10 @@ export const resolvers = {
       void ctx;
       cpqMutationDisabled();
     },
-    async createInvoice(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
-      const record = await ctx.prisma.invoice.create({ data });
-      return mapRecord(record);
-    },
-    async updateInvoice(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.invoice.updateMany({ where, data: input });
-      if (count === 0) throw new Error('NOT_FOUND');
-      return mapRecord(await ctx.prisma.invoice.findUnique({ where: { id } }));
-    },
-    async deleteInvoice(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.invoice.deleteMany({ where });
-      if (count === 0) throw new Error('NOT_FOUND');
-      return true;
-    },
+    // Raw writes bypass invoice ownership, posting rules and the receipt ledger.
+    async createInvoice() { throw new Error('Use the finance invoice commands'); },
+    async updateInvoice() { throw new Error('Use the finance invoice commands'); },
+    async deleteInvoice() { throw new Error('Use the finance void command'); },
     async createContract(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
       const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
       const record = await ctx.prisma.contract.create({ data });

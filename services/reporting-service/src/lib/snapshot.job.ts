@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
 import type { ReportingPrisma } from '../prisma.js';
 
@@ -7,78 +8,47 @@ export async function takeSnapshotNow(
   pipelineId?: string
 ): Promise<void> {
   const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  today.setUTCHours(0, 0, 0, 0);
 
   const crm = process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
   const token = process.env.INTERNAL_SERVICE_TOKEN ?? '';
   const u = new URL(`${crm}/api/v1/internal/reporting/deals`);
-  u.searchParams.set('limit', '2000');
+  u.searchParams.set('snapshot', 'true');
   if (pipelineId && pipelineId !== 'all') u.searchParams.set('pipelineId', pipelineId);
 
   const response = await fetch(u, {
+    signal: AbortSignal.timeout(15_000),
     headers: {
       'x-service-token': token,
       'x-tenant-id': tenantId,
     },
   });
-  if (!response.ok) return;
+  if (!response.ok) throw new Error('Snapshot source returned HTTP ' + response.status);
 
-  const body = (await response.json()) as {
-    data?: Array<{ id: string; name: string; stage: string; value: number; status?: string }>;
-  };
-  // Pipeline snapshots cache OPEN pipeline only. Closed value must never be
-  // available for a fallback to mislabel as revenue.
-  const deals = (body.data ?? []).filter(
-    (deal) => deal.status !== 'WON' && deal.status !== 'LOST'
-  );
+  const { snapshot } = z.object({
+    success: z.literal(true),
+    snapshot: z.array(z.object({
+      stage: z.string(), currency: z.string().min(1), dealCount: z.number().int().positive(),
+      totalValue: z.string().regex(/^-?\d+(\.\d{1,2})?$/), dealIds: z.array(z.string()).max(100),
+    })),
+  }).parse(await response.json());
+  if (new Set(snapshot.map(s => s.currency)).size > 1) {
+    throw new Error('Mixed currencies cannot be combined into one pipeline snapshot');
+  }
 
   const pid = pipelineId ?? 'all';
-  const stageMap = new Map<string, { dealCount: number; totalValue: number; deals: typeof deals }>();
-
-  for (const deal of deals) {
-    const stage = deal.stage ?? 'Unknown';
-    const entry = stageMap.get(stage) ?? { dealCount: 0, totalValue: 0, deals: [] };
-    entry.dealCount++;
-    entry.totalValue += deal.value ?? 0;
-    entry.deals.push(deal);
-    stageMap.set(stage, entry);
-  }
-
-  const stages = Array.from(stageMap.entries()).map(([name, data]) => ({
-    name,
-    dealCount: data.dealCount,
-    totalValue: data.totalValue,
-    deals: data.deals.slice(0, 100),
-  }));
-
-  // The schema stores one snapshot row per pipeline stage (composite key
-  // tenantId+pipelineId+snapshotDate+stage), so upsert each stage individually.
-  for (const s of stages) {
-    await prisma.pipelineSnapshot.upsert({
-      where: {
-        tenantId_pipelineId_snapshotDate_stage: {
-          tenantId,
-          pipelineId: pid,
-          snapshotDate: today,
-          stage: s.name,
-        },
-      },
-      create: {
-        tenantId,
-        pipelineId: pid,
-        snapshotDate: today,
-        stage: s.name,
-        dealCount: s.dealCount,
-        totalValue: s.totalValue,
-        dealIds: s.deals.map((d) => d.id),
-      },
-      update: {
-        dealCount: s.dealCount,
-        totalValue: s.totalValue,
-        dealIds: s.deals.map((d) => d.id),
-      },
-    });
-  }
+  const lock = JSON.stringify(['pipeline', tenantId, pid, today]);
+  await prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lock}, 0))`;
+    // A retry can have fewer open stages, including none. Replace the day
+    // atomically so readers never see stale stages or a partial snapshot.
+    await tx.pipelineSnapshot.deleteMany({ where: { tenantId, pipelineId: pid, snapshotDate: today } });
+    for (const { stage, dealCount, totalValue, dealIds } of snapshot) {
+      await tx.pipelineSnapshot.create({
+        data: { tenantId, pipelineId: pid, snapshotDate: today, stage, dealCount, totalValue, dealIds },
+      });
+    }
+  });
 }
 
 /**
@@ -125,21 +95,31 @@ export async function enumerateSnapshotTenantIds(prisma: ReportingPrisma): Promi
 
 export function startSnapshotScheduler(prisma: ReportingPrisma): NodeJS.Timeout {
   const INTERVAL_MS = 60 * 1000;
+  let running = false;
+  let lastSuccess = '';
   return setInterval(async () => {
-    const hour = new Date().getHours();
-    const minute = new Date().getMinutes();
-    if (hour !== 23 || minute < 45) return;
+    const now = new Date();
+    const day = now.toISOString().slice(0, 10);
+    if (running || day === lastSuccess || now.getUTCHours() !== 23 || now.getUTCMinutes() < 45) return;
+    running = true;
 
     try {
       const tenants = await enumerateSnapshotTenantIds(prisma);
+      let failed = false;
       for (const tenantId of tenants) {
         // Inside the tenant's scope: every query takeSnapshotNow makes is then policied
         // by the tenant it is snapshotting, rather than relying on the tenantId argument
         // being threaded correctly through each statement.
-        await runInTenantScope({ tenantId }, () => takeSnapshotNow(prisma, tenantId)).catch(() => undefined);
+        await runInTenantScope({ tenantId }, () => takeSnapshotNow(prisma, tenantId)).catch((error) => {
+          console.warn('Pipeline snapshot failed', { tenantId, error });
+          failed = true;
+        });
       }
-    } catch {
-      /* ignore */
+      if (!failed) lastSuccess = day;
+    } catch (err) {
+      console.warn('Snapshot tenant enumeration failed', err);
+    } finally {
+      running = false;
     }
   }, INTERVAL_MS);
 }

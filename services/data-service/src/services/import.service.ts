@@ -27,21 +27,21 @@ export function createImportService(prisma: DataPrisma, producer?: NexusProducer
       createdBy: string,
       fieldMap: FieldMap
     ) {
-      return prisma.importJob.create({
-        data: {
-          tenantId,
-          module,
-          fileName,
-          createdBy,
-          fieldMap,
-          status: 'PENDING',
-        },
+      return prisma.$transaction(async tx => {
+        const job = await tx.importJob.create({
+          data: { tenantId, module, fileName, createdBy, fieldMap, status: 'PENDING' },
+        });
+        await tx.fieldAuditLog.create({ data: {
+          tenantId, module: 'data-exchange', recordId: job.id, changedBy: createdBy,
+          fieldName: 'import.queued', newValue: JSON.stringify({ module, schemaVersion: 1 }),
+        } });
+        return job;
       });
     },
 
     /**
      * Parse the uploaded CSV, apply the column→field mapping, validate each
-     * row, and persist contacts, accounts and deals through the CRM create API.
+     * row, and persist leads, contacts, accounts and deals through the CRM create API.
      *
      * Fail-open: a bad row is recorded in the per-row error report and skipped;
      * it never fails the whole job. Any unexpected error marks the job FAILED
@@ -63,7 +63,7 @@ export function createImportService(prisma: DataPrisma, producer?: NexusProducer
         let parsed: ReturnType<typeof parseCsv>;
         try {
           parsed = parseCsv(new TextDecoder('utf-8', { fatal: true }).decode(csvBuffer));
-          if (['accounts', 'contacts', 'deals'].includes(job.module)) {
+          if (['accounts', 'contacts', 'deals', 'leads'].includes(job.module)) {
             if (parsed.rows.length > MAX_ERRORS) throw new Error('Upload up to 5,000 rows per file.');
             if (Object.keys(fieldMap).some(column => !parsed.headers.includes(column))) {
               throw new Error('A mapped column is missing from the file.');
@@ -94,12 +94,18 @@ export function createImportService(prisma: DataPrisma, producer?: NexusProducer
         let failed = 0;
         const errors: RowError[] = [];
 
-        const crm = ['contacts', 'accounts', 'deals'].includes(job.module);
+        const crm = ['contacts', 'accounts', 'deals', 'leads'].includes(job.module);
         let stage: ReturnType<typeof initialStage> | undefined;
         const defaultStage = () => stage ??= initialStage(job, authorization);
         const seen = new Set<string>();
         const chunkSize = crm ? 5 : CHUNK_SIZE;
+        const deadline = Date.now() + 15 * 60_000;
         for (let start = 0; start < parsed.rows.length; start += chunkSize) {
+          if (crm && Date.now() >= deadline) {
+            for (let i = start; i < totalRows; i++) errors.push({ row: i + 2, error: 'Time limit reached. Row was not submitted.' });
+            failed += totalRows - start;
+            break;
+          }
           const chunk = parsed.rows.slice(start, start + chunkSize);
 
           await Promise.all(
@@ -179,18 +185,21 @@ export function createImportService(prisma: DataPrisma, producer?: NexusProducer
         }
 
         const status = imported === 0 ? 'FAILED' : 'COMPLETED';
-        await prisma.importJob.update({
-          where: { id: jobId },
-          data: {
-            status,
-            totalRows,
-            imported,
-            failed,
-            errors: errors.sort((a, b) => a.row - b.row) as unknown as object[],
-            completedAt: new Date(),
-          },
+        return await prisma.$transaction(async tx => {
+          const finished = await tx.importJob.update({
+            where: { id: jobId, tenantId: job.tenantId },
+            data: {
+              status, totalRows, imported, failed,
+              errors: errors.sort((a, b) => a.row - b.row) as unknown as object[],
+              completedAt: new Date(),
+            },
+          });
+          await tx.fieldAuditLog.create({ data: {
+            tenantId: job.tenantId, module: 'data-exchange', recordId: jobId, changedBy: job.createdBy,
+            fieldName: 'import.finished', newValue: JSON.stringify({ module: job.module, status, totalRows, imported, failed }),
+          } });
+          return finished;
         });
-        return prisma.importJob.findUnique({ where: { id: jobId } });
       } catch (err) {
         // Fail-open: never let an unexpected error escape and crash the service.
         console.warn(`[import] processJob ${jobId} failed:`, err);

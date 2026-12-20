@@ -44,7 +44,7 @@ function systemContext(event: ApprovalEventLike, actorId: string): EngineContext
   };
 }
 
-function commercialAuthority(prisma: FinancePrisma, producer: NexusProducer) {
+export function commercialAuthority(prisma: FinancePrisma, producer: NexusProducer = noOpProducer()) {
   return createCommercialRecordsUseCase({
     prisma,
     producer,

@@ -7,6 +7,8 @@
 #   JWT_SECRET, KEYCLOAK_ADMIN_PASSWORD
 
 x-release-metadata: &release-metadata
+  NEXUS_EXTERNAL_PROVIDERS_ENABLED: ${NEXUS_EXTERNAL_PROVIDERS_ENABLED:-false}
+  NEXUS_GOVERNANCE_FAIL_CLOSED: "true"
   GIT_SHA: ${GIT_SHA:-release-sha-required}
   BUILT_AT: ${BUILT_AT:-unknown}
   # Per-(tenant,user) request ceiling. Applied here because this anchor is the

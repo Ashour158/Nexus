@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
-import { NotFoundError, ValidationError } from '@nexus/service-utils';
+import { PERMISSIONS, requirePermission, NotFoundError, ValidationError } from '@nexus/service-utils';
 import { NOTIFICATION_CHANNELS, type PreferencesService } from '../services/preferences.service.js';
 import {
   REMINDER_KEYS,
@@ -16,6 +16,10 @@ const UpsertPolicySchema = z.object({
   channels: z.array(z.enum(NOTIFICATION_CHANNELS)).min(0).max(5).optional(),
   leadTimeMinutes: z.number().int().min(0).max(43200).optional(),
   repeatMinutes: z.number().int().min(5).max(43200).nullable().optional(),
+  quietTimeZone: z.string().trim().min(1).max(80).refine(zone => {
+    try { new Intl.DateTimeFormat('en', { timeZone: zone }); return true; }
+    catch { return false; }
+  }, 'Use a valid time zone such as Africa/Cairo').optional(),
   quietHoursStart: z.string().regex(HHMM_REGEX).nullable().optional(),
   quietHoursEnd: z.string().regex(HHMM_REGEX).nullable().optional(),
   templateId: z.string().max(120).nullable().optional(),
@@ -55,7 +59,7 @@ export async function registerRemindersRoutes(
       });
 
       // Master ON/OFF toggle for all system reminders in the tenant
-      r.put('/notifications/reminders/master', async (request, reply) => {
+      r.put('/notifications/reminders/master', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
         const parsed = MasterToggleSchema.safeParse(request.body);
         if (!parsed.success) {
           throw new ValidationError('Invalid master toggle payload', parsed.error.flatten());
@@ -66,7 +70,7 @@ export async function registerRemindersRoutes(
       });
 
       // Update a specific reminder policy (ON/OFF, channels, timing, quiet hours, custom text)
-      r.put<{ Params: { key: string } }>('/notifications/reminders/:key', async (request, reply) => {
+      r.put<{ Params: { key: string } }>('/notifications/reminders/:key', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
         const { key } = request.params;
         if (!REMINDER_KEYS.includes(key)) {
           throw new NotFoundError('ReminderPolicy', key);
@@ -84,7 +88,7 @@ export async function registerRemindersRoutes(
       });
 
       // Trigger a test reminder dispatch across active channels
-      r.post<{ Params: { key: string } }>('/notifications/reminders/:key/test', async (request, reply) => {
+      r.post<{ Params: { key: string } }>('/notifications/reminders/:key/test', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
         const { key } = request.params;
         if (!REMINDER_KEYS.includes(key)) {
           throw new NotFoundError('ReminderPolicy', key);

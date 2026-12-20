@@ -1,4 +1,4 @@
-import { CreateContactSchema } from '@nexus/validation';
+import { CreateContactSchema, CreateLeadSchema } from '@nexus/validation';
 import { getModuleConfig, validateRow } from '../lib/import-modules.js';
 import { parseCsv } from '../lib/csv.js';
 import { readCrm, type CrmImport } from './import-crm.js';
@@ -11,10 +11,12 @@ const text = (value: unknown) => String(value ?? '').trim().toLowerCase().replac
 // while a shared switchboard is not a reliable contact identifier.
 function identity(module: string, row: Row) {
   const name = text(row.name);
-  if (module === 'contacts') {
+  if (module === 'contacts' || module === 'leads') {
     const email = text(row.email);
     if (email) return { key: 'email:' + email, reason: 'Same email' };
     const phone = text(row.phone).replace(/[ ()-]/g, '');
+    if (module === 'leads' && phone.length >= 8) return { key: 'phone:' + phone, reason: 'Same phone' };
+    if (module === 'leads') return { key: JSON.stringify([text(row.firstName), text(row.lastName), text(row.company)]), reason: 'Same name and company' };
     if (phone.length >= 8 && row.accountId) return {
       key: JSON.stringify([row.accountId, phone, text(row.lastName)]), reason: 'Same company, surname and phone',
     };
@@ -40,14 +42,15 @@ export async function previewCrm(
   const pending = new Map<string, Duplicate>();
   rows.forEach((source, i) => {
     const row = Object.fromEntries(entries.map(([column, target]) => [target, source[column]]));
-    if (job.module === 'contacts') {
+    if ((job.module === 'contacts' || job.module === 'leads')) {
       // Invalid rows cannot shadow valid rows with the same identifier.
       const result = validateRow(getModuleConfig(job.module), row);
       if (!result.ok) {
         invalid.push({ row: i + 2, error: result.error });
         return;
       }
-      const contact = CreateContactSchema.safeParse({ ...result.value, ownerId: job.createdBy });
+      const schema = job.module === 'leads' ? CreateLeadSchema : CreateContactSchema;
+      const contact = schema.safeParse({ ...result.value, ownerId: job.createdBy });
       if (!contact.success) {
         invalid.push({ row: i + 2, error: contact.error.issues.map(issue => issue.path.join('.') + ' · ' + issue.message).join(', ') });
         return;
@@ -63,7 +66,9 @@ export async function previewCrm(
     }
   });
   // Only read records visible to this actor. Return row numbers, never CRM PII.
+  const deadline = Date.now() + 30_000;
   for (let page = 1; pending.size; page++) {
+    if (page > 1000 || Date.now() > deadline) throw new Error('Could not complete the duplicate scan in time.');
     const result = await readCrm(job, authorization, job.module + '?limit=100&page=' + page);
     if (!Array.isArray(result.data) || !Number.isInteger(result.totalPages) || result.totalPages < 0) {
       throw new Error('Could not verify existing CRM records.');
@@ -79,5 +84,5 @@ export async function previewCrm(
     }
     if (page >= result.totalPages) break;
   }
-  return { totalRows: rows.length, ...(job.module === 'contacts' ? { invalid } : {}), duplicates: duplicates.sort((a, b) => a.row - b.row) };
+  return { totalRows: rows.length, ...((job.module === 'contacts' || job.module === 'leads') ? { invalid } : {}), duplicates: duplicates.sort((a, b) => a.row - b.row) };
 }

@@ -30,7 +30,7 @@ import { createForecastAnalyticsService } from '../services/forecast.analytics.j
  */
 function tenantIdFromRequest(req: FastifyRequest): string | null {
   const raw = req.headers['x-tenant-id'];
-  return typeof raw === 'string' && raw.length > 0 ? raw : null;
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw : null;
 }
 
 function verifyServiceToken(req: FastifyRequest): boolean {
@@ -55,11 +55,12 @@ export async function registerInternalAnalyticsRoutes(app: FastifyInstance, clic
           throw new NexusError('UNAUTHORIZED', 'invalid service token', 401);
         }
         const body = (request.body ?? {}) as { tenantId?: unknown; spec?: unknown };
-        if (typeof body.tenantId !== 'string' || body.tenantId.length === 0) {
-          throw new ValidationError('tenantId is required');
+        const tenantId = tenantIdFromRequest(request);
+        if (!tenantId || body.tenantId !== tenantId) {
+          throw new ValidationError('tenantId must match x-tenant-id');
         }
         try {
-          const result = await svc.runReport(body.tenantId, body.spec ?? {});
+          const result = await svc.runReport(tenantId, body.spec ?? {});
           return reply.send({ success: true, data: result });
         } catch (err) {
           if (err instanceof SpecError) throw new ValidationError(err.message);

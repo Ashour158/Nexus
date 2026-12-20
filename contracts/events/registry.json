@@ -110,6 +110,8 @@
   {"type":"integration.sync.started","context":"content","topics":["nexus.integration.events"],"version":1,"payload":"typed","webhook":true},
   {"type":"invoice.created","context":"revenue","topics":["nexus.finance.invoices"],"version":1,"payload":"typed"},
   {"type":"invoice.cleared","context":"revenue","topics":["nexus.finance.invoices"],"version":1,"payload":"typed"},
+  {"type":"invoice.overdue","context":"revenue","topics":["nexus.finance.invoices"],"version":1,"payload":"envelope"},
+  {"type":"invoice.voided","context":"revenue","topics":["nexus.finance.invoices"],"version":1,"payload":"envelope"},
   {"type":"invoice.paid","context":"revenue","topics":["nexus.finance.payments"],"version":1,"payload":"typed"},
   {"type":"invoice.sent","context":"revenue","topics":["nexus.finance.invoices"],"version":1,"payload":"envelope"},
   {"type":"journey.completed","context":"automation","topics":["nexus.automation.workflows"],"version":1,"payload":"envelope"},

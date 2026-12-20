@@ -169,6 +169,7 @@ export interface EffectiveReminderPolicy {
   repeatMinutes: number | null;
   quietHoursStart: string | null;
   quietHoursEnd: string | null;
+  quietTimeZone?: string;
   templateId: string | null;
   customSubject: string;
   customMessage: string;
@@ -183,6 +184,7 @@ export interface UpsertReminderPolicyInput {
   repeatMinutes?: number | null;
   quietHoursStart?: string | null;
   quietHoursEnd?: string | null;
+  quietTimeZone?: string;
   templateId?: string | null;
   customSubject?: string | null;
   customMessage?: string | null;
@@ -205,18 +207,23 @@ function parseHHMM(value: string | null | undefined): number | null {
 }
 
 /**
- * Pure check for whether `now` falls inside `[start, end)` quiet hours (UTC HH:MM).
+ * Pure check for whether `now` falls inside `[start, end)` quiet hours (local HH:MM).
  * Supports overnight windows such as `22:00` → `07:00`.
  */
 export function isWithinQuietHours(
   now: Date,
   quietHoursStart: string | null | undefined,
-  quietHoursEnd: string | null | undefined
+  quietHoursEnd: string | null | undefined,
+  timeZone = 'UTC'
 ): boolean {
   const start = parseHHMM(quietHoursStart);
   const end = parseHHMM(quietHoursEnd);
   if (start === null || end === null || start === end) return false;
-  const mins = now.getUTCHours() * 60 + now.getUTCMinutes();
+  const clock = new Intl.DateTimeFormat('en-GB', {
+    timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit',
+  });
+  const mins = parseHHMM(clock.format(now));
+  if (mins === null) throw new Error('Unable to resolve reminder time zone');
   if (start < end) {
     return mins >= start && mins < end;
   }
@@ -232,7 +239,7 @@ export function isWithinQuietHours(
  * - user-level per-category channel preferences
  */
 export function resolveReminderChannels(params: {
-  policy: Pick<EffectiveReminderPolicy, 'enabled' | 'channels' | 'quietHoursStart' | 'quietHoursEnd'>;
+  policy: Pick<EffectiveReminderPolicy, 'enabled' | 'channels' | 'quietHoursStart' | 'quietHoursEnd' | 'quietTimeZone'>;
   userGlobalPrefs: EffectivePreferences;
   userCategoryOverrides?: Partial<Record<NotificationChannel, boolean>>;
   now?: Date;
@@ -240,7 +247,7 @@ export function resolveReminderChannels(params: {
   const { policy, userGlobalPrefs, userCategoryOverrides = {}, now = new Date() } = params;
   if (!policy.enabled) return [];
 
-  const quiet = isWithinQuietHours(now, policy.quietHoursStart, policy.quietHoursEnd);
+  const quiet = isWithinQuietHours(now, policy.quietHoursStart, policy.quietHoursEnd, policy.quietTimeZone);
   const out: NotificationChannel[] = [];
 
   for (const ch of policy.channels) {
@@ -258,6 +265,7 @@ export function renderReminderText(template: string, variables: Record<string, s
 }
 
 export interface ReminderChannelsDispatcher {
+  available?: (channel: NotificationChannel) => boolean;
   inApp: {
     send: (input: {
       tenantId: string;
@@ -269,6 +277,7 @@ export interface ReminderChannelsDispatcher {
       entityId?: string;
       actionUrl?: string;
       metadata?: Record<string, unknown>;
+      dedupKey?: string;
     }) => Promise<unknown>;
   };
   email: { send: (to: string, subject: string, html: string) => Promise<unknown> };
@@ -286,6 +295,7 @@ export function createRemindersService(prisma: NotificationPrisma) {
       repeatMinutes: number | null;
       quietHoursStart: string | null;
       quietHoursEnd: string | null;
+      quietTimeZone?: string;
       templateId: string | null;
       customSubject: string | null;
       customMessage: string | null;
@@ -293,7 +303,7 @@ export function createRemindersService(prisma: NotificationPrisma) {
       updatedAt: Date;
     }
   ): EffectiveReminderPolicy {
-    const channels = (row?.channels?.length ? row.channels : entry.defaultChannels).filter(
+    const channels = (row?.channels ?? entry.defaultChannels).filter(
       (c): c is NotificationChannel => VALID_CHANNELS.has(c)
     );
     return {
@@ -307,6 +317,7 @@ export function createRemindersService(prisma: NotificationPrisma) {
       repeatMinutes: row ? row.repeatMinutes : null,
       quietHoursStart: row ? row.quietHoursStart : null,
       quietHoursEnd: row ? row.quietHoursEnd : null,
+      quietTimeZone: row?.quietTimeZone ?? 'UTC',
       templateId: row ? row.templateId : null,
       customSubject: row?.customSubject ?? entry.defaultSubject,
       customMessage: row?.customMessage ?? entry.defaultMessage,
@@ -359,6 +370,7 @@ export function createRemindersService(prisma: NotificationPrisma) {
         leadTimeMinutes: input.leadTimeMinutes ?? merged.leadTimeMinutes,
         repeatMinutes: input.repeatMinutes !== undefined ? input.repeatMinutes : merged.repeatMinutes,
         quietHoursStart: input.quietHoursStart !== undefined ? input.quietHoursStart : merged.quietHoursStart,
+        quietTimeZone: input.quietTimeZone ?? merged.quietTimeZone,
         quietHoursEnd: input.quietHoursEnd !== undefined ? input.quietHoursEnd : merged.quietHoursEnd,
         templateId: input.templateId !== undefined ? input.templateId : merged.templateId,
         customSubject: input.customSubject !== undefined ? input.customSubject : merged.customSubject,
@@ -371,6 +383,7 @@ export function createRemindersService(prisma: NotificationPrisma) {
         ...(input.leadTimeMinutes !== undefined ? { leadTimeMinutes: input.leadTimeMinutes } : {}),
         ...(input.repeatMinutes !== undefined ? { repeatMinutes: input.repeatMinutes } : {}),
         ...(input.quietHoursStart !== undefined ? { quietHoursStart: input.quietHoursStart } : {}),
+        ...(input.quietTimeZone !== undefined ? { quietTimeZone: input.quietTimeZone } : {}),
         ...(input.quietHoursEnd !== undefined ? { quietHoursEnd: input.quietHoursEnd } : {}),
         ...(input.templateId !== undefined ? { templateId: input.templateId } : {}),
         ...(input.customSubject !== undefined ? { customSubject: input.customSubject } : {}),
@@ -435,6 +448,7 @@ export function createRemindersService(prisma: NotificationPrisma) {
     actionUrl?: string;
     userGlobalPrefs: EffectivePreferences;
     dispatcher: ReminderChannelsDispatcher;
+    dedupKey?: string;
     now?: Date;
   }): Promise<{ delivered: NotificationChannel[]; skippedReason?: string }> {
     const policy = await getPolicy(params.tenantId, params.reminderKey);
@@ -463,6 +477,7 @@ export function createRemindersService(prisma: NotificationPrisma) {
     const delivered: NotificationChannel[] = [];
 
     for (const ch of channels) {
+      if (ch !== 'IN_APP' && params.dispatcher.available && !params.dispatcher.available(ch)) continue;
       if (ch === 'IN_APP') {
         await params.dispatcher.inApp.send({
           tenantId: params.tenantId,
@@ -474,6 +489,7 @@ export function createRemindersService(prisma: NotificationPrisma) {
           entityId: params.entityId,
           actionUrl: params.actionUrl,
           metadata: { reminderKey: policy.key, group: policy.group },
+          dedupKey: params.dedupKey,
         });
         delivered.push('IN_APP');
       } else if (ch === 'EMAIL' && params.recipientEmail) {

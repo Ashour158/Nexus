@@ -24,10 +24,10 @@ export function createSmsChannel(log: {
   const from = process.env.TWILIO_FROM?.trim();
 
   if (!auth || !from) {
-    log.warn('Twilio env not configured — SMS channel is skipped (dev mode).');
+    log.warn('SMS delivery unavailable. Twilio is not configured.');
     return {
-      async send(envelope) {
-        log.info({ to: envelope.to }, '[sms] skipped (no Twilio)');
+      async send() {
+        throw new Error('SMS transport is not configured.');
       },
     };
   }

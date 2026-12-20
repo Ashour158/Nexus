@@ -97,7 +97,8 @@ describe('deal.created from the outbox write to the published event', () => {
 
     const prisma = {
       outboxMessage: {
-        findMany: vi.fn().mockResolvedValue([storedRow]),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      findMany: vi.fn().mockResolvedValue([storedRow]),
         update: vi.fn().mockImplementation((args: unknown) => args),
       },
       $transaction: vi.fn().mockImplementation((ops: unknown[]) => Promise.resolve(ops)),

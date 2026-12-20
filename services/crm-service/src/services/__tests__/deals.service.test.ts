@@ -37,6 +37,7 @@ function makeDeal(over: Partial<Record<string, unknown>> = {}) {
     accountId: 'acc_1',
     pipelineId: 'pipe_1',
     stageId: 'stage_1',
+    stageEnteredAt: new Date('2026-01-01T00:00:00Z'),
     name: 'Acme Expansion',
     amount: new Prisma.Decimal(100_000),
     currency: 'USD',
@@ -513,4 +514,19 @@ describe('getDealTimeline', () => {
     expect(page1.hasNextPage).toBe(true);
     expect(page2.hasPrevPage).toBe(true);
   });
+});
+
+it('intersects owner selection with a team grant and applies the forecast window before paging', async () => {
+  const { service, prisma } = makeService();
+  prisma.deal.count.mockResolvedValue(0);
+  prisma.deal.findMany.mockResolvedValue([]);
+  const start = new Date('2026-10-01T00:00:00Z');
+  const end = new Date('2026-12-31T23:59:59.999Z');
+  const ownershipWhere = { ownerId: { in: ['me', 'team'] } };
+  await service.listDeals(TENANT, { ownerId: 'other', status: 'OPEN', forecastWindow: { start, end } },
+    { page: 2, limit: 3, sortDir: 'asc' }, { ownershipWhere });
+  expect(prisma.deal.findMany).toHaveBeenCalledWith(expect.objectContaining({
+    skip: 3, take: 3, where: { tenantId: TENANT, ownerId: 'other', AND: [ownershipWhere],
+      status: 'OPEN', expectedCloseDate: { gte: start, lte: end } },
+  }));
 });

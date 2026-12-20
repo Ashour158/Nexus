@@ -1,15 +1,17 @@
+import { externalProvidersEnabled } from '../lib/external-providers.js';
+import { billingCurrencies, computeInvoiceBalance, preciseAmount, toDecimal } from '../lib/billing-math.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission, NotFoundError, ValidationError } from '@nexus/service-utils';
+import { BusinessRuleError, PERMISSIONS, requirePermission, NotFoundError, ValidationError } from '@nexus/service-utils';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
 import type { BillingPrisma } from '../prisma.js';
 
 
 const CreatePaymentSchema = z.object({
   invoiceId: z.string().cuid(),
-  amount: z.number().positive(),
-  currency: z.string().length(3).default('USD'),
+  amount: z.number().positive().refine(preciseAmount),
+  currency: z.enum(billingCurrencies).default('USD'),
   method: z.enum(['STRIPE', 'BANK_TRANSFER', 'CHEQUE', 'CASH', 'OTHER']).default('STRIPE'),
   status: z.enum(['PENDING', 'COMPLETED', 'FAILED', 'REFUNDED']).default('PENDING'),
   stripePaymentIntentId: z.string().optional(),
@@ -19,7 +21,7 @@ const CreatePaymentSchema = z.object({
 export async function registerPaymentsRoutes(
   app: FastifyInstance,
   prisma: BillingPrisma,
-  producer: NexusProducer
+  _producer: NexusProducer
 ): Promise<void> {
   await app.register(
     async (r) => {
@@ -48,50 +50,41 @@ export async function registerPaymentsRoutes(
           }
           const jwt = request.user as JwtPayload;
 
-          // Verify the invoice belongs to the tenant
-          const invoice = await prisma.invoice.findFirst({
-            where: { id: parsed.data.invoiceId, tenantId: jwt.tenantId, deletedAt: null },
-          });
-          if (!invoice) throw new NotFoundError('Invoice not found');
-
-          const completedAt =
-            parsed.data.status === 'COMPLETED' ? new Date() : undefined;
-          const failedAt =
-            parsed.data.status === 'FAILED' ? new Date() : undefined;
-
-          const payment = await prisma.payment.create({
-            data: {
-              ...parsed.data,
-              // The tightened client type surfaced this: a Zod record is not Prisma's
-              // InputJsonValue. The value is JSON the caller sent and is stored as-is.
-              metadata: parsed.data.metadata as never,
-              tenantId: jwt.tenantId,
-              completedAt,
-              failedAt,
-            },
-          });
-
-          // When payment is COMPLETED, mark invoice PAID and publish event
-          if (parsed.data.status === 'COMPLETED') {
-            const paidInvoice = await prisma.invoice.update({
-              where: { id: parsed.data.invoiceId },
-              data: { status: 'PAID', paidAt: new Date() },
-            });
-            try {
-              await producer.publish(TOPICS.PAYMENTS, {
-                type: 'payment.received',
-                tenantId: jwt.tenantId,
-                invoiceId: parsed.data.invoiceId,
-                financeInvoiceId: paidInvoice.financeInvoiceId ?? undefined,
-                amount: parsed.data.amount,
-                currency: parsed.data.currency,
-                paymentId: payment.id,
-              });
-            } catch (err) {
-              app.log.warn({ err }, 'Failed to publish payment.received event');
-            }
+          const { invoiceId, amount, currency, status, method, stripePaymentIntentId } = parsed.data;
+          if ((method === 'STRIPE' || stripePaymentIntentId) && !externalProvidersEnabled()) {
+            return reply.code(503).send({ success: false, error: 'Stripe is disabled' });
           }
-
+          if (status === 'REFUNDED') throw new BusinessRuleError('Refunds require an existing payment.');
+          const tenantId = jwt.tenantId;
+          const payment = await prisma.$transaction(async tx => {
+            await tx.$queryRaw`SELECT id FROM "Invoice" WHERE "tenantId"=${tenantId} AND id=${invoiceId} FOR UPDATE`;
+            const invoice = await tx.invoice.findFirst({
+              where: { id: invoiceId, tenantId, deletedAt: null }, include: { creditNotes: true, payments: true },
+            });
+            if (!invoice) throw new NotFoundError('Invoice not found');
+            const outstanding = toDecimal(computeInvoiceBalance(invoice).outstanding);
+            if (!['SENT', 'OPEN', 'PARTIAL', 'OVERDUE', 'PAST_DUE'].includes(invoice.status) ||
+                invoice.currency !== currency || outstanding.lt(amount)) {
+              throw new BusinessRuleError('Check the invoice status, currency and outstanding balance.');
+            }
+            const now = new Date();
+            const receipt = await tx.payment.create({ data: {
+              ...parsed.data, tenantId, metadata: parsed.data.metadata as never,
+              completedAt: status === 'COMPLETED' ? now : undefined, failedAt: status === 'FAILED' ? now : undefined,
+            } });
+            if (status === 'COMPLETED') {
+              if (outstanding.eq(amount)) await tx.invoice.update({
+                where: { id: invoiceId, tenantId }, data: { status: 'PAID', paidAt: now },
+              });
+              await tx.outboxMessage.create({ data: {
+                tenantId, topic: TOPICS.PAYMENTS, key: invoiceId, aggregateId: receipt.id, eventType: 'payment.received',
+                headers: { eventType: 'payment.received', tenantId, source: 'billing-service' },
+                payload: { tenantId, invoiceId, financeInvoiceId: invoice.financeInvoiceId,
+                  amount, currency, method, paymentId: receipt.id },
+              } });
+            }
+            return receipt;
+          });
           return reply.code(201).send({ success: true, data: payment });
         }
       );

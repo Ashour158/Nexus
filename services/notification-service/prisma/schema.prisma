@@ -100,6 +100,7 @@ model ReminderPolicy {
   repeatMinutes   Int?
   quietHoursStart String?
   quietHoursEnd   String?
+  quietTimeZone   String   @default("UTC")
   templateId      String?
   customSubject   String?
   customMessage   String?
@@ -126,4 +127,22 @@ model NotificationCategoryPreference {
   @@unique([tenantId, userId, category, channel])
   @@unique([id, tenantId])
   @@index([tenantId, userId])
+}
+// Source revisions are retained for cancellations so late deliveries cannot
+// resurrect stale reminders. Only the owning tenant can read the schedule.
+model ReminderSchedule {
+  tenantId    String
+  source      String
+  sourceId    String
+  reminderKey String
+  version     BigInt
+  userId      String?
+  dueAt       DateTime?
+  variables   Json      @default("{}")
+  actionUrl   String?
+  nextCheck   DateTime?
+  lastSentAt  DateTime?
+
+  @@id([tenantId, source, sourceId, reminderKey])
+  @@index([tenantId, nextCheck])
 }

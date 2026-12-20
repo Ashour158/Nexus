@@ -28,37 +28,34 @@ describeIfService('territory-service integration', () => {
   });
 
   it('GET /api/v1/territories with auth returns array', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request.get('/api/v1/territories').set('Authorization', `Bearer ${token}`);
-    expect([200, 403]).toContain(r.status);
+    expect(r.status).toBe(200);
+    expect(r.body.success).toBe(true);
     if (r.status === 200) expect(Array.isArray(r.body.data ?? r.body)).toBe(true);
   });
 
   it('POST /api/v1/territories with valid body creates territory', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request
       .post('/api/v1/territories')
       .set('Authorization', `Bearer ${token}`)
       .send({
-        name: 'Test Territory',
+        name: 'Test Territory', type: 'GEOGRAPHIC',
         rules: [{ field: 'country', operator: 'eq', value: 'US' }],
       });
-    expect([201, 400, 403, 422]).toContain(r.status);
+    expect(r.status).toBe(201);
+    expect(r.body.data.id).toEqual(expect.any(String));
   });
 
   it('POST /api/v1/territories/test-assignment routes a lead', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request
       .post('/api/v1/territories/test-assignment')
       .set('Authorization', `Bearer ${token}`)
       .send({ leadId: 'test-lead-id', country: 'US', region: 'West' });
-    expect([200, 400, 403, 404, 422]).toContain(r.status);
+    expect(r.status).toBe(200);
+    expect(r.body.success).toBe(true);
   });
 
 });

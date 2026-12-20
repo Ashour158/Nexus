@@ -17,6 +17,23 @@ export const scheduleBody = z.object({
   }).strict()).min(1).max(100),
 }).strict();
 
+// The AR ledger currently stores two decimal places and publishes numeric
+// totals. Restrict issuance to the same scale and exact cent range as billing.
+export function checkDocumentCurrency(currency: string) {
+  check(['USD', 'EUR', 'GBP', 'EGP', 'AED', 'SAR', 'QAR'].includes(currency),
+    'This currency is not supported for commercial documents.');
+}
+
+export function checkOrderAmounts(order: {
+  subtotal: unknown; discountAmount: unknown; taxAmount: unknown; total: unknown;
+}) {
+  const values = [order.subtotal, order.discountAmount, order.taxAmount, order.total].map(v => new Money(String(v)));
+  check(values.every(v => v.isFinite() && v.gte(0) && v.dp() <= 2 && v.lt('10000000000000')),
+    'Order amounts must be nonnegative and precise to two decimal places.');
+  check(values[0]!.gte(values[1]!) && values[0]!.minus(values[1]!).plus(values[2]!).eq(values[3]!),
+    'Order total must equal subtotal less discounts plus tax.');
+}
+
 export function precision(currency: string) {
   return ['KWD', 'BHD', 'OMR'].includes(currency) ? 3 : ['JPY', 'KRW'].includes(currency) ? 0 : 2;
 }

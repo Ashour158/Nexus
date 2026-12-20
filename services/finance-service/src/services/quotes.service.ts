@@ -1,3 +1,4 @@
+import { checkDocumentCurrency } from '../lib/settlement-engine.js';
 import type { CpqPricingResult, PaginatedResult } from '@nexus/shared-types';
 import type { CpqPricingResultEx } from '../cpq/pricing-engine.js';
 import {
@@ -401,6 +402,7 @@ export function createQuotesService(
       data: ContactLinkedCreateQuoteInput,
       pricingResult: CpqPricingResultEx
     ): Promise<Quote> {
+      checkDocumentCurrency(data.currency);
       if (pricingResult.items.length === 0) {
         throw new BusinessRuleError('Quote must include at least one line item');
       }
@@ -590,7 +592,8 @@ export function createQuotesService(
     async sendQuote(tenantId: string, id: string, approvedVersion?: number, packageId?: string): Promise<Quote> {
       const existing = await loadOrThrow(tenantId, id);
       assertInStatus(existing, ['DRAFT', 'APPROVED'], 'send');
-      if (existing.expiresAt && existing.expiresAt.getTime() <= Date.now()) {
+      checkDocumentCurrency(existing.currency);
+      if ([existing.expiresAt, existing.validUntil].some(date => date && date.getTime() <= Date.now())) {
         throw new BusinessRuleError('Expired quotes cannot be sent');
       }
       if (existing.approvalRequired && existing.approvalStatus !== 'APPROVED') {

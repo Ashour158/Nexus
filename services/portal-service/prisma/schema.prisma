@@ -14,6 +14,8 @@ model PortalToken {
   token      String     @unique @default(cuid())
   entityType EntityType
   entityId   String
+  quoteVersion Int?
+  quoteStatus String?
   expiresAt  DateTime
   viewCount  Int        @default(0)
   createdBy  String

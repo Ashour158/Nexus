@@ -16,8 +16,6 @@
 # as the skip allowlist: an exemption nobody is using hides the next one that appears.
 
 # --- Excluded because their suites cannot run in this job ---
-data-service :: DATA_SERVICE_TEST_URL requires a running service. Not yet wired into the HTTP harness; service-boot stops at /health.
-notification-service :: NOTIFICATION_SERVICE_TEST_URL requires a running service. Not yet wired into the HTTP harness; service-boot stops at /health.
 
 # --- Excluded for good: this job's model does not fit the service ---
 outbox-relay :: its outbox is the one table whose cross-tenant read is the point, its policy is bound to nexus_relay rather than nexus_app, and this job asserts as the policy-bound app role after installing tenant policies, so there is nothing here for it to assert. Its coverage belongs to a check of its own, not to a line in this matrix.

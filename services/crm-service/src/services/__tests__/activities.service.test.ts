@@ -38,7 +38,7 @@ function makePrisma() {
         type: 'TASK',
         status: data.status ?? 'COMPLETED',
         dealId: 'deal_1',
-        completedAt: data.completedAt ?? new Date(),
+        completedAt: data.completedAt,
         outcome: data.outcome,
       })),
       findMany: vi.fn(async () => [
@@ -139,6 +139,13 @@ describe('completeActivity', () => {
     const res = await svc.completeActivity(TENANT, 'act_1', 'Completed successfully');
     expect((res as { completedAt?: Date | null }).completedAt).toBeTruthy();
     expect((res as { outcome?: string }).outcome).toBe('Completed successfully');
+  });
+
+  it('clears completion on reopening and records it on ordinary status changes', async () => {
+    await svc.updateActivity(TENANT, 'done', { status: 'PLANNED' });
+    expect(prisma.activity.update.mock.calls[0][0].data.completedAt).toBeNull();
+    await svc.updateActivity(TENANT, 'act_1', { status: 'COMPLETED' });
+    expect(prisma.activity.update.mock.calls[1][0].data.completedAt).toBeInstanceOf(Date);
   });
 
   it('publishes activity.completed with dealId in payload', async () => {

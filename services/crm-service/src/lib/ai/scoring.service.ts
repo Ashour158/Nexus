@@ -211,7 +211,7 @@ async function assembleDealFeatureInput(
   if (!deal) return null;
 
   const now = Date.now();
-  const stageAgeDays = Math.max(0, Math.floor((now - deal.updatedAt.getTime()) / DAY_MS));
+  const stageAgeDays = Math.max(0, Math.floor((now - deal.stageEnteredAt.getTime()) / DAY_MS));
   const thirtyDaysAgo = new Date(now - 30 * DAY_MS);
 
   const [lastActivity, activityCountLast30Days, closeDatePushCount] = await Promise.all([
@@ -461,18 +461,18 @@ export async function detectAtRiskDeal(
       countCloseDatePushes(prisma, tenantId, dealId),
       prisma.deal.findMany({
         where: { tenantId, status: 'OPEN' },
-        select: { updatedAt: true, probability: true },
+        select: { stageEnteredAt: true, probability: true },
         take: 500,
       }),
     ]);
 
     const daysSinceLastActivity = lastActivity
       ? Math.floor((now - lastActivity.createdAt.getTime()) / DAY_MS)
-      : Math.floor((now - deal.updatedAt.getTime()) / DAY_MS);
-    const idleDays = Math.floor((now - deal.updatedAt.getTime()) / DAY_MS);
+      : Math.floor((now - deal.stageEnteredAt.getTime()) / DAY_MS);
+    const idleDays = Math.floor((now - deal.stageEnteredAt.getTime()) / DAY_MS);
 
     // Cohort distributions for z-scoring (idle days + probability).
-    const idleValues = cohort.map((d) => Math.floor((now - d.updatedAt.getTime()) / DAY_MS));
+    const idleValues = cohort.map((d) => Math.floor((now - d.stageEnteredAt.getTime()) / DAY_MS));
     const probValues = cohort.map((d) => d.probability ?? 0);
     const z = (v: number, arr: number[]): number => {
       if (arr.length < 5) return 0;
@@ -595,7 +595,7 @@ export async function retrainModel(
         const meddic = (deal.meddicicData ?? {}) as Record<string, unknown>;
         const stageAgeDays = Math.max(
           0,
-          Math.floor((deal.updatedAt.getTime() - deal.createdAt.getTime()) / DAY_MS)
+          Math.floor((deal.updatedAt.getTime() - deal.stageEnteredAt.getTime()) / DAY_MS)
         );
         const features = extractDealFeatures({
           status: deal.status,

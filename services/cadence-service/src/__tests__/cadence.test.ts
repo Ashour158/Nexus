@@ -28,29 +28,25 @@ describeIfService('cadence-service integration', () => {
   });
 
   it('GET /api/v1/cadences with auth returns a list of cadences', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request.get('/api/v1/cadences').set('Authorization', `Bearer ${token}`);
-    expect([200, 403]).toContain(r.status);
+    expect(r.status).toBe(200);
+    expect(r.body.success).toBe(true);
     if (r.status === 200) expect(r.body).toMatchObject({ success: true, data: expect.any(Array) });
   });
 
   it('POST /api/v1/cadences with invalid body returns 400/422', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request
       .post('/api/v1/cadences')
       .set('Authorization', `Bearer ${token}`)
       .send({ name: '' });
-    expect([400, 422, 403]).toContain(r.status);
+    expect([400, 422]).toContain(r.status);
+    expect(r.body.success === false || Boolean(r.body.error)).toBe(true);
   });
 
   it('POST /api/v1/cadences with valid body creates cadence', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request
       .post('/api/v1/cadences')
       .set('Authorization', `Bearer ${token}`)
@@ -62,7 +58,8 @@ describeIfService('cadence-service integration', () => {
         exitOnMeeting: true,
         steps: [{ position: 0, type: 'WAIT', delayDays: 1 }],
       });
-    expect([201, 403]).toContain(r.status);
+    expect(r.status).toBe(201);
+    expect(r.body.data.id).toEqual(expect.any(String));
     if (r.status === 201) {
       expect(r.body.data).toHaveProperty('id');
       expect(r.body.data.name).toBe('Test Cadence');
@@ -70,11 +67,10 @@ describeIfService('cadence-service integration', () => {
   });
 
   it('GET /api/v1/enrollments with auth returns paginated enrollments', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request.get('/api/v1/enrollments').set('Authorization', `Bearer ${token}`);
-    expect([200, 403]).toContain(r.status);
+    expect(r.status).toBe(200);
+    expect(r.body.success).toBe(true);
     if (r.status === 200) {
       expect(r.body).toMatchObject({
         success: true,

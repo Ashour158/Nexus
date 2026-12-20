@@ -12,6 +12,8 @@ import { CardSkeleton } from '@/components/ui/skeleton';
 import { formatCurrency, formatDate } from '@/lib/format';
 import {
   useOrder,
+  type SalesOrder,
+  useOrderLifecycle,
   useCreateInvoiceFromOrder,
   type OrderLineItem,
 } from '@/hooks/use-orders';
@@ -27,10 +29,66 @@ const STATUS_STYLES: Record<string, string> = {
 };
 
 // Invoicing an order only makes sense once it is committed.
-const INVOICEABLE = new Set(['CONFIRMED', 'FULFILLING', 'FULFILLED']);
+const INVOICEABLE = new Set(['CONFIRMED', 'FULFILLING', 'FULFILLED', 'CLOSED']);
 
 function lineLabel(item: OrderLineItem, i: number): string {
   return item.description || (item.productId ? `Product ${item.productId}` : `Line ${i + 1}`);
+}
+
+function OrderActions({ order }: { order: SalesOrder }) {
+  const canChange = useAuthStore(s => s.hasPermission('quotes:update'));
+  const { progress, command } = useOrderLifecycle(order.id);
+  const [mode, setMode] = useState<'deliver' | 'cancel' | null>(null);
+  const disabled = command.isPending;
+  const canDeliver = ['CONFIRMED', 'FULFILLING'].includes(order.status);
+  const canConfirm = ['DRAFT', 'PENDING_APPROVAL'].includes(order.status);
+  const canCancel = canConfirm || (canDeliver && progress.data?.percentDelivered === 0 && progress.data.percentBilled === 0);
+  const lines = order.lineItems.map((line, index) => {
+    const key = String(line.id ?? line.lineId ?? line.productId ?? line.sku ?? ('line-' + index));
+    const delivered = progress.data?.fulfillments.reduce((sum, item) =>
+      ['PENDING', 'CANCELLED'].includes(item.status) ? sum : sum + Number(item.deliveredQtyByLine[key] ?? 0), 0) ?? 0;
+    return { key, name: lineLabel(line, index), left: Number((Number(line.quantity ?? line.qty ?? 0) - delivered).toFixed(6)) };
+  }).filter(line => line.left > 0);
+  return (
+    <section className="space-y-3 rounded-lg border border-outline-variant bg-surface p-4 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="font-semibold">Order progress</h2>
+        {progress.data && <p>Delivered {progress.data.percentDelivered}% · Billed {progress.data.percentBilled}%</p>}
+        {progress.isError && <p role="alert">Delivery history unavailable. <button className="underline" onClick={() => void progress.refetch()}>Retry</button></p>}
+        {canChange && !mode && <div className="flex flex-wrap gap-2">
+          {canConfirm && <Button disabled={disabled} onClick={() => command.mutate({ action: 'confirm' })}>Confirm order</Button>}
+          {canDeliver && progress.isSuccess && lines.length > 0 &&
+            <Button disabled={disabled} onClick={() => setMode('deliver')}>Record delivery</Button>}
+          {order.status === 'FULFILLED' && <Button disabled={disabled} onClick={() => command.mutate({ action: 'close' })}>Close order</Button>}
+          {canCancel && <Button variant="secondary" disabled={disabled} onClick={() => setMode('cancel')}>Cancel order</Button>}
+        </div>}
+      </div>
+      {canChange && mode && <form className="space-y-3" onSubmit={event => {
+        event.preventDefault();
+        const values = new FormData(event.currentTarget);
+        const reset = () => setMode(null);
+        if (mode === 'cancel') {
+          command.mutate({ action: 'cancel', reason: String(values.get('reason')).trim() }, { onSuccess: reset });
+        } else {
+          const deliveredQtyByLine = Object.fromEntries(lines.map(({ key }, i) => [key, Number(values.get('qty' + i))] as const)
+            .filter(([, value]) => value > 0));
+          command.mutate({ action: 'deliver', deliveredQtyByLine }, { onSuccess: reset });
+        }
+      }}>
+        {mode === 'cancel' ? <label className="block">Reason for cancellation
+          <input required name="reason" pattern=".*\S.*" className="mt-1 block w-full rounded border border-outline-variant bg-surface p-2" />
+        </label> : lines.map((line, i) => <label key={line.key} className="flex max-w-xl items-center justify-between gap-3">
+          <span>{line.name} · {line.left} remaining</span>
+          <input type="number" min="0" max={line.left} step="any" name={'qty' + i} placeholder="0"
+            className="w-28 rounded border border-outline-variant bg-surface p-2" />
+        </label>)}
+        <div className="flex gap-2"><Button type="submit" disabled={disabled}>{mode === 'cancel' ? 'Confirm cancellation' : 'Save delivery'}</Button>
+          <Button type="button" variant="secondary" disabled={disabled} onClick={() => { command.reset(); setMode(null); }}>Back</Button>
+        </div>
+      </form>}
+      {command.error && <p role="alert" className="text-error">{command.error.message}</p>}
+    </section>
+  );
 }
 
 export default function OrderDetailPage(): JSX.Element {
@@ -110,6 +168,7 @@ export default function OrderDetailPage(): JSX.Element {
             </div>
           </header>
 
+          <OrderActions key={order.updatedAt} order={order} />
           <PaymentSchedulePanel key={order.id} source="orders" document={order} />
 
           {/* Links */}

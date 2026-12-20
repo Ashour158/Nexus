@@ -26,18 +26,40 @@ export function createQueryAnalyticsService(client: ClickHouseClient) {
   /** Execute a compiled query and normalize its rows to the declared columns. */
   const execute = async (compiled: CompiledQuery): Promise<QueryResult> => {
     const fx = compiled.sql.includes('/*fx:') ? await reportFx(String(compiled.params.tenantId)) : null;
+    if (fx && !fx.metadata.baseCurrency) {
+      throw new QueryExecutionError('No base currency is configured. Monetary totals are unavailable.');
+    }
+    // Never allow sum(Nullable(...)) to silently omit an unpriced currency.
+    // Fail the entire query, including scheduled exports and money filters.
     const sql = fx ? compiled.sql.replace(/if\(base_currency != '', base_amount, NULL\) \/\*fx:(amount|total|mrr)\*\//g,
-      (_, column) => fx.amount(column)) : compiled.sql;
+      (_, column) => {
+        const value = fx.amount(column);
+        return `(${value} + throwIf(isNull(${value}), 'REPORT_MISSING_RATE'))`;
+      }) : compiled.sql;
     let rows: Array<Record<string, unknown>>;
     try {
       const res = await client.query({
         query: sql,
+        clickhouse_settings: {
+          max_execution_time: 10,
+          max_memory_usage: '268435456',
+          max_rows_to_read: '5000000',
+          max_result_rows: '10000',
+          max_result_bytes: '16777216',
+          read_overflow_mode: 'throw',
+          result_overflow_mode: 'throw',
+          timeout_overflow_mode: 'throw',
+          prefer_column_name_to_alias: 1,
+        },
         format: 'JSONEachRow',
         query_params: { ...compiled.params, ...fx?.params },
       });
       rows = (await res.json()) as Array<Record<string, unknown>>;
     } catch (err) {
-      throw new QueryExecutionError((err as Error)?.message ?? 'ClickHouse query failed');
+      if ((err as Error)?.message?.includes('REPORT_MISSING_RATE')) {
+        throw new QueryExecutionError('A currency or exchange rate is missing. Monetary totals are unavailable.');
+      }
+      throw new QueryExecutionError('Report execution failed or exceeded its resource limits.');
     }
 
     // Normalize numeric columns (ClickHouse returns Decimals as strings).

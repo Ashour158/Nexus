@@ -139,6 +139,7 @@ function levelQuorum(steps: LevelStep[]): { mode: QuorumMode; size: number } {
  */
 function evaluateLevel(steps: LevelStep[]): LevelOutcome {
   if (steps.length === 0) return 'SATISFIED';
+  if (steps.every((s) => s.status === 'SKIPPED')) return 'SATISFIED';
   const { size } = levelQuorum(steps);
   const approved = steps.filter((s) => s.status === 'APPROVED').length;
   const pending = steps.filter((s) => s.status === 'PENDING').length;

@@ -105,6 +105,7 @@ export const useAuthStore = create<AuthState>()(
       clearSession: () =>
         set({
           accessToken: null,
+          refreshToken: null,
           userId: null,
           tenantId: null,
           email: null,

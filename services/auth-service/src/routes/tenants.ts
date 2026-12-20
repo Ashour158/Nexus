@@ -71,6 +71,24 @@ export async function registerTenantsRoutes(app: FastifyInstance, prisma: AuthPr
       return reply.send({ success: true, data: tenant });
     });
 
+    // A fresh tab has the HttpOnly cookie but no tab-local identity. Return
+    // only display and UI gating fields from the authenticated membership.
+    r.get('/me/session-context', async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const jwt = request.user as JwtPayload;
+      if (!jwt?.tenantId || !jwt.sub) return reply.code(401).send({ success: false });
+      const member = await prisma.user.findFirst({
+        where: { id: jwt.sub, tenantId: jwt.tenantId, isActive: true, tenant: { isActive: true } },
+        select: { id: true, email: true, firstName: true, lastName: true },
+      });
+      if (!member) return reply.code(403).send({ success: false });
+      return reply.send({ data: {
+        userId: member.id, tenantId: jwt.tenantId, email: member.email,
+        firstName: member.firstName, lastName: member.lastName,
+        roles: jwt.roles ?? [], permissions: jwt.permissions ?? [],
+      } });
+    });
+
     // The navigation endpoint exposes names only. Never return the tenant's full settings to members.
     r.get('/me/workspace-navigation', async (request, reply) => {
       const jwt = request.user as JwtPayload;

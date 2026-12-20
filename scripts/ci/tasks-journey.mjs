@@ -21,6 +21,17 @@ export async function exerciseTasks(page, origin, accountName) {
     assert.equal(await task.count(), 0);
     return;
   }
+  // An independent tab shares the HttpOnly cookie but starts with no
+  // sessionStorage. It must fetch the rep's queue before showing an empty list.
+  const second = await page.context().newPage();
+  try {
+    const restored = second.waitForResponse(r => new URL(r.url()).pathname === '/bff/auth/me/session-context');
+    await second.goto(origin + '/tasks', { waitUntil: 'domcontentloaded' });
+    assert.equal((await restored).status(), 200);
+    await second.getByRole('row').filter({ hasText: 'Renewal at risk' }).waitFor();
+  } finally {
+    await second.close();
+  }
   await page.getByRole('option', { name: 'Displayed (1)' }).waitFor({ state: 'attached' });
   let message;
   page.once('dialog', async dialog => { message = dialog.message(); await dialog.accept(); });

@@ -1,3 +1,5 @@
+import { createTestEngineContext } from '@nexus/domain-core';
+import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { createTenantScopedClient, runInTenantScope } from '@nexus/service-utils';
@@ -61,3 +63,47 @@ it.skipIf(!url)('serializes recovery, quote expiry and void events on disposable
     await raw.$disconnect();
   }
 }, 45000);
+
+it.skipIf(!url)('allows one order and one conversion for competing requests on an approved revision', async () => {
+  const target = new URL(url!);
+  if (!['127.0.0.1', 'localhost'].includes(target.hostname) || !/^\/(qa_|codex_|test_|nexus_suite_finance_service$|nexus_finance$)/.test(target.pathname)) {
+    throw new Error('Expected loopback test database');
+  }
+  const raw = new PrismaClient({ datasources: { db: { url: url! } } });
+  const db = createTenantScopedClient(raw, { onMissingTenant: 'throw' }) as FinancePrisma;
+  const tenantId = randomUUID();
+  const actor = { userId: randomUUID(), tenantId, roles: ['admin'], permissions: ['*'] };
+  const commercial = createCommercialRecordsUseCase({
+    prisma: db,
+    producer: { publish: vi.fn() } as never,
+    quotes: {} as never, discountRequests: {} as never, pricingEngine: {} as never,
+    checkDiscountApproval: vi.fn(),
+  });
+  try {
+    await runInTenantScope({ tenantId }, async () => {
+      const quote = await db.quote.create({ data: {
+        tenantId, dealId: 'deal', accountId: 'buyer', ownerId: actor.userId, quoteNumber: 'Q-RACE',
+        name: 'Concurrency test', status: 'ACCEPTED', approvalRequired: true, approvalStatus: 'APPROVED',
+        currency: 'USD', subtotal: 100, total: 100,
+      } });
+      await db.quoteRevision.create({ data: {
+        tenantId, quoteId: quote.id, version: quote.version, status: quote.status, reason: 'accepted', snapshot: {},
+      } });
+      const convert = (key: string) => commercial.convertQuoteToOrder(
+        createTestEngineContext({ audit: { actor, source: 'api', requestId: key } }),
+        quote.id, { idempotencyKey: key },
+      );
+      const results = await Promise.allSettled([convert('one'), convert('two')]);
+      const winner = results.findIndex(result => result.status === 'fulfilled');
+      if (winner < 0) throw (results[0] as PromiseRejectedResult).reason;
+      expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+      const order = await convert(winner === 0 ? 'one' : 'two');
+      const orders = await db.salesOrder.findMany({ where: { tenantId, quoteId: quote.id } });
+      expect(orders).toHaveLength(1);
+      expect(order.id).toBe(orders[0]?.id);
+      expect(await db.quote.findFirst({ where: { tenantId, id: quote.id } })).toMatchObject({ status: 'CONVERTED', version: 2 });
+    });
+  } finally {
+    await raw.$disconnect();
+  }
+}, 30_000);

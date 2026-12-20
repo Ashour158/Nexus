@@ -1,12 +1,12 @@
 # Nexus CRM release checklist
 
-20 December 2026 · Candidate based on `de5ae282` · Branch `codex/production-readiness`
+20 December 2026 · Reconciled with `main` at `c13d38b1` · Branch `codex/production-readiness`
 
 **Keep customer rollout on hold.** This candidate targets a one-team pilot for accounts, contacts, leads, deals, tasks and activities. The checklist records local evidence and the remaining environment and business checks. Assign an owner and record the deployed Git SHA for every staging result.
 
 ## Deploy with external delivery off
 
-1. Back up every affected database, file store and existing key before migration. Preserve the integration encryption key. On a fresh installation the generator supplies a dedicated 32-byte UTF-8 value. Run `scripts/prod/preflight.sh` with the intended profile. Stop on an invalid key. Replacing an existing key can make encrypted data unreadable.
+1. Back up every affected database, file store and existing key before migration. Preserve the integration encryption key. The preflight accepts existing 32-byte UTF-8, 64-character hex and base64-encoded 32-byte keys. Run `bash scripts/prod/test-integration-key.sh` before changing profiles. On a fresh installation the generator supplies a dedicated 32-byte UTF-8 value. Run `scripts/prod/preflight.sh` with the intended profile. Stop on an invalid key. Replacing an existing key can make encrypted data unreadable.
 2. Keep `NEXUS_EXTERNAL_PROVIDERS_ENABLED=false` and `NEXUS_GOVERNANCE_FAIL_CLOSED=true` in the production overlay. Leave vendor credentials out of the pilot. Deny outbound provider traffic in the deployment network. Validate the rendered environment for every service. A network restriction remains important for custom workflows and connectors.
 3. Apply the ordered Prisma migrations for CRM, Approval, Finance, Notification, Ticket and Portal. Apply the repository tenant policies and check them using the application role. Schema push alone omits SQL clocks, triggers, policies and reminder revisions. Verify the restricted relay role can read the outbox on each source, including Ticket.
 4. Bring up Notification and the broker first, then the relay and writers. Deploy CRM before Reporting because the latter now requests complete stage aggregates. The reverse order can cause snapshot failures. Check startup, policy checks, the consumer groups and broker lag. A successful health request alone does not prove delivery.
@@ -38,11 +38,21 @@ Automatic delivery is in-app. Each reminder policy accepts a time zone such as `
 - Run `node scripts/check-tenant-binding.mjs --check`, `node scripts/check-event-contracts.mjs --check`, `node scripts/check-internal-calls.mjs --check` and `node scripts/ci/check-tenant-suite-coverage.mjs`. Review the pre-existing exceptions separately. Four special services remain on the tenant-binding register. Coverage of the matrix is a configuration check.
 - With the pinned local ClickHouse image available, run `node --import tsx scripts/ci/check-starter-queries.mts` from the checkout root. It loads the analytics DDL in a disposable network-disabled process, replays duplicate records alongside a different tenant and executes six reports plus six drill-downs. The money fixtures distinguish source from base amounts. Reconcile live projections with the actual source ledgers separately.
 - Run all tenant suites and root CI on the exact candidate. Keep the QA databases disposable. The settings concurrency test retains its synthetic audit evidence in the isolated database to respect append-only history.
-- Require an actual clean full-stack start, matching deployed SHA, authenticated staging login and two-tenant positive and negative user journeys. Include lead import, duplicate prevention, conversion, reassignment, task completion, deal stage changes, exports, audited customization and access removal. Verify English and Arabic, keyboard controls, expired sessions and mobile layouts.
+- Require five clean full-stack starts on the same image set, matching deployed SHA, authenticated staging login and two-tenant positive and negative user journeys. Include lead import, duplicate prevention, conversion, reassignment, task completion, deal stage changes, exports, audited customization and access removal. Verify English and Arabic, keyboard controls, expired sessions and mobile layouts.
 - Restore a fresh backup into isolation. Compare database totals, relationships, files, audit history, role permissions and decryption. Rehearse rollback and measure recovery time. A local CRM restore only covers a subset of that evidence.
 - Pause on tenant exposure, unauthorized changes, financial variance, lost records, duplicate effects or unrecoverable queue failures. Stop writers and dispatch, preserve evidence and reconcile later writes before any rollback. Protect the outbox and schedule revisions from partial restores. Obtain Platform, Security, QA, Sales Operations and Support sign-off before the pilot. Require Finance approval for commercial workflows.
 
-## Evidence collected on 20 December
+## Verification after reconciliation
+
+Use [PR #409](https://github.com/Ashour158/Nexus/pull/409) for the checks on each commit. Record the selected head and the runtime image manifest together. Branch checks alone cannot establish a deployment. The staging job now requires SSH deployment and health verification, checks the tag and local image ID of each application instance, and rejects restarts. Automatic cold starts request policy enforcement, login and the broker-backed timeline walk.
+
+- The local ClickHouse replay starts with USD 5,000 in January and USD 2,000 weighted. After editing, only March remains, with USD 9,000 and zero weighted. Archive removes the deal. Reopening also reverses prior wins. Before switching management reports, compare previously projected deals to the CRM source, reconcile missing events by tenant and version, then compare amounts, counts and month buckets again. A new consumer cannot reconstruct unrecorded history.
+- Two quote conversions with distinct idempotency keys against an approved revision produced one order in PostgreSQL. A replay returned the stored order. A paid commission with a changed currency, plan or split requires payroll review on re-win.
+- Isolated PostgreSQL restore preserved CRM task and outbox data and tenant separation. Two competing relays with local Kafka produced a single reminder, processed cancellation and delivered a ticket warning and a note mention.
+- A transaction-scoped volume check as the restricted database role inserted 50,000 leads and 15,000 open deals across 100 synthetic owners. All owners had 500 leads and 150 deals. Totals were USD 1,500,000 open and USD 600,000 weighted. Switching tenant returned zero records. The transaction was rolled back.
+- Compare application-level results across 100 signed-in identities, 50,000 leads and 15,000 deals before enterprise rollout. Record role, concurrency, response times, failures and reconciled totals. Database-only timing does not establish application capacity.
+
+## Earlier evidence before reconciliation at de5ae282
 
 These checks used local synthetic data. Test counts overlap across runs and should not be added together.
 
@@ -94,7 +104,7 @@ All 29 configured suites passed using the local tenant-suite runner and skip che
 
 ## Scope limits
 
-- Guided CSV and XLSX imports cover core CRM mapping. The workbook parser limits files to 5 MB and 16 MB expanded with one visible sheet. Validate per-module fields, access, row counts, duplicates and rollback before promising exchange for additional entities.
+- See the [data exchange matrix](data-exchange-matrix.md) for six guided import targets, projected exports and supported batch operations. The workbook parser limits files to 5 MB and 16 MB expanded with one visible sheet. Validate per-module fields, access, row counts, duplicates and rollback before promising exchange for additional entities.
 - CRM bulk changes enforce separate permissions for leads, contacts, accounts and deals. Do not present mass mutation as universal. Immutable audit history and issued financial records require their own controlled workflows.
 - Commercial issuance is restricted to USD, EUR, GBP, EGP, AED, SAR and QAR. Three-decimal currencies still require storage, arithmetic and reconciliation work. Pipeline snapshots reject mixed currencies to prevent misleading totals.
 - Keep non-quote commercial portal flows, autonomous AI execution, external delivery, country-specific clearance and payment processing outside the pilot. Broader indexing, scheduled export, rollup repair and independent disaster-recovery exercises require further validation.

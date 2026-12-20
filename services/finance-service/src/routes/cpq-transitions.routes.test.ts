@@ -464,11 +464,13 @@ describe('Seller handoff', () => {
     const db = createMockPrisma({
       quote: { findFirst: () => quote, findFirstOrThrow: () => quote },
       quoteRevision: { findFirst: () => ({ version: quote.version, status }) },
+      salesOrder: { findFirst: () => null },
       quoteESignEnvelope: { findFirst: () => pending ? { id: 'pending' } : null },
     });
     const app = createTestApp(db);
     await registerQuoteDocumentRoutes(app, db as never, makeProducer() as never);
     const res = await app.inject({ method: 'GET', url: '/api/v1/quotes/quote_1/actions' });
+    expect(res.statusCode).toBe(200);
     expect(res.json().data?.allowed).toEqual(expected);
     await app.close();
   });

@@ -13,10 +13,14 @@ export function QuoteDecision({ token, version, previous }: {
   const [signerName, setSignerName] = useState('');
   const [signerTitle, setSignerTitle] = useState('');
   const [rejectionReason, setRejectionReason] = useState('');
+  const [signedAt, setSignedAt] = useState<string | null>(null);
 
   async function respond(action: Action) {
     setChoice(action);
     setPhase('sending');
+    const acceptTimestamp =
+      action === 'accept' ? (signedAt ?? new Date().toISOString()) : null;
+    if (acceptTimestamp && !signedAt) setSignedAt(acceptTimestamp);
     try {
       const res = await fetch('/api/portal/' + encodeURIComponent(token), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -25,11 +29,13 @@ export function QuoteDecision({ token, version, previous }: {
           version,
           ...(action === 'accept'
             ? {
-                signerName: signerName.trim() || undefined,
-                signerTitle: signerTitle.trim() || undefined,
-                signedAt: new Date().toISOString(),
+                ...(signerName.trim() ? { signerName: signerName.trim() } : {}),
+                ...(signerTitle.trim() ? { signerTitle: signerTitle.trim() } : {}),
+                ...(acceptTimestamp ? { signedAt: acceptTimestamp } : {}),
               }
-            : { reason: rejectionReason.trim() || undefined }),
+            : rejectionReason.trim()
+              ? { reason: rejectionReason.trim() }
+              : {}),
         }),
       });
       if (res.status === 409 || res.status === 404) {

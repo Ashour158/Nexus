@@ -8,9 +8,11 @@ interface DealEventRow {
   excluded?: number;
   amount: string | number | null;
   probability: string | number | null;
+  has_explicit_probability?: number | string;
   event_type: string;
   owner_id: string;
   occurred_at: string;
+  expected_close_date?: string | null;
   close_month?: string;
   forecast_category?: string | null;
 }
@@ -52,10 +54,9 @@ export interface ForecastData {
 export function createForecastAnalyticsService(client: ClickHouseClient) {
   return {
     async getWeightedPipeline(tenantId: string): Promise<ForecastData> {
-      // ── Real win rate first (won / (won + lost)) over the trailing window ──
-      // Derived from the actual event stream so it can double as the per-deal
-      // probability fallback below (instead of a silent flat 0.25). Only if the
-      // tenant has NO closed deals in the window do we use a documented literal.
+      // ── Real win rate (won / (won + lost)) over the trailing window ───────
+      // Reported as a standalone KPI (`winRatePct` / `winRate`); never applied
+      // as a fallback to open deals whose probability is explicitly 0% or unset.
       const winRateResult = await client.query({
         query: `
           SELECT
@@ -70,34 +71,26 @@ export function createForecastAnalyticsService(client: ClickHouseClient) {
       });
       const [winRow] = await winRateResult.json<{ won: number; total: number }>();
       const hasWinRate = Boolean(winRow && winRow.total > 0);
-      // Documented literal fallback used ONLY when win rate is genuinely not
-      // derivable (no won/lost deals in the window). Never silently applied to a
-      // tenant that has real close history.
-      const FALLBACK_PROBABILITY = new Decimal(0.25);
       const winRate = hasWinRate
         ? new Decimal(winRow.won).div(winRow.total)
-        : FALLBACK_PROBABILITY;
+        : new Decimal(0);
 
       // ── Open weighted pipeline ────────────────────────────────────────────
       // Resolve the LATEST state per deal across ALL event types (not just
       // deal.created), then keep only deals whose latest status is neither won
       // nor lost — i.e. genuinely open pipeline.
       //
-      //  - amount:      last NON-ZERO amount (created/won/lost carry the real
-      //                 amount; stage-change rows are stored as 0, so we skip
-      //                 them via argMaxIf on `amount != 0`). Prefers the
-      //                 base-currency amount, falling back to raw for old rows.
-      //  - probability: last NON-ZERO per-stage probability (0-100). Rows that
-      //                 don't carry it are stored as 0 and skipped.
-      //  - status:      argMax(event_type) over the full stream. deal.won /
-      //                 deal.lost are terminal; created / stage_changed /
-      //                 reopened count as open.
-      //
-      // DATA GAP (documented): the deal event stream carries no expectedCloseDate
-      // (no such column on deal_events and no publisher emits it), so open deals
-      // CANNOT be bucketed by expected close month. We bucket by the deal's most
-      // recent activity month as a transparent proxy; the headline weighted /
-      // total pipeline figures below are unaffected by this and are correct.
+      //  - amount:              last NON-ZERO amount (created/won/lost carry the
+      //                         real amount; stage-change rows are stored as 0,
+      //                         so we skip them via argMaxIf on `amount != 0`).
+      //  - probability:         latest explicit probability (0-100), including an
+      //                         explicit 0% when `probability_set = 1`. Matches
+      //                         crm-service effectiveProbability() and
+      //                         reporting-service (missing probability → 0).
+      //  - expected_close_date: latest non-empty expected closing date (YYYY-MM-DD)
+      //                         used for monthly forecast bucketing (YYYY-MM);
+      //                         legacy rows without expected_close_date fall back
+      //                         to their most recent activity month.
       const fx = await reportFx(tenantId);
       const res = await client.query({
         query: `
@@ -105,9 +98,11 @@ export function createForecastAnalyticsService(client: ClickHouseClient) {
             deal_id,
             argMaxIf(ifNull(${fx.amount()}, 0), occurred_at, amount != 0) AS converted,
             argMaxIf(isNull(${fx.amount()}), occurred_at, amount != 0) AS excluded,
-            argMaxIf(probability, occurred_at, probability != 0) AS probability,
+            argMaxIf(probability, occurred_at, probability_set = 1 OR probability != 0) AS probability,
+            max(probability_set) AS has_explicit_probability,
             argMax(owner_id, occurred_at) AS owner_id,
             argMaxIf(forecast_category, occurred_at, forecast_category != '') AS forecast_category,
+            argMaxIf(expected_close_date, occurred_at, expected_close_date != '') AS expected_close_date,
             toStartOfMonth(max(occurred_at)) AS close_month
           FROM deal_events
           WHERE tenant_id = {tenantId:String}
@@ -135,18 +130,25 @@ export function createForecastAnalyticsService(client: ClickHouseClient) {
 
       for (const deal of deals) {
         const amount = new Decimal(deal.converted ?? deal.amount ?? 0);
-        // probability is stored on the 0-100 scale (per-stage win probability).
-        // Use it when present (> 0); otherwise fall back to the tenant's REAL
-        // historical win rate (already a 0-1 fraction), NOT a hardcoded constant.
+        // Canonical probability rule shared with crm-service & reporting-service:
+        // explicit 0..100 probability (including 0%) is clamped and used directly;
+        // unset probability defaults to 0 (never silently invented from winRate).
         const rawProbability = Number(deal.probability ?? 0);
+        const hasExplicitProbability = Number(deal.has_explicit_probability ?? 0) === 1;
+        const clampedProbability = Number.isFinite(rawProbability)
+          ? Math.max(0, Math.min(100, rawProbability))
+          : 0;
         const probability =
-          Number.isFinite(rawProbability) && rawProbability > 0
-            ? new Decimal(rawProbability).div(100)
-            : winRate;
+          hasExplicitProbability || clampedProbability > 0
+            ? new Decimal(clampedProbability).div(100)
+            : new Decimal(0);
         const weighted = amount.mul(probability);
         weightedPipeline = weightedPipeline.plus(weighted);
         totalPipeline = totalPipeline.plus(amount);
-        const month = deal.close_month ?? 'unknown';
+        const expectedCloseDate = String(deal.expected_close_date ?? '').trim();
+        const month = /^\d{4}-\d{2}/.test(expectedCloseDate)
+          ? expectedCloseDate.slice(0, 7)
+          : (deal.close_month ?? 'unknown');
         byMonth[month] = byMonth[month] ?? {
           weighted: new Decimal(0),
           total: new Decimal(0),

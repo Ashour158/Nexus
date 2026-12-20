@@ -92,10 +92,36 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
     return { baseAmount, baseCurrency, currency };
   }
 
+  function normalizeCloseDate(value: unknown): string {
+    if (value instanceof Date && !Number.isNaN(value.getTime())) {
+      return value.toISOString().slice(0, 10);
+    }
+    if (typeof value !== 'string') return '';
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10);
+    const parsed = new Date(trimmed);
+    return Number.isNaN(parsed.getTime()) ? '' : parsed.toISOString().slice(0, 10);
+  }
+
+  function parseExplicitProbability(
+    payload: Record<string, unknown>
+  ): { probability: number; probabilitySet: 0 | 1 } {
+    for (const candidate of [payload.stageProbability, payload.probability]) {
+      if (candidate === null || candidate === undefined || candidate === '') continue;
+      const n = Number(candidate);
+      if (Number.isFinite(n)) {
+        return { probability: Math.max(0, Math.min(100, n)), probabilitySet: 1 };
+      }
+    }
+    return { probability: 0, probabilitySet: 0 };
+  }
+
   consumer.on('deal.created', async (event) => {
     const p = asObj(event.payload);
     const dealId = requireDealId(event);
     const { baseAmount, baseCurrency } = await attachBaseAmount(event, 'amount');
+    const { probability, probabilitySet } = parseExplicitProbability(p);
     await client.insert({
       table: 'deal_events',
       values: [{
@@ -110,8 +136,10 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
         currency: String(p.currency ?? 'USD'),
         base_amount: baseAmount,
         base_currency: baseCurrency,
-        probability: Number(p.probability ?? 0),
+        probability,
+        probability_set: probabilitySet,
         forecast_category: String(p.forecastCategory ?? ''),
+        expected_close_date: normalizeCloseDate(p.expectedCloseDate),
         occurred_at: chDateTime(event.timestamp),
       }],
       format: 'JSONEachRow',
@@ -122,6 +150,7 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
   consumer.on('deal.stage_changed', async (event) => {
     const p = asObj(event.payload);
     const dealId = requireDealId(event);
+    const { probability, probabilitySet } = parseExplicitProbability(p);
     await client.insert({
       table: 'deal_events',
       values: [{
@@ -146,7 +175,10 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
         currency: String(p.currency ?? 'USD'),
         base_amount: 0,
         base_currency: String(p.currency ?? 'USD'),
+        probability,
+        probability_set: probabilitySet,
         forecast_category: String(p.forecastCategory ?? ''),
+        expected_close_date: normalizeCloseDate(p.expectedCloseDate),
         occurred_at: chDateTime(event.timestamp),
       }],
       format: 'JSONEachRow',
@@ -173,7 +205,10 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
         currency: String(p.currency ?? 'USD'),
         base_amount: baseAmount,
         base_currency: baseCurrency,
+        probability: 100,
+        probability_set: 1,
         forecast_category: String(p.forecastCategory ?? 'CLOSED'),
+        expected_close_date: normalizeCloseDate(p.expectedCloseDate ?? p.actualCloseDate),
         occurred_at: chDateTime(event.timestamp),
       }],
       format: 'JSONEachRow',
@@ -199,7 +234,10 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
         currency: String(p.currency ?? 'USD'),
         base_amount: baseAmount,
         base_currency: baseCurrency,
+        probability: 0,
+        probability_set: 1,
         forecast_category: String(p.forecastCategory ?? 'CLOSED'),
+        expected_close_date: normalizeCloseDate(p.expectedCloseDate ?? p.actualCloseDate),
         occurred_at: chDateTime(event.timestamp),
       }],
       format: 'JSONEachRow',

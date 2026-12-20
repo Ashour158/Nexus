@@ -66,6 +66,14 @@ export async function ensureCurrencyColumns(client: ClickHouseClient): Promise<v
   statements.push(
     `ALTER TABLE deal_events ADD COLUMN IF NOT EXISTS forecast_category String DEFAULT ''`
   );
+  // deal_events gains `probability_set` (0|1) so an explicit 0% stage/deal
+  // probability is preserved as 0% instead of being skipped, and
+  // `expected_close_date` (YYYY-MM-DD) so monthly forecast bucketing uses the
+  // deal's expected closing period instead of last-activity month.
+  statements.push(
+    `ALTER TABLE deal_events ADD COLUMN IF NOT EXISTS probability_set UInt8 DEFAULT 0`,
+    `ALTER TABLE deal_events ADD COLUMN IF NOT EXISTS expected_close_date String DEFAULT ''`
+  );
 
   statements.push(...SUMMARY_ALTERS);
 

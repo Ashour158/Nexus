@@ -243,5 +243,36 @@ describe('analytics deal.created deal_id (defect 2)', () => {
     expect(rows[0].probability_set).toBe(1);
     expect(rows[0].expected_close_date).toBe('2027-03-15');
   });
+
+  it('writes deal.reopened with zero amount and restores open forecast metadata', async () => {
+    const { consumer, rowsFor } = await start();
+    await consumer.deliver({
+      type: 'deal.reopened',
+      tenantId: TENANT,
+      eventId: 'reopen-1',
+      timestamp: '2026-12-20T12:00:00.000Z',
+      payload: {
+        dealId: DEAL_ID,
+        ownerId: 'user_owner',
+        accountId: 'acct_1',
+        pipelineId: 'pipe_1',
+        stageId: 'stage_negotiation',
+        currency: 'USD',
+        probability: 60,
+        expectedCloseDate: '2027-05-01T00:00:00.000Z',
+        forecastCategory: 'BEST_CASE',
+      },
+    });
+
+    const rows = rowsFor('deal_events');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].event_type).toBe('deal.reopened');
+    expect(rows[0].amount).toBe(0);
+    expect(rows[0].probability).toBe(60);
+    expect(rows[0].probability_set).toBe(1);
+    expect(rows[0].forecast_category).toBe('BEST_CASE');
+    expect(rows[0].expected_close_date).toBe('2027-05-01');
+  });
 });
+
 

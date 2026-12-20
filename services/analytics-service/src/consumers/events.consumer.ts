@@ -245,6 +245,37 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
     await dealsProjection.project(event);
   });
 
+  consumer.on('deal.reopened', async (event) => {
+    const p = asObj(event.payload);
+    const dealId = requireDealId(event);
+    const { probability, probabilitySet } = parseExplicitProbability(p);
+    await client.insert({
+      table: 'deal_events',
+      values: [{
+        tenant_id: event.tenantId,
+        deal_id: dealId,
+        owner_id: String(p.ownerId ?? ''),
+        account_id: String(p.accountId ?? ''),
+        pipeline_id: String(p.pipelineId ?? ''),
+        stage_id: String(p.stageId ?? ''),
+        event_type: event.type,
+        // Keep amount=0 so unfiltered sum(amount) is never inflated; forecast
+        // resolves amount from the latest non-zero row via argMaxIf.
+        amount: 0,
+        currency: String(p.currency ?? 'USD'),
+        base_amount: 0,
+        base_currency: String(p.currency ?? 'USD'),
+        probability,
+        probability_set: probabilitySet,
+        forecast_category: String(p.forecastCategory ?? 'PIPELINE'),
+        expected_close_date: normalizeCloseDate(p.expectedCloseDate),
+        occurred_at: chDateTime(event.timestamp),
+      }],
+      format: 'JSONEachRow',
+    });
+    await dealsProjection.project(event);
+  });
+
   consumer.on('activity.created', async (event) => {
     const p = asObj(event.payload);
     await client.insert({

@@ -58,13 +58,32 @@ export async function escalatePendingRequests(
       // it was passed to, which is not one transaction at all. The callback gets
       // the bound transaction and both statements commit with it or neither does.
       await client.$transaction(async (tx) => {
+        const maxOrder = req.steps.reduce((max, s) => Math.max(max, s.order), 0);
+        const nextOrder = maxOrder + 1;
+        const lastApprover = req.steps[req.steps.length - 1]?.approverId;
+        const fallbackApproverId =
+          process.env.APPROVAL_ESCALATION_FALLBACK_APPROVER?.trim() ||
+          (lastApprover && lastApprover !== req.requestedBy ? lastApprover : 'ADMIN');
+
         await tx.approvalStep.updateMany({
           where: { requestId: req.id, status: 'PENDING' },
           data: { status: 'SKIPPED' },
         });
+        if (typeof tx.approvalStep.create === 'function') {
+          await tx.approvalStep.create({
+            data: {
+              requestId: req.id,
+              order: nextOrder,
+              approverId: fallbackApproverId,
+              status: 'PENDING',
+              quorumMode: 'ANY',
+              quorumSize: 1,
+            },
+          });
+        }
         await tx.approvalRequest.update({
           where: { id: req.id },
-          data: { status: 'ESCALATED' },
+          data: { status: 'ESCALATED', currentStep: nextOrder },
         });
       });
       escalated += 1;
@@ -120,6 +139,7 @@ function levelQuorum(steps: LevelStep[]): { mode: QuorumMode; size: number } {
  */
 function evaluateLevel(steps: LevelStep[]): LevelOutcome {
   if (steps.length === 0) return 'SATISFIED';
+  if (steps.every((s) => s.status === 'SKIPPED')) return 'SATISFIED';
   const { size } = levelQuorum(steps);
   const approved = steps.filter((s) => s.status === 'APPROVED').length;
   const pending = steps.filter((s) => s.status === 'PENDING').length;
@@ -354,7 +374,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
         where: { tenantId, id: requestId },
         include: { steps: { orderBy: { order: 'asc' } } },
       });
-      if (!req || req.status !== 'PENDING') return null;
+      if (!req || (req.status !== 'PENDING' && req.status !== 'ESCALATED')) return null;
       // Self-approval guard: whoever raised a request may never decide it, even if
       // a policy (or a stale step row) lists them as an approver.
       if (req.requestedBy === approverId) {
@@ -479,7 +499,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
         where: { tenantId, id: requestId },
         include: { steps: { orderBy: { order: 'asc' } } },
       });
-      if (!req || req.status !== 'PENDING') return null;
+      if (!req || (req.status !== 'PENDING' && req.status !== 'ESCALATED')) return null;
       // Self-approval guard: whoever raised a request may never decide it, even if
       // a policy (or a stale step row) lists them as an approver.
       if (req.requestedBy === approverId) {
@@ -570,7 +590,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
         where: { tenantId, id: requestId },
         include: { steps: { orderBy: { order: 'asc' } }, policy: true },
       });
-      if (!req || req.status !== 'PENDING') return { error: 'NOT_FOUND' };
+      if (!req || (req.status !== 'PENDING' && req.status !== 'ESCALATED')) return { error: 'NOT_FOUND' };
       const pendingStep = req.steps.find(
         (s) => s.status === 'PENDING' && s.approverId === approverId
       );

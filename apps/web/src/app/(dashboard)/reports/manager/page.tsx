@@ -30,19 +30,39 @@ export default function ManagerDashboardPage() {
     retry: false,
   });
 
-  const forecastRows = useMemo(() => reportData?.forecast ?? [], [reportData]);
-  const coaching = useMemo(() => reportData?.coaching ?? [], [reportData]);
-  const heatmap = useMemo(() => reportData?.heatmap ?? [], [reportData]);
+  const payload = useMemo(() => reportData?.data ?? reportData ?? null, [reportData]);
+  const forecastRows = useMemo(
+    () => (Array.isArray(payload?.forecast) ? payload.forecast : []),
+    [payload]
+  );
+  const coaching = useMemo(
+    () =>
+      Array.isArray(payload?.coaching)
+        ? payload.coaching
+        : Array.isArray(payload?.coachingOpportunities)
+          ? payload.coachingOpportunities
+          : [],
+    [payload]
+  );
+  const heatmap = useMemo(
+    () =>
+      Array.isArray(payload?.heatmap)
+        ? payload.heatmap
+        : Array.isArray(payload?.pipelineRisk)
+          ? payload.pipelineRisk
+          : [],
+    [payload]
+  );
 
   const totals = useMemo(
     () =>
       forecastRows.reduce(
         (acc: any, row: any) => ({
-          commit: acc.commit + row.commit,
-          best: acc.best + row.best,
-          pipeline: acc.pipeline + row.pipeline,
-          weighted: acc.weighted + row.weighted,
-          quota: acc.quota + row.quota,
+          commit: acc.commit + Number(row.commit ?? 0),
+          best: acc.best + Number(row.best ?? 0),
+          pipeline: acc.pipeline + Number(row.pipeline ?? 0),
+          weighted: acc.weighted + Number(row.weighted ?? 0),
+          quota: acc.quota + Number(row.quota ?? 0),
         }),
         { commit: 0, best: 0, pipeline: 0, weighted: 0, quota: 0 }
       ),
@@ -60,15 +80,19 @@ export default function ManagerDashboardPage() {
     return <div className="p-4 text-sm text-on-surface-variant">Redirecting...</div>;
   }
 
-  const totalQuota = reportData?.totalQuota ?? totals.quota;
-  const totalRevenue = reportData?.totalRevenue ?? 0;
+  const totalQuota = payload?.totalQuota ?? totals.quota;
+  const totalRevenue = payload?.totalRevenue ?? totals.weighted;
 
-  const onTrack = forecastRows.filter((r: any) => r.weighted / r.quota >= 0.75).length;
+  const quotaRatio = (row: any) => {
+    const q = Number(row.quota ?? 0);
+    return q > 0 ? Number(row.weighted ?? 0) / q : 0;
+  };
+  const onTrack = forecastRows.filter((r: any) => quotaRatio(r) >= 0.75).length;
   const atRisk = forecastRows.filter((r: any) => {
-    const ratio = r.weighted / r.quota;
+    const ratio = quotaRatio(r);
     return ratio >= 0.25 && ratio < 0.75;
   }).length;
-  const behind = forecastRows.filter((r: any) => r.weighted / r.quota < 0.25).length;
+  const behind = forecastRows.filter((r: any) => quotaRatio(r) < 0.25).length;
 
   if (isLoading) {
     return (
@@ -109,7 +133,7 @@ export default function ManagerDashboardPage() {
         <StatCard
           label="Team quota"
           value={totalQuota > 0 ? `${Math.round((totalRevenue / totalQuota) * 100)}%` : 'N/A'}
-          delta={8.2}
+          delta={typeof payload?.quotaDelta === 'number' ? payload.quotaDelta : undefined}
           icon={<TrendingDown className="h-5 w-5" />}
           iconBg="bg-primary-container text-primary"
         />
@@ -149,20 +173,25 @@ export default function ManagerDashboardPage() {
               </tr>
             </thead>
             <tbody>
-              {forecastRows.map((row: any) => {
-                const ratio = row.weighted / row.quota;
+              {forecastRows.map((row: any, idx: number) => {
+                const ratio = quotaRatio(row);
                 const color =
                   ratio >= 1 ? 'text-success' : ratio >= 0.75 ? 'text-warning' : 'text-error';
+                const commit = Number(row.commit ?? 0);
+                const best = Number(row.best ?? 0);
+                const pipeline = Number(row.pipeline ?? 0);
+                const weighted = Number(row.weighted ?? 0);
+                const quota = Number(row.quota ?? 0);
                 return (
-                  <tr key={row.rep} className="border-t border-outline-variant">
-                    <td className="px-2 py-2 font-medium">{row.rep}</td>
-                    <td className="px-2 py-2">${row.commit.toLocaleString()}</td>
-                    <td className="px-2 py-2">${row.best.toLocaleString()}</td>
-                    <td className="px-2 py-2">${row.pipeline.toLocaleString()}</td>
-                    <td className="px-2 py-2">${row.weighted.toLocaleString()}</td>
-                    <td className="px-2 py-2">${row.quota.toLocaleString()}</td>
+                  <tr key={row.rep ?? `row-${idx}`} className="border-t border-outline-variant">
+                    <td className="px-2 py-2 font-medium">{row.rep ?? 'Team'}</td>
+                    <td className="px-2 py-2">${commit.toLocaleString()}</td>
+                    <td className="px-2 py-2">${best.toLocaleString()}</td>
+                    <td className="px-2 py-2">${pipeline.toLocaleString()}</td>
+                    <td className="px-2 py-2">${weighted.toLocaleString()}</td>
+                    <td className="px-2 py-2">${quota.toLocaleString()}</td>
                     <td className={`px-2 py-2 font-semibold ${color}`}>
-                      ${(row.quota - row.weighted).toLocaleString()}
+                      ${(quota - weighted).toLocaleString()}
                     </td>
                   </tr>
                 );
@@ -183,24 +212,36 @@ export default function ManagerDashboardPage() {
 
       <section className="rounded-xl border border-outline-variant bg-surface p-4">
         <h2 className="mb-3 text-sm font-semibold text-on-surface">Coaching opportunities</h2>
-        <ul className="space-y-2">
-          {coaching.map((signal: any) => (
-            <li
-              key={signal.rep + signal.metric}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-outline-variant p-3"
-            >
-              <div>
-                <p className="text-sm font-semibold text-on-surface">{signal.rep}</p>
-                <p className="text-xs text-on-surface-variant">
-                  {signal.metric} · {signal.deviation}
-                </p>
-              </div>
-              <button className="rounded border border-primary/40 px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary-container">
-                Schedule 1:1
-              </button>
-            </li>
-          ))}
-        </ul>
+        {coaching.length === 0 ? (
+          <p className="text-sm text-on-surface-variant">No active coaching alerts for this period.</p>
+        ) : (
+          <ul className="space-y-2">
+            {coaching.map((signal: any) => (
+              <li
+                key={signal.rep + signal.metric}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-outline-variant p-3"
+              >
+                <div>
+                  <p className="text-sm font-semibold text-on-surface">{signal.rep}</p>
+                  <p className="text-xs text-on-surface-variant">
+                    {signal.metric} · {signal.deviation}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    router.push(
+                      `/tasks?subject=${encodeURIComponent(`1:1 Coaching — ${signal.rep}: ${signal.metric}`)}`
+                    )
+                  }
+                  className="rounded border border-primary/40 px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary-container"
+                >
+                  Schedule 1:1
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
       <section className="rounded-xl border border-outline-variant bg-surface p-4">

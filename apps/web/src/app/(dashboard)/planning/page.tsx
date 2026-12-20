@@ -1,69 +1,188 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { Target } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Plus, Target } from 'lucide-react';
+import { useAuthStore } from '@/stores/auth.store';
+import { useUsers } from '@/hooks/use-users';
+import { notify } from '@/lib/toast';
 import {
   CRMEmptyState,
   CRMModuleShell,
   CRMPageHeader,
 } from '@/components/ui/crm';
 
-/**
- * Per-rep quota attainment, as returned by planning-service's
- * /api/v1/forecast-overrides/team-summary.
- *
- * This page previously read `/quotas?period=...`, which resolves to
- * `/quotas/plans` — a list of quota PLAN DEFINITIONS (name, year, quarter,
- * type, currency). It carries no per-rep target or achieved figures and ignores
- * `period` entirely, so every row rendered blank at 0% and the page looked like
- * an unbuilt feature. The attainment data already existed on a different
- * endpoint; only the wiring was wrong.
- */
 interface RepAttainment {
   repId: string;
   repName: string;
-  /** Quota target for the period. */
   quota: number;
-  /** Closed-won actual for the period. */
   actual: number;
-  /** Server-computed percentage (0-100); 0 when no quota is set. */
   attainment: number;
 }
 
 export default function PlanningPage() {
+  const token = useAuthStore((s) => s.accessToken);
+  const usersQuery = useUsers({ limit: 100 });
+  const users = usersQuery.data?.data ?? [];
+
   const [quotas, setQuotas] = useState<RepAttainment[]>([]);
   const [loading, setLoading] = useState(true);
   const [period, setPeriod] = useState(new Date().toISOString().slice(0, 7));
 
-  useEffect(() => {
+  const [showCreate, setShowCreate] = useState(false);
+  const [ownerId, setOwnerId] = useState('');
+  const [targetAmount, setTargetAmount] = useState('');
+  const [currency, setCurrency] = useState('USD');
+  const [saving, setSaving] = useState(false);
+
+  const loadQuotas = useCallback(() => {
     setLoading(true);
-    fetch(`/api/planning/forecast-overrides/team-summary?periodKey=${period}`)
+    fetch(`/api/planning/forecast-overrides/team-summary?periodKey=${encodeURIComponent(period)}`, {
+      headers: token ? { authorization: `Bearer ${token}` } : undefined,
+    })
       .then((r) => r.json())
       .then((d) => {
-        // team-summary responds { success, data: { reps, totals } }; tolerate a
-        // bare array in case the envelope changes.
         const payload = d?.data;
         setQuotas(Array.isArray(payload) ? payload : (payload?.reps ?? []));
         setLoading(false);
       })
       .catch(() => setLoading(false));
-  }, [period]);
+  }, [period, token]);
 
-  const fmt = (n: number, currency = 'USD') =>
-    new Intl.NumberFormat('en-US', { style: 'currency', currency, maximumFractionDigits: 0 }).format(n);
+  useEffect(() => {
+    loadQuotas();
+  }, [loadQuotas]);
+
+  async function handleCreateQuota(e: React.FormEvent) {
+    e.preventDefault();
+    const numericTarget = Number(targetAmount);
+    if (!ownerId || !Number.isFinite(numericTarget) || numericTarget <= 0) {
+      notify.error('Select a team member and enter a positive quota target.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch('/api/planning/quotas', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          ownerType: 'USER',
+          ownerId,
+          period,
+          targetAmount: numericTarget,
+          currency,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.error?.message ?? err?.message ?? 'Failed to save quota');
+      }
+      notify.success('Quota target saved.');
+      setTargetAmount('');
+      setShowCreate(false);
+      loadQuotas();
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : 'Failed to save quota');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const fmt = (n: number, curr = 'USD') =>
+    new Intl.NumberFormat('en-US', { style: 'currency', currency: curr, maximumFractionDigits: 0 }).format(n);
 
   return (
     <CRMModuleShell>
       <CRMPageHeader
         icon={Target}
         title="Sales Planning & Quotas"
-        actions={<input
-          type="month"
-          className="rounded-lg border border-outline-variant px-3 py-2 text-sm"
-          value={period}
-          onChange={(e) => setPeriod(e.target.value)}
-        />}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="month"
+              className="rounded-lg border border-outline-variant px-3 py-2 text-sm"
+              value={period}
+              onChange={(e) => setPeriod(e.target.value)}
+            />
+            <button
+              type="button"
+              onClick={() => setShowCreate((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-on-primary hover:opacity-90"
+            >
+              <Plus className="h-4 w-4" />
+              Set Quota
+            </button>
+          </div>
+        }
       />
+
+      {showCreate ? (
+        <form
+          onSubmit={(e) => void handleCreateQuota(e)}
+          className="mb-4 grid grid-cols-1 gap-3 rounded-xl border border-outline-variant bg-surface p-4 sm:grid-cols-4"
+        >
+          <label className="block text-xs text-on-surface-variant">
+            Team Member
+            <select
+              value={ownerId}
+              onChange={(e) => setOwnerId(e.target.value)}
+              required
+              className="mt-1 w-full rounded-lg border border-outline-variant bg-surface px-2.5 py-2 text-sm text-on-surface"
+            >
+              <option value="">Select rep…</option>
+              {users.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {`${u.firstName ?? ''} ${u.lastName ?? ''}`.trim() || u.email || u.id}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-xs text-on-surface-variant">
+            Target Amount
+            <input
+              type="number"
+              min={1}
+              step="any"
+              required
+              value={targetAmount}
+              onChange={(e) => setTargetAmount(e.target.value)}
+              placeholder="e.g. 50000"
+              className="mt-1 w-full rounded-lg border border-outline-variant bg-surface px-2.5 py-2 text-sm text-on-surface"
+            />
+          </label>
+          <label className="block text-xs text-on-surface-variant">
+            Currency
+            <select
+              value={currency}
+              onChange={(e) => setCurrency(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-outline-variant bg-surface px-2.5 py-2 text-sm text-on-surface"
+            >
+              {['USD', 'EUR', 'GBP', 'EGP', 'AED', 'SAR', 'QAR'].map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+          </label>
+          <div className="flex items-end gap-2">
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary disabled:opacity-50"
+            >
+              {saving ? 'Saving…' : 'Save Quota'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowCreate(false)}
+              className="rounded-lg border border-outline-variant px-3 py-2 text-sm"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      ) : null}
+
       {loading ? (
         <div className="space-y-2">{[1, 2, 3].map((i) => <div key={i} className="h-20 animate-pulse rounded-xl bg-surface-container-high" />)}</div>
       ) : quotas.length === 0 ? (
@@ -75,8 +194,6 @@ export default function PlanningPage() {
       ) : (
         <div className="space-y-3">
           {quotas.map((q) => {
-            // Prefer the server-computed attainment; fall back to deriving it so
-            // the bar still works if only the raw figures are present.
             const pct =
               Number.isFinite(q.attainment) && q.attainment > 0
                 ? Math.min(100, Math.round(q.attainment))
@@ -95,9 +212,6 @@ export default function PlanningPage() {
                 <div className="flex justify-between text-xs text-on-surface-variant">
                   <span>Achieved: {fmt(q.actual)}</span>
                   <span>
-                    {/* Never render a fabricated target: no quota configured is
-                        a real and common state, and showing "$0" reads as a
-                        broken number rather than an unset one. */}
                     Target: {q.quota > 0 ? fmt(q.quota) : 'No quota set'}
                   </span>
                 </div>

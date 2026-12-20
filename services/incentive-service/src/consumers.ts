@@ -1,5 +1,5 @@
-import type { NexusConsumer } from '@nexus/kafka';
-import { TOPICS } from '@nexus/kafka';
+import type { ManagedConsumerHandle, NexusConsumer } from '@nexus/kafka';
+import { TOPICS, startConsumerWithRetry } from '@nexus/kafka';
 import type { createContestsService } from './services/contests.service.js';
 import type { createBadgesService } from './services/badges.service.js';
 import type { createMetricsService } from './services/metrics.service.js';
@@ -214,13 +214,20 @@ export const INCENTIVE_TOPICS = [TOPICS.DEALS, TOPICS.LEADS, TOPICS.ACTIVITIES, 
 export async function startIncentiveConsumers(
   consumer: NexusConsumer,
   deps: { contests: Contests; badges: Badges; metrics: Metrics; commission: Commission },
-  log: { warn: (obj: unknown, msg: string) => void },
-): Promise<void> {
+  log: {
+    info?: (obj: unknown, msg?: string) => void;
+    warn: (obj: unknown, msg?: string) => void;
+    error?: (obj: unknown, msg?: string) => void;
+  },
+): Promise<ManagedConsumerHandle<NexusConsumer>> {
   registerIncentiveConsumers(consumer, deps);
-  await consumer.subscribe([...INCENTIVE_TOPICS]).catch((err) => {
-    log.warn({ err }, 'Kafka subscribe failed; contest metrics will rely on the periodic fallback');
-  });
-  await consumer.start().catch((err) => {
-    log.warn({ err }, 'Kafka consumer start failed; contest metrics will rely on the periodic fallback');
+  return startConsumerWithRetry({
+    name: 'Incentive consumer',
+    start: async () => {
+      await consumer.subscribe([...INCENTIVE_TOPICS]);
+      await consumer.start();
+      return consumer;
+    },
+    log,
   });
 }

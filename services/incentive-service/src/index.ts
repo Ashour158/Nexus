@@ -53,7 +53,11 @@ registerHealthRoutes(app, 'incentive-service', [() => checkDatabase(prisma)]);
 // Event-driven contest metrics + badge counters. Guarded so unavailable
 // Kafka/DB cannot crash boot: subscribe/start are best-effort, and each
 // handler isolates its own failures (see consumers.ts).
-await startIncentiveConsumers(consumer, { contests, badges, metrics, commission }, app.log);
+const incentiveConsumers = await startIncentiveConsumers(
+  consumer,
+  { contests, badges, metrics, commission },
+  app.log
+);
 
 // Fallback: periodic leaderboard rank refresh in case events were missed
 // (Kafka downtime, replayed offsets, etc.). Event-driven updates remain primary.
@@ -66,7 +70,7 @@ try {
 
 app.addHook('onClose', async () => {
   try { stopContestWorker?.(); } catch { /* ignore */ }
-  try { await consumer.disconnect(); } catch { /* ignore */ }
+  await incentiveConsumers.stop();
 });
 
 await registerGraphQL(app, scopedPrisma);

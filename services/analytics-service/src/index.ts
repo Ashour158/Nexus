@@ -18,6 +18,7 @@ import { registerQueryAnalyticsRoutes } from './routes/query.routes.js';
 import { registerInternalAnalyticsRoutes } from './routes/internal.routes.js';
 import { registerAdminRoutes } from './routes/admin.routes.js';
 import { registerGraphQL } from './graphql/index.js';
+import { startConsumerWithRetry } from '@nexus/kafka';
 import { startAnalyticsConsumer } from './consumers/events.consumer.js';
 import { ensureCurrencyColumns } from './ddl/ensure-currency-columns.js';
 import { ensureReadModelTables } from './ddl/ensure-read-model-tables.js';
@@ -72,45 +73,14 @@ try {
 } catch (err) {
   app.log.warn({ err }, 'ensureCurrencyColumns failed; continuing (projections fall back to 1:1)');
 }
-let consumerRetryTimer: ReturnType<typeof setTimeout> | null = null;
-let closing = false;
-
-app.addHook('onClose', async () => {
-  closing = true;
-  if (consumerRetryTimer) {
-    clearTimeout(consumerRetryTimer);
-    consumerRetryTimer = null;
-  }
+const analyticsConsumer = await startConsumerWithRetry({
+  name: 'Analytics consumer',
+  start: () => startAnalyticsConsumer(clickhouse),
+  log: app.log,
 });
-
-async function connectAnalyticsConsumer(attempt = 1): Promise<void> {
-  if (closing) return;
-  const maxAttempts = 10;
-  try {
-    await startAnalyticsConsumer(clickhouse);
-    app.log.info({ attempt }, 'Analytics consumer started');
-  } catch (err) {
-    if (attempt >= maxAttempts || closing) {
-      app.log.warn(
-        { err, attempt },
-        'Analytics consumer failed to start after retries; continuing in HTTP-only mode'
-      );
-      return;
-    }
-    const delayMs = Math.min(30_000, 3_000 * 2 ** (attempt - 1));
-    app.log.warn(
-      { err, attempt, retryInMs: delayMs },
-      'Analytics consumer failed to start; scheduling retry'
-    );
-    consumerRetryTimer = setTimeout(() => {
-      consumerRetryTimer = null;
-      void connectAnalyticsConsumer(attempt + 1);
-    }, delayMs);
-    consumerRetryTimer.unref();
-  }
-}
-
-void connectAnalyticsConsumer();
+app.addHook('onClose', async () => {
+  await analyticsConsumer.stop();
+});
 
 await registerGraphQL(app);
 

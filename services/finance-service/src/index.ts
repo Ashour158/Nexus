@@ -11,7 +11,7 @@ import {
   startService,
 } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
-import { NexusProducer } from '@nexus/kafka';
+import { NexusProducer, startConsumerWithRetry } from '@nexus/kafka';
 import { PrismaClient } from '../../../node_modules/.prisma/finance-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
 import { createFinancePrisma } from './prisma.js';
@@ -108,47 +108,49 @@ try {
   app.log.warn({ err }, 'Kafka producer connect failed; continuing without event publishing');
 }
 
-let autoQuoteConsumer: Awaited<ReturnType<typeof startAutoQuoteConsumer>> | null = null;
-try {
-  autoQuoteConsumer = await startAutoQuoteConsumer(prisma, app.log, producer);
-  app.log.info('Auto-quote consumer started');
-} catch (err) {
-  app.log.warn({ err }, 'Auto-quote consumer failed to start; continuing without auto-quoting');
-}
-
-const gdprConsumer = await startGdprConsumer(prisma).catch((err) => {
-  app.log.warn({ err }, 'GDPR consumer failed to start; continuing');
-  return null;
+const autoQuoteConsumer = await startConsumerWithRetry({
+  name: 'Auto-quote consumer',
+  start: () => startAutoQuoteConsumer(prisma, app.log, producer),
+  log: app.log,
 });
 
-const approvalConsumer = await startApprovalConsumer(prisma, app.log).catch((err) => {
-  app.log.warn({ err }, 'Approval consumer failed to start; continuing');
-  return null;
+const gdprConsumer = await startConsumerWithRetry({
+  name: 'GDPR consumer',
+  start: () => startGdprConsumer(prisma),
+  log: app.log,
+});
+
+const approvalConsumer = await startConsumerWithRetry({
+  name: 'Approval consumer',
+  start: () => startApprovalConsumer(prisma, app.log),
+  log: app.log,
 });
 
 // billing's subscription invoice.created -> the AR invoice finance issues for that
 // billing period, taxed by finance. Without it nothing sets externalInvoiceId and
 // every payment.received parks as unapplied cash.
-const billingInvoiceIssuerConsumer = await startBillingInvoiceIssuerConsumer(prisma, app.log).catch((err) => {
-  app.log.warn({ err }, 'Billing invoice issuer consumer failed to start; continuing');
-  return null;
+const billingInvoiceIssuerConsumer = await startConsumerWithRetry({
+  name: 'Billing invoice issuer consumer',
+  start: () => startBillingInvoiceIssuerConsumer(prisma, app.log),
+  log: app.log,
 });
 // Money billing collected, recorded against finance's own invoices. Before this
 // there was no reader for payment.received at all, so payments a customer made
 // through Stripe were invisible in finance (docs/EVENTS.md carried it as an
 // allowlisted gap).
-const paymentReceivedConsumer = await startPaymentReceivedConsumer(prisma, app.log, producer).catch((err) => {
-  app.log.warn({ err }, 'Payment received consumer failed to start; continuing');
-  return null;
+const paymentReceivedConsumer = await startConsumerWithRetry({
+  name: 'Payment received consumer',
+  start: () => startPaymentReceivedConsumer(prisma, app.log, producer),
+  log: app.log,
 });
 
 app.addHook('onClose', async () => {
   try { await producer.disconnect(); } catch { /* ignore */ }
-  try { await autoQuoteConsumer?.disconnect(); } catch { /* ignore */ }
-  try { await paymentReceivedConsumer?.disconnect(); } catch { /* ignore */ }
-  try { await billingInvoiceIssuerConsumer?.disconnect(); } catch { /* ignore */ }
-  try { await gdprConsumer?.disconnect(); } catch { /* ignore */ }
-  try { await approvalConsumer?.disconnect(); } catch { /* ignore */ }
+  await autoQuoteConsumer.stop();
+  await paymentReceivedConsumer.stop();
+  await billingInvoiceIssuerConsumer.stop();
+  await gdprConsumer.stop();
+  await approvalConsumer.stop();
 });
 
 await registerAllRoutes(app, prisma, producer);

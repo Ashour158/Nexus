@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import { approvalPolicy } from '../services/quote-pricing.js';
 import { registerInternalRatesRoutes } from '../routes/internal-rates.routes.js';
 import { createTestEngineContext } from '@nexus/domain-core';
 import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
@@ -10,7 +11,7 @@ import type { FinancePrisma } from '../prisma.js';
 import { createInvoicesService } from '../services/invoices.service.js';
 import { sweepWorkspace } from '../workers/settlement.worker.js';
 
-const url = process.env.COMMERCIAL_TEST_FINANCE_URL ?? process.env.FINANCE_TEST_DATABASE_URL;
+const url = process.env.COMMERCIAL_TEST_FINANCE_URL ?? process.env.FINANCE_TEST_DATABASE_URL ?? process.env.NEXUS_TEST_FINANCE_DATABASE_URL;
 it.skipIf(!url)('serializes recovery, quote expiry and void events on disposable PostgreSQL', async () => {
   const target = new URL(url!);
   if (!['127.0.0.1', 'localhost'].includes(target.hostname) || !/^\/(qa_|codex_|test_|nexus_suite_finance_service$|nexus_finance$)/.test(target.pathname)) {
@@ -95,7 +96,11 @@ it.skipIf(!url)('allows one order and one conversion for competing requests on a
     await runInTenantScope({ tenantId }, async () => {
       // Exercise the local credit check regardless of the host's CRM_SERVICE_URL.
       await db.accountCreditProfile.create({ data: { tenantId, accountId: 'buyer', currency: 'USD', creditLimit: '500' } });
+      const policy = await approvalPolicy(db, tenantId, { currency: 'USD', subtotal: 100, total: 100, discountAmount: 0 });
       const quote = await db.quote.create({ data: {
+        approvalLevel: 1, requiredApprovalLevel: 1, version: 4,
+        pricingBreakdown: { ...policy, approvalRequestId: 'request', approvalVersion: 1,
+          approvedDecision: { requestId: 'request', version: 1, approvedById: 'manager' } },
         tenantId, dealId: 'deal', accountId: 'buyer', ownerId: actor.userId, quoteNumber: 'Q-RACE',
         name: 'Concurrency test', status: 'ACCEPTED', approvalRequired: true, approvalStatus: 'APPROVED',
         currency: 'USD', subtotal: 100, total: 100,
@@ -110,7 +115,7 @@ it.skipIf(!url)('allows one order and one conversion for competing requests on a
       await expect(convert('one')).rejects.toThrow('Simulated outbox interruption');
       expect(await db.salesOrder.count({ where: { tenantId } })).toBe(0);
       expect(await db.cpqTransitionLedger.count({ where: { tenantId } })).toBe(0);
-      expect(await db.quote.findFirst({ where: { tenantId, id: quote.id } })).toMatchObject({ status: 'ACCEPTED', version: 1 });
+      expect(await db.quote.findFirst({ where: { tenantId, id: quote.id } })).toMatchObject({ status: 'ACCEPTED', version: 4 });
       const results = await Promise.allSettled([convert('one'), convert('two')]);
       const winner = results.findIndex(result => result.status === 'fulfilled');
       if (winner < 0) throw (results[0] as PromiseRejectedResult).reason;
@@ -119,7 +124,7 @@ it.skipIf(!url)('allows one order and one conversion for competing requests on a
       const orders = await db.salesOrder.findMany({ where: { tenantId, quoteId: quote.id } });
       expect(orders).toHaveLength(1);
       expect(order.id).toBe(orders[0]?.id);
-      expect(await db.quote.findFirst({ where: { tenantId, id: quote.id } })).toMatchObject({ status: 'CONVERTED', version: 2 });
+      expect(await db.quote.findFirst({ where: { tenantId, id: quote.id } })).toMatchObject({ status: 'CONVERTED', version: 5 });
       expect(await db.outboxMessage.count({ where: { tenantId, eventType: 'quote.converted_to_order' } })).toBe(1);
       const ctx = createTestEngineContext({ audit: { actor, source: 'api', requestId: 'cancel' } });
       await Promise.all(['Reissue with a new accepted revision', 'Retry'].map(reason =>
@@ -131,9 +136,9 @@ it.skipIf(!url)('allows one order and one conversion for competing requests on a
       })).toMatchObject({ status: 'FAILED', error: { message: expect.stringMatching(/accepted/) } });
       await expect(convert('premature')).rejects.toThrow(/previously failed/);
       // A cancellation alone cannot authorize a replacement. Seed a fresh acceptance.
-      await db.quote.update({ where: { id: quote.id, tenantId }, data: { version: 3, status: 'ACCEPTED' } });
+      await db.quote.update({ where: { id: quote.id, tenantId }, data: { version: 6, status: 'ACCEPTED' } });
       await db.quoteRevision.create({ data: {
-        tenantId, quoteId: quote.id, version: 3, status: 'ACCEPTED', reason: 'new acceptance', snapshot: {},
+        tenantId, quoteId: quote.id, version: 6, status: 'ACCEPTED', reason: 'new acceptance', snapshot: {},
       } });
       await db.cpqTransitionLedger.create({ data: {
         tenantId, entity: 'quote', entityId: quote.id, action: 'CONVERT_TO_ORDER',

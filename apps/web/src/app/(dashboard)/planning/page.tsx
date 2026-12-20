@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Plus, Target } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth.store';
 import { useUsers } from '@/hooks/use-users';
@@ -14,13 +15,22 @@ import {
 interface RepAttainment {
   repId: string;
   repName: string;
-  quota: number;
-  actual: number;
-  attainment: number;
+  quota: number | null;
+  actual: number | null;
+  attainment: number | null;
+  quotaId: string | null;
+  quotaCurrency: string | null;
+  reason: string | null;
 }
 
 export default function PlanningPage() {
-  const token = useAuthStore((s) => s.accessToken);
+  const { accessToken: token, tenantId, userId, hasPermission } = useAuthStore();
+  const writable = hasPermission('settings:update');
+  const [historyId, setHistoryId] = useState<string | null>(null);
+  const [quotaId, setQuotaId] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [meta, setMeta] = useState<{ asOf: string | null; frozenAt: string | null; baseCurrency: string | null; period: string; degradedReasons: string[] }>();
+  const [revision, setRevision] = useState(0);
   const usersQuery = useUsers({ limit: 100 });
   const users = usersQuery.data?.data ?? [];
 
@@ -33,24 +43,39 @@ export default function PlanningPage() {
   const [targetAmount, setTargetAmount] = useState('');
   const [currency, setCurrency] = useState('USD');
   const [saving, setSaving] = useState(false);
-
-  const loadQuotas = useCallback(() => {
-    setLoading(true);
-    fetch(`/api/planning/forecast-overrides/team-summary?periodKey=${encodeURIComponent(period)}`, {
-      headers: token ? { authorization: `Bearer ${token}` } : undefined,
-    })
-      .then((r) => r.json())
-      .then((d) => {
-        const payload = d?.data;
-        setQuotas(Array.isArray(payload) ? payload : (payload?.reps ?? []));
-        setLoading(false);
-      })
-      .catch(() => setLoading(false));
-  }, [period, token]);
+  const history = useQuery({
+    queryKey: ['quota-history', tenantId, userId, historyId, revision],
+    enabled: !!historyId,
+    queryFn: async ({ signal }) => {
+      const response = await fetch('/api/planning/quotas?id=' + encodeURIComponent(historyId!), {
+        signal, cache: 'no-store', headers: token ? { authorization: 'Bearer ' + token } : undefined,
+      });
+      const body = await response.json();
+      if (!response.ok || !Array.isArray(body.data)) throw new Error('History unavailable');
+      return body.data as Array<{ id: string; actorId: string; createdAt: string;
+        after: { currency: string; targetAmount: string } | null }>;
+    },
+  });
 
   useEffect(() => {
-    loadQuotas();
-  }, [loadQuotas]);
+    const controller = new AbortController();
+    setQuotas([]);
+    setMeta(undefined);
+    setError('');
+    setLoading(true);
+    fetch('/api/planning/forecast-overrides/team-summary?partial=true&periodKey=' + encodeURIComponent(period), {
+      headers: token ? { authorization: 'Bearer ' + token } : undefined, signal: controller.signal, cache: 'no-store',
+    }).then(async res => {
+      if (!res.ok) throw new Error(res.status === 403 ? 'Team access denied.' : 'Quota service unavailable.');
+      const { data } = await res.json();
+      if (!Array.isArray(data?.reps) || data.period !== period) throw new Error('Quota response incomplete.');
+      if (controller.signal.aborted) return;
+      setQuotas(data.reps);
+      setMeta(data);
+    }).catch(e => { if (!controller.signal.aborted) setError(e.message); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [token, period, revision, tenantId, userId]);
 
   async function handleCreateQuota(e: React.FormEvent) {
     e.preventDefault();
@@ -61,28 +86,26 @@ export default function PlanningPage() {
     }
     setSaving(true);
     try {
-      const res = await fetch('/api/planning/quotas', {
-        method: 'POST',
+      const res = await fetch('/api/planning/quotas' + (quotaId ? '?id=' + encodeURIComponent(quotaId) : ''), {
+        method: quotaId ? 'PATCH' : 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
-          ownerType: 'USER',
-          ownerId,
-          period,
-          targetAmount: numericTarget,
+          ...(!quotaId && { ownerType: 'USER', ownerId, period }),
+          targetAmount,
           currency,
         }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err?.error?.message ?? err?.message ?? 'Failed to save quota');
+        throw new Error((typeof err?.error === 'string' ? err.error : err?.error?.message) ?? err?.message ?? 'Failed to save quota');
       }
       notify.success('Quota target saved.');
       setTargetAmount('');
       setShowCreate(false);
-      loadQuotas();
+      setRevision(v => v + 1);
     } catch (err) {
       notify.error(err instanceof Error ? err.message : 'Failed to save quota');
     } finally {
@@ -90,8 +113,8 @@ export default function PlanningPage() {
     }
   }
 
-  const fmt = (n: number, curr = 'USD') =>
-    new Intl.NumberFormat('en-US', { style: 'currency', currency: curr, maximumFractionDigits: 0 }).format(n);
+  const fmt = (n: number | null, curr?: string | null) => n == null || !curr ? 'Unavailable' :
+    new Intl.NumberFormat('en-US', { style: 'currency', currency: curr, maximumFractionDigits: 2 }).format(n);
 
   return (
     <CRMModuleShell>
@@ -104,11 +127,12 @@ export default function PlanningPage() {
               type="month"
               className="rounded-lg border border-outline-variant px-3 py-2 text-sm"
               value={period}
-              onChange={(e) => setPeriod(e.target.value)}
+              aria-label="Quota month" disabled={saving} onChange={(e) => { setShowCreate(false); setPeriod(e.target.value); }}
             />
             <button
               type="button"
-              onClick={() => setShowCreate((v) => !v)}
+              hidden={!writable || Boolean(meta?.frozenAt)} disabled={!meta || !writable || Boolean(meta.frozenAt)}
+              onClick={() => { setQuotaId(null); setTargetAmount(''); setOwnerId(''); setCurrency(meta?.baseCurrency || 'USD'); setShowCreate(true); }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-on-primary hover:opacity-90"
             >
               <Plus className="h-4 w-4" />
@@ -126,7 +150,7 @@ export default function PlanningPage() {
           <label className="block text-xs text-on-surface-variant">
             Team Member
             <select
-              value={ownerId}
+              disabled={!!quotaId} value={ownerId}
               onChange={(e) => setOwnerId(e.target.value)}
               required
               className="mt-1 w-full rounded-lg border border-outline-variant bg-surface px-2.5 py-2 text-sm text-on-surface"
@@ -143,8 +167,8 @@ export default function PlanningPage() {
             Target Amount
             <input
               type="number"
-              min={1}
-              step="any"
+              min={0.01}
+              step="0.01"
               required
               value={targetAmount}
               onChange={(e) => setTargetAmount(e.target.value)}
@@ -183,7 +207,10 @@ export default function PlanningPage() {
         </form>
       ) : null}
 
-      {loading ? (
+      {meta && <p className="mb-3 text-sm text-on-surface-variant">
+        {meta.frozenAt ? 'Frozen' : 'CRM and planning'} · {period} UTC · Actuals as of {meta.asOf ? new Date(meta.asOf).toLocaleString() : 'unavailable'} · {meta.degradedReasons.join(' · ')}
+      </p>}
+      {error ? <p role="alert">{error} <button onClick={() => setRevision(v => v + 1)} className="text-primary">Retry</button></p> : loading || meta?.period !== period ? (
         <div className="space-y-2">{[1, 2, 3].map((i) => <div key={i} className="h-20 animate-pulse rounded-xl bg-surface-container-high" />)}</div>
       ) : quotas.length === 0 ? (
         <CRMEmptyState
@@ -194,27 +221,37 @@ export default function PlanningPage() {
       ) : (
         <div className="space-y-3">
           {quotas.map((q) => {
-            const pct =
-              Number.isFinite(q.attainment) && q.attainment > 0
-                ? Math.min(100, Math.round(q.attainment))
-                : q.quota > 0
-                  ? Math.min(100, Math.round((q.actual / q.quota) * 100))
-                  : 0;
+            const pct = q.attainment;
             return (
               <div key={q.repId} className="rounded-xl border border-outline-variant bg-surface p-4">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="font-medium text-on-surface">{q.repName}</span>
-                  <span className={`text-sm font-bold ${pct >= 100 ? 'text-success' : pct >= 70 ? 'text-warning' : 'text-error'}`}>{pct}%</span>
+                  <span className={`text-sm font-bold ${pct != null && pct >= 100 ? 'text-success' : pct != null && pct >= 70 ? 'text-warning' : 'text-error'}`}>{pct == null ? 'Unavailable' : pct + '%'}</span>
                 </div>
                 <div className="mb-2 h-2 overflow-hidden rounded-full bg-surface-container-high">
-                  <div className={`h-full rounded-full transition-all ${pct >= 100 ? 'bg-success' : pct >= 70 ? 'bg-warning' : 'bg-error'}`} style={{ width: `${pct}%` }} />
+                  <div className={`h-full rounded-full transition-all ${pct != null && pct >= 100 ? 'bg-success' : pct != null && pct >= 70 ? 'bg-warning' : 'bg-error'}`} style={{ width: `${Math.min(100, Math.max(0, pct ?? 0))}%` }} />
                 </div>
                 <div className="flex justify-between text-xs text-on-surface-variant">
-                  <span>Achieved: {fmt(q.actual)}</span>
+                  <span>Achieved: {fmt(q.actual, meta.baseCurrency)}</span>
                   <span>
-                    Target: {q.quota > 0 ? fmt(q.quota) : 'No quota set'}
+                    Target: {q.quota != null ? fmt(q.quota, q.quotaCurrency) : 'No quota set'}
                   </span>
                 </div>
+                {q.reason && <p className="mt-2 text-xs text-warning">{q.reason}</p>}
+                {writable && q.quotaId && !meta.frozenAt && <button type="button" className="mt-2 text-sm text-primary" onClick={() => {
+                  setQuotaId(q.quotaId); setOwnerId(q.repId); setTargetAmount(String(q.quota)); setCurrency(q.quotaCurrency!); setShowCreate(true);
+                }}>Edit target</button>}
+                {q.quotaId && hasPermission('settings:read') && <button type="button" className="ms-3 mt-2 text-sm text-primary"
+                  aria-expanded={historyId === q.quotaId} onClick={() => setHistoryId(historyId === q.quotaId ? null : q.quotaId)}>Target history</button>}
+                {q.quotaId && historyId === q.quotaId && <ul className="mt-2 text-xs text-on-surface-variant">
+                  {history.isLoading ? <li>Loading changes…</li> : history.error ? <li>History unavailable</li> :
+                    history.data?.length ? history.data.map(change => {
+                      const actor = users.find(user => user.id === change.actorId);
+                      const name = actor ? [actor.firstName, actor.lastName].join(' ').trim() || actor.email : 'Team member';
+                      return <li key={change.id}>{new Date(change.createdAt).toLocaleString()} · {name} · {change.after
+                        ? fmt(Number(change.after.targetAmount), change.after.currency) : 'Removed'}</li>;
+                    }) : <li>No recorded changes</li>}
+                </ul>}
               </div>
             );
           })}

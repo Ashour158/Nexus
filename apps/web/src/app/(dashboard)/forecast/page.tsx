@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { useConfirm } from '@/hooks/use-confirm';
 import { useMutation } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth.store';
 import { forecastPeriod } from '@/lib/forecast-period';
@@ -65,6 +66,8 @@ type TeamRepRow = {
 };
 
 type TeamSummaryPayload = {
+  baseCurrency: string | null;
+  frozenAt?: string | null;
   reps: TeamRepRow[];
   totals: { repTotal: number; managerTotal: number };
 };
@@ -89,10 +92,14 @@ export default function ForecastPage() {
   const [teamError, setTeamError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [teamLoading, setTeamLoading] = useState(false);
+  const canRead = useAuthStore(s => s.hasPermission('reports:read:team') && s.hasPermission('deals:read:team'));
+  const { confirm, ConfirmDialog } = useConfirm();
+  const canFreeze = useAuthStore(s => s.hasPermission('settings:update') && s.hasPermission('reports:read:all')
+    && s.hasPermission('deals:read:all') && s.hasPermission('users:read'));
   const canManage = useAuthStore(s => s.hasPermission('deals:assign'));
   const [periods] = useState(() => periodOptions(new Date()));
   const [period, setPeriod] = useState(periods[0]);
-  const locked = periods.indexOf(period) >= 4;
+  const locked = periods.indexOf(period) >= 4 || Boolean(teamData?.frozenAt);
   const missing = Object.entries(data?.unresolved ?? {});
   const [revision, setRevision] = useState(0);
   const [submissions, setSubmissions] = useState<ForecastSubmissionEntry[]>([]);
@@ -154,12 +161,13 @@ export default function ForecastPage() {
   }, [period, authHeaders]);
 
   useEffect(() => {
-    if (!userId || !canManage) {
+    if (!userId || !canRead) {
       setTeamData(null);
       setTeamError(null);
       return;
     }
     const controller = new AbortController();
+    setTeamData(null);
     setTeamLoading(true);
     setTeamError(null);
     const qs = new URLSearchParams({ periodKey: period }).toString();
@@ -181,14 +189,14 @@ export default function ForecastPage() {
       .catch(() => { if (!controller.signal.aborted) setTeamError('Could not load team summary'); })
       .finally(() => { if (!controller.signal.aborted) setTeamLoading(false); });
     return () => controller.abort();
-  }, [period, userId, authHeaders, canManage, revision]);
+  }, [period, userId, authHeaders, canRead, revision]);
 
-  const fmt = (n: number | null | undefined) =>
-    !data?.baseCurrency || n == null ? 'Unavailable' : new Intl.NumberFormat('en-US', {
+  const fmt = (n: number | null | undefined, currency = data?.baseCurrency) =>
+    !currency || n == null || !Number.isFinite(Number(n)) ? 'Unavailable' : new Intl.NumberFormat('en-US', {
       style: 'currency',
-      currency: data.baseCurrency,
+      currency,
       maximumFractionDigits: 2,
-    }).format(Number.isFinite(Number(n)) ? Number(n) : 0);
+    }).format(Number(n));
 
   // The upstream payload is only partially trusted: `/api/crm/forecast` can
   // return a 200 whose body lacks `stages` (e.g. a degraded/short-circuited
@@ -199,6 +207,19 @@ export default function ForecastPage() {
   const stagesMissing = Boolean(data) && !Array.isArray(data?.stages);
   const reps: TeamRepRow[] = Array.isArray(teamData?.reps) ? teamData!.reps : [];
   const teamTotals = teamData?.totals ?? { repTotal: 0, managerTotal: 0 };
+
+  const freezeMutation = useMutation({
+    mutationFn: async (key: string) => {
+      const response = await fetch('/api/planning/forecasts/freeze', {
+        method: 'POST', body: JSON.stringify({ period: key }), headers: { ...authHeaders, 'Content-Type': 'application/json' },
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) throw new Error(typeof result.error === 'string' ? result.error : 'Could not freeze forecast.');
+    },
+    onSuccess: () => notify.success('Forecast frozen.'),
+    onError: error => notify.error(error.message),
+    onSettled: () => setRevision(v => v + 1),
+  });
 
   const overrideMutation = useMutation({
     mutationFn: async ({ repId, value }: { repId: string; value: number | null }) => {
@@ -279,6 +300,7 @@ export default function ForecastPage() {
 
   return (
     <CRMModuleShell>
+      {ConfirmDialog}
       <CRMPageHeader
         icon={Gauge}
         title="Sales Forecast"
@@ -366,7 +388,7 @@ export default function ForecastPage() {
         Excluded until exchange rates are available {missing.map(([code, count]) => count + ' ' + code).join(', ')}. Refresh after correcting rates.
       </p>}
 
-      {!canManage ? null : !userId ? (
+      {!canRead ? null : !userId ? (
         <p className="mt-8 text-sm text-on-surface-variant">Sign in to view team rollup and manager overrides.</p>
       ) : (
         <CRMCard
@@ -381,14 +403,21 @@ export default function ForecastPage() {
             <p className="mt-4 text-sm text-warning">{teamError}</p>
           ) : teamData ? (
             <>
+              {canFreeze && !teamData.frozenAt && <button type="button" className="mt-2 text-sm text-primary"
+                disabled={freezeMutation.isPending || overrideMutation.isPending || submitMutation.isPending || !teamData.baseCurrency}
+                onClick={async () => {
+                  if (await confirm({ title: 'Freeze ' + period + '?', confirmLabel: 'Freeze period',
+                    message: 'This permanently locks submissions, overrides and targets for everyone in this period. Reports will use the captured hierarchy, rates and amounts.' })) freezeMutation.mutate(period);
+                }}>Freeze period</button>}
+              {teamData.frozenAt && <p>Team forecast frozen {new Date(teamData.frozenAt).toLocaleString()}. The CRM overview shows current deals.</p>}
               <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="rounded-lg border border-outline-variant bg-surface-container-low p-4">
                   <p className="text-xs text-on-surface-variant">Sum (rep commits)</p>
-                  <p className="text-lg font-semibold text-on-surface">{fmt(teamTotals.repTotal)}</p>
+                  <p className="text-lg font-semibold text-on-surface">{fmt(teamTotals.repTotal, teamData.baseCurrency)}</p>
                 </div>
                 <div className="rounded-lg border border-primary/40 bg-primary-container p-4">
                   <p className="text-xs text-primary">Sum (after overrides)</p>
-                  <p className="text-lg font-semibold text-on-primary-container">{fmt(teamTotals.managerTotal)}</p>
+                  <p className="text-lg font-semibold text-on-primary-container">{fmt(teamTotals.managerTotal, teamData.baseCurrency)}</p>
                 </div>
               </div>
 
@@ -406,7 +435,7 @@ export default function ForecastPage() {
                     {reps.map((rep) => (
                       <tr key={period + rep.repId} className="border-t border-outline-variant hover:bg-surface-container-low">
                         <td className="px-4 py-3 font-medium text-on-surface">{rep.repName} · {rep.submitted ? 'Submitted' : 'Live'}</td>
-                        <td className="px-4 py-3 text-end text-on-surface">{fmt(rep.weightedCommit)}</td>
+                        <td className="px-4 py-3 text-end text-on-surface">{fmt(rep.weightedCommit, teamData.baseCurrency)}</td>
                         <td className="px-4 py-3 text-end">
                           <input
                             type="number"
@@ -414,7 +443,7 @@ export default function ForecastPage() {
                             aria-label={'Override for ' + rep.repName}
                             min={0}
                             step="0.01"
-                            disabled={locked || !rep.submitted || rep.repId === userId || !data?.baseCurrency || missing.length > 0 || overrideMutation.isPending}
+                            disabled={!canManage || locked || !rep.submitted || rep.repId === userId || !data?.baseCurrency || missing.length > 0 || overrideMutation.isPending}
                             defaultValue={rep.override ?? ''}
                             onBlur={e => {
                               const input = e.currentTarget;
@@ -446,7 +475,7 @@ export default function ForecastPage() {
         </CRMCard>
       )}
 
-      <ForecastHierarchySection period={period} currency={data?.baseCurrency ?? 'USD'} />
+      {canRead && <ForecastHierarchySection key={period} period={period} revision={revision} />}
 
       {userId ? (
         <CRMCard
@@ -462,7 +491,7 @@ export default function ForecastPage() {
             }}
           >
             <label className="text-xs text-on-surface-variant">
-              Commit ($)
+              Commit ({data?.baseCurrency})
               <input
                 type="number"
                 min={0}
@@ -474,7 +503,7 @@ export default function ForecastPage() {
               />
             </label>
             <label className="text-xs text-on-surface-variant">
-              Best case ($)
+              Best case ({data?.baseCurrency})
               <input
                 type="number"
                 min={0}
@@ -486,7 +515,7 @@ export default function ForecastPage() {
               />
             </label>
             <label className="text-xs text-on-surface-variant">
-              Pipeline ($)
+              Pipeline ({data?.baseCurrency})
               <input
                 type="number"
                 min={0}

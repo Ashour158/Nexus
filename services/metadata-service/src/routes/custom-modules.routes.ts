@@ -1,7 +1,8 @@
+import { visibleModules, searchCustomRecords, customOwner } from '../services/custom-visibility.js';
 import { patchSchema } from '@nexus/validation';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { PERMISSIONS, checkPermission, requireAnyPermission, requirePermission, ValidationError } from '@nexus/service-utils';
 import { z } from 'zod';
 import { IdParamSchema } from '@nexus/validation';
 import type { MetadataPrisma } from '../prisma.js';
@@ -47,7 +48,10 @@ const CreateLayoutBody = z.object({
   isDefault: z.boolean().optional(),
 });
 const UpdateLayoutBody = patchSchema(CreateLayoutBody);
-const RecordBody = z.object({ data: z.record(z.string(), z.unknown()).default({}) });
+const RecordBody = z.union([
+  z.object({ data: z.record(z.string(), z.unknown()) }),
+  z.object({ values: z.record(z.string(), z.unknown()) }).transform(({ values }) => ({ data: values })),
+]);
 const FormulaEvalBody = z.object({
   formula: z.string().min(1).max(4000),
   record: z.record(z.string(), z.unknown()).default({}),
@@ -64,13 +68,33 @@ export async function registerCustomModulesRoutes(app: FastifyInstance, prisma: 
     async (r) => {
       const READ = { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) };
       const WRITE = { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) };
-      const DATA_READ = { preHandler: requirePermission(PERMISSIONS.DATA.READ) };
-      const DATA_WRITE = { preHandler: requirePermission(PERMISSIONS.DATA.UPDATE) };
+      const visible = async (request: FastifyRequest, reply: FastifyReply) => {
+        const jwt = request.user as JwtPayload;
+        const { moduleId, id } = request.params as { moduleId: string; id?: string };
+        const [module] = await visibleModules(prisma, jwt, moduleId);
+        const ownerId = customOwner(jwt, request.method !== 'GET');
+        if (!module || (id && ownerId && !(await prisma.customRecord.findFirst({
+          where: { tenantId: jwt.tenantId, id, moduleId, ownerId }, select: { id: true },
+        })))) return reply.code(404).send({ success: false, error: 'Record unavailable' });
+      };
+      const DATA_READ = { preHandler: [requirePermission(PERMISSIONS.DATA.READ), visible] };
+      const DATA_WRITE = { preHandler: [requirePermission(PERMISSIONS.DATA.READ), requirePermission(PERMISSIONS.DATA.UPDATE), visible] };
+
+      r.get('/custom-modules/search', { preHandler: requirePermission(PERMISSIONS.DATA.READ) }, async (request, reply) => {
+        const jwt = request.user as JwtPayload;
+        const { q, limit, offset } = z.object({
+          q: z.string().trim().min(1).max(300), limit: z.coerce.number().int().min(1).max(100).default(20),
+          offset: z.coerce.number().int().nonnegative().default(0),
+        }).parse(request.query);
+        const data = await searchCustomRecords(prisma, jwt, q, offset, limit);
+        return reply.send({ success: true, data });
+      });
 
       // ── Modules ─────────────────────────────────────────────────────────────
-      r.get('/custom-modules', READ, async (request, reply) => {
+      const catalog = requireAnyPermission([PERMISSIONS.SETTINGS.READ, PERMISSIONS.DATA.READ]);
+      r.get('/custom-modules', { preHandler: catalog }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
-        return reply.send({ success: true, data: await modules.listModules(jwt.tenantId) });
+        return reply.send({ success: true, data: checkPermission(jwt.permissions ?? [], PERMISSIONS.SETTINGS.READ) ? await modules.listModules(jwt.tenantId) : await visibleModules(prisma, jwt) });
       });
       r.post('/custom-modules', WRITE, async (request, reply) => {
         const parsed = CreateModuleBody.safeParse(request.body);
@@ -78,9 +102,14 @@ export async function registerCustomModulesRoutes(app: FastifyInstance, prisma: 
         const jwt = request.user as JwtPayload;
         return reply.code(201).send({ success: true, data: await modules.createModule(jwt.tenantId, parsed.data) });
       });
-      r.get('/custom-modules/:id', READ, async (request, reply) => {
+      r.get('/custom-modules/:id', { preHandler: catalog }, async (request, reply) => {
         const { id } = IdParamSchema.parse(request.params);
         const jwt = request.user as JwtPayload;
+        if (!checkPermission(jwt.permissions ?? [], PERMISSIONS.SETTINGS.READ)) {
+          const [module] = await visibleModules(prisma, jwt, id);
+          if (!module) return reply.code(404).send({ success: false, error: 'Module unavailable' });
+          return reply.send({ success: true, data: module });
+        }
         return reply.send({ success: true, data: await modules.getModule(jwt.tenantId, id) });
       });
       r.patch('/custom-modules/:id', WRITE, async (request, reply) => {
@@ -98,7 +127,10 @@ export async function registerCustomModulesRoutes(app: FastifyInstance, prisma: 
       });
 
       // ── Fields ──────────────────────────────────────────────────────────────
-      r.get('/custom-modules/:moduleId/fields', READ, async (request, reply) => {
+      const readableModule = { preHandler: [catalog, async (req: FastifyRequest, reply: FastifyReply) => {
+        if (!checkPermission((req.user as JwtPayload).permissions ?? [], PERMISSIONS.SETTINGS.READ)) return visible(req, reply);
+      }] };
+      r.get('/custom-modules/:moduleId/fields', readableModule, async (request, reply) => {
         const { moduleId } = ModuleParam.parse(request.params);
         const jwt = request.user as JwtPayload;
         return reply.send({ success: true, data: await modules.listFields(jwt.tenantId, moduleId) });
@@ -133,7 +165,7 @@ export async function registerCustomModulesRoutes(app: FastifyInstance, prisma: 
       });
 
       // ── Layouts ─────────────────────────────────────────────────────────────
-      r.get('/custom-modules/:moduleId/layouts', READ, async (request, reply) => {
+      r.get('/custom-modules/:moduleId/layouts', readableModule, async (request, reply) => {
         const { moduleId } = ModuleParam.parse(request.params);
         const jwt = request.user as JwtPayload;
         return reply.send({ success: true, data: await modules.listLayouts(jwt.tenantId, moduleId) });
@@ -172,10 +204,14 @@ export async function registerCustomModulesRoutes(app: FastifyInstance, prisma: 
         const page = q.page ? Number(q.page) : undefined;
         const pageSize = q.pageSize ? Number(q.pageSize) : undefined;
         let filter: Record<string, unknown> | undefined;
-        if (q.filter) {
+        const search = q.view === 'register' ? q.filter?.trim() : undefined;
+        if (q.filter && !search) {
           try { filter = JSON.parse(q.filter); } catch { filter = undefined; }
         }
-        const result = await records.listRecords(jwt.tenantId, moduleId, { page, pageSize, filter });
+        const result = await records.listRecords(jwt.tenantId, moduleId, { page, pageSize, filter, search, archived: q.archived === 'true', viewer: jwt, ownerId: customOwner(jwt) });
+        if (q.view === 'register') return reply.send({ success: true, data: {
+          ...result.pagination, data: result.data.map(row => ({ ...row, values: row.data })),
+        } });
         return reply.send({ success: true, ...result });
       });
       r.post('/custom-modules/:moduleId/records', DATA_WRITE, async (request, reply) => {
@@ -189,19 +225,34 @@ export async function registerCustomModulesRoutes(app: FastifyInstance, prisma: 
       r.get('/custom-modules/:moduleId/records/:id', DATA_READ, async (request, reply) => {
         const { moduleId, id } = ModuleChildParam.parse(request.params);
         const jwt = request.user as JwtPayload;
-        return reply.send({ success: true, data: await records.getRecord(jwt.tenantId, moduleId, id) });
+        const row = await records.getRecord(jwt.tenantId, moduleId, id, jwt);
+        return reply.send({ success: true, data: { ...row, values: row.data } });
       });
       r.patch('/custom-modules/:moduleId/records/:id', DATA_WRITE, async (request, reply) => {
         const { moduleId, id } = ModuleChildParam.parse(request.params);
         const parsed = RecordBody.safeParse(request.body);
         if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
         const jwt = request.user as JwtPayload;
-        return reply.send({ success: true, data: await records.updateRecord(jwt.tenantId, moduleId, id, parsed.data.data) });
+        return reply.send({ success: true, data: await records.updateRecord(jwt.tenantId, moduleId, id, parsed.data.data, customOwner(jwt, true)) });
+      });
+      r.post('/custom-modules/:moduleId/records/:id/archive', DATA_WRITE, async (request, reply) => {
+        const { moduleId, id } = ModuleChildParam.parse(request.params);
+        const jwt = request.user as JwtPayload;
+        const { archived } = z.object({ archived: z.boolean() }).parse(request.body);
+        const where = { id, moduleId, tenantId: jwt.tenantId, ownerId: customOwner(jwt, true) };
+        const changed = await prisma.customRecord.updateMany({
+          where: { ...where, archivedAt: archived ? null : { not: null } },
+          data: { archivedAt: archived ? new Date() : null },
+        });
+        if (!changed.count && !(await prisma.customRecord.findFirst({ where, select: { id: true } }))) {
+          return reply.code(404).send({ success: false, error: 'Record unavailable' });
+        }
+        return reply.send({ success: true, data: { id, archived } });
       });
       r.delete('/custom-modules/:moduleId/records/:id', DATA_WRITE, async (request, reply) => {
         const { moduleId, id } = ModuleChildParam.parse(request.params);
         const jwt = request.user as JwtPayload;
-        await records.deleteRecord(jwt.tenantId, moduleId, id);
+        await records.deleteRecord(jwt.tenantId, moduleId, id, customOwner(jwt, true));
         return reply.send({ success: true, data: { id, deleted: true } });
       });
 

@@ -29,7 +29,14 @@ export const stepTitle = (step: DueStep) => labels[step.type] + (step.subject ? 
 export function useDueSteps(userId: string, tasks: Activity[], now: Date) {
   const query = useQuery({
     queryKey: ['cadences', 'due', userId],
-    queryFn: () => apiClients.cadence.get<DueStep[]>('/rep-steps'),
+    queryFn: async () => {
+      const all: DueStep[] = [];
+      for (let page = 1; ; page++) {
+        const batch = await apiClients.cadence.get<DueStep[]>(page === 1 ? '/rep-steps' : '/rep-steps?page=' + page);
+        all.push(...batch);
+        if (batch.length < 100) return [...new Map(all.map(step => [step.id, step])).values()];
+      }
+    },
     enabled: Boolean(userId), refetchInterval: 60_000, retry: 1,
   });
   // Existing automated sequences already create CRM tasks. Finish the task
@@ -44,7 +51,7 @@ export function useDueSteps(userId: string, tasks: Activity[], now: Date) {
       type: task.customFields.stepType === 'CALL_TASK' || /\bcall\b/i.test(task.subject) ? 'CALL_TASK' : 'TASK',
     });
   }
-  items.sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
+  items.sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt) || a.id.localeCompare(b.id));
   return { query, items };
 }
 
@@ -76,6 +83,7 @@ export function StepPane({ step, onDone }: { step: DueStep; onDone?: () => void 
       <OutreachActions target={{
         leadId: step.objectType === 'LEAD' ? step.objectId : undefined,
         contactId: step.objectType === 'CONTACT' ? step.objectId : undefined,
+        cadenceExecutionId: step.type === 'EMAIL' && !step.activity ? step.id : undefined,
         emailSubject: step.type === 'EMAIL' ? step.subject : undefined,
         emailBody: step.type === 'EMAIL' ? step.body : undefined,
       }} />

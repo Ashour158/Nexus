@@ -1,5 +1,6 @@
 import type { PaginatedResult } from '@nexus/shared-types';
 import {
+  NexusError,
   BusinessRuleError,
   NotFoundError,
 } from '@nexus/service-utils';
@@ -7,7 +8,9 @@ import type {
   CreateActivityInput,
   UpdateActivityInput,
 } from '@nexus/validation';
-import { NexusProducer, TOPICS } from '@nexus/kafka';
+import { activityEventScope, recordActivityEvent } from '../lib/activity-events.js';
+import { createHash } from 'node:crypto';
+import type { NexusProducer } from '@nexus/kafka';
 import { Prisma } from '../../../../node_modules/.prisma/crm-client/index.js';
 import type { Activity } from '../../../../node_modules/.prisma/crm-client/index.js';
 import type { CrmPrisma } from '../prisma.js';
@@ -18,6 +21,7 @@ import { toPaginatedResult } from '@nexus/shared-types';
 /** Filters accepted by `listActivities` (Section 34.3). */
 export interface ActivityListFilters {
   dealId?: string;
+  dealIds?: string[];
   contactId?: string;
   leadId?: string;
   accountId?: string;
@@ -25,6 +29,9 @@ export interface ActivityListFilters {
   entityType?: string;
   entityId?: string;
   ownerId?: string;
+  priority?: Activity['priority'];
+  q?: string;
+  calendar?: boolean;
   type?:
     | 'CALL'
     | 'EMAIL'
@@ -38,6 +45,7 @@ export interface ActivityListFilters {
     | 'NEGOTIATION'
     | 'NOTE';
   status?:
+    | 'OPEN'
     | 'PLANNED'
     | 'IN_PROGRESS'
     | 'COMPLETED'
@@ -62,8 +70,14 @@ function buildActivityWhere(
   tenantId: string,
   f: ActivityListFilters
 ): Prisma.ActivityWhereInput {
-  const where: Prisma.ActivityWhereInput = { tenantId };
+  const where: Prisma.ActivityWhereInput = { tenantId, deletedAt: null };
+  if (f.priority) where.priority = f.priority;
+  if (f.q) where.OR = [
+    { subject: { contains: f.q, mode: 'insensitive' } },
+    { description: { contains: f.q, mode: 'insensitive' } },
+  ];
   if (f.dealId) where.dealId = f.dealId;
+  if (f.dealIds) where.dealId = { in: f.dealIds };
   if (f.contactId) where.contactId = f.contactId;
   if (f.leadId) where.leadId = f.leadId;
   if (f.accountId) where.accountId = f.accountId;
@@ -71,23 +85,19 @@ function buildActivityWhere(
   if (f.entityId) where.entityId = f.entityId;
   if (f.ownerId) where.ownerId = f.ownerId;
   if (f.type) where.type = f.type;
-  if (f.status) where.status = f.status;
+  if (f.status) where.status = f.status === 'OPEN' ? { notIn: ['COMPLETED', 'CANCELLED'] } : f.status;
 
-  if (f.dueBefore || f.dueAfter) {
-    const dueDate: Prisma.DateTimeFilter = {};
-    if (f.dueBefore) dueDate.lte = new Date(f.dueBefore);
-    if (f.dueAfter) dueDate.gte = new Date(f.dueAfter);
-    where.dueDate = dueDate;
-  }
-
+  const range: Prisma.DateTimeFilter = {};
+  if (f.dueBefore) range.lte = new Date(f.dueBefore);
+  if (f.dueAfter) range.gte = new Date(f.dueAfter);
   if (f.overdue) {
-    const prev =
-      typeof where.dueDate === 'object' && where.dueDate !== null
-        ? (where.dueDate as Prisma.DateTimeFilter)
-        : {};
-    where.dueDate = { ...prev, lt: new Date() };
-    // Spec: DONE (COMPLETED) / CANCELLED are excluded for overdue.
-    where.status = { notIn: ['COMPLETED', 'CANCELLED'] };
+    range.lt = new Date();
+    if (!f.status) where.status = { notIn: ['COMPLETED', 'CANCELLED'] };
+    if (f.status === 'COMPLETED' || f.status === 'CANCELLED') where.id = { in: [] };
+  }
+  if (Object.keys(range).length) {
+    if (f.calendar) where.AND = [{ OR: [{ startDate: range }, { startDate: null, dueDate: range }] }];
+    else where.dueDate = range;
   }
 
   return where;
@@ -119,7 +129,7 @@ function resolveSortField(
  */
 export function createActivitiesService(
   prisma: CrmPrisma,
-  producer: NexusProducer
+  _producer: NexusProducer
 ) {
   async function loadOrThrow(tenantId: string, id: string): Promise<Activity> {
     const row = await prisma.activity.findFirst({ where: { id, tenantId } });
@@ -163,7 +173,9 @@ export function createActivitiesService(
     async listActivities(
       tenantId: string,
       filters: ActivityListFilters,
-      pagination: ActivityListPagination
+      pagination: ActivityListPagination,
+      readable?: (rows: Activity[]) => Promise<Activity[]>,
+      offset?: number
     ): Promise<PaginatedResult<Activity>> {
       const where = buildActivityWhere(tenantId, filters);
       const sortField = resolveSortField(pagination.sortBy);
@@ -171,6 +183,22 @@ export function createActivitiesService(
         [sortField]: pagination.sortDir,
       };
       const { page, limit } = pagination;
+      // Sharing rules can depend on manual shares per record. Count readable
+      // matches and fill the requested page in bounded batches, in stable order.
+      if (readable) {
+        const start = offset ?? (page - 1) * limit;
+        let total = 0;
+        const rows: Activity[] = [];
+        for (let skip = 0; ; skip += 500) {
+          const batch = await prisma.activity.findMany({ where, skip, take: 500, orderBy: [orderBy, { id: 'asc' }] });
+          for (const row of await readable(batch)) {
+            if (total >= start && rows.length < limit) rows.push(row);
+            total++;
+          }
+          if (batch.length < 500) break;
+        }
+        return toPaginatedResult(rows, total, page, limit);
+      }
       const [total, rows] = await Promise.all([
         prisma.activity.count({ where }),
         prisma.activity.findMany({
@@ -189,7 +217,8 @@ export function createActivitiesService(
 
     async createActivity(
       tenantId: string,
-      data: CreateActivityInput
+      data: CreateActivityInput,
+      requestId?: string
     ): Promise<Activity> {
       // Validate that any referenced parent belongs to the tenant.
       const checks: Promise<void>[] = [];
@@ -199,60 +228,66 @@ export function createActivitiesService(
       if (data.accountId) checks.push(assertAccountExists(tenantId, data.accountId));
       await Promise.all(checks);
 
-      const created = await prisma.activity.create({
-        data: {
-          tenantId,
-          ownerId: data.ownerId,
-          type: data.type,
-          subject: data.subject,
-          description: data.description ?? null,
-          priority: data.priority,
-          dueDate: data.dueDate ? new Date(data.dueDate) : null,
-          startDate: data.startDate ? new Date(data.startDate) : null,
-          endDate: data.endDate ? new Date(data.endDate) : null,
-          duration: data.duration ?? null,
-          dealId: data.dealId ?? null,
-          contactId: data.contactId ?? null,
-          leadId: data.leadId ?? null,
-          accountId: data.accountId ?? null,
-          entityType: data.entityType ?? null,
-          entityId: data.entityId ?? null,
-          location: data.location ?? null,
-          videoLink: data.videoLink ?? null,
-          recurrence: data.recurrence ?? null,
-          attendees: data.attendees ?? [],
-          reminderMinutes: data.reminderMinutes ?? null,
-          customFields: data.customFields as Prisma.InputJsonValue,
-        },
-      });
-
-      await producer
-        .publish(TOPICS.ACTIVITIES, {
-          type: 'activity.created',
-          tenantId,
-          payload: {
-            activityId: created.id,
-            type: created.type,
-            ownerId: created.ownerId,
-            dealId: created.dealId ?? undefined,
-            contactId: created.contactId ?? undefined,
-            leadId: created.leadId ?? undefined,
-            entityType: created.entityType ?? undefined,
-            entityId: created.entityId ?? undefined,
-            dueDate: created.dueDate?.toISOString() ?? undefined,
+      const key = requestId && 'activity-create/' + data.ownerId + '/' + requestId;
+      const fingerprint = createHash('sha256').update(JSON.stringify(data)).digest('hex');
+      return activityEventScope.run(true, () => prisma.$transaction(async tx => {
+        if (key) {
+          const claim = await tx.idempotencyKey.createMany({
+            data: [{ tenantId, key, statusCode: 201, response: {} }], skipDuplicates: true,
+          });
+          if (!claim.count) {
+            const saved = await tx.idempotencyKey.findFirstOrThrow({ where: { tenantId, key } });
+            const prior = saved.response as { activityId: string; fingerprint: string };
+            if (prior.fingerprint !== fingerprint || !prior.activityId) {
+              throw new BusinessRuleError('This request already saved a different activity.');
+            }
+            return tx.activity.findFirstOrThrow({ where: { tenantId, id: prior.activityId, ownerId: data.ownerId } });
+          }
+        }
+        const created = await tx.activity.create({
+          data: {
+            tenantId,
+            ownerId: data.ownerId,
+            type: data.type,
+            subject: data.subject,
+            description: data.description ?? null,
+            priority: data.priority,
+            dueDate: data.dueDate ? new Date(data.dueDate) : null,
+            startDate: data.startDate ? new Date(data.startDate) : null,
+            endDate: data.endDate ? new Date(data.endDate) : null,
+            duration: data.duration ?? null,
+            dealId: data.dealId ?? null,
+            contactId: data.contactId ?? null,
+            leadId: data.leadId ?? null,
+            accountId: data.accountId ?? null,
+            entityType: data.entityType ?? null,
+            entityId: data.entityId ?? null,
+            location: data.location ?? null,
+            videoLink: data.videoLink ?? null,
+            recurrence: data.recurrence ?? null,
+            attendees: data.attendees ?? [],
+            reminderMinutes: data.reminderMinutes ?? null,
+            customFields: data.customFields as Prisma.InputJsonValue,
           },
-        })
-        .catch(() => undefined);
-
-      return created;
+        });
+        await recordActivityEvent(tx, created, 'activity.created');
+        if (key) await tx.idempotencyKey.update({
+          where: { tenantId_key: { tenantId, key } }, data: { response: { activityId: created.id, fingerprint } },
+        });
+        return created;
+      }));
     },
 
     async updateActivity(
       tenantId: string,
       id: string,
-      data: UpdateActivityInput
+      data: UpdateActivityInput,
+      ifMatch?: string,
     ): Promise<Activity> {
       const existing = await loadOrThrow(tenantId, id);
+      if (ifMatch !== undefined && ifMatch !== '"' + existing.updatedAt.toISOString() + '"') {
+        throw new NexusError('STALE_ACTIVITY', 'This activity changed. Refresh before editing.', 412);
+      }
 
       if (data.dealId) await assertDealExists(tenantId, data.dealId);
       if (data.contactId) await assertContactExists(tenantId, data.contactId);
@@ -304,9 +339,12 @@ export function createActivitiesService(
       if (data.customFields !== undefined)
         updateData.customFields = data.customFields as Prisma.InputJsonValue;
 
-      return prisma.activity.update({
-        where: { id },
-        data: updateData,
+      return prisma.$transaction(async tx => {
+        const updated = await tx.activity.update({ where: { id, tenantId, updatedAt: existing.updatedAt }, data: updateData });
+        if (data.status === 'COMPLETED' && existing.status !== 'COMPLETED') {
+          await recordActivityEvent(tx, updated, 'activity.completed');
+        }
+        return updated;
       });
     },
 
@@ -314,11 +352,14 @@ export function createActivitiesService(
      * Soft-delete — sets `deletedAt` so audits and the activity
      * feed still reflect the row. Per spec we explicitly do not hard delete.
      */
-    async deleteActivity(tenantId: string, id: string): Promise<void> {
+    async deleteActivity(tenantId: string, id: string, ifMatch?: string): Promise<void> {
       const existing = await loadOrThrow(tenantId, id);
+      if (ifMatch !== undefined && ifMatch !== '"' + existing.updatedAt.toISOString() + '"') {
+        throw new NexusError('STALE_ACTIVITY', 'This activity changed. Refresh before editing.', 412);
+      }
       if (existing.deletedAt) return;
       await prisma.activity.update({
-        where: { id },
+        where: { id, tenantId, updatedAt: existing.updatedAt },
         data: { deletedAt: new Date() },
       });
     },
@@ -352,11 +393,10 @@ export function createActivitiesService(
 
       const completedAt = new Date();
       const patch = { status: 'COMPLETED' as const, outcome, completedAt, endDate: existing.endDate ?? completedAt };
-      let updated: Activity;
       if (followUp) {
         // A follow-up and its source task must advance together. Check the
         // stored request identifier after a lost response or concurrent retry.
-        const result = await prisma.$transaction(async tx => {
+        const result = await activityEventScope.run(true, () => prisma.$transaction(async tx => {
           const change = await tx.activity.updateMany({
             where: { id, tenantId, status: existing.status, updatedAt: existing.updatedAt, deletedAt: null },
             data: patch,
@@ -375,39 +415,22 @@ export function createActivitiesService(
           await tx.idempotencyKey.create({
             data: { tenantId, key, statusCode: 200, response: { activityId: id, followUpId: next.id } },
           });
-          return { original: await tx.activity.findFirstOrThrow({ where: { tenantId, id } }), next };
-        });
-        if (!result) return loadOrThrow(tenantId, id);
-        updated = result.original;
-        const { next } = result;
-        await producer.publish(TOPICS.ACTIVITIES, {
-          type: 'activity.created', tenantId, payload: {
-            activityId: next.id, type: next.type, ownerId: next.ownerId, dealId: next.dealId ?? undefined,
-            contactId: next.contactId ?? undefined, leadId: next.leadId ?? undefined, dueDate: next.dueDate?.toISOString(),
-          },
-        }).catch(() => undefined);
-      } else {
-        updated = await prisma.activity.update({
+          const completed = await tx.activity.findFirstOrThrow({ where: { tenantId, id } });
+          await recordActivityEvent(tx, completed, 'activity.completed');
+          await recordActivityEvent(tx, next, 'activity.created');
+          return completed;
+        }));
+        return result ?? loadOrThrow(tenantId, id);
+      }
+
+      return prisma.$transaction(async tx => {
+        const updated = await tx.activity.update({
           where: { id, tenantId, status: existing.status, updatedAt: existing.updatedAt, deletedAt: null },
           data: patch,
         });
-      }
-
-      await producer
-        .publish(TOPICS.ACTIVITIES, {
-          type: 'activity.completed',
-          tenantId,
-          payload: {
-            activityId: updated.id,
-            type: updated.type,
-            ownerId: updated.ownerId,
-            dealId: updated.dealId ?? undefined,
-            outcome,
-          },
-        })
-        .catch(() => undefined);
-
-      return updated;
+        await recordActivityEvent(tx, updated, 'activity.completed');
+        return updated;
+      });
     },
 
     async rescheduleActivity(

@@ -44,6 +44,12 @@ export async function registerMembersRoutes(
     return reply.send({ success: true, data: data.items, pagination: data.pagination });
   });
 
+  app.post('/api/v1/campaigns/:id/members/exclusions', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.UPDATE) }, async request => {
+    CampaignId.parse(request.params);
+    const emails = z.array(z.string().email()).max(5000).parse((request.body as { emails?: unknown })?.emails);
+    return { success: true, data: await members.excluded(tenantOf(request), emails) };
+  });
+
   app.post('/api/v1/campaigns/:id/members', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.UPDATE) }, async (request, reply) => {
     const { id } = CampaignId.parse(request.params);
     const body = AddBody.parse(request.body);

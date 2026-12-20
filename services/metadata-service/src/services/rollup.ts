@@ -37,6 +37,7 @@ function toNumber(v: unknown): number | null {
 
 /** Convert a finite JS number to a 6-decimal-place scaled BigInt for exact summation. */
 function toScaledBigInt(n: number): bigint {
+  if (Math.abs(n) >= 1e21) return BigInt(n) * SCALE_FACTOR;
   const fixed = n.toFixed(SCALE_DIGITS);
   const negative = fixed.startsWith('-');
   const unsigned = negative ? fixed.slice(1) : fixed;
@@ -61,7 +62,7 @@ function sumExact(nums: number[]): number {
  * Filter matcher supporting both plain equality (`{ status: 'WON' }`) and
  * structured operators (`{ amount: { gte: 1000 }, stage: { in: ['WON', 'CLOSED'] }, status: { ne: 'VOID' } }`).
  */
-function matchesFilter(row: Record<string, unknown>, filter?: Record<string, unknown>): boolean {
+export function matchesFilter(row: Record<string, unknown>, filter?: Record<string, unknown>): boolean {
   if (!filter) return true;
   for (const [k, expected] of Object.entries(filter)) {
     const actual = row[k];

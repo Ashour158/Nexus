@@ -213,7 +213,7 @@ function DealsWorkspace({ params }: { params: URLSearchParams }) {
         {view === 'list' && <ColumnChooser allColumns={dealCols.allColumns} visibleKeys={dealCols.visibleKeys}
           onChange={dealCols.setVisibleKeys} onReset={dealCols.reset} />}
         <ImportButton module="deals" onImported={refetch} />
-        <ExportButton module="deals" />
+        <ExportButton module="deals" visible={pageDeals} />
         <SavedViewsControl entityType="deal" currentFilters={filters}
           onApply={f => {
             setView('list');

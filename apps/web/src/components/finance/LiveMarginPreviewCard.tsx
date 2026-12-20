@@ -178,6 +178,7 @@ export function LiveMarginPreviewCard({
                   : ' (Cost data unavailable)'}
               </span>
             </div>
+            {result.simulation.approvalRequired && <strong className="text-error">Approval required before release</strong>}
             {result.simulation.approverRole ? (
               <span className="rounded bg-surface px-2 py-0.5 font-mono text-[11px] text-on-surface">
                 Approver: {result.simulation.approverRole}

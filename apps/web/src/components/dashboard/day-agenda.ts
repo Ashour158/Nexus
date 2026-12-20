@@ -30,7 +30,7 @@ export function useDayAgenda(userId: string, tasks: Activity[], now: Date) {
     queryFn: () => apiClients.integration.get<Meeting[]>('/integrations/calendar/events', { params: { start, end } }),
     enabled: calendarAccess, retry: 1,
   });
-  const crm = useActivities({ ownerId: userId, type: 'MEETING', dueAfter: start, dueBefore: end, limit: 100 });
+  const crm = useActivities({ ownerId: userId, type: 'MEETING', dueAfter: start, dueBefore: end, calendar: true, limit: 100 }, { allPages: true });
   const due = useDueSteps(userId, tasks, now);
   const token = useAuthStore(s => s.accessToken);
   const headers = { 'x-user-id': userId, ...(token ? { authorization: 'Bearer ' + token } : {}) };
@@ -71,10 +71,12 @@ export function useDayAgenda(userId: string, tasks: Activity[], now: Date) {
     };
   }) : [];
   return [
-    { name: 'Today’s meetings', items: [...meetings.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)),
+    { name: 'Today’s meetings', refreshed: Math.max(calendar.dataUpdatedAt, crm.dataUpdatedAt),
+      retry: () => { if (calendarAccess) void calendar.refetch(); void crm.refetch(); }, items: [...meetings.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)),
       loading: calendar.isLoading || crm.isLoading, error: calendar.isError || crm.isError, empty: 'No meetings scheduled.' },
-    { name: 'Due cadence steps', items: steps, loading: due.query.isLoading, error: due.query.isError, empty: 'No steps due.' },
-    { name: 'Unread inbox replies', items: replies, loading: connection.isLoading || inbox.isLoading, error: inbox.isError,
+    { name: 'Due cadence steps', refreshed: due.query.dataUpdatedAt, retry: () => void due.query.refetch(), items: steps, loading: due.query.isLoading, error: due.query.isError, empty: 'No steps due.' },
+    { name: 'Unread inbox replies', refreshed: inbox.dataUpdatedAt || connection.dataUpdatedAt,
+      retry: () => connection.data?.connected ? void inbox.refetch() : void connection.refetch(), items: replies, loading: connection.isLoading || inbox.isLoading, error: connection.isError || inbox.isError,
       empty: connection.data?.connected ? 'No unread replies.' : 'Inbox disconnected.' },
   ];
 }

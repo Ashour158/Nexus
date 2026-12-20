@@ -91,14 +91,14 @@ export function allocateWithholding(raw: unknown, amount: Money, ratePercent?: s
 }
 
 interface Totals {
-  total: Money; taxAmount?: Money; withholdingAmount?: Money; pendingChequeAmount?: Money;
+  total: Money; creditedAmount?: Money; taxAmount?: Money; withholdingAmount?: Money; pendingChequeAmount?: Money;
   paidAmount?: Money | null; status?: string;
 }
 
 export function balances(invoice: Totals) {
   const gross = decimal(invoice.total);
   const withheld = decimal(invoice.withholdingAmount);
-  const net = gross.minus(withheld);
+  const net = gross.minus(withheld).minus(decimal(invoice.creditedAmount));
   const pending = decimal(invoice.pendingChequeAmount);
   const paid = invoice.status === 'PAID' && invoice.paidAmount == null ? net : decimal(invoice.paidAmount);
   const due = ['VOID', 'PAID'].includes(invoice.status ?? '') ? new Decimal(0) :

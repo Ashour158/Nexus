@@ -12,12 +12,14 @@ const AUTH_SERVICE_URL = process.env.AUTH_SERVICE_URL ?? 'http://localhost:3000'
 const INTERNAL_SERVICE_TOKEN = process.env.INTERNAL_SERVICE_TOKEN ?? '';
 const FETCH_TIMEOUT_MS = 5_000;
 
-interface OrgNode {
+export interface OrgNode {
+  name?: string;
+  jobTitle?: string | null;
   userId: string;
   directReports?: OrgNode[];
 }
 
-async function fetchOrgChart(
+export async function fetchOrgChart(
   tenantId: string,
   bearer?: string
 ): Promise<OrgNode[]> {
@@ -36,7 +38,8 @@ async function fetchOrgChart(
       signal: controller.signal,
     });
     if (!res.ok) return [];
-    const body = (await res.json()) as { data?: OrgNode[] } | null;
+    const body = (await res.json()) as { data?: OrgNode[]; meta?: { truncated?: boolean } } | null;
+    if (body?.meta?.truncated) return [];
     return Array.isArray(body?.data) ? (body!.data as OrgNode[]) : [];
   } catch {
     return [];
@@ -46,7 +49,7 @@ async function fetchOrgChart(
 }
 
 /** Find the node for `ownerId` anywhere in the forest. */
-function findNode(roots: OrgNode[], ownerId: string): OrgNode | null {
+export function findNode(roots: OrgNode[], ownerId: string): OrgNode | null {
   for (const node of roots) {
     if (!node || !node.userId) continue;
     if (node.userId === ownerId) return node;
@@ -57,7 +60,7 @@ function findNode(roots: OrgNode[], ownerId: string): OrgNode | null {
 }
 
 /** Collect this node + every descendant userId (de-duplicated, cycle-safe). */
-function collectSubtree(node: OrgNode, acc: Set<string>): void {
+export function collectSubtree(node: OrgNode, acc: Set<string>): void {
   if (!node || !node.userId || acc.has(node.userId)) return;
   acc.add(node.userId);
   for (const child of node.directReports ?? []) collectSubtree(child, acc);
@@ -75,7 +78,7 @@ export async function resolveSubtreeOwnerIds(
 ): Promise<string[]> {
   const roots = await fetchOrgChart(tenantId, bearer);
   const node = findNode(roots, ownerId);
-  const acc = new Set<string>([ownerId]);
+  const acc = new Set<string>();
   if (node) collectSubtree(node, acc);
-  return [...acc];
+  return node ? [...acc] : [ownerId];
 }

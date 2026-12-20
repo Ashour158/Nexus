@@ -1,3 +1,4 @@
+import { createMembersService } from '../services/members.service.js';
 import { it, expect, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '../../../../node_modules/.prisma/campaign-client/index.js';
@@ -6,6 +7,14 @@ import { createMetricsService } from '../services/metrics.service.js';
 import { createCampaignsService } from '../services/campaigns.service.js';
 
 const url = process.env.NEXUS_TEST_CAMPAIGN_DATABASE_URL;
+if (url) {
+  const target = new URL(url);
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname)
+    || !/^\/(?:qa_[a-z0-9_]+|nexus_suite_campaign_service|nexus_campaign)$/.test(target.pathname)) {
+    throw new Error('Expected a local campaign test database');
+  }
+}
+
 it.skipIf(!url)('queues one intent through a broker outage and credits only the latest confirmed touch once', async () => {
   const db = new PrismaClient({ datasources: { db: { url } } });
   const tenantId = randomUUID();
@@ -25,7 +34,19 @@ it.skipIf(!url)('queues one intent through a broker outage and credits only the 
     const win = () => engagement.handleDealEvent('deal.won', { tenantId, payload: { primaryContactId: 'buyer', dealId: 'win', amountExact: '100.05', currency: 'EGP' } });
     await win();
     expect(await db.campaignEvent.count({ where: { tenantId } })).toBe(0);
-    const results = await Promise.all([service.send(tenantId, first.id), service.send(tenantId, first.id)]);
+    await db.campaign.update({ where: { id: first.id }, data: { status: 'SCHEDULED', scheduledAt: new Date(0) } });
+    const results = [await service.send(tenantId, first.id, new Date()), await service.send(tenantId, first.id)];
+    expect(await service.send(tenantId, first.id, new Date())).toMatchObject({ error: 'INVALID_TRANSITION' });
+    const concurrent = await make('concurrent');
+    const race = await Promise.all([service.send(tenantId, concurrent.id), service.send(tenantId, concurrent.id)]);
+    expect(race.map(r => r.requested).sort()).toEqual([0, 1]);
+    const members = createMembersService(db, producer as never);
+    await expect(members.add(tenantId, first.id, [{ entityType: 'CONTACT', entityId: 'after', email: 'late@example.test' }]))
+      .rejects.toThrow(/locked/);
+    await expect(members.remove(tenantId, first.id, buyer(first))).rejects.toThrow(/locked/);
+    expect(await members.excluded(tenantId, ['NO@example.test', 'buyer@example.test'])).toEqual(['no@example.test']);
+    expect(await db.campaignEvent.findFirst({ where: { tenantId, campaignId: first.id, type: 'queued' } }))
+      .toMatchObject({ data: { memberIds: [buyer(first)], excluded: 1 } });
     expect(results.map(r=>r.requested).sort()).toEqual([0,1]);
     expect(producer.publish).not.toHaveBeenCalled();
     expect((await metrics.metrics(tenantId, first.id))?.delivery).toMatchObject({ requested: 1, accepted: 0 });

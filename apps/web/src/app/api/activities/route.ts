@@ -25,7 +25,12 @@ export async function GET(req: NextRequest) {
     if (accountId) rows = rows.filter((activity) => activity.accountId === accountId);
     if (leadId) rows = rows.filter((activity) => activity.leadId === leadId);
     if (type && type !== 'all') rows = rows.filter((activity) => activity.type === type);
-    if (status) rows = rows.filter((activity) => activity.status === status);
+    const q = req.nextUrl.searchParams.get('q')?.toLowerCase();
+    const priority = req.nextUrl.searchParams.get('priority');
+    if (q) rows = rows.filter(a => [a.subject, a.description].join(' ').toLowerCase().includes(q));
+    if (priority) rows = rows.filter(a => a.priority === priority);
+    if (status) rows = rows.filter(a => status === 'OPEN'
+      ? ['PLANNED', 'IN_PROGRESS', 'DEFERRED', 'TODO'].includes(String(a.status)) : a.status === status);
     if (overdue === 'true') {
       const now = Date.now();
       rows = rows.filter((activity) => {
@@ -33,14 +38,17 @@ export async function GET(req: NextRequest) {
         return due !== null && due < now && activity.status !== 'COMPLETED' && activity.status !== 'DONE' && activity.status !== 'CANCELLED';
       });
     }
-    if (dueAfter) rows = rows.filter((activity) => !activity.dueDate || new Date(String(activity.dueDate)) >= new Date(dueAfter));
-    if (dueBefore) rows = rows.filter((activity) => !activity.dueDate || new Date(String(activity.dueDate)) <= new Date(dueBefore));
+    if (dueAfter || dueBefore) rows = rows.filter(a => {
+      const at = req.nextUrl.searchParams.get('calendar') === 'true' ? a.startDate ?? a.dueDate : a.dueDate;
+      return !!at && (!dueAfter || Date.parse(String(at)) >= Date.parse(dueAfter)) &&
+        (!dueBefore || Date.parse(String(at)) <= Date.parse(dueBefore));
+    });
     return NextResponse.json(apiSuccess(paginated(rows, req.nextUrl.searchParams)));
   }
 
   const url = new URL('/api/v1/activities', CRM_SERVICE_URL);
   for (const key of ['ownerId', 'accountId', 'contactId', 'dealId', 'leadId', 'type', 'status', 'overdue',
-    'dueBefore', 'dueAfter', 'page', 'limit', 'entityId', 'entityType', 'sortBy', 'sortDir']) {
+    'dealIds', 'q', 'priority', 'calendar', 'dueBefore', 'dueAfter', 'page', 'limit', 'entityId', 'entityType', 'sortBy', 'sortDir']) {
     const value = req.nextUrl.searchParams.get(key);
     if (value && value !== 'all') url.searchParams.set(key, value);
   }

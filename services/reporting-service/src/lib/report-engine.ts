@@ -1,4 +1,5 @@
-import { callInternalService } from '@nexus/service-utils';
+import type { Actor } from './report-audience.js';
+import { callInternalService, checkPermission, NexusError } from '@nexus/service-utils';
 import type { ReportingPrisma } from '../prisma.js';
 
 export type ReportFilter = {
@@ -8,6 +9,7 @@ export type ReportFilter = {
 };
 
 export type ReportObjectType =
+  | `custom:${string}`
   | 'deals'
   | 'contacts'
   | 'activities'
@@ -90,7 +92,7 @@ function entityFromObjectType(
     case 'accounts':
       return 'account';
     default:
-      return 'deal';
+      throw new NexusError('VALIDATION_ERROR', 'Unsupported report object', 422);
   }
 }
 
@@ -98,6 +100,7 @@ export type ExecuteReportOptions = {
   authorization?: string;
   /** When set (scheduled jobs), load deals via CRM internal API + token. */
   serviceToken?: string;
+  audience?: Actor[];
 };
 
 /**
@@ -113,15 +116,53 @@ export async function executeReport(
   const limit = Math.min(query.limit ?? 500, 2000);
   const offset = query.offset ?? 0;
 
+  if (query.objectType.startsWith('custom:')) {
+    const id = query.objectType.slice(7);
+    if (!opts.authorization || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+      throw new NexusError('FORBIDDEN', 'An active user session is required for a custom report', 403);
+    }
+    if (query.groupBy) throw new NexusError('VALIDATION_ERROR', 'Custom reports support detail rows only', 422);
+    const base = (process.env.METADATA_SERVICE_URL ?? 'http://localhost:3004').replace(/(?:\/api\/v1)?\/?$/, '');
+    const records = new Map<string, Record<string, unknown>>();
+    for (let page = 1; ; page++) {
+      const res = await fetch(base + '/api/v1/custom-modules/' + id + '/records?pageSize=200&page=' + page, {
+        headers: { authorization: opts.authorization, 'x-tenant-id': tenantId }, redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      });
+      if (res.status === 403 || res.status === 404) throw new NexusError('FORBIDDEN', 'Custom module unavailable', 403);
+      if (!res.ok) throw new Error('Custom report source unavailable');
+      const result = await res.json() as {
+        data: { id: string; moduleId: string; tenantId: string; data: Record<string, unknown>; createdAt: string; updatedAt: string }[];
+        pagination: { total: number; totalPages: number; page: number };
+      };
+      if (result.pagination.page !== page || result.pagination.total > 10000) throw new Error('Custom report too large or incomplete');
+      for (const row of result.data) {
+        if (row.tenantId !== tenantId || row.moduleId !== id || records.has(row.id)) throw new Error('Custom report scope changed');
+        records.set(row.id, { ...row.data, id: row.id, createdAt: row.createdAt, updatedAt: row.updatedAt });
+      }
+      if (page >= result.pagination.totalPages) {
+        if (records.size !== result.pagination.total) throw new Error('Custom report changed during read');
+        break;
+      }
+    }
+    const filtered = applyFiltersInMemory([...records.values()], query.filters, query.objectType);
+    const sort = query.sortBy;
+    if (sort) filtered.sort((a,b) => String(a[sort] ?? '').localeCompare(String(b[sort] ?? ''), 'en', { numeric: true }) * (query.sortDir === 'desc' ? -1 : 1));
+    return { rows: projectColumns(filtered.slice(offset, offset + limit), query), total: filtered.length };
+  }
+
   // Route analytics queries to ClickHouse via analytics-service
   if (query.objectType === 'pipeline_analytics' || query.objectType === 'revenue_analytics') {
+    if (opts.audience?.some(actor => !checkPermission(actor.permissions, 'deals:read:all'))) {
+      throw new NexusError('FORBIDDEN', 'Tenant-wide deals access required', 403);
+    }
     return executeAnalyticsReport(tenantId, query, limit, offset);
   }
 
   const crm = process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
 
   if (opts.serviceToken && !opts.authorization) {
-    return executeReportViaServiceToken(crm, tenantId, query, limit, offset);
+    return executeReportViaServiceToken(crm, tenantId, query, limit, offset, opts.audience);
   }
 
   const auth = opts.authorization;
@@ -160,7 +201,15 @@ export async function executeReport(
   };
   const rows = body.data?.rows ?? [];
   const total = body.data?.total ?? rows.length;
-  return { rows, total };
+  return { rows: projectColumns(rows, query), total };
+}
+
+function projectColumns(rows: Record<string, unknown>[], query: ReportQuery) {
+  if (!query.columns.length) return rows;
+  return rows.map(row => Object.fromEntries(query.columns.map(key => {
+    const field = mapField(query.objectType, key);
+    return [key, Object.hasOwn(row, field) ? row[field] : null];
+  })));
 }
 
 const ANALYTICS_TIMEOUT_MS = 4000;
@@ -257,7 +306,8 @@ async function executeReportViaServiceToken(
   tenantId: string,
   query: ReportQuery,
   limit: number,
-  offset: number
+  offset: number,
+  audience?: Actor[]
 ): Promise<{ rows: Record<string, unknown>[]; total: number }> {
   const body = await callInternalService<{
     data?: { columns?: string[]; rows?: Record<string, unknown>[]; total?: number };
@@ -268,6 +318,7 @@ async function executeReportViaServiceToken(
     method: 'POST',
     tenantId,
     body: {
+      audience,
       querySpec: {
         entity: entityFromObjectType(query.objectType),
         columns: mapColumns(query.objectType, query.columns),
@@ -282,7 +333,7 @@ async function executeReportViaServiceToken(
   });
 
   const rows = body.data?.rows ?? [];
-  return { rows, total: body.data?.total ?? rows.length };
+  return { rows: projectColumns(rows, query), total: body.data?.total ?? rows.length };
 }
 
 function applyFiltersInMemory(

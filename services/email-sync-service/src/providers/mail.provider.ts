@@ -21,6 +21,7 @@ export interface ProviderMessage {
   snippet: string;
   isRead: boolean;
   isInbound: boolean;
+  automatic?: boolean;
   sentAt: Date;
 }
 
@@ -98,7 +99,7 @@ export class StubMailProvider implements MailProvider {
       body: input.body ?? '',
       snippet: (input.body ?? '').slice(0, 100),
       isRead: input.isRead ?? false,
-      isInbound: input.isInbound ?? true,
+      isInbound: input.isInbound ?? true, automatic: input.automatic,
       sentAt: input.sentAt ?? new Date(),
     };
     this.messages.set(externalId, msg);
@@ -141,4 +142,10 @@ export class StubMailProvider implements MailProvider {
     });
     return { externalId, providerThreadId, rfcMessageId };
   }
+}
+
+export function automaticResponse(header: (name: string) => string | undefined) {
+  const submitted = header('auto-submitted')?.split(';')[0]?.trim().toLowerCase();
+  return Boolean((submitted && submitted !== 'no') || header('x-autoreply') || header('x-autorespond')
+    || /^(bulk|list|junk|auto_reply)$/i.test(header('precedence') ?? ''));
 }

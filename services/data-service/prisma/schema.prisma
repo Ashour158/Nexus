@@ -186,3 +186,17 @@ model OutboxMessage {
   @@index([aggregateId])
   @@index([tenantId])
 }
+/// A reserved key without a recordId is an ambiguous write. Reconcile it before retrying.
+model CrmImportIdentity {
+  id           String   @id @default(cuid())
+  tenantId     String
+  module       String
+  keyHash      String
+  sourceJobId  String
+  recordId     String?
+  createdAt    DateTime @default(now())
+
+  @@unique([tenantId, module, keyHash])
+  @@unique([id, tenantId])
+  @@index([tenantId, sourceJobId])
+}

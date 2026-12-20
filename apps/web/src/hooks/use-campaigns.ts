@@ -167,12 +167,16 @@ export function useCampaignMembers(id: string, status?: MemberStatus) {
   return useQuery<CampaignMember[]>({
     queryKey: campaignKeys.members(id, status),
     queryFn: () => {
-      const params: Record<string, unknown> = { page: 1, limit: 200 };
-      if (status) params.status = status;
-      return apiClients.campaigns.get<CampaignMember[]>(
-        `/campaigns/${id}/members`,
-        { params }
-      );
+      const load = async () => {
+        const all: CampaignMember[] = [];
+        for (let page = 1; ; page++) {
+          const batch = await apiClients.campaigns.get<CampaignMember[]>(`/campaigns/${id}/members`,
+            { params: { page, limit: 200, status } });
+          all.push(...batch);
+          if (batch.length < 200) return all;
+        }
+      };
+      return load();
     },
     enabled: Boolean(id),
   });

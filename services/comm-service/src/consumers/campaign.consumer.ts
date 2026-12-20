@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import { z } from 'zod';
 import { callInternalService } from '@nexus/service-utils';
@@ -5,6 +6,7 @@ import type { CommPrisma } from '../prisma.js';
 import { tenantBound } from './tenant-bound.js';
 
 const request = z.object({
+  campaignId: z.string().min(1),
   deliveryId: z.string().regex(/^[a-f0-9]{64}$/),
   memberId: z.string().min(1), email: z.string().email(),
   entityType: z.enum(['CONTACT','LEAD']), entityId: z.string().min(1),
@@ -28,6 +30,8 @@ export async function acceptCampaign(prisma: CommPrisma, tenantId: string, paylo
   // Do not replay pre-migration intents that were never authorized for delivery.
   if (!payload || typeof payload !== 'object' || !('deliveryId' in payload)) return;
   const p = request.parse(payload);
+  const expected = createHash('sha256').update(JSON.stringify([tenantId, p.campaignId, p.email.trim().toLowerCase()])).digest('hex');
+  if (expected !== p.deliveryId) throw new Error('Delivery does not match campaign and recipient');
   const id = 'campaign-' + p.deliveryId;
   const existing = await prisma.commOutbox.findFirst({ where: { tenantId, id } });
   if (existing) return;
@@ -46,7 +50,7 @@ export async function campaignReceipt(tx: ReceiptDB, tenantId: string, messageId
   await tx.outboxMessage.create({ data: {
     tenantId, key: tenantId, topic: TOPICS.EMAILS, eventType: 'campaign.delivery.recorded',
     aggregateId: memberId, headers: { tenantId, source: 'comm-service', eventType: 'campaign.delivery.recorded' },
-    payload: { memberId, messageId, status, occurredAt: new Date().toISOString() },
+    payload: { memberId, messageId, status, actor: 'comm-service', reason: status === 'SUPPRESSED' ? 'Eligibility or consent denied' : status, occurredAt: new Date().toISOString() },
   } });
 }
 

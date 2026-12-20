@@ -38,6 +38,7 @@ export async function POST(req: NextRequest, { params: pendingParams }: { params
     status: 200,
     headers: {
       'Cache-Control': 'private, no-store',
+      'X-Export-Rows': upstream.headers.get('x-export-rows') ?? '',
       'Content-Type': upstream.headers.get('content-type') ?? 'application/octet-stream',
       'Content-Disposition':
         upstream.headers.get('content-disposition') ?? `attachment; filename="${params.module}-export"`,

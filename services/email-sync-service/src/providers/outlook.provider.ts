@@ -1,3 +1,4 @@
+import { automaticResponse } from './mail.provider.js';
 import { externalProvidersEnabled } from '@nexus/service-utils';
 import type { MailConn } from '../routes/types.js';
 import { normalizeMessageId, type MailProvider, type ProviderMessage, type SendMessageInput } from './mail.provider.js';
@@ -98,6 +99,7 @@ export class OutlookProvider implements MailProvider {
         this.batch.set(msg.id, {
           externalId: msg.id, providerThreadId: msg.conversationId || msg.id,
           rfcMessageId: normalizeMessageId(msg.internetMessageId), inReplyTo: normalizeMessageId(header('in-reply-to')),
+          automatic: automaticResponse(header),
           references: header('references') ?? null, subject: msg.subject ?? '',
           from: msg.from?.emailAddress?.address ?? '', to: msg.toRecipients?.[0]?.emailAddress?.address ?? '',
           body: msg.body?.content ?? '', snippet: msg.bodyPreview ?? '', isRead: Boolean(msg.isRead),

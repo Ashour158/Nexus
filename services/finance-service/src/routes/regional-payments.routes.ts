@@ -1,3 +1,4 @@
+import { checkDocumentCurrency } from '../lib/settlement-engine.js';
 import { externalProvidersEnabled } from '../lib/external-providers.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { Decimal } from 'decimal.js';
@@ -212,6 +213,7 @@ export async function registerRegionalPaymentsRoutes(
             );
           }
 
+          checkDocumentCurrency(invoice.currency);
           const remaining = new Decimal(balances(invoice).outstandingAmount);
           if (remaining.lte(0)) {
             throw new BusinessRuleError('Invoice has no remaining balance due');
@@ -220,6 +222,9 @@ export async function registerRegionalPaymentsRoutes(
           const requestedAmount = parsed.data.amount
             ? new Decimal(parsed.data.amount)
             : remaining;
+          if (requestedAmount.dp() > 2 || !requestedAmount.gt(0)) {
+            throw new BusinessRuleError('Enter a positive payment with at most two decimal places.');
+          }
           if (requestedAmount.gt(remaining)) {
             throw new BusinessRuleError(
               `Requested payment link amount (${requestedAmount.toFixed(2)}) exceeds remaining balance (${remaining.toFixed(2)})`

@@ -526,10 +526,18 @@ export function useConvertQuoteToOrder() {
   });
 }
 
+type QuotePreview = CpqPricingResult & {
+  totals: { subtotal: number; discountAmount: number; taxAmount: number; total: number };
+  policy: { policyVersion: string; requiredApprovers: string[]; metrics: { discountPct: number } };
+  discrepancies: Array<{ index: number; requested: number; calculated: number; reason: string }>;
+  priceReview: string | null;
+  requiredApprovalLevel: number;
+};
+
 export function useCpqPrice() {
-  return useMutation<CpqPricingResult, Error, CpqPricingRequest>({
+  return useMutation<QuotePreview, Error, CpqPricingRequest>({
     mutationFn: (req) =>
-      apiClients.finance.post<CpqPricingResult>('/cpq/price', req),
+      apiClients.finance.post<QuotePreview>('/cpq/price', req),
     onError: (err) => {
       notify.error('Failed to calculate pricing', err.message);
     },

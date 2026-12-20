@@ -22,6 +22,8 @@ export type ForecastCategory = 'commit' | 'best_case' | 'pipeline' | 'won' | 'lo
 interface NormalizedDealEvent {
   tenantId: string;
   dealId: string;
+  sourceVersion: number | null;
+  sourceTime: Date | null;
   ownerId: string;
   period: string;
   /** Native deal amount, in `currency`. Converted to base at aggregate time. */
@@ -80,9 +82,9 @@ export function categoryForEvent(
  */
 export function periodForEvent(payload: Record<string, unknown>, eventTimestamp?: string): string {
   const raw =
+    payload.actualCloseDate ??
     payload.expectedCloseDate ??
     payload.closeDate ??
-    payload.actualCloseDate ??
     eventTimestamp ??
     undefined;
   const d = raw ? new Date(String(raw)) : new Date();
@@ -116,18 +118,23 @@ export function normalizeDealEvent(
   const stage = String(
     payload.stageName ?? payload.newStageId ?? payload.stageId ?? payload.stage ?? ''
   );
+  const terminal = type === 'deal.won' || type === 'deal.lost';
+  const sourceVersion = Number(payload.dealVersion ?? payload.version);
+  const time = Date.parse(eventTimestamp ?? '');
   return {
     tenantId,
     dealId,
     ownerId,
-    period: periodForEvent(payload, eventTimestamp),
-    amount: toDecimal(payload.amount),
+    sourceVersion: Number.isSafeInteger(sourceVersion) && sourceVersion > 0 ? sourceVersion : null,
+    sourceTime: Number.isFinite(time) ? new Date(time) : null,
+    period: periodForEvent(terminal ? { actualCloseDate: payload.actualCloseDate ?? payload.closeDate ?? eventTimestamp ?? payload.expectedCloseDate } : payload, eventTimestamp),
+    amount: toDecimal(payload.amountExact ?? payload.amount),
     currency: String(payload.currency ?? 'USD'),
     category: categoryForEvent(type, payload),
     probability,
     aiWinProbability,
     stage,
-    terminal: type === 'deal.won' || type === 'deal.lost',
+    terminal,
   };
 }
 
@@ -149,9 +156,10 @@ export function createForecastRollupService(
   async function recomputeAggregate(
     tenantId: string,
     ownerId: string,
-    period: string
+    period: string,
+    db: Pick<PlanningPrisma, 'dealForecastState' | 'forecastAggregate'> = prisma
   ): Promise<void> {
-    const states = await prisma.dealForecastState.findMany({
+    const states = await db.dealForecastState.findMany({
       where: { tenantId, ownerId, period },
     });
     let commit = new Decimal(0);
@@ -200,7 +208,7 @@ export function createForecastRollupService(
     const bestCaseTotal = commit.plus(best);
     const pipelineTotal = commit.plus(best).plus(pipeline);
 
-    await prisma.forecastAggregate.upsert({
+    await db.forecastAggregate.upsert({
       where: { tenantId_ownerId_period: { tenantId, ownerId, period } },
       update: {
         commitAmount: commit.toFixed(2),
@@ -325,10 +333,11 @@ export function createForecastRollupService(
     });
     if (q) return { target: new Decimal(q.targetAmount.toString()), currency: q.currency, source: 'quota' };
     const match = /^(\d{4})(?:-Q([1-4]))?$/.exec(period);
-    const year = match ? Number(match[1]) : new Date().getUTCFullYear();
+    if (!match) return { target: new Decimal(0), currency: 'USD', source: 'none' };
+    const year = Number(match[1]);
     const quarter = match && match[2] ? Number(match[2]) : undefined;
     const plan = await prisma.quotaPlan.findFirst({
-      where: { tenantId, year, quarter: quarter ?? null, isActive: true, targets: { some: { ownerId } } },
+      where: { tenantId, year, quarter: quarter ?? null, type: 'REVENUE', isActive: true, targets: { some: { ownerId } } },
       include: { targets: { where: { ownerId } } },
       orderBy: { createdAt: 'desc' },
     });
@@ -364,10 +373,6 @@ export function createForecastRollupService(
      * amounts do not linger.
      */
     async apply(evt: NormalizedDealEvent): Promise<void> {
-      const prev = await prisma.dealForecastState.findFirst({
-        where: { tenantId: evt.tenantId, dealId: evt.dealId },
-      });
-
       // Resolve the forecast category. `deal.won`/`deal.lost` are terminal and
       // never re-mapped. For open deals, the tenant's ForecastCategoryMap (by
       // stage) is authoritative when configured; otherwise we keep the provisional
@@ -393,34 +398,31 @@ export function createForecastRollupService(
       if (resolved === false) throw new Error('Missing FX. Replay after rates are available.');
       const baseAmountStr = new Decimal(baseAmount).toFixed(2);
 
-      await prisma.dealForecastState.upsert({
-        where: { tenantId_dealId: { tenantId: evt.tenantId, dealId: evt.dealId } },
-        update: {
-          ownerId: evt.ownerId,
-          period: evt.period,
-          amount: baseAmountStr,
-          category,
-          stage: evt.stage,
-          probability: evt.probability,
-          aiWinProbability: evt.aiWinProbability,
-        },
-        create: {
-          tenantId: evt.tenantId,
-          dealId: evt.dealId,
-          ownerId: evt.ownerId,
-          period: evt.period,
-          amount: baseAmountStr,
-          category,
-          stage: evt.stage,
-          probability: evt.probability,
-          aiWinProbability: evt.aiWinProbability,
-        },
-      });
-
-      await recomputeAggregate(evt.tenantId, evt.ownerId, evt.period);
-      if (prev && (prev.ownerId !== evt.ownerId || prev.period !== evt.period)) {
-        await recomputeAggregate(evt.tenantId, prev.ownerId, prev.period);
-      }
+      const { tenantId, dealId, ownerId, period, sourceVersion, sourceTime } = evt;
+      // Replaying a won event after a transfer or FX change must never move it
+      // back or reprice it. A terminal event can follow a same-version stage event.
+      await prisma.$transaction(async tx => {
+        const prev = await tx.dealForecastState.findFirst({ where: { tenantId, dealId } });
+        if (prev) {
+          const sameVersionTerminal = evt.terminal && !['won','lost'].includes(prev.category);
+          if (prev.sourceVersion != null) {
+            if (sourceVersion == null || sourceVersion < prev.sourceVersion ||
+              (sourceVersion === prev.sourceVersion && !sameVersionTerminal)) return;
+          } else if (prev.sourceTime && sourceVersion == null) {
+            if (!sourceTime || sourceTime < prev.sourceTime ||
+              (+sourceTime === +prev.sourceTime && !sameVersionTerminal)) return;
+          }
+        }
+        const data = { ownerId, period, sourceVersion, sourceTime, amount: baseAmountStr, category,
+          stage: evt.stage, probability: evt.probability, aiWinProbability: evt.aiWinProbability };
+        await tx.dealForecastState.upsert({
+          where: { tenantId_dealId: { tenantId, dealId } }, update: data, create: { tenantId, dealId, ...data },
+        });
+        await recomputeAggregate(tenantId, ownerId, period, tx);
+        if (prev && (prev.ownerId !== ownerId || prev.period !== period)) {
+          await recomputeAggregate(tenantId, prev.ownerId, prev.period, tx);
+        }
+      }, { isolationLevel: 'Serializable' });
     },
 
     /** Per-owner + team roll-up for a period, from live deal-event state. */

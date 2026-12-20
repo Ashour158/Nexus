@@ -47,7 +47,7 @@ model PortalUser {
   email        String
   name         String?
   passwordHash String?
-  portalRole   String           @default("customer") // customer | partner
+  portalRole   String           @default("customer") // customer | partner | support
   status       PortalUserStatus @default(ACTIVE)
   isActive     Boolean          @default(true)
   inviteToken  String?          @unique
@@ -85,6 +85,7 @@ model PortalShare {
   recordType   String // case | quote | invoice | document
   recordId     String
   permission   PortalSharePermission @default(VIEW)
+  revokedAt    DateTime?
   createdBy    String
   createdAt    DateTime              @default(now())
 

@@ -19,6 +19,9 @@ it('only acknowledges the same receipt as a duplicate, even after settlement', a
   await registerRegionalPaymentsRoutes(app, { payment: { findFirst }, invoice } as never, {} as never);
   const send = () => app.inject({ url: '/api/v1/webhooks/tap', method: 'POST', payload: {} });
   try {
+    vi.stubEnv('NEXUS_EXTERNAL_PROVIDERS_ENABLED', undefined);
+    expect((await send()).statusCode).toBe(503);
+    vi.stubEnv('NEXUS_EXTERNAL_PROVIDERS_ENABLED', 'true');
     findFirst.mockResolvedValueOnce(existing);
     const retry = await send();
     expect(retry.json().data).toMatchObject({ duplicate: true, paymentId: 'p1' });
@@ -34,6 +37,7 @@ it('only acknowledges the same receipt as a duplicate, even after settlement', a
     expect(another.statusCode).toBe(409);
     expect(another.json().error.code).toBe('PAYMENT_AFTER_SETTLEMENT');
   } finally {
+    vi.unstubAllEnvs();
     await app.close();
   }
 });

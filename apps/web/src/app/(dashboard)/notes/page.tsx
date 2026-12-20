@@ -1,5 +1,7 @@
 'use client';
 
+import { RecordPicker } from '@/components/crm/record-picker';
+
 import { useState } from 'react';
 import Link from 'next/link';
 import type { Note } from '@nexus/shared-types';
@@ -146,34 +148,10 @@ export default function NotesPage() {
           onChange={(value) => { setTab(value); setPage(1); }}
         />
         <div className="flex flex-wrap gap-2">
-        <input
-          type="text"
-          value={dealId}
-          onChange={(e) => { setDealId(e.target.value); setPage(1); }}
-          placeholder="Deal ID"
-          className="h-9 w-40 rounded-md border border-outline-variant px-3 text-sm"
-        />
-        <input
-          type="text"
-          value={contactId}
-          onChange={(e) => { setContactId(e.target.value); setPage(1); }}
-          placeholder="Contact ID"
-          className="h-9 w-40 rounded-md border border-outline-variant px-3 text-sm"
-        />
-        <input
-          type="text"
-          value={leadId}
-          onChange={(e) => { setLeadId(e.target.value); setPage(1); }}
-          placeholder="Lead ID"
-          className="h-9 w-40 rounded-md border border-outline-variant px-3 text-sm"
-        />
-        <input
-          type="text"
-          value={accountId}
-          onChange={(e) => { setAccountId(e.target.value); setPage(1); }}
-          placeholder="Account ID"
-          className="h-9 w-40 rounded-md border border-outline-variant px-3 text-sm"
-        />
+        <RecordPicker field="dealId" value={dealId} onChange={value => { setDealId(value); setPage(1); }} />
+        <RecordPicker field="contactId" value={contactId} onChange={value => { setContactId(value); setPage(1); }} />
+        <RecordPicker field="leadId" value={leadId} onChange={value => { setLeadId(value); setPage(1); }} />
+        <RecordPicker field="accountId" value={accountId} onChange={value => { setAccountId(value); setPage(1); }} />
         <select
           value={authorId}
           onChange={(e) => { setAuthorId(e.target.value); setPage(1); }}
@@ -206,34 +184,10 @@ export default function NotesPage() {
             />
             Pinned
           </label>
-          <input
-            type="text"
-            value={draftDealId}
-            onChange={(e) => setDraftDealId(e.target.value)}
-            placeholder="Deal ID"
-            className="h-8 w-32 rounded-md border border-outline-variant px-2 text-xs"
-          />
-          <input
-            type="text"
-            value={draftContactId}
-            onChange={(e) => setDraftContactId(e.target.value)}
-            placeholder="Contact ID"
-            className="h-8 w-32 rounded-md border border-outline-variant px-2 text-xs"
-          />
-          <input
-            type="text"
-            value={draftLeadId}
-            onChange={(e) => setDraftLeadId(e.target.value)}
-            placeholder="Lead ID"
-            className="h-8 w-32 rounded-md border border-outline-variant px-2 text-xs"
-          />
-          <input
-            type="text"
-            value={draftAccountId}
-            onChange={(e) => setDraftAccountId(e.target.value)}
-            placeholder="Account ID"
-            className="h-8 w-32 rounded-md border border-outline-variant px-2 text-xs"
-          />
+          <RecordPicker field="dealId" value={draftDealId} onChange={setDraftDealId} />
+          <RecordPicker field="contactId" value={draftContactId} onChange={setDraftContactId} />
+          <RecordPicker field="leadId" value={draftLeadId} onChange={setDraftLeadId} />
+          <RecordPicker field="accountId" value={draftAccountId} onChange={setDraftAccountId} />
           <div className="ms-auto flex gap-2">
             {editing && (
               <Button type="button" variant="secondary" onClick={() => setEditing(null)}>

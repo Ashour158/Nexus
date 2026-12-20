@@ -9,6 +9,13 @@ import { createRemindersService } from './reminders.service.js';
 import { acceptSchedule, scanTenant } from './reminder-schedule.js';
 
 const url = process.env.NEXUS_TEST_NOTIFICATION_APP_DATABASE_URL;
+if (url) {
+  const target = new URL(url);
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname)
+    || !/^\/(?:qa_[a-z0-9_]+|nexus_suite_notification_service|nexus_notification)$/.test(target.pathname)) {
+    throw new Error('Expected a local notification test database');
+  }
+}
 it.skipIf(!url)('delivers once across concurrent scans, respects cancellations and isolates tenants', async () => {
   const raw = new PrismaClient({ datasources: { db: { url } } });
   const db = createTenantScopedClient(raw) as NotificationPrisma;
@@ -45,6 +52,55 @@ it.skipIf(!url)('delivers once across concurrent scans, respects cancellations a
     await runInTenantScope({ tenantId: randomUUID() }, async () => {
       expect(await db.notification.count({ where: { tenantId } })).toBe(0);
       expect(await db.reminderSchedule.count({ where: { tenantId } })).toBe(0);
+    });
+  } finally {
+    await runInTenantScope({ tenantId }, async () => {
+      await db.reminderPolicy.deleteMany({ where: { tenantId } });
+      await db.notification.deleteMany({ where: { tenantId } });
+      await db.reminderSchedule.deleteMany({ where: { tenantId } });
+    });
+    await raw.$disconnect();
+  }
+}, 30000);
+
+it.skipIf(!url)('rejects stale schedules after two owner changes and a quiet-hours cancellation for every catalog key', async () => {
+  const raw = new PrismaClient({ datasources: { db: { url } } });
+  const db = createTenantScopedClient(raw) as NotificationPrisma;
+  const tenantId = randomUUID();
+  const now = new Date(Date.now() + 48 * 3600_000);
+  now.setUTCHours(2, 0, 0, 0);
+  const unavailable = async () => { throw new Error('External delivery blocked'); };
+  const deps = { db, policies: createRemindersService(db), prefs: createPreferencesService(db),
+    dispatcher: { inApp: createInAppChannel(db), email: { send: unavailable }, sms: { send: unavailable },
+      whatsapp: { send: unavailable }, available: () => false } };
+  const contracts = {
+    Activity: ['TASK_DUE', 'MEETING_UPCOMING', 'FOLLOWUP_OVERDUE'], Deal: ['DEAL_CLOSING_SOON', 'DEAL_STAGNANT'],
+    Lead: ['LEAD_UNASSIGNED'], Quote: ['QUOTE_EXPIRING'], Invoice: ['INVOICE_DUE', 'INVOICE_OVERDUE'],
+    Contract: ['SUBSCRIPTION_RENEWAL'], Ticket: ['SLA_BREACH_WARNING'], ApprovalStep: ['APPROVAL_PENDING'],
+  };
+  const keys = Object.values(contracts).flat();
+  const after = ['FOLLOWUP_OVERDUE','INVOICE_OVERDUE','APPROVAL_PENDING','LEAD_UNASSIGNED','DEAL_STAGNANT'];
+  try {
+    await runInTenantScope({ tenantId }, async () => {
+      expect((await deps.policies.listPolicies(tenantId)).map(p => p.key).sort()).toEqual(keys.sort());
+      for (const [source, names] of Object.entries(contracts)) for (const reminderKey of names) {
+        await deps.policies.upsertPolicy(tenantId, reminderKey, { channels: ['IN_APP'], enabled: true, updatedBy: 'admin',
+          leadTimeMinutes: 30, quietHoursStart: '01:00', quietHoursEnd: '05:00', quietTimeZone: 'UTC' });
+        for (const sourceId of ['live', 'cancelled']) {
+          const event = (version: number) => ({
+            source, sourceId, reminderKey, userId: 'owner' + version, version: String(version), variables: {}, actionUrl: null,
+            dueAt: new Date(now.getTime() + (after.includes(reminderKey) ? -90 + version : 15 + version) * 60_000).toISOString(),
+          });
+          for (const version of [1,2,3]) await acceptSchedule(db, tenantId, event(version));
+          if (sourceId === 'cancelled') await acceptSchedule(db, tenantId, { ...event(4), userId: null, dueAt: null });
+          await acceptSchedule(db, tenantId, event(2));
+        }
+      }
+      await scanTenant(deps, tenantId, now);
+      await scanTenant(deps, tenantId, new Date(now.getTime() + 5 * 3600_000));
+      const rows = await db.notification.findMany({ where: { tenantId } });
+      expect(rows.map(row => row.type).sort()).toEqual(keys.map(key => 'REMINDER_' + key).sort());
+      expect(rows.every(row => row.userId === 'owner3' && row.entityId === 'live')).toBe(true);
     });
   } finally {
     await runInTenantScope({ tenantId }, async () => {

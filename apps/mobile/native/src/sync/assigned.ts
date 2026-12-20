@@ -16,24 +16,39 @@ export function openStages(stages: PipelineStage[]) {
 }
 
 export async function loadAssigned(api: ApiClient, scope: Scope, kind: BookKind): Promise<BookEntry[]> {
-  const limit = kind === 'contact' ? 12 : 100;
+  const limit = 100;
+  type Page = { success: boolean; data: { data: AssignedRow[]; totalPages?: number; total?: number; hasNextPage?: boolean } };
   const path = '/api/v1/' + kind + 's?limit=' + limit + '&ownerId=' + encodeURIComponent(scope.userId) +
     (kind === 'deal' ? '&status=OPEN' : '');
   const [response, pipelines] = await Promise.all([
-    api.get<{ success: boolean; data: { data: AssignedRow[] } }>(path),
+    api.get<Page>(path),
     kind === 'deal' ? api.get<{ data: Pipeline[] }>('/api/v1/pipelines').catch(() => null) : null,
   ]);
   const rows = response?.data?.data;
   if (!response?.success || !Array.isArray(rows)) throw new Error('Incomplete assignment list');
+  const all = [...rows];
+  let result = response;
+  for (let page = 2; page <= 5; page++) {
+    const more = result.data.hasNextPage ?? (result.data.totalPages !== undefined
+      ? result.data.totalPages >= page : (result.data.total ?? 0) > all.length);
+    if (!more) break;
+    result = await api.get<Page>(path + '&page=' + page);
+    if (!result.success || !Array.isArray(result.data?.data) || !result.data.data.length) {
+      throw new Error('Incomplete assignment list');
+    }
+    all.push(...result.data.data);
+  }
   const stages = new Map<string, Stage[]>();
   for (const pipeline of pipelines?.data ?? []) {
     if ((!pipeline.tenantId || pipeline.tenantId === scope.tenantId) && Array.isArray(pipeline.stages)) {
       stages.set(pipeline.id, openStages(pipeline.stages));
     }
   }
-  return rows.filter(row => !row.deletedAt && row.ownerId === scope.userId &&
+  const assigned = all.filter(row => !row.deletedAt && row.ownerId === scope.userId &&
     (!row.tenantId || row.tenantId === scope.tenantId) && (kind !== 'deal' || row.status === 'OPEN'))
-    .slice(0, limit).map(row => ({
+    .slice(0, 500);
+  if (new Set(assigned.map(r => r.id)).size !== assigned.length) throw new Error('Assignments changed during refresh');
+  return assigned.map(row => ({
       id: row.id, version: row.updatedAt,
       name: (kind === 'contact' ? [row.firstName, row.lastName].filter(Boolean).join(' ') : row.name) || 'Untitled',
       ...(kind === 'deal' && { pipelineId: row.pipelineId, stageId: row.stageId,

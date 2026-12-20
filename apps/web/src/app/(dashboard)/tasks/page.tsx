@@ -48,7 +48,7 @@ const EMPTY_CREATE_DRAFT = {
   description: '',
   dueDate: '',
   priority: 'NORMAL',
-  status: 'TODO',
+  status: 'PLANNED',
   relatedToField: 'dealId' as RelatedToField,
   relatedToId: '',
 };
@@ -71,7 +71,7 @@ interface TaskItem {
 }
 
 type StatusFilter = 'all' | 'open' | 'in-progress' | 'completed';
-type PriorityFilter = 'all' | 'HIGH' | 'NORMAL' | 'LOW';
+type PriorityFilter = 'all' | 'URGENT' | 'HIGH' | 'NORMAL' | 'LOW';
 type DueFilter = 'all' | 'overdue' | 'today' | 'week';
 
 type BadgeTone = 'blue' | 'emerald' | 'amber' | 'orange' | 'rose' | 'slate';
@@ -124,15 +124,26 @@ export default function TasksPage(): ReactElement {
     dueDate: '',
     priority: 'NORMAL',
     ownerId: '',
-    status: 'TODO',
+    status: 'PLANNED',
   });
 
   const toast = useUiStore((s) => s.pushToast);
   const userId = useAuthStore((s) => s.userId);
   const [allTeam, setAllTeam] = useState(false);
-  const tasksQuery = useActivities({
-    page: 1, limit: 75, type: 'TASK', ownerId: allTeam ? undefined : userId ?? undefined,
-  }, { enabled: allTeam || Boolean(userId) });
+  const today = new Date();
+  const midnight = (days: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + days);
+  const range = dueFilter === 'today' ? 1 : dueFilter === 'week' ? 7 : 0;
+  const filters = {
+    type: 'TASK' as const, ownerId: allTeam ? undefined : userId ?? undefined,
+    q: search.trim() || undefined, priority: priorityFilter === 'all' ? undefined : priorityFilter,
+    status: statusFilter === 'all' ? undefined : ({
+      open: 'OPEN', 'in-progress': 'IN_PROGRESS', completed: 'COMPLETED',
+    } as const)[statusFilter],
+    overdue: dueFilter === 'overdue' || undefined,
+    dueAfter: range ? midnight(0).toISOString() : undefined,
+    dueBefore: range ? new Date(midnight(range).getTime() - 1).toISOString() : undefined,
+  };
+  const tasksQuery = useActivities({ ...filters, limit: 100 }, { enabled: allTeam || Boolean(userId), allPages: true });
   const usersQuery = useUsers();
   const completeActivity = useCompleteActivity();
   const updateActivity = useUpdateActivity();
@@ -152,27 +163,7 @@ export default function TasksPage(): ReactElement {
     return (tasksQuery.data?.data ?? []) as TaskItem[];
   }, [tasksQuery.data, tasksQuery.isPlaceholderData, allTeam, userId]);
 
-  const filteredTasks = useMemo(() => {
-    const today = new Date();
-    const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-    const endOfToday = startOfToday + 24 * 60 * 60 * 1000;
-    const endOfWeek = startOfToday + 7 * 24 * 60 * 60 * 1000;
-
-    return tasks.filter((task) => {
-      const haystack = `${task.subject} ${task.description ?? ''}`.toLowerCase();
-      if (search && !haystack.includes(search.toLowerCase())) return false;
-      if (priorityFilter !== 'all' && task.priority !== priorityFilter) return false;
-      if (statusFilter === 'open' && isCompleted(task)) return false;
-      if (statusFilter === 'in-progress' && task.status !== 'IN_PROGRESS') return false;
-      if (statusFilter === 'completed' && !isCompleted(task)) return false;
-
-      const due = task.dueDate ? new Date(task.dueDate).getTime() : null;
-      if (dueFilter === 'overdue' && !isOverdue(task)) return false;
-      if (dueFilter === 'today' && (due === null || due < startOfToday || due >= endOfToday)) return false;
-      if (dueFilter === 'week' && (due === null || due < startOfToday || due > endOfWeek)) return false;
-      return true;
-    });
-  }, [dueFilter, priorityFilter, search, statusFilter, tasks]);
+  const filteredTasks = tasks;
 
   const selectedTask = useMemo(
     () => filteredTasks.find((task) => task.id === selectedId) ?? filteredTasks[0] ?? null,
@@ -276,7 +267,7 @@ export default function TasksPage(): ReactElement {
           <>
             <ImportButton module="tasks" onImported={() => { void tasksQuery.refetch(); }} />
             <BulkWorkButton module="activities" rows={filteredTasks} />
-            <ExportButton module="tasks" />
+            <ExportButton module="tasks" visible={tasks} filters={filters} />
             <Button onClick={openCreate}>
               <Plus className="mr-1.5 h-4 w-4" />
               Add Task
@@ -285,7 +276,7 @@ export default function TasksPage(): ReactElement {
         }
         metrics={
           <CRMMetricGrid>
-            <CRMMetricCard icon={CheckSquare} label="Total Tasks" value={stats.total} tone="blue" />
+            <CRMMetricCard icon={CheckSquare} label="Matching tasks" value={stats.total} tone="blue" />
             <CRMMetricCard icon={AlertCircle} label="High Priority" value={stats.high} tone="rose" />
             <CRMMetricCard icon={Clock} label="Overdue" value={stats.overdue} tone="amber" />
             <CRMMetricCard icon={CheckCircle2} label="Completed" value={stats.completed} tone="emerald" />
@@ -316,7 +307,7 @@ export default function TasksPage(): ReactElement {
           ]} />
           <FilterSelect label="Priority" value={priorityFilter} onChange={(value) => setPriorityFilter(value as PriorityFilter)} options={[
             ['all', 'All'],
-            ['HIGH', 'High'],
+            ['URGENT', 'Urgent'], ['HIGH', 'High'],
             ['NORMAL', 'Medium'],
             ['LOW', 'Low'],
           ]} />
@@ -332,7 +323,9 @@ export default function TasksPage(): ReactElement {
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
         <section className="min-w-0">
           <CRMTableShell>
-            {tasksQuery.isLoading ? (
+            {tasksQuery.isError ? (
+              <button className="m-4 underline" onClick={() => void tasksQuery.refetch()}>Tasks unavailable. Retry</button>
+            ) : tasksQuery.isLoading ? (
               <div className="space-y-3 p-4">
                 {[...Array(5)].map((_, index) => (
                   <div key={index} className="h-16 animate-pulse rounded-lg bg-surface-container-high" />
@@ -446,7 +439,6 @@ export default function TasksPage(): ReactElement {
                 </Field>
                 <Field label="Status">
                   <select className="form-select h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30" value={draft.status} onChange={(event) => setDraft((prev) => ({ ...prev, status: event.target.value }))}>
-                    <option value="TODO">Open</option>
                     <option value="PLANNED">Planned</option>
                     <option value="IN_PROGRESS">In Progress</option>
                     <option value="COMPLETED">Completed</option>

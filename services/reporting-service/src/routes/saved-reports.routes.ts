@@ -3,7 +3,8 @@ import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { JwtPayload } from '@nexus/shared-types';
 import { Prisma } from '../../../../node_modules/.prisma/reporting-client/index.js';
 import type { ReportingPrisma } from '../prisma.js';
-import { executeReport, exportToCsv } from '../lib/report-engine.js';
+import { toCsv, toXlsx } from '../lib/bi-export.js';
+import { executeReport } from '../lib/report-engine.js';
 import { createReportAuditLogger } from '../lib/audit-logger.js';
 
 // AUTHZ: match sibling reports.routes.ts — SETTINGS.READ for reads/run/export,
@@ -18,7 +19,7 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
     const { folderId, isShared } = req.query as { folderId?: string; isShared?: string };
     const reports = await prisma.savedReport.findMany({
       where: {
-        tenantId: jwt.tenantId,
+        tenantId: jwt.tenantId, OR: [{ ownerId: jwt.sub }, { isShared: true }],
         ...(folderId ? { folderId } : {}),
         ...(isShared === 'true' ? { isShared: true } : {}),
       },
@@ -30,7 +31,7 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
   app.get('/api/v1/saved-reports/:id', READ, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
     const { id } = req.params as { id: string };
-    const report = await prisma.savedReport.findFirst({ where: { id, tenantId: jwt.tenantId } });
+    const report = await prisma.savedReport.findFirst({ where: { id, tenantId: jwt.tenantId, OR: [{ ownerId: jwt.sub }, { isShared: true }] } });
     if (!report) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: req.id } });
     return reply.send({ success: true, data: report });
   });
@@ -85,7 +86,7 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
     };
 
     await prisma.savedReport.updateMany({
-      where: { id, tenantId: jwt.tenantId },
+      where: { id, tenantId: jwt.tenantId, ownerId: jwt.sub },
       data: {
         ...(body.name !== undefined ? { name: body.name } : {}),
         ...(body.description !== undefined ? { description: body.description } : {}),
@@ -98,15 +99,15 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
         ...(body.folderId !== undefined ? { folderId: body.folderId } : {}),
       },
     });
-    const report = await prisma.savedReport.findFirst({ where: { id, tenantId: jwt.tenantId } });
+    const report = await prisma.savedReport.findFirst({ where: { id, tenantId: jwt.tenantId, ownerId: jwt.sub } });
     return reply.send({ success: true, data: report });
   });
 
   app.delete('/api/v1/saved-reports/:id', WRITE, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
     const { id } = req.params as { id: string };
-    const existing = await prisma.savedReport.findFirst({ where: { id, tenantId: jwt.tenantId } });
-    await prisma.savedReport.deleteMany({ where: { id, tenantId: jwt.tenantId } });
+    const existing = await prisma.savedReport.findFirst({ where: { id, tenantId: jwt.tenantId, ownerId: jwt.sub } });
+    await prisma.savedReport.deleteMany({ where: { id, tenantId: jwt.tenantId, ownerId: jwt.sub } });
     if (existing) {
       audit
         .log({ tenantId: jwt.tenantId, userId: jwt.sub, action: 'report_deleted', reportId: id, reportName: existing.name })
@@ -121,7 +122,7 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
     const { id } = req.params as { id: string };
     const { limit = 500, offset = 0 } = req.query as { limit?: string; offset?: string };
 
-    const report = await prisma.savedReport.findFirst({ where: { id, tenantId: jwt.tenantId } });
+    const report = await prisma.savedReport.findFirst({ where: { id, tenantId: jwt.tenantId, OR: [{ ownerId: jwt.sub }, { isShared: true }] } });
     if (!report) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: req.id } });
 
     const result = await executeReport(prisma, jwt.tenantId, {
@@ -133,7 +134,7 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
       sortDir: (report.sortDir ?? 'desc') as 'desc',
       limit: Number(limit),
       offset: Number(offset),
-    }, { authorization: auth });
+    }, { authorization: auth, audience: [{ sub: jwt.sub, permissions: jwt.permissions ?? [], roles: jwt.roles ?? [] }] });
 
     audit
       .log({ tenantId: jwt.tenantId, userId: jwt.sub, action: 'report_executed', reportId: id, reportName: report.name })
@@ -142,30 +143,32 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
     return reply.send({ success: true, data: { rows: result.rows, total: result.total } });
   });
 
-  app.get('/api/v1/saved-reports/:id/export', READ, async (req, reply) => {
+  app.get('/api/v1/saved-reports/:id/export', { preHandler: [READ.preHandler, requirePermission(PERMISSIONS.ANALYTICS.EXPORT)] }, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
     const auth = req.headers.authorization ?? '';
     const { id } = req.params as { id: string };
-    const report = await prisma.savedReport.findFirst({ where: { id, tenantId: jwt.tenantId } });
+    const report = await prisma.savedReport.findFirst({ where: { id, tenantId: jwt.tenantId, OR: [{ ownerId: jwt.sub }, { isShared: true }] } });
     if (!report) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: req.id } });
 
     const result = await executeReport(prisma, jwt.tenantId, {
       objectType: report.objectType as 'deals',
       columns: report.columns as string[],
       filters: (report.filters as never) ?? [],
-      limit: 10000,
+      groupBy: report.groupBy ?? undefined, sortBy: report.sortBy, sortDir: report.sortDir as 'asc' | 'desc',
+      limit: 2000,
       offset: 0,
-    }, { authorization: auth });
+    }, { authorization: auth, audience: [{ sub: jwt.sub, permissions: jwt.permissions ?? [], roles: jwt.roles ?? [] }] });
 
-    const csv = await exportToCsv(result.rows, report.columns as string[]);
-
-    audit
-      .log({ tenantId: jwt.tenantId, userId: jwt.sub, action: 'report_exported', reportId: id, reportName: report.name, format: 'csv' })
-      .catch((err) => app.log.warn({ err }, 'audit log failed'));
-
-    reply.header('Content-Type', 'text/csv');
-    reply.header('Content-Disposition', `attachment; filename="${report.name.replace(/\s+/g, '_')}.csv"`);
-    return reply.send(csv);
+    if (result.total > result.rows.length) return reply.code(422).send({ success: false, error: 'Report exceeds 2,000 rows. Narrow the filter.' });
+    const format = (req.query as { format?: string }).format ?? 'csv';
+    if (format !== 'csv' && format !== 'xlsx') return reply.code(400).send({ success: false, error: 'Unsupported format' });
+    const columns = (report.columns as string[]).map(key => ({ key, label: key }));
+    const file = format === 'csv' ? toCsv(columns, result.rows) : toXlsx(columns, result.rows);
+    await audit.log({ tenantId: jwt.tenantId, userId: jwt.sub, action: 'report_exported', reportId: id, reportName: report.name,
+      format, metadata: { rowCount: result.rows.length } });
+    reply.header('Content-Type', format === 'csv' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    reply.header('Content-Disposition', 'attachment; filename="report-' + encodeURIComponent(id) + '.' + format + '"');
+    return reply.send(file);
   });
 
   app.post('/api/v1/saved-reports/run', READ, async (req, reply) => {
@@ -190,7 +193,7 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
       sortDir: (body.sortDir ?? 'desc') as 'desc',
       limit: body.limit ?? 500,
       offset: body.offset ?? 0,
-    }, { authorization: auth });
+    }, { authorization: auth, audience: [{ sub: jwt.sub, permissions: jwt.permissions ?? [], roles: jwt.roles ?? [] }] });
     return reply.send({ success: true, data: { rows: result.rows, total: result.total } });
   });
 
@@ -198,7 +201,7 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
     const jwt = (req as any).user as JwtPayload;
     const folders = await prisma.reportFolder.findMany({
       where: { tenantId: jwt.tenantId },
-      include: { reports: { select: { id: true, name: true } } },
+      include: { reports: { where: { tenantId: jwt.tenantId, OR: [{ ownerId: jwt.sub }, { isShared: true }] }, select: { id: true, name: true } } },
     });
     return reply.send({ success: true, data: folders });
   });
@@ -216,7 +219,7 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
     const jwt = (req as any).user as JwtPayload;
     const { id } = req.params as { id: string };
     const found = await prisma.savedReport.findFirst({
-      where: { id, tenantId: jwt.tenantId },
+      where: { id, tenantId: jwt.tenantId, ownerId: jwt.sub },
     });
     if (!found) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: req.id } });
     const schedules = await prisma.reportSchedule.findMany({
@@ -228,7 +231,7 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
     const jwt = (req as any).user as JwtPayload;
     const { id } = req.params as { id: string };
     const existing = await prisma.savedReport.findFirst({
-      where: { id, tenantId: jwt.tenantId },
+      where: { id, tenantId: jwt.tenantId, ownerId: jwt.sub },
     });
     if (!existing) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: req.id } });
 
@@ -257,7 +260,7 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
     const jwt = (req as any).user as JwtPayload;
     const { scheduleId } = req.params as { scheduleId: string };
     await prisma.reportSchedule.deleteMany({
-      where: { id: scheduleId, tenantId: jwt.tenantId },
+      where: { id: scheduleId, tenantId: jwt.tenantId, report: { ownerId: jwt.sub } },
     });
     return reply.send({ success: true });
   });

@@ -1,3 +1,4 @@
+import type { Actor } from '../lib/report-audience.js';
 import { InternalServiceError, callInternalService } from '@nexus/service-utils';
 
 export interface QuerySpec {
@@ -45,7 +46,8 @@ export async function executeReport(
   tenantId: string,
   datasource: string,
   querySpec: QuerySpec,
-  params: Record<string, unknown> = {}
+  params: Record<string, unknown> = {},
+  audience?: Actor[]
 ): Promise<ReportResult> {
   if (datasource === 'crm') {
     const body = await callInternalService<{ data?: ReportResult }>({
@@ -54,7 +56,7 @@ export async function executeReport(
       path: '/api/v1/internal/reporting/query',
       method: 'POST',
       tenantId,
-      body: { querySpec: { ...querySpec, ...params } },
+      body: { audience, querySpec: { ...querySpec, ...params } },
     });
     return body.data ?? { columns: querySpec.columns ?? [], rows: [] };
   }

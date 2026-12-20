@@ -401,7 +401,7 @@ export default function ContactsPage(): ReactElement {
               <Upload className="h-4 w-4" />
               Import
             </button>
-            <ExportButton module="contacts" />
+            <ExportButton module="contacts" visible={contacts} selectedIds={selectedIds} />
             {canManageDuplicates && (
               <Link className="rounded-md border border-outline-variant px-3 py-2 text-sm font-medium" href="/contacts/duplicates">
                 Duplicates

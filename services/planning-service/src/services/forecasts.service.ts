@@ -19,7 +19,7 @@ interface ReviewInput {
 export function createForecastsService(prisma: PlanningPrisma, producer: NexusProducer) {
   return {
     async submitForecast(tenantId: string, ownerId: string, period: string, input: ForecastInput) {
-      if (!writablePeriod(period)) throw new Error('Forecast period is closed or undated');
+      if (!writablePeriod(period) || await prisma.forecastFreeze.findFirst({ where: { tenantId, period } })) throw new Error('Forecast period is closed or undated');
       const submission = await prisma.forecastSubmission.create({
         data: {
           tenantId,
@@ -56,7 +56,7 @@ export function createForecastsService(prisma: PlanningPrisma, producer: NexusPr
       const submission = await prisma.forecastSubmission.findFirst({
         where: { tenantId, id: submissionId },
       });
-      if (!submission) return null;
+      if (!submission || await prisma.forecastFreeze.findFirst({ where: { tenantId, period: submission.period } })) return null;
       const isAdjustment =
         input.adjustedCommit !== undefined || input.adjustedBest !== undefined;
       const review = await prisma.forecastReview.create({
@@ -117,6 +117,7 @@ export function createForecastsService(prisma: PlanningPrisma, producer: NexusPr
         where: { tenantId, id: review.submissionId },
       });
       if (!submission) return { ok: false, reason: 'NOT_FOUND' };
+      if (await prisma.forecastFreeze.findFirst({ where: { tenantId, period: submission.period } })) return { ok: false, reason: 'INVALID_TRANSITION' };
       // Guard: only an open (SUBMITTED) review may be decided.
       if (review.status !== 'SUBMITTED') return { ok: false, reason: 'INVALID_TRANSITION' };
       if (target === 'ADJUSTED' && input.adjustedCommit === undefined && input.adjustedBest === undefined) {

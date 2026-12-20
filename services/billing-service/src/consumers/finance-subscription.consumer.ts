@@ -1,3 +1,4 @@
+import { billingCurrencies, preciseAmount, toDecimal } from '../lib/billing-math.js';
 import { runInTenantScope } from '@nexus/service-utils';
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { NexusProducer } from '@nexus/kafka';
@@ -100,8 +101,8 @@ interface StripeMirrorResult {
 /**
  * Provisions a real Stripe Subscription for the finance-mirrored subscription.
  * Safe no-op (returns all-null) when STRIPE_SECRET_KEY is unset — billing must
- * never require Stripe to be configured. Any Stripe failure is swallowed so the
- * local mirror still succeeds; provisioning is idempotent on the finance sub id.
+ * never require Stripe to be configured. Retry uncertain provisioning on the
+ * same finance id before enabling billing.
  */
 async function maybeCreateStripeSubscription(
   prisma: BillingPrisma,
@@ -134,8 +135,8 @@ async function maybeCreateStripeSubscription(
       plan: args.plan,
     });
   } catch (err) {
-    log.warn({ err, financeSubscriptionId: args.financeSubscriptionId }, 'Stripe provisioning failed; continuing with local mirror only');
-    return empty;
+    log.warn({ err, financeSubscriptionId: args.financeSubscriptionId }, 'Stripe provisioning requires reconciliation');
+    throw err;
   }
 }
 
@@ -151,7 +152,13 @@ async function ensurePlan(
   const existing = await prisma.plan.findFirst({
     where: { tenantId, name: args.name },
   });
-  if (existing) return { id: existing.id, stripePriceId: existing.stripePriceId };
+  if (existing) {
+    if (existing.currency !== args.currency || existing.interval !== args.interval ||
+        !toDecimal(existing.amount).eq(args.amount) || existing.deletedAt || !existing.isActive) {
+      throw new Error('Existing billing plan differs from the finance terms. Reconcile before billing.');
+    }
+    return { id: existing.id, stripePriceId: existing.stripePriceId };
+  }
   try {
     const created = await prisma.plan.create({
       data: {
@@ -166,7 +173,10 @@ async function ensurePlan(
   } catch {
     // Concurrent create (unique [tenantId, name]) — re-read.
     const race = await prisma.plan.findFirst({ where: { tenantId, name: args.name } });
-    if (race) return { id: race.id, stripePriceId: race.stripePriceId };
+    if (race && race.currency === args.currency && race.interval === args.interval &&
+        toDecimal(race.amount).eq(args.amount) && race.isActive && !race.deletedAt) {
+      return { id: race.id, stripePriceId: race.stripePriceId };
+    }
     throw new Error(`Failed to ensure billing plan "${args.name}"`);
   }
 }
@@ -200,13 +210,19 @@ export async function handleFinanceSubscriptionCreated(
     return;
   }
 
-  const currency = toStr(payload.currency) || 'USD';
+  const currency = toStr(payload.currency);
+  if (!(billingCurrencies as readonly string[]).includes(currency)) {
+    throw new Error('Unsupported finance subscription currency.');
+  }
   const billingPeriod = toStr(payload.billingPeriod) || 'MONTHLY';
   const interval = planInterval(billingPeriod);
-  const quantity = Math.max(1, Math.trunc(toNum(payload.quantity, 1)));
-  const unitPrice = toNum(payload.unitPrice, 0);
-  // Plan amount reflects the per-period charge (unit * quantity).
-  const planAmount = Number((unitPrice * quantity).toFixed(2));
+  const quantity = Number(payload.quantity ?? 1);
+  const unitPrice = Number(payload.unitPrice);
+  const planAmount = toDecimal(unitPrice).times(quantity).toNumber();
+  if (!Number.isSafeInteger(quantity) || quantity < 1 || !Number.isFinite(unitPrice) || unitPrice < 0 ||
+      !preciseAmount(unitPrice) || !preciseAmount(planAmount)) {
+    throw new Error('Finance subscription amount cannot be represented exactly.');
+  }
   const planName = toStr(payload.planName) || `Finance plan ${toStr(payload.productId) || financeSubscriptionId}`;
 
   const start = toDate(payload.startDate, new Date());
@@ -224,7 +240,8 @@ export async function handleFinanceSubscriptionCreated(
     tenantId,
     accountId,
     financeSubscriptionId,
-    quantity,
+    // The billing plan already includes the entire order quantity.
+    quantity: 1,
     plan: {
       id: plan.id,
       name: planName,

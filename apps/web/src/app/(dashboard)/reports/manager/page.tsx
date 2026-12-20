@@ -1,280 +1,107 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useRouter } from 'next/navigation';
-import { AlertTriangle, BarChart3, CalendarClock, TrendingDown } from 'lucide-react';
+import Link from 'next/link';
 import { useAuthStore } from '@/stores/auth.store';
-import { EmptyState } from '@/components/dashboard/EmptyState';
-import { StatCard } from '@/components/dashboard/StatCard';
 
-function heatClass(value: number) {
-  if (value >= 9) return 'bg-error-container text-on-error-container font-semibold';
-  if (value >= 6) return 'bg-warning-container text-on-warning-container';
-  return 'bg-success-container text-success';
-}
+type Row = {
+  repId: string; rep: string; commit: number | null; best: number | null; pipeline: number | null;
+  weighted: number | null; quota: number | null; quotaCurrency: string | null;
+  actual: number | null; attainment: number | null; reason: string | null;
+};
+type Report = {
+  period: string; source: string; coverage: string; asOf: string | null; fxAsOf: string | null; readAt: string;
+  frozenAt: string | null; excludedFx: number; baseCurrency: string | null;
+  degradedReasons: string[]; forecast: Row[]; unassigned: { repId: string; openPipeline: number | null; weighted: number | null }[];
+  population: { owners: number; eligible: number; excluded: number };
+  bands: { onTrack: number; atRisk: number; behind: number }; attainment: number | null;
+  coaching: { rep: string; deviation: string }[]; pipelineRisk: { rep: string; detail: string }[];
+};
 
 export default function ManagerDashboardPage() {
-  const roles = useAuthStore((s) => s.roles);
-  const hasPermission = useAuthStore((s) => s.hasPermission);
-  const isAdmin = useAuthStore((s) => s.isAdmin);
-  const router = useRouter();
-
-  const { data: reportData, isLoading, error } = useQuery({
-    queryKey: ['reports', 'manager'],
-    queryFn: async () => {
-      const res = await fetch('/api/reports/manager');
-      if (!res.ok) throw new Error('Reports data not yet available');
-      return res.json();
+  const [period, setPeriod] = useState(() => new Date().toISOString().slice(0, 7));
+  const { tenantId, userId, permissions, hasPermission } = useAuthStore();
+  const allowed = hasPermission('reports:read:team') && hasPermission('deals:read:team');
+  const { data, error, isLoading, refetch } = useQuery({
+    queryKey: ['reports', 'manager', tenantId, userId, permissions, period],
+    enabled: allowed && Boolean(period),
+    queryFn: async ({ signal }): Promise<Report> => {
+      const res = await fetch('/api/reports/manager?period=' + encodeURIComponent(period), { signal, cache: 'no-store' });
+      if (!res.ok) throw new Error(res.status === 403 ? 'Team access denied.' : 'Manager report unavailable.');
+      const body = await res.json();
+      if (body.data?.period !== period || !Array.isArray(body.data.forecast)) throw new Error('Incomplete manager report.');
+      return body.data;
     },
     retry: false,
   });
+  if (!allowed) return <p role="alert">Team report and deal access required.</p>;
+  return <main className="space-y-5">
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 className="text-2xl font-semibold">Manager Dashboard</h1>
+        <p className="text-sm text-on-surface-variant">Closed-won attainment and open pipeline by owner</p>
+      </div>
+      <div className="flex items-center gap-3">
+        <Link className="text-sm text-primary" href="/planning">View quotas</Link>
+        <input type="month" aria-label="Forecast month" className="rounded-lg border border-outline-variant bg-surface px-3 py-2"
+          value={period} onChange={e => setPeriod(e.target.value)} />
+        <button type="button" onClick={() => void refetch()} disabled={!period} className="text-sm text-primary">Refresh</button>
+      </div>
+    </header>
+    {error ? <p role="alert">{error.message}</p> : isLoading ? <p role="status">Loading report…</p> :
+      data ? <ManagerReport report={data} /> : <p>Select a month.</p>}
+  </main>;
+}
 
-  const payload = useMemo(() => reportData?.data ?? reportData ?? null, [reportData]);
-  const forecastRows = useMemo(
-    () => (Array.isArray(payload?.forecast) ? payload.forecast : []),
-    [payload]
-  );
-  const coaching = useMemo(
-    () =>
-      Array.isArray(payload?.coaching)
-        ? payload.coaching
-        : Array.isArray(payload?.coachingOpportunities)
-          ? payload.coachingOpportunities
-          : [],
-    [payload]
-  );
-  const heatmap = useMemo(
-    () =>
-      Array.isArray(payload?.heatmap)
-        ? payload.heatmap
-        : Array.isArray(payload?.pipelineRisk)
-          ? payload.pipelineRisk
-          : [],
-    [payload]
-  );
-
-  const totals = useMemo(
-    () =>
-      forecastRows.reduce(
-        (acc: any, row: any) => ({
-          commit: acc.commit + Number(row.commit ?? 0),
-          best: acc.best + Number(row.best ?? 0),
-          pipeline: acc.pipeline + Number(row.pipeline ?? 0),
-          weighted: acc.weighted + Number(row.weighted ?? 0),
-          quota: acc.quota + Number(row.quota ?? 0),
-        }),
-        { commit: 0, best: 0, pipeline: 0, weighted: 0, quota: 0 }
-      ),
-    [forecastRows]
-  );
-
-  const allowed =
-    roles.includes('manager') ||
-    isAdmin() ||
-    hasPermission('reports:read') ||
-    (process.env.NODE_ENV === 'development' &&
-      process.env.NEXT_PUBLIC_DEV_AUTH_BYPASS !== 'false');
-  if (!allowed) {
-    router.replace('/');
-    return <div className="p-4 text-sm text-on-surface-variant">Redirecting...</div>;
-  }
-
-  const totalQuota = payload?.totalQuota ?? totals.quota;
-  const totalRevenue = payload?.totalRevenue ?? totals.weighted;
-
-  const quotaRatio = (row: any) => {
-    const q = Number(row.quota ?? 0);
-    return q > 0 ? Number(row.weighted ?? 0) / q : 0;
-  };
-  const onTrack = forecastRows.filter((r: any) => quotaRatio(r) >= 0.75).length;
-  const atRisk = forecastRows.filter((r: any) => {
-    const ratio = quotaRatio(r);
-    return ratio >= 0.25 && ratio < 0.75;
-  }).length;
-  const behind = forecastRows.filter((r: any) => quotaRatio(r) < 0.25).length;
-
-  if (isLoading) {
-    return (
-      <main className="space-y-6">
-        <header>
-          <h1 className="text-2xl font-semibold text-on-surface">Manager Dashboard</h1>
-          <p className="text-sm text-on-surface-variant">Team forecast, coaching insights, and risk concentration.</p>
-        </header>
-        <div className="py-12 text-center text-on-surface-variant">Loading reports...</div>
-      </main>
-    );
-  }
-
-  if (error || forecastRows.length === 0) {
-    return (
-      <main className="space-y-6">
-        <header>
-          <h1 className="text-2xl font-semibold text-on-surface">Manager Dashboard</h1>
-          <p className="text-sm text-on-surface-variant">Team forecast, coaching insights, and risk concentration.</p>
-        </header>
-        <EmptyState
-          icon={<BarChart3 className="h-5 w-5" />}
-          title="Reports data not yet available"
-          description="The reporting service is not configured or returned no data. Please check back later."
-        />
-      </main>
-    );
-  }
-
-  return (
-    <main className="space-y-6">
-      <header>
-        <h1 className="text-2xl font-semibold text-on-surface">Manager Dashboard</h1>
-        <p className="text-sm text-on-surface-variant">Team forecast, coaching insights, and risk concentration.</p>
-      </header>
-
-      <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <StatCard
-          label="Team quota"
-          value={totalQuota > 0 ? `${Math.round((totalRevenue / totalQuota) * 100)}%` : 'N/A'}
-          delta={typeof payload?.quotaDelta === 'number' ? payload.quotaDelta : undefined}
-          icon={<TrendingDown className="h-5 w-5" />}
-          iconBg="bg-primary-container text-primary"
-        />
-        <StatCard
-          label="Reps on track"
-          value={onTrack}
-          icon={<CalendarClock className="h-5 w-5" />}
-          iconBg="bg-success-container text-success"
-        />
-        <StatCard
-          label="Reps at risk"
-          value={atRisk}
-          icon={<AlertTriangle className="h-5 w-5" />}
-          iconBg="bg-warning-container text-warning"
-        />
-        <StatCard
-          label="Reps behind"
-          value={behind}
-          icon={<AlertTriangle className="h-5 w-5" />}
-          iconBg="bg-error-container text-error"
-        />
-      </section>
-
-      <section className="rounded-xl border border-outline-variant bg-surface p-4">
-        <h2 className="mb-3 text-sm font-semibold text-on-surface">Forecast summary</h2>
-        <div className="overflow-x-auto">
-          <table className="min-w-full text-sm">
-            <thead className="text-start text-xs uppercase tracking-wide text-on-surface-variant">
-              <tr>
-                <th className="px-2 py-2">Rep</th>
-                <th className="px-2 py-2">Commit</th>
-                <th className="px-2 py-2">Best case</th>
-                <th className="px-2 py-2">Pipeline</th>
-                <th className="px-2 py-2">Weighted</th>
-                <th className="px-2 py-2">Quota</th>
-                <th className="px-2 py-2">Gap</th>
-              </tr>
-            </thead>
-            <tbody>
-              {forecastRows.map((row: any, idx: number) => {
-                const ratio = quotaRatio(row);
-                const color =
-                  ratio >= 1 ? 'text-success' : ratio >= 0.75 ? 'text-warning' : 'text-error';
-                const commit = Number(row.commit ?? 0);
-                const best = Number(row.best ?? 0);
-                const pipeline = Number(row.pipeline ?? 0);
-                const weighted = Number(row.weighted ?? 0);
-                const quota = Number(row.quota ?? 0);
-                return (
-                  <tr key={row.rep ?? `row-${idx}`} className="border-t border-outline-variant">
-                    <td className="px-2 py-2 font-medium">{row.rep ?? 'Team'}</td>
-                    <td className="px-2 py-2">${commit.toLocaleString()}</td>
-                    <td className="px-2 py-2">${best.toLocaleString()}</td>
-                    <td className="px-2 py-2">${pipeline.toLocaleString()}</td>
-                    <td className="px-2 py-2">${weighted.toLocaleString()}</td>
-                    <td className="px-2 py-2">${quota.toLocaleString()}</td>
-                    <td className={`px-2 py-2 font-semibold ${color}`}>
-                      ${(quota - weighted).toLocaleString()}
-                    </td>
-                  </tr>
-                );
-              })}
-              <tr className="border-t border-outline-variant bg-surface-container-low font-semibold">
-                <td className="px-2 py-2">Totals</td>
-                <td className="px-2 py-2">${totals.commit.toLocaleString()}</td>
-                <td className="px-2 py-2">${totals.best.toLocaleString()}</td>
-                <td className="px-2 py-2">${totals.pipeline.toLocaleString()}</td>
-                <td className="px-2 py-2">${totals.weighted.toLocaleString()}</td>
-                <td className="px-2 py-2">${totals.quota.toLocaleString()}</td>
-                <td className="px-2 py-2">${(totals.quota - totals.weighted).toLocaleString()}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section className="rounded-xl border border-outline-variant bg-surface p-4">
-        <h2 className="mb-3 text-sm font-semibold text-on-surface">Coaching opportunities</h2>
-        {coaching.length === 0 ? (
-          <p className="text-sm text-on-surface-variant">No active coaching alerts for this period.</p>
-        ) : (
-          <ul className="space-y-2">
-            {coaching.map((signal: any) => (
-              <li
-                key={signal.rep + signal.metric}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-outline-variant p-3"
-              >
-                <div>
-                  <p className="text-sm font-semibold text-on-surface">{signal.rep}</p>
-                  <p className="text-xs text-on-surface-variant">
-                    {signal.metric} · {signal.deviation}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    router.push(
-                      `/tasks?subject=${encodeURIComponent(`1:1 Coaching — ${signal.rep}: ${signal.metric}`)}`
-                    )
-                  }
-                  className="rounded border border-primary/40 px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary-container"
-                >
-                  Schedule 1:1
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      <section className="rounded-xl border border-outline-variant bg-surface p-4">
-        <h2 className="mb-3 text-sm font-semibold text-on-surface">Pipeline risk heatmap</h2>
-        <div className="overflow-x-auto">
-          <table className="min-w-full text-sm">
-            <thead className="text-start text-xs uppercase tracking-wide text-on-surface-variant">
-              <tr>
-                <th className="px-2 py-2">Stage</th>
-                <th className="px-2 py-2">$0–$10k</th>
-                <th className="px-2 py-2">$10k–$50k</th>
-                <th className="px-2 py-2">$50k+</th>
-              </tr>
-            </thead>
-            <tbody>
-              {heatmap.map((row: any) => (
-                <tr key={row.stage} className="border-t border-outline-variant">
-                  <td className="px-2 py-2 font-medium">{row.stage}</td>
-                  <td className="px-2 py-2">
-                    <span className={`rounded px-2 py-1 ${heatClass(row.small)}`}>{row.small}</span>
-                  </td>
-                  <td className="px-2 py-2">
-                    <span className={`rounded px-2 py-1 ${heatClass(row.medium)}`}>{row.medium}</span>
-                  </td>
-                  <td className="px-2 py-2">
-                    <span className={`rounded px-2 py-1 ${heatClass(row.large)}`}>{row.large}</span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-    </main>
-  );
+function ManagerReport({ report }: { report: Report }) {
+  const { forecast, baseCurrency, population, bands, attainment, period } = report;
+  const money = (value: number | null, currency = baseCurrency) => value == null || !currency ? 'Unavailable' :
+    new Intl.NumberFormat('en-US', { style: 'currency', currency, maximumFractionDigits: 2 }).format(value);
+  const date = (value: string | null) => value ? new Date(value).toLocaleString() : 'unavailable';
+  const sum = (key: 'commit' | 'best' | 'pipeline' | 'weighted' | 'actual' | 'quota') =>
+    forecast.some(r => r[key] == null || (key === 'quota' && r.quotaCurrency !== baseCurrency)) ? null :
+      forecast.reduce((n,r) => n + Math.round(r[key]! * 100), 0) / 100;
+  return <>
+    <section className="space-y-1 text-sm text-on-surface-variant">
+      <p>{report.source} · {period} UTC · {report.coverage} · FX as of {date(report.fxAsOf)} · {report.excludedFx} deals excluded for missing rates</p>
+      <p>Targets read {date(report.readAt)} · {population.owners} owners · {population.eligible} with comparable targets · {population.excluded} outside attainment bands</p>
+      {report.degradedReasons.length > 0 && <p role="alert" className="text-warning">{report.degradedReasons.join(' · ')}</p>}
+    </section>
+    <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      {[
+        ['Team attainment', attainment == null ? 'Unavailable' : attainment + '%'],
+        ['On track · 75% or more', bands.onTrack], ['At risk · 25% to under 75%', bands.atRisk], ['Behind · under 25%', bands.behind],
+      ].map(([title, value]) => <article key={title} className="rounded-xl border border-outline-variant bg-surface p-4">
+        <h2 className="text-sm font-medium">{title}</h2>
+        <p className="my-2 text-2xl font-semibold tabular-nums">{population.eligible ? value : 'Unavailable'}</p>
+        <p className="text-xs text-on-surface-variant">{report.source} · {period} · {population.eligible}/{population.owners} owners · {date(report.asOf)} · {report.excludedFx} FX exclusions</p>
+      </article>)}
+    </section>
+    <section className="overflow-x-auto rounded-xl border border-outline-variant bg-surface p-4">
+      <h2 className="mb-3 font-semibold">Forecast summary</h2>
+      {forecast.length ? <table className="min-w-full text-end text-sm tabular-nums [&_td]:p-2 [&_th]:p-2">
+        <thead><tr>{['Owner', 'Commit', 'Best case', 'Open pipeline', 'Weighted', 'Won', 'Quota', 'Attainment'].map(title =>
+          <th className="text-end first:text-start" key={title}>{title}</th>)}</tr></thead>
+        <tbody>{forecast.map(row => <tr key={row.repId} className="border-t border-outline-variant">
+          <th scope="row" className="text-start font-medium">{row.rep}{row.reason && <p className="text-xs text-warning">{row.reason}</p>}</th>
+          <td>{money(row.commit)}</td><td>{money(row.best)}</td><td>{money(row.pipeline)}</td>
+          <td>{money(row.weighted)}</td><td>{money(row.actual)}</td>
+          <td>{row.quota == null ? 'Unset' : money(row.quota, row.quotaCurrency)}</td>
+          <td>{row.attainment == null ? 'Unavailable' : row.attainment + '%'}</td>
+        </tr>)}</tbody>
+        <tfoot><tr className="border-t border-outline-variant font-semibold">
+          <th className="text-start">Assigned totals</th>
+          {(['commit','best','pipeline','weighted','actual','quota'] as const).map(k => <td key={k}>{money(sum(k))}</td>)}<td>—</td>
+        </tr></tfoot>
+      </table> : <p>No assigned records available for this period.</p>}
+      {report.unassigned.map(r => <p key={r.repId} className="mt-3 text-sm">Unassigned · {money(r.openPipeline)} open · {money(r.weighted)} weighted · excluded from owner totals</p>)}
+    </section>
+    <section className="space-y-2 rounded-xl border border-outline-variant bg-surface p-4 text-sm">
+      <h2 className="font-semibold">Coaching and pipeline risk</h2>
+      {report.coaching.map((row,i) => <p key={i}>{row.rep} · {row.deviation} · <Link className="text-primary" href={'/tasks?subject=' + encodeURIComponent('Coaching with ' + row.rep)}>Schedule coaching</Link></p>)}
+      {report.pipelineRisk.map((row,i) => <p key={i}>{row.rep} · {row.detail}</p>)}
+      {!report.coaching.length && !report.pipelineRisk.length && <p>No alerts among the available records.</p>}
+    </section>
+  </>;
 }

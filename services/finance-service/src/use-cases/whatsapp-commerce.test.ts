@@ -17,6 +17,7 @@ const quoteId = 'quote';
 const ctx = { audit: { actor: { tenantId } } };
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.stubEnv('NEXUS_EXTERNAL_PROVIDERS_ENABLED', 'true');
   mocks.crm.mockImplementation(({ path }) => ({
     data: path.endsWith('/contacts/contact')
       ? { id: 'contact', accountId: 'buyer', mobileE164: phone }

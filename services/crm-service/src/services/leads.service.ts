@@ -1,3 +1,4 @@
+import { requireStageEvidence } from '../lib/stage-evidence.js';
 import { deriveForecastCategory, effectiveProbability } from '../lib/forecast-rollup.service.js';
 import { computeBlindIndex } from '@nexus/security';
 import { canonicalFields, indexPhonePatch } from '../lib/phone.js';
@@ -696,6 +697,12 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
           if (!stage.pipeline.isActive || stage.pipeline.tenantId !== tenantId || stage.isWon || stage.isLost) {
             throw new BusinessRuleError('Choose an open stage in an active pipeline.');
           }
+          requireStageEvidence(stage.requiredFields, {
+            ownerId: lead.ownerId, name: input.dealName ?? lead.company ?? lead.lastName, amount: input.dealAmount ?? 0,
+            pipelineId: input.pipelineId, stageId: input.stageId, currency: stage.pipeline.currency,
+            // The transaction always creates or reuses both relationships.
+            accountId: input.accountId ?? true, contactIds: [true],
+          });
           dealStage = stage;
         }
       }

@@ -1,3 +1,4 @@
+import { retainRestrictions } from '../lib/contact-preferences.js';
 import { indexPhonePatch, normalizePhone, phoneCountry, type PhoneFields } from '../lib/phone.js';
 ﻿import type { CrmPrisma } from '../prisma.js';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
@@ -461,7 +462,7 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
     const requested = [...new Set(mergeIds)].filter((id) => id && id !== masterId);
     if (requested.length === 0) throw new Error('No contacts to merge');
 
-    const involved = await p.contact.findMany({ where: { tenantId, id: { in: [masterId, ...requested] } }, select: { id: true, country: true, phone: true, mobile: true } });
+    const involved = await p.contact.findMany({ where: { tenantId, id: { in: [masterId, ...requested] } }, select: { id: true, country: true, phone: true, mobile: true, doNotEmail: true, doNotCall: true, consents: { where: { tenantId } } } });
     indexPhonePatch(tenantId, involved.find((row: { id: string }) => row.id === masterId) ?? {}, mergedData, true);
     const involvedIds = new Set(involved.map((c: { id: string }) => c.id));
     if (!involvedIds.has(masterId)) throw new Error('Master contact not found');
@@ -471,6 +472,7 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
     // Atomic merge (DI-09): all reparenting + soft-delete happen in one transaction,
     // so a mid-way failure leaves the graph untouched rather than half-merged.
     await p.$transaction(async (tx: CrmPrisma) => {
+      await retainRestrictions(tx, tenantId, masterId, involved, mergedData, userId);
       if (Object.keys(mergedData).length > 0) await tx.contact.update({ where: { id: masterId }, data: mergedData });
 
       // Reparent the duplicate's child records to the master (DI-08). Optional-FK
@@ -942,7 +944,7 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
     const requested = [...new Set(mergeIds)].filter((id) => id && id !== masterId);
     if (requested.length === 0) throw new Error('No leads to merge');
 
-    const involved = await p.lead.findMany({ where: { tenantId, id: { in: [masterId, ...requested] } }, select: { id: true, country: true, phone: true } });
+    const involved = await p.lead.findMany({ where: { tenantId, id: { in: [masterId, ...requested] } }, select: { id: true, country: true, phone: true, doNotContact: true } });
     indexPhonePatch(tenantId, involved.find((row: { id: string }) => row.id === masterId) ?? {}, mergedData, false);
     const involvedIds = new Set(involved.map((l: { id: string }) => l.id));
     if (!involvedIds.has(masterId)) throw new Error('Master lead not found');
@@ -950,6 +952,7 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
     if (duplicateIds.length === 0) throw new Error('No valid leads to merge');
 
     await p.$transaction(async (tx: CrmPrisma) => {
+      if (involved.some((row: { doNotContact: boolean }) => row.doNotContact)) mergedData.doNotContact = true;
       if (Object.keys(mergedData).length > 0) await tx.lead.update({ where: { id: masterId }, data: mergedData });
 
       // Constraint-free children: bulk reparent (collision-safe).

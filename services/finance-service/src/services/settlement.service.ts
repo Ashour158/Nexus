@@ -1,4 +1,4 @@
-import { Money as Decimal, storable } from '../lib/settlement-engine.js';
+import { Money as Decimal, storable, checkDocumentCurrency } from '../lib/settlement-engine.js';
 import { TOPICS } from '@nexus/kafka';
 import { OutboxWriter } from '@nexus/outbox';
 import { BusinessRuleError, ConflictError, NotFoundError, currentInternalServiceToken } from '@nexus/service-utils';
@@ -21,6 +21,7 @@ interface Cheque extends Tender {
 type Target = 'DEPOSITED' | 'CLEARED' | 'BOUNCED' | 'REPLACED';
 
 export function validateTender(invoice: Invoice, data: Tender) {
+  checkDocumentCurrency(invoice.currency);
   if (!['SENT', 'OVERDUE', 'PARTIAL'].includes(invoice.status)) {
     throw new BusinessRuleError('An issued invoice with a balance is required.');
   }

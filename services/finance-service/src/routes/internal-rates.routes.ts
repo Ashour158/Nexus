@@ -80,7 +80,7 @@ export async function registerInternalRatesRoutes(
                 AND o.status IN ('CONFIRMED', 'FULFILLING', 'FULFILLED', 'CLOSED')
                 AND o.currency = i.currency AND o."accountId" = i."accountId"
                 AND i.status = 'PAID' AND p.status = 'COMPLETED'
-                AND i."paidAmount" = i.total - i."withholdingAmount" AND i."pendingChequeAmount" = 0
+                AND i."paidAmount" = i.total - i."withholdingAmount" - i."creditedAmount" AND i."pendingChequeAmount" = 0
               GROUP BY i.id
               HAVING BOOL_AND(p.currency = i.currency AND p.amount > 0) AND SUM(p.amount) = i."paidAmount"
             ) cleared

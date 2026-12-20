@@ -345,7 +345,8 @@ export default function SovereignAiAgentsPage() {
         <h2 className="mb-4 text-sm font-semibold text-on-surface">
           Proposal history
         </h2>
-        {actionsQuery.isLoading ? (
+        <p className="mb-3 text-sm text-on-surface-variant">Approval records a review decision. Automated CRM changes and undo are disabled.</p>
+        {actionsQuery.isError ? <button className="text-error" onClick={() => void actionsQuery.refetch()}>Retry loading proposal history</button> : actionsQuery.isLoading ? (
           <p className="text-sm text-on-surface-variant">Loading agent action log...</p>
         ) : (actionsQuery.data ?? []).length === 0 ? (
           <p className="text-sm text-on-surface-variant">
@@ -365,7 +366,9 @@ export default function SovereignAiAgentsPage() {
                         {act.agentId}
                       </span>
                       <span className="rounded bg-primary-container px-2 py-0.5 text-xs font-semibold uppercase text-on-primary-container">
-                        {['EXECUTED','UNDONE'].includes(act.status) ? 'Legacy entry · unverified' : act.status}
+                        {['EXECUTED','UNDONE'].includes(act.status) ? 'Legacy entry · unverified' :
+                          act.status === 'APPROVED' ? 'Approved · execution disabled' :
+                          act.status === 'PROPOSED' ? 'Proposal · awaiting review' : act.status}
                       </span>
                       {act.vpcEnforced ? (
                         <span className="text-[11px] text-emerald-700 dark:text-emerald-300">

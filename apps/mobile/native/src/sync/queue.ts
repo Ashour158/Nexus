@@ -68,12 +68,12 @@ export async function openQueue(
 
   async function remember(scope: Scope, entries: BookEntry[], kind: BookKind = 'contact') {
     if (kind !== 'contact') {
-      const slim = JSON.stringify(entries.slice(0, 100), ['id', 'name', 'version', 'stageId', 'expectedCloseDate', 'pipelineId', 'stages']);
+      const slim = JSON.stringify(entries.slice(0, 500), ['id', 'name', 'version', 'stageId', 'expectedCloseDate', 'pipelineId', 'stages']);
       await db.runAsync('INSERT OR REPLACE INTO assigned_records (tenantId,userId,kind,expires,entries) VALUES (?,?,?,?,?)',
         ...principal(scope), kind, now() + BOOK_TTL, slim);
       return;
     }
-    const slim = entries.slice(0, 12).map(({ id, name, version }) => ({ id, name, version }));
+    const slim = entries.slice(0, 500).map(({ id, name, version }) => ({ id, name, version }));
     await db.runAsync('INSERT OR REPLACE INTO assigned_contacts (tenantId,userId,expires,entries) VALUES (?,?,?,?)',
       ...principal(scope), now() + BOOK_TTL, JSON.stringify(slim));
   }

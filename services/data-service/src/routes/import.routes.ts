@@ -103,7 +103,11 @@ export async function registerImportRoutes(
       const { user } = request as FastifyRequest & { user: { tenantId: string; sub: string } };
       try {
         const result = await previewCrm({ module, tenantId: user.tenantId, createdBy: user.sub },
-          request.headers.authorization, Buffer.from(body.csvBase64, 'base64'), body.fieldMap ?? {});
+          request.headers.authorization, Buffer.from(body.csvBase64, 'base64'), body.fieldMap ?? {},
+          async (family, keyHashes) => (await prisma.crmImportIdentity.findMany({
+            where: { tenantId: user.tenantId, module: family, keyHash: { in: keyHashes } },
+            select: { keyHash: true },
+          })).map(row => row.keyHash));
         return { success: true, data: result };
       } catch (err) {
         return reply.code(422).send({ success: false, error: {

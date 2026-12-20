@@ -43,6 +43,11 @@ export async function registerOutboxRoutes(
 ): Promise<void> {
   await app.register(
     async (r) => {
+      r.post('/outbox/:id/retry', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
+        const { id } = z.object({ id: z.string().min(1).max(150) }).parse(request.params);
+        const result = await outbox.retryHeld((request.user as JwtPayload).tenantId, id);
+        return reply.code(result.count ? 202 : 409).send({ success: !!result.count });
+      });
       r.post('/outbox/campaign/:id/retry', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
         const { id } = z.object({ id: z.string().regex(/^campaign-[a-f0-9]{64}$/) }).parse(request.params);
         const result = await outbox.retryHeld((request.user as JwtPayload).tenantId, id);

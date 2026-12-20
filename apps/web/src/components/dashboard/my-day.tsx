@@ -91,7 +91,7 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
   // Development sessions can have a non-CUID identity. Never pass it to
   // the CUID-only owner filter. Still enforce the exact owner below.
   const ownerId = process.env.NODE_ENV === 'development' && userId.includes('@') ? undefined : userId;
-  const tasks = useActivities({ ownerId, type: 'TASK', limit: 100 });
+  const tasks = useActivities({ ownerId, type: 'TASK', limit: 100 }, { allPages: true });
   const updateTask = useUpdateActivity();
   const complete = useCompleteActivity();
   const updateDeal = useUpdateDeal();
@@ -218,8 +218,9 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
           {error && <p role="alert" className="px-4 pt-2 text-error">{error}</p>}
           {agenda.map(group => (
             <div key={group.name}>
-              <h3 className="agendaHeading">{group.name} · {group.items.length}</h3>
-              {group.error && <p className="px-4 py-2 text-xs text-error">Could not load all items.</p>}
+              <h3 className="agendaHeading">{group.name} · {group.items.length}
+                {!!group.refreshed && <small className="ml-2 font-normal">Updated {new Date(group.refreshed).toLocaleTimeString()}</small>}</h3>
+              {group.error && <p className="px-4 py-2 text-xs text-error">Could not load all items. <button className="underline" onClick={group.retry}>Retry</button></p>}
               {!group.items.length && !group.error && <p className="px-4 py-2 text-xs text-on-surface-variant">
                 {group.loading ? 'Loading…' : group.empty}
               </p>}

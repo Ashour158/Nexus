@@ -1,3 +1,4 @@
+import { postLockedCredit } from './invoice-credits.js';
 import { checkDocumentCurrency } from '../lib/settlement-engine.js';
 import { Decimal } from 'decimal.js';
 import type { PaginatedResult } from '@nexus/shared-types';
@@ -128,12 +129,12 @@ interface CurrencyBalance {
 export function summarizeInvoices(groups: Array<{
   currency: string;
   status: string;
-  _sum: { withholdingAmount: { toString(): string } | null; pendingChequeAmount: { toString(): string } | null; total: { toString(): string } | null; paidAmount: { toString(): string } | null };
+  _sum: { creditedAmount?: { toString(): string } | null; withholdingAmount: { toString(): string } | null; pendingChequeAmount: { toString(): string } | null; total: { toString(): string } | null; paidAmount: { toString(): string } | null };
 }>): CurrencyBalance[] {
   const balances = new Map<string, CurrencyBalance>();
   for (const { currency, status, _sum } of groups) {
     const balance = balances.get(currency) ?? { currency, outstanding: '0.00', collected: '0.00' };
-    const net = new Decimal(_sum.total?.toString() ?? '0').minus(_sum.withholdingAmount?.toString() ?? 0);
+    const net = new Decimal(_sum.total?.toString() ?? '0').minus(_sum.withholdingAmount?.toString() ?? 0).minus(_sum.creditedAmount?.toString() ?? 0);
     const paid = status === 'PAID' && _sum.paidAmount === null ? net : new Decimal(_sum.paidAmount?.toString() ?? '0');
     if (status !== 'DRAFT') {
       balance.collected = paid.plus(balance.collected).toFixed(2);
@@ -174,6 +175,7 @@ export function createInvoicesService(
   }
 
   async function ensureVoidable(tx: Prisma.TransactionClient, invoice: Invoice) {
+    if (invoice.creditedAmount?.gt(0)) throw new BusinessRuleError('Reverse outstanding credits before voiding.');
     if (invoice.submissionState || invoice.clearedAt) throw new BusinessRuleError('Reconcile the tax submission before correcting this invoice.');
     if (invoice.status === 'PAID') throw new BusinessRuleError('Cannot void a paid invoice');
     assertTransition('invoice', invoice.status, 'VOID');
@@ -229,6 +231,10 @@ export function createInvoicesService(
   const inflightInvoiceByOrder = new Map<string, Promise<Invoice>>();
 
   return {
+    postCredit(tenantId: string, id: string, actor: string, command: Parameters<typeof postLockedCredit>[4]) {
+      return withInvoice(tenantId, id, (tx, invoice) => postLockedCredit(tx, outbox, invoice, actor, command));
+    },
+
     async listInvoices(
       tenantId: string,
       filters: InvoiceListFilters,
@@ -246,12 +252,12 @@ export function createInvoicesService(
         prisma.invoice.groupBy({
           by: ['currency', 'status'],
           where: { ...where, NOT: { status: 'PAID', paidAmount: null } },
-          _sum: { total: true, paidAmount: true, pendingChequeAmount: true, withholdingAmount: true },
+          _sum: { creditedAmount: true, total: true, paidAmount: true, pendingChequeAmount: true, withholdingAmount: true },
         }),
         prisma.invoice.groupBy({
           by: ['currency', 'status'],
           where: { AND: [where, { status: 'PAID', paidAmount: null }] },
-          _sum: { total: true, paidAmount: true, pendingChequeAmount: true, withholdingAmount: true },
+          _sum: { creditedAmount: true, total: true, paidAmount: true, pendingChequeAmount: true, withholdingAmount: true },
         }),
       ]);
       return { ...toPaginatedResult(rows.map(row => ({ ...row, ...balances(row), withholdingAmount: row.withholdingAmount, pendingChequeAmount: row.pendingChequeAmount })), total, pagination.page, pagination.limit), balances: summarizeInvoices([...groups, ...legacyPaid]) };

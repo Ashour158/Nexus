@@ -90,6 +90,7 @@ export async function startTriggerConsumer(
     if (!payload) return;
     const active = await prisma.workflowTemplate.findMany({
       where: { tenantId: event.tenantId, trigger: event.type, isActive: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: { id: true, triggerConditions: true },
     });
     for (const wf of active) {
@@ -137,6 +138,8 @@ export async function startTriggerConsumer(
   onWithTenant(consumer, 'invoice.overdue', onEvent);
   onWithTenant(consumer, 'invoice.cleared', onEvent);
   onWithTenant(consumer, 'invoice.voided', onEvent);
+  onWithTenant(consumer, 'invoice.credited', onEvent);
+  onWithTenant(consumer, 'invoice.credit.reversed', onEvent);
   onWithTenant(consumer, 'ticket.created', onEvent);
   onWithTenant(consumer, 'ticket.closed', onEvent);
   onWithTenant(consumer, 'quote.created', onEvent);

@@ -7,6 +7,8 @@ import { createExportService } from '../services/export.service.js';
 
 const ParamsSchema = z.object({ module: z.string().min(1) });
 const BodySchema = z.object({
+  recordIds: z.array(z.string().min(1).max(150)).min(1).max(5000).optional(),
+  workbook: z.boolean().optional(),
   format: z.enum(['csv', 'json']).default('csv'),
   filters: z.record(z.string(), z.unknown()).optional(),
   columns: z.array(z.string()).optional(),
@@ -45,10 +47,14 @@ export async function registerExportRoutes(app: FastifyInstance, prisma: DataPri
       body.columns,
       body.format,
       request.headers.authorization,
-      user
+      user,
+      body.recordIds
     );
-    await receipt(user, request.id, module, file, body.filters?.moduleId);
-    reply.header('Cache-Control', 'private, no-store')
+    if (body.workbook && (file.format !== 'json' || file.rowCount > 5000)) {
+      return reply.code(422).send({ error: 'Excel requires a JSON selection of at most 5,000 records.' });
+    }
+    await receipt(user, request.id, module, body.workbook ? { ...file, format: 'xlsx' } : file, body.filters?.moduleId);
+    reply.header('X-Export-Rows', String(file.rowCount)).header('Cache-Control', 'private, no-store')
       .header('Content-Type', file.contentType)
       .header('Content-Disposition', `attachment; filename="${module}-export.${file.format}"`);
     return reply.send(file.payload);

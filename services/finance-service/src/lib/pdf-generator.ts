@@ -46,6 +46,7 @@ export function buildInvoiceHTML(invoice: {
   dueDate: string;
   currency: string;
   status?: string;
+  creditedAmount?: number | string;
   withholdingAmount?: number | string;
   pendingChequeAmount?: number | string;
   paidAmount?: number | string;
@@ -70,7 +71,7 @@ export function buildInvoiceHTML(invoice: {
   latePaymentPenalty?: string;
 }): string {
   const escape = (value: unknown) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const net = new Decimal(invoice.grandTotal).minus(invoice.withholdingAmount ?? 0);
+  const net = new Decimal(invoice.grandTotal).minus(invoice.withholdingAmount ?? 0).minus(invoice.creditedAmount ?? 0);
   const paid = invoice.paidAmount ?? (invoice.status === 'PAID' ? net : 0);
   const pending = invoice.pendingChequeAmount ?? 0;
   const balance = invoice.status === 'VOID' || invoice.status === 'PAID' ? 0 : Decimal.max(0, net.minus(paid).minus(pending));
@@ -206,6 +207,7 @@ export function buildInvoiceHTML(invoice: {
       ${taxRows}
       <tr class="tax-row"><td>Total Tax</td><td class="num">${escape(invoice.currency)} ${fmt(invoice.totalTax)}</td></tr>
       <tr><td>Invoice total</td><td class="num">${escape(invoice.currency)} ${fmt(invoice.grandTotal)}</td></tr>
+      <tr><td>Credits</td><td class="num">− ${escape(invoice.currency)} ${fmt(invoice.creditedAmount ?? 0)}</td></tr>
       <tr><td>Withholding tax</td><td class="num">− ${escape(invoice.currency)} ${fmt(invoice.withholdingAmount ?? 0)}</td></tr>
       <tr><td>Net payable</td><td class="num">${escape(invoice.currency)} ${fmt(net)}</td></tr>
       <tr><td>Deposited cheques (pending clearance)</td><td class="num">${escape(invoice.currency)} ${fmt(pending)}</td></tr>

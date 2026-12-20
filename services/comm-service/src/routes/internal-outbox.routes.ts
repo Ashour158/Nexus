@@ -3,15 +3,19 @@ import { z } from 'zod';
 import { runInTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 import type { createOutboxService } from '../services/outbox.service.js';
 
+const cadence = z.object({
+  executionId: z.string().cuid(), entityType: z.enum(['CONTACT', 'LEAD']), entityId: z.string().min(1),
+}).optional();
+
 const BroadcastBody = z.object({
-  tenantId: z.string().min(1),
+  tenantId: z.string().min(1), cadence,
   recipients: z.array(z.string().email()).min(1),
   subject: z.string().min(1),
   htmlBody: z.string().min(1),
 });
 
 const SmsBroadcastBody = z.object({
-  tenantId: z.string().min(1),
+  tenantId: z.string().min(1), cadence,
   recipients: z.array(z.string().min(1)).min(1),
   body: z.string().min(1),
 });
@@ -35,10 +39,12 @@ export async function registerInternalOutboxRoutes(
         // refuses a query with none - which is what these two routes did to every
         // cadence email and SMS step since the client changed: a 500, on a route
         // that was answering 401 correctly.
+        if ((request.headers['x-tenant-id'] && request.headers['x-tenant-id'] !== body.tenantId)
+          || (body.cadence && body.recipients.length !== 1)) return reply.code(400).send({ success: false });
         await runInTenantScope({ tenantId: body.tenantId }, async () => {
           for (const to of body.recipients) {
             await outbox.queueEmail(body.tenantId, {
-              to,
+              to, ...body.cadence,
               subject: body.subject,
               htmlBody: body.htmlBody,
             });
@@ -58,9 +64,11 @@ export async function registerInternalOutboxRoutes(
           return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: request.id } });
         }
         const b = SmsBroadcastBody.parse(request.body);
+        if ((request.headers['x-tenant-id'] && request.headers['x-tenant-id'] !== b.tenantId)
+          || (b.cadence && b.recipients.length !== 1)) return reply.code(400).send({ success: false });
         await runInTenantScope({ tenantId: b.tenantId }, async () => {
           for (const to of b.recipients) {
-            await outbox.queueSms(b.tenantId, { to, body: b.body });
+            await outbox.queueSms(b.tenantId, { to, body: b.body, ...b.cadence });
           }
         });
         return reply.send({ success: true, data: { queued: b.recipients.length } });

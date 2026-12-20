@@ -11,7 +11,7 @@ export async function registerCrmReportsRoutes(app: FastifyInstance, prisma: Crm
       r.post('/reports/query', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
         const body = z.object({ querySpec: ReportQuerySpecSchema, params: z.record(z.string(), z.unknown()).optional() }).parse(request.body);
-        const result = await runReportQuery(prisma, jwt.tenantId, body.querySpec);
+        const result = await runReportQuery(prisma, jwt.tenantId, body.querySpec, [{ sub: jwt.sub, roles: jwt.roles ?? [], permissions: jwt.permissions ?? [] }]);
         return reply.send({ success: true, data: result });
       });
     },

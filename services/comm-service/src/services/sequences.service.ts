@@ -1,3 +1,4 @@
+import { outreachAllowed } from './outbox.service.js';
 import { buildEmailThreadHeaders } from '../lib/thread-headers.js';
 import { BusinessRuleError, NotFoundError } from '@nexus/service-utils';
 import type { Prisma } from '../../../../node_modules/.prisma/comm-client/index.js';
@@ -179,6 +180,14 @@ export function createSequencesService(
           entityType: en.contactId ? 'contact' : null,
           entityId: en.contactId ?? null,
         });
+        const allowed = await outreachAllowed(tenantId, 'CONTACT', en.contactId, 'EMAIL', emailTo).catch(() => null);
+        if (allowed !== true) {
+          await prisma.sequenceEnrollment.updateMany({
+            where: { tenantId, id: en.id, status: 'ACTIVE' },
+            data: allowed === false ? { status: 'UNSUBSCRIBED', nextSendAt: null } : { nextSendAt: addDays(now, 1) },
+          });
+          continue;
+        }
         await smtp.send({
           to: emailTo,
           subject: rendered.subject,

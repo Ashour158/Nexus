@@ -98,7 +98,7 @@ async function checkCredit(tx: Tx, doc: CreditDocument, fallback: Awaited<Return
     where: { tenantId, accountId, status: { not: 'VOID' },
       ...(doc.entityType === 'INVOICE' && doc.entityId ? { id: { not: doc.entityId } } : {}) },
     select: { id: true, status: true, orderId: true, total: true, currency: true, paidAmount: true,
-      withholdingAmount: true, pendingChequeAmount: true, dueDate: true },
+      creditedAmount: true, withholdingAmount: true, pendingChequeAmount: true, dueDate: true },
   });
   const orders = await tx.salesOrder.findMany({
     where: { tenantId, accountId, status: { notIn: ['CANCELLED', 'CLOSED'] },

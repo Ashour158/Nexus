@@ -1,5 +1,6 @@
 import type { NexusProducer } from '@nexus/kafka';
 import type { DataPrisma } from '../prisma.js';
+import { reserveIdentity } from './import-identity.js';
 import { createCrmRow, initialStage } from './import-crm.js';
 import { parseCsv } from '../lib/csv.js';
 import { CRM_IMPORT_MODULES, applyTransform, getModuleConfig, validateRow } from '../lib/import-modules.js';
@@ -134,6 +135,8 @@ export function createImportService(prisma: DataPrisma, producer?: NexusProducer
                   }
                 }
 
+                const identity = crm ? mapped.externalId : undefined;
+                if (identity !== undefined) delete mapped.externalId;
                 const result = validateRow(config, mapped);
                 if (!result.ok) {
                   failed += 1;
@@ -144,7 +147,8 @@ export function createImportService(prisma: DataPrisma, producer?: NexusProducer
                 }
 
                 if (crm) {
-                  await createCrmRow(job, result.value, authorization, seen, defaultStage);
+                  await createCrmRow(job, result.value, authorization, seen, defaultStage,
+                    identity === undefined ? undefined : () => reserveIdentity(prisma, job, identity));
                 } else if (producer) {
                   await producer
                     .publish(config.topic, {

@@ -102,14 +102,14 @@ export async function registerPortalSelfServiceRoutes(
     const user = (request as unknown as { user: { tenantId: string; sub: string } }).user;
     const body = z
       .object({
-        portalUserId: z.string().nullable().optional(),
-        accountId: z.string().nullable().optional(),
+        portalUserId: z.string().min(1).nullable().optional(),
+        accountId: z.string().min(1).nullable().optional(),
         recordType: z.enum(['case', 'quote', 'invoice', 'document']),
         recordId: z.string().min(1),
         permission: z.enum(['VIEW', 'COMMENT']).default('VIEW'),
       })
-      .refine((b) => Boolean(b.portalUserId) || Boolean(b.accountId), {
-        message: 'Either portalUserId or accountId must be provided',
+      .refine((b) => Boolean(b.portalUserId) !== Boolean(b.accountId), {
+        message: 'Provide exactly one of portalUserId and accountId',
       })
       .parse(request.body);
     return reply.code(201).send({ success: true, data: await selfService.grantShare(user.tenantId, user.sub, body) });

@@ -13,3 +13,12 @@ it('requests only assigned open deals and filters foreign owners, closed deals a
   expect(rows).toHaveLength(1);
   expect(rows[0].stages).toEqual([{ id: 's', name: 'Review' }]);
 });
+
+it.each(['contact', 'account', 'deal'] as const)('refreshes assigned %s across pages', async kind => {
+  const records = Array.from({ length: 101 }, (_, i) => ({ id: String(i), ownerId: 'rep', status: 'OPEN' }));
+  const get = async (path: string) => path.endsWith('pipelines') ? { data: [] } :
+    { success: true, data: { total: 101, data: path.includes('page=2') ? records.slice(100) : records.slice(0, 100) } };
+  const rows = await loadAssigned({ get } as unknown as ApiClient, { tenantId: 'a', userId: 'rep' }, kind);
+  expect(rows).toHaveLength(101);
+  expect(rows[100].id).toBe('100');
+});

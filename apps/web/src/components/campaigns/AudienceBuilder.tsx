@@ -1,0 +1,142 @@
+'use client';
+
+import { useState } from 'react';
+import { RecordPicker } from '@/components/crm/record-picker';
+import { CRMCard } from '@/components/ui/crm';
+import { Button } from '@/components/ui/button';
+import { apiClients } from '@/lib/api-client';
+import { useAuthStore } from '@/stores/auth.store';
+import { useAddCampaignMembers, type CampaignMember, type MemberEntity, type MemberInput } from '@/hooks/use-campaigns';
+import { notify } from '@/lib/toast';
+
+type Person = {
+  id: string; email?: string | null; city?: string; country?: string; ownerId?: string; tags?: string[];
+  doNotContact?: boolean; doNotEmail?: boolean; gdprConsent?: boolean; isActive?: boolean; convertedAt?: string;
+};
+type Segment = { ownerId: string; location: string; product: string; consent: boolean; entityType: MemberEntity };
+const initial: Segment = { ownerId: '', location: '', product: '', consent: true, entityType: 'CONTACT' };
+const field = 'mt-1 w-full rounded-lg border border-outline-variant bg-surface px-3 py-2 text-sm';
+const normalized = (value?: string | null) => value?.trim().toLowerCase() || '';
+
+export function selectAudience(people: Person[], segment: Segment, existing: CampaignMember[], addresses: string[]) {
+  const members: MemberInput[] = [];
+  const seen = new Set(existing.map(m => normalized(m.email)));
+  const identities = new Set(existing.filter(m => m.entityType === segment.entityType).map(m => m.entityId));
+  const requested = new Set(addresses);
+  const counts = new Map<string, number>();
+  for (const person of people) {
+    const email = normalized(person.email);
+    counts.set(email, (counts.get(email) || 0) + 1);
+  }
+  let excluded = 0;
+  for (const person of people) {
+    const email = normalized(person.email);
+    if ((requested.size && !requested.has(email)) || (segment.ownerId && segment.ownerId !== person.ownerId)
+      || (segment.location && ![normalized(person.city), normalized(person.country)].includes(normalized(segment.location)))
+      || (segment.product && !person.tags?.map(normalized).includes(normalized(segment.product)))) continue;
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || counts.get(email) !== 1 || identities.has(person.id)
+      || person.doNotEmail || person.doNotContact || person.convertedAt || person.isActive === false ||
+      (segment.consent && person.gdprConsent !== true) || seen.has(email)) { excluded++; continue; }
+    members.push({ entityType: segment.entityType, entityId: person.id, email });
+    seen.add(email);
+  }
+  excluded += [...requested].filter(email => !counts.has(email)).length;
+  return { members, excluded };
+}
+
+export function AudienceBuilder({ campaignId, existing }: { campaignId: string; existing: CampaignMember[] }) {
+  const add = useAddCampaignMembers();
+  const tenant = useAuthStore(s => s.tenantId);
+  const user = useAuthStore(s => s.userId);
+  const key = 'campaign-segment:' + tenant + ':' + user;
+  const [segment, setSegment] = useState(initial);
+  const [entityId, setEntityId] = useState('');
+  const [emails, setEmails] = useState('');
+  const [preview, setPreview] = useState<ReturnType<typeof selectAudience>>();
+  const [loading, setLoading] = useState(false);
+  function edit(next: Partial<Segment>) {
+    setSegment({ ...segment, ...next });
+    setPreview(undefined);
+  }
+  const contact = segment.entityType === 'CONTACT';
+  async function review(single: boolean) {
+    setLoading(true);
+    setPreview(undefined);
+    try {
+      const path = contact ? '/contacts' : '/leads';
+      const people: Person[] = [];
+      if (single) people.push(await apiClients.crm.get<Person>(path + '/' + entityId));
+      else {
+        for (let page = 1; ; page++) {
+          const batch = await apiClients.crm.get<{ data: Person[]; totalPages: number }>(path,
+            { params: { page, limit: 100, ownerId: segment.ownerId || undefined } });
+          people.push(...batch.data);
+          if (page >= batch.totalPages || (!batch.totalPages && batch.data.length < 100)) break;
+        }
+      }
+      const selection = selectAudience(people, single ? { ...initial, entityType: segment.entityType, consent: segment.consent } : segment,
+        existing, single ? [] : emails.split(/[,\n]/).map(normalized).filter(Boolean));
+      const blocked = new Set<string>();
+      for (let i = 0; i < selection.members.length; i += 5000) {
+        const excluded = await apiClients.campaigns.post<string[]>('/campaigns/' + campaignId + '/members/exclusions',
+          { emails: selection.members.slice(i, i + 5000).map(m => m.email) });
+        excluded.forEach(email => blocked.add(email));
+      }
+      const members = selection.members.filter(m => !blocked.has(m.email));
+      setPreview({ members, excluded: selection.excluded + selection.members.length - members.length });
+    } catch { notify.error('Unable to verify this audience. Retry the preview.'); }
+    finally { setLoading(false); }
+  }
+  function restore() {
+    try {
+      const saved = localStorage.getItem(key);
+      if (!saved) { notify.error('No segment saved on this browser.'); return; }
+      edit(JSON.parse(saved));
+      setEntityId('');
+      setEmails('');
+    } catch { notify.error('Saved filters are unavailable.'); }
+  }
+  return <CRMCard title="Build audience">
+    <fieldset className="space-y-3 text-sm" disabled={loading || add.isPending}>
+      <label className="block">Record type
+        <select className={field} value={segment.entityType} onChange={e => {
+          edit({ entityType: e.target.value as MemberEntity }); setEntityId('');
+        }}><option value="CONTACT">Contacts</option><option value="LEAD">Leads</option></select>
+      </label>
+      <label className="flex gap-2"><input type="checkbox" checked={segment.consent} onChange={e => edit({ consent: e.target.checked })} />
+        Require recorded GDPR consent</label>
+      <RecordPicker key={segment.entityType} field={contact ? 'contactId' : 'leadId'} value={entityId}
+        onChange={id => { setEntityId(id); setPreview(undefined); }} />
+      <Button variant="secondary" disabled={!entityId} onClick={() => void review(true)}>Preview one member</Button>
+      <details><summary className="cursor-pointer font-semibold">Filter a segment or paste emails</summary>
+        <div className="mt-3 space-y-3">
+          <RecordPicker field="ownerId" value={segment.ownerId} onChange={ownerId => edit({ ownerId })} />
+          <label className="block">City or country<input className={field} value={segment.location} onChange={e => edit({ location: e.target.value })} /></label>
+          <label className="block">Product tag<input className={field} value={segment.product} onChange={e => edit({ product: e.target.value })} /></label>
+          <div className="flex gap-3">
+            <button type="button" className="text-primary" onClick={() => {
+              try { localStorage.setItem(key, JSON.stringify(segment)); notify.success('Filters saved on this browser'); }
+              catch { notify.error('Could not save filters'); }
+            }}>Save filters</button>
+            <button type="button" className="text-primary" onClick={restore}>Load saved filters</button>
+          </div>
+          <label className="block">Limit to email addresses (optional)
+            <textarea className={field} value={emails} onChange={e => { setEmails(e.target.value); setPreview(undefined); }} placeholder="One email address per line" />
+          </label>
+          <Button variant="secondary" onClick={() => void review(false)}>Preview matching records</Button>
+        </div>
+      </details>
+      {loading && <p role="status">Checking CRM records and exclusions…</p>}
+      {preview && <div className="space-y-2 border-t border-outline-variant pt-3" aria-live="polite">
+        <p>{preview.members.length} to add · {preview.excluded} excluded</p>
+        <p className="text-xs">Excludes opted-out, bounced, duplicate, missing and existing recipients. Delivery checks consent again.</p>
+        {preview.members.slice(0, 4).map(m => <p className="break-all" key={m.entityId}>{m.email}</p>)}
+        {preview.members.length > 5000 ? <p>Narrow the segment to 5,000 or fewer recipients.</p> :
+          <Button disabled={!preview.members.length} onClick={() => add.mutate(
+            { id: campaignId, members: preview.members, bulk: preview.members.length > 1 },
+            { onSuccess: () => { setPreview(undefined); setEntityId(''); setEmails(''); } }
+          )}>Add {preview.members.length} members</Button>}
+      </div>}
+    </fieldset>
+  </CRMCard>;
+}

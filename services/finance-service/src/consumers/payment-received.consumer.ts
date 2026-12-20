@@ -79,10 +79,20 @@ export async function handlePaymentReceived(
     return 'skipped-no-reference';
   }
 
+  checkDocumentCurrency(event.currency ?? 'USD');
+  const amount = new Decimal(event.amount ?? 0);
+  if (!amount.isFinite() || amount.lte(0) || amount.dp() > 2) throw new BusinessRuleError('Invalid received payment amount');
+  function verifyReplay(prior: { amount: { toString(): string }; currency: string; invoiceId: string | null }) {
+    if (!amount.eq(prior.amount.toString()) || (event.currency && event.currency !== prior.currency) ||
+        (prior.invoiceId && event.financeInvoiceId && event.financeInvoiceId !== prior.invoiceId)) {
+      throw new BusinessRuleError('Receipt reference conflicts with a prior posting');
+    }
+  }
   const existing = await prisma.payment.findFirst({
     where: { tenantId, gatewayRef },
-    select: { id: true, invoiceId: true },
+    select: { id: true, invoiceId: true, currency: true, amount: true },
   });
+  if (existing) verifyReplay(existing);
   // Already attached: a redelivery must not attach again or move the invoice's
   // status backwards. This is the third-delivery case, and it is a no-op on purpose.
   if (existing?.invoiceId) return 'duplicate';
@@ -95,8 +105,6 @@ export async function handlePaymentReceived(
     throw new BusinessRuleError('Invalid ERP settlement details');
   }
   const method = erp ? (event.method === 'CHEQUE' ? 'CHECK' : 'BANK_TRANSFER') : 'CREDIT_CARD';
-  const amount = new Decimal(event.amount ?? 0);
-  if (!amount.isFinite() || amount.lte(0) || amount.dp() > 2) throw new BusinessRuleError('Invalid received payment amount');
   const invoice = await resolveInvoice(prisma, tenantId, event);
   if (!invoice && !existing) {
     await prisma.payment.create({
@@ -122,6 +130,7 @@ export async function handlePaymentReceived(
   return prisma.$transaction(async (tx) => {
     const locked = await lockInvoice(tx, tenantId, invoice.id);
     const current = await tx.payment.findFirst({ where: { tenantId, gatewayRef } });
+    if (current) verifyReplay(current);
     if (current?.invoiceId) return 'duplicate';
     if (current && (!current.amount.eq(amount.toString()) || current.currency !== locked.currency)) {
       throw new BusinessRuleError('Payment differs from the unapplied receipt');

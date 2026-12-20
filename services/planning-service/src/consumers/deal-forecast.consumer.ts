@@ -19,11 +19,7 @@ interface LoggerLike {
  * lifecycle events (`deal.created` / `deal.updated` / `deal.stage_changed` /
  * `deal.won` / `deal.lost`).
  *
- * Fully fail-open: every handler is wrapped in try/catch and only warns, so a
- * malformed event or a transient DB blip never crashes the consumer loop. The
- * whole start-up is designed to be wrapped in try/catch by the caller: if Kafka
- * is unavailable the service must still boot and serve HTTP traffic.
- *
+ * Failed ledger writes must reach the consumer retry policy.
  * Idempotency is provided both by the shared NexusConsumer idempotency store
  * and, structurally, by the roll-up service (derived-state upsert + recompute).
  */
@@ -56,7 +52,8 @@ export async function startDealForecastConsumer(
       if (!normalized) return; // missing tenantId / dealId / ownerId — skip silently
       await rollup.apply(normalized);
     } catch (err) {
-      log.warn('planning deal-forecast consumer handler error (suppressed)', err);
+      log.warn('planning deal-forecast failed, returning to consumer retry policy', err);
+      throw err;
     }
   };
 

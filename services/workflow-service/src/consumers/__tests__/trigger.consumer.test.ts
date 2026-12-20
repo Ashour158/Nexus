@@ -58,6 +58,7 @@ vi.mock('@nexus/kafka', () => ({
     DEALS: 'nexus.crm.deals',
     LEADS: 'nexus.crm.leads',
     ACTIVITIES: 'nexus.crm.activities',
+    INVOICES: 'nexus.finance.invoices',
     QUOTES: 'nexus.finance.quotes',
     CONTACTS: 'nexus.crm.contacts',
     ACCOUNTS: 'nexus.crm.accounts',
@@ -253,6 +254,18 @@ describe('trigger consumer idempotency (defect 1)', () => {
     vi.spyOn(usageGuard, 'check').mockResolvedValue({ allowed: true, limit: 5, used: 1, replay: false, warning: false });
     state = createState();
     kafka.FakeNexusConsumer.instances.length = 0;
+  });
+
+  it('runs each invoice correction and reversal exactly once', async () => {
+    const { consumer } = await start(state);
+    for (const type of ['invoice.credited', 'invoice.credit.reversed']) {
+      expect(consumer.handlers.get(type)).toHaveLength(1);
+      state.templates = [template({ trigger: type })];
+      const event = { type, tenantId: TENANT, eventId: type + '-1', payload: { invoiceId: 'invoice-1' } };
+      await consumer.deliver(event);
+      await consumer.deliver(event);
+    }
+    expect(state.executions.map(e => e.triggerEventId)).toEqual(['invoice.credited-1', 'invoice.credit.reversed-1']);
   });
 
   it('starts exactly one execution when the same event is delivered twice', async () => {

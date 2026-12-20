@@ -46,7 +46,9 @@ export async function cacheAssigned(scope: Scope, api: ApiClient, current: () =>
   // Independent refreshes preserve the last working book when one service is unavailable.
   return Promise.allSettled((['contact', 'account', 'deal'] as const).map(async kind => {
     const rows = await loadAssigned(api, scope, kind);
-    if (current()) await (await queue()).remember(scope, rows, kind);
+    const store = await queue();
+    if (current()) await store.remember(scope, rows, kind);
+    return kind + 's ' + rows.length + (rows.length === 500 ? ' (limit reached)' : '');
   }));
 }
 

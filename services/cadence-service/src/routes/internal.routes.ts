@@ -3,16 +3,9 @@ import { z } from 'zod';
 import type { createEnrollmentsService } from '../services/enrollments.service.js';
 import { runInTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 
-const ReplySignalBody = z
-  .object({
-    tenantId: z.string().min(1),
-    contactId: z.string().min(1).optional(),
-    leadId: z.string().min(1).optional(),
-    objectId: z.string().min(1).optional(),
-  })
-  .refine((b) => Boolean(b.contactId ?? b.leadId ?? b.objectId), {
-    message: 'one of contactId, leadId or objectId is required',
-  });
+import { replySignal } from '../services/signals.js';
+
+const ReplySignalBody = replySignal.extend({ tenantId: z.string().min(1) });
 
 const AutoEnrollBody = z.object({
   tenantId: z.string().min(1),
@@ -24,21 +17,19 @@ const AutoEnrollBody = z.object({
   }),
 });
 
-/**
- * Internal, service-token-guarded routes.
- *
- * `POST /api/v1/internal/cadence/reply-signal` lets comm-service / email-sync
- * notify cadence-service that a prospect replied. Matching ACTIVE enrollments
- * whose cadence template has exitOnReply=true are exited. Fully guarded: the
- * exit logic never throws, so a DB hiccup returns an ok-with-zero response
- * rather than a 500.
- */
 export async function registerInternalRoutes(
   app: FastifyInstance,
   enrollments: ReturnType<typeof createEnrollmentsService>
 ): Promise<void> {
   await app.register(
     async (r) => {
+      r.get('/internal/cadence/executions/:id/eligible', async (request, reply) => {
+        if (!verifyInternalServiceToken(request.headers['x-service-token'])) return reply.code(401).send();
+        const tenantId = z.string().min(1).parse(request.headers['x-tenant-id']);
+        const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
+        const data = await runInTenantScope({ tenantId }, () => enrollments.eligible(tenantId, id));
+        return reply.send({ success: true, data });
+      });
       r.post('/internal/cadence/reply-signal', async (request, reply) => {
         if (!verifyInternalServiceToken(request.headers['x-service-token'])) {
           return reply
@@ -46,9 +37,11 @@ export async function registerInternalRoutes(
             .send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: request.id } });
         }
         const body = ReplySignalBody.parse(request.body);
-        const objectId = body.contactId ?? body.leadId ?? body.objectId!;
+        if (request.headers['x-tenant-id'] && request.headers['x-tenant-id'] !== body.tenantId) {
+          return reply.code(403).send({ success: false, error: 'Tenant mismatch' });
+        }
         const exited = await runInTenantScope({ tenantId: body.tenantId }, () =>
-          enrollments.exitEnrollmentsForObject(body.tenantId, objectId, 'exitOnReply', 'replied')
+          enrollments.exitOnReply(body.tenantId, body)
         );
         return reply.send({ success: true, data: { exited } });
       });

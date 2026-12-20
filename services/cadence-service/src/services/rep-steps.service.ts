@@ -1,9 +1,10 @@
+import { startEnrollment } from './start-enrollment.js';
 import type { CadencePrisma } from '../prisma.js';
 import type { CadenceStep } from '../../../../node_modules/.prisma/cadence-client/index.js';
 import { stepDelayMs } from './enrollments.service.js';
 
 type Owner = { tenantId: string; ownerId: string };
-type Enrollment = { cadenceId: string; objectId: string; objectType: 'CONTACT' | 'LEAD'; startStep: number };
+type Enrollment = { cadenceId: string; objectId: string; objectType: 'CONTACT' | 'LEAD'; startStep: number; restartFrom?: string };
 
 // Positions in existing templates can start at zero or have gaps. The UI
 // selects an ordinal. Waits add time without requiring a disposition.
@@ -46,15 +47,13 @@ export function createRepStepsService(prisma: CadencePrisma) {
       if (!cadence || new Set(cadence.steps.map(s => s.position)).size !== cadence.steps.length) return null;
       const first = nextAction(cadence.steps, startStep - 1, new Date());
       if (!first) return null;
-      return prisma.cadenceEnrollment.create({
-        data: { ...owner, cadenceId, objectId, objectType, currentStep: first.stepPosition, executions: { create: first } },
-        select: { id: true },
-      });
+      return startEnrollment(prisma, { ...owner, cadenceId, objectId, objectType }, first, input.restartFrom);
     },
 
-    async list(owner: Owner) {
+    async list(owner: Owner, page = 1) {
       const rows = await prisma.stepExecution.findMany({
-        where: due(owner, new Date()), orderBy: [{ scheduledAt: 'asc' }, { id: 'asc' }], take: 100,
+        where: due(owner, new Date()), orderBy: [{ scheduledAt: 'asc' }, { id: 'asc' }],
+        skip: (page - 1) * 100, take: 100,
         include: { enrollment: { include: { cadence: template } } },
       });
       return rows.map(({ id, scheduledAt, stepPosition, stepType, enrollment }) => {
@@ -88,7 +87,8 @@ export function createRepStepsService(prisma: CadencePrisma) {
         });
         if (!change.count) return false;
         await tx.stepExecution.update({ where: { id }, data: {
-          status: disposition === 'Skipped' ? 'SKIPPED' : 'EXECUTED', result: disposition, executedAt: now,
+          status: disposition === 'Skipped' ? 'SKIPPED' : 'EXECUTED', executedAt: now,
+          ...(disposition === 'Sent' && row.result?.startsWith('mailbox:') ? {} : { result: disposition }),
         } });
         if (next) await tx.stepExecution.create({ data: { ...next, enrollmentId: enrollment.id } });
         return true;

@@ -1,8 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission, NotFoundError, ValidationError } from '@nexus/service-utils';
-import { NexusProducer, TOPICS } from '@nexus/kafka';
+import { BusinessRuleError, PERMISSIONS, requirePermission, NotFoundError, ValidationError } from '@nexus/service-utils';
+import { cancelSubscription } from '../lib/subscription.poller.js';
+import { billingCurrencies } from '../lib/billing-math.js';
+import type { NexusProducer } from '@nexus/kafka';
 import type { BillingPrisma } from '../prisma.js';
 
 const IdParamSchema = z.object({ id: z.string().cuid() });
@@ -32,7 +34,7 @@ const UpdateSubscriptionSchema = z.object({
 export async function registerSubscriptionsRoutes(
   app: FastifyInstance,
   prisma: BillingPrisma,
-  producer: NexusProducer
+  _producer: NexusProducer
 ): Promise<void> {
   await app.register(
     async (r) => {
@@ -61,6 +63,14 @@ export async function registerSubscriptionsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          const plan = await prisma.plan.findFirst({ where: {
+            tenantId: jwt.tenantId, id: parsed.data.planId, deletedAt: null, isActive: true,
+          } });
+          if (!plan || !(billingCurrencies as readonly string[]).includes(plan.currency) ||
+              parsed.data.stripeSubId || parsed.data.metadata.financeSubscriptionId !== undefined ||
+              new Date(parsed.data.currentPeriodStart) >= new Date(parsed.data.currentPeriodEnd)) {
+            throw new BusinessRuleError('Choose an active supported plan and valid dates. Provider and finance links are managed by their issuers.');
+          }
           const sub = await prisma.subscription.create({
             data: {
               ...parsed.data,
@@ -108,8 +118,13 @@ export async function registerSubscriptionsRoutes(
             where: { id, tenantId: jwt.tenantId, deletedAt: null },
           });
           if (!existing) throw new NotFoundError('Subscription not found');
+          if (existing.stripeSubId || ['EXPIRED','CANCELLED'].includes(existing.status) ||
+              parsed.data.status === 'CANCELLED' || parsed.data.metadata?.financeSubscriptionId !== undefined ||
+              (existing.metadata as { financeSubscriptionId?: string } | null)?.financeSubscriptionId) {
+            throw new BusinessRuleError('Use the issuing subscription system for changes and the cancellation command to cancel.');
+          }
           const sub = await prisma.subscription.update({
-            where: { id },
+            where: { id, tenantId: jwt.tenantId, updatedAt: existing.updatedAt },
             data: {
               ...parsed.data,
               // Tightened client type: a Zod record is not Prisma's InputJsonValue.
@@ -137,42 +152,28 @@ export async function registerSubscriptionsRoutes(
           const body = z
             .object({ atPeriodEnd: z.boolean().default(false) })
             .safeParse(request.body ?? {});
-          const atPeriodEnd = body.success ? body.data.atPeriodEnd : false;
+          if (!body.success) throw new ValidationError('Invalid cancellation request', body.error.flatten());
+          const { atPeriodEnd } = body.data;
           const jwt = request.user as JwtPayload;
           const existing = await prisma.subscription.findFirst({
             where: { id, tenantId: jwt.tenantId, deletedAt: null },
           });
           if (!existing) throw new NotFoundError('Subscription not found');
 
+          if (existing.stripeSubId) throw new BusinessRuleError('Cancel at the payment provider and wait for confirmation.');
+          if (existing.status === 'CANCELLED') return reply.send({ success: true, data: existing });
           // Scheduled cancellation: flag it and let the poller flip status when
           // the current period ends (keeps entitlements until then).
           if (atPeriodEnd) {
             const sub = await prisma.subscription.update({
-              where: { id },
+              where: { id, tenantId: jwt.tenantId, updatedAt: existing.updatedAt },
               data: { cancelAtPeriodEnd: true, autoRenew: false },
             });
             return reply.send({ success: true, data: sub });
           }
 
-          const sub = await prisma.subscription.update({
-            where: { id },
-            data: {
-              status: 'CANCELLED',
-              cancelledAt: new Date(),
-              cancelAtPeriodEnd: false,
-              autoRenew: false,
-            },
-          });
-          try {
-            await producer.publish(TOPICS.PAYMENTS, {
-              type: 'subscription.cancelled',
-              tenantId: jwt.tenantId,
-              subscriptionId: id,
-              payload: { subscriptionId: id, reason: 'manual' },
-            });
-          } catch (err) {
-            app.log.warn({ err }, 'Failed to publish subscription.cancelled event');
-          }
+          await cancelSubscription(prisma, jwt.tenantId, id, 'manual', new Date());
+          const sub = await prisma.subscription.findFirstOrThrow({ where: { tenantId: jwt.tenantId, id } });
           return reply.send({ success: true, data: sub });
         }
       );

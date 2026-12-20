@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
+import { PERMISSIONS, requirePermission, requireAnyPermission, checkPermission } from '@nexus/service-utils';
 import type { AuthPrisma } from '../prisma.js';
 
 const MAX_ORG_CHART_NODES = 5000;
@@ -183,9 +183,14 @@ export async function registerOrgRoutes(
       // GET /api/v1/org-chart — reporting tree for the tenant.
       r.get(
         '/org-chart',
-        { preHandler: requirePermission(PERMISSIONS.USERS.READ) },
+        { preHandler: requireAnyPermission([PERMISSIONS.USERS.READ, PERMISSIONS.REPORTS.READ + ':team']) },
         async (req, reply) => {
           const jwt = req.user as JwtPayload;
+          const permissions = jwt.permissions ?? [];
+          const full = checkPermission(permissions, 'users:read:all');
+          if (!full && (!checkPermission(permissions, 'reports:read:team') || !checkPermission(permissions, 'deals:read:team'))) {
+            return reply.code(403).send({ success: false });
+          }
 
           const users: Array<{
             id: string;
@@ -262,18 +267,20 @@ export async function registerOrgRoutes(
             }
             for (const n of nodes) capDepth(n.directReports, depth + 1);
           };
-          capDepth(roots, 0);
+          const self = nodeById.get(jwt.sub);
+          const visible = full ? roots : self ? [self] : [];
+          capDepth(visible, 0);
 
           const sortByName = (nodes: OrgNode[]): void => {
             nodes.sort((a, b) => a.name.localeCompare(b.name));
             for (const n of nodes) sortByName(n.directReports);
           };
-          sortByName(roots);
+          sortByName(visible);
 
           return reply.send({
             success: true,
-            data: roots,
-            meta: { totalNodes: users.length, truncated: users.length >= MAX_ORG_CHART_NODES },
+            data: visible,
+            meta: { ...(full && { totalNodes: users.length }), truncated: users.length >= MAX_ORG_CHART_NODES },
           });
         }
       );

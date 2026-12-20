@@ -103,13 +103,14 @@ export function createPortalSelfServiceService(prisma: PortalPrisma, producer?: 
     },
 
     async revokeShare(tenantId: string, id: string) {
-      return shares.deleteMany({ where: { tenantId, id } });
+      return shares.updateMany({ where: { tenantId, id, revokedAt: null }, data: { revokedAt: new Date() } });
     },
 
     async listShares(tenantId: string, filter: { portalUserId?: string; accountId?: string; recordType?: string } = {}) {
       return shares.findMany({
         where: {
           tenantId,
+          revokedAt: null,
           ...(filter.portalUserId ? { portalUserId: filter.portalUserId } : {}),
           ...(filter.accountId ? { accountId: filter.accountId } : {}),
           ...(filter.recordType ? { recordType: filter.recordType } : {}),
@@ -125,10 +126,17 @@ export function createPortalSelfServiceService(prisma: PortalPrisma, producer?: 
      * visibility enforcement.
      */
     async sharesForSession(session: PortalSession) {
+      const current = await users.findFirst({
+        where: { id: session.sub, tenantId: session.tid, accountId: session.acc, status: 'ACTIVE', isActive: true },
+        select: { portalRole: true },
+      });
+      if (!current) return [];
       return shares.findMany({
         where: {
           tenantId: session.tid,
-          OR: [{ portalUserId: session.sub }, { accountId: session.acc }],
+          revokedAt: null,
+          ...(current.portalRole === 'support' && { recordType: 'case' }),
+          OR: [{ portalUserId: session.sub }, { accountId: session.acc, portalUserId: null }],
         },
         orderBy: { createdAt: 'desc' },
       });

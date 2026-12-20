@@ -4,19 +4,20 @@ const R = process.env.REPORTING_SERVICE_URL || 'http://localhost:3021';
 
 export async function GET(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
   const params = await pendingParams;
-  const res = await fetch(`${R}/api/v1/saved-reports/${params.id}/export`, {
+  const res = await fetch(`${R}/api/v1/saved-reports/${encodeURIComponent(params.id)}/export${req.nextUrl.search}`, {
     headers: {
       'x-tenant-id': req.headers.get('x-tenant-id') ?? 'default',
       authorization: req.headers.get('authorization') ?? '',
     },
     cache: 'no-store',
   });
-  const text = await res.text();
-  return new NextResponse(text, {
+  const bytes = await res.arrayBuffer();
+  return new NextResponse(bytes, {
     status: res.status,
     headers: {
-      'Content-Type': 'text/csv',
-      'Content-Disposition': `attachment; filename="report-${params.id}.csv"`,
+      'Content-Type': res.headers.get('content-type') ?? 'application/octet-stream',
+      'Cache-Control': 'private, no-store',
+      ...(res.ok ? { 'Content-Disposition': res.headers.get('content-disposition') ?? 'attachment' } : {}),
     },
   });
 }

@@ -19,6 +19,7 @@ import {
 import { formatCurrency } from '@/lib/format';
 import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
+import { InvoiceCredits } from '@/components/finance/InvoiceCredits';
 import { InvoiceRegionalActionsPanel } from '@/components/finance/InvoiceRegionalActionsPanel';
 
 export default function InvoiceDetailPage() {
@@ -80,7 +81,7 @@ export default function InvoiceDetailPage() {
     Decimal.max(0, inv.outstandingAmount ?? net.minus(paid).minus(pending));
   const canPay = hasPermission('invoices:update') && balance.gt(0) &&
     ['SENT', 'OVERDUE', 'PARTIAL'].includes(inv.status);
-  const canVoid = !inv.submissionState && !inv.clearedAt && hasPermission('invoices:void') && paid.isZero() && pending.isZero() &&
+  const canVoid = !Number(inv.creditedAmount) && !inv.submissionState && !inv.clearedAt && hasPermission('invoices:void') && paid.isZero() && pending.isZero() &&
     !['VOID', 'PAID', 'PARTIAL'].includes(inv.status) && paymentsQuery.isSuccess &&
     !payments.some(p => p.status === 'COMPLETED');
 
@@ -242,6 +243,7 @@ export default function InvoiceDetailPage() {
         <Metric label="Withholding tax" value={formatCurrency(inv.withholdingAmount ?? 0, inv.currency)} />
         <Metric label="Net payable" value={formatCurrency(net.toString(), inv.currency)} />
         <Metric label="Deposited cheques" value={formatCurrency(pending.toString(), inv.currency)} />
+        <Metric label="Credited" value={formatCurrency(inv.creditedAmount ?? '0', inv.currency)} />
         <Metric label="Paid" value={formatCurrency(paid.toString(), inv.currency)} />
         <Metric label="Balance due" value={formatCurrency(balance.toString(), inv.currency)} />
       </section>
@@ -379,6 +381,7 @@ export default function InvoiceDetailPage() {
           </div>
         </aside>
       </section>
+      {inv.status !== 'DRAFT' && <InvoiceCredits invoice={inv} canCorrect={hasPermission('invoices:void')} />}
       {hasPermission('invoices:update') && <InvoiceRegionalActionsPanel
         key={inv.id + '-' + balance}
         invoiceId={inv.id}

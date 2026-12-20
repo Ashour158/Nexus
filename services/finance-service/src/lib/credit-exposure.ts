@@ -6,7 +6,7 @@ type Value = { toString(): string };
 interface Document { currency: string; amount: string; orderId?: string; orderAmount?: string }
 interface Invoice {
   id: string; status: string; orderId: string | null; total: Value; paidAmount: Value | null;
-  withholdingAmount: Value; pendingChequeAmount: Value; dueDate: Date | null; currency: string;
+  creditedAmount?: Value; withholdingAmount: Value; pendingChequeAmount: Value; dueDate: Date | null; currency: string;
 }
 interface Profile {
   currency: string; creditLimit: Value | null; maxOverdueDays: number | null;
@@ -47,7 +47,7 @@ export function evaluateCreditExposure(
     }
     if (row.status === 'PAID' || row.status === 'UNCOLLECTIBLE') continue;
     const remaining = positive(amount(row.total).minus(amount(row.withholdingAmount))
-      .minus(amount(row.paidAmount)).minus(amount(row.pendingChequeAmount)));
+      .minus(amount(row.paidAmount)).minus(amount(row.creditedAmount)).minus(amount(row.pendingChequeAmount)));
     if (remaining.isZero()) continue;
     const due = normalize(remaining, row.currency);
     open = open.plus(due);

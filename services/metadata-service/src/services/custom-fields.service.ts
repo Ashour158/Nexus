@@ -133,8 +133,8 @@ export function createCustomFieldsService(prisma: MetadataPrisma) {
     /**
      * ROLLUP_SUMMARY recompute helper. Loads the field's rollup config and
      * aggregates over the supplied child rows (or pre-extracted numeric values).
-     * The event-driven trigger lives in crm-service; this endpoint lets that
-     * consumer (or an admin preview) derive the stored value from the config.
+     * This preview never persists user-supplied totals. Custom module reads
+     * rebuild authorized relationships in live-rollups.ts.
      */
     async recomputeRollup(tenantId: string, id: string, input: RollupRecomputeInput): Promise<RollupResult> {
       const field = await loadOrThrow(tenantId, id);

@@ -1,3 +1,4 @@
+import { NexusError } from '@nexus/service-utils';
 import type { CampaignPrisma } from '../prisma.js';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
 
@@ -10,8 +11,13 @@ export interface MemberInput {
 }
 
 export function createMembersService(prisma: CampaignPrisma, producer: NexusProducer) {
-  async function assertCampaign(tenantId: string, campaignId: string) {
-    return prisma.campaign.findFirst({ where: { tenantId, id: campaignId, deletedAt: null } });
+  async function editable(tx: Pick<CampaignPrisma, '$queryRaw' | 'campaign'>, tenantId: string, campaignId: string) {
+    await tx.$queryRaw`SELECT id FROM "Campaign" WHERE id=${campaignId} AND "tenantId"=${tenantId} FOR UPDATE`;
+    const campaign = await tx.campaign.findFirst({ where: { tenantId, id: campaignId, deletedAt: null } });
+    if (campaign && (campaign.startedAt || !['DRAFT', 'SCHEDULED'].includes(campaign.status))) {
+      throw new NexusError('AUDIENCE_FROZEN', 'The audience is locked. Create a new campaign for changes.', 409);
+    }
+    return campaign;
   }
 
   return {
@@ -21,7 +27,7 @@ export function createMembersService(prisma: CampaignPrisma, producer: NexusProd
         prisma.campaignMember.count({ where }),
         prisma.campaignMember.findMany({
           where,
-          orderBy: { createdAt: 'desc' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
           skip: (page - 1) * limit,
           take: limit,
         }),
@@ -33,19 +39,20 @@ export function createMembersService(prisma: CampaignPrisma, producer: NexusProd
     // (tenantId, campaignId, entityType, entityId) via skipDuplicates and
     // returns how many rows were actually inserted.
     async add(tenantId: string, campaignId: string, members: MemberInput[]) {
-      const campaign = await assertCampaign(tenantId, campaignId);
-      if (!campaign) return { error: 'NOT_FOUND' as const };
-      if (members.length === 0) return { added: 0, requested: 0 };
-      const result = await prisma.campaignMember.createMany({
-        data: members.map((m) => ({
-          tenantId,
-          campaignId,
-          entityType: m.entityType,
-          entityId: m.entityId,
-          email: m.email,
-        })),
-        skipDuplicates: true,
+      const result = await prisma.$transaction(async tx => {
+        if (!await editable(tx, tenantId, campaignId)) return null;
+        const result = await tx.campaignMember.createMany({
+          data: members.map(m => ({
+            tenantId, campaignId, entityType: m.entityType, entityId: m.entityId, email: m.email.trim().toLowerCase(),
+          })),
+          skipDuplicates: true,
+        });
+        if (result.count) await tx.campaignEvent.create({
+          data: { tenantId, campaignId, type: 'audience.added', data: { added: result.count, requested: members.length } },
+        });
+        return result;
       });
+      if (!result) return { error: 'NOT_FOUND' as const };
       try {
         await producer.publish(TOPICS.ANALYTICS, {
           type: 'campaign.member_added',
@@ -56,6 +63,15 @@ export function createMembersService(prisma: CampaignPrisma, producer: NexusProd
         /* ignore publish errors */
       }
       return { added: result.count, requested: members.length };
+    },
+
+    async excluded(tenantId: string, emails: string[]) {
+      const blocked = await prisma.campaignMember.findMany({
+        where: { tenantId, email: { in: emails, mode: 'insensitive' },
+          OR: [{ unsubscribedAt: { not: null } }, { bouncedAt: { not: null } }] },
+        select: { email: true }, distinct: ['email'],
+      });
+      return blocked.map(row => row.email.trim().toLowerCase());
     },
 
     async eligibility(tenantId: string, id: string) {
@@ -87,11 +103,16 @@ export function createMembersService(prisma: CampaignPrisma, producer: NexusProd
     },
 
     async remove(tenantId: string, campaignId: string, memberId: string) {
-      const existing = await prisma.campaignMember.findFirst({ where: { tenantId, id: memberId, campaignId } });
-      if (!existing) return { error: 'NOT_FOUND' as const };
-      if (existing.unsubscribedAt || existing.bouncedAt || existing.sentAt) return { error: 'LOCKED' as const };
-      await prisma.campaignMember.delete({ where: { tenantId, id: memberId, unsubscribedAt: null, bouncedAt: null, sentAt: null } });
-      return { deleted: true };
+      return prisma.$transaction(async tx => {
+        if (!await editable(tx, tenantId, campaignId)) return { error: 'NOT_FOUND' as const };
+        const existing = await tx.campaignMember.findFirst({ where: { tenantId, id: memberId, campaignId } });
+        if (!existing) return { error: 'NOT_FOUND' as const };
+        if (existing.unsubscribedAt || existing.bouncedAt || existing.sentAt) return { error: 'LOCKED' as const };
+        await tx.campaignMember.delete({ where: { tenantId, id: memberId, unsubscribedAt: null, bouncedAt: null, sentAt: null } });
+        await tx.campaignEvent.create({ data: { tenantId, campaignId, type: 'audience.removed',
+          data: { memberId, entityType: existing.entityType, entityId: existing.entityId } } });
+        return { deleted: true };
+      });
     },
   };
 }

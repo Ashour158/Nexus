@@ -117,7 +117,7 @@ export interface MeteredLine {
  * Runs outside a request context, so tenantId is filtered explicitly.
  */
 export async function aggregateUnbilledUsage(
-  prisma: BillingPrisma,
+  prisma: Pick<BillingPrisma, 'usageRecord'>,
   args: { tenantId: string; subscriptionId: string; from: Date; to: Date }
 ): Promise<{ lines: MeteredLine[]; total: Decimal; recordIds: string[] }> {
   const records = await prisma.usageRecord.findMany({

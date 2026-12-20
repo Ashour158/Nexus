@@ -5,10 +5,14 @@ import { createQuotesService } from '../quotes.service.js';
 
 const TENANT = 'tenant_1';
 
+const evidence = { documentId: 'doc_1', quoteVersion: 0, amount: '1000.00', currency: 'USD', contactId: 'buyer',
+  checksum: '43cc23fa52b87b4cc1d02b5b114154151d6adddb17c9fddc06b027fa99e24008' };
+
 function makeQuote(overrides: Partial<Record<string, unknown>> = {}) {
   return {
     id: 'q1',
     tenantId: TENANT,
+    contactId: 'buyer', customFields: { deliveryPackage: evidence },
     dealId: 'd1',
     accountId: 'a1',
     ownerId: 'u1',
@@ -46,6 +50,12 @@ function makePrisma() {
       ),
       updateMany: vi.fn(async () => ({ count: 2 })),
     },
+    quoteApprovalTier: { findMany: vi.fn(async () => []) },
+    approvalMatrixRule: { findMany: vi.fn(async () => []) },
+    quoteDocument: { findFirst: vi.fn(async () => ({
+      id: 'doc_1', renderData: evidence, checksum: evidence.checksum, contentBase64: Buffer.from('document').toString('base64'),
+    })) },
+    quoteESignEnvelope: { findFirst: vi.fn(async () => null) },
     quoteNumberConfig: {
       findUnique: vi.fn(async () => ({
         tenantId: TENANT,

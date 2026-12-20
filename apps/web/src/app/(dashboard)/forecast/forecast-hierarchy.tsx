@@ -6,14 +6,15 @@ import { useAuthStore } from '@/stores/auth.store';
 import { CRMCard, CRMTableShell } from '@/components/ui/crm';
 
 interface ForecastMetrics {
-  commit: string;
-  bestCase: string;
-  pipeline: string;
-  weighted: string;
-  quota: string;
-  actual: string;
-  attainmentPct: string;
-  gapToQuota: string;
+  quotaCurrency?: string;
+  commit: string | null;
+  bestCase: string | null;
+  pipeline: string | null;
+  weighted: string | null;
+  quota: string | null;
+  actual: string | null;
+  attainmentPct: string | null;
+  gapToQuota: string | null;
 }
 
 interface HierarchyNode {
@@ -25,13 +26,14 @@ interface HierarchyNode {
   directReports?: HierarchyNode[];
 }
 
-function fmtMoney(val: string | number, currency: string): string {
-  const n = Number(val ?? 0);
+function fmtMoney(val: string | number | null, currency: string): string {
+  if (!currency || val == null) return 'Unavailable';
+  const n = Number(val);
   if (!Number.isFinite(n)) return '—';
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency,
-    maximumFractionDigits: 0,
+    maximumFractionDigits: 2,
   }).format(n);
 }
 
@@ -46,7 +48,7 @@ function HierarchyRow({
 }) {
   const children = node.directReports ?? [];
   const [expanded, setExpanded] = useState(depth < 1);
-  const attainment = Number(node.rolledUp?.attainmentPct ?? 0);
+  const attainment = Number(node.rolledUp?.attainmentPct ?? NaN);
 
   return (
     <>
@@ -76,7 +78,7 @@ function HierarchyRow({
         <td className="px-4 py-2.5 text-end text-sm">{fmtMoney(node.rolledUp.commit, currency)}</td>
         <td className="px-4 py-2.5 text-end text-sm">{fmtMoney(node.rolledUp.bestCase, currency)}</td>
         <td className="px-4 py-2.5 text-end text-sm">{fmtMoney(node.rolledUp.weighted, currency)}</td>
-        <td className="px-4 py-2.5 text-end text-sm">{fmtMoney(node.rolledUp.quota, currency)}</td>
+        <td className="px-4 py-2.5 text-end text-sm">{fmtMoney(node.rolledUp.quota, node.rolledUp.quotaCurrency ?? currency)}</td>
         <td className="px-4 py-2.5 text-end text-sm">{fmtMoney(node.rolledUp.actual, currency)}</td>
         <td
           className={`px-4 py-2.5 text-end text-sm font-semibold ${
@@ -96,42 +98,44 @@ function HierarchyRow({
 
 export function ForecastHierarchySection({
   period,
-  currency = 'USD',
+  revision,
 }: {
   period: string;
-  currency?: string;
+  revision: number;
 }) {
-  const token = useAuthStore((s) => s.accessToken);
+  const tenantId = useAuthStore((s) => s.tenantId);
+  const [currency, setCurrency] = useState('');
+  const [notice, setNotice] = useState('');
   const [roots, setRoots] = useState<HierarchyNode[]>([]);
   const [degradedReasons, setDegradedReasons] = useState<string[]>([]);
 
   useEffect(() => {
-    if (!token) return;
+    setRoots([]);
+    setNotice('Loading reporting hierarchy…');
     let active = true;
     fetch(`/api/planning/forecasts/hierarchy?period=${encodeURIComponent(period)}`, {
-      headers: { authorization: `Bearer ${token}` },
+      headers: tenantId ? { 'x-tenant-id': tenantId } : {},
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
-        if (!active || !json) return;
+        if (!active) return;
+        if (!json) throw new Error('Unavailable');
         const payload = json?.data ?? json;
-        const list = Array.isArray(payload?.roots)
-          ? payload.roots
-          : Array.isArray(payload)
-            ? payload
-            : [];
-        setRoots(list);
+        if (!Array.isArray(payload?.tree)) throw new Error('Missing tree');
+        setCurrency(payload.baseCurrency || '');
+        setNotice(payload.tree.length ? '' : 'No forecast records for this period.');
+        setRoots(payload.tree);
         setDegradedReasons(Array.isArray(payload?.degradedReasons) ? payload.degradedReasons : []);
       })
       .catch(() => {
-        if (active) setRoots([]);
+        if (active) setNotice('Reporting hierarchy unavailable.');
       });
     return () => {
       active = false;
     };
-  }, [period, token]);
+  }, [period, tenantId, revision]);
 
-  if (roots.length === 0) return null;
+  if (roots.length === 0) return <p role="status" className="mt-4 text-sm">{notice}</p>;
 
   return (
     <CRMCard

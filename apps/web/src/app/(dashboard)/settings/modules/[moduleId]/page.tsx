@@ -50,6 +50,7 @@ type FieldForm = {
   unique: boolean;
   options: string;
   formula: string;
+  rollup: { function: string; childModule: string; linkField: string; childField?: string };
 };
 
 const EMPTY_FIELD: FieldForm = {
@@ -60,6 +61,7 @@ const EMPTY_FIELD: FieldForm = {
   unique: false,
   options: '',
   formula: '',
+  rollup: { function: 'COUNT', childModule: '', linkField: '' },
 };
 
 function slugify(value: string) {
@@ -165,7 +167,8 @@ function FieldManager({ moduleId, fields, loading }: { moduleId: string; fields:
       type: field.type,
       required: field.required,
       unique: field.unique,
-      options: (field.options ?? []).join(', '),
+      options: Array.isArray(field.options) ? field.options.join(', ') : '',
+      rollup: (!Array.isArray(field.options) && field.options?.rollup) || EMPTY_FIELD.rollup,
       formula: field.formula ?? '',
     });
     setFormulaPreview(null);
@@ -185,7 +188,7 @@ function FieldManager({ moduleId, fields, loading }: { moduleId: string; fields:
       unique: form.unique,
       options: HAS_OPTIONS(form.type)
         ? form.options.split(',').map((s) => s.trim()).filter(Boolean)
-        : undefined,
+        : form.type === 'ROLLUP' ? { rollup: form.rollup } : undefined,
       formula: form.type === 'FORMULA' ? form.formula.trim() : undefined,
     };
     try {
@@ -334,6 +337,25 @@ function FieldManager({ moduleId, fields, loading }: { moduleId: string; fields:
             </div>
           )}
 
+          {form.type === 'ROLLUP' && (
+            <fieldset className="grid gap-3 rounded-lg border border-outline-variant p-3">
+              <legend>Linked records</legend>
+              <label>Aggregation
+                <Select value={form.rollup.function} onChange={(e) => setForm({ ...form, rollup: { ...form.rollup, function: e.target.value } })}>
+                  {['COUNT','SUM','MIN','MAX','AVG'].map(fn => <option key={fn}>{fn}</option>)}
+                </Select>
+              </label>
+              <label>Child module API name
+                <Input value={form.rollup.childModule} onChange={(e) => setForm({ ...form, rollup: { ...form.rollup, childModule: e.target.value } })} />
+              </label>
+              <label>Child field holding the parent ID
+                <Input value={form.rollup.linkField} onChange={(e) => setForm({ ...form, rollup: { ...form.rollup, linkField: e.target.value } })} />
+              </label>
+              {form.rollup.function !== 'COUNT' && <label>Numeric field API name
+                <Input value={form.rollup.childField ?? ''} onChange={(e) => setForm({ ...form, rollup: { ...form.rollup, childField: e.target.value } })} />
+              </label>}
+            </fieldset>
+          )}
           {form.type === 'FORMULA' && (
             <div className="rounded-lg border border-outline-variant bg-surface-container-low p-3">
               <label className="mb-1 block text-sm font-medium text-on-surface">Formula</label>

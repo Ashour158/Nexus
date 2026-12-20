@@ -1,3 +1,4 @@
+import { resolveAudience, type Actor } from './report-audience.js';
 import cronParser from 'cron-parser';
 import { activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
 import type { ReportingPrisma } from '../prisma.js';
@@ -59,7 +60,7 @@ interface InternalQueryResult {
  * this week", which is worse than no email at all. The caller records the error
  * and still advances nextRunAt.
  */
-async function runSpecInternally(tenantId: string, spec: unknown, svc: string): Promise<InternalQueryResult> {
+async function runSpecInternally(tenantId: string, spec: unknown, svc: string, audience: Actor[]): Promise<InternalQueryResult> {
   // ANALYTICS_SERVICE_URL carries the `/api/v1/analytics` suffix by convention;
   // the internal route lives at `/api/v1/internal/analytics/query`, so derive the
   // service root rather than assuming the base.
@@ -71,7 +72,7 @@ async function runSpecInternally(tenantId: string, spec: unknown, svc: string): 
     const res = await fetch(`${root}/api/v1/internal/analytics/query`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-service-token': svc, 'x-tenant-id': tenantId },
-      body: JSON.stringify({ tenantId, spec }),
+      body: JSON.stringify({ tenantId, spec, audience }),
       signal: controller.signal,
     });
     if (!res.ok) {
@@ -190,6 +191,7 @@ async function processSavedReportSchedules(prisma: ReportingPrisma, ctx: TickCon
       // Run the saved report of ANY dataset (was hard-cast to 'deals'). Datasets
       // the background path can't source degrade to an empty result rather than
       // throwing - see report-engine.executeReportViaServiceToken.
+      const { recipients, audience } = await resolveAudience(schedule);
       const columns = schedule.report.columns as string[];
       const result = await executeReport(
         prisma,
@@ -204,17 +206,18 @@ async function processSavedReportSchedules(prisma: ReportingPrisma, ctx: TickCon
           limit: 2000,
           offset: 0,
         },
-        { serviceToken: ctx.svc }
+        { serviceToken: ctx.svc, audience }
       );
 
+      if (result.total > result.rows.length) throw new Error('Report exceeds delivery limit. Narrow the filter.');
       const csv = await exportToCsv(result.rows, columns);
       await deliverReportEmail(
         ctx.comm,
         ctx.svc,
         schedule.tenantId,
-        schedule.recipients as string[],
+        recipients,
         schedule.subject ?? `Scheduled Report: ${schedule.report.name}`,
-        buildHtmlBody(schedule.report.name, schedule.format, csv, ctx.now, result.rows.length)
+        buildHtmlBody(schedule.report.name, 'CSV preview', csv, ctx.now, result.rows.length)
       );
     },
     async (schedule) => {
@@ -241,17 +244,18 @@ async function processDefinitionSchedules(prisma: ReportingPrisma, ctx: TickCont
         take: BATCH,
       }),
     async (schedule) => {
+      const { recipients, audience } = await resolveAudience(schedule);
       const spec = (schedule.report.querySpec ?? {}) as QuerySpec;
-      const result = await executeDefinitionReport(schedule.tenantId, schedule.report.datasource, spec, {});
+      const result = await executeDefinitionReport(schedule.tenantId, schedule.report.datasource, spec, {}, audience);
       const columns = spec.columns && spec.columns.length > 0 ? spec.columns : result.columns;
       const csv = await exportToCsv(result.rows, columns);
       await deliverReportEmail(
         ctx.comm,
         ctx.svc,
         schedule.tenantId,
-        schedule.recipients as string[],
+        recipients,
         `Scheduled Report: ${schedule.report.name}`,
-        buildHtmlBody(schedule.report.name, schedule.format, csv, ctx.now, result.rows.length)
+        buildHtmlBody(schedule.report.name, 'CSV preview', csv, ctx.now, result.rows.length)
       );
     },
     async (schedule) => {
@@ -282,7 +286,8 @@ async function processBiReportSchedules(prisma: ReportingPrisma, ctx: TickContex
         take: BATCH,
       }),
     async (schedule) => {
-      const result = await runSpecInternally(schedule.tenantId, schedule.report.spec, ctx.svc);
+      const { recipients, audience } = await resolveAudience(schedule, schedule.report.spec);
+      const result = await runSpecInternally(schedule.tenantId, schedule.report.spec, ctx.svc, audience);
       // Column order/labels come from the compiler, so the CSV matches the
       // on-screen report. toCsv (not exportToCsv) because it also neutralises
       // formula-injection - this CSV is emailed straight to people who open it.
@@ -291,9 +296,9 @@ async function processBiReportSchedules(prisma: ReportingPrisma, ctx: TickContex
         ctx.comm,
         ctx.svc,
         schedule.tenantId,
-        schedule.recipients as string[],
+        recipients,
         schedule.subject ?? `Scheduled Report: ${schedule.report.name}`,
-        buildHtmlBody(schedule.report.name, schedule.format, csv, ctx.now, result.rows.length)
+        buildHtmlBody(schedule.report.name, 'CSV preview', csv, ctx.now, result.rows.length)
       );
     },
     async (schedule, failure) => {

@@ -1,3 +1,6 @@
+import type { JwtPayload } from '@nexus/shared-types';
+import { customOwner, searchCustomRecords } from './custom-visibility.js';
+import { hydrateRollups } from './live-rollups.js';
 import { NotFoundError, ValidationError } from '@nexus/service-utils';
 import { Prisma } from '../../../../node_modules/.prisma/metadata-client/index.js';
 import type { CustomModuleField, CustomRecord } from '../../../../node_modules/.prisma/metadata-client/index.js';
@@ -6,6 +9,10 @@ import { validateCustomRecord, type FieldDef } from './custom-record-validator.j
 import { computeFormula } from './formula-engine.js';
 
 export interface ListRecordsQuery {
+  ownerId?: string;
+  archived?: boolean;
+  search?: string;
+  viewer?: JwtPayload;
   page?: number;
   pageSize?: number;
   /** Simple equality filter over data fields: { fieldApiName: value }. */
@@ -39,8 +46,8 @@ export function createCustomRecordsService(prisma: MetadataPrisma) {
     if (!mod) throw new NotFoundError('CustomModule', moduleId);
     return mod;
   }
-  async function loadRecordOrThrow(tenantId: string, moduleId: string, id: string): Promise<CustomRecord> {
-    const rec = await prisma.customRecord.findFirst({ where: { id, tenantId, moduleId } });
+  async function loadRecordOrThrow(tenantId: string, moduleId: string, id: string, ownerId?: string): Promise<CustomRecord> {
+    const rec = await prisma.customRecord.findFirst({ where: { id, tenantId, moduleId, ownerId, archivedAt: null } });
     if (!rec) throw new NotFoundError('CustomRecord', id);
     return rec;
   }
@@ -89,7 +96,7 @@ export function createCustomRecordsService(prisma: MetadataPrisma) {
       const page = Math.max(1, Math.trunc(query.page ?? 1) || 1);
       const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, Math.trunc(query.pageSize ?? 25) || 25));
 
-      const where: Prisma.CustomRecordWhereInput = { tenantId, moduleId };
+      const where: Prisma.CustomRecordWhereInput = { tenantId, moduleId, archivedAt: query.archived ? { not: null } : null, ...(query.ownerId && { ownerId: query.ownerId }) };
       const filter = query.filter && typeof query.filter === 'object' ? query.filter : {};
       const andFilters: Prisma.CustomRecordWhereInput[] = [];
       for (const [key, value] of Object.entries(filter)) {
@@ -98,12 +105,17 @@ export function createCustomRecordsService(prisma: MetadataPrisma) {
       }
       if (andFilters.length) where.AND = andFilters;
 
+      const matches = query.search && query.viewer
+        ? await searchCustomRecords(prisma, query.viewer, query.search, (page - 1) * pageSize, pageSize,
+          { moduleId, archived: Boolean(query.archived) })
+        : null;
+      if (matches) where.id = { in: matches.hits.map(hit => hit.id) };
       const [total, rows] = await Promise.all([
-        prisma.customRecord.count({ where }),
+        matches ? matches.total : prisma.customRecord.count({ where }),
         prisma.customRecord.findMany({
           where,
-          orderBy: { createdAt: 'desc' },
-          skip: (page - 1) * pageSize,
+          orderBy: matches ? [{ id: 'asc' }] : [{ createdAt: 'desc' }, { id: 'desc' }],
+          skip: matches ? 0 : (page - 1) * pageSize,
           take: pageSize,
         }),
       ]);
@@ -113,14 +125,17 @@ export function createCustomRecordsService(prisma: MetadataPrisma) {
         data: withFormulas((r.data as Record<string, unknown>) ?? {}, fields),
       }));
 
+      if (query.viewer) await hydrateRollups(prisma, query.viewer, fields, data);
       return { data, pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } };
     },
 
-    async getRecord(tenantId: string, moduleId: string, id: string) {
+    async getRecord(tenantId: string, moduleId: string, id: string, viewer?: JwtPayload) {
       await loadModuleOrThrow(tenantId, moduleId);
       const fields = await getFields(tenantId, moduleId);
-      const rec = await loadRecordOrThrow(tenantId, moduleId, id);
-      return { ...rec, data: withFormulas((rec.data as Record<string, unknown>) ?? {}, fields) };
+      const rec = await loadRecordOrThrow(tenantId, moduleId, id, viewer && customOwner(viewer));
+      const row = { ...rec, data: withFormulas((rec.data as Record<string, unknown>) ?? {}, fields) };
+      if (viewer) await hydrateRollups(prisma, viewer, fields, [row]);
+      return row;
     },
 
     async createRecord(tenantId: string, moduleId: string, data: Record<string, unknown>, ownerId?: string) {
@@ -139,11 +154,11 @@ export function createCustomRecordsService(prisma: MetadataPrisma) {
       return { ...rec, data: stored };
     },
 
-    async updateRecord(tenantId: string, moduleId: string, id: string, data: Record<string, unknown>) {
+    async updateRecord(tenantId: string, moduleId: string, id: string, data: Record<string, unknown>, ownerId?: string) {
       await loadModuleOrThrow(tenantId, moduleId);
       const fields = await getFields(tenantId, moduleId);
       const fieldDefs = fields.map(toFieldDef);
-      const existing = await loadRecordOrThrow(tenantId, moduleId, id);
+      const existing = await loadRecordOrThrow(tenantId, moduleId, id, ownerId);
 
       const result = validateCustomRecord(fieldDefs, data ?? {}, { partial: true });
       if (!result.valid) throw new ValidationError('Record failed validation', { issues: result.issues });
@@ -151,14 +166,14 @@ export function createCustomRecordsService(prisma: MetadataPrisma) {
 
       const merged = { ...((existing.data as Record<string, unknown>) ?? {}), ...result.coerced };
       const stored = withFormulas(merged, fields);
-      const rec = await prisma.customRecord.update({ where: { id }, data: { data: stored as Prisma.InputJsonValue } });
+      const rec = await prisma.customRecord.update({ where: { id, tenantId, moduleId, ownerId, archivedAt: null, updatedAt: existing.updatedAt }, data: { data: stored as Prisma.InputJsonValue } });
       return { ...rec, data: stored };
     },
 
-    async deleteRecord(tenantId: string, moduleId: string, id: string): Promise<void> {
+    async deleteRecord(tenantId: string, moduleId: string, id: string, ownerId?: string): Promise<void> {
       await loadModuleOrThrow(tenantId, moduleId);
-      await loadRecordOrThrow(tenantId, moduleId, id);
-      await prisma.customRecord.delete({ where: { id } });
+      await loadRecordOrThrow(tenantId, moduleId, id, ownerId);
+      await prisma.customRecord.delete({ where: { id, tenantId, moduleId, ownerId, archivedAt: null } });
     },
   };
 }

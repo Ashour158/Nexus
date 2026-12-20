@@ -87,9 +87,9 @@ describe('durable capture queue on SQLite', () => {
 
   it('bounds and expires the assigned book by user and workspace', async () => {
     const { queue, advance, reopen } = await setup();
-    await queue.remember(scope, Array.from({ length: 20 }, (_, i) => ({ id: String(i), name: 'Owner' })));
+    await queue.remember(scope, Array.from({ length: 501 }, (_, i) => ({ id: String(i), name: 'Owner' })));
     const next = await reopen();
-    expect(await next.book(scope)).toHaveLength(12);
+    expect(await next.book(scope)).toHaveLength(500);
     expect(await next.book({ ...scope, userId: 'other' })).toEqual([]);
     expect(await next.book({ ...scope, tenantId: 'other' })).toEqual([]);
     advance(86400000);
@@ -279,15 +279,15 @@ describe('assigned books and offline deal changes', () => {
     baseUpdatedAt: '2026-12-01T00:00:00Z' };
   const original = { id: edit.entityId, status: 'OPEN', updatedAt: edit.baseUpdatedAt, version: 4 };
 
-  it('isolates up to 100 records per kind and keeps stage names for offline lookup', async () => {
+  it('isolates up to 500 records per kind and keeps stage names for offline lookup', async () => {
     const { queue, reopen, advance } = await setup();
-    const rows = Array.from({ length: 103 }, (_, i) => ({ id: String(i), name: 'Item ' + i, token: 'secret' }));
+    const rows = Array.from({ length: 503 }, (_, i) => ({ id: String(i), name: 'Item ' + i, token: 'secret' }));
     await queue.remember(scope, rows, 'account');
     await queue.remember(scope, rows.map(entry => ({ ...entry, stages: [{ id: 'a', name: 'Proposal' }] })), 'deal');
     const db = await reopen();
-    expect(await db.book(scope, 'deal')).toHaveLength(100);
+    expect(await db.book(scope, 'deal')).toHaveLength(500);
     expect((await db.book(scope, 'deal'))[0]).toEqual({ id: '0', name: 'Item 0', stages: [{ id: 'a', name: 'Proposal' }] });
-    expect(await db.book(scope, 'account')).toHaveLength(100);
+    expect(await db.book(scope, 'account')).toHaveLength(500);
     expect(await db.book({ ...scope, userId: 'different' }, 'deal')).toHaveLength(0);
     expect(await db.book({ ...scope, tenantId: 'different' }, 'account')).toHaveLength(0);
     advance(86_400_001);

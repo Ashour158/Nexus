@@ -133,7 +133,7 @@ export default function InvoicesPage(): JSX.Element {
         actions={
           <>
             <Link className="text-sm font-semibold text-primary" href="/invoices/settlement">Credit &amp; settlement</Link>
-            <ExportButton module="invoices" filters={{ status: statusFilter }} />
+            <ExportButton module="invoices" visible={invoices} filters={{ status: statusFilter }} />
             <SavedViewsControl
               entityType="invoice"
               currentFilters={{ status: statusFilter }}

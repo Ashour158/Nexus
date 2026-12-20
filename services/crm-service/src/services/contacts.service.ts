@@ -1,3 +1,4 @@
+import { retainRestrictions } from '../lib/contact-preferences.js';
 import { canonicalFields, indexPhonePatch } from '../lib/phone.js';
 import type { PaginatedResult, TimelineEvent } from '@nexus/shared-types';
 import { BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
@@ -418,12 +419,17 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
       fieldChoices: Record<string, string>,
       changedBy?: string
     ): Promise<Contact> {
-      const [primary, secondary] = await Promise.all([
-        loadOrThrow(tenantId, primaryId),
-        loadOrThrow(tenantId, secondaryId),
-      ]);
+      if (primaryId === secondaryId) throw new Error('Cannot merge a contact into itself');
+      const [primary, secondary] = await Promise.all([primaryId, secondaryId].map(async id => {
+        const row = await prisma.contact.findFirst({
+          where: { tenantId, id }, include: { consents: { where: { tenantId } } },
+        });
+        if (!row) throw new NotFoundError('Contact', id);
+        return row;
+      }));
       const mergedData: Prisma.ContactUpdateInput = {};
       for (const [field, sourceId] of Object.entries(fieldChoices)) {
+        if (['id', 'tenantId', 'consents', 'deletedAt', 'createdAt', 'updatedAt'].includes(field)) continue;
         if (sourceId === primaryId) {
           (mergedData as Record<string, unknown>)[field] = (primary as Record<string, unknown>)[field];
         } else if (sourceId === secondaryId) {
@@ -435,6 +441,7 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
       // on the last statement would have moved the activities and notes already
       // (A10).
       await prisma.$transaction(async (tx) => {
+        await retainRestrictions(tx, tenantId, primaryId, [primary, secondary], mergedData, changedBy);
         await tx.activity.updateMany({ where: { contactId: secondaryId, tenantId }, data: { contactId: primaryId } });
         await tx.note.updateMany({ where: { contactId: secondaryId, tenantId }, data: { contactId: primaryId } });
         await tx.dealContact.updateMany({ where: { contactId: secondaryId }, data: { contactId: primaryId } });

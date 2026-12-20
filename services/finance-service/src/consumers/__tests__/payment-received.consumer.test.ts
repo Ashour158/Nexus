@@ -90,6 +90,11 @@ describe('finance records money billing collected, once', () => {
     expect(first).toBe('recorded-and-attached');
     expect(second).toBe('duplicate');
     expect(third).toBe('duplicate');
+    await expect(handlePaymentReceived(prisma as never, log, { ...event, amount: 101 })).rejects.toThrow(/conflicts/);
+    await expect(handlePaymentReceived(prisma as never, log, {
+      ...event, stripeInvoiceId: 'unapplied-unsupported', invoiceId: undefined, currency: 'KWD',
+    })).rejects.toThrow(/not supported/);
+    expect(await paymentsFor('unapplied-unsupported')).toHaveLength(0);
 
     const payments = await paymentsFor('in_stripe_1');
     expect(payments).toHaveLength(1);

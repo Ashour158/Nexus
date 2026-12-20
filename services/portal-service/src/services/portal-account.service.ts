@@ -67,27 +67,25 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
   const shares = (prisma as unknown as { portalShare: any }).portalShare;
 
   /**
-   * Portal visibility enforcement. When one or more PortalShare grants exist for
-   * this session's identity/account for `recordType`, the portal user's view is
-   * NARROWED to exactly those shared recordIds. When no such grants exist, the
-   * account-scoped default applies (the whole account's records) — so explicit
-   * sharing tightens, never silently empties, an existing customer's view.
+   * Preserve the account default until the first applicable grant. Keep
+   * revoked grants in this query so removing the last grant cannot expand
+   * access back to the entire account.
    */
   async function narrowBySharesIfAny(
     session: PortalSession,
     recordType: 'quote' | 'invoice' | 'document',
     rows: unknown[]
   ): Promise<unknown[]> {
-    const grants: Array<{ recordId: string }> = await shares.findMany({
+    const grants: Array<{ recordId: string; revokedAt: Date | null }> = await shares.findMany({
       where: {
         tenantId: session.tid,
         recordType,
-        OR: [{ portalUserId: session.sub }, { accountId: session.acc }],
+        OR: [{ portalUserId: session.sub }, { portalUserId: null, accountId: session.acc }],
       },
-      select: { recordId: true },
+      select: { recordId: true, revokedAt: true },
     });
     if (grants.length === 0) return rows;
-    const allowed = new Set(grants.map((g) => g.recordId));
+    const allowed = new Set(grants.filter(g => !g.revokedAt).map((g) => g.recordId));
     return rows.filter((r) => {
       const id = (r as { id?: string }).id;
       return typeof id === 'string' && allowed.has(id);
@@ -111,7 +109,7 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
         if (disabled) {
           return users.update({
             where: { ...identity, id: disabled.id, status: 'DISABLED' },
-            data: { status: 'ACTIVE', isActive: true, acceptedAt: new Date(), passwordHash: hashPassword(input.password),
+            data: { portalRole: input.portalRole, status: 'ACTIVE', isActive: true, acceptedAt: new Date(), passwordHash: hashPassword(input.password),
               inviteToken: null, inviteExpiresAt: null },
             select: PORTAL_USER_SAFE_SELECT,
           });
@@ -152,7 +150,7 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
       if (reusable) {
         const user = await users.update({
           where: { id: reusable.id, ...identity, status: { in: ['DISABLED', 'INVITED'] } },
-          data: { status: 'INVITED', isActive: true, passwordHash: null, acceptedAt: null, inviteToken, inviteExpiresAt, invitedBy },
+          data: { portalRole: input.portalRole, status: 'INVITED', isActive: true, passwordHash: null, acceptedAt: null, inviteToken, inviteExpiresAt, invitedBy },
           select: PORTAL_USER_SAFE_SELECT,
         });
         return { ...user, inviteToken };
@@ -281,13 +279,16 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
 
     // ── Account-scoped read surfaces (proxied) ────────────────────
     async listQuotes(session: PortalSession) {
+      if (!['customer', 'partner'].includes((await service.me(session))?.portalRole)) return [];
       const rows = await proxyList(`${financeBase()}/api/v1/internal/accounts/${session.acc}/quotes`, session.tid);
       return narrowBySharesIfAny(session, 'quote', rows);
     },
     async listOrders(session: PortalSession) {
+      if (!['customer', 'partner'].includes((await service.me(session))?.portalRole)) return [];
       return proxyList(`${financeBase()}/api/v1/internal/accounts/${session.acc}/orders`, session.tid);
     },
     async listInvoices(session: PortalSession) {
+      if (!['customer', 'partner'].includes((await service.me(session))?.portalRole)) return [];
       const rows = await proxyList(`${financeBase()}/api/v1/internal/accounts/${session.acc}/invoices`, session.tid);
       return narrowBySharesIfAny(session, 'invoice', rows);
     },
@@ -306,6 +307,10 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
       session: PortalSession,
       quoteId: string
     ): Promise<{ ok: true; data: unknown } | { ok: false; code: 'FORBIDDEN' | 'UPSTREAM'; message: string }> {
+      if (!['customer', 'partner'].includes((await service.me(session))?.portalRole)
+        || !(await narrowBySharesIfAny(session, 'quote', [{ id: quoteId }])).length) {
+        return { ok: false, code: 'FORBIDDEN', message: 'Quote not found for this account' };
+      }
       // 1) ownership check
       let quote: { accountId?: string } | null = null;
       try {

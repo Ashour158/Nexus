@@ -1,3 +1,4 @@
+import { externalKey } from './import-identity.js';
 import { CreateContactSchema, CreateLeadSchema } from '@nexus/validation';
 import { getModuleConfig, validateRow } from '../lib/import-modules.js';
 import { parseCsv } from '../lib/csv.js';
@@ -33,7 +34,8 @@ function identity(module: string, row: Row) {
 }
 
 export async function previewCrm(
-  job: CrmImport, authorization: string | undefined, buffer: Buffer, mapping: Record<string, string>
+  job: CrmImport, authorization: string | undefined, buffer: Buffer, mapping: Record<string, string>,
+  known?: (module: string, hashes: string[]) => Promise<string[]>,
 ) {
   const { rows, headers } = parseCsv(new TextDecoder('utf-8', { fatal: true }).decode(buffer));
   if (rows.length > 5000) throw new Error('Upload up to 5,000 rows at a time.');
@@ -42,10 +44,26 @@ export async function previewCrm(
     new Set(Object.values(mapping)).size !== entries.length) throw new Error('Check each source and destination column.');
   const invalid: { row: number; error: string }[] = [];
   const duplicates: Duplicate[] = [];
+  const identities = new Map<string, number>();
   const first = new Map<string, number>();
   const pending = new Map<string, Duplicate>();
   rows.forEach((source, i) => {
     let row: Row = Object.fromEntries(entries.map(([column, target]) => [target, source[column]]));
+    if ('externalId' in row) {
+      try {
+        const { keyHash } = externalKey(job.tenantId, job.module, row.externalId);
+        const originalRow = identities.get(keyHash);
+        if (originalRow) {
+          invalid.push({ row: i + 2, error: 'External ID repeats row ' + originalRow });
+          return;
+        }
+        identities.set(keyHash, i + 2);
+        delete row.externalId;
+      } catch (err) {
+        invalid.push({ row: i + 2, error: (err as Error).message });
+        return;
+      }
+    }
     if (job.module === 'activities' || job.module === 'tasks') {
       const result = validateRow(getModuleConfig(job.module), row as Record<string, string>);
       try {
@@ -79,6 +97,13 @@ export async function previewCrm(
       pending.set(id.key, { row: i + 2, reason: id.reason });
     }
   });
+  if (identities.size && known) {
+    const previous = await known(job.module === 'tasks' ? 'activities' : job.module, [...identities.keys()]);
+    for (const hash of previous) {
+      const row = identities.get(hash);
+      if (row) duplicates.push({ row, reason: 'External ID already submitted' });
+    }
+  }
   // Only read records visible to this actor. Return row numbers, never CRM PII.
   const deadline = Date.now() + 30_000;
   for (let page = 1; pending.size; page++) {
@@ -98,5 +123,6 @@ export async function previewCrm(
     }
     if (page >= result.totalPages) break;
   }
-  return { totalRows: rows.length, ...(['contacts', 'leads', 'tasks', 'activities'].includes(job.module) ? { invalid } : {}), duplicates: duplicates.sort((a, b) => a.row - b.row) };
+  return { totalRows: rows.length, ...(invalid.length || ['contacts', 'leads', 'tasks', 'activities'].includes(job.module) ? { invalid } : {}),
+    duplicates: [...new Map(duplicates.map(entry => [entry.row, entry])).values()].sort((a, b) => a.row - b.row) };
 }

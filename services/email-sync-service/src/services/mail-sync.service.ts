@@ -4,7 +4,7 @@ import { EventPublisher, meetingActivityIdFromParents, publishEmailStored } from
 
 export interface RecordResolver {
   /** Resolve an email address to CRM records. Returns null when unknown. */
-  (tenantId: string, email: string): Promise<{ contactId: string | null; dealId: string | null; accountId: string | null } | null>;
+  (tenantId: string, email: string): Promise<{ contactId: string | null; leadId?: string | null; dealId: string | null; accountId: string | null } | null>;
 }
 
 export interface MailSyncDeps {
@@ -39,7 +39,7 @@ export interface MailSyncResult {
  */
 export async function syncMailbox(
   deps: MailSyncDeps,
-  conn: { tenantId: string; userId: string; provider: string; email: string; lastSyncAt?: Date | null }
+  conn: { tenantId: string; userId: string; provider: string; email: string; createdAt?: Date; lastSyncAt?: Date | null }
 ): Promise<MailSyncResult> {
   const { prisma, provider, log, resolveRecord, producer } = deps;
   const ids = await provider.listMessageIds({ since: conn.lastSyncAt ?? null, max: 50 });
@@ -89,7 +89,7 @@ export async function syncMailbox(
 
       const parents = parentMessageIds({ inReplyTo: msg.inReplyTo, references: msg.references });
       const counterparty = extractEmailAddress(msg.isInbound ? msg.from : msg.to);
-      let links: { contactId: string | null; dealId: string | null; accountId: string | null } | null = null;
+      let links: { contactId: string | null; leadId?: string | null; dealId: string | null; accountId: string | null } | null = null;
       if (resolveRecord && counterparty) {
         // A failed lookup is not "no contact matched". It is logged with the URL
         // the sync was pointed at and counted, because the message is stored
@@ -151,7 +151,13 @@ export async function syncMailbox(
 
       // Events for the CRM timeline and cadence reply-exit. Same rules as the
       // pre-split publisher: linked messages only, fail-open.
+      // Backfill restores history only. A moved or rediscovered message must
+      // not repeat a CRM event or end a cadence that started after the reply.
+      if (provider.name !== 'stub' && conn.createdAt && msg.sentAt < conn.createdAt) continue;
+      const cadenceExecutionId = parents[0]?.match(/^comm-cadence-(c[a-z0-9]+)@[^@\s]+$/i)?.[1];
       await publishEmailStored(producer, log, {
+        cadenceExecutionId, parentMessageId: parents[0], automatic: msg.automatic, leadId: links?.leadId,
+
         tenantId: conn.tenantId,
         messageId: created.id,
         threadId: resolution.threadId,

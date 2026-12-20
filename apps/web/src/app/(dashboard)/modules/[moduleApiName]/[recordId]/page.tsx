@@ -15,7 +15,7 @@ import {
   useDeleteRecord,
   useModuleFields,
   useModuleLayouts,
-  useModuleRecords,
+  useModuleRecord,
   useUpdateRecord,
   ValidationError,
   type FieldIssue,
@@ -41,15 +41,7 @@ export default function CustomModuleRecordDetailPage() {
 
   const { data: fields } = useModuleFields(moduleId);
   const { data: layouts } = useModuleLayouts(moduleId);
-  const { data: recordsData, isLoading: recordsLoading } = useModuleRecords(moduleId, {
-    page: 1,
-    pageSize: 100,
-  });
-
-  const record = useMemo(
-    () => (recordsData?.data ?? []).find((r) => r.id === recordId) ?? null,
-    [recordsData, recordId]
-  );
+  const { data: record, isLoading: recordsLoading, refetch, isFetching, isError } = useModuleRecord(moduleId, recordId);
 
   const updateRecord = useUpdateRecord(moduleId ?? '');
   const deleteRecord = useDeleteRecord(moduleId ?? '');
@@ -99,7 +91,7 @@ export default function CustomModuleRecordDetailPage() {
     );
   }
 
-  if (!mod || !record) {
+  if (!mod || !record || isError) {
     return (
       <main className="mx-auto max-w-4xl space-y-4 px-4 py-12 sm:px-6">
         <h1 className="text-xl font-semibold text-on-surface">Record not found</h1>
@@ -149,7 +141,12 @@ export default function CustomModuleRecordDetailPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {record.rollups && (
+            <Button type="button" variant="secondary" disabled={isFetching} onClick={() => void refetch()}>
+              {isFetching ? 'Rebuilding…' : 'Rebuild rollups'}
+            </Button>
+          )}
           <Button
             type="button"
             variant="secondary"
@@ -178,6 +175,7 @@ export default function CustomModuleRecordDetailPage() {
             <dl className="grid gap-4 sm:grid-cols-2">
               {section.fields.map((fieldKey) => {
                 const meta = fieldByApiName.get(fieldKey);
+                const rollup = record.rollups?.[fieldKey];
                 return (
                   <div key={fieldKey} className="rounded-lg border border-outline-variant/50 bg-surface-container-lowest p-3">
                     <dt className="text-xs font-medium text-on-surface-variant">
@@ -189,7 +187,10 @@ export default function CustomModuleRecordDetailPage() {
                       ) : null}
                     </dt>
                     <dd className="mt-1 text-sm font-medium text-on-surface">
-                      {formatFieldValue(record.values[fieldKey])}
+                      {rollup?.unavailable ?? formatFieldValue(record.values[fieldKey])} {rollup?.currency}
+                      {rollup && <span className="block text-xs text-on-surface-variant">
+                        Visible records · As of {new Date(rollup.asOf).toLocaleString()}
+                      </span>}
                     </dd>
                   </div>
                 );

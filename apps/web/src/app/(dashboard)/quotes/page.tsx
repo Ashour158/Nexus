@@ -139,7 +139,9 @@ export default function QuotesPage(): JSX.Element {
         }
         actions={
           <>
-            <ExportButton module="quotes" filters={{ status, ownerId }} />
+            {view === 'active' && <ExportButton module="quotes" visible={rows} filters={{ status, ownerId,
+              dateFrom: dateFrom ? new Date(dateFrom).toISOString() : undefined,
+              dateTo: dateTo ? new Date(dateTo).toISOString() : undefined }} />}
             <SavedViewsControl
               entityType="quote"
               currentFilters={{ status, ownerId, dateFrom, dateTo }}

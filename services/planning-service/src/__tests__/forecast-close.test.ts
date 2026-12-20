@@ -11,7 +11,7 @@ it('locks the ending quarter at midnight UTC and rejects relative keys', () => {
 
 it('records independent immutable rep commits with no notes', async () => {
   const create = vi.fn(async ({ data }) => ({ ...data, id: data.ownerId }));
-  const service = createForecastsService({ forecastSubmission: { create } } as never, { publish: vi.fn().mockResolvedValue(undefined) } as never);
+  const service = createForecastsService({ forecastSubmission: { create }, forecastFreeze: { findFirst: async () => null } } as never, { publish: vi.fn().mockResolvedValue(undefined) } as never);
   for (const owner of ['a', 'b']) {
     const row = await service.submitForecast('tenant', owner, '2099-Q4', {
       commitAmount: '12.34', bestCaseAmount: '23.45', pipelineAmount: '34.56',

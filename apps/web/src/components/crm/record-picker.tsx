@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useState } from 'react';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
+import { useProducts } from '@/hooks/use-products';
 import { useAccounts } from '@/hooks/use-accounts';
 import { useContacts } from '@/hooks/use-contacts';
 import { useDeals } from '@/hooks/use-deals';
@@ -15,10 +16,11 @@ const labels = {
   dealId: 'Deal',
   leadId: 'Lead',
   ownerId: 'Owner',
+  productId: 'Product',
 };
 
 type RecordField = keyof typeof labels;
-export type RelatedToField = Exclude<RecordField, 'ownerId'>;
+export type RelatedToField = Exclude<RecordField, 'ownerId' | 'productId'>;
 export interface RelatedRecord {
   relatedToField: RelatedToField;
   relatedToId: string;
@@ -113,7 +115,13 @@ function Owners(props: SearchProps) {
   return <Options {...props} query={query} options={options} />;
 }
 
-const pickers = { accountId: Accounts, dealId: Deals, contactId: Contacts, leadId: Leads, ownerId: Owners };
+function Products(props: SearchProps) {
+  const query = useProducts({ search: props.search || undefined, limit: 50 });
+  const options = (query.data?.data ?? []).map(p => ({ id: p.id, label: p.name, sublabel: p.sku }));
+  return <Options {...props} query={query} options={options} />;
+}
+
+const pickers = { productId: Products, accountId: Accounts, dealId: Deals, contactId: Contacts, leadId: Leads, ownerId: Owners };
 
 export function RecordPicker(props: PickerProps) {
   const generatedId = useId();

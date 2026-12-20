@@ -155,7 +155,9 @@ const gdprConsumer = await startGdprConsumer(prisma).catch((err) => {
 // Sequence-step poller: advances enrolled contacts through due steps on schedule.
 // Fail-open — a start failure must never break the service.
 let sequencePoller: Awaited<ReturnType<typeof startSequencePoller>> | null = null;
-if (providersEnabled) try {
+if (!providersEnabled) {
+  app.log.info('comm-service sequence poller disabled by provider policy');
+} else try {
   sequencePoller = await startSequencePoller(sequences, app.log);
   app.log.info('comm-service sequence poller running');
 } catch (err) {

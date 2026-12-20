@@ -412,7 +412,7 @@ export default function LeadsPage(): ReactElement {
                   onReset={leadCols.reset}
                 />
                 <ImportButton module="leads" onImported={() => void refetch()} />
-                <ExportButton module="leads" filters={{ search, status: statusFilter }} />
+                <ExportButton module="leads" visible={leads} selectedIds={selectedIds} filters={{ search, status: statusFilter }} />
               </div>
             </div>
           </CRMToolbar>

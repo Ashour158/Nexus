@@ -1,3 +1,5 @@
+import { evaluateQuotePricing } from '../services/quotes.service.js';
+import { checkDocumentCurrency } from '../lib/settlement-engine.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -144,7 +146,9 @@ export async function registerCpqRoutes(
             jurisdiction: parsed.data.jurisdiction,
             taxMode: parsed.data.taxMode,
           };
-          const result = await engine.calculate(input);
+          checkDocumentCurrency(input.currency);
+          const raw = await engine.calculate(input);
+          const result = { ...raw, ...await evaluateQuotePricing(prisma, jwt.tenantId, input.currency, raw, input.items) };
           return reply.send({ success: true, data: result });
         }
       );
@@ -177,7 +181,9 @@ export async function registerCpqRoutes(
             jurisdiction: parsed.data.jurisdiction,
             taxMode: parsed.data.taxMode,
           };
-          const pricing = await engine.calculate(input);
+          checkDocumentCurrency(input.currency);
+          const raw = await engine.calculate(input);
+          const pricing = { ...raw, ...await evaluateQuotePricing(prisma, jwt.tenantId, input.currency, raw, input.items) };
 
           const hasMarginBreach = Boolean(
             pricing.marginApproverRole ||
@@ -207,7 +213,8 @@ export async function registerCpqRoutes(
               simulation: {
                 marginHealth,
                 approvalRequired: pricing.approvalRequired,
-                approverRole: pricing.marginApproverRole ?? null,
+                approverRole: pricing.policy.requiredApprovers.join(', ') || null,
+                policyVersion: pricing.policy.policyVersion, requiredApprovalLevel: pricing.requiredApprovalLevel,
                 appliedRule: pricing.marginRuleApplied ?? null,
                 warnings: pricing.marginWarnings ?? [],
                 lineMargins: pricing.lineMargins ?? [],

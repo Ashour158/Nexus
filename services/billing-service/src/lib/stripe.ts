@@ -1,3 +1,4 @@
+import { recordStripeSettlement } from './stripe-receipt.js';
 import { externalProvidersEnabled } from '../lib/external-providers.js';
 import Stripe from 'stripe';
 import { Decimal } from 'decimal.js';
@@ -323,34 +324,7 @@ export async function attemptDunningCharge(
     const stripePaymentIntentId = typeof pi === 'string' ? pi : pi?.id ?? null;
 
     if (paid.status === 'paid') {
-      // Reconcile: mark local invoice PAID (idempotent — only if not already),
-      // and record a COMPLETED payment for auditability. Webhook path is a no-op
-      // afterwards because it checks `status !== 'PAID'` (no double-marking).
-      await prisma.invoice.updateMany({
-        where: { id: invoice.id, tenantId: args.tenantId, status: { in: ['OPEN', 'PAST_DUE'] } },
-        data: { status: 'PAID', paidAt: args.now },
-      });
-
-      if (stripePaymentIntentId) {
-        const existingPayment = await prisma.payment.findFirst({
-          where: { tenantId: args.tenantId, stripePaymentIntentId },
-        });
-        if (!existingPayment) {
-          await prisma.payment.create({
-            data: {
-              tenantId: args.tenantId,
-              invoiceId: invoice.id,
-              amount: money(toDecimal((paid.amount_paid ?? 0) / 100)).toFixed(2),
-              currency: (paid.currency ?? invoice.currency ?? 'usd').toUpperCase(),
-              method: 'STRIPE',
-              status: 'COMPLETED',
-              stripePaymentIntentId,
-              completedAt: args.now,
-              metadata: { source: 'dunning.invoice.pay', dunningAttempt: args.attempt },
-            },
-          });
-        }
-      }
+      await recordStripeSettlement(prisma, args.tenantId, invoice.id, paid, args.now);
 
       return {
         attempted: true,

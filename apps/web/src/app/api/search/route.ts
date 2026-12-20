@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 // Canonical entity types emitted by the backend `/api/v1/search` default
 // response (`data.{deals,contacts,accounts,leads}`).
-type EntityType = 'deal' | 'contact' | 'account' | 'lead';
+type EntityType = 'deal' | 'contact' | 'account' | 'lead' | 'custom';
 
 interface FlatHit {
   id: string;
@@ -23,6 +23,8 @@ interface BackendSearchResponse {
     contacts?: Record<string, any>[];
     accounts?: Record<string, any>[];
     leads?: Record<string, any>[];
+    custom?: { id: string; apiName: string; title: string; module: string }[];
+    customUnavailable?: boolean;
     total?: number;
   };
 }
@@ -150,7 +152,11 @@ export async function GET(req: NextRequest) {
     ...(data.contacts ?? []).map(toContactHit),
     ...(data.accounts ?? []).map(toAccountHit),
     ...(data.leads ?? []).map(toLeadHit),
+    ...(data.custom ?? []).map((row): FlatHit => ({
+      id: row.id, type: 'custom', title: row.title, subtitle: row.module, _index: 'custom',
+      href: '/modules/' + encodeURIComponent(row.apiName) + '/' + encodeURIComponent(row.id),
+    })),
   ];
 
-  return NextResponse.json({ hits, total: data.total ?? hits.length }, { status: 200 });
+  return NextResponse.json({ hits, total: data.total ?? hits.length, customUnavailable: data.customUnavailable }, { status: 200 });
 }

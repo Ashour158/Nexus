@@ -66,12 +66,12 @@ export function LogCallModal({
         const res = await fetch('/api/crm/activities/call', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...(tenant ? { 'x-tenant-id': tenant } : {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) },
-          body: JSON.stringify({ contactId, leadId, accountId, dealId, direction, outcome, notes,
+          body: JSON.stringify({ requestId, contactId, leadId, accountId, dealId, direction, outcome, notes,
             durationSeconds: seconds ? Number(seconds) : undefined, recordingUrl: recordingUrl || undefined }),
         });
         const result = await res.json().catch(() => null);
         if (!res.ok || result?.success === false || !result?.data?.id) {
-          throw new Error(result?.error?.message || 'Call could not be confirmed. Check your activity list before retrying.');
+          throw new Error(result?.error?.message || 'Call could not be confirmed. Retry with the same details to recover the saved call.');
         }
         id = String(result.data.id);
         setSavedCall(id);

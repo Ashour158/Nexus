@@ -59,6 +59,7 @@ model Ticket {
   slaPolicyId        String?
   entitlementId      String?
   supportLevel       SupportLevel?
+  slaPausedAt        DateTime?
   firstResponseDueAt DateTime?
   resolutionDueAt    DateTime?
   firstRespondedAt   DateTime?

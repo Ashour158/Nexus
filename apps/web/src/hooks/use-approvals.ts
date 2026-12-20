@@ -117,6 +117,31 @@ const wf = apiClients.workflow;
 
 // ─── Queries ─────────────────────────────────────────────────────────────────
 
+export async function completeQueue(load: (page: number) => Promise<ApprovalListResult>) {
+  const first = await load(1);
+  const rows = new Map(first.data.map(row => [row.id, row]));
+  for (let page = 2; rows.size < first.total; page++) {
+    const next = await load(page);
+    if (next.page !== page || next.total !== first.total || !next.data.length) {
+      throw new Error('The approval queue changed during loading. Refresh and try again.');
+    }
+    for (const row of next.data) {
+      if (rows.has(row.id)) throw new Error('Approval pages overlap. Refresh and try again.');
+      rows.set(row.id, row);
+    }
+  }
+  return { ...first, data: [...rows.values()] };
+}
+
+export function useApprovalQueue(mine: boolean) {
+  return useQuery({
+    queryKey: [...approvalKeys.all, 'queue', mine],
+    queryFn: () => completeQueue(page => wf.get<ApprovalListResult>(
+      mine ? '/approval/requests/mine' : '/approval/requests', { params: { page, limit: 100 } })),
+    retry: 1, staleTime: 15_000,
+  });
+}
+
 export function useApprovalRequests(filters: ApprovalFilters = {}) {
   const params: Record<string, unknown> = {
     status: filters.status,

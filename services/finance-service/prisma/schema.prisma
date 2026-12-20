@@ -641,6 +641,8 @@ model Invoice {
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
   payments       Payment[]
+  creditedAmount Decimal @default(0) @db.Decimal(18,2)
+  credits        InvoiceCredit[]
 
   @@unique([tenantId, invoiceNumber])
   @@index([tenantId, accountId])
@@ -652,6 +654,28 @@ model Invoice {
   // filter, so it is migration-only.
   @@index([tenantId, orderId])
   @@unique([id, tenantId])
+}
+
+/// Signed AR entries. A reversal offsets one prior credit and never changes it.
+model InvoiceCredit {
+  id          String   @id @default(cuid())
+  tenantId    String
+  invoiceId   String
+  invoice     Invoice  @relation(fields: [invoiceId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  reference   String
+  reversalOf  String?
+  lineIndex   Int
+  currency    String
+  netAmount   Decimal  @db.Decimal(18,2)
+  taxAmount   Decimal  @db.Decimal(18,2)
+  amount      Decimal  @db.Decimal(18,2)
+  reason      String
+  actorId     String
+  createdAt   DateTime @default(now())
+
+  @@unique([tenantId, invoiceId, reference])
+  @@unique([tenantId, invoiceId, reversalOf])
+  @@unique([tenantId, invoiceId, id])
 }
 
 model ZatcaSubmission {

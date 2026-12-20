@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { PrismaClient } from '../../../../node_modules/.prisma/comm-client/index.js';
 import { acceptCampaign } from './campaign.consumer.js';
@@ -8,15 +8,26 @@ const lookup = vi.hoisted(() => vi.fn());
 vi.mock('@nexus/service-utils', async original => ({ ...await original<object>(), callInternalService: lookup }));
 
 const url = process.env.NEXUS_TEST_COMM_DATABASE_URL;
+if (url) {
+  const target = new URL(url);
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname)
+    || !/^\/(?:qa_[a-z0-9_]+|nexus_suite_comm_service|nexus_comm)$/.test(target.pathname)) {
+    throw new Error('Expected a local comm test database');
+  }
+}
+
 it.skipIf(!url)('rechecks consent, holds on lookup outage and consumes a replay once', async () => {
   const db = new PrismaClient({ datasources: { db: { url } } });
   const tenantId = randomUUID();
   const send = vi.fn().mockResolvedValue(undefined);
   const worker = createOutboxService(db, { send } as never, {} as never);
-  const request = { deliveryId: randomBytes(32).toString('hex'), memberId: 'member',
+  const delivery = (campaignId: string) => ({ campaignId, deliveryId: createHash('sha256')
+    .update(JSON.stringify([tenantId, campaignId, 'buyer@example.test'])).digest('hex') });
+  const request = { ...delivery('first'), memberId: 'member',
     entityId: 'buyer', entityType: 'CONTACT', email: 'buyer@example.test', subject: 'Offer', contentHtml: 'Details' };
   const id = 'campaign-' + request.deliveryId;
   try {
+    await expect(acceptCampaign(db, 'other', request)).rejects.toThrow(/does not match/);
     await Promise.all([1,2].map(() => acceptCampaign(db,tenantId,request)));
     lookup.mockRejectedValueOnce(new Error('CRM unavailable'));
     await worker.processQueue(tenantId);
@@ -27,7 +38,7 @@ it.skipIf(!url)('rechecks consent, holds on lookup outage and consumes a replay 
     await worker.processQueue(tenantId);
     expect(send).not.toHaveBeenCalled();
     expect((await worker.retryHeld(tenantId, id)).count).toBe(0);
-    const allowed = { ...request, memberId: 'second', deliveryId: randomBytes(32).toString('hex') };
+    const allowed = { ...request, memberId: 'second', ...delivery('second') };
     await acceptCampaign(db,tenantId,allowed);
     lookup.mockResolvedValueOnce({ data: allowed }).mockResolvedValueOnce({ data: { ...allowed, doNotEmail: false } });
     await worker.processQueue(tenantId);
@@ -36,6 +47,21 @@ it.skipIf(!url)('rechecks consent, holds on lookup outage and consumes a replay 
     expect(send).toHaveBeenCalledTimes(1);
     const receipts = await db.outboxMessage.findMany({ where: { tenantId, eventType: 'campaign.delivery.recorded' } });
     expect(receipts.map(row => (row.payload as {status:string}).status).sort()).toEqual(['SENT','SUPPRESSED']);
+    const failed = { ...request, ...delivery('failure'), memberId: 'failed' };
+    await acceptCampaign(db, tenantId, failed);
+    lookup.mockResolvedValueOnce({ data: failed }).mockResolvedValueOnce({ data: { ...failed, doNotEmail: false } });
+    send.mockRejectedValueOnce(new Error('Local sink refused'));
+    expect((await worker.processQueue(tenantId)).failed).toBe(1);
+    expect(await db.commOutbox.findFirst({ where: { tenantId, entityId: 'failed' } })).toMatchObject({ status: 'FAILED' });
+    await acceptCampaign(db, tenantId, failed);
+    expect((await worker.processQueue(tenantId)).sent).toBe(0);
+    expect(send).toHaveBeenCalledTimes(2);
+    const email = { executionId: 'cstep', to: request.email, subject: 'Hi', htmlBody: 'Hi', entityType: 'LEAD', entityId: 'lead' };
+    await Promise.all([worker.queueEmail(tenantId, email), worker.queueEmail(tenantId, email)]);
+    lookup.mockResolvedValueOnce({ data: true }).mockResolvedValueOnce({ data: { email: request.email, doNotEmail: true } });
+    await worker.processQueue(tenantId);
+    expect(await db.commOutbox.count({ where: { tenantId, entityType: 'LEAD', status: 'SUPPRESSED' } })).toBe(1);
+    expect(send).toHaveBeenCalledTimes(2);
   } finally {
     await db.commOutbox.deleteMany({ where: { tenantId } });
     await db.outboxMessage.deleteMany({ where: { tenantId } });

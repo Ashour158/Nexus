@@ -1,3 +1,4 @@
+import { requireFieldAccess } from './query.routes.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { NexusError, ValidationError, verifyInternalServiceToken } from '@nexus/service-utils';
 import type { ClickHouseClient } from '@clickhouse/client';
@@ -54,12 +55,21 @@ export async function registerInternalAnalyticsRoutes(app: FastifyInstance, clic
         if (!verifyServiceToken(request)) {
           throw new NexusError('UNAUTHORIZED', 'invalid service token', 401);
         }
-        const body = (request.body ?? {}) as { tenantId?: unknown; spec?: unknown };
+        const body = (request.body ?? {}) as { tenantId?: unknown; spec?: unknown; audience?: { roles: string[] }[] };
         const tenantId = tenantIdFromRequest(request);
         if (!tenantId || body.tenantId !== tenantId) {
           throw new ValidationError('tenantId must match x-tenant-id');
         }
         try {
+          if (body.audience) {
+            const checked = new Set<string>();
+            for (const actor of body.audience) {
+              const key = JSON.stringify(actor.roles);
+              if (checked.has(key)) continue;
+              await requireFieldAccess(tenantId, actor.roles, body.spec as Record<string, unknown>);
+              checked.add(key);
+            }
+          }
           const result = await svc.runReport(tenantId, body.spec ?? {});
           return reply.send({ success: true, data: result });
         } catch (err) {

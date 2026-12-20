@@ -16,7 +16,7 @@ function fixture(position = 0) {
   const row = { id: 'step', scheduledAt: new Date(), stepPosition: position, stepType: 'EMAIL', enrollment };
   const db = {
     cadenceTemplate: { findFirst: vi.fn().mockResolvedValue(cadence) },
-    cadenceEnrollment: { create: vi.fn(), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    cadenceEnrollment: { findFirst: vi.fn(), create: vi.fn(), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     stepExecution: {
       findFirst: vi.fn().mockResolvedValue(row), findMany: vi.fn().mockResolvedValue([row]),
       update: vi.fn(), create: vi.fn(),

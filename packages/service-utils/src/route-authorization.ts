@@ -228,7 +228,11 @@ export function methodKind(method: string): PermissionKind {
 export function resolveRouteRequirement(method: string, rawPath: string): RouteRequirement {
   const kind = methodKind(method);
   const resources: string[] = [];
-  for (const segment of literalSegments(rawPath)) {
+  const segments = literalSegments(rawPath);
+  if (kind === 'read' && segments.join('/') === 'reports/manager') {
+    return { enforced: true, kind, resources: ['reports'], read: [PERMISSIONS.REPORTS.READ], write: [] };
+  }
+  for (const segment of segments) {
     const namespace = PATH_SEGMENT_ALIASES[segment] ?? segment;
     if (BY_RESOURCE.has(namespace) && !resources.includes(namespace)) {
       resources.push(namespace);
@@ -245,6 +249,7 @@ export function resolveRouteRequirement(method: string, rawPath: string): RouteR
     for (const permission of bucket.read) read.add(permission);
     for (const permission of bucket.write) write.add(permission);
   }
+  if (kind === 'read' && segments.join('/') === 'org-chart') read.add(PERMISSIONS.REPORTS.READ + ':team');
   // Running an assigned transition must never confer blueprint design rights.
   if (resources.includes('blueprints')) {
     const path = rawPath.split(/[?#]/)[0] ?? '';

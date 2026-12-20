@@ -1,3 +1,4 @@
+import { outreachAllowed } from '../services/outbox.service.js';
 import { createWhatsAppChannel } from '../channels/whatsapp.channel.js';
 import { operations, destination } from '../whatsapp/operations.js';
 import { routing, canSend } from '../whatsapp/business.js';
@@ -71,6 +72,9 @@ export async function registerWhatsAppOutboundRoutes(
       }
       if (!await canSend(prisma, business, to, body.type, body.templateName, body.templateLanguage)) {
         return reply.code(409).send({ success: false, error: 'Check consent, session or template approval' });
+      }
+      if (body.contactId && !await outreachAllowed(tenantId, 'CONTACT', body.contactId, 'WHATSAPP', to)) {
+        return reply.code(409).send({ success: false, error: 'CRM recipient or WhatsApp consent changed' });
       }
       const result = await createWhatsAppChannel(app.log, business).sendMessage({
         to,

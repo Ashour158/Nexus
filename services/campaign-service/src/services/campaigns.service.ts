@@ -193,6 +193,11 @@ export function createCampaignsService(prisma: CampaignPrisma, producer: NexusPr
         if (from !== 'RUNNING' && !TRANSITIONS[from].includes('RUNNING')) {
           return { error: 'INVALID_TRANSITION' as const, from, to: 'RUNNING' as const };
         }
+        // The first successful launch freezes the campaign. Even after an
+        // outbox retention purge a retry cannot create a fresh send.
+        if (existing.startedAt && await tx.campaignEvent.findFirst({ where: { tenantId, campaignId: id, type: 'queued' } })) {
+          return { campaign: existing, requested: 0 };
+        }
         const subject = existing.subject?.trim();
         const contentHtml = existing.contentHtml?.trim();
         if (existing.type !== 'EMAIL' || !subject || !contentHtml) {
@@ -235,7 +240,7 @@ export function createCampaignsService(prisma: CampaignPrisma, producer: NexusPr
           payload: { campaignId: id, memberCount: requested },
         } });
         await tx.campaignEvent.create({
-          data: { tenantId, campaignId: id, type: 'queued', data: { requested } },
+          data: { tenantId, campaignId: id, type: 'queued', data: { requested, excluded: members.length - requested, memberIds: rows.map(row => row.payload.memberId) } },
         });
         return { campaign, requested };
       }, { timeout: 30000 });

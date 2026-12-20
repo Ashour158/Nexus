@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { createRepStepsService } from '../services/rep-steps.service.js';
 
 const enroll = z.object({
+  restartFrom: z.string().datetime().optional(),
   cadenceId: z.string().cuid(), objectId: z.string().cuid(),
   objectType: z.enum(['CONTACT', 'LEAD']), startStep: z.number().int().positive().default(1),
 });
@@ -23,7 +24,7 @@ export async function registerRepStepsRoutes(app: FastifyInstance, steps: Return
     success: true, data: await steps.templates(owner(req).tenantId),
   }));
   app.get('/api/v1/rep-steps', read, async req => ({
-    success: true, data: await steps.list(owner(req)),
+    success: true, data: await steps.list(owner(req), z.object({ page: z.coerce.number().int().positive().default(1) }).parse(req.query).page),
   }));
   app.post('/api/v1/rep-steps/enroll', { preHandler: requirePermission(PERMISSIONS.ACTIVITIES.CREATE) }, async (req, reply) => {
     const input = enroll.parse(req.body);

@@ -26,6 +26,16 @@ export function dealQuoteLines(products: DealProduct[], currency: string): Quote
   });
 }
 
+export function dealLineExceptions(products: DealProduct[], currency: string, lines: QuoteDraftLine[]) {
+  const included = new Set(lines.map(line => line.key));
+  return products.filter(item => !included.has('deal:' + item.id)).map(item => ({
+    id: item.id, name: item.name,
+    reason: !item.productId ? 'No catalog link' : item.currency && item.currency !== currency ?
+      'Currency is ' + item.currency : !dealQuoteLines([item], currency).length ?
+      'Invalid quantity, price or discount' : 'Removed from quote',
+  }));
+}
+
 export function pricingItems(lines: QuoteDraftLine[]) {
   return lines.map(line => ({
     productId: line.productId, quantity: line.quantity,

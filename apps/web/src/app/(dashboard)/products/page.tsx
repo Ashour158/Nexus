@@ -242,7 +242,7 @@ export default function ProductsPage(): JSX.Element {
         description="Priced products, bundled kits, and supplying vendors that quotes and orders draw from."
         actions={
           <>
-            {tab === 'products' ? <ExportButton module="products" /> : null}
+            {tab === 'products' ? <ExportButton module="products" visible={products} /> : null}
             {tab === 'products' && canCreate ? (
               <Button onClick={openCreate}>
                 <Plus className="h-4 w-4" /> New Product

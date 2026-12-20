@@ -45,65 +45,82 @@ export async function escalatePendingRequests(
   producer: NexusProducer,
   olderThan: Date
 ): Promise<number> {
-  const stale = await client.approvalRequest.findMany({
-    where: { status: 'PENDING', createdAt: { lt: olderThan } },
-    include: { steps: true },
-    take: 100,
-  });
   let escalated = 0;
-  for (const req of stale) {
-    try {
-      // The callback form, not the array form: on the tenant-scoped client each
-      // delegate call would open its own transaction and commit before the batch
-      // it was passed to, which is not one transaction at all. The callback gets
-      // the bound transaction and both statements commit with it or neither does.
-      await client.$transaction(async (tx) => {
-        const maxOrder = req.steps.reduce((max, s) => Math.max(max, s.order), 0);
-        const nextOrder = maxOrder + 1;
-        const lastApprover = req.steps[req.steps.length - 1]?.approverId;
-        const fallbackApproverId =
-          process.env.APPROVAL_ESCALATION_FALLBACK_APPROVER?.trim() ||
-          (lastApprover && lastApprover !== req.requestedBy ? lastApprover : 'ADMIN');
+  let lastId: string | undefined;
+  for (;;) {
+    const stale = await client.approvalRequest.findMany({
+      where: { status: 'PENDING', createdAt: { lt: olderThan }, ...(lastId && { id: { gt: lastId } }) },
+      include: { steps: true }, orderBy: { id: 'asc' }, take: 100,
+    });
+    for (const req of stale) {
+      try {
+        // The callback form, not the array form: on the tenant-scoped client each
+        // delegate call would open its own transaction and commit before the batch
+        // it was passed to, which is not one transaction at all. The callback gets
+        // the bound transaction and both statements commit with it or neither does.
+        await client.$transaction(async (tx) => {
+          const data = req.data as Record<string, unknown> | null;
+          // Escalation flags a bound commercial request for intervention.
+          // Keep every independent vote and quorum in place.
+          if (['quote', 'quote.discount_request'].includes(req.module) && data?.quoteVersion != null) {
+            await tx.approvalRequest.update({
+              where: { id: req.id, tenantId: req.tenantId, status: 'PENDING', currentStep: req.currentStep },
+              data: { status: 'ESCALATED' },
+            });
+            return;
+          }
+          const maxOrder = req.steps.reduce((max, s) => Math.max(max, s.order), 0);
+          const nextOrder = maxOrder + 1;
+          const lastApprover = req.steps[req.steps.length - 1]?.approverId;
+          const fallbackApproverId =
+            process.env.APPROVAL_ESCALATION_FALLBACK_APPROVER?.trim() ||
+            (lastApprover && lastApprover !== req.requestedBy ? lastApprover : 'ADMIN');
+          if (fallbackApproverId === req.requestedBy || fallbackApproverId === data?.ownerId) {
+            throw new BusinessRuleError('Escalation requires an independent approver.');
+          }
 
-        await tx.approvalStep.updateMany({
-          where: { requestId: req.id, status: 'PENDING' },
-          data: { status: 'SKIPPED' },
+          await tx.approvalStep.updateMany({
+            where: { requestId: req.id, status: 'PENDING' },
+            data: { status: 'SKIPPED' },
+          });
+          if (typeof tx.approvalStep.create === 'function') {
+            await tx.approvalStep.create({
+              data: {
+                requestId: req.id,
+                order: nextOrder,
+                approverId: fallbackApproverId,
+                status: 'PENDING',
+                quorumMode: 'ANY',
+                quorumSize: 1,
+              },
+            });
+          }
+          await tx.approvalRequest.update({
+            where: { id: req.id, tenantId: req.tenantId, status: 'PENDING', currentStep: req.currentStep },
+            data: { status: 'ESCALATED', currentStep: nextOrder },
+          });
         });
-        if (typeof tx.approvalStep.create === 'function') {
-          await tx.approvalStep.create({
-            data: {
+        escalated += 1;
+        try {
+          await producer.publish(TOPICS.WORKFLOWS, {
+            type: 'approval.request.escalated',
+            tenantId: req.tenantId,
+            payload: {
               requestId: req.id,
-              order: nextOrder,
-              approverId: fallbackApproverId,
-              status: 'PENDING',
-              quorumMode: 'ANY',
-              quorumSize: 1,
+              module: req.module,
+              recordId: req.recordId,
+              currentStep: req.currentStep,
             },
           });
+        } catch {
+          /* Kafka hiccup — status already persisted, ignore */
         }
-        await tx.approvalRequest.update({
-          where: { id: req.id },
-          data: { status: 'ESCALATED', currentStep: nextOrder },
-        });
-      });
-      escalated += 1;
-      try {
-        await producer.publish(TOPICS.WORKFLOWS, {
-          type: 'approval.request.escalated',
-          tenantId: req.tenantId,
-          payload: {
-            requestId: req.id,
-            module: req.module,
-            recordId: req.recordId,
-            currentStep: req.currentStep,
-          },
-        });
       } catch {
-        /* Kafka hiccup — status already persisted, ignore */
+        /* DB hiccup on one request — continue with the rest */
       }
-    } catch {
-      /* DB hiccup on one request — continue with the rest */
     }
+    if (stale.length < 100) break;
+    lastId = stale[stale.length - 1]!.id;
   }
   return escalated;
 }
@@ -333,7 +350,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
           include: { steps: true },
           skip: (page - 1) * limit,
           take: limit,
-          orderBy: { createdAt: 'desc' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         }),
         prisma.approvalRequest.count({ where }),
       ]);
@@ -348,7 +365,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
     ) {
       const where = {
         tenantId,
-        status: 'PENDING' as const,
+        status: { in: ['PENDING' as const, 'ESCALATED' as const] },
         steps: { some: { approverId, status: 'PENDING' as const } },
       };
       const [data, total] = await Promise.all([
@@ -357,7 +374,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
           include: { steps: true },
           skip: (page - 1) * limit,
           take: limit,
-          orderBy: { createdAt: 'desc' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         }),
         prisma.approvalRequest.count({ where }),
       ]);
@@ -377,7 +394,8 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
       if (!req || (req.status !== 'PENDING' && req.status !== 'ESCALATED')) return null;
       // Self-approval guard: whoever raised a request may never decide it, even if
       // a policy (or a stale step row) lists them as an approver.
-      if (req.requestedBy === approverId) {
+      if (req.requestedBy === approverId || (req.module === 'quote' &&
+          (req.data as Record<string, unknown> | null)?.ownerId === approverId)) {
         throw new NexusError(
           'SELF_APPROVAL',
           'You raised this request, so you cannot approve or reject it. Ask another approver to decide.',
@@ -407,7 +425,6 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
       const allSteps = await prisma.approvalStep.findMany({
         where: { requestId },
         orderBy: { order: 'asc' },
-        take: 100,
       });
       // Group steps into levels (by `order`) and evaluate the just-actioned
       // level's quorum. Legacy single-approver ALL levels reduce to the old
@@ -502,7 +519,8 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
       if (!req || (req.status !== 'PENDING' && req.status !== 'ESCALATED')) return null;
       // Self-approval guard: whoever raised a request may never decide it, even if
       // a policy (or a stale step row) lists them as an approver.
-      if (req.requestedBy === approverId) {
+      if (req.requestedBy === approverId || (req.module === 'quote' &&
+          (req.data as Record<string, unknown> | null)?.ownerId === approverId)) {
         throw new NexusError(
           'SELF_APPROVAL',
           'You raised this request, so you cannot approve or reject it. Ask another approver to decide.',
@@ -524,7 +542,6 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
       const allSteps = await prisma.approvalStep.findMany({
         where: { requestId },
         orderBy: { order: 'asc' },
-        take: 100,
       });
       const stepsByOrder = (ord: number) => allSteps.filter((s) => s.order === ord);
       const levelOutcome = evaluateLevel(stepsByOrder(pendingStep.order));

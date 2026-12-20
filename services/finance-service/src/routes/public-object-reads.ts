@@ -35,7 +35,7 @@ export async function registerPublicObjectReads(app: FastifyInstance, prisma: Fi
     invoices: (args: Page) => prisma.invoice.findMany({
       ...args, where: { ...args.where },
       select: { id: true, createdAt: true, updatedAt: true,
-        accountId: true, orderId: true, quoteId: true, invoiceNumber: true, status: true, currency: true, subtotal: true, discountAmount: true, taxAmount: true, total: true, dueDate: true, paidAmount: true, paidAt: true },
+        accountId: true, orderId: true, quoteId: true, invoiceNumber: true, status: true, currency: true, subtotal: true, discountAmount: true, taxAmount: true, total: true, dueDate: true, creditedAmount: true, paidAmount: true, paidAt: true },
     }),
     payments: (args: Page) => prisma.payment.findMany({
       ...args, where: { ...args.where },

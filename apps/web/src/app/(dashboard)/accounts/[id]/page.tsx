@@ -1,5 +1,7 @@
 'use client';
 
+import { collectPages } from '@/lib/collect-pages';
+
 import { RecordTab } from '@/components/layout/record-tabs';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -161,18 +163,18 @@ function AccountDetailPageContent() {
   });
   const contractsQuery = useQuery<PaginatedResult<Record<string, unknown>>>({
     queryKey: ['accounts', accountId, 'contracts'],
-    queryFn: () =>
-      api.get<PaginatedResult<Record<string, unknown>>>(
-        `/contracts?accountId=${encodeURIComponent(accountId)}&limit=50`
-      ),
+    queryFn: ({ signal }) => collectPages(page =>
+      api.get<PaginatedResult<Record<string, unknown> & { id: string }>>(
+        `/contracts?accountId=${encodeURIComponent(accountId)}&page=${page}&limit=50`, { signal }
+      ), signal),
     enabled: Boolean(accountId) && tab === 'contracts',
   });
   const ticketsQuery = useQuery<PaginatedResult<Record<string, unknown>>>({
     queryKey: ['accounts', accountId, 'tickets'],
-    queryFn: () =>
-      api.get<PaginatedResult<Record<string, unknown>>>(
-        `/tickets?accountId=${encodeURIComponent(accountId)}&limit=50`
-      ),
+    queryFn: ({ signal }) => collectPages(page =>
+      api.get<PaginatedResult<Record<string, unknown> & { id: string }>>(
+        `/tickets?accountId=${encodeURIComponent(accountId)}&page=${page}&limit=50`, { signal }
+      ), signal),
     enabled: Boolean(accountId) && tab === 'tickets',
   });
   const uploadDocument = useMutation({
@@ -435,8 +437,8 @@ function AccountDetailPageContent() {
           )}
           {tab === 'quotes' && <CommercialTab icon="quote" rows={quotesQuery.data?.data ?? []} isLoading={quotesQuery.isLoading} empty="No quotes linked to this account." />}
           {tab === 'orders' && <CommercialTab icon="order" rows={ordersQuery.data?.data ?? []} isLoading={ordersQuery.isLoading} empty="No orders linked to this account." />}
-          {tab === 'contracts' && <RecordsTab rows={contractsQuery.data?.data ?? []} isLoading={contractsQuery.isLoading} title="No contracts linked to this account" icon="CTR" />}
-          {tab === 'tickets' && <RecordsTab rows={ticketsQuery.data?.data ?? []} isLoading={ticketsQuery.isLoading} title="No support tickets linked to this account" icon="TKT" />}
+          {tab === 'contracts' && (contractsQuery.isError ? <button className="p-4 underline" onClick={() => void contractsQuery.refetch()}>Could not load contracts. Retry</button> : <RecordsTab rows={contractsQuery.data?.data ?? []} isLoading={contractsQuery.isLoading} title="No contracts linked to this account" icon="CTR" />)}
+          {tab === 'tickets' && (ticketsQuery.isError ? <button className="p-4 underline" onClick={() => void ticketsQuery.refetch()}>Could not load tickets. Retry</button> : <RecordsTab rows={ticketsQuery.data?.data ?? []} isLoading={ticketsQuery.isLoading} title="No support tickets linked to this account" icon="TKT" />)}
           {tab === 'documents' && (
             <DocumentsTab
               rows={documentsQuery.data ?? []}

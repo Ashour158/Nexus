@@ -93,12 +93,12 @@ const PRIORITY_TONES: Record<string, BadgeTone> = {
 const STATUS_TONES: Record<string, BadgeTone> = {
   TODO: 'slate',
   IN_PROGRESS: 'amber',
-  DONE: 'emerald',
+  COMPLETED: 'emerald',
   CANCELLED: 'slate',
 };
 
 function isOverdue(activity: ActivityItem): boolean {
-  if (!activity.dueDate || activity.status === 'DONE' || activity.status === 'CANCELLED') return false;
+  if (!activity.dueDate || activity.status === 'COMPLETED' || activity.status === 'CANCELLED') return false;
   return new Date(activity.dueDate) < new Date();
 }
 
@@ -122,10 +122,15 @@ export default function ActivitiesPage() {
     return base;
   }, [tab, userId]);
 
-  const activitiesQuery = useActivities(filters);
+  const [month, setMonth] = useState(() => new Date());
+  const activitiesQuery = useActivities(filters, { enabled: view === 'list' && (tab !== 'mine' || !!userId), allPages: true });
   // Calendar view needs a broader, unfiltered window to place items across the
   // month; it shares the activities cache and only matters when calendar is on.
-  const calendarQuery = useActivities({ page: 1, limit: 100 });
+  const calendarQuery = useActivities({
+    calendar: true, limit: 100,
+    dueAfter: new Date(month.getFullYear(), month.getMonth(), 1).toISOString(),
+    dueBefore: new Date(month.getFullYear(), month.getMonth() + 1, 1, 0, 0, 0, -1).toISOString(),
+  }, { enabled: view === 'calendar', allPages: true });
   const completeActivity = useCompleteActivity();
   const createActivity = useCreateActivity();
 
@@ -135,14 +140,15 @@ export default function ActivitiesPage() {
     [calendarQuery.data]
   );
 
+  const visible = view === 'calendar' ? calendarActivities : activities;
   const stats = useMemo(
     () => ({
-      shown: activities.length,
-      overdue: activities.filter((a) => isOverdue(a)).length,
-      done: activities.filter((a) => a.status === 'DONE').length,
-      open: activities.filter((a) => a.status !== 'DONE' && a.status !== 'CANCELLED').length,
+      shown: visible.length,
+      overdue: visible.filter((a) => isOverdue(a)).length,
+      done: visible.filter((a) => a.status === 'COMPLETED').length,
+      open: visible.filter((a) => a.status !== 'COMPLETED' && a.status !== 'CANCELLED').length,
     }),
-    [activities]
+    [visible]
   );
 
   const openCreate = () => {
@@ -209,7 +215,7 @@ export default function ActivitiesPage() {
           <>
             <ImportButton module="activities" onImported={() => { void activitiesQuery.refetch(); void calendarQuery.refetch(); }} />
             {view === 'list' && <BulkWorkButton module="activities" rows={activities} />}
-            <ExportButton module="activities" filters={view === 'list' ? filters : undefined} />
+            <ExportButton module="activities" visible={view === 'list' ? activities : calendarActivities} filters={view === 'list' ? filters : undefined} />
             <SavedViewsControl
               entityType="activity"
               currentFilters={{ tab }}
@@ -244,13 +250,14 @@ export default function ActivitiesPage() {
       </CRMToolbar>
 
       {view === 'calendar' ? (
-        <ActivityCalendar
+        calendarQuery.isError ? <button onClick={() => void calendarQuery.refetch()}>Calendar unavailable. Retry</button> :
+        <ActivityCalendar monthCursor={month} onMonthChange={setMonth}
           activities={calendarActivities.map((a) => ({
             id: a.id,
             type: a.type,
             subject: a.subject,
             status: a.status,
-            dueDate: a.dueDate,
+            dueDate: a.startDate ?? a.dueDate,
           }))}
           loading={calendarQuery.isLoading}
           onAddOnDay={(day) => {
@@ -312,7 +319,7 @@ export default function ActivitiesPage() {
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-2">
                   <span className="text-xs text-on-surface-variant">{new Date(act.createdAt).toLocaleDateString()}</span>
-                  {act.status !== 'DONE' && act.status !== 'CANCELLED' && (
+                  {act.status !== 'COMPLETED' && act.status !== 'CANCELLED' && (
                     <Button
                       variant="secondary"
                       className="h-7 px-2 text-xs"

@@ -1,5 +1,7 @@
 'use client';
 
+import { RecordPicker } from '@/components/crm/record-picker';
+
 import { ExportButton } from '@/components/export/ExportButton';
 
 import { useMemo, useState } from 'react';
@@ -251,16 +253,8 @@ function RulesEditor({ planId, rules }: { planId: string; rules: import('@/hooks
           value={draft.appliesToRole ?? ''}
           onChange={(e) => setDraft((d) => ({ ...d, appliesToRole: e.target.value || undefined }))}
         />
-        <Input
-          placeholder="Owner ID"
-          value={draft.ownerId ?? ''}
-          onChange={(e) => setDraft((d) => ({ ...d, ownerId: e.target.value || undefined }))}
-        />
-        <Input
-          placeholder="Product ID"
-          value={draft.productId ?? ''}
-          onChange={(e) => setDraft((d) => ({ ...d, productId: e.target.value || undefined }))}
-        />
+        <RecordPicker field="ownerId" value={draft.ownerId ?? ''} onChange={value => setDraft(d => ({ ...d, ownerId: value || undefined }))} />
+        <RecordPicker field="productId" value={draft.productId ?? ''} onChange={value => setDraft(d => ({ ...d, productId: value || undefined }))} />
         <Input
           placeholder="Tier min"
           value={draft.tierMinAmount === undefined ? '' : String(draft.tierMinAmount)}

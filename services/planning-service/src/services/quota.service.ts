@@ -1,3 +1,4 @@
+import { writablePeriod } from '../lib/forecast-period.js';
 import { Decimal } from 'decimal.js';
 import type { PlanningPrisma } from '../prisma.js';
 
@@ -69,42 +70,38 @@ export function createQuotaService(prisma: PlanningPrisma) {
       return prisma.quota.findFirst({ where: { tenantId, id } });
     },
 
-    async create(tenantId: string, input: QuotaInput) {
-      return prisma.quota.create({
-        data: {
-          tenantId,
-          ownerType: input.ownerType ?? 'USER',
-          ownerId: input.ownerId,
-          period: input.period,
-          targetAmount: new Decimal(input.targetAmount).toFixed(2),
-          currency: input.currency ?? 'USD',
-        },
+    async create(tenantId: string, input: QuotaInput, actorId: string) {
+      return prisma.$transaction(async tx => {
+        const period = input.period;
+        if (!writablePeriod(period) || await tx.forecastFreeze.findFirst({ where: { tenantId, period } })) return null;
+        const row = await tx.quota.create({ data: {
+          tenantId, ownerType: input.ownerType ?? 'USER', ownerId: input.ownerId, period,
+          targetAmount: new Decimal(input.targetAmount).toFixed(2), currency: input.currency ?? 'USD',
+        } });
+        await tx.quotaChange.create({ data: { tenantId, quotaId: row.id, actorId, after: JSON.parse(JSON.stringify(row)) } });
+        return row;
       });
     },
 
-    async update(tenantId: string, id: string, input: Partial<QuotaInput>) {
-      const existing = await prisma.quota.findFirst({ where: { tenantId, id } });
-      if (!existing) return null;
-      return prisma.quota.update({
-        where: { id },
-        data: {
-          ownerType: input.ownerType,
-          ownerId: input.ownerId,
-          period: input.period,
-          targetAmount:
-            input.targetAmount !== undefined
-              ? new Decimal(input.targetAmount).toFixed(2)
-              : undefined,
-          currency: input.currency,
-        },
+    async change(tenantId: string, id: string, actorId: string, input: Pick<QuotaInput, 'targetAmount' | 'currency'> | null) {
+      return prisma.$transaction(async tx => {
+        const existing = await tx.quota.findFirst({ where: { tenantId, id } });
+        if (!existing) return null;
+        if (!writablePeriod(existing.period) || await tx.forecastFreeze.findFirst({ where: { tenantId, period: existing.period } })) return false;
+        const where = { id, tenantId, updatedAt: existing.updatedAt };
+        const row = input ? await tx.quota.update({
+          where, data: { targetAmount: new Decimal(input.targetAmount).toFixed(2), currency: input.currency },
+        }) : await tx.quota.delete({ where });
+        await tx.quotaChange.create({ data: {
+          tenantId, quotaId: id, actorId, before: JSON.parse(JSON.stringify(existing)),
+          ...(input && { after: JSON.parse(JSON.stringify(row)) }),
+        } });
+        return row;
       });
     },
 
-    async remove(tenantId: string, id: string): Promise<boolean> {
-      const existing = await prisma.quota.findFirst({ where: { tenantId, id } });
-      if (!existing) return false;
-      await prisma.quota.delete({ where: { id } });
-      return true;
+    async history(tenantId: string, quotaId: string) {
+      return prisma.quotaChange.findMany({ where: { tenantId, quotaId }, orderBy: { createdAt: 'desc' } });
     },
 
     /**

@@ -7,6 +7,7 @@ import type {
   CustomModuleLayout,
 } from '../../../../node_modules/.prisma/metadata-client/index.js';
 import type { MetadataPrisma } from '../prisma.js';
+import { readRollupConfig } from './field-config.js';
 import { CUSTOM_FIELD_TYPES } from './custom-record-validator.js';
 
 const P2002 = 'P2002';
@@ -66,6 +67,12 @@ function validateFieldShape(data: Partial<CreateFieldInput>, partial: boolean): 
     const t = String(data.type ?? '').toUpperCase();
     if (!FIELD_TYPE_SET.has(t)) {
       issues.push(`type must be one of: ${(CUSTOM_FIELD_TYPES as readonly string[]).join(', ')}.`);
+    }
+    if (t === 'ROLLUP') {
+      const config = readRollupConfig(data.options);
+      if (!config || (config.function !== 'COUNT' && !config.childField)) {
+        issues.push('Specify a child module, parent link and numeric source for this rollup.');
+      }
     }
     if (t === 'FORMULA' && data.formula !== undefined && typeof data.formula !== 'string') {
       issues.push('formula must be a string.');
@@ -183,8 +190,8 @@ export function createCustomModulesService(prisma: MetadataPrisma) {
       }
     },
     async updateField(tenantId: string, moduleId: string, id: string, data: UpdateFieldInput): Promise<CustomModuleField> {
-      await loadField(tenantId, moduleId, id);
-      const issues = validateFieldShape(data, true);
+      const existing = await loadField(tenantId, moduleId, id);
+      const issues = validateFieldShape({ ...data, type: data.type ?? existing.type, options: data.options ?? existing.options }, true);
       if (issues.length) throw new ValidationError('Invalid field', { issues });
       const update: Prisma.CustomModuleFieldUpdateInput = {};
       if (data.apiName !== undefined) update.apiName = data.apiName;

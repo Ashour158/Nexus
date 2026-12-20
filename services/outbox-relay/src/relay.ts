@@ -322,6 +322,9 @@ export class OutboxRelay {
       type: eventType,
       tenantId,
       correlationId: message.id,
+      ...(typeof h.causationDepth === 'number' && Number.isSafeInteger(h.causationDepth) && h.causationDepth >= 0
+        ? { causationDepth: h.causationDepth } : {}),
+      ...(typeof h.rootEventId === 'string' && h.rootEventId ? { rootEventId: h.rootEventId } : {}),
       payload: message.payload,
       eventId: message.id,
       timestamp: createdAt,

@@ -25,7 +25,7 @@ export function mappingError(entity: EntityType, fields: string[]) {
   const required = entity === 'tasks' ? ['subject', 'accountId']
     : entity === 'activities' ? ['type', 'subject', 'accountId']
     : entity === 'leads' ? ['firstName', 'lastName'] : entity === 'deals' ? ['name', 'accountId', 'amount', 'currency'] : entity === 'contacts' ? ['lastName', 'firstName', 'accountId'] : ['name'];
-  if (names.some(field => !targets[entity].includes(field))) return 'Unsupported destination field.';
+  if (names.some(field => field !== 'externalId' && !targets[entity].includes(field))) return 'Unsupported destination field.';
   const missing = required.filter(field => !names.includes(field));
   if (missing.length) return 'Map ' + missing.join(', ') + ' to continue.';
   if (new Set(names).size !== names.length) return 'Choose each destination field only once.';
@@ -34,6 +34,7 @@ export function mappingError(entity: EntityType, fields: string[]) {
 
 export function suggestTarget(entity: EntityType, header: string) {
   const key = header.toLowerCase().replace(/[\s_-]/g, '');
+  if (key === 'externalid') return 'externalId';
   const exact = targets[entity].find(name => name.toLowerCase() === key);
   if (exact) return exact;
   if (entity === 'deals') {

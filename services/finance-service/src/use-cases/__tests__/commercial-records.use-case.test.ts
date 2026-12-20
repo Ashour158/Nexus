@@ -4,6 +4,11 @@ import { BusinessRuleError, ValidationError } from '@nexus/service-utils';
 import { Prisma } from '../../../../../node_modules/.prisma/finance-client/index.js';
 import { createCommercialRecordsUseCase } from '../commercial-records.use-case.js';
 
+vi.mock('@nexus/service-utils', async load => ({
+  ...await load<typeof import('@nexus/service-utils')>(),
+  callInternalService: vi.fn(async () => ({ data: { id: 'contact_1', accountId: 'acct_1', email: 'salma@example.com' } })),
+}));
+
 const ctx = createTestEngineContext({
   audit: {
     actor: {
@@ -45,6 +50,9 @@ function makePricingResult(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const evidence = { documentId: 'doc_1', quoteVersion: 0, amount: '100.00', currency: 'USD', contactId: 'contact_1',
+  checksum: '43cc23fa52b87b4cc1d02b5b114154151d6adddb17c9fddc06b027fa99e24008' };
+
 function makeQuote(overrides: Record<string, unknown> = {}) {
   return {
     id: 'quote_1',
@@ -64,6 +72,7 @@ function makeQuote(overrides: Record<string, unknown> = {}) {
     total: new Prisma.Decimal(100),
     lineItems: [],
     version: 1,
+    customFields: { deliveryPackage: evidence },
     ...overrides,
   };
 }
@@ -107,7 +116,7 @@ function makeUseCase(overrides: Record<string, unknown> = {}) {
     quoteDocument: {
       findMany: vi.fn(async () => []),
       findFirst: vi.fn(async () => ({
-        id: 'doc_1',
+        id: 'doc_1', renderData: evidence, checksum: evidence.checksum,
         contentBase64: Buffer.from('document').toString('base64'),
         contentType: 'text/html',
         fileName: 'quote.html',
@@ -792,7 +801,8 @@ describe('commercial records use case', () => {
             status: 'SENT',
             tenantId: 'tenant_1',
             quoteId: 'quote_1',
-            auditTrail: [],
+            documentId: 'doc_1', recipientEmail: 'salma@example.com',
+            auditTrail: [{ ...evidence, action: 'SENT', recipientEmail: 'salma@example.com' }],
             viewedAt: null,
             signedAt: null,
             declinedAt: null,

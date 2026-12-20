@@ -537,6 +537,7 @@ services:
       <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       PORT: '3006'
+      METADATA_SERVICE_URL: http://metadata-service:3004
       KAFKA_BROKERS: kafka:29092
       AUTH_JWKS_URL: http://auth-service:3000/.well-known/jwks.json
       JWT_SECRET: ${JWT_SECRET}
@@ -1060,8 +1061,11 @@ services:
       <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       PORT: '3021'
+      METADATA_SERVICE_URL: http://metadata-service:3004
+      AUTH_SERVICE_URL: http://auth-service:3000
       REPORTING_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_reporting
       CRM_SERVICE_URL: http://crm-service:3001
+      PLANNING_SERVICE_URL: http://planning-service:3020
       ANALYTICS_SERVICE_URL: http://analytics-service:3008/api/v1/analytics
       # Scheduled reports are delivered through comm-service's outbox. Without
       # this the runner fell back to localhost:3009 — itself — so every scheduled

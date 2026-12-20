@@ -5,28 +5,27 @@ import { PrismaClient } from '../../../../node_modules/.prisma/planning-client/i
 import type { PlanningPrisma } from '../prisma.js';
 import { registerForecastOverrideRoutes } from './forecast-override.routes.js';
 
-vi.mock('@nexus/service-utils', () => ({
-  PERMISSIONS: { DEALS: { ASSIGN: 'assign' } },
-  requirePermission: () => async () => {},
-}));
 
-const url = process.env.QA_PLANNING_DATABASE_URL;
+
+const suite = process.env.NEXUS_TEST_PLANNING_DATABASE_URL;
+const url = suite ?? process.env.QA_PLANNING_DATABASE_URL;
+const fixturePath = suite ? '/nexus_suite_planning_service' : '/qa_planning';
 describe.skipIf(!url)('forecast override API on an isolated PostgreSQL database', () => {
   it('keeps the next quarter commitment in January and distinguishes outages from empty results', async () => {
     const target = new URL(url!);
-    if (target.hostname !== '127.0.0.1' || target.pathname !== '/qa_planning' || target.search) {
-      throw new Error('Expected a local qa_planning database');
+    if (target.hostname !== '127.0.0.1' || target.pathname !== fixturePath || target.search) {
+      throw new Error('Expected an isolated planning test database');
     }
     const db = new PrismaClient({ datasources: { db: { url: url! } } });
     const tenantId = randomUUID();
     const app = Fastify();
     app.addHook('onRequest', async req => {
-      Object.assign(req, { user: { tenantId, sub: 'manager', roles: ['ADMIN'] } });
+      Object.assign(req, { user: { tenantId, sub: 'manager', roles: ['ADMIN'], permissions: ['*'] } });
     });
     await registerForecastOverrideRoutes(app, db as unknown as PlanningPrisma);
     const api = '/api/v1/forecast-overrides';
     const fetchStub = vi.fn();
-    vi.stubGlobal('fetch', fetchStub);
+    vi.stubGlobal('fetch', (url: string) => url.includes('org-chart') ? Response.json({ data: [] }) : fetchStub(url));
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(new Date('2026-12-31T23:59:59Z'));
@@ -44,7 +43,7 @@ describe.skipIf(!url)('forecast override API on an isolated PostgreSQL database'
       const team = api + '/team-summary?periodKey=2027-Q1';
       fetchStub.mockResolvedValueOnce(Response.json({ success: true, data: [
         { ownerId: 'sales', ownerName: 'Sales', commitTotal: 600, weightedValue: 500, totalValue: 1000 },
-      ] })).mockRejectedValueOnce(new Error('Analytics offline'));
+      ] }));
       expect((await app.inject(team)).json().data.reps).toMatchObject([
         { submitted: true, repCommit: 800, override: 950, finalForecast: 950, attainment: null },
       ]);

@@ -21,6 +21,7 @@ import {
   useCreateRecord,
   useUpdateRecord,
   useDeleteRecord,
+  useArchiveRecord,
   ValidationError,
   type CustomRecord,
   type FieldIssue,
@@ -35,10 +36,12 @@ export default function ModuleRecordsPage() {
   const moduleId = mod?.id;
 
   const [search, setSearch] = useState('');
+  const [archived, setArchived] = useState(false);
+  const archive = useArchiveRecord(moduleId ?? '');
   const [page, setPage] = useState(1);
   const { data: fields } = useModuleFields(moduleId);
   const { data: layouts } = useModuleLayouts(moduleId);
-  const { data: records, isLoading: recordsLoading } = useModuleRecords(moduleId, { page, pageSize: 25, filter: search });
+  const { data: records, isLoading: recordsLoading } = useModuleRecords(moduleId, { page, pageSize: 25, filter: search, archived });
 
   const createRecord = useCreateRecord(moduleId ?? '');
   const updateRecord = useUpdateRecord(moduleId ?? '');
@@ -129,12 +132,15 @@ export default function ModuleRecordsPage() {
           <Link href={`/settings/modules/${mod.id}`}>
             <Button variant="secondary"><Settings2 className="h-4 w-4" /> Configure</Button>
           </Link>
-          {!search && <ExportButton module="custom-records" filters={{ moduleId: mod.id }} />}
+          {!archived && !search && <ExportButton module="custom-records" filters={{ moduleId: mod.id }} />}
           <Button onClick={openCreate}><Plus className="h-4 w-4" /> New {mod.label.toLowerCase()}</Button>
         </div>
       </div>
 
       <div className="mb-4 flex items-center gap-2">
+        <Button variant="secondary" onClick={() => { setArchived(!archived); setPage(1); }}>
+          {archived ? 'Active records' : 'Archived records'}
+        </Button>
         <div className="relative max-w-xs flex-1">
           <Search className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
           <Input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} aria-label="Search records" placeholder="Search records…" className="ps-8" />
@@ -144,9 +150,9 @@ export default function ModuleRecordsPage() {
       {recordsLoading ? (
         <TableSkeleton rows={5} cols={Math.max(2, columns.length)} />
       ) : rows.length === 0 ? (
-        <EmptyState icon="FileText" title="No records" description="Create the first record for this module." cta={{ label: `New ${mod.label.toLowerCase()}`, onClick: openCreate }} />
+        archived ? <p>No archived records</p> : <EmptyState icon="FileText" title="No records" description="Create the first record for this module." cta={{ label: `New ${mod.label.toLowerCase()}`, onClick: openCreate }} />
       ) : (
-        <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface">
+        <div className="overflow-x-auto rounded-xl border border-outline-variant bg-surface">
           <table className="w-full text-sm">
             <thead className="border-b border-outline-variant bg-surface-container-low text-left text-xs uppercase tracking-wide text-on-surface-variant">
               <tr>
@@ -161,7 +167,7 @@ export default function ModuleRecordsPage() {
                 <tr key={record.id} className="hover:bg-surface-container-low">
                   {columns.map((f, idx) => (
                     <td key={f.id} className="px-4 py-3 text-on-surface">
-                      {idx === 0 ? (
+                      {idx === 0 && !archived ? (
                         <Link
                           href={`/modules/${apiName}/${record.id}`}
                           className="font-medium text-primary hover:underline"
@@ -175,12 +181,20 @@ export default function ModuleRecordsPage() {
                   ))}
                   <td className="px-4 py-3 text-right">
                     <div className="flex items-center justify-end gap-1">
+                      <Button size="sm" variant="secondary" disabled={archive.isPending}
+                        onClick={() => archive.mutate({ id: record.id, archived: !archived }, {
+                          onError: () => notify.error('Could not change archive status'),
+                        })}>
+                        {archived ? 'Restore' : 'Archive'}
+                      </Button>
+                      {!archived && <>
                       <button type="button" onClick={() => openEdit(record)} className="rounded p-1.5 text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface" aria-label="Edit record">
                         <Pencil className="h-4 w-4" />
                       </button>
                       <button type="button" onClick={() => handleDelete(record)} className="rounded p-1.5 text-on-surface-variant hover:bg-error-container hover:text-error" aria-label="Delete record">
                         <Trash2 className="h-4 w-4" />
                       </button>
+                      </>}
                     </div>
                   </td>
                 </tr>

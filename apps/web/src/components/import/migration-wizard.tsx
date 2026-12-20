@@ -93,7 +93,7 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
   const [rejections, setRejections] = useState<{ row: number; error: string }[]>([]);
   const [matches, setMatches] = useState<Array<{ row: number; originalRow?: number; reason: string }>>([]);
   const [skip, setSkip] = useState(true);
-  const nexusFields = targets[entityType];
+  const nexusFields = [...targets[entityType], 'externalId'];
   const invalid = mappingError(entityType, mappings.map(m => m.nexusField));
   const prepared = useMemo(() => restorePhones(csv, mappings.map(m => m.nexusField)), [csv, mappings]);
   const pending = useMemo(() => {
@@ -365,7 +365,7 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
         <div>
           <h2 className="mb-1 font-semibold text-on-surface">Map your fields</h2>
           <p className="mb-3 text-sm text-on-surface-variant">
-            You’ll own the imported {entityType}.
+            You’ll own the imported {entityType}. Map externalId to prevent repeat creates. Use a stable source prefix. Existing keys go to review without overwriting records.
             {entityType === 'deals' && ' Map name, accountId, amount and currency. Use YYYY-MM-DD for expectedCloseDate. Omit pipelineId and stageId to use the first open stage of the default pipeline.'}
             {(entityType === 'tasks' || entityType === 'activities') &&
               ' Map subject and an existing accountId. Use YYYY-MM-DD (midnight UTC) or a UTC timestamp for dueDate. Priority may be LOW, NORMAL, HIGH or URGENT.'}

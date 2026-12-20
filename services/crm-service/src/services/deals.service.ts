@@ -1,3 +1,4 @@
+import { requireStageEvidence } from '../lib/stage-evidence.js';
 import { effectiveProbability, deriveForecastCategory, forecastOpenWhere } from '../lib/forecast-rollup.service.js';
 import type { PaginatedResult, TimelineEvent } from '@nexus/shared-types';
 import {
@@ -472,6 +473,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         throw new BusinessRuleError('Stage does not belong to the given pipeline');
       }
 
+      requireStageEvidence(stage.requiredFields, data);
       const uniqueContactIds = [...new Set(data.contactIds ?? [])];
       if (uniqueContactIds.length > 0) {
         const contactRows = await prisma.contact.findMany({
@@ -762,11 +764,14 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           prisma.activity.findMany({ where: { dealId: id, tenantId } }),
           prisma.stage.findFirst({
             where: { id: data.stageId, tenantId },
-            select: { isWon: true, isLost: true, probability: true },
+            select: { isWon: true, isLost: true, probability: true, requiredFields: true },
           }),
         ]);
         const safeContacts = contacts ?? [];
         const safeActivities = activities ?? [];
+        requireStageEvidence(targetStage?.requiredFields, {
+          ...existing, ...data, contactIds: safeContacts.map(c => c.contactId),
+        });
         await assertValidStageTransition(tenantId, targetPipelineId, existing.stageId, data.stageId, {
           amount: Number(existing.amount),
           name: existing.name,
@@ -1205,6 +1210,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       ]);
       const safeContacts = contacts ?? [];
       const safeActivities = activities ?? [];
+      requireStageEvidence(stage.requiredFields, { ...existing, contactIds: safeContacts.map(c => c.contactId) });
       await assertValidStageTransition(tenantId, existing.pipelineId, existing.stageId, stageId, {
         amount: Number(existing.amount),
         name: existing.name,
@@ -1401,6 +1407,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         ]);
         const safeContacts = contacts ?? [];
         const safeActivities = activities ?? [];
+        requireStageEvidence(wonStage.requiredFields, { ...existing, contactIds: safeContacts.map(c => c.contactId) });
         await assertValidStageTransition(
           tenantId,
           existing.pipelineId,
@@ -1518,6 +1525,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         ]);
         const safeContacts = contacts ?? [];
         const safeActivities = activities ?? [];
+        requireStageEvidence(lostStage.requiredFields, { ...existing, contactIds: safeContacts.map(c => c.contactId) });
         await assertValidStageTransition(
           tenantId,
           existing.pipelineId,

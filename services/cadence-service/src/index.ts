@@ -1,3 +1,4 @@
+import { bindMailboxMessage, exitOnBooking, exitOnReply } from './services/signals.js';
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
 import { createService, enterTenantScope, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
@@ -92,35 +93,14 @@ app.setErrorHandler(globalErrorHandler);
 
 await producer.connect().catch(() => undefined);
 await consumer.subscribe([TOPICS.ACTIVITIES, TOPICS.EMAILS]).catch(() => undefined);
-consumer.on('activity.completed', tenantBound('activity.completed', async (event) => {
-  const payload = event.payload as { type?: string; contactId?: string };
-  if (payload.type !== 'MEETING' || !payload.contactId) return;
-  const rows = await prisma.cadenceEnrollment.findMany({
-    where: { tenantId: event.tenantId, status: 'ACTIVE', objectId: payload.contactId },
-  });
-  await Promise.all(
-    rows.map((r) => enrollments.exitEnrollment(event.tenantId, r.id, 'meeting_booked'))
-  );
+consumer.on('email.sent', tenantBound('email.sent', async event => {
+  await bindMailboxMessage(prisma, event.tenantId, event.payload);
 }));
-
-// exitOnReply: when a prospect replies to an email, exit their active
-// enrollments whose cadence template has exitOnReply=true. This mirrors the
-// exitOnMeeting consumer above but gates on the template flag. comm-service /
-// email-sync can drive this either by emitting a reply event on the EMAILS
-// topic, or by calling the internal /internal/cadence/reply-signal endpoint.
-// Both paths are fully guarded so a Kafka/DB hiccup can never crash the service.
-const handleReplySignal = async (event: {
-  tenantId: string;
-  payload: unknown;
-}): Promise<void> => {
-  try {
-    const payload = (event.payload ?? {}) as { contactId?: string; leadId?: string; objectId?: string };
-    const objectId = payload.contactId ?? payload.leadId ?? payload.objectId;
-    if (!event.tenantId || !objectId) return;
-    await enrollments.exitEnrollmentsForObject(event.tenantId, objectId, 'exitOnReply', 'replied');
-  } catch {
-    /* never let a reply signal crash the consumer */
-  }
+consumer.on('activity.created', tenantBound('activity.created', async event => {
+  await exitOnBooking(prisma, event.tenantId, event.payload);
+}));
+const handleReplySignal = async (event: { tenantId: string; payload: unknown }) => {
+  await exitOnReply(prisma, event.tenantId, event.payload);
 };
 consumer.on('email.replied', tenantBound('email.replied', handleReplySignal));
 consumer.on('email.received', tenantBound('email.received', handleReplySignal));

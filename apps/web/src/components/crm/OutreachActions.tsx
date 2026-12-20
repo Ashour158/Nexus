@@ -21,6 +21,7 @@ export interface OutreachTarget {
   threadId?: string;
   email?: string;
   emailSubject?: string;
+  cadenceExecutionId?: string;
   emailBody?: string;
 }
 
@@ -50,7 +51,7 @@ export function OutreachActions({ target }: { target: OutreachTarget }) {
           disabledReason={waiting ? 'Record unavailable' : 'Calling disabled by record preferences'} />
         <Button variant="secondary" onClick={() => setLogging(true)}>Log Call</Button>
         <ComposeEmailButton key={email} entityType={entityType} entityId={entityId} to={email}
-          initialSubject={target.emailSubject} initialBody={target.emailBody} threadId={target.threadId}
+          cadenceExecutionId={target.cadenceExecutionId} initialSubject={target.emailSubject} initialBody={target.emailBody} threadId={target.threadId}
           disabled={blocked || contact.data?.doNotEmail} disabledReason={waiting ? 'Record unavailable' : 'Email disabled by record preferences'} />
       </div>
       {logging && <LogCallModal {...ids} onClose={() => setLogging(false)}

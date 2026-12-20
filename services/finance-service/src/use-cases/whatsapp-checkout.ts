@@ -1,4 +1,5 @@
 import { Decimal } from 'decimal.js';
+import { checkDocumentCurrency } from '../lib/settlement-engine.js';
 import { submitInvoice } from './clearance.js';
 import { callInternalService, NexusError } from '@nexus/service-utils';
 import type { Invoice, Quote, Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
@@ -56,8 +57,9 @@ export async function checkoutLink(
   prisma: FinancePrisma, where: LedgerKey, receipt: CheckoutReceipt, invoice: Invoice, claim: Claim,
 ) {
   const { tenantId } = where;
+  checkDocumentCurrency(invoice.currency);
   const other = invoice as Invoice & { withholdingAmount?: unknown; pendingChequeAmount?: unknown };
-  const due = amount(invoice.total).minus(amount(invoice.paidAmount)).minus(amount(other.withholdingAmount))
+  const due = amount(invoice.total).minus(amount(invoice.creditedAmount)).minus(amount(invoice.paidAmount)).minus(amount(other.withholdingAmount))
     .minus(amount(other.pendingChequeAmount));
   if (!due.gt(0)) throw new NexusError('NO_BALANCE', 'Invoice has no balance to pay.', 422);
   const provider = getRegionalPaymentGateway(receipt.provider);

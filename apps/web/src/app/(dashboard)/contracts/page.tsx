@@ -4,6 +4,10 @@ import { useMemo, useState, type JSX } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 import { Button } from '@/components/ui/button';
+import { RecordPicker } from '@/components/crm/record-picker';
+import { lookup } from '@/lib/lookup';
+import { useAccounts } from '@/hooks/use-accounts';
+import { useUsers, type UserRef } from '@/hooks/use-users';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { CircleDollarSign, Clock3, FileSignature } from 'lucide-react';
@@ -27,6 +31,7 @@ import { ContractSettlementDialog, type RenewalContract } from '@/components/fin
 import { ExportButton } from '@/components/export/ExportButton';
 
 interface Contract extends RenewalContract {
+  ownerId: string;
   status: 'DRAFT' | 'PENDING_SIGNATURE' | 'ACTIVE' | 'EXPIRED' | 'TERMINATED' | 'RENEWED';
   totalValue: string;
   currency: string;
@@ -50,6 +55,50 @@ interface Paginated<T> {
   totalPages: number;
 }
 
+function ownerName(user: UserRef) {
+  return `${user.firstName} ${user.lastName}`.trim() || user.email;
+}
+
+// Resolve just the names missing from the picker pages, with bounded concurrency.
+function useContractNames(contracts: Contract[]) {
+  const userId = useAuthStore((s) => s.userId);
+  const tenantId = useAuthStore((s) => s.tenantId);
+  const displayName = useAuthStore((s) => s.displayName);
+  const accounts = useAccounts({ limit: 100 });
+  const owners = useUsers();
+  const accountNames = new Map((accounts.data?.data ?? []).map((a) => [a.id, a.name]));
+  const ownerNames = new Map((owners.data?.data ?? []).map((u) => [u.id, ownerName(u)]));
+  if (userId && displayName) ownerNames.set(userId, displayName);
+
+  const accountIds = [...new Set(contracts.map((c) => c.accountId).filter((id) => id && !accountNames.has(id)))].sort();
+  const ownerIds = [...new Set(contracts.map((c) => c.ownerId).filter((id) => id && !ownerNames.has(id)))].sort();
+  const extraAccounts = useQuery({
+    queryKey: ['accounts', 'list', 'contract-names', tenantId, userId, accountIds],
+    enabled: accounts.isSuccess && accountIds.length > 0,
+    staleTime: 60_000,
+    queryFn: ({ signal }) => lookup(accountIds, async (id) => {
+      const account = await apiClients.accounts.get<{ name: string }>(`/accounts/${encodeURIComponent(id)}`, { signal });
+      return account.name;
+    }, signal),
+  });
+  const extraOwners = useQuery({
+    queryKey: ['users', 'list', 'contract-names', tenantId, userId, ownerIds],
+    enabled: owners.isSuccess && ownerIds.length > 0,
+    staleTime: 60_000,
+    queryFn: ({ signal }) => lookup(ownerIds, async (id) => {
+      const owner = await apiClients.auth.get<UserRef>(`/users/${encodeURIComponent(id)}`, { signal });
+      return ownerName(owner);
+    }, signal),
+  });
+
+  return {
+    account: (id: string) => accountNames.get(id) ?? extraAccounts.data?.[id] ??
+      (accounts.isLoading || extraAccounts.isLoading ? '…' : 'Account unavailable'),
+    owner: (id: string) => ownerNames.get(id) ?? extraOwners.data?.[id] ??
+      (owners.isLoading || extraOwners.isLoading ? '…' : 'Owner unavailable'),
+  };
+}
+
 export default function ContractsPage(): JSX.Element {
   const qc = useQueryClient();
   const toast = useUiStore((s) => s.pushToast);
@@ -58,12 +107,13 @@ export default function ContractsPage(): JSX.Element {
   const [form, setForm] = useState({
     name: '',
     accountId: '',
-    ownerId: userId ?? '',
+    ownerId: null as string | null,
     totalValue: '',
     currency: 'USD',
     startDate: '',
     endDate: '',
   });
+  const ownerId = form.ownerId ?? userId ?? '';
   const query = useQuery({
     queryKey: ['contracts', status],
     queryFn: () =>
@@ -76,7 +126,7 @@ export default function ContractsPage(): JSX.Element {
       apiClients.finance.post('/contracts', {
         name: form.name,
         accountId: form.accountId,
-        ownerId: form.ownerId,
+        ownerId,
         totalValue: Number(form.totalValue),
         currency: form.currency || 'USD',
         startDate: form.startDate ? new Date(form.startDate).toISOString() : undefined,
@@ -90,7 +140,7 @@ export default function ContractsPage(): JSX.Element {
       setForm({
         name: '',
         accountId: '',
-        ownerId: userId ?? '',
+        ownerId: null,
         totalValue: '',
         currency: 'USD',
         startDate: '',
@@ -112,6 +162,7 @@ export default function ContractsPage(): JSX.Element {
   });
 
   const contracts = useMemo(() => query.data?.data ?? [], [query.data]);
+  const names = useContractNames(contracts);
   const activeContracts = contracts.filter((c) => c.status === 'ACTIVE');
   const totalValue = activeContracts.reduce(
     (sum, contract) => sum + Number(contract.totalValue),
@@ -140,17 +191,17 @@ export default function ContractsPage(): JSX.Element {
       />
 
       <CRMCard title="Create contract">
-        <div className="grid gap-3 md:grid-cols-3">
+        <div className="grid items-end gap-3 md:grid-cols-3">
           <Input placeholder="Title" value={form.name} onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))} />
-          <Input placeholder="Account ID" value={form.accountId} onChange={(e) => setForm((p) => ({ ...p, accountId: e.target.value }))} />
-          <Input placeholder="Owner ID" value={form.ownerId} onChange={(e) => setForm((p) => ({ ...p, ownerId: e.target.value }))} />
+          <RecordPicker field="accountId" value={form.accountId} onChange={(accountId) => setForm((p) => ({ ...p, accountId }))} />
+          <RecordPicker field="ownerId" value={ownerId} onChange={(id) => setForm((p) => ({ ...p, ownerId: id }))} />
           <Input placeholder="Value" type="number" value={form.totalValue} onChange={(e) => setForm((p) => ({ ...p, totalValue: e.target.value }))} />
           <Input placeholder="Currency" value={form.currency} onChange={(e) => setForm((p) => ({ ...p, currency: e.target.value.toUpperCase() }))} />
           <Input type="date" value={form.startDate} onChange={(e) => setForm((p) => ({ ...p, startDate: e.target.value }))} />
           <Input type="date" value={form.endDate} onChange={(e) => setForm((p) => ({ ...p, endDate: e.target.value }))} />
         </div>
         <div className="mt-3">
-          <Button onClick={() => create.mutate()} disabled={create.isPending}>Create</Button>
+          <Button onClick={() => create.mutate()} disabled={create.isPending || !form.accountId || !ownerId || !form.name.trim()}>Create</Button>
         </div>
       </CRMCard>
 
@@ -180,13 +231,14 @@ export default function ContractsPage(): JSX.Element {
         ) : (
           <table className="w-full text-sm">
             <thead className="bg-surface-container-low text-start text-xs uppercase text-on-surface-variant">
-              <tr><th className="px-3 py-2">Title</th><th>Account</th><th>Status</th><th>Value</th><th>Start Date</th><th>End Date</th><th className="pe-3 text-end">Actions</th></tr>
+              <tr><th className="px-3 py-2">Title</th><th>Account</th><th>Owner</th><th>Status</th><th>Value</th><th>Start Date</th><th>End Date</th><th className="pe-3 text-end">Actions</th></tr>
             </thead>
             <tbody className="divide-y divide-outline-variant">
               {contracts.map((contract) => (
                 <tr key={contract.id}>
                   <td className="px-3 py-2 font-medium">{contract.name}</td>
-                  <td className="font-mono text-xs">{contract.accountId}</td>
+                  <td>{names.account(contract.accountId)}</td>
+                  <td>{names.owner(contract.ownerId)}</td>
                   <td><CRMStatusBadge tone={statusTones[contract.status]}>{contract.status}</CRMStatusBadge></td>
                   <td>{contract.currency} {formatCurrency(Number(contract.totalValue))}</td>
                   <td>{contract.startDate ? formatDate(contract.startDate) : '—'}</td>

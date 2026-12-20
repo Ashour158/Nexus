@@ -1,36 +1,43 @@
 'use client';
 
 import { Plus } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { LogCallModal } from '@/components/crm/LogCallModal';
+import { RecordPicker, RelatedRecordPicker, type RelatedRecord } from '@/components/crm/record-picker';
+import { Button } from '@/components/ui/button';
+import { Combobox } from '@/components/ui/combobox';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { useCreateLead } from '@/hooks/use-leads';
 import { useCreateContact } from '@/hooks/use-contacts';
 import { useCreateAccount } from '@/hooks/use-accounts';
 import { useCreateDeal } from '@/hooks/use-deals';
+import { useCreateActivity } from '@/hooks/use-activities';
+import { usePipelines, useStages } from '@/hooks/use-pipelines';
 import { useAuthStore } from '@/stores/auth.store';
 import { contactSchema, dealSchema, leadSchema } from '@/lib/schemas';
 import { notify } from '@/lib/toast';
 
-type ModalType = 'lead' | 'contact' | 'account' | 'deal' | null;
+export const quickActions = {
+  lead: 'New Lead',
+  contact: 'New Contact',
+  account: 'New Account',
+  deal: 'New Deal',
+  task: 'New Task',
+  call: 'Log Call',
+};
+export type QuickAction = keyof typeof quickActions;
 
-export function QuickCreateFab(): ReactElement {
+export function QuickCreateFab() {
   const [open, setOpen] = useState(false);
-  const [modal, setModal] = useState<ModalType>(null);
-  const userId = useAuthStore((s) => s.userId) ?? '';
-  const qc = useQueryClient();
-  const createLead = useCreateLead();
-  const createContact = useCreateContact();
-  const createAccount = useCreateAccount();
-  const createDeal = useCreateDeal();
-
+  const [modal, setModal] = useState<QuickAction | null>(null);
+  const close = useCallback(() => setModal(null), []);
   const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!open && !modal) return;
+    if (!open) return;
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') {
-        setModal(null);
-        setOpen(false);
-      }
+      if (e.key === 'Escape') setOpen(false);
     }
     function dismiss(e: MouseEvent) {
       if (!menu.current?.contains(e.target as Node)) setOpen(false);
@@ -41,7 +48,7 @@ export function QuickCreateFab(): ReactElement {
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('mousedown', dismiss);
     };
-  }, [open, modal]);
+  }, [open]);
 
   return (
     <>
@@ -51,162 +58,228 @@ export function QuickCreateFab(): ReactElement {
           <Plus size={18} />
         </button>
         {open && (
-          <div className="absolute end-0 top-full z-50 mt-2 w-40 rounded-xl border border-outline-variant bg-surface p-1 shadow-modal max-md:fixed max-md:inset-x-2 max-md:top-12 max-md:w-auto">
-            {(['lead', 'contact', 'account', 'deal'] as const).map((type) => (
+          <div className="absolute end-0 top-full z-50 mt-2 w-40 rounded-xl border border-outline-variant bg-surface p-1 text-on-surface shadow-modal">
+            {(Object.keys(quickActions) as QuickAction[]).map((type) => (
               <button type="button" key={type} className="block w-full rounded px-3 py-2 text-start text-sm hover:bg-surface-container"
                 onClick={() => { setOpen(false); setModal(type); }}>
-                New {type}
+                {quickActions[type]}
               </button>
             ))}
           </div>
         )}
       </div>
-
-      {modal === 'lead' ? (
-        <SimpleModal title="Create Lead" onClose={() => setModal(null)} onSubmit={async (v) => {
-          const parsed = leadSchema.safeParse({
-            firstName: v.name,
-            lastName: 'Lead',
-            email: '',
-            company: '',
-            source: 'MANUAL',
-          });
-          if (!parsed.success) {
-            notify.error('Validation error', parsed.error.issues[0]?.message);
-            return;
-          }
-          await createLead.mutateAsync({
-            firstName: parsed.data.firstName,
-            lastName: 'Lead',
-            ownerId: userId,
-            source: 'MANUAL',
-            rating: 'COLD',
-            customFields: {},
-            tags: [],
-          });
-          await qc.invalidateQueries({ queryKey: ['leads'] });
-          setModal(null);
-        }} />
-      ) : null}
-
-      {modal === 'contact' ? (
-        <SimpleModal title="Create Contact" onClose={() => setModal(null)} onSubmit={async (v) => {
-          const parsed = contactSchema.safeParse({
-            firstName: v.name,
-            lastName: 'Contact',
-            email: '',
-            phone: '',
-            jobTitle: '',
-          });
-          if (!parsed.success) {
-            notify.error('Validation error', parsed.error.issues[0]?.message);
-            return;
-          }
-          await createContact.mutateAsync({
-            firstName: parsed.data.firstName,
-            lastName: 'Contact',
-            accountId: v.idOrRef || 'acct-preview',
-            ownerId: userId,
-            customFields: {},
-            tags: [],
-          });
-          await qc.invalidateQueries({ queryKey: ['contacts'] });
-          setModal(null);
-        }} includeRefs />
-      ) : null}
-
-      {modal === 'account' ? (
-        <SimpleModal title="Create Account" onClose={() => setModal(null)} onSubmit={async (v) => {
-          await createAccount.mutateAsync({
-            name: v.name,
-            ownerId: userId,
-            type: 'PROSPECT',
-            tier: 'SMB',
-            status: 'ACTIVE',
-            currency: 'USD',
-            customFields: {},
-            tags: [],
-          });
-          await qc.invalidateQueries({ queryKey: ['accounts'] });
-          setModal(null);
-        }} />
-      ) : null}
-
-      {modal === 'deal' ? (
-        <SimpleModal title="Create Deal" onClose={() => setModal(null)} onSubmit={async (v) => {
-          const parsed = dealSchema.safeParse({
-            name: v.name,
-            amount: 0,
-            expectedCloseDate: new Date().toISOString().slice(0, 10),
-            stageId: v.thirdRef,
-            pipelineId: v.secondRef,
-          });
-          if (!parsed.success) {
-            notify.error('Validation error', parsed.error.issues[0]?.message);
-            return;
-          }
-          await createDeal.mutateAsync({
-            name: parsed.data.name,
-            ownerId: userId,
-            accountId: v.idOrRef,
-            pipelineId: parsed.data.pipelineId,
-            stageId: parsed.data.stageId,
-            currency: 'USD',
-            amount: parsed.data.amount,
-            expectedCloseDate: `${parsed.data.expectedCloseDate}T00:00:00.000Z`,
-            contactIds: [],
-            customFields: {},
-            tags: [],
-          });
-          await qc.invalidateQueries({ queryKey: ['deals'] });
-          setModal(null);
-        }} includeRefs />
-      ) : null}
+      {modal && <QuickCreateDialog type={modal} onClose={close} />}
     </>
   );
 }
 
-function SimpleModal({
-  title,
-  onClose,
-  onSubmit,
-  includeRefs = false,
-}: {
-  title: string;
-  onClose: () => void;
-  onSubmit: (values: { name: string; idOrRef: string; secondRef: string; thirdRef: string }) => Promise<void>;
-  includeRefs?: boolean;
-}) {
-  const [name, setName] = useState('');
-  const [idOrRef, setIdOrRef] = useState('');
-  const [secondRef, setSecondRef] = useState('');
-  const [thirdRef, setThirdRef] = useState('');
+function Field({ label, ...props }: InputHTMLAttributes<HTMLInputElement> & { label: string }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-on-surface/40 p-0 md:items-center md:p-4">
-      <form
-        className="max-h-[90vh] w-full space-y-3 overflow-y-auto rounded-t-2xl bg-surface p-4 md:max-w-md md:rounded-2xl"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void onSubmit({ name, idOrRef, secondRef, thirdRef });
+    <label className="block text-sm font-medium text-on-surface">
+      {label}
+      <Input className="mt-1" maxLength={200} {...props} />
+    </label>
+  );
+}
+
+interface DealSelection {
+  pipelineId: string;
+  stageId: string;
+  currency: string;
+}
+
+function DealFields({ selection, onChange }: {
+  selection: DealSelection;
+  onChange: (value: DealSelection) => void;
+}) {
+  const pipelines = usePipelines();
+  const active = (pipelines.data ?? []).filter((p) => p.isActive !== false);
+  const stages = useStages(selection.pipelineId);
+  return (
+    <>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <label className="mb-1 block text-sm font-medium" htmlFor="quick-pipeline">Pipeline</label>
+          <Combobox
+            id="quick-pipeline"
+            placeholder="Search pipelines…"
+            isLoading={pipelines.isLoading}
+            emptyLabel={pipelines.isError ? 'Could not load pipelines' : 'No matching pipelines'}
+            options={active.map((p) => ({ id: p.id, label: p.name, sublabel: p.currency }))}
+            value={selection.pipelineId}
+            onChange={(id) => onChange({
+              pipelineId: id ?? '', stageId: '', currency: active.find((p) => p.id === id)?.currency ?? '',
+            })}
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-sm font-medium" htmlFor="quick-stage">Stage</label>
+          <Combobox
+            key={selection.pipelineId}
+            id="quick-stage"
+            placeholder="Search stages…"
+            disabled={!selection.pipelineId}
+            isLoading={stages.isLoading}
+            emptyLabel={stages.isError ? 'Could not load stages' : 'No matching stages'}
+            options={(stages.data ?? []).map((stage) => ({ id: stage.id, label: stage.name }))}
+            value={selection.stageId}
+            onChange={(id) => onChange({ ...selection, stageId: id ?? '' })}
+          />
+        </div>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label={selection.currency ? `Amount (${selection.currency})` : 'Amount'} name="amount" type="number" min="0" step="0.01" required />
+        <Field label="Expected close date" name="expectedCloseDate" type="date" required />
+      </div>
+    </>
+  );
+}
+
+export function QuickCreateDialog({ type, onClose }: { type: QuickAction; onClose: () => void }) {
+  const [record, setRecord] = useState<RelatedRecord>({
+    relatedToField: type === 'call' ? 'contactId' : 'dealId', relatedToId: '',
+  });
+  const [deal, setDeal] = useState<DealSelection>({ pipelineId: '', stageId: '', currency: '' });
+  const [accountId, setAccountId] = useState('');
+  const [contactId, setContactId] = useState('');
+  const [error, setError] = useState('');
+  const ownerId = useAuthStore((s) => s.userId);
+  const qc = useQueryClient();
+  const createLead = useCreateLead();
+  const createContact = useCreateContact();
+  const createAccount = useCreateAccount();
+  const createDeal = useCreateDeal();
+  const createTask = useCreateActivity();
+  const pending = [createLead, createContact, createAccount, createDeal, createTask].some((m) => m.isPending);
+  const close = useCallback(() => {
+    if (!pending) onClose();
+  }, [pending, onClose]);
+
+  if (type === 'call') {
+    return (
+      <LogCallModal
+        {...{ [record.relatedToField]: record.relatedToId || undefined }}
+        disabled={!record.relatedToId}
+        onSaved={() => {
+          void qc.invalidateQueries({ queryKey: ['activities'] });
+          notify.success('Call logged');
         }}
+        onClose={onClose}
       >
-        <div className="flex justify-center pb-1 pt-1 md:hidden">
-          <div className="h-1 w-10 rounded-full bg-outline-variant" />
-        </div>
-        <h3 className="text-lg font-semibold">{title}</h3>
-        <input className="h-9 w-full rounded border border-outline-variant px-3 text-sm" value={name} onChange={(e) => setName(e.target.value)} placeholder="Name" />
-        {includeRefs ? (
-          <>
-            <input className="h-9 w-full rounded border border-outline-variant px-3 text-sm" value={idOrRef} onChange={(e) => setIdOrRef(e.target.value)} placeholder="Account ID" />
-            <input className="h-9 w-full rounded border border-outline-variant px-3 text-sm" value={secondRef} onChange={(e) => setSecondRef(e.target.value)} placeholder="Pipeline ID" />
-            <input className="h-9 w-full rounded border border-outline-variant px-3 text-sm" value={thirdRef} onChange={(e) => setThirdRef(e.target.value)} placeholder="Stage ID" />
-          </>
-        ) : null}
-        <div className="flex justify-end gap-2">
-          <button type="button" className="rounded border border-outline-variant px-3 py-1.5 text-sm" onClick={onClose}>Cancel</button>
-          <button type="submit" className="rounded bg-primary px-3 py-1.5 text-sm text-on-primary">Create</button>
-        </div>
-      </form>
-    </div>
+        <RelatedRecordPicker value={record} onChange={setRecord} />
+      </LogCallModal>
+    );
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    if (!ownerId) return setError('Sign in to create a record.');
+    const data = new FormData(event.currentTarget);
+    const read = (key: string) => String(data.get(key) ?? '').trim();
+    const common = { ownerId, customFields: {} };
+    const name = read('name');
+    setError('');
+    try {
+      if (type === 'lead' || type === 'contact') {
+        const person = {
+          firstName: read('firstName'), lastName: read('lastName'),
+          email: read('email') || undefined, phone: read('phone') || undefined,
+        };
+        const parsed = (type === 'lead' ? leadSchema : contactSchema).safeParse(person);
+        if (!parsed.success) return setError(parsed.error.issues[0]?.message ?? 'Check the name and email.');
+        if (type === 'lead') {
+          await createLead.mutateAsync({
+            ...common, ...person, company: read('company') || undefined, source: 'MANUAL', rating: 'COLD', tags: [],
+          });
+        } else {
+          if (!accountId) return setError('Choose an account.');
+          await createContact.mutateAsync({ ...common, ...person, accountId, tags: [] });
+        }
+      } else if (type === 'account') {
+        if (!name) return setError('Enter an account name.');
+        await createAccount.mutateAsync({
+          ...common, name, type: 'PROSPECT', tier: 'SMB', status: 'ACTIVE', currency: read('currency').toUpperCase(), tags: [],
+        });
+        notify.success('Account created');
+      } else if (type === 'deal') {
+        if (!accountId) return setError('Choose an account.');
+        if (!read('amount')) return setError('Enter an amount.');
+        const parsed = dealSchema.safeParse({ ...deal, name, amount: read('amount'), expectedCloseDate: read('expectedCloseDate') });
+        if (!parsed.success) return setError(parsed.error.issues[0]?.message ?? 'Check the deal details.');
+        await createDeal.mutateAsync({
+          ...common, ...parsed.data, accountId, currency: deal.currency,
+          expectedCloseDate: new Date(parsed.data.expectedCloseDate).toISOString(),
+          contactIds: contactId ? [contactId] : [], tags: [],
+        });
+      } else if (type === 'task') {
+        const subject = read('subject');
+        if (!subject || !record.relatedToId) return setError('Enter a subject and choose a related record.');
+        await createTask.mutateAsync({
+          ...common, type: 'TASK', subject, priority: 'NORMAL',
+          dueDate: read('dueDate') ? new Date(read('dueDate')).toISOString() : undefined,
+          [record.relatedToField]: record.relatedToId,
+        });
+        notify.success('Task created');
+      }
+      onClose();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not save. Try again.');
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={close}>
+      <DialogContent className="text-on-surface">
+        <DialogTitle>{quickActions[type]}</DialogTitle>
+        <DialogDescription className="sr-only">Enter details to create a {type}.</DialogDescription>
+        <form onSubmit={submit} className="mt-4 space-y-4">
+          <fieldset disabled={pending} className="min-w-0 space-y-3">
+            {(type === 'lead' || type === 'contact') && (
+              <>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="First name" name="firstName" maxLength={100} required />
+                  <Field label="Last name" name="lastName" maxLength={100} required />
+                </div>
+                <Field label="Email (optional)" type="email" name="email" />
+                <Field label="Phone (optional)" type="tel" name="phone" maxLength={30} />
+                {type === 'lead' && <Field label="Company (optional)" name="company" />}
+              </>
+            )}
+            {type === 'account' && (
+              <>
+                <Field label="Account name" name="name" required />
+                <Field label="Currency" name="currency" required defaultValue="USD" pattern="[A-Za-z]{3}" maxLength={3} />
+              </>
+            )}
+            {type === 'deal' && <Field label="Deal name" name="name" required />}
+            {(type === 'deal' || type === 'contact') && (
+              <RecordPicker field="accountId" value={accountId} onChange={(id) => {
+                setAccountId(id);
+                setContactId('');
+              }} />
+            )}
+            {type === 'deal' && (
+              <>
+                {accountId && <RecordPicker key={accountId} field="contactId" label="Contact (optional)" accountId={accountId} value={contactId} onChange={setContactId} />}
+                <DealFields selection={deal} onChange={setDeal} />
+              </>
+            )}
+            {type === 'task' && (
+              <>
+                <Field label="Subject" name="subject" required />
+                <Field label="Due date (optional)" name="dueDate" type="datetime-local" />
+                <RelatedRecordPicker value={record} onChange={setRecord} />
+              </>
+            )}
+          </fieldset>
+          {error && <p role="alert" className="text-sm text-error">{error}</p>}
+          <DialogFooter>
+            <Button variant="secondary" onClick={close} disabled={pending}>Cancel</Button>
+            <Button type="submit" isLoading={pending}>Create</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

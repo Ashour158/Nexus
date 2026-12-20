@@ -31,3 +31,16 @@ export function queueSummary(rows: QueueItem[]) {
     waiting: rows.filter(row => row.status === 'sending' || row.status === 'queued').length,
   };
 }
+
+export async function gpsCheckIn(location: {
+  requestForegroundPermissionsAsync(): Promise<{ granted: boolean }>;
+  getCurrentPositionAsync(): Promise<{ coords: { latitude: number; longitude: number } }>;
+}) {
+  try {
+    if (!(await location.requestForegroundPermissionsAsync()).granted) return '';
+    const { coords } = await location.getCurrentPositionAsync();
+    return 'GPS ' + coords.latitude.toFixed(5) + ', ' + coords.longitude.toFixed(5);
+  } catch {
+    return '';
+  }
+}

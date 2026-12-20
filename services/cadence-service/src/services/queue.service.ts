@@ -205,7 +205,7 @@ export function createQueueService(
             contactId: enrollment.objectType === 'CONTACT' ? enrollment.objectId : undefined,
             leadId: enrollment.objectType === 'LEAD' ? enrollment.objectId : undefined,
             priority: 'NORMAL',
-            customFields: { source: 'cadence', cadenceId: enrollment.cadenceId, enrollmentId: enrollment.id },
+            customFields: { source: 'cadence', stepType: step.type, cadenceId: enrollment.cadenceId, enrollmentId: enrollment.id },
           });
         } else if (step.type === 'SMS') {
           const recipient = await fetchRecipient(enrollment);

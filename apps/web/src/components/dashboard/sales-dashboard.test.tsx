@@ -1,9 +1,17 @@
-import { describe, expect, it, vi } from 'vitest';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { Activity } from '@nexus/shared-types';
 import { cairoDay, closePeriods, inPeriod, registerUrl, stageInfo, type SalesDeal } from './sales-model';
 import { TeamOverview } from './team-overview';
 import { MyDay } from './my-day';
+
+function renderDay() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={client}>
+    <MyDay userId="owner" today={today} now={new Date(today + 'T09:00:00')} currency="EGP" deals={deals} stages={stages} />
+  </QueryClientProvider>);
+}
 
 const today = '2026-12-16';
 const deals = [
@@ -13,7 +21,11 @@ const deals = [
     amount: '200000', stageId: 's2', stage: { name: 'Discovery' }, expectedCloseDate: null },
 ] as SalesDeal[];
 const stages = stageInfo(deals, []);
-const mock = vi.hoisted(() => ({ complete: vi.fn(), note: vi.fn(), change: vi.fn(), tasks: [] as Activity[] }));
+const mock = vi.hoisted(() => ({ complete: vi.fn(), note: vi.fn(), change: vi.fn(), tasks: [] as Activity[], calendar: vi.fn(), steps: vi.fn() }));
+vi.mock('@/lib/api-client', () => ({ apiClients: {
+  integration: { get: mock.calendar }, cadence: { get: mock.steps },
+  telephony: { get: async () => [] },
+} }));
 vi.mock('@/hooks/use-activities', () => ({
   useActivities: () => ({ data: { data: mock.tasks } }),
   useCompleteActivity: () => ({ mutateAsync: mock.complete }),
@@ -24,6 +36,44 @@ vi.mock('@/hooks/use-contacts', () => ({ useContact: () => ({}) }));
 vi.mock('@/hooks/use-notes', () => ({ useCreateNote: () => ({ mutateAsync: mock.note }) }));
 
 describe('sales dashboard', () => {
+  beforeEach(() => {
+    mock.calendar.mockResolvedValue([]);
+    mock.steps.mockResolvedValue([]);
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ connected: false })));
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('combines local meetings, due steps and unread replies in a selectable workspace', async () => {
+    mock.tasks = [];
+    const at = new Date(today + 'T11:00:00').toISOString();
+    mock.calendar.mockResolvedValue([
+      { id: 'm', summary: 'Technical workshop', startAt: at, eventType: 'meeting' },
+      { id: 't', summary: 'Tomorrow meeting', startAt: new Date('2026-12-17T00:01:00').toISOString() },
+    ]);
+    mock.steps.mockResolvedValue([{ id: 's', scheduledAt: at, subject: 'Try prototype', type: 'EMAIL', sequence: 'Trial' }]);
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json(url.includes('connection') ? { connected: true } : [
+      { threadId: 'in', subject: 'Updated terms', isRead: false, unreadFrom: 'A <a@example.org>', sentAt: at },
+      { threadId: 'out', subject: 'Already read', isRead: true, sentAt: at },
+    ])));
+    renderDay();
+    expect(await screen.findByRole('button', { name: /Technical workshop/ })).toBeInTheDocument();
+    expect(screen.queryByText('Tomorrow meeting')).not.toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /Try prototype/ })).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /Updated terms/ }));
+    expect(screen.queryByText('Already read')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Call' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Log Call' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Email' }));
+    expect(screen.getByDisplayValue('a@example.org')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('Re: Updated terms')).toBeInTheDocument();
+  });
+
+  it('does not request threads when disconnected', async () => {
+    mock.tasks = [];
+    renderDay();
+    expect(await screen.findByText('Inbox disconnected.')).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
   it('keeps expected closes mutually exclusive across the year boundary and separates unscheduled deals', () => {
     expect(cairoDay(new Date('2026-12-31T23:05:00Z'))).toBe('2027-01-01');
     const periods = closePeriods('2026-12-31');
@@ -52,7 +102,7 @@ describe('sales dashboard', () => {
   it('retains a separate follow-up on retry and leaves the original subject intact', async () => {
     mock.tasks = [{ id: 'task1', ownerId: 'owner', type: 'TASK', status: 'PLANNED', dealId: 'd1', subject: 'Send terms', dueDate: today }] as Activity[];
     mock.complete.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce({});
-    render(<MyDay userId="owner" today={today} now={new Date(today)} currency="EGP" deals={deals} stages={stages} />);
+    renderDay();
     fireEvent.click(screen.getByRole('button', { name: 'Schedule a follow-up' }));
     fireEvent.change(screen.getByLabelText('Follow-up task'), { target: { value: 'Check contract' } });
     const submit = screen.getByRole('button', { name: 'Complete and schedule' });
@@ -62,7 +112,7 @@ describe('sales dashboard', () => {
     await screen.findByRole('button', { name: 'Undo' });
     expect(mock.complete.mock.calls[0]).toEqual(mock.complete.mock.calls[1]);
     expect(mock.complete).toHaveBeenCalledWith(expect.objectContaining({
-      id: 'task1', followUp: { requestId: expect.any(String), subject: 'Check contract', dueDate: '2026-12-17T08:00:00.000Z' },
+      id: 'task1', followUp: { requestId: expect.any(String), subject: 'Check contract', dueDate: new Date('2026-12-17T10:00:00').toISOString() },
     }));
     expect(mock.change).not.toHaveBeenCalled();
     mock.complete.mockClear();
@@ -74,7 +124,7 @@ describe('sales dashboard', () => {
       { id: 'task2', ownerId: 'other', type: 'TASK', status: 'PLANNED', dealId: 'd2', subject: 'Contact Finance', dueDate: today },
     ] as Activity[];
     mock.complete.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({});
-    render(<MyDay userId="owner" today={today} now={new Date(today)} currency="EGP" deals={deals} stages={stages} />);
+    renderDay();
     expect(screen.queryByText('Contact Finance')).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Shared record note'), { target: { value: 'Revised quote delivered' } });
     fireEvent.click(screen.getByRole('button', { name: 'Mark done' }));

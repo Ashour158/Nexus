@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { assertCapture, MAX_FILE_BYTES, type QueueItem } from '../sync/model';
-import { captureText, elapsed, pendingItems, queueSummary } from './model';
+import { captureText, gpsCheckIn, elapsed, pendingItems, queueSummary } from './model';
 import { clearTemp, persistMedia, preparePhoto } from './media';
 
 const state = vi.hoisted(() => ({
@@ -104,4 +104,16 @@ describe('offline media', () => {
     expect(media).toEqual({ uri: 'file:///cache/small', fileSize: MAX_FILE_BYTES, mimeType: 'image/jpeg' });
     expect([...state.files.keys()]).toEqual([media.uri]);
   });
+});
+
+it('allows a manual visit without location permission and only requests coordinates on consent', async () => {
+  const device = {
+    requestForegroundPermissionsAsync: vi.fn().mockResolvedValueOnce({ granted: false }).mockResolvedValue({ granted: true }),
+    getCurrentPositionAsync: vi.fn().mockResolvedValueOnce({ coords: { latitude: 30.05, longitude: 31.1 } }).mockRejectedValue(new Error()),
+  };
+  expect(await gpsCheckIn(device)).toBe('');
+  expect(device.getCurrentPositionAsync).not.toHaveBeenCalled();
+  expect(captureText('visit', '', 'HQ')).toBe('Visit at HQ');
+  expect(await gpsCheckIn(device)).toBe('GPS 30.05000, 31.10000');
+  expect(await gpsCheckIn(device)).toBe('');
 });

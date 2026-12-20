@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Phone, PhoneCall, History } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
@@ -25,11 +25,12 @@ interface CallButtonProps extends CallHistoryFilter {
  * Click-to-call button + call-history popover for a contact/deal/account.
  * POSTs to /api/telephony/click-to-call; 503 -> "Telephony not configured".
  */
-export function CallButton({ defaultNumber, contactId, dealId, accountId, disabled, disabledReason }: CallButtonProps) {
+export function CallButton({ defaultNumber, leadId, contactId, dealId, accountId, disabled, disabledReason }: CallButtonProps) {
   const [open, setOpen] = useState(false);
   const [number, setNumber] = useState(defaultNumber ?? '');
+  const close = useCallback(() => setOpen(false), []);
   const clickToCall = useClickToCall();
-  const filter: CallHistoryFilter = { contactId, dealId, accountId };
+  const filter: CallHistoryFilter = { leadId, contactId, dealId, accountId };
   const { data: calls, isLoading } = useCallHistory(filter);
 
   const placeCall = async () => {
@@ -38,7 +39,7 @@ export function CallButton({ defaultNumber, contactId, dealId, accountId, disabl
       return;
     }
     try {
-      const res = await clickToCall.mutateAsync({ toNumber: number.trim(), contactId, dealId, accountId });
+      const res = await clickToCall.mutateAsync({ toNumber: number.trim(), leadId, contactId, dealId, accountId });
       notify.success(`Call initiated (${res.status})`);
     } catch (err) {
       if (err instanceof TelephonyNotConfiguredError) {
@@ -55,7 +56,7 @@ export function CallButton({ defaultNumber, contactId, dealId, accountId, disabl
         <Phone className="h-4 w-4" /> Call
       </Button>
 
-      <Modal open={open} onClose={() => setOpen(false)} title="Click to call" size="md">
+      <Modal open={open} onClose={close} title="Click to call" size="md">
         <div className="space-y-4">
           <div>
             <label className="mb-1 block text-sm font-medium text-on-surface">Number</label>

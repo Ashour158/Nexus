@@ -30,6 +30,7 @@
       "expo-secure-store",
       "expo-sqlite",
       "expo-background-task",
+      ["expo-location", { "locationWhenInUsePermission": "Attach your current location to a field visit when you choose GPS check-in." }],
       [
         "expo-image-picker",
         {

@@ -10,6 +10,8 @@ import { DealCard } from './deal-card';
 interface PipelineColumnProps {
   stage: Stage;
   deals: Deal[];
+  scheduled: Map<string, boolean>;
+  accounts: Map<string, string>;
   /**
    * When `true`, cards are not draggable. The board sets this when the
    * current user lacks the `deals:update` permission.
@@ -26,6 +28,8 @@ interface PipelineColumnProps {
 export function PipelineColumn({
   stage,
   deals,
+  scheduled,
+  accounts,
   dragDisabled = false,
   onDealClick,
 }: PipelineColumnProps): JSX.Element {
@@ -76,6 +80,9 @@ export function PipelineColumn({
             <DealCard
               key={deal.id}
               deal={deal}
+              accountName={accounts.get(deal.accountId)}
+              rottenDays={stage.rottenDays}
+              hasNextActivity={scheduled.get(deal.id)}
               disabled={dragDisabled}
               onClick={onDealClick}
             />

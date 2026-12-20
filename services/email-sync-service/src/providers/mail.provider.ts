@@ -33,6 +33,7 @@ export interface SendMessageInput {
   inReplyTo?: string | null;
   /** Full References chain (space separated). */
   references?: string | null;
+  parentExternalId?: string;
   /** Provider thread to append to, when known. */
   providerThreadId?: string | null;
 }
@@ -47,6 +48,7 @@ export interface MailProvider {
   readonly name: string;
   /** Ids of messages at or after `since`, newest first. */
   listMessageIds(opts: { since?: Date | null; max?: number }): Promise<string[]>;
+  deltaCursor?(): string;
   getMessage(id: string): Promise<ProviderMessage>;
   sendMessage(input: SendMessageInput): Promise<SendMessageResult>;
 }

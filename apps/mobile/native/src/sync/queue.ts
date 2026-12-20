@@ -13,7 +13,10 @@ export interface Database {
 // remain until acknowledged or discarded by the signed-in user.
 const RECEIPT_TTL = 7 * 86_400_000;
 const BOOK_TTL = 86_400_000;
-export type BookEntry = { id: string; name: string; version?: string };
+export type Stage = { id: string; name: string };
+export type BookEntry = { id: string; name: string; version?: string;
+  stageId?: string; expectedCloseDate?: string | null; pipelineId?: string; stages?: Stage[] };
+export type BookKind = 'account' | 'deal' | 'contact';
 const LEASE = 120_000;
 const MATCH = 'tenantId = ? AND userId = ?';
 const BY_ID = MATCH + ' AND id = ?';
@@ -47,6 +50,10 @@ export async function openQueue(
       tenantId TEXT NOT NULL, userId TEXT NOT NULL, expires INTEGER NOT NULL, entries TEXT NOT NULL,
       PRIMARY KEY (tenantId, userId)
     );
+    CREATE TABLE IF NOT EXISTS assigned_records (
+      tenantId TEXT NOT NULL, userId TEXT NOT NULL, kind TEXT NOT NULL, expires INTEGER NOT NULL, entries TEXT NOT NULL,
+      PRIMARY KEY (tenantId, userId, kind)
+    );
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS field_queue (
       tenantId TEXT NOT NULL, userId TEXT NOT NULL, id TEXT NOT NULL,
@@ -59,13 +66,24 @@ export async function openQueue(
     CREATE INDEX IF NOT EXISTS field_due ON field_queue (tenantId, userId, status, nextAttemptAt);
   `);
 
-  async function remember(scope: Scope, entries: BookEntry[]) {
+  async function remember(scope: Scope, entries: BookEntry[], kind: BookKind = 'contact') {
+    if (kind !== 'contact') {
+      const slim = JSON.stringify(entries.slice(0, 100), ['id', 'name', 'version', 'stageId', 'expectedCloseDate', 'pipelineId', 'stages']);
+      await db.runAsync('INSERT OR REPLACE INTO assigned_records (tenantId,userId,kind,expires,entries) VALUES (?,?,?,?,?)',
+        ...principal(scope), kind, now() + BOOK_TTL, slim);
+      return;
+    }
     const slim = entries.slice(0, 12).map(({ id, name, version }) => ({ id, name, version }));
     await db.runAsync('INSERT OR REPLACE INTO assigned_contacts (tenantId,userId,expires,entries) VALUES (?,?,?,?)',
       ...principal(scope), now() + BOOK_TTL, JSON.stringify(slim));
   }
 
-  async function book(scope: Scope): Promise<BookEntry[]> {
+  async function book(scope: Scope, kind: BookKind = 'contact'): Promise<BookEntry[]> {
+    await db.runAsync('DELETE FROM assigned_records WHERE expires <= ?', now());
+    if (kind !== 'contact') {
+      const row = await db.getFirstAsync<{ entries: string }>('SELECT entries FROM assigned_records WHERE ' + MATCH + ' AND kind=?', ...principal(scope), kind);
+      return row ? JSON.parse(row.entries) : [];
+    }
     await db.runAsync('DELETE FROM assigned_contacts WHERE expires <= ?', now());
     const row = await db.getFirstAsync<{ entries: string }>('SELECT entries FROM assigned_contacts WHERE ' + MATCH, ...principal(scope));
     return row ? JSON.parse(row.entries) : [];
@@ -78,7 +96,7 @@ export async function openQueue(
     // session details if a caller spreads extra properties into the object.
     const payload = JSON.stringify(capture, [
       'id', 'kind', 'entity', 'entityId', 'createdAt', 'text', 'uri',
-      'prospect', 'firstName', 'lastName', 'email', 'mimeType', 'fileName', 'fileSize', 'baseUpdatedAt',
+      'stageId', 'expectedCloseDate', 'recordName', 'prospect', 'firstName', 'lastName', 'email', 'mimeType', 'fileName', 'fileSize', 'baseUpdatedAt',
     ]);
     const inserted = await db.runAsync(`INSERT INTO field_queue (tenantId, userId, id, createdAt, payload)
       VALUES (?, ?, ?, ?, ?) ON CONFLICT (tenantId, userId, id) DO NOTHING`, ...key, capture.createdAt, payload);

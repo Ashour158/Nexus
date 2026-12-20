@@ -29,6 +29,9 @@ import { cn } from '@/lib/cn';
 import { formatDate } from '@/lib/format';
 import { useAuthStore } from '@/stores/auth.store';
 import { notify } from '@/lib/toast';
+import { UpdateContactSchema } from '@nexus/validation';
+import { EditableCell } from '@/components/ui/editable-cell';
+import { DuplicateWarning } from '@/components/crm/DuplicateWarning';
 import { contactSchema } from '@/lib/schemas';
 import {
   contactKeys,
@@ -225,6 +228,20 @@ export default function ContactsPage(): ReactElement {
   );
   const canCreate = hasPermission('contacts:create');
   const canUpdate = hasPermission('contacts:update');
+  async function saveInline(id: string, field: 'jobTitle' | 'email' | 'phone', raw: string) {
+    const value = raw.trim();
+    const rule = validationRules.find(item => item.enabled && item.field === field);
+    if (rule && !value) {
+      notify.error('Validation policy', rule.message);
+      return;
+    }
+    const result = UpdateContactSchema.safeParse({ [field]: value });
+    if (!result.success) {
+      notify.error('Validation error', result.error.issues[0]?.message);
+      return;
+    }
+    await updateContact.mutateAsync({ id, data: result.data });
+  }
   const canDelete = hasPermission('contacts:delete');
 
   function openCreate() {
@@ -607,7 +624,9 @@ export default function ContactsPage(): ReactElement {
                       </div>
                     </td>
                     <td className="px-6 py-4">
-                      <CRMStatusBadge tone="blue">{contact.jobTitle ?? 'Stakeholder'}</CRMStatusBadge>
+                      <EditableCell disabled={!canUpdate} value={contact.jobTitle ?? ''} onSave={(value) => saveInline(contact.id, 'jobTitle', value)}>
+                        <CRMStatusBadge tone="blue">{contact.jobTitle ?? 'Stakeholder'}</CRMStatusBadge>
+                      </EditableCell>
                     </td>
                     <td className="px-6 py-4">
                       <div className="flex items-center gap-2">
@@ -618,9 +637,13 @@ export default function ContactsPage(): ReactElement {
                       </div>
                     </td>
                     <td className="px-6 py-4">
-                      <div className="space-y-1 text-sm text-on-surface-variant">
-                        <p className="flex items-center gap-2"><Mail className="h-3.5 w-3.5 text-on-surface-variant" />{contact.email ?? 'No email'}</p>
-                        <p className="flex items-center gap-2"><Phone className="h-3.5 w-3.5 text-on-surface-variant" />{contact.phone ?? 'No phone'}</p>
+                      <div className="flex flex-col items-start gap-1 text-sm text-on-surface-variant">
+                        <EditableCell disabled={!canUpdate} value={contact.email ?? ''} onSave={(value) => saveInline(contact.id, 'email', value)}>
+                          <span className="flex items-center gap-2"><Mail className="h-3.5 w-3.5 text-on-surface-variant" />{contact.email ?? 'No email'}</span>
+                        </EditableCell>
+                        <EditableCell disabled={!canUpdate} value={contact.phone ?? ''} onSave={(value) => saveInline(contact.id, 'phone', value)}>
+                          <span className="flex items-center gap-2"><Phone className="h-3.5 w-3.5 text-on-surface-variant" />{contact.phone ?? 'No phone'}</span>
+                        </EditableCell>
                       </div>
                     </td>
                     <td className="px-6 py-4 text-right text-sm font-medium text-on-surface-variant">{formatDate(contact.createdAt)}</td>
@@ -955,6 +978,8 @@ function ContactFormPanel({
             <Field label="Second phone" value={draft.secondPhone} error={fieldErrors.secondPhone} onChange={(value) => onDraftChange({ ...draft, secondPhone: value })} />
             <Field label="Preferred channel" value={draft.preferredChannel} error={fieldErrors.preferredChannel} onChange={(value) => onDraftChange({ ...draft, preferredChannel: value })} />
           </div>
+          {mode === 'new' && <DuplicateWarning type="contact" firstName={draft.firstName} lastName={draft.lastName}
+            email={draft.email} phone={draft.phone} country={draft.country} />}
           <div className="grid grid-cols-2 gap-3">
             <Field label="Job title" value={draft.jobTitle} error={fieldErrors.jobTitle} onChange={(value) => onDraftChange({ ...draft, jobTitle: value })} />
             <Field label="Department" value={draft.department} error={fieldErrors.department} onChange={(value) => onDraftChange({ ...draft, department: value })} />

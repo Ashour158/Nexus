@@ -2,7 +2,9 @@ import { openDatabaseAsync } from 'expo-sqlite';
 import { File, Paths } from 'expo-file-system';
 import { MAX_FILE_BYTES, SyncError } from './model';
 import type { Capture, Resolution, Scope } from './model';
-import { openQueue } from './queue';
+import type { ApiClient } from '../api';
+import { loadAssigned } from './assigned';
+import { openQueue, type BookKind } from './queue';
 import { crmSender } from './transport';
 import type { Connection } from './transport';
 
@@ -37,17 +39,15 @@ function queue() {
   return ready;
 }
 
-export async function assigned(scope: Scope) {
-  return (await queue()).book(scope);
+export async function assigned(scope: Scope, kind: BookKind = 'contact') {
+  return (await queue()).book(scope, kind);
 }
-export async function cacheAssigned(scope: Scope, payload: { data?: { data?: {
-  id: string; tenantId?: string; ownerId: string; firstName: string; lastName: string; updatedAt?: string;
-}[] } }) {
-  const rows = payload?.data?.data;
-  if (!Array.isArray(rows)) return;
-  await (await queue()).remember(scope, rows
-    .filter(row => row.ownerId === scope.userId && (!row.tenantId || row.tenantId === scope.tenantId))
-    .map(row => ({ id: row.id, name: [row.firstName, row.lastName].filter(Boolean).join(' '), version: row.updatedAt })));
+export async function cacheAssigned(scope: Scope, api: ApiClient, current: () => boolean) {
+  // Independent refreshes preserve the last working book when one service is unavailable.
+  return Promise.allSettled((['contact', 'account', 'deal'] as const).map(async kind => {
+    const rows = await loadAssigned(api, scope, kind);
+    if (current()) await (await queue()).remember(scope, rows, kind);
+  }));
 }
 
 export async function enqueue(scope: Scope, capture: Capture) {

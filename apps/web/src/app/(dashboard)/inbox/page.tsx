@@ -1,7 +1,8 @@
 'use client';
 
 import { sendMessageRequest, draftKey, replyTarget } from '@/lib/send-message';
-import { useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { Suspense, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, Inbox, Mail, RefreshCw, Search, Send, X } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth.store';
@@ -57,6 +58,10 @@ function sanitizeEmailBody(html: string): string {
 }
 
 export default function InboxPage() {
+  return <Suspense><InboxContent /></Suspense>;
+}
+
+function InboxContent() {
   const userId = useAuthStore((s) => s.userId);
   // Same-origin middleware authenticates requests from the HttpOnly session after reload.
   const headers = { 'x-user-id': userId ?? '' };
@@ -70,6 +75,7 @@ export default function InboxPage() {
   const [composeSubject, setComposeSubject] = useState('');
   const [composeTo, setComposeTo] = useState('');
   const qc = useQueryClient();
+  const outlook = useSearchParams()?.get('outlook');
 
   const { data: connection } = useQuery({
     queryKey: ['email-connection', userId],
@@ -78,6 +84,18 @@ export default function InboxPage() {
       return res.json();
     },
     enabled: Boolean(userId),
+  });
+
+  const outlookSync = useQuery({
+    queryKey: ['outlook-sync', userId, connection?.email],
+    enabled: Boolean(connection?.connected && connection.provider === 'outlook'),
+    retry: false,
+    queryFn: async () => {
+      const res = await fetch('/api/email/sync', { method: 'POST', headers });
+      if (!res.ok || (await res.json()).data?.failures) throw new Error('Could not refresh Outlook.');
+      await qc.invalidateQueries({ queryKey: ['inbox', userId] });
+      return true;
+    },
   });
 
   const { data: threads = [], isLoading, refetch } = useQuery<Thread[]>({
@@ -137,13 +155,16 @@ export default function InboxPage() {
     return (
       <CRMModuleShell>
         <CRMPageHeader icon={Inbox} title="Inbox" />
+        {outlook && <p role="alert" className="text-sm text-error">
+          {outlook === 'disabled' ? 'Outlook is not configured for this workspace.' : 'Unable to connect Outlook. Try again.'}
+        </p>}
         <CRMEmptyState
           icon={Mail}
           title="Connect Your Email"
           description="Connect Gmail or Outlook to read and reply to emails without leaving NEXUS."
           action={<div className="flex gap-3">
           <a href="/api/email/oauth/gmail/init" className="rounded-lg border border-outline-variant bg-surface px-5 py-2.5 text-sm font-medium text-on-surface hover:bg-surface-container-low">Connect Gmail</a>
-          <button disabled className="cursor-not-allowed rounded-lg border border-outline-variant bg-surface-container-high px-5 py-2.5 text-sm font-medium text-on-surface-variant">Outlook (soon)</button>
+          <a href="/api/email/oauth/outlook/init" className="rounded-lg border border-outline-variant bg-surface px-5 py-2.5 text-sm font-medium text-on-surface hover:bg-surface-container-low">Connect Outlook</a>
           </div>}
         />
       </CRMModuleShell>
@@ -152,6 +173,7 @@ export default function InboxPage() {
 
   return (
     <CRMModuleShell className="space-y-4">
+      {outlookSync.isError && <p role="alert" className="text-sm text-error">Outlook sync failed. Showing previously synced messages.</p>}
       <CRMPageHeader icon={Inbox} title="Inbox" />
     <div className="flex h-[calc(100vh-14rem)] overflow-hidden rounded-xl border border-outline-variant bg-surface shadow-card">
       <div className={`flex flex-col border-e border-outline-variant ${selectedThread ? 'hidden w-80 md:flex' : 'w-full md:w-80'}`}>
@@ -160,7 +182,7 @@ export default function InboxPage() {
             <Search className="absolute start-2.5 top-2.5 h-4 w-4 text-on-surface-variant" />
             <input value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Search emails..." className="w-full rounded-lg border border-outline-variant py-2 ps-8 pe-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary" />
           </div>
-          <button onClick={() => void refetch()} className="rounded-lg p-2 hover:bg-surface-container-high" title="Refresh" aria-label="Refresh inbox"><RefreshCw className="h-4 w-4 text-on-surface-variant" /></button>
+          <button onClick={() => connection.provider === 'outlook' ? void outlookSync.refetch() : void refetch()} className="rounded-lg p-2 hover:bg-surface-container-high" title="Refresh" aria-label="Refresh inbox"><RefreshCw className="h-4 w-4 text-on-surface-variant" /></button>
           <button onClick={() => setShowCompose(true)} className="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-on-primary hover:bg-primary/90">Compose</button>
         </div>
         <div className="flex-1 overflow-y-auto">

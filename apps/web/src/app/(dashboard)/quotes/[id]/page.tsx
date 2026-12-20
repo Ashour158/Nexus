@@ -3,6 +3,7 @@
 import { QuoteHandoff, useQuoteActions } from '@/components/finance/QuoteHandoff';
 import { RecordTab } from '@/components/layout/record-tabs';
 import Link from 'next/link';
+import { RevisionComparison } from '@/components/finance/revision-comparison';
 import { useEffect, useState, type FormEvent, type JSX } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
@@ -27,7 +28,6 @@ import {
   useSendQuoteForSignature,
   type Quote,
   type QuoteLine,
-  type QuoteRevision,
 } from '@/hooks/use-quotes';
 import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
@@ -657,7 +657,7 @@ export default function QuoteDetailPage(): JSX.Element {
       <section className="grid gap-4 lg:grid-cols-3">
         <div className="rounded-lg border border-outline-variant bg-surface p-4">
           <h2 className="text-sm font-semibold text-on-surface">Immutable revisions</h2>
-          <RevisionComparison revisions={revisions.data ?? []} />
+          <RevisionComparison quoteId={quoteId} revisions={revisions.data ?? []} />
           <div className="mt-3 space-y-2">
             {(revisions.data ?? []).map((revision) => (
               <div key={revision.id} className="rounded-md border border-outline-variant bg-surface-container-low p-3 text-sm">
@@ -812,48 +812,4 @@ function quoteLinePricing(line: QuoteLine) {
 function finiteAmount(value: unknown): number {
   const amount = Number(value);
   return Number.isFinite(amount) ? amount : 0;
-}
-
-
-function RevisionComparison({ revisions }: { revisions: QuoteRevision[] }) {
-  const [baseline, setBaseline] = useState('');
-  const [latest, ...older] = [...revisions].sort((a, b) => b.version - a.version);
-  const before = older.find(row => row.id === baseline) ?? older[0];
-  if (!before || !latest) return null;
-  const a = before.snapshot;
-  const b = latest.snapshot;
-  const fields = [
-    ['subtotal', 'Subtotal'], ['discountAmount', 'Discount'], ['taxAmount', 'Tax'],
-    ['total', 'Total'], ['marginTotal', 'Margin'], ['approvalStatus', 'Approval'], ['validUntil', 'Valid until'],
-  ] as const;
-  const value = (snapshot: QuoteRevision['snapshot'], field: string) => {
-    const amount = snapshot[field];
-    if (amount == null) return '—';
-    if (field === 'approvalStatus') return String(amount);
-    if (field === 'validUntil') return formatDate(String(amount));
-    return String(snapshot.currency ?? '') + ' ' + String(amount);
-  };
-  return (
-    <div className="my-3 space-y-2 text-sm">
-      <label className="flex items-center gap-2">Compare v{latest.version} with
-        <select className="rounded border border-outline-variant bg-surface p-1" value={before.id}
-          onChange={event => setBaseline(event.target.value)}>
-          {older.map(row => <option value={row.id} key={row.id}>v{row.version}</option>)}
-        </select>
-      </label>
-      <div className="overflow-x-auto">
-        <table className="w-full text-right text-xs tabular-nums">
-          <thead><tr><th className="text-left">Terms</th><th>v{before.version}</th><th>v{latest.version}</th></tr></thead>
-          <tbody>{fields.map(([key, label]) => {
-            if (a[key] == null && b[key] == null) return null;
-            const from = value(a, key);
-            const to = value(b, key);
-            return <tr key={key} className={from === to ? '' : 'bg-primary-container font-semibold text-on-primary-container'}>
-              <th scope="row" className="py-2 text-left">{label}</th><td>{from}</td><td>{to}</td>
-            </tr>;
-          })}</tbody>
-        </table>
-      </div>
-    </div>
-  );
 }

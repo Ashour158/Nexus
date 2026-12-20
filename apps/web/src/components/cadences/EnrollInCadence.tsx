@@ -1,0 +1,109 @@
+'use client';
+
+import { useCallback, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Modal } from '@/components/ui/modal';
+import { Button } from '@/components/ui/button';
+import { apiClients } from '@/lib/api-client';
+import { notify } from '@/lib/toast';
+import { useAuthStore } from '@/stores/auth.store';
+
+type ObjectType = 'LEAD' | 'CONTACT';
+type Template = { id: string; name: string; objectType: ObjectType; steps: { type: string }[] };
+
+type Selection = { objectType: ObjectType; ids: string[]; onDone?: () => void };
+
+export function EnrollInCadence(props: Selection) {
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  return <>
+    <Button type="button" variant="secondary" onClick={() => setOpen(true)}>Enroll in Cadence</Button>
+    {open && createPortal(<EnrollmentForm selection={props} onClose={close} />, document.body)}
+  </>;
+}
+
+export function EnrollmentForm({ selection, onClose }: { selection?: Selection; onClose?: () => void }) {
+  const qc = useQueryClient();
+  const tenant = useAuthStore(s => s.tenantId);
+  const templates = useQuery({
+    queryKey: ['cadences', 'rep-templates', tenant],
+    queryFn: () => apiClients.cadence.get<Template[]>('/rep-steps/templates'),
+  });
+  const options = (templates.data ?? []).filter(t => (!selection || t.objectType === selection.objectType)
+    && t.steps.some(step => step.type !== 'WAIT'));
+  const [cadenceId, setCadenceId] = useState('');
+  const [emails, setEmails] = useState('');
+  const [startStep, setStartStep] = useState(1);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState('');
+  const [remaining, setRemaining] = useState<string[]>();
+  const chosen = options.find(t => t.id === cadenceId) ?? (options.length === 1 ? options[0] : undefined);
+  const close = useCallback(() => { if (!saving) onClose?.(); }, [onClose, saving]);
+
+  async function submit() {
+    if (!chosen || saving) return;
+    const { id, objectType } = chosen;
+    const items = [...new Set(remaining ?? selection?.ids ?? emails.toLowerCase().split(/[,\n]+/).map(e => e.trim()).filter(Boolean))];
+    if (!items.length) { setMessage('Enter at least one email address.'); return; }
+    setSaving(true);
+    setMessage('');
+    const failed = [];
+    for (const item of items) {
+      try {
+        let objectId = item;
+        if (!selection) {
+          const path = objectType === 'CONTACT' ? '/contacts' : '/leads';
+          const page = await apiClients.crm.get<{ data: Array<{ id: string; email: string | null }> }>(path, {
+            params: { search: item, limit: 100 },
+          });
+          const matches = page.data.filter(row => row.email?.toLowerCase() === item);
+          if (matches.length !== 1) { failed.push(item); continue; }
+          objectId = matches[0]!.id;
+        }
+        await apiClients.cadence.post('/rep-steps/enroll', { cadenceId: id, objectType, objectId, startStep });
+      } catch { failed.push(item); }
+    }
+    setSaving(false);
+    void qc.invalidateQueries({ queryKey: ['cadences'] });
+    if (failed.length) {
+      setMessage((items.length - failed.length) + ' of ' + items.length + ' enrolled. Check unconfirmed records, duplicate enrollments and email matches before retrying.');
+      if (selection) setRemaining(failed);
+      else setEmails(failed.join('\n'));
+      return;
+    }
+    notify.success(items.length + ' enrolled in ' + chosen.name);
+    setEmails('');
+    onClose?.();
+    selection?.onDone?.();
+  }
+
+  const form = <form className="space-y-4 text-sm text-on-surface" onSubmit={e => { e.preventDefault(); void submit(); }}>
+    <fieldset disabled={saving} className="space-y-3">
+      {templates.isLoading ? <p>Loading cadences…</p> : templates.isError ?
+        <button type="button" onClick={() => void templates.refetch()}>Retry loading cadences</button> :
+        !options.length ? <p>No active cadences with outreach steps available.</p> :
+        <label className="block">Select cadence
+          <select required className="mt-1 w-full rounded-lg border bg-surface p-2" value={chosen?.id ?? ''}
+            onChange={e => { setCadenceId(e.target.value); setStartStep(1); }}>
+            <option value="">Choose a cadence</option>
+            {options.map(t => <option key={t.id} value={t.id}>{t.name} · {t.objectType.toLowerCase()}s</option>)}
+          </select>
+        </label>}
+      {!selection && <label className="block">Email addresses
+        <textarea required rows={4} value={emails} onChange={e => setEmails(e.target.value)}
+          placeholder="Separate addresses with commas or new lines" className="mt-1 w-full rounded-lg border bg-surface p-2" />
+      </label>}
+      {chosen && <label className="block">Start at step
+        <select className="mt-1 w-full rounded-lg border bg-surface p-2" value={startStep} onChange={e => setStartStep(Number(e.target.value))}>
+          {chosen.steps.map((step, i) => <option key={i} value={i + 1}
+            disabled={!chosen.steps.slice(i).some(s => s.type !== 'WAIT')}>Step {i + 1} · {step.type.replaceAll('_', ' ')}</option>)}
+        </select>
+      </label>}
+      <p className="text-on-surface-variant">You’ll handle these steps in your Due Steps Queue. Emails require your review and send.</p>
+      {message && <p role="alert" className="text-error">{message}</p>}
+      <Button type="submit" disabled={!chosen || saving}>{saving ? 'Enrolling…' : selection ? 'Enroll ' + (remaining ?? selection.ids).length + ' selected' : 'Confirm enrollment'}</Button>
+    </fieldset>
+  </form>;
+  return onClose ? <Modal open onClose={close} title="Enroll in Cadence">{form}</Modal> : form;
+}

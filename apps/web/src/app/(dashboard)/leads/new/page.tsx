@@ -1,5 +1,7 @@
 'use client';
 
+import { DuplicateWarning } from '@/components/crm/DuplicateWarning';
+
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
@@ -230,6 +232,7 @@ export default function NewLeadPage() {
               <TextField label="Email" type="email" value={draft.email} error={errors.email} onChange={(value) => update('email', value)} />
               <TextField label="Phone" value={draft.phone} onChange={(value) => update('phone', value)} />
             </CRMFieldGrid>
+            <DuplicateWarning type="lead" firstName={draft.firstName} lastName={draft.lastName} email={draft.email} phone={draft.phone} />
           </CRMFormSection>
 
           <CRMFormSection

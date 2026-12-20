@@ -10,6 +10,7 @@ export interface TelephonyCall {
   callId: string;
   callSid: string;
   toNumber: string;
+  leadId?: string;
   contactId?: string;
   dealId?: string;
   accountId?: string;
@@ -21,6 +22,7 @@ export interface TelephonyCall {
 
 export interface ClickToCallInput {
   toNumber: string;
+  leadId?: string;
   contactId?: string;
   dealId?: string;
   accountId?: string;
@@ -33,6 +35,7 @@ export interface ClickToCallResult {
 }
 
 export interface CallHistoryFilter {
+  leadId?: string;
   contactId?: string;
   dealId?: string;
   accountId?: string;
@@ -52,12 +55,13 @@ export const telephonyKeys = {
 };
 
 export function useCallHistory(filter: CallHistoryFilter) {
-  const enabled = Boolean(filter.contactId || filter.dealId || filter.accountId);
+  const enabled = Boolean(filter.leadId || filter.contactId || filter.dealId || filter.accountId);
   return useQuery<TelephonyCall[]>({
     queryKey: telephonyKeys.calls(filter),
     queryFn: () =>
       api.get<TelephonyCall[]>('/calls', {
         params: {
+          ...(filter.leadId ? { leadId: filter.leadId } : {}),
           ...(filter.contactId ? { contactId: filter.contactId } : {}),
           ...(filter.dealId ? { dealId: filter.dealId } : {}),
           ...(filter.accountId ? { accountId: filter.accountId } : {}),

@@ -19,7 +19,7 @@ export default function NewDealPage() {
       <DealForm
         title=""
         mode="create"
-        onSuccess={(deal: Deal) => router.push(`/deals/${deal.id}/edit`)}
+        onSuccess={(deal: Deal) => router.push(`/deals/${deal.id}`)}
         onCancel={() => router.push('/deals')}
       />
     </main>

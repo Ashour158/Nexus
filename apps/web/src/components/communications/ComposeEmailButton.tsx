@@ -1,18 +1,23 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Mail, Send } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
 import { Input } from '@/components/ui/input';
+import { sendMessageRequest } from '@/lib/send-message';
+import { useAuthStore } from '@/stores/auth.store';
 import { notify } from '@/lib/toast';
 
-type ComposeEntityType = 'contact' | 'account';
+type ComposeEntityType = 'contact' | 'account' | 'lead' | 'deal' | 'thread';
 
 interface ComposeEmailButtonProps {
   entityType: ComposeEntityType;
   entityId: string;
+  initialSubject?: string;
+  initialBody?: string;
+  threadId?: string;
   /** Pre-filled recipient (e.g. contact.email / account.email). Editable in the dialog. */
   to?: string | null;
   /** Disable when the record has opted out of email. */
@@ -39,6 +44,9 @@ interface EmailTemplate {
 export function ComposeEmailButton({
   entityType,
   entityId,
+  threadId,
+  initialSubject = '',
+  initialBody = '',
   to,
   disabled,
   disabledReason,
@@ -46,8 +54,12 @@ export function ComposeEmailButton({
 }: ComposeEmailButtonProps) {
   const [open, setOpen] = useState(false);
   const [toAddress, setToAddress] = useState(to ?? '');
-  const [subject, setSubject] = useState('');
-  const [body, setBody] = useState('');
+  const [subject, setSubject] = useState(initialSubject);
+  const [body, setBody] = useState(initialBody);
+  const close = useCallback(() => setOpen(false), []);
+  const userId = useAuthStore(s => s.userId);
+  const canUseOutbox = useAuthStore(s => s.hasPermission('settings:update'));
+  const useMailbox = entityType === 'thread' || Boolean(threadId) || !canUseOutbox;
   const [templateId, setTemplateId] = useState('');
 
   const { data: templates = [] } = useQuery<EmailTemplate[]>({
@@ -68,22 +80,17 @@ export function ComposeEmailButton({
       htmlBody: string;
       entityType: ComposeEntityType;
       entityId: string;
-    }) =>
-      fetch('/api/outbox/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).then(async (r) => {
-        if (!r.ok) {
-          const err = await r.json().catch(() => ({}));
-          throw new Error(err?.error || err?.message || 'Failed to send email');
-        }
-        return r.json().catch(() => ({}));
-      }),
+    }) => useMailbox
+      ? sendMessageRequest('/api/email/send', {
+          to: payload.to, subject: payload.subject, body: payload.htmlBody, threadId,
+          dealId: entityType === 'deal' ? entityId : undefined,
+          contactId: entityType === 'contact' ? entityId : undefined,
+        }, { 'x-user-id': userId ?? '' })
+      : sendMessageRequest('/api/outbox/send', payload),
     onSuccess: () => {
-      notify.success('Email queued');
+      notify.success(useMailbox ? 'Email sent' : 'Email queued');
       setOpen(false);
-      setSubject('');
+      setSubject(initialSubject);
       setBody('');
       setTemplateId('');
       setToAddress(to ?? '');
@@ -132,7 +139,7 @@ export function ComposeEmailButton({
         <Mail className="h-4 w-4" /> Email
       </Button>
 
-      <Modal open={open} onClose={() => setOpen(false)} title="Compose email" size="xl">
+      <Modal open={open} onClose={close} title="Compose email" size="xl">
         <div className="space-y-4">
           {templates.length > 0 ? (
             <div>
@@ -182,6 +189,7 @@ export function ComposeEmailButton({
             />
           </div>
 
+          {sendMutation.isError && <p role="alert" className="text-sm text-error">{sendMutation.error instanceof Error ? sendMutation.error.message : 'Unable to send email.'}</p>}
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setOpen(false)}>
               Cancel

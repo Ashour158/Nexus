@@ -53,7 +53,19 @@ export async function syncMailbox(
   for (const id of ids) {
     try {
       const existing = await prisma.emailMessage.findUnique({ where: { messageId: id } });
-      if (existing) continue;
+      if (existing) {
+        if (provider.deltaCursor && existing.userId === conn.userId && existing.tenantId === conn.tenantId) {
+          const { isRead } = await provider.getMessage(id);
+          if (isRead !== existing.isRead) {
+            await prisma.emailMessage.update({ where: { messageId: id }, data: { isRead } });
+            await upsertThread(prisma, {
+              tenantId: conn.tenantId, userId: conn.userId, provider: conn.provider, threadId: existing.threadId,
+              subject: existing.subject, snippet: existing.snippet, lastMessageAt: existing.sentAt,
+            });
+          }
+        }
+        continue;
+      }
       fresh.push(await provider.getMessage(id));
     } catch (err: any) {
       result.failures += 1;
@@ -162,6 +174,11 @@ export async function syncMailbox(
   }
 
   result.threads = touchedThreads.size;
-  await prisma.emailConnection.update({ where: { userId: conn.userId }, data: { lastSyncAt: new Date() } });
+  if (!provider.deltaCursor || !result.failures) {
+    await prisma.emailConnection.update({
+      where: { userId: conn.userId, tenantId: conn.tenantId, ...(provider.deltaCursor && { provider: conn.provider, email: conn.email }) },
+      data: { lastSyncAt: new Date(), deltaCursor: provider.deltaCursor?.() },
+    });
+  }
   return result;
 }

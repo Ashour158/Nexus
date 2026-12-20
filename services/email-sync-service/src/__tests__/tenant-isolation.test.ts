@@ -56,7 +56,7 @@ describeWithDb('email-sync-service: emailConnection is bound to the tenant in sc
     await provisionTenantTable(owner, {
       table: 'EmailConnection',
       columns:
-        '"id" TEXT PRIMARY KEY, "tenantId" TEXT NOT NULL, "userId" TEXT NOT NULL, "provider" TEXT NOT NULL, "email" TEXT NOT NULL, "accessToken" TEXT NOT NULL, "refreshToken" TEXT, "tokenExpiry" TIMESTAMP(3), "syncEnabled" BOOLEAN NOT NULL DEFAULT true, "lastSyncAt" TIMESTAMP(3), "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP',
+        '"id" TEXT PRIMARY KEY, "tenantId" TEXT NOT NULL, "userId" TEXT NOT NULL, "provider" TEXT NOT NULL, "email" TEXT NOT NULL, "accessToken" TEXT NOT NULL, "refreshToken" TEXT, "tokenExpiry" TIMESTAMP(3), "deltaCursor" TEXT, "syncEnabled" BOOLEAN NOT NULL DEFAULT true, "lastSyncAt" TIMESTAMP(3), "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP',
       appUrl: APP_URL,
     });
     await owner.emailConnection.deleteMany({ where: { tenantId: { in: [TENANT_A, TENANT_B] } } });

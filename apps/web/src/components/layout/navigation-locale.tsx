@@ -22,6 +22,8 @@ const labels: Record<string, string> = {
   new: 'جديد', edit: 'تعديل', profile: 'الملف الشخصي',
   'My tasks': 'مهامي', Companies: 'الشركات', 'All modules': 'كل الوحدات',
   'Search modules': 'البحث عن وحدة', 'No matching modules': 'لا توجد وحدات مطابقة',
+  'Quick actions': 'إجراءات سريعة', 'New Lead': 'عميل محتمل جديد', 'New Deal': 'صفقة جديدة',
+  'New Task': 'مهمة جديدة', 'Log Call': 'تسجيل مكالمة',
   'Search Nexus': 'البحث في نكسس', Search: 'بحث', Menu: 'القائمة',
   'Main sidebar': 'الشريط الجانبي', 'Primary navigation': 'التنقل الرئيسي',
   'Mobile navigation': 'التنقل على الهاتف', 'Open navigation': 'فتح القائمة',

@@ -1,5 +1,9 @@
 'use client';
 
+import { CallButton } from '@/components/crm/call-button';
+import { DetailQuickActions } from '@/components/crm/DetailQuickActions';
+import { ComposeEmailButton } from '@/components/communications/ComposeEmailButton';
+import { EnrollInCadence } from '@/components/cadences/EnrollInCadence';
 import { RecordTab } from '@/components/layout/record-tabs';
 import { useParams, useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
@@ -173,6 +177,10 @@ function LeadDetailPageContent() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <CallButton leadId={leadId} defaultNumber={lead.phone} disabled={!readiness.consent || Boolean(leadRecord.doNotCall)} disabledReason="Calling disabled by lead preferences" />
+          <DetailQuickActions leadId={leadId} />
+          <ComposeEmailButton entityType="lead" entityId={leadId} to={lead.email} disabled={!readiness.consent || Boolean(leadRecord.doNotEmail)} disabledReason="Email disabled by lead preferences" />
+          {readiness.consent && !alreadyConverted && <EnrollInCadence objectType="LEAD" ids={[leadId]} />}
           {canConvert && (
             <Button
               onClick={() => setTab('conversion')}

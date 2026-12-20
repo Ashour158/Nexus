@@ -123,6 +123,7 @@ export const PATH_SEGMENT_ALIASES: Readonly<Record<string, string>> = {
   'lead-scores': 'leads',
   meetings: 'activities',
   tasks: 'activities',
+  'rep-steps': 'activities',
   enrich: 'contacts',
   enrichment: 'contacts',
   consents: 'contacts',

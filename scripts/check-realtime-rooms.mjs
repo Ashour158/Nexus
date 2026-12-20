@@ -24,8 +24,9 @@
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join as joinPath, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 const serviceDir = joinPath(root, 'services/realtime-service/src');
 const RECORD_HELPERS = new Set(['contactRoom', 'accountRoom', 'dealRoom']);
 const ALL_HELPERS = new Set(['contactRoom', 'accountRoom', 'dealRoom', 'userRoom', 'tenantRoom', 'moduleRoom', 'moduleRecordRoom']);

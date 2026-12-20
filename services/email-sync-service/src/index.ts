@@ -8,6 +8,7 @@ import { NexusProducer } from '@nexus/kafka';
 import { buildApp } from './app.js';
 import { createFieldCrypto } from './lib/crypto.js';
 import { resolveActivityIdByExternalEvent, resolveContactByEmail, resolvePrimaryDealForContact } from './lib/crm-client.js';
+import { OutlookProvider } from './providers/outlook.provider.js';
 import { GmailProvider } from './providers/gmail.provider.js';
 import { GoogleCalendarProvider } from './providers/gcal.provider.js';
 import { StubMailProvider } from './providers/mail.provider.js';
@@ -91,10 +92,22 @@ const stubCalendar = new StubCalendarProvider();
 const deps: ServiceDeps = {
   prisma: scopedPrisma as any,
   log: { info: () => undefined, warn: () => undefined, error: () => undefined } as any,
-  mailProviderFor: (conn) =>
-    process.env.MAIL_PROVIDER === 'stub' || conn.provider === 'stub'
-      ? stubMail
-      : new GmailProvider(buildOauth2Client(conn), conn.email),
+  mailProviderFor: (conn) => {
+    if (process.env.MAIL_PROVIDER === 'stub' || conn.provider === 'stub') return stubMail;
+    if (conn.provider !== 'outlook') return new GmailProvider(buildOauth2Client(conn), conn.email);
+    return new OutlookProvider({
+      ...conn, accessToken: decToken(conn.accessToken), refreshToken: decToken(conn.refreshToken),
+    }, async tokens => {
+      await scopedPrisma.emailConnection.update({
+        where: { userId: conn.userId, tenantId: conn.tenantId, provider: conn.provider, email: conn.email },
+        data: {
+          accessToken: fieldCrypto?.encrypt(tokens.accessToken) ?? tokens.accessToken,
+          refreshToken: fieldCrypto?.encrypt(tokens.refreshToken) ?? tokens.refreshToken,
+          tokenExpiry: tokens.tokenExpiry,
+        },
+      });
+    });
+  },
   calendarProviderFor: (conn) =>
     process.env.CALENDAR_PROVIDER === 'stub' || conn.provider === 'stub'
       ? stubCalendar

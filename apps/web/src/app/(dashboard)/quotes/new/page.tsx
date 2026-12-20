@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, type JSX } from 'react';
+import { useEffect, useRef, useState, type JSX } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
@@ -10,6 +10,9 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { apiClients } from '@/lib/api-client';
 import { formatCurrency, parseDecimal } from '@/lib/format';
+import { LiveMarginPreviewCard } from '@/components/finance/LiveMarginPreviewCard';
+import { dealQuoteLines, pricingItems, type QuoteDraftLine } from '@/components/finance/deal-quote-lines';
+import { useDealProducts } from '@/hooks/use-deal-products';
 import { useProducts } from '@/hooks/use-products';
 import { useCpqPrice, useCreateQuote } from '@/hooks/use-quotes';
 import { cn } from '@/lib/cn';
@@ -30,16 +33,6 @@ interface DealRef {
 
 interface DealListResponse {
   data: DealRef[];
-}
-
-interface QuoteDraftLine {
-  productId: string;
-  productName: string;
-  quantity: number;
-  listPrice: number;
-  unitPrice: number;
-  discountPercent: number;
-  overridePrice?: number;
 }
 
 const STEPS = [
@@ -102,6 +95,7 @@ export default function NewQuotePage(): JSX.Element {
   const createQuote = useCreateQuote();
   const submitQuote = useMutation({
     mutationFn: async () => {
+      if (!pricingResult) throw new Error('Recalculate pricing before creating this quote.');
       if (!selectedDeal || !selectedContactId) throw new Error('Choose a deal and buyer.');
       const payload: CreateQuoteInput = {
         dealId: selectedDeal.id,
@@ -117,7 +111,7 @@ export default function NewQuotePage(): JSX.Element {
         notes: quoteNotes || undefined,
         paymentTerms: paymentTerms || undefined,
         appliedPromos,
-        discountRequest: pricingResult?.approvalRequired
+        discountRequest: pricingResult?.approvalRequired && pricingResult.discountTotal > 0
           ? {
               requestedDiscountPercent:
                 pricingResult.subtotal > 0
@@ -127,34 +121,36 @@ export default function NewQuotePage(): JSX.Element {
               reasonNotes: discountReasonNotes || 'Discount approval requested by CPQ pricing policy.',
               winningProbabilityIfApproved: Number(winningProbability),
               businessImpact: discountReasonNotes || undefined,
-              customFields: {
-                approverHierarchy: [
-                  { level: 1, approver: 'Finance Manager' },
-                  { level: 2, approver: 'Sales Director' },
-                ],
-                workflow: 'DRQ_STANDARD_HIERARCHY',
-              },
+              customFields: {},
             }
           : undefined,
-        items: lineItems.map((li) => ({
-          productId: li.productId,
-          quantity: li.quantity,
-          manualOverridePrice: li.unitPrice !== li.listPrice ? li.unitPrice : undefined,
-        })),
+        items: pricedItems,
       };
       return createQuote.mutateAsync(payload);
     },
-    onSuccess: () => {
-      notify.success('Quote created');
-      router.push('/quotes');
-    },
-    onError: (err) => notify.error('Failed to create quote', err.message),
+    onSuccess: (created) => router.push('/quotes/' + created.id),
   });
 
-  const selectedDeal = useMemo(
-    () => (dealsQuery.data?.data ?? []).find((d) => d.id === selectedDealId),
-    [dealsQuery.data, selectedDealId]
-  );
+  const results = dealsQuery.data?.data ?? [];
+  const listed = results.find(d => d.id === selectedDealId);
+  const linked = useQuery({
+    queryKey: ['quote-builder-deal', selectedDealId],
+    queryFn: () => apiClients.crm.get<DealRef>('/deals/' + encodeURIComponent(selectedDealId)),
+    enabled: Boolean(selectedDealId && !listed),
+    staleTime: 30_000,
+  });
+  const selectedDeal = listed ?? linked.data;
+  const options = !listed && selectedDeal ? [selectedDeal, ...results] : results;
+  const seed = useRef(Boolean(preDealId));
+  const [skipped, setSkipped] = useState(0);
+  const products = useDealProducts(selectedDealId === preDealId ? preDealId : '');
+  useEffect(() => {
+    if (!seed.current || !products.data || !selectedDeal || selectedDeal.id !== preDealId) return;
+    seed.current = false;
+    const lines = dealQuoteLines(products.data, selectedDeal.currency);
+    setLineItems(current => current.length ? current : lines);
+    setSkipped(products.data.length - lines.length);
+  }, [products.data, selectedDeal, preDealId]);
   const currency = selectedCurrency;
 
   const contactsForAccountQuery = useQuery<{ data: Array<{ id: string; firstName?: string; lastName?: string; email?: string }> }>({
@@ -176,7 +172,12 @@ export default function NewQuotePage(): JSX.Element {
     priceBookId: selectedDeal?.priceBookId || selectedDeal?.customFields?.priceBookId || undefined,
     legalEntityId: selectedDeal?.legalEntityId || selectedDeal?.customFields?.legalEntityId || undefined,
   };
-  const pricingResult = cpqPrice.data;
+  const pricedItems = pricingItems(lineItems);
+  const request = {
+    tenantId: '', ...pricingScope, dealId: selectedDealId, accountId: selectedDeal?.accountId ?? '',
+    currency: selectedCurrency, paymentTerms, appliedPromos, items: pricedItems,
+  };
+  const pricingResult = JSON.stringify(cpqPrice.variables) === JSON.stringify(request) ? cpqPrice.data : undefined;
   const subtotal = lineItems.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0);
 
   function addProduct(product: {
@@ -187,10 +188,10 @@ export default function NewQuotePage(): JSX.Element {
   }) {
     const displayName = uiArabic ? (product.nameAr?.trim() ? product.nameAr : product.name) : product.name;
     setLineItems((prev) => {
-      const existing = prev.find((l) => l.productId === product.id);
+      const existing = prev.find((l) => !l.fromDeal && l.productId === product.id);
       if (existing) {
         return prev.map((l) =>
-          l.productId === product.id ? { ...l, quantity: l.quantity + 1 } : l
+          l === existing ? { ...l, quantity: l.quantity + 1 } : l
         );
       }
       const list = parseDecimal(product.listPrice);
@@ -202,7 +203,7 @@ export default function NewQuotePage(): JSX.Element {
           quantity: 1,
           listPrice: list,
           unitPrice: list,
-          discountPercent: 0,
+          key: 'catalog:' + product.id,
         },
       ];
     });
@@ -212,8 +213,8 @@ export default function NewQuotePage(): JSX.Element {
     if (!selectedDeal) return;
     const errors: Record<string, string> = {};
     lineItems.forEach((line) => {
-      if (line.quantity <= 0) errors[`${line.productId}-quantity`] = 'Quantity must be at least 1';
-      if (line.unitPrice < 0) errors[`${line.productId}-unitPrice`] = 'Unit price cannot be negative';
+      if (line.quantity <= 0) errors[`${line.key}-quantity`] = 'Quantity must be at least 1';
+      if (line.unitPrice < 0) errors[`${line.key}-unitPrice`] = 'Unit price cannot be negative';
     });
     if (Object.keys(errors).length > 0) {
       setLineErrors(errors);
@@ -221,21 +222,7 @@ export default function NewQuotePage(): JSX.Element {
       throw new Error('Check line quantities and prices.');
     }
     setLineErrors({});
-    await cpqPrice.mutateAsync({
-      tenantId: '',
-      ...pricingScope,
-      dealId: selectedDeal.id,
-      accountId: selectedDeal.accountId,
-      currency: selectedCurrency,
-      paymentTerms,
-      appliedPromos,
-      items: lineItems.map((line) => ({
-        productId: line.productId,
-        quantity: line.quantity,
-        manualOverridePrice:
-          line.unitPrice !== line.listPrice ? String(line.unitPrice) : undefined,
-      })),
-    });
+    await cpqPrice.mutateAsync(request);
   }
 
   function next() {
@@ -245,7 +232,7 @@ export default function NewQuotePage(): JSX.Element {
     setStep((s) => Math.max(0, s - 1));
   }
 
-  const canNextFrom0 = Boolean(selectedDealId && selectedContactId);
+  const canNextFrom0 = Boolean(selectedDeal && selectedContactId && !(seed.current && products.isLoading));
   const canNextFrom1 = lineItems.length > 0;
 
   function primaryNext() {
@@ -276,7 +263,7 @@ export default function NewQuotePage(): JSX.Element {
           <li key={s.id}>
             <button
               type="button"
-              onClick={() => setStep(i)}
+              onClick={() => setStep(i)} disabled={i > step || cpqPrice.isPending}
               className={cn(
                 'flex items-center gap-2 rounded-lg border px-3 py-2 text-start text-sm transition',
                 step === i
@@ -327,11 +314,18 @@ export default function NewQuotePage(): JSX.Element {
                 <select
                   id={id}
                   value={selectedDealId}
-                  onChange={(e) => setSelectedDealId(e.target.value)}
+                  onChange={(e) => {
+                    if (lineItems.length && !window.confirm('Switch deals and clear these quote lines?')) return;
+                    seed.current = e.target.value === preDealId;
+                    setLineItems([]);
+                    setSkipped(0);
+                    setSelectedContactId('');
+                    setSelectedDealId(e.target.value);
+                  }}
                   className="h-9 rounded-md border border-outline-variant bg-surface px-3 text-sm"
                 >
                   <option value="">— Select deal —</option>
-                  {(dealsQuery.data?.data ?? []).map((deal) => (
+                  {options.map((deal) => (
                     <option key={deal.id} value={deal.id}>
                       {deal.name}
                     </option>
@@ -383,7 +377,14 @@ export default function NewQuotePage(): JSX.Element {
               {() => (
                 <CurrencySelect
                   value={selectedCurrency}
-                  onChange={(value) => setSelectedCurrency(value)}
+                  onChange={(value) => {
+                    if (lineItems.length && value !== selectedCurrency) {
+                      if (!window.confirm('Changing currency clears existing prices. Add the products in the new currency?')) return;
+                      setLineItems([]);
+                    }
+                    if (value !== selectedDeal?.currency) seed.current = false;
+                    setSelectedCurrency(value);
+                  }}
                 />
               )}
             </FormField>
@@ -430,7 +431,7 @@ export default function NewQuotePage(): JSX.Element {
               </thead>
               <tbody>
                 {lineItems.map((line) => (
-                  <tr key={line.productId} className="border-t border-outline-variant">
+                  <tr key={line.key} className="border-t border-outline-variant">
                     <td className="px-3 py-2">{line.productName}</td>
                     <td className="px-3 py-2 text-end">
                       <Input
@@ -440,10 +441,10 @@ export default function NewQuotePage(): JSX.Element {
                         onChange={(e) =>
                           setLineItems((prev) =>
                             prev.map((l) =>
-                              l.productId === line.productId
+                              l.key === line.key
                                 ? {
                                     ...l,
-                                    quantity: Math.max(1, Number(e.target.value) || 1),
+                                    quantity: Math.max(1, Math.trunc(Number(e.target.value)) || 1),
                                   }
                                 : l
                             )
@@ -451,8 +452,8 @@ export default function NewQuotePage(): JSX.Element {
                         }
                         className="ms-auto w-20 text-end"
                       />
-                      {lineErrors[`${line.productId}-quantity`] ? (
-                        <p className="mt-1 text-xs text-error">{lineErrors[`${line.productId}-quantity`]}</p>
+                      {lineErrors[`${line.key}-quantity`] ? (
+                        <p className="mt-1 text-xs text-error">{lineErrors[`${line.key}-quantity`]}</p>
                       ) : null}
                     </td>
                     <td className="px-3 py-2 text-end">
@@ -467,7 +468,7 @@ export default function NewQuotePage(): JSX.Element {
                         onChange={(e) =>
                           setLineItems((prev) =>
                             prev.map((l) =>
-                              l.productId === line.productId
+                              l.key === line.key
                                 ? {
                                     ...l,
                                     unitPrice: Math.max(0, Number(e.target.value) || 0),
@@ -478,8 +479,8 @@ export default function NewQuotePage(): JSX.Element {
                         }
                         className="ms-auto w-28 text-end"
                       />
-                      {lineErrors[`${line.productId}-unitPrice`] ? (
-                        <p className="mt-1 text-xs text-error">{lineErrors[`${line.productId}-unitPrice`]}</p>
+                      {lineErrors[`${line.key}-unitPrice`] ? (
+                        <p className="mt-1 text-xs text-error">{lineErrors[`${line.key}-unitPrice`]}</p>
                       ) : null}
                     </td>
                     <td className="px-3 py-2 text-end">
@@ -502,7 +503,7 @@ export default function NewQuotePage(): JSX.Element {
                         variant="destructive"
                         onClick={() =>
                           setLineItems((prev) =>
-                            prev.filter((l) => l.productId !== line.productId)
+                            prev.filter((l) => l.key !== line.key)
                           )
                         }
                       >
@@ -711,6 +712,14 @@ export default function NewQuotePage(): JSX.Element {
         </section>
       ) : null}
 
+      {linked.isError && !listed && <p role="alert">Could not open this deal. Select another deal or retry.</p>}
+      {selectedDealId === preDealId && products.isError && <p role="alert">Could not load deal products. Add them from the catalog or <button type="button" onClick={() => void products.refetch()}>retry</button>.</p>}
+      {skipped > 0 && <p role="alert">{skipped} deal lines need manual review. Check catalog links, quantities and currency before sending.</p>}
+      {step > 0 && selectedDeal && lineItems.length > 0 && (
+        <LiveMarginPreviewCard live accountId={selectedDeal.accountId} dealId={selectedDeal.id}
+          currency={currency} items={pricedItems} {...pricingScope} paymentTerms={paymentTerms} appliedPromos={appliedPromos} />
+      )}
+
       <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-outline-variant pt-4">
         <Button type="button" variant="secondary" onClick={back} disabled={step === 0}>
           Back
@@ -734,7 +743,7 @@ export default function NewQuotePage(): JSX.Element {
               type="button"
               onClick={() => submitQuote.mutate()}
               isLoading={submitQuote?.isPending}
-              disabled={!selectedDeal || !selectedContactId || lineItems.length === 0}
+              disabled={!pricingResult || !selectedDeal || !selectedContactId || lineItems.length === 0}
             >
               Create quote
             </Button>

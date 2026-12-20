@@ -90,22 +90,23 @@ function Field({ session, onLogout }: { session: Session; onLogout: (email: stri
     setSyncing(true);
     try {
       const result = await syncActive(session);
+      if (result.synced) void cacheAssigned(scope, api, () => true);
       if (result.synced || result.conflicts || result.failed) setRevision(v => v + 1);
     } catch (error) {
       if (manual) Alert.alert('Sync paused', message(error) + ' Your pending items are still on this device.');
     } finally { setSyncing(false); }
-  }, [session]);
+  }, [session, scope, api]);
   useEffect(() => {
     let mounted = true;
     void schedule(true).catch(() => false).then(enabled => {
       if (mounted) { setAuto(enabled); void sync(); }
     });
-    void api.get<Parameters<typeof cacheAssigned>[1]>('/api/v1/contacts?limit=12&ownerId=' + encodeURIComponent(scope.userId))
-      .then(result => { if (mounted) return cacheAssigned(scope, result); }).catch(() => undefined);
+    const refreshRecords = () => void cacheAssigned(scope, api, () => mounted);
+    refreshRecords();
     // Connectivity failures leave the item due. Resume without requiring
     // another tab change when the connection returns in the foreground.
     const timer = setInterval(() => { if (AppState.currentState === 'active') void sync(); }, 30_000);
-    const sub = AppState.addEventListener('change', mode => { if (mode === 'active') void sync(); });
+    const sub = AppState.addEventListener('change', mode => { if (mode === 'active') { void sync(); refreshRecords(); } });
     return () => { mounted = false; clearInterval(timer); sub.remove(); };
   }, [api, scope, sync]);
   async function leave(switching: boolean) {
@@ -125,7 +126,7 @@ function Field({ session, onLogout }: { session: Session; onLogout: (email: stri
       {syncing && <ActivityIndicator accessibilityLabel="Syncing" color="#D4F584" />}
     </View>
     <View style={s.canvas}>
-      {tab === 'Records' && <Records api={api} onCapture={setCapture} />}
+      {tab === 'Records' && <Records api={api} scope={scope} onCapture={setCapture} onEdited={() => { setTab('Queue'); void sync(); }} />}
       {tab === 'Approvals' && <Approvals api={api} userId={userId} />}
       {tab === 'Queue' && <QueueScreen key={revision} scope={scope} onSync={() => sync(true)} onCapture={() => setCapture('manual')} />}
     </View>

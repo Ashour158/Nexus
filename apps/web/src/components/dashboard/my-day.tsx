@@ -1,3 +1,6 @@
+import { OutreachActions } from '@/components/crm/OutreachActions';
+import { StepPane } from '@/components/cadences/DueStepsQueue';
+import { useDayAgenda, dueDay, localDay, timeZone } from './day-agenda';
 import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
 import { ArrowUpRight, CalendarDays, Check } from 'lucide-react';
@@ -10,22 +13,11 @@ import { useContact } from '@/hooks/use-contacts';
 import { CompanyMark, OwnerMark } from '@/components/deals/record-marks';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
-  CAIRO, amount, closeDay, closeWarning, companyName, compareDates, dateLabel, dealCount,
-  dueDay, isComplete, offset, pending, registerUrl, total, type SalesDeal, type StageMap,
+  amount, closeDay, closeWarning, companyName, compareDates, dateLabel, dealCount,
+  isComplete, offset, pending, registerUrl, total, type SalesDeal, type StageMap,
 } from './sales-model';
 
-// Resolve Cairo's UTC offset on the chosen date, including daylight saving.
-// At 10:00 UTC the local clock is always on the same calendar day.
-function cairoMorning(day: string) {
-  const reference = new Date(day + 'T10:00:00Z');
-  const localHour = Number(new Intl.DateTimeFormat('en-GB', {
-    timeZone: CAIRO, hour: '2-digit', hourCycle: 'h23',
-  }).format(reference));
-  reference.setUTCHours(20 - localHour);
-  return reference.toISOString();
-}
-
-const clock = new Intl.DateTimeFormat('en-GB', { timeZone: CAIRO, hour: '2-digit', minute: '2-digit' });
+const clock = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit' });
 
 function groupOf(task: Activity, today: string) {
   const day = dueDay(task);
@@ -42,7 +34,7 @@ function Greeting({ date, name, summary }: { date: Date; name: string; summary: 
   return (
     <div className="personal">
       <div>
-        <div className="eyeline">{date.toLocaleDateString('en-GB', { timeZone: CAIRO, weekday: 'long', day: 'numeric', month: 'long' })}</div>
+        <div className="eyeline">{date.toLocaleDateString('en-GB', { timeZone, weekday: 'long', day: 'numeric', month: 'long' })}</div>
         <h2>{greeting}{name && ', ' + name}</h2>
         <div className="outstanding">{summary}</div>
       </div>
@@ -82,7 +74,8 @@ interface Draft {
   version?: number;
 }
 
-export function MyDay({ userId, today, now, stages, currency, deals }: DayProps) {
+export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
+  const today = localDay(now);
   const name = useAuthStore((s) => s.displayName?.trim().split(/\s+/)[0] || '');
   const canCreateTask = useAuthStore((s) => s.hasPermission('activities:create'));
   const canEditTask = useAuthStore((s) => s.hasPermission('activities:update'));
@@ -106,12 +99,17 @@ export function MyDay({ userId, today, now, stages, currency, deals }: DayProps)
 
   const mine = deals.filter((d) => d.currency === currency && d.ownerId === userId && d.status === 'OPEN');
   const owned = (tasks.data?.data ?? []).filter((a) => a.ownerId === userId && a.type === 'TASK' && a.status !== 'CANCELLED');
-  const open = owned.filter(pending).sort((a, b) => compareDates(a.dueDate, b.dueDate));
+  const agenda = useDayAgenda(userId, owned, now);
+  const extraItems = agenda.flatMap(group => group.items);
+  const cadenceTaskIds = new Set(extraItems.map(item => item.step?.activity?.id));
+  const open = owned.filter(t => pending(t) && !cadenceTaskIds.has(t.id)).sort((a, b) => compareDates(a.dueDate, b.dueDate));
   const groups = ['Overdue', 'Today', 'Tomorrow', 'Later', 'No due date']
     .map((name) => ({ name, items: open.filter((t) => groupOf(t, today) === name) }));
   const late = groups[0]!.items.length;
   const due = groups[1]!.items.length;
-  const active = open.find((a) => a.id === activeId) || groups[1]!.items[0] || open[0];
+  const selectedTask = open.find(a => a.id === activeId);
+  const extra = extraItems.find(item => item.id === activeId) ?? (!selectedTask && !late && !due ? extraItems[0] : undefined);
+  const active = extra ? undefined : selectedTask || groups[1]!.items[0] || open[0];
   const loadedDeal = deals.find((d) => d.id === active?.dealId);
   const linkedDeal = useDeal(loadedDeal ? '' : active?.dealId || '');
   const deal = loadedDeal ?? linkedDeal.data;
@@ -167,7 +165,7 @@ export function MyDay({ userId, today, now, stages, currency, deals }: DayProps)
           id: active.id, outcome: active.outcome || 'Completed from My day',
           followUp: followUp && {
             requestId: followUp.requestId, subject: followUp.subject.trim(),
-            dueDate: cairoMorning(followUp.day),
+            dueDate: new Date(followUp.day + 'T10:00:00').toISOString(),
           },
         });
         setLastDone(active);
@@ -204,7 +202,7 @@ export function MyDay({ userId, today, now, stages, currency, deals }: DayProps)
   return (
     <>
       <Greeting date={now} name={name} summary={summary} />
-      <div className={'dayGrid' + (active ? '' : ' finished')}>
+      <div className={'dayGrid' + (active || extra ? '' : ' finished')}>
         <section className="schedule">
           <div className="ln apart">
             <h2>Follow-ups</h2>
@@ -212,12 +210,29 @@ export function MyDay({ userId, today, now, stages, currency, deals }: DayProps)
           </div>
           {tasks.isLoading ? <Skeleton className="m-4 h-24" />
             : tasks.isError ? <button className="m-4 text-primary" onClick={() => void tasks.refetch()}>Retry loading tasks</button>
-            : !active && <p className="quiet">{owned.length ? 'All loaded follow-ups complete.' : 'No follow-ups scheduled.'}</p>}
+            : !open.length && <p className="quiet">{owned.length ? 'All loaded follow-ups complete.' : 'No follow-ups scheduled.'}</p>}
           {lastDone && <div className="lastAction">
             <span role="status">Completed · {lastDone.subject}{followUpScheduled && ' · Follow-up scheduled. Undo reopens the original task only.'}</span>
             <button className="undoTask" onClick={() => void undo()} disabled={saving}>Undo</button>
           </div>}
           {error && <p role="alert" className="px-4 pt-2 text-error">{error}</p>}
+          {agenda.map(group => (
+            <div key={group.name}>
+              <h3 className="agendaHeading">{group.name} · {group.items.length}</h3>
+              {group.error && <p className="px-4 py-2 text-xs text-error">Could not load all items.</p>}
+              {!group.items.length && !group.error && <p className="px-4 py-2 text-xs text-on-surface-variant">
+                {group.loading ? 'Loading…' : group.empty}
+              </p>}
+              {group.items.map(item => (
+                <button key={item.id} className="taskLine" aria-pressed={item.id === extra?.id}
+                  disabled={saving} onClick={() => { setActiveId(item.id); setNotice(''); setError(''); }}>
+                  <CompanyMark name={item.title} size={26} className="mark" />
+                  <span><b>{item.title}</b><span className="small">{item.detail}</span></span>
+                  <time dateTime={item.at}>{localDay(new Date(item.at)) === today ? clock.format(new Date(item.at)) : dateLabel(localDay(new Date(item.at)))}</time>
+                </button>
+              ))}
+            </div>
+          ))}
           {groups.map(({ name, items }) => items.length > 0 && (
             <div key={name}>
               <h3 className={'agendaHeading' + (name === 'Overdue' ? ' late' : '')}>{name}</h3>
@@ -240,6 +255,17 @@ export function MyDay({ userId, today, now, stages, currency, deals }: DayProps)
             {(tasks.data?.total ?? 0) > 100 ? 'Latest 100 shown · View all tasks' : 'View all tasks'}
           </Link>
         </section>
+        {extra && <section key={extra.id} className="taskDetail">
+          {extra.step ? <StepPane step={extra.step} onDone={() => setActiveId(extraItems.find(i => i.step && i.id !== extra.id)?.id || '')} /> :
+            <>
+              <div className="ln who">
+                <div><h2>{extra.title}</h2><time dateTime={extra.at} className="small">{new Date(extra.at).toLocaleString()}</time></div>
+                <Link className="end p-2 text-primary" href={extra.href} aria-label="Open original"><ArrowUpRight size={18} /></Link>
+              </div>
+              {extra.detail && <p className="message">{extra.detail}</p>}
+              <OutreachActions target={extra.target} />
+            </>}
+        </section>}
         {active && (
           <section className="taskDetail">
             <div className="ln who">
@@ -259,6 +285,7 @@ export function MyDay({ userId, today, now, stages, currency, deals }: DayProps)
                 {active.description && <p className="whitespace-pre-wrap">{active.description}</p>}
               </div>
             )}
+            <OutreachActions key={active.id} target={active} />
             <form onSubmit={(e) => void save(e)} className="taskForm">
               {deal?.status === 'OPEN' && <div className="ln dueEdit">
                 <label><CalendarDays size={15} />Close date
@@ -275,7 +302,7 @@ export function MyDay({ userId, today, now, stages, currency, deals }: DayProps)
                       <input type="text" required maxLength={200} disabled={saving} value={followUp.subject}
                         onChange={e => edit({ followUp: { ...followUp, subject: e.target.value } })} />
                     </label>
-                    <label>Due date · 10 am Cairo time
+                    <label>Due date · 10 am {timeZone}
                       <input type="date" required min={today} value={followUp.day} disabled={saving}
                         onChange={e => edit({ followUp: { ...followUp, day: e.target.value } })} />
                     </label>

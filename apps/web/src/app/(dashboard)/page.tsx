@@ -59,7 +59,7 @@ export default function DashboardPage() {
         </div>
         <span className="stamp ln end">
           <CalendarDays size={15} />
-          {now.toLocaleDateString('en-GB', { timeZone: CAIRO, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
+          {now.toLocaleDateString('en-GB', { timeZone: myDay ? undefined : CAIRO, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
         </span>
         {currencies.length > 1 && (
           <select aria-label="Dashboard currency" className="rounded-lg border border-outline-variant bg-surface px-2 py-1"

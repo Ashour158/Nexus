@@ -70,13 +70,13 @@ function Queue({ scope, onSync, onCapture }: QueueProps) {
 
   function decide(item: QueueItem, keep: boolean) {
     Alert.alert(
-      keep ? item.match ? 'Link to this record?' : 'Send as a new entry?' : 'Discard this local entry?',
-      keep ? item.match ? 'Add this visit to ' + item.match.label + ' (' + item.match.id + '). No new lead will be created.' : 'Check the CRM first. If a previous send succeeded, sending again can create a duplicate. Existing CRM records will stay unchanged.'
+      keep ? item.kind === 'deal-edit' ? 'Apply your changes?' : item.match ? 'Link to this record?' : 'Send as a new entry?' : 'Discard this local entry?',
+      keep ? item.kind === 'deal-edit' ? 'Your edited fields will replace the values on the reviewed deal.' : item.match ? 'Add this visit to ' + item.match.label + ' (' + item.match.id + '). No new lead will be created.' : 'Check the CRM first. If a previous send succeeded, sending again can create a duplicate. Existing CRM records will stay unchanged.'
         : 'This removes the pending copy and its attachment from this device. It does not delete anything already synced.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: keep ? item.match ? 'Link visit' : 'Queue new entry' : 'Discard',
+          text: keep ? item.kind === 'deal-edit' ? 'Apply changes' : item.match ? 'Link visit' : 'Queue new entry' : 'Discard',
           style: keep ? 'default' : 'destructive',
           onPress: () => void run(async () => {
             await resolveConflict(scope, item.id, keep ? 'keep-local' : 'use-server', item.match?.id);
@@ -108,17 +108,17 @@ function Queue({ scope, onSync, onCapture }: QueueProps) {
       ListEmptyComponent={!loading && !readError ? (
         <View style={styles.empty}>
           <Text style={s.label}>Nothing waiting to sync</Text>
-          <Text style={s.caption}>Visits, notes, photos and voice recordings saved offline appear here.</Text>
+          <Text style={s.caption}>Deal edits, visits, notes, photos and voice recordings saved offline appear here.</Text>
         </View>
       ) : undefined}
       renderItem={({ item }) => {
         const conflict = item.status === 'conflict';
         const failed = item.status === 'failed';
-        const target = item.prospect ? 'Prospect · ' + item.prospect.email : recordLabel[item.entity] + ' · ' + item.entityId;
+        const target = item.prospect ? 'Prospect · ' + item.prospect.email : recordLabel[item.entity] + ' · ' + (item.recordName || item.entityId);
         return (
           <View style={styles.row}>
             <View style={s.pair}>
-              <Text style={[s.label, s.grow]}>{kindLabel[item.kind]} · {new Date(item.createdAt).toLocaleDateString()}</Text>
+              <Text style={[s.label, s.grow]}>{item.kind === 'deal-edit' ? 'Deal edit' : kindLabel[item.kind]} · {new Date(item.createdAt).toLocaleDateString()}</Text>
               <Text style={[s.feedback, conflict && styles.review, failed && s.error]}>{statusLabel[item.status]}</Text>
             </View>
             <Text selectable style={s.caption}>{target}</Text>
@@ -130,7 +130,7 @@ function Queue({ scope, onSync, onCapture }: QueueProps) {
             </Text>
             {!!item.lastError && <Text style={conflict ? styles.review : s.error}>{item.lastError}</Text>}
             {item.match && <Text style={s.caption}>{recordLabel[item.match.entity]} · {item.match.label} · {item.match.id}</Text>}
-            {conflict && !item.match && <Text style={s.caption}>Review the CRM record first. Keep your entry as a separate record or discard the local copy.</Text>}
+            {conflict && !item.match && <Text style={s.caption}>{item.kind === 'deal-edit' ? 'Review the deal, then apply your fields or discard this edit.' : 'Review the CRM record first. Keep your entry as a separate record or discard the local copy.'}</Text>}
             {item.status !== 'sending' && (
               <View style={s.pair}>
                 {conflict && <Action label={item.match ? "Link visit" : "Keep local"} onPress={() => decide(item, true)} unavailable={busy} />}

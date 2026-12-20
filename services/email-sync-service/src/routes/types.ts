@@ -10,6 +10,7 @@ export interface MailConn {
   userId: string;
   provider: string;
   email: string;
+  deltaCursor?: string | null;
   lastSyncAt?: Date | null;
   accessToken?: string | null;
   refreshToken?: string | null;

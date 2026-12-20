@@ -16,6 +16,7 @@ import {
 import { cn } from '@/lib/cn';
 import { useActivities, useCompleteActivity, useCreateActivity, useUpdateActivity } from '@/hooks/use-activities';
 import { useUsers } from '@/hooks/use-users';
+import { RelatedRecordPicker, type RelatedToField } from '@/components/crm/record-picker';
 import { useAuthStore } from '@/stores/auth.store';
 import { useUiStore } from '@/stores/ui.store';
 import { Button } from '@/components/ui/button';
@@ -41,15 +42,6 @@ import {
   DialogDescription,
   DialogFooter,
 } from '@/components/ui/dialog';
-
-const RELATED_TO_FIELDS = [
-  { value: 'dealId', label: 'Deal' },
-  { value: 'contactId', label: 'Contact' },
-  { value: 'leadId', label: 'Lead' },
-  { value: 'accountId', label: 'Account' },
-] as const;
-
-type RelatedToField = (typeof RELATED_TO_FIELDS)[number]['value'];
 
 const EMPTY_CREATE_DRAFT = {
   subject: '',
@@ -137,7 +129,10 @@ export default function TasksPage(): ReactElement {
 
   const toast = useUiStore((s) => s.pushToast);
   const userId = useAuthStore((s) => s.userId);
-  const tasksQuery = useActivities({ page: 1, limit: 75, type: 'TASK' });
+  const [allTeam, setAllTeam] = useState(false);
+  const tasksQuery = useActivities({
+    page: 1, limit: 75, type: 'TASK', ownerId: allTeam ? undefined : userId ?? undefined,
+  }, { enabled: allTeam || Boolean(userId) });
   const usersQuery = useUsers();
   const completeActivity = useCompleteActivity();
   const updateActivity = useUpdateActivity();
@@ -151,7 +146,11 @@ export default function TasksPage(): ReactElement {
     return map;
   }, [usersQuery.data]);
 
-  const tasks = useMemo(() => (tasksQuery.data?.data ?? []) as TaskItem[], [tasksQuery.data]);
+  const tasks = useMemo(() => {
+    // A changed filter can temporarily retain the previous team page.
+    if (tasksQuery.isPlaceholderData || (!allTeam && !userId)) return [];
+    return (tasksQuery.data?.data ?? []) as TaskItem[];
+  }, [tasksQuery.data, tasksQuery.isPlaceholderData, allTeam, userId]);
 
   const filteredTasks = useMemo(() => {
     const today = new Date();
@@ -210,7 +209,7 @@ export default function TasksPage(): ReactElement {
   }
 
   function openCreate(): void {
-    setCreateDraft({ ...EMPTY_CREATE_DRAFT, ownerId: userId ?? '' } as typeof EMPTY_CREATE_DRAFT);
+    setCreateDraft(EMPTY_CREATE_DRAFT);
     setCreateOpen(true);
   }
 
@@ -295,6 +294,10 @@ export default function TasksPage(): ReactElement {
       />
 
       <CRMToolbar>
+        <label className="inline-flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={allTeam} onChange={(event) => setAllTeam(event.target.checked)} />
+          All team tasks
+        </label>
         <label className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
           <input
@@ -533,28 +536,10 @@ export default function TasksPage(): ReactElement {
                 </select>
               </Field>
             </div>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Related To">
-                <select
-                  className="form-select h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30"
-                  value={createDraft.relatedToField}
-                  onChange={(event) => setCreateDraft((prev) => ({ ...prev, relatedToField: event.target.value as RelatedToField }))}
-                >
-                  {RELATED_TO_FIELDS.map((f) => (
-                    <option key={f.value} value={f.value}>{f.label}</option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Record ID">
-                <input
-                  className="form-input h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30"
-                  value={createDraft.relatedToId}
-                  onChange={(event) => setCreateDraft((prev) => ({ ...prev, relatedToId: event.target.value }))}
-                  placeholder="Paste the record ID"
-                  required
-                />
-              </Field>
-            </div>
+            <RelatedRecordPicker
+              value={createDraft}
+              onChange={(record) => setCreateDraft((prev) => ({ ...prev, ...record }))}
+            />
             <DialogFooter className="mt-2">
               <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>
                 Cancel

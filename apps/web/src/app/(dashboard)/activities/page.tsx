@@ -29,19 +29,11 @@ import {
   DialogDescription,
   DialogFooter,
 } from '@/components/ui/dialog';
+import { RelatedRecordPicker, type RelatedToField } from '@/components/crm/record-picker';
 import { useAuthStore } from '@/stores/auth.store';
 import { useActivities, useCompleteActivity, useCreateActivity } from '@/hooks/use-activities';
 import { useUiStore } from '@/stores/ui.store';
 import Link from 'next/link';
-
-const RELATED_TO_FIELDS = [
-  { value: 'dealId', label: 'Deal' },
-  { value: 'contactId', label: 'Contact' },
-  { value: 'leadId', label: 'Lead' },
-  { value: 'accountId', label: 'Account' },
-] as const;
-
-type RelatedToField = (typeof RELATED_TO_FIELDS)[number]['value'];
 
 const EMPTY_DRAFT = {
   type: 'CALL',
@@ -406,29 +398,10 @@ export default function ActivitiesPage() {
                 />
               </div>
             </div>
-            <div className="grid grid-cols-[120px_1fr] gap-3">
-              <div>
-                <label className="mb-1 block text-sm font-medium text-on-surface">Related to</label>
-                <select
-                  value={draft.relatedToField}
-                  onChange={(e) => setDraft((d) => ({ ...d, relatedToField: e.target.value as RelatedToField }))}
-                  className="flex h-9 w-full rounded-md border border-border bg-background px-3 py-1 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                >
-                  {RELATED_TO_FIELDS.map((f) => (
-                    <option key={f.value} value={f.value}>{f.label}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-sm font-medium text-on-surface">Record ID</label>
-                <Input
-                  value={draft.relatedToId}
-                  onChange={(e) => setDraft((d) => ({ ...d, relatedToId: e.target.value }))}
-                  placeholder="Paste the record ID"
-                  required
-                />
-              </div>
-            </div>
+            <RelatedRecordPicker
+              value={draft}
+              onChange={(record) => setDraft((prev) => ({ ...prev, ...record }))}
+            />
             <DialogFooter className="mt-2">
               <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>
                 Cancel

@@ -48,7 +48,7 @@ export const activityKeys = {
 
 type ActivityListResponse = PaginatedResult<Activity>;
 
-export function useActivities(filters: ActivityListFilters = {}) {
+export function useActivities(filters: ActivityListFilters = {}, options: { enabled?: boolean } = {}) {
   const normalized: Record<string, unknown> = {
     page: filters.page ?? 1,
     limit: filters.limit ?? 25,
@@ -65,6 +65,7 @@ export function useActivities(filters: ActivityListFilters = {}) {
   };
   return useQuery<ActivityListResponse>({
     queryKey: activityKeys.list(normalized),
+    enabled: options.enabled,
     queryFn: () =>
       apiClients.activities.get<ActivityListResponse>('/activities', { params: normalized }),
     staleTime: 30_000,

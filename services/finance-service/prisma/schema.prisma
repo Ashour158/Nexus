@@ -664,6 +664,8 @@ model InvoiceCredit {
   invoice     Invoice  @relation(fields: [invoiceId, tenantId], references: [id, tenantId], onDelete: Restrict)
   reference   String
   reversalOf  String?
+  original    InvoiceCredit? @relation("CreditReversal", fields: [tenantId, invoiceId, reversalOf], references: [tenantId, invoiceId, id], onDelete: NoAction, onUpdate: NoAction)
+  reversal    InvoiceCredit? @relation("CreditReversal")
   lineIndex   Int
   currency    String
   netAmount   Decimal  @db.Decimal(18,2)

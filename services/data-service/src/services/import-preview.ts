@@ -1,7 +1,7 @@
 import { CreateContactSchema, CreateLeadSchema } from '@nexus/validation';
 import { getModuleConfig, validateRow } from '../lib/import-modules.js';
 import { parseCsv } from '../lib/csv.js';
-import { readCrm, type CrmImport } from './import-crm.js';
+import { prepareActivity, readCrm, type CrmImport } from './import-crm.js';
 
 type Row = Record<string, unknown>;
 type Duplicate = { row: number; reason: string; originalRow?: number };
@@ -10,6 +10,10 @@ const text = (value: unknown) => String(value ?? '').trim().toLowerCase().replac
 // Suggestions, never automatic merges. A company can have multiple deals,
 // while a shared switchboard is not a reliable contact identifier.
 function identity(module: string, row: Row) {
+  if ((module === 'activities' || module === 'tasks') && row.accountId && row.subject) {
+    const due = row.dueDate ? Date.parse(String(row.dueDate)) : null;
+    return { key: JSON.stringify([row.accountId, row.type, text(row.subject), due]), reason: 'Same company, activity type, subject and due date' };
+  }
   const name = text(row.name);
   if (module === 'contacts' || module === 'leads') {
     const email = text(row.email);
@@ -41,10 +45,20 @@ export async function previewCrm(
   const first = new Map<string, number>();
   const pending = new Map<string, Duplicate>();
   rows.forEach((source, i) => {
-    const row = Object.fromEntries(entries.map(([column, target]) => [target, source[column]]));
+    let row: Row = Object.fromEntries(entries.map(([column, target]) => [target, source[column]]));
+    if (job.module === 'activities' || job.module === 'tasks') {
+      const result = validateRow(getModuleConfig(job.module), row as Record<string, string>);
+      try {
+        if (!result.ok) throw new Error(result.error);
+        row = prepareActivity(job, result.value);
+      } catch (error) {
+        invalid.push({ row: i + 2, error: error instanceof Error ? error.message : 'Invalid activity.' });
+        return;
+      }
+    }
     if ((job.module === 'contacts' || job.module === 'leads')) {
       // Invalid rows cannot shadow valid rows with the same identifier.
-      const result = validateRow(getModuleConfig(job.module), row);
+      const result = validateRow(getModuleConfig(job.module), row as Record<string, string>);
       if (!result.ok) {
         invalid.push({ row: i + 2, error: result.error });
         return;
@@ -69,7 +83,7 @@ export async function previewCrm(
   const deadline = Date.now() + 30_000;
   for (let page = 1; pending.size; page++) {
     if (page > 1000 || Date.now() > deadline) throw new Error('Could not complete the duplicate scan in time.');
-    const result = await readCrm(job, authorization, job.module + '?limit=100&page=' + page);
+    const result = await readCrm(job, authorization, (job.module === 'tasks' ? 'activities?type=TASK&' : job.module + '?') + 'limit=100&page=' + page);
     if (!Array.isArray(result.data) || !Number.isInteger(result.totalPages) || result.totalPages < 0) {
       throw new Error('Could not verify existing CRM records.');
     }
@@ -84,5 +98,5 @@ export async function previewCrm(
     }
     if (page >= result.totalPages) break;
   }
-  return { totalRows: rows.length, ...((job.module === 'contacts' || job.module === 'leads') ? { invalid } : {}), duplicates: duplicates.sort((a, b) => a.row - b.row) };
+  return { totalRows: rows.length, ...(['contacts', 'leads', 'tasks', 'activities'].includes(job.module) ? { invalid } : {}), duplicates: duplicates.sort((a, b) => a.row - b.row) };
 }

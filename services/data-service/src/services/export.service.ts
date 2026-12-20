@@ -48,6 +48,8 @@ const MODULE_ROUTES: Record<string, ModuleRoute> = {
   activities: { baseUrl: crmUrl, path: 'activities', service: 'crm-service' },
   tasks: { baseUrl: crmUrl, path: 'activities', service: 'crm-service' },
   notes: { baseUrl: crmUrl, path: 'notes', service: 'crm-service' },
+  commissions: { baseUrl: () => process.env.INCENTIVE_SERVICE_URL ?? 'http://localhost:3024', path: 'commission/statements', service: 'incentive-service' },
+  subscriptions: { baseUrl: financeUrl, path: 'subscriptions', service: 'finance-service' },
   // Finance service (3002)
   quotes: { baseUrl: financeUrl, path: 'quotes', service: 'finance-service' },
   rfqs: { baseUrl: financeUrl, path: 'rfqs', service: 'finance-service' },
@@ -65,9 +67,20 @@ const MODULE_ROUTES: Record<string, ModuleRoute> = {
 
 // The normal list route applies row sharing and field masks. Keep its masks
 // intact and exclude nested records, internal metadata and custom fields.
-const CRM_COLUMNS: Record<string, string[]> = {
-  tasks: ['id', 'subject', 'status', 'priority', 'ownerId', 'dueDate', 'completedAt', 'createdAt', 'updatedAt'],
-  activities: ['id', 'type', 'subject', 'status', 'priority', 'ownerId', 'dueDate', 'completedAt', 'createdAt', 'updatedAt'],
+const EXPORT_COLUMNS: Record<string, string[]> = {
+  subscriptions: ['id', 'accountId', 'contractId', 'planName', 'status', 'quantity', 'currency', 'unitPrice', 'billingPeriod', 'nextBillingDate', 'startDate', 'endDate', 'mrr', 'arr'],
+  commissions: ['id', 'ownerId', 'dealId', 'periodMonth', 'basis', 'baseAmount', 'ratePercent', 'currency', 'commissionAmount', 'status', 'approvedAt', 'paidAt'],
+  quotes: ['id', 'quoteNumber', 'name', 'status', 'accountId', 'dealId', 'ownerId', 'currency', 'subtotal', 'taxAmount', 'total', 'validUntil', 'sentAt', 'acceptedAt'],
+  orders: ['id', 'orderNumber', 'name', 'status', 'accountId', 'quoteId', 'ownerId', 'currency', 'total', 'orderedAt', 'expectedFulfillmentAt', 'fulfilledAt', 'cancelledAt'],
+  invoices: ['id', 'invoiceNumber', 'status', 'accountId', 'orderId', 'currency', 'subtotal', 'taxAmount', 'total', 'paidAmount', 'issuedAt', 'dueDate', 'sentAt', 'paidAt', 'clearedAt', 'voidedAt'],
+  rfqs: ['id', 'rfqNumber', 'title', 'status', 'accountId', 'dealId', 'ownerId', 'currency', 'requiredByDate', 'convertedQuoteId'],
+  products: ['id', 'sku', 'name', 'type', 'category', 'currency', 'listPrice', 'billingType', 'billingPeriod', 'isActive'],
+  contracts: ['id', 'contractNumber', 'name', 'status', 'accountId', 'ownerId', 'currency', 'totalValue', 'startDate', 'endDate', 'signedAt', 'autoRenew'],
+  campaigns: ['id', 'name', 'type', 'status', 'ownerId', 'scheduledAt', 'startedAt', 'completedAt'],
+  knowledge: ['id', 'categoryId', 'title', 'slug', 'status', 'authorId', 'version', 'publishedAt', 'updatedAt'],
+  notes: ['id', 'authorId', 'isPinned', 'accountId', 'contactId', 'leadId', 'dealId', 'createdAt', 'updatedAt'],
+  tasks: ['id', 'accountId', 'subject', 'status', 'priority', 'ownerId', 'dueDate', 'completedAt', 'createdAt', 'updatedAt'],
+  activities: ['id', 'accountId', 'type', 'subject', 'status', 'priority', 'ownerId', 'dueDate', 'completedAt', 'createdAt', 'updatedAt'],
   tickets: ['id', 'number', 'subject', 'status', 'priority', 'assigneeId', 'createdAt', 'updatedAt'],
   leads: ['id', 'code', 'firstName', 'lastName', 'email', 'phone', 'company', 'jobTitle', 'status', 'source', 'rating', 'ownerId', 'createdAt', 'updatedAt'],
   contacts: ['id', 'firstName', 'lastName', 'email', 'phone', 'accountId', 'ownerId', 'createdAt', 'updatedAt'],
@@ -223,6 +236,7 @@ async function fetchAllRows(
         `Export source for module ${module} returned no recognisable row list (status ${res.status}); refusing to write an empty export`
       );
     }
+    if (body.success === false || rows.length + pageRows.length > 100_000) throw new Error('Unable to prepare a complete export.');
     rows.push(...pageRows);
 
     // Decide whether another page exists, tolerating varied pagination:
@@ -321,15 +335,25 @@ export function createExportService(_prisma: DataPrisma) {
       filters: Record<string, unknown> | undefined,
       columns: string[] | undefined,
       format: ExportFormat,
-      authToken?: string
+      authToken?: string,
+      actor?: { sub: string; roles?: string[] }
     ): Promise<ExportResult> {
+      // The statement list accepts ownerId as a filter. Only admins may
+      // export for other owners, even when a caller forges that filter.
+      if (module === 'commissions') {
+        if (!actor?.sub) throw new Error('Commission export requires an authenticated actor.');
+        if (!actor.roles?.some(role => role.toLowerCase() === 'admin')) filters = { ...filters, ownerId: actor.sub };
+      }
       const custom = module === 'custom-records' ? await customRecords(tenantId, filters?.moduleId, authToken) : undefined;
-      const allowed = custom?.columns ?? (Object.hasOwn(CRM_COLUMNS, module) ? CRM_COLUMNS[module] : undefined);
+      const allowed = custom?.columns ?? (Object.hasOwn(EXPORT_COLUMNS, module) ? EXPORT_COLUMNS[module] : undefined);
       if (allowed) {
         if (columns?.some(column => !allowed.includes(column))) throw new Error('Unsupported export field.');
         if (!columns?.length) columns = allowed;
       }
       const rows = custom?.rows ?? await fetchAllRows(module, filters, authToken);
+      if (module === 'commissions' && (rows.length >= 500 || (filters?.ownerId && rows.some(row => row.ownerId !== filters?.ownerId)))) {
+        throw new Error('Cannot confirm the complete statement selection. Narrow the filters.');
+      }
       if (rows.some(row => row.tenantId != null && row.tenantId !== tenantId)) {
         throw new Error('Workspace mismatch during export.');
       }

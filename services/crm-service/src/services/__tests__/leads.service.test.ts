@@ -333,6 +333,19 @@ describe('leads service hardening', () => {
     await expect(ctx.service.restoreLead(TENANT, 'missing')).rejects.toBeInstanceOf(NotFoundError);
   });
 
+  it('rechecks consent and eligibility in the atomic claim before creating linked records', async () => {
+    ctx.prisma.lead.findFirst.mockResolvedValueOnce(makeLead());
+    ctx.prisma.$transaction.mockImplementation(async (run: any) => run(ctx.prisma));
+    ctx.prisma.lead.updateMany.mockResolvedValue({ count: 0 });
+    await expect(ctx.service.convertLead(TENANT, 'lead_1', { createDeal: false })).rejects.toThrow(/eligible/);
+    expect(ctx.prisma.lead.updateMany.mock.calls[0][0].where).toMatchObject({
+      tenantId: TENANT, id: 'lead_1', deletedAt: null, doNotContact: false,
+      status: { notIn: ['CONVERTED', 'UNQUALIFIED'] },
+    });
+    expect(ctx.prisma.account.create).not.toHaveBeenCalled();
+    expect(ctx.prisma.contact.create).not.toHaveBeenCalled();
+  });
+
   it('rejects converting an UNQUALIFIED lead before opening a transaction', async () => {
     ctx.prisma.lead.findFirst.mockResolvedValueOnce(makeLead({ status: 'UNQUALIFIED' }));
 

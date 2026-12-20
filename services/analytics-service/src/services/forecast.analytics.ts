@@ -1,3 +1,4 @@
+import { dealRecords } from './deal-state.js';
 import { reportFx } from './report-fx.js';
 import type { ClickHouseClient } from '@clickhouse/client';
 import { Decimal } from 'decimal.js';
@@ -62,9 +63,8 @@ export function createForecastAnalyticsService(client: ClickHouseClient) {
           SELECT
             countIf(event_type = 'deal.won') AS won,
             countIf(event_type IN ('deal.won', 'deal.lost')) AS total
-          FROM deal_events
-          WHERE tenant_id = {tenantId:String}
-            AND occurred_at >= now() - INTERVAL 12 MONTH
+          FROM ${dealRecords('closed')}
+          WHERE occurred_at >= now() - INTERVAL 12 MONTH
         `,
         format: 'JSONEachRow',
         query_params: { tenantId },
@@ -76,38 +76,19 @@ export function createForecastAnalyticsService(client: ClickHouseClient) {
         : new Decimal(0);
 
       // ── Open weighted pipeline ────────────────────────────────────────────
-      // Resolve the LATEST state per deal across ALL event types (not just
-      // deal.created), then keep only deals whose latest status is neither won
-      // nor lost — i.e. genuinely open pipeline.
-      //
-      //  - amount:              last NON-ZERO amount (created/won/lost carry the
-      //                         real amount; stage-change rows are stored as 0,
-      //                         so we skip them via argMaxIf on `amount != 0`).
-      //  - probability:         latest explicit probability (0-100), including an
-      //                         explicit 0% when `probability_set = 1`. Matches
-      //                         crm-service effectiveProbability() and
-      //                         reporting-service (missing probability → 0).
-      //  - expected_close_date: latest non-empty expected closing date (YYYY-MM-DD)
-      //                         used for monthly forecast bucketing (YYYY-MM);
-      //                         legacy rows without expected_close_date fall back
-      //                         to their most recent activity month.
+      // Apply current tenant FX after selecting one monetary snapshot per
+      // visible open deal. Missing rates stay visible in excludedCount.
       const fx = await reportFx(tenantId);
       const res = await client.query({
         query: `
           SELECT
             deal_id,
-            argMaxIf(ifNull(${fx.amount()}, 0), occurred_at, amount != 0) AS converted,
-            argMaxIf(isNull(${fx.amount()}), occurred_at, amount != 0) AS excluded,
-            argMaxIf(probability, occurred_at, probability_set = 1 OR probability != 0) AS probability,
-            max(probability_set) AS has_explicit_probability,
-            argMax(owner_id, occurred_at) AS owner_id,
-            argMaxIf(forecast_category, occurred_at, forecast_category != '') AS forecast_category,
-            argMaxIf(expected_close_date, occurred_at, expected_close_date != '') AS expected_close_date,
-            toStartOfMonth(max(occurred_at)) AS close_month
-          FROM deal_events
-          WHERE tenant_id = {tenantId:String}
-          GROUP BY deal_id
-          HAVING argMax(event_type, occurred_at) NOT IN ('deal.won', 'deal.lost')
+            ifNull(${fx.amount()}, 0) AS converted,
+            isNull(${fx.amount()}) AS excluded,
+            probability, has_explicit_probability, owner_id,
+            forecast_category, expected_close_date,
+            toStartOfMonth(occurred_at) AS close_month
+          FROM ${dealRecords('open')}
         `,
         format: 'JSONEachRow',
         query_params: { tenantId, ...fx.params },
@@ -148,7 +129,7 @@ export function createForecastAnalyticsService(client: ClickHouseClient) {
         const expectedCloseDate = String(deal.expected_close_date ?? '').trim();
         const month = /^\d{4}-\d{2}/.test(expectedCloseDate)
           ? expectedCloseDate.slice(0, 7)
-          : (deal.close_month ?? 'unknown');
+          : (deal.close_month?.slice(0, 7) || 'unknown');
         byMonth[month] = byMonth[month] ?? {
           weighted: new Decimal(0),
           total: new Decimal(0),

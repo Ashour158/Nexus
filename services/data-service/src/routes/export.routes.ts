@@ -25,7 +25,7 @@ const GenericBodySchema = z.object({
 export async function registerExportRoutes(app: FastifyInstance, prisma: DataPrisma) {
   const service = createExportService(prisma);
   const audit = createAuditService(prisma);
-  type Actor = { tenantId: string; sub: string };
+  type Actor = { tenantId: string; sub: string; roles?: string[] };
   // Commit a non-PII receipt before any bytes are sent. A failed audit
   // operation must not silently release an unaudited export.
   const receipt = (actor: Actor, requestId: string, module: string, file: { format: string; rowCount: number }, moduleId?: unknown) =>
@@ -44,7 +44,8 @@ export async function registerExportRoutes(app: FastifyInstance, prisma: DataPri
       body.filters,
       body.columns,
       body.format,
-      request.headers.authorization
+      request.headers.authorization,
+      user
     );
     await receipt(user, request.id, module, file, body.filters?.moduleId);
     reply.header('Cache-Control', 'private, no-store')
@@ -63,7 +64,8 @@ export async function registerExportRoutes(app: FastifyInstance, prisma: DataPri
       body.filter ?? body.filters,
       body.columns,
       body.format,
-      request.headers.authorization
+      request.headers.authorization,
+      user
     );
     await receipt(user, request.id, body.module, result, (body.filter ?? body.filters)?.moduleId);
     reply.header('Cache-Control', 'private, no-store');

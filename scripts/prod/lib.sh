@@ -372,3 +372,10 @@ nexus_evidence_dir() {
   mkdir -p "$NEXUS_LOG_DIR" 2>/dev/null || die "cannot create evidence dir $NEXUS_LOG_DIR"
   printf '%s\n' "$NEXUS_LOG_DIR"
 }
+
+# Match integration-service deriveAes256Key, including legacy literal keys.
+# 32 bytes encode to 43 data characters. The runtime accepts omitted padding.
+valid_integration_key() {
+  local LC_ALL=C
+  [[ ${#1} -eq 32 || $1 =~ ^[0-9a-fA-F]{64}$ || $1 =~ ^[A-Za-z0-9+/]{43}={0,2}$ ]]
+}

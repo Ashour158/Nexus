@@ -56,7 +56,7 @@ export async function POST(req: NextRequest) {
   const mapping = readMapping(formData);
   // Explicit, mapped wizard jobs run asynchronously and post validated records
   // to CRM. All contacts use this path, including legacy module forms.
-  const wizard = targetModule === 'leads' || targetModule === 'contacts' || formData.has('entityType') && !formData.has('module') &&
+  const wizard = targetModule === 'tasks' || targetModule === 'activities' || targetModule === 'leads' || targetModule === 'contacts' || formData.has('entityType') && !formData.has('module') &&
     (targetModule === 'accounts' || targetModule === 'contacts' || targetModule === 'deals');
   const preview = wizard && formData.get('preview') === 'true';
   if (wizard) {

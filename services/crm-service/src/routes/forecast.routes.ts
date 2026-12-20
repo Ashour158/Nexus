@@ -8,6 +8,7 @@ import {
   emptyBuckets,
   addAmounts,
   foldDeal,
+  effectiveProbability,
   finalizeRep,
   fetchOrgChart,
   type OrgNode,
@@ -209,7 +210,7 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
         const stageName = deal.stage?.name || 'Unknown';
         // No invented default: probability is null when neither stage nor deal
         // carries one, and null stages are excluded from the weighted total.
-        const probability = deal.stage?.probability ?? deal.probability ?? null;
+        const probability = effectiveProbability(deal);
         const entry = stageMap.get(stageId) ?? { stageName, probability, totalAmount: 0, dealCount: 0 };
         entry.totalAmount = addAmounts(entry.totalAmount, amt);
         entry.dealCount += 1;

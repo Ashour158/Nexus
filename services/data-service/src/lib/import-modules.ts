@@ -32,7 +32,15 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * names before validation runs.
  */
 const IMPORT_FALLBACK_EVENT = 'import.record.created';
+export const CRM_IMPORT_MODULES = ['leads', 'contacts', 'accounts', 'deals', 'tasks', 'activities'] as const;
+const activityFields = {
+  subject: { required: true }, accountId: { required: true },
+  description: {}, dueDate: {}, priority: {},
+};
+
 export const MODULE_CONFIGS: Record<string, ModuleConfig> = {
+  tasks: { topic: TOPICS.ACTIVITIES, eventType: 'activity.created', fields: activityFields },
+  activities: { topic: TOPICS.ACTIVITIES, eventType: 'activity.created', fields: { ...activityFields, type: { required: true } } },
   leads: {
     topic: TOPICS.LEADS,
     eventType: 'lead.created',

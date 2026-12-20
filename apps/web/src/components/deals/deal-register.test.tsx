@@ -21,13 +21,24 @@ const deals = [
   { id: '2', name: 'Upgrade', stageId: 'one', amount: '90', currency: 'EGP', status: 'OPEN', version: 1, expectedCloseDate: null },
 ] as Deal[];
 
-function register(editable = true) {
-  return render(<DealRegister deals={deals} owners={[]} visible={['account', 'amount', 'stage', 'expectedCloseDate']}
+function register(editable = true, rows = deals) {
+  return render(<DealRegister deals={rows} owners={[]} visible={['account', 'amount', 'stage', 'expectedCloseDate']}
     editable={editable} sortBy="updatedAt" ascending={false} sort={vi.fn()} showStatus={false}
     page={1} setPage={vi.fn()} total={2} pageSize={25} compact={false} setCompact={vi.fn()} />);
 }
 
 describe('deal register', () => {
+  it('requires confirmation before reopening a closed deal', async () => {
+    const user = userEvent.setup();
+    move.mockClear();
+    register(true, [{ ...deals[0]!, status: 'LOST', stageId: 'lost' }]);
+    await user.selectOptions(screen.getByLabelText('Stage for Renewal'), 'one');
+    expect(move).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Reopen deal' }));
+    expect(move).toHaveBeenCalledWith({ id: '1', stageId: 'one', loss: undefined });
+    move.mockClear();
+  });
+
   it('keeps selection when returning from a comparison, and clears it on demand', async () => {
     const user = userEvent.setup();
     register();

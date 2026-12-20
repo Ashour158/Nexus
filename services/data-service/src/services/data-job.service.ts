@@ -37,9 +37,10 @@ const RUN_BATCH = 25;
 
 // CRM creation requires the permission context of the caller. Scheduled jobs
 // store no delegated user credential. Existing jobs remain available via Run now.
-const crmImports = ['account', 'accounts', 'contact', 'contacts', 'deal', 'deals', 'lead', 'leads'];
+const crmImports = ['account', 'accounts', 'contact', 'contacts', 'deal', 'deals', 'lead', 'leads', 'task', 'tasks', 'activity', 'activities'];
 function crmModule(module: string) {
   const name = module.trim().toLowerCase();
+  if (name === 'activity') return 'activities';
   return crmImports.includes(name) ? (name.endsWith('s') ? name : name + 's') : null;
 }
 

@@ -27,6 +27,7 @@ export function BulkActionBar({ entityType, selectedIds, onClear, queryKey, owne
   const [tagInput, setTagInput] = useState('');
   const [showTagInput, setShowTagInput] = useState(false);
 
+  const [issues, setIssues] = useState<Array<{ id: string; code: string }>>([]);
   const count = selectedIds.length;
 
   const action = useMutation({
@@ -42,6 +43,7 @@ export function BulkActionBar({ entityType, selectedIds, onClear, queryKey, owne
     },
     onSuccess: result => {
       const completed = result.processed ?? result.deleted ?? result.results?.[entityType + 's'] ?? 0;
+      setIssues(Array.isArray(result.skipped) ? result.skipped : []);
       if (completed === count) {
         notify.success(completed + ' records changed');
       } else {
@@ -54,6 +56,17 @@ export function BulkActionBar({ entityType, selectedIds, onClear, queryKey, owne
     },
     onError: error => notify.error('Bulk action failed', error.message),
   });
+
+  if (issues.length) return (
+    <section role="status" className="fixed bottom-6 start-1/2 z-40 w-[min(28rem,94vw)] -translate-x-1/2 rounded-xl border border-outline-variant bg-surface p-4 text-sm text-on-surface shadow-xl">
+      <h3 className="font-semibold">{issues.length} changes need review</h3>
+      <ul className="my-3 max-h-48 overflow-auto">
+        {issues.map(issue => <li key={issue.id}><code>{issue.id}</code> · {issue.code === 'LOCKED' ? 'Record locked'
+          : issue.code === 'FORBIDDEN' ? 'Unavailable or no access' : 'Unconfirmed. Check before retrying.'}</li>)}
+      </ul>
+      <button type="button" className="text-primary" onClick={() => setIssues([])}>Dismiss</button>
+    </section>
+  );
 
   if (count === 0) return null;
 

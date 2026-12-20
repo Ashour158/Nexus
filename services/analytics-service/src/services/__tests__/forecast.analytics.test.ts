@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+vi.mock('../rates.service.js', () => ({
+  ratesService: { snapshot: async () => ({ baseCurrency: 'USD', fetchedAt: 0, toBase: {} }) },
+}));
+
 import { createForecastAnalyticsService } from '../forecast.analytics.js';
 
 describe('forecast percentage & unified calculation contract', () => {
@@ -100,7 +104,7 @@ describe('forecast percentage & unified calculation contract', () => {
             owner_id: 'user-2',
             forecast_category: 'BEST_CASE',
             expected_close_date: '',
-            close_month: '2026-12',
+            close_month: '2026-12-01',
           },
         ],
       });

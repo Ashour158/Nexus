@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Prisma } from '../../../../node_modules/.prisma/data-client/index.js';
-import { CreateAccountSchema, CreateContactSchema, CreateDealSchema, CreateLeadSchema } from '@nexus/validation';
+import { CreateActivitySchema, CreateAccountSchema, CreateContactSchema, CreateDealSchema, CreateLeadSchema } from '@nexus/validation';
 
 export interface CrmImport {
   tenantId: string;
@@ -49,6 +49,29 @@ function prepareDeal(value: Record<string, unknown>) {
   };
 }
 
+// Explicitly limit imports to unsent work. Meetings, email and other
+// communication types have additional invitation or delivery semantics.
+export function prepareActivity(job: CrmImport, row: Record<string, unknown>) {
+  const type = job.module === 'tasks' ? 'TASK' : String(row.type ?? '').trim().toUpperCase();
+  if (!['TASK', 'CALL', 'FOLLOW_UP'].includes(type)) throw new Error('Use TASK, CALL or FOLLOW_UP.');
+  let dueDate: string | undefined;
+  if (row.dueDate) {
+    const raw = String(row.dueDate);
+    if (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z)?$/.test(raw) ||
+      !Number.isFinite(Date.parse(raw)) || new Date(raw).toISOString().slice(0, 10) !== raw.slice(0, 10)) {
+      throw new Error('Use YYYY-MM-DD or an ISO timestamp in UTC for dueDate.');
+    }
+    dueDate = new Date(raw).toISOString();
+  }
+  const result = CreateActivitySchema.safeParse({
+    type, subject: String(row.subject ?? '').trim(), description: row.description, dueDate,
+    accountId: row.accountId, ownerId: job.createdBy,
+    priority: row.priority ? String(row.priority).trim().toUpperCase() : 'NORMAL',
+  });
+  if (!result.success || !result.data.accountId) throw new Error('Check subject, accountId, description and priority.');
+  return result.data;
+}
+
 // Only the owning CRM service creates records. It applies permissions, tenant
 // checks and validation, and publishes the domain event after persistence.
 export async function createCrmRow(
@@ -60,7 +83,15 @@ export async function createCrmRow(
 ) {
   if (!authorization) throw new Error('CRM import needs an authenticated user. Run this job manually.');
   if (job.module === 'leads') value = { ...value, source: 'IMPORT' };
-  const schema = job.module === 'leads' ? CreateLeadSchema : job.module === 'contacts' ? CreateContactSchema : job.module === 'deals' ? CreateDealSchema : CreateAccountSchema;
+  const activity = job.module === 'tasks' || job.module === 'activities';
+  if (activity) {
+    value = prepareActivity(job, value);
+    const account = await readCrm(job, authorization, 'accounts/' + encodeURIComponent(String(value.accountId)));
+    if (account.id !== value.accountId || (account.tenantId && account.tenantId !== job.tenantId) || account.deletedAt) {
+      throw new Error('Account unavailable in this workspace.');
+    }
+  }
+  const schema = activity ? CreateActivitySchema : job.module === 'leads' ? CreateLeadSchema : job.module === 'contacts' ? CreateContactSchema : job.module === 'deals' ? CreateDealSchema : CreateAccountSchema;
   if (job.module === 'deals') {
     if (!!value.pipelineId !== !!value.stageId) throw new Error('Supply both pipelineId and stageId, or omit both.');
     value = prepareDeal(value);
@@ -75,7 +106,7 @@ export async function createCrmRow(
   const key = 'csv-' + createHash('sha256').update(JSON.stringify([job.tenantId, job.module, body])).digest('hex');
   if (seen.has(key)) throw new Error('Identical row already included in this file.');
   seen.add(key);
-  const res = await fetch(crmBase() + '/' + job.module, {
+  const res = await fetch(crmBase() + '/' + (activity ? 'activities' : job.module), {
     method: 'POST',
     headers: {
       authorization,

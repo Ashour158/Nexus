@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/crm';
 import { EditableSelectCell } from '@/components/ui/editable-cell';
 import { SavedViewsControl } from '@/components/crm/SavedViewsControl';
+import { BulkWorkButton } from '@/components/crm/BulkWorkButton';
 import { ExportButton } from '@/components/export/ExportButton';
 import { Avatar } from '@/components/ui/avatar';
 import { CreateTicketModal } from '@/components/tickets/create-ticket-modal';
@@ -84,7 +85,8 @@ function TicketRegister() {
         title="Tickets"
         description="Track support cases, SLAs, and customer conversations"
         actions={<>
-          <ExportButton module="tickets" filters={{ status, priority, assigneeId, search }} />
+          <BulkWorkButton module="tickets" rows={rows} />
+            <ExportButton module="tickets" filters={{ status, priority, assigneeId, search }} />
           <SavedViewsControl
             entityType="ticket"
             currentFilters={{ status, priority, assigneeId, search }}

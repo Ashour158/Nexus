@@ -249,8 +249,10 @@ export function createBulkRecordsUseCase(deps: BulkRecordsUseCaseDeps) {
     const entities: BulkEntityType[] = input.entityType === 'all' ? ['contact', 'deal', 'lead', 'account'] : [input.entityType];
     const results: Record<string, number> = {};
     const skipped: RowIssue[] = [];
+    const unmatched = new Set(input.ids ?? []);
     for (const entity of entities) {
       const rows = await findRowsForEntity(deps.prisma, entity, where);
+      for (const row of rows) unmatched.delete(row.id);
       const { completed, skipped: issues } = await applyRows(ctx, entity, rows.map(row => row.id), input.authorization,
         id => deps.services[entity].update(actor(ctx).tenantId, id, { ownerId: input.toUserId }, actor(ctx).userId));
       results[entity + 's'] = completed.length;
@@ -280,6 +282,11 @@ export function createBulkRecordsUseCase(deps: BulkRecordsUseCaseDeps) {
       }
     }
 
+    // Report missing, archived and inaccessible IDs identically. With
+    // entityType=all count an ID only once across the four searches.
+    for (const id of unmatched) {
+      skipped.push({ id, status: 403, code: 'FORBIDDEN', message: 'Record unavailable for reassignment.' });
+    }
     return { results, skipped };
   }
 

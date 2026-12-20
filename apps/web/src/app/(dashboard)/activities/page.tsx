@@ -16,6 +16,8 @@ import {
   CRMToolbar,
 } from '@/components/ui/crm';
 import { SavedViewsControl } from '@/components/crm/SavedViewsControl';
+import { ImportButton } from '@/components/export/ImportButton';
+import { BulkWorkButton } from '@/components/crm/BulkWorkButton';
 import { ExportButton } from '@/components/export/ExportButton';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -213,7 +215,9 @@ export default function ActivitiesPage() {
         description="Calls, emails, meetings, and tasks across your records — with what is overdue surfaced first."
         actions={
           <>
-            <ExportButton module="activities" />
+            <ImportButton module="activities" onImported={() => { void activitiesQuery.refetch(); void calendarQuery.refetch(); }} />
+            {view === 'list' && <BulkWorkButton module="activities" rows={activities} />}
+            <ExportButton module="activities" filters={view === 'list' ? filters : undefined} />
             <SavedViewsControl
               entityType="activity"
               currentFilters={{ tab }}

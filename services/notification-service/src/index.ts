@@ -35,7 +35,7 @@ import { createRemindersService, resolveReminderChannels } from './services/remi
 import { registerRemindersRoutes } from './routes/reminders.routes.js';
 import { registerWhatsAppWebhookRoutes } from './routes/whatsapp-webhook.routes.js';
 import { registerGraphQL } from './graphql/index.js';
-import { NexusProducer } from '@nexus/kafka';
+import { NexusProducer, startConsumerWithRetry } from '@nexus/kafka';
 
 startTracing({ serviceName: 'notification-service' });
 const prismaHealth = new PrismaClient({
@@ -220,36 +220,49 @@ async function lookupOwner(
   }
 }
 
-// Start Kafka consumers. If the cluster is unavailable we log and continue —
-// the HTTP surface still works for reading / marking-read.
-let leadConsumer: Awaited<ReturnType<typeof startLeadConsumer>> | undefined;
-try {
-  await startDealConsumer({ stagnantEnabled, inApp, email, sms, push, whatsapp, prefs, lookupOwner, log: app.log });
-  await startActivityConsumer({ inApp, log: app.log });
-  await startQuoteConsumer({ inApp, email, sms, push, whatsapp, prefs, log: app.log });
-  await startNoteConsumer({ inApp, log: app.log });
-  await startApprovalConsumer({ inApp, log: app.log });
-  await startSlaConsumer({ inApp, email, sms, push, whatsapp, prefs, lookupOwner, log: app.log });
-  // Blueprint (playbook / stage-transition / SLA) user-facing events → in-app
-  // notifications. Before this, blueprint.stage.notification /
-  // blueprint.transition.notification (on TOPICS.NOTIFICATIONS, no handler) and
-  // blueprint.sla.breached (on TOPICS.BLUEPRINT, no subscriber) reached no one.
-  await startBlueprintConsumer({ inApp, log: app.log });
-  // Generic notification requests from other services (workflow automation
-  // NOTIFY/EMAIL, finance auto-quote send_notification) → real in-app + email.
-  await startNotificationRequestConsumer({ schedule: (tenantId, body) => acceptSchedule(prisma, tenantId, body), inApp, email, prefs, lookupOwner, log: app.log });
-  leadConsumer = await startLeadConsumer({ inApp, email, sms, push, whatsapp, prefs, lookupOwner, log: app.log });
-} catch (err) {
-  app.log.warn({ err }, 'Kafka consumers failed to start; HTTP-only mode');
-}
+// Independent retries keep a late topic from disabling unrelated notification streams.
+const consumers = [
+  startConsumerWithRetry({
+    name: 'notification-deal', log: app.log,
+    start: () => startDealConsumer({ stagnantEnabled, inApp, email, sms, push, whatsapp, prefs, lookupOwner, log: app.log }),
+  }),
+  startConsumerWithRetry({
+    name: 'notification-activity', log: app.log,
+    start: () => startActivityConsumer({ inApp, log: app.log }),
+  }),
+  startConsumerWithRetry({
+    name: 'notification-quote', log: app.log,
+    start: () => startQuoteConsumer({ inApp, email, sms, push, whatsapp, prefs, log: app.log }),
+  }),
+  startConsumerWithRetry({
+    name: 'notification-note', log: app.log,
+    start: () => startNoteConsumer({ inApp, log: app.log }),
+  }),
+  startConsumerWithRetry({
+    name: 'notification-approval', log: app.log,
+    start: () => startApprovalConsumer({ inApp, log: app.log }),
+  }),
+  startConsumerWithRetry({
+    name: 'notification-sla', log: app.log,
+    start: () => startSlaConsumer({ inApp, email, sms, push, whatsapp, prefs, lookupOwner, log: app.log }),
+  }),
+  startConsumerWithRetry({
+    name: 'notification-blueprint', log: app.log,
+    start: () => startBlueprintConsumer({ inApp, log: app.log }),
+  }),
+  startConsumerWithRetry({
+    name: 'notification-notificationrequest', log: app.log,
+    start: () => startNotificationRequestConsumer({ schedule: (tenantId, body) => acceptSchedule(prisma, tenantId, body), inApp, email, prefs, lookupOwner, log: app.log }),
+  }),
+  startConsumerWithRetry({
+    name: 'notification-lead', log: app.log,
+    start: () => startLeadConsumer({ inApp, email, sms, push, whatsapp, prefs, lookupOwner, log: app.log }),
+  }),
+];
 
 app.addHook('onClose', async () => {
-  // Guarded, fail-open: never let consumer teardown block shutdown.
-  if (leadConsumer) {
-    await leadConsumer.disconnect().catch((err) => {
-      app.log.warn({ err }, 'lead consumer disconnect failed');
-    });
-  }
+  await Promise.all(consumers.map(async handle => (await handle).stop()));
+  await kafkaProducer?.disconnect().catch(err => app.log.warn({ err }, 'Producer disconnect failed'));
   await prismaHealth.$disconnect();
 });
 

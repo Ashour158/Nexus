@@ -1,3 +1,5 @@
+import { dealRecords } from './deal-state.js';
+
 /**
  * Flexible query execution engine — safe ReportSpec → ClickHouse SQL compiler.
  *
@@ -678,14 +680,7 @@ function reportSource(dataset: Dataset, perRecord: unknown): string {
   let precedence = '0';
   switch (dataset) {
     case 'deals':
-      // Stage changes historically carry a zero amount. An explicit update
-      // to zero, however, is authoritative.
-      condition.amount = condition.currency = condition.probability =
-        "e.event_type IN ('deal.created', 'deal.updated')";
-      precedence = "multiIf(e.event_type IN ('deal.won', 'deal.lost', 'deal.archived', 'deal.deleted'), 3, e.event_type = 'deal.stage_changed', 2, e.event_type = 'deal.updated', 1, 0)";
-      having = `HAVING argMaxIf(e.event_type, ORDER_KEY, e.event_type IN ('deal.created', 'deal.reopened', 'deal.won', 'deal.lost')) IN ('deal.created', 'deal.reopened')
-        AND argMaxIf(e.event_type, ORDER_KEY, e.event_type IN ('deal.archived', 'deal.deleted', 'deal.restored')) NOT IN ('deal.archived', 'deal.deleted')`;
-      break;
+      return dealRecords('open');
     case 'invoices':
       // Invoice issuance is distinct from collections. invoice.sent carries
       // the issued net amount and the creation event carries the currency.

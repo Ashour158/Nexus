@@ -1,3 +1,4 @@
+import { CRM_IMPORT_MODULES } from '../lib/import-modules.js';
 import { previewCrm } from '../services/import-preview.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -41,8 +42,10 @@ export async function registerImportRoutes(
 
     // Keep CRM disabled on the legacy event-only endpoint. The explicit CRM
     // job endpoint validates each row and waits for the CRM write to succeed.
-    if (crm) z.enum(['accounts', 'contacts', 'deals', 'leads']).parse(module);
+    if (crm) z.enum(CRM_IMPORT_MODULES).parse(module);
     const CRM_IMPORT_REPLACEMENTS: Record<string, string> = {
+      tasks: '/api/v1/import/crm/tasks',
+      activities: '/api/v1/import/crm/activities',
       contacts: '/api/v1/contacts/bulk',
       leads: '/api/v1/import/crm/leads',
       accounts: '/api/v1/accounts/bulk',
@@ -95,7 +98,7 @@ export async function registerImportRoutes(
     (request, reply) => submit(request, reply, false));
   app.post('/api/v1/import/crm/:module/preview', { bodyLimit: 8_000_000, preHandler: requirePermission(PERMISSIONS.DATA.IMPORT) },
     async (request, reply) => {
-      const { module } = z.object({ module: z.enum(['contacts', 'accounts', 'deals', 'leads']) }).parse(request.params);
+      const { module } = z.object({ module: z.enum(CRM_IMPORT_MODULES) }).parse(request.params);
       const body = CreateBody.parse(request.body);
       const { user } = request as FastifyRequest & { user: { tenantId: string; sub: string } };
       try {

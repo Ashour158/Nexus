@@ -1,5 +1,7 @@
 'use client';
 
+import { ExportButton } from '@/components/export/ExportButton';
+
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -316,6 +318,7 @@ function StatementsView({
     <div className="space-y-4">
       <CRMToolbar>
         <div className="flex flex-wrap items-center gap-3">
+        <ExportButton module="commissions" filters={filters} />
         <Select value={status} onChange={(e) => setStatus(e.target.value as CommissionStatementStatus | '')} className="w-44">
           <option value="">All statuses</option>
           <option value="PENDING">Pending</option>

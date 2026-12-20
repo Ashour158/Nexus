@@ -19,6 +19,8 @@ import { useUsers } from '@/hooks/use-users';
 import { useAuthStore } from '@/stores/auth.store';
 import { useUiStore } from '@/stores/ui.store';
 import { Button } from '@/components/ui/button';
+import { ImportButton } from '@/components/export/ImportButton';
+import { BulkWorkButton } from '@/components/crm/BulkWorkButton';
 import { ExportButton } from '@/components/export/ExportButton';
 import {
   CRMEmptyState,
@@ -273,6 +275,8 @@ export default function TasksPage(): ReactElement {
         description="Manage follow-ups, ownership, priorities, and due dates efficiently."
         actions={
           <>
+            <ImportButton module="tasks" onImported={() => { void tasksQuery.refetch(); }} />
+            <BulkWorkButton module="activities" rows={filteredTasks} />
             <ExportButton module="tasks" />
             <Button onClick={openCreate}>
               <Plus className="mr-1.5 h-4 w-4" />

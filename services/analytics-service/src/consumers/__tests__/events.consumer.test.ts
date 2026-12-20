@@ -66,12 +66,12 @@ vi.mock('@nexus/kafka', () => ({
 }));
 
 // The converter talks to finance-service over HTTP; conversion itself is not what
-// these tests are about, so it returns the amount unchanged.
+// these tests are about, so use fixed EUR/USD conversion and otherwise return the amount unchanged.
 vi.mock('../../services/rates.service.js', () => ({
   ratesService: {
     convertToBase: async (_tenantId: string, amount: number, currency: string) => ({
-      baseAmount: amount,
-      baseCurrency: currency,
+      baseAmount: currency === 'EUR' ? amount * 2 : amount,
+      baseCurrency: currency === 'EUR' ? 'USD' : currency,
     }),
   },
 }));
@@ -215,6 +215,58 @@ describe('analytics deal.created deal_id (defect 2)', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].deal_id).toBe(DEAL_ID);
     expect(rows[0].event_type).toBe('deal.won');
+  });
+
+  it('projects edits and every visibility transition exactly once, including a cleared date and explicit zero', async () => {
+    const { consumer, rowsFor } = await start();
+    const event = outboxDealCreated();
+    const changes = ['deal.updated', 'deal.archived', 'deal.restored', 'deal.deleted'];
+    for (const type of changes) {
+      await consumer.deliver({
+        ...event, type,
+        payload: {
+          ...event.payload, amount: '0', stageProbability: 0, probability: 85,
+          expectedCloseDate: null, dealVersion: 5,
+        },
+      });
+    }
+
+    const rows = rowsFor('deal_events');
+    expect(rows.map(row => row.event_type)).toEqual(changes);
+    expect(rows[0]).toMatchObject({
+      deal_id: DEAL_ID, deal_version: 5, tenant_id: TENANT,
+      amount: 0, amount_set: 1, base_amount: 0, base_currency: 'USD',
+      probability: 0, probability_set: 1,
+      expected_close_date: '', expected_close_date_set: 1,
+    });
+  });
+
+  it('keeps missing snapshot fields distinct from zeros and clears', async () => {
+    const { consumer, rowsFor } = await start();
+    await consumer.deliver({
+      ...outboxDealCreated(), type: 'deal.updated',
+      payload: { id: DEAL_ID, version: 9, ownerId: 'new-owner' },
+    });
+    expect(rowsFor('deal_events')[0]).toMatchObject({
+      deal_version: 9, amount_set: 0, probability_set: 0, expected_close_date_set: 0,
+    });
+  });
+
+  it('converts the stage summary without adding a second amount to deal events', async () => {
+    const { consumer, rowsFor } = await start();
+    await consumer.deliver({
+      ...outboxDealCreated(), type: 'deal.stage_changed',
+      payload: {
+        id: DEAL_ID, newStageId: 'review', amount: 100, currency: 'EUR',
+        stageProbability: 20, probability: 90,
+      },
+    });
+    expect(rowsFor('deal_events')[0]).toMatchObject({
+      stage_id: 'review', probability: 20, amount: 0, base_amount: 0, base_currency: 'USD',
+    });
+    expect(rowsFor('deals_summary')[0]).toMatchObject({
+      stage_id: 'review', base_total_amount: 200, base_weighted_amount: 40, base_currency: 'USD',
+    });
   });
 
   it('records explicit 0% probability_set and normalized expected_close_date on deal.stage_changed', async () => {

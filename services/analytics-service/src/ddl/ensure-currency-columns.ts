@@ -71,6 +71,11 @@ export async function ensureCurrencyColumns(client: ClickHouseClient): Promise<v
   // `expected_close_date` (YYYY-MM-DD) so monthly forecast bucketing uses the
   // deal's expected closing period instead of last-activity month.
   statements.push(
+    // Legacy create/update rows always carried amounts. A new partial edit
+    // can omit the amount or explicitly clear the date, independent of 0/''.
+    `ALTER TABLE deal_events ADD COLUMN IF NOT EXISTS deal_version UInt64 DEFAULT 0`,
+    `ALTER TABLE deal_events ADD COLUMN IF NOT EXISTS amount_set UInt8 DEFAULT 1`,
+    `ALTER TABLE deal_events ADD COLUMN IF NOT EXISTS expected_close_date_set UInt8 DEFAULT 0`,
     `ALTER TABLE deal_events ADD COLUMN IF NOT EXISTS probability_set UInt8 DEFAULT 0`,
     `ALTER TABLE deal_events ADD COLUMN IF NOT EXISTS expected_close_date String DEFAULT ''`
   );

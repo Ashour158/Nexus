@@ -164,9 +164,12 @@ jobs:
 
       - name: Verify
         id: verify
+        env:
+          IMAGE_TAG_VALUE: ${{ github.event.workflow_run.head_sha }}
         if: steps.ssh_deploy.outcome == 'success'
         uses: appleboy/ssh-action@v1
         with:
+          envs: IMAGE_TAG_VALUE
           host: ${{ secrets.STAGING_HOST }}
           username: ${{ secrets.STAGING_USER }}
           key: ${{ secrets.STAGING_SSH_KEY }}
@@ -175,8 +178,10 @@ jobs:
           script: |
             set -euo pipefail
             cd "${{ secrets.DEPLOY_PATH || '/srv/nexus' }}"
-            NEXUS_ENV_FILE=/etc/nexus/staging.env \
-              bash scripts/prod/health-gate.sh --timeout 600 --env-file /etc/nexus/staging.env
+            export IMAGE_TAG="$IMAGE_TAG_VALUE" GIT_SHA="$IMAGE_TAG_VALUE"
+            export NEXUS_ENV_FILE=/etc/nexus/staging.env
+            bash scripts/prod/health-gate.sh --timeout 600 --env-file /etc/nexus/staging.env
+            bash scripts/prod/verify-release-images.sh "$IMAGE_TAG_VALUE"
 
       - name: Require deployment evidence
         if: always()

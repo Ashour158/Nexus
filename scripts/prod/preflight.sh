@@ -210,8 +210,8 @@ check_env_file() {
   if [ -z "$integration_key" ]; then
     integration_key="$(dotenv_value ENCRYPTION_MASTER_KEY "$NEXUS_ENV_FILE")"
   fi
-  if [ "$(printf '%s' "$integration_key" | wc -c)" -ne 32 ]; then
-    mark_fail "INTEGRATION_ENCRYPTION_KEY must be 32 UTF-8 bytes. Restore the existing key for encrypted installations."
+  if ! valid_integration_key "$integration_key"; then
+    mark_fail "INTEGRATION_ENCRYPTION_KEY must be 32 UTF-8 bytes, 64 hex characters or 32 bytes encoded as base64. Restore the existing key for encrypted installations."
   fi
 
   # Every service that ships committed migrations needs its datasource URL

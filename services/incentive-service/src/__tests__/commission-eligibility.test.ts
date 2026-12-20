@@ -68,3 +68,22 @@ it('reverses a booked award when the deal is reopened', async () => {
   expect(row().commissionAmount).toBe('0.00');
   expect(row().holdReason).toMatch(/reopened/);
 });
+
+it.each([false, true])('re-awards only a later version and ignores delayed reversals (paid=%s)', async paid => {
+  const { service, row } = fixture('REVENUE');
+  await service.computeForWonDeal('tenant', { ...win, dealVersion: 3 });
+  if (paid) {
+    await service.approveStatement('tenant', 's', 'mgr');
+    await service.payStatement('tenant', 's');
+  }
+  await service.reopenDeal('tenant', win.dealId, 4);
+  await service.computeForWonDeal('tenant', { ...win, dealVersion: 3 });
+  expect(row().holdReason).toMatch(/reopened/);
+  if (paid) expect(row().adjustmentDue).toBe('-1000.00');
+  await service.computeForWonDeal('tenant', { ...win, dealVersion: 5, amount: '12000' });
+  await service.reopenDeal('tenant', win.dealId, 4);
+  expect(row().holdReason).toBeNull();
+  expect(row().status).toBe(paid ? 'PAID' : 'PENDING');
+  expect(row().commissionAmount).toBe(paid ? '1000.00' : '1200.00');
+  expect(row().adjustmentDue).toBe(paid ? '200.00' : '0.00');
+});

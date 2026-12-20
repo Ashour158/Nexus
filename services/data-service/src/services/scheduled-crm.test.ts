@@ -33,7 +33,7 @@ describe('Manual CRM imports', () => {
     const { service, scheduledDataJob } = fixture();
     await service.runDue();
     expect(scheduledDataJob.findMany.mock.calls[0]![0].where.NOT).toEqual({
-      kind: 'IMPORT', module: { mode: 'insensitive', in: ['account', 'accounts', 'contact', 'contacts', 'deal', 'deals', 'lead', 'leads'] },
+      kind: 'IMPORT', module: { mode: 'insensitive', in: ['account', 'accounts', 'contact', 'contacts', 'deal', 'deals', 'lead', 'leads', 'task', 'tasks', 'activity', 'activities'] },
     });
     for (const kind of ['IMPORT', 'EXPORT'] as const) {
       await service.create('tenant', 'owner', { name: 'Example', kind, module: 'account', config: {}, cron: '0 2 * * *' });

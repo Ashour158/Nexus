@@ -1,0 +1,35 @@
+# Data exchange and bulk changes
+
+This matrix covers the signed-in register controls. An export is a projected list, not a database backup. Import creates new records only. A dash means the operation is unavailable from that register.
+
+| Register | CSV and XLSX download | CSV and XLSX import | Batch operations |
+| --- | --- | --- | --- |
+| Accounts, contacts | Yes | Guided | Tag, reassign, archive |
+| Leads, deals | Yes | Guided | CRM API supports restricted update, tag, reassign and archive. Use the register's existing selection controls where offered. |
+| Tasks | Yes, TASK only | Guided, linked to one account | Priority, archive |
+| Activities | Yes | Guided, account-linked TASK, CALL or FOLLOW_UP | Priority, archive in list view |
+| Tickets | Yes | — | Priority |
+| Quotes, RFQs, orders, invoices, contracts, products | Yes | — | — |
+| Billing subscriptions | Yes, finance subscriptions | — | — |
+| Commission statements | Yes, incentive statements | — | — |
+| Campaigns, knowledge articles | Yes, summary columns | — | — |
+| Custom modules | Active module, supported scalar fields, clear search first | — | — |
+| Audit history, workflows, AI actions and other unlisted modules | No shared register control | — | — |
+
+## Operating limits
+
+- Use a tenant login with data import or export permission and the corresponding source permissions. Export forwards the actor's token to the owning list route. It records a preparation receipt before returning data. The receipt for Excel records JSON because the browser generates the workbook from the projected JSON. Excel cells are text to preserve IDs, leading zeros and exact decimal values.
+- The register exports all visible source pages matching the filters sent by that control. A client-only search, tab or selection may not narrow the file. Review the result before sharing. Excel and custom record exports are capped at 5,000 rows. Standard exports stop at 100,000 rows or 1,000 pages, subject to source limits and timeouts. Commission exports enforce the requesting rep's owner ID unless the actor is an administrator. Narrow the period or status below 500 statements so the source's 500-row cap cannot silently truncate the file.
+- Upload a UTF-8 CSV or plain XLSX of at most 5 MB and 5,000 data rows. Use one visible worksheet starting at A1 with up to 64 columns. Format all cells as text before entering values. Omit formulas, hyperlinks, macros and embedded files. The workbook reader also checks a 16 MB expanded size limit.
+- Download a starter, map each field once and preview. For tasks and activities supply subject and an existing accountId visible to the importer. Activities also require type. Optional priority is LOW, NORMAL, HIGH or URGENT. Use YYYY-MM-DD at midnight UTC or an ISO UTC timestamp ending in Z. No related invitations or messages are sent by the importer.
+- Duplicate suggestions use visible records. For work items the comparison uses account, type, subject and due time. The writer verifies the account again, sets the owner to the importing actor, and requires a creation receipt. Review failed rows individually before retrying. A timeout after submission can leave the final state uncertain. CRM upload jobs require a signed-in caller and do not run on a cron schedule.
+- Bulk edit for tasks, activities and tickets uses a snapshot of the current page, up to 100 records. It runs each ordinary edit or archive in sequence, checks the returned ID and change, and reports unresolved rows. Keep the dialog open until it finishes. An archive requires an additional checkbox. Tickets use MEDIUM instead of NORMAL and do not offer archive. Financial lifecycle transitions, statement approval, mass sending and audit deletion are excluded.
+- Core CRM bulk APIs accept up to 500 IDs for tagging or soft deletion and up to 1,000 for updates or reassignment. Reassignment is restricted to managers or administrators. Changes can succeed independently. Check skipped records and unconfirmed writes before any retry.
+
+## Pilot verification
+
+1. Sign in as a representative. Download the account directory and starter workbook. Create a task with a visible account, then preview the same file again. Check the duplicate suggestion and ensure no second task appears without submission.
+2. Include an invalid date and a different workspace's test account. Confirm the date is caught at preview, the inaccessible account fails before creation, and valid work survives.
+3. Use one editable and one locked activity in a priority batch. Verify the result and refresh the register. Archive a disposable activity separately and verify it disappears. Check ticket priority without changing its lifecycle state.
+4. Compare CSV and Excel for the same source filters. Verify a representative cannot export another owner's statements and an unauthorized export yields no file. Confirm the receipt contains no exported row values.
+5. Keep provider adapters disabled. These checks do not exercise third-party deliveries or payments.

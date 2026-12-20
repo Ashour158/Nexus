@@ -69,7 +69,7 @@ export function emptyBuckets(): RepBuckets {
 
 /** Stage probability wins when present; else the deal's own probability; else 0.
  *  We never invent a default (no 0.25 / 50 fallback). */
-export function effectiveProbability(deal: ForecastDeal): number {
+export function effectiveProbability(deal: { probability?: number | null; stage?: ForecastDeal['stage'] }): number {
   const stageP = deal.stage?.probability;
   if (typeof stageP === 'number' && Number.isFinite(stageP)) return Math.max(0, Math.min(100, stageP));
   const dealP = deal.probability;
@@ -168,4 +168,23 @@ export async function fetchOrgChart(bearer?: string, tenantId?: string): Promise
   } catch {
     return [];
   }
+}
+
+// ─── Forecast category derivation (B7) ────────────────────────────────────────
+
+/**
+ * Maps a stage win-probability to a forecast category for OPEN deals. Closed
+ * stages are handled separately (won→CLOSED, lost→OMITTED). Thresholds:
+ *   ≥90 → COMMIT · ≥50 → BEST_CASE · else PIPELINE.
+ * A manual override always wins over this derivation.
+ */
+export function deriveForecastCategory(
+  stageProbability: number | null | undefined
+): 'PIPELINE' | 'BEST_CASE' | 'COMMIT' {
+  const p = typeof stageProbability === 'number' && Number.isFinite(stageProbability)
+    ? stageProbability
+    : 0;
+  if (p >= 90) return 'COMMIT';
+  if (p >= 50) return 'BEST_CASE';
+  return 'PIPELINE';
 }

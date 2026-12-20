@@ -111,7 +111,8 @@ describe('bulk records use-case', () => {
     const useCase = createBulkRecordsUseCase(deps as never);
     const ctx = createTestEngineContext();
 
-    await useCase.bulkReassign(ctx, { entityType: 'all', ids: ['contact_1', 'deal_1'], toUserId: 'usr_target' });
+    const result = await useCase.bulkReassign(ctx, { entityType: 'all', ids: ['contact_1', 'deal_1', 'missing', 'missing'], toUserId: 'usr_target' });
+    expect(result.skipped).toMatchObject([{ id: 'missing', code: 'FORBIDDEN' }]);
 
     const declared = topicsForEvent('records.bulk.reassigned');
     const published = deps.producer.publish.mock.calls.map((call) => call[0]);

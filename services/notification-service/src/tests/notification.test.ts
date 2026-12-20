@@ -44,7 +44,12 @@ vi.mock('@nexus/service-utils', async (importOriginal) => {
   };
 });
 
-vi.mock('@nexus/kafka', () => ({
+vi.mock('@nexus/kafka', async importOriginal => ({
+  ...await importOriginal<typeof import('@nexus/kafka')>(),
+  NexusConsumer: vi.fn(function () {
+    return { subscribe: vi.fn().mockResolvedValue(undefined), on: vi.fn().mockReturnThis(),
+      start: vi.fn().mockResolvedValue(undefined), disconnect: vi.fn().mockResolvedValue(undefined) };
+  }),
   NexusProducer: vi.fn(function () { return mocks.producer; }),
   TOPICS: { NOTIFICATIONS: 'notifications' },
 }));
@@ -89,6 +94,7 @@ describe('notification-service', () => {
   beforeAll(async () => {
     vi.stubEnv('JWT_SECRET', '12345678901234567890123456789012');
     vi.stubEnv('NOTIFICATION_DATABASE_URL', 'postgresql://test:test@localhost:5432/notification_test');
+    mocks.startDealConsumer.mockRejectedValueOnce(new Error('UNKNOWN_TOPIC_OR_PARTITION'));
     await import('../index.js');
   });
 
@@ -103,6 +109,12 @@ describe('notification-service', () => {
     const res = await app!.inject({ method: 'GET', url: '/health' });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ status: 'healthy', service: 'notification-service' });
+  });
+
+  it('starts unrelated streams even if the deal topic is unavailable', () => {
+    expect(mocks.startDealConsumer).toHaveBeenCalledOnce();
+    expect(mocks.startActivityConsumer).toHaveBeenCalledOnce();
+    expect(mocks.startQuoteConsumer).toHaveBeenCalledOnce();
   });
 
   it('starts kafka producer', () => {

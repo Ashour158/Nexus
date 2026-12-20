@@ -1,3 +1,4 @@
+import { visibleQuoteData } from '../services/quote-visibility.js';
 import { GraphQLScalarType, Kind } from 'graphql';
 import { assertRateFraction } from '../lib/tax-rate.js';
 import type { GraphQLContext } from './context.js';
@@ -99,13 +100,13 @@ export const resolvers = {
     async quotes(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
       const where = ctx.tenantId ? { tenantId: ctx.tenantId } : {};
       const records = await ctx.prisma.quote.findMany({ where, take: Math.min(limit, 100), skip: offset });
-      return records.map(mapRecord);
+      return visibleQuoteData(ctx.quoteViewer ?? { permissions: [], roles: [] }, records.map(mapRecord));
     },
     async quote(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
       const where: any = { id };
       if (ctx.tenantId) where.tenantId = ctx.tenantId;
       const record = await ctx.prisma.quote.findFirst({ where });
-      return record ? mapRecord(record) : null;
+      return record ? visibleQuoteData(ctx.quoteViewer ?? { permissions: [], roles: [] }, mapRecord(record)) : null;
     },
     async invoices(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
       const where = ctx.tenantId ? { tenantId: ctx.tenantId } : {};
@@ -399,7 +400,7 @@ export const resolvers = {
       const where: any = { id: reference.id };
       if (ctx.tenantId) where.tenantId = ctx.tenantId;
       const record = await ctx.prisma.quote.findFirst({ where });
-      return record ? mapRecord(record) : null;
+      return record ? visibleQuoteData(ctx.quoteViewer ?? { permissions: [], roles: [] }, mapRecord(record)) : null;
     },
   },
   Invoice: {

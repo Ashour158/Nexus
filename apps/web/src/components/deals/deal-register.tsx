@@ -168,7 +168,9 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
       return;
     }
     const accepted = loss || (stage
-      ? await confirm({ title: 'Move stage', message: 'Move ' + qty + ' to ' + stage.name + '?', danger: false, confirmLabel: 'Move' })
+      ? await confirm({ title: 'Move stage', message: 'Move ' + qty + ' to ' + stage.name + '?' +
+          (!stage.isWon && changes.some(row => row.status === 'WON' || row.status === 'LOST')
+            ? ' Closed deals will reopen and previous wins and commissions will be reconciled.' : ''), danger: false, confirmLabel: 'Move' })
       : await confirm('Delete ' + qty + '?', 'Delete deals'));
     if (!accepted) return;
     setBusy(true);
@@ -262,7 +264,7 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
                       </div>
                     </div>
                   </td>
-                  {show('stage') && <td className="reg-stage"><StageCell row={r} move={disabled || move.isPending ? undefined : stage => lossPrompt.request(stage, 1, loss => move.mutate({ id: r.id, stageId: stage.id, loss }))} /></td>}
+                  {show('stage') && <td className="reg-stage"><StageCell row={r} move={disabled || move.isPending ? undefined : stage => lossPrompt.request(stage, 1, loss => move.mutate({ id: r.id, stageId: stage.id, loss }), r.status)} /></td>}
                   {show('amount') && <td className="reg-value">
                     <EditField type="number" label={'Value for ' + r.name} disabled={disabled} value={String(r.amount ?? '')}
                       save={v => patch({ amount: Number(v) })}>

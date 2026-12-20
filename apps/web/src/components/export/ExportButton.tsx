@@ -57,12 +57,11 @@ export function ExportButton({ module, filters }: ExportButtonProps) {
 
   return (
     <div className="inline-flex items-center gap-1">
-      {['leads', 'deals', 'contacts', 'accounts', 'tasks', 'activities', 'tickets', 'custom-records'].includes(module) &&
-        <select aria-label="Export format" className="rounded-md border border-outline-variant bg-surface px-2 py-1.5 text-sm"
-          value={format} disabled={loading} onChange={event => setFormat(event.target.value === 'xlsx' ? 'xlsx' : 'csv')}>
-          <option value="csv">CSV</option>
-          <option value="xlsx">Excel</option>
-        </select>}
+      <select aria-label="Export format" className="rounded-md border border-outline-variant bg-surface px-2 py-1.5 text-sm"
+        value={format} disabled={loading} onChange={event => setFormat(event.target.value === 'xlsx' ? 'xlsx' : 'csv')}>
+        <option value="csv">CSV</option>
+        <option value="xlsx">Excel</option>
+      </select>
       <button
         disabled={loading}
         type="button" onClick={() => onExport(format)}

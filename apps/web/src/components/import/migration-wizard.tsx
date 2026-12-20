@@ -3,8 +3,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useUpdateOnboarding } from '@/hooks/use-onboarding';
+import { useAuthStore } from '@/stores/auth.store';
 import { apiClients } from '@/lib/api-client';
 import { starters, starterCsv, accountDirectory, restorePhones, uploadCsv, type AccountRef, targets, mappingError, suggestTarget, readCsv, importState, rejectedCsv, type EntityType, type ImportJob } from '@/lib/migration';
+
+function importHeaders(): HeadersInit {
+  const token = useAuthStore.getState().accessToken;
+  return token ? { Authorization: 'Bearer ' + token } : {};
+}
 
 type MigrationSource = 'salesforce' | 'hubspot' | 'csv';
 type MigrationStep = 'source' | 'upload' | 'mapping' | 'preview' | 'importing' | 'done';
@@ -136,7 +142,7 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
     try {
       const form = uploadBody(file, prepared);
       form.append('preview', 'true');
-      const response = await fetch('/api/data/imports', { method: 'POST', body: form });
+      const response = await fetch('/api/data/imports', { method: 'POST', headers: importHeaders(), body: form });
       const body = await response.json();
       if (!response.ok || !Array.isArray(body?.data?.duplicates) || body.data.totalRows !== prepared.rows.length) {
         throw new Error(body.error?.message || body.error || 'Could not verify all rows.');
@@ -158,7 +164,7 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
     setError('');
     const formData = uploadBody(file, pending);
     try {
-      const res = await fetch('/api/data/imports', { method: 'POST', body: formData });
+      const res = await fetch('/api/data/imports', { method: 'POST', headers: importHeaders(), body: formData });
       const result = await res.json();
       if (!res.ok || !result.jobId) {
         throw new Error(result.error?.message || result.error || 'No job ID received. Verify before resubmitting.');
@@ -177,7 +183,7 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
     const controller = new AbortController();
     const poll = async () => {
       try {
-        const res = await fetch('/api/data/imports/' + encodeURIComponent(jobId), { cache: 'no-store', signal: controller.signal });
+        const res = await fetch('/api/data/imports/' + encodeURIComponent(jobId), { cache: 'no-store', headers: importHeaders(), signal: controller.signal });
         const body = await res.json();
         const status = body.data as ImportJob | undefined;
         if (!res.ok || !status || !['PENDING', 'PROCESSING', 'FAILED', 'COMPLETED'].includes(status.status)) {
@@ -300,6 +306,12 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
             >
               Deals
             </button>
+            {(['tasks', 'activities'] as const).map(name => (
+              <button key={name} type="button" onClick={() => setEntityType(name)}
+                className={entityType === name ? 'rounded-lg bg-primary px-4 py-2 text-sm text-on-primary' : 'rounded-lg bg-surface-container-high px-4 py-2 text-sm text-on-surface-variant'}>
+                {name === 'tasks' ? 'Tasks' : 'Activities'}
+              </button>
+            ))}
           </div>
           <button
             type="button"
@@ -355,6 +367,9 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
           <p className="mb-3 text-sm text-on-surface-variant">
             You’ll own the imported {entityType}.
             {entityType === 'deals' && ' Map name, accountId, amount and currency. Use YYYY-MM-DD for expectedCloseDate. Omit pipelineId and stageId to use the first open stage of the default pipeline.'}
+            {(entityType === 'tasks' || entityType === 'activities') &&
+              ' Map subject and an existing accountId. Use YYYY-MM-DD (midnight UTC) or a UTC timestamp for dueDate. Priority may be LOW, NORMAL, HIGH or URGENT.'}
+            {entityType === 'activities' && ' Map type to TASK, CALL or FOLLOW_UP.'}
             {entityType === 'contacts' && ' Use first and last names and the existing Nexus company ID for each contact.'}
           </p>
           <div className="max-h-80 space-y-2 overflow-y-auto pe-1">

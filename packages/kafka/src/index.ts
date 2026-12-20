@@ -340,9 +340,14 @@ export class NexusConsumer {
 
   /** Connect the consumer and subscribe to the given topics (committed offsets). */
   async subscribe(topics: string[], fromBeginning = false): Promise<void> {
-    await this.consumer.connect();
-    for (const topic of topics) {
-      await this.consumer.subscribe({ topic, fromBeginning });
+    try {
+      await this.consumer.connect();
+      for (const topic of topics) {
+        await this.consumer.subscribe({ topic, fromBeginning });
+      }
+    } catch (err) {
+      await this.disconnect().catch(() => {});
+      throw err;
     }
   }
 
@@ -364,6 +369,9 @@ export class NexusConsumer {
           await heartbeat();
         }
       },
+    }).catch(async (err: unknown) => {
+      await this.disconnect().catch(() => {});
+      throw err;
     });
   }
 

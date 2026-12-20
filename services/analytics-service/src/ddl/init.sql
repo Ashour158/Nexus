@@ -2,12 +2,14 @@ CREATE TABLE IF NOT EXISTS deal_events (
   event_id     UUID DEFAULT generateUUIDv4(),
   tenant_id    String,
   deal_id      String,
+  deal_version UInt64 DEFAULT 0,
   owner_id     String,
   account_id   String,
   pipeline_id  String,
   stage_id     String,
   event_type   String,
   amount       Decimal64(2),
+  amount_set   UInt8 DEFAULT 1,
   currency     String,
   base_amount  Decimal64(2) DEFAULT 0,
   base_currency String DEFAULT '',
@@ -15,6 +17,7 @@ CREATE TABLE IF NOT EXISTS deal_events (
   probability_set UInt8 DEFAULT 0,
   forecast_category String DEFAULT '',
   expected_close_date String DEFAULT '',
+  expected_close_date_set UInt8 DEFAULT 0,
   occurred_at  DateTime64(3)
 ) ENGINE = MergeTree()
 ORDER BY (tenant_id, occurred_at)

@@ -142,6 +142,7 @@ function makeUseCase(overrides: Record<string, unknown> = {}) {
       update: vi.fn(async ({ where, data }) => ({ id: where.id, ...data })),
     },
     salesOrder: {
+      findFirst: vi.fn(async () => null),
       count: vi.fn(async () => 0),
       create: vi.fn(async ({ data }) => ({ id: 'order_1', ...data })),
       findMany: vi.fn(async () => []),
@@ -758,12 +759,37 @@ describe('commercial records use case', () => {
     expectOutboxEvent(prisma, 'quote.signature_requested');
   });
 
+  it('blocks another order even with a distinct key and an accepted quote', async () => {
+    const findFirst = vi.fn(async () => ({ id: 'existing' }));
+    const { useCase, prisma } = makeUseCase({ prisma: { salesOrder: { findFirst } } });
+    await expect(useCase.convertQuoteToOrder(ctx, 'quote_1', { idempotencyKey: 'other' }))
+      .rejects.toThrow(/already converted/);
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { tenantId: 'tenant_1', quoteId: 'quote_1', status: { not: 'CANCELLED' } },
+    });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { approvalRequired: true, approvalStatus: 'PENDING' },
+    { validUntil: new Date(0) },
+  ])('rejects an unreleasable quote before accepting a signature %o', async state => {
+    const { useCase, prisma } = makeUseCase({ prisma: {
+      quote: { findFirst: vi.fn(async () => makeQuote({ status: 'SENT', ...state })) },
+      quoteESignEnvelope: { findFirst: vi.fn(async () => ({ id: 'env_1', quoteId: 'quote_1', status: 'SENT' })) },
+    } });
+    await expect(useCase.updateQuoteSignature(ctx, 'env_1', { status: 'SIGNED' })).rejects.toThrow(/approval|Expired/);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.outboxMessage.create).not.toHaveBeenCalled();
+  });
+
   it('accepts the quote when a signature envelope is signed', async () => {
     const { useCase, prisma } = makeUseCase({
       prisma: {
         quoteESignEnvelope: {
           findFirst: vi.fn(async () => ({
             id: 'env_1',
+            status: 'SENT',
             tenantId: 'tenant_1',
             quoteId: 'quote_1',
             auditTrail: [],
@@ -786,9 +812,12 @@ describe('commercial records use case', () => {
     await useCase.updateQuoteSignature(ctx, 'env_1', { status: 'SIGNED' });
 
     expect(prisma.quote.update).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 'quote_1' },
+      where: expect.objectContaining({ id: 'quote_1', tenantId: 'tenant_1', version: 1, status: 'SENT' }),
       data: expect.objectContaining({ status: 'ACCEPTED', acceptedAt: ctx.now }),
     }));
+    expect(prisma.quoteRevision.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      tenantId: 'tenant_1', quoteId: 'quote_1', version: 2, status: 'ACCEPTED',
+    }) });
     expectOutboxEvent(prisma, 'quote.signed');
   });
 

@@ -65,7 +65,7 @@ export function registerIncentiveConsumers(
   onWithTenant(consumer, 'invoice.paid', refresh);
   onWithTenant(consumer, 'pdc.bounced', refresh);
   onWithTenant(consumer, 'deal.reopened', async event => {
-    if (event.payload?.dealId) await commission.reopenDeal(event.tenantId, event.payload.dealId);
+    if (event.payload?.dealId) await commission.reopenDeal(event.tenantId, event.payload.dealId, event.payload.dealVersion);
   });
 
   // ── deal.won: keep legacy badge path AND drive contests + NEW_LOGOS ────────
@@ -73,6 +73,7 @@ export function registerIncentiveConsumers(
     const e = event as unknown as IncentiveEvent;
     const payload = (e.payload ?? {}) as {
       ownerId?: string;
+      dealVersion?: number;
       amountExact?: string;
       amount?: number | string;
       dealId?: string;
@@ -119,6 +120,7 @@ export function registerIncentiveConsumers(
       if (!dealId) return; // no deal identity → cannot make an idempotent statement
       await commission.computeForWonDeal(e.tenantId, {
         dealId,
+        dealVersion: payload.dealVersion,
         ownerId: payload.ownerId!,
         amount: payload.amountExact ?? payload.amount ?? 0,
         currency: payload.currency,

@@ -1,8 +1,10 @@
-import { requireVerifiedTenant } from '@nexus/service-utils';
+import type { JwtPayload } from '@nexus/shared-types';
+import { requireVerifiedTenant, verifyBearerToken } from '@nexus/service-utils';
 export interface GraphQLContext {
   prisma: any;
   tenantId: string | null;
   userId: string | null;
+  quoteViewer?: Pick<JwtPayload, 'permissions' | 'roles'>;
 }
 
 export function buildContext(prisma: any) {
@@ -11,18 +13,11 @@ export function buildContext(prisma: any) {
     // The caller's own x-tenant-id is ignored: it let the caller choose whose rows to read.
     const tenantId: string = requireVerifiedTenant(request);
     const authHeader = request.headers.get('authorization');
-    let userId: string | null = null;
-
-    if (authHeader?.startsWith('Bearer ')) {
-      try {
-        const token = authHeader.slice(7);
-        const payload = JSON.parse(Buffer.from(token.split('.')[1] ?? '{}', 'base64').toString());
-        userId = payload.sub ?? null;
-      } catch {
-        // ignore invalid/malformed token
-      }
-    }
-
-    return { prisma, tenantId, userId };
+    const token = await verifyBearerToken(authHeader);
+    const viewer = token?.tenantId === tenantId ? token : null;
+    return {
+      prisma, tenantId, userId: viewer?.sub ?? null,
+      quoteViewer: { permissions: viewer?.permissions ?? [], roles: viewer?.roles ?? [] },
+    };
   };
 }

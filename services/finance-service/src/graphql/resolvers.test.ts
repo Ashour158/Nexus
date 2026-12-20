@@ -55,3 +55,13 @@ describe('finance GraphQL CPQ authority', () => {
     expect(ctx.prisma.quote.deleteMany).not.toHaveBeenCalled();
   });
 });
+
+describe('quote margin visibility', () => {
+  it('redacts sensitive values in direct and federated reads', async () => {
+    const row = { id: 'q', marginTotal: 44, pricingBreakdown: { marginTotal: 44, tax: 2 } };
+    const ctx = { tenantId: 'tenant', prisma: { quote: { findFirst: async () => row } } };
+    const expected = { id: 'q', pricingBreakdown: { tax: 2 } };
+    expect(await resolvers.Query.quote(null, { id: 'q' }, ctx as never)).toEqual(expected);
+    expect(await resolvers.Quote.__resolveReference({ id: 'q' }, ctx as never)).toEqual(expected);
+  });
+});

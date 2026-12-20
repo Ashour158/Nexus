@@ -134,7 +134,7 @@ export function PipelineBoard({
 
       if (targetStageId && deal.stageId !== targetStageId) {
         const target = stages.find(stage => stage.id === targetStageId);
-        if (target) lossPrompt.request(target, 1, loss => moveDeal.mutate({ id: deal.id, stageId: targetStageId, loss }));
+        if (target) lossPrompt.request(target, 1, loss => moveDeal.mutate({ id: deal.id, stageId: targetStageId, loss }), deal.status);
       }
     },
     [deals, moveDeal, canMoveDeals, stages, lossPrompt]

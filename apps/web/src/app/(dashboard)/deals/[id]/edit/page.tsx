@@ -1,5 +1,7 @@
 'use client';
 
+import { useLossReason } from '@/components/deals/loss-reason';
+
 import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { useDeal, useUpdateDeal } from '@/hooks/use-deals';
@@ -27,6 +29,7 @@ export default function DealEditPage() {
   const [currency, setCurrency] = useState('USD');
   const [probability, setProbability] = useState('');
   const [expectedCloseDate, setExpectedCloseDate] = useState('');
+  const lossPrompt = useLossReason();
   const [status, setStatus] = useState('OPEN');
   const [stageId, setStageId] = useState('');
   const [ownerId, setOwnerId] = useState('');
@@ -68,7 +71,8 @@ export default function DealEditPage() {
   function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!deal) return;
-    updateDeal.mutate(
+    const target = stages.find(s => s.id === stageId);
+    const save = (loss?: { reason: string; detail?: string }) => updateDeal.mutate(
       {
         id: dealId,
         data: {
@@ -77,7 +81,9 @@ export default function DealEditPage() {
           currency: currency.trim() || undefined,
           probability: probability ? Number(probability) : undefined,
           expectedCloseDate: expectedCloseDate ? new Date(expectedCloseDate).toISOString() : undefined,
-          status: status as 'OPEN' | 'WON' | 'LOST' | 'DORMANT',
+          status: stageId !== deal.stageId || status === deal.status ? undefined : status as 'OPEN' | 'DORMANT',
+          lostReason: loss?.reason,
+          closeReason: loss?.detail?.slice(0, 500),
           stageId: stageId || undefined,
           ownerId: ownerId || undefined,
           pipelineId: pipelineId || undefined,
@@ -90,6 +96,8 @@ export default function DealEditPage() {
         },
       }
     );
+    if (target && target.id !== deal.stageId) lossPrompt.request(target, 1, save, deal.status);
+    else save();
   }
 
   if (dealQuery.isLoading) {
@@ -120,6 +128,7 @@ export default function DealEditPage() {
         </Button>
       </div>
 
+      {lossPrompt.dialog}
       <form onSubmit={onSubmit} className="surface-card space-y-4 p-4 sm:p-5">
         <div>
           <label className="block text-xs font-medium text-on-surface-variant">Name</label>
@@ -152,13 +161,14 @@ export default function DealEditPage() {
           <div>
             <label className="block text-xs font-medium text-on-surface-variant">Status</label>
             <select
+              disabled={deal.status === 'WON' || deal.status === 'LOST' || deal.stageId !== stageId}
               value={status}
               onChange={(e) => setStatus(e.target.value)}
               className="mt-1 h-9 w-full rounded-md border border-outline-variant bg-surface px-2 text-sm"
             >
               <option value="OPEN">Open</option>
-              <option value="WON">Won</option>
-              <option value="LOST">Lost</option>
+              <option disabled value="WON">Won</option>
+              <option disabled value="LOST">Lost</option>
               <option value="DORMANT">Dormant</option>
             </select>
           </div>
@@ -239,6 +249,9 @@ export default function DealEditPage() {
             Save Changes
           </Button>
         </div>
+        {stageId && deal.stageId !== stageId && <p className="text-sm text-on-surface-variant">
+          The destination stage determines the deal status. Nexus checks the linked contacts, completed activities and required fields against this transition’s rules on save.
+        </p>}
       </form>
     </div>
   );

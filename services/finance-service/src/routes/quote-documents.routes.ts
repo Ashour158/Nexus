@@ -1,3 +1,4 @@
+import { visibleQuoteData } from '../services/quote-visibility.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { EngineContext } from '@nexus/domain-core';
@@ -97,7 +98,7 @@ export async function registerQuoteDocumentRoutes(
           const { id } = QuoteIdParamsSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           const rows = await commercial.listQuoteRevisions(engineContextFromJwt(request.id, jwt), id);
-          return reply.send({ success: true, data: rows });
+          return reply.send({ success: true, data: visibleQuoteData(jwt, rows) });
         }
       );
 

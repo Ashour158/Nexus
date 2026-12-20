@@ -10,6 +10,23 @@ describe('startConsumerWithRetry', () => {
     vi.useRealTimers();
   });
 
+  it('recovers after a prolonged topic outage and stops exactly once', async () => {
+    const consumer = { disconnect: vi.fn(async () => {}) };
+    let ready = false;
+    const start = vi.fn(async () => {
+      if (!ready) throw new Error('UNKNOWN_TOPIC_OR_PARTITION');
+      return consumer;
+    });
+    const handle = await startConsumerWithRetry({ name: 'campaign', start, log: { warn: vi.fn() } });
+    await vi.advanceTimersByTimeAsync(360_000);
+    expect(start.mock.calls.length).toBeGreaterThan(10);
+    ready = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(handle.getConsumer()).toBe(consumer);
+    await handle.stop();
+    expect(consumer.disconnect).toHaveBeenCalledOnce();
+  });
+
   it('connects immediately on attempt 1 and disconnects on stop()', async () => {
     const disconnect = vi.fn(async () => {});
     const consumer = { disconnect };

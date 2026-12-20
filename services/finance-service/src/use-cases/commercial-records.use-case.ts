@@ -1,3 +1,4 @@
+import { assertQuoteRelease } from '../services/quote-release.js';
 import { checkDocumentCurrency, checkOrderAmounts } from '../lib/settlement-engine.js';
 import { withCreditGate } from './credit-gate.js';
 import { processOrderMilestones } from '../services/payment-schedules.service.js';
@@ -986,12 +987,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (!['ACCEPTED'].includes(quote.status)) {
         throw new BusinessRuleError('Only accepted/signed quotes can be converted to orders');
       }
-      if (quote.expiresAt && quote.expiresAt.getTime() <= ctxDate(command).getTime()) {
-        throw new BusinessRuleError('Expired quotes cannot be converted to orders');
-      }
-      if (quote.approvalRequired && quote.approvalStatus !== 'APPROVED') {
-        throw new BusinessRuleError('Quote approval must be completed before order conversion');
-      }
+      assertQuoteRelease(quote, ctxDate(command));
       const latestRevision = await prisma.quoteRevision.findFirst({
         where: { tenantId: command.tenantId, quoteId: quote.id },
         orderBy: { version: 'desc' },
@@ -1002,19 +998,17 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (['VOID', 'EXPIRED', 'CONVERTED', 'REJECTED'].includes(String(latestRevision.status))) {
         throw new BusinessRuleError(`Quote revision ${latestRevision.version} cannot be converted in status ${latestRevision.status}`);
       }
-      if (prisma.salesOrder?.findFirst) {
-        const existingOrder = await prisma.salesOrder.findFirst({
-          where: {
-            tenantId: command.tenantId,
-            quoteId: quote.id,
-            status: { not: 'CANCELLED' },
-          },
-        });
-        if (existingOrder) {
-          throw new BusinessRuleError(
-            `Quote already converted to active order ${existingOrder.orderNumber ?? existingOrder.id}`
-          );
-        }
+      const existingOrder = await prisma.salesOrder.findFirst({
+        where: {
+          tenantId: command.tenantId,
+          quoteId: quote.id,
+          status: { not: 'CANCELLED' },
+        },
+      });
+      if (existingOrder) {
+        throw new BusinessRuleError(
+          `Quote already converted to active order ${existingOrder.orderNumber ?? existingOrder.id}`
+        );
       }
       return quote;
     }
@@ -1125,9 +1119,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (quote.status !== 'APPROVED' && !sendableDraft) {
         throw new BusinessRuleError(`Quote cannot be sent before approval (current: ${quote.status})`);
       }
-      if (quote.expiresAt && quote.expiresAt.getTime() <= ctxDate(command).getTime()) {
-        throw new BusinessRuleError('Expired quotes cannot be sent');
-      }
+      assertQuoteRelease(quote, ctxDate(command));
       const latestRevision = await prisma.quoteRevision.findFirst({
         where: { tenantId: command.tenantId, quoteId: quote.id },
         orderBy: { version: 'desc' },
@@ -1155,9 +1147,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (!['SENT', 'APPROVED'].includes(quote.status)) {
         throw new BusinessRuleError(`Quote signature request requires sent or approved status (current: ${quote.status})`);
       }
-      if (quote.expiresAt && quote.expiresAt.getTime() <= ctxDate(command).getTime()) {
-        throw new BusinessRuleError('Expired quotes cannot be sent for signature');
-      }
+      assertQuoteRelease(quote, ctxDate(command));
       return quote;
     }
 
@@ -1167,6 +1157,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (!['SENT', 'VIEWED'].includes(quote.status)) {
         throw new BusinessRuleError(`Quote signature completion requires sent/viewed status (current: ${quote.status})`);
       }
+      assertQuoteRelease(quote, ctxDate(command));
       return quote;
     }
 
@@ -3249,9 +3240,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           sourceEventId: meta.sourceEventId,
           nextStatus: 'ACCEPTED',
         }, async (transitionLedgerId) => {
-          const quote = await prisma.quote.findFirst({ where: { id: existing.quoteId, tenantId } });
-          if (!quote) throw new NotFoundError('Quote', existing.quoteId);
-          await transitionCpqEntity({
+          const quote = await transitionCpqEntity({
             tenantId,
             actorId: actor(ctx).userId,
             entity: 'quote',
@@ -3259,22 +3248,38 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             action: 'MARK_SIGNED',
             idempotencyKey: meta.idempotencyKey ?? `${envelopeId}.SIGNED`,
             payload: { now: ctx.now, envelopeId },
-          });
-          const updated = await prisma.quoteESignEnvelope.update({
-            where: { id: envelopeId },
-            data: {
-              status: input.status,
-              signedAt: ctx.now,
-              declinedReason: input.declinedReason ?? existing.declinedReason,
-              auditTrail: [
-                { action: input.status, actor: actor(ctx).userId, at: ctx.now.toISOString(), reason: input.declinedReason ?? null },
-                ...auditTrail,
-              ] as Prisma.InputJsonValue,
-            },
-          });
-          await prisma.quote.update({
-            where: { id: existing.quoteId },
-            data: { status: 'ACCEPTED', acceptedAt: ctx.now, version: { increment: 1 } },
+          }) as Awaited<ReturnType<typeof prisma.quote.findFirst>>;
+          if (!quote) throw new NotFoundError('Quote', existing.quoteId);
+          if (!['SENT', 'VIEWED'].includes(existing.status) || (existing.expiresAt && existing.expiresAt <= ctx.now)) {
+            throw new BusinessRuleError('Signature envelope is closed or expired');
+          }
+          // Only commit the signature if the same approved quote is still current.
+          // The new revision is also the prerequisite for CONVERT_TO_ORDER.
+          const updated = await prisma.$transaction(async tx => {
+            const accepted = await tx.quote.update({
+              where: {
+                id: quote.id, tenantId, status: quote.status, version: quote.version,
+                approvalRequired: quote.approvalRequired, approvalStatus: quote.approvalStatus,
+              },
+              data: { status: 'ACCEPTED', acceptedAt: ctx.now, version: { increment: 1 } },
+            });
+            await tx.quoteRevision.create({ data: {
+              tenantId, quoteId: quote.id, version: quote.version + 1,
+              status: 'ACCEPTED', reason: 'quote.signed', createdById: actor(ctx).userId,
+              snapshot: quoteRevisionSnapshot(accepted as unknown as Record<string, unknown>, { envelopeId }),
+            } });
+            return tx.quoteESignEnvelope.update({
+              where: { id: envelopeId, tenantId, quoteId: quote.id, status: existing.status },
+              data: {
+                status: input.status,
+                signedAt: ctx.now,
+                declinedReason: input.declinedReason ?? existing.declinedReason,
+                auditTrail: [
+                  { action: input.status, actor: actor(ctx).userId, at: ctx.now.toISOString(), reason: input.declinedReason ?? null },
+                  ...auditTrail,
+                ] as Prisma.InputJsonValue,
+              },
+            });
           });
           await emitCommercialEvent(ctx, {
             type: 'quote.signed',
@@ -3295,8 +3300,9 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           return updated;
         });
       }
+      if (!['SENT', 'VIEWED'].includes(existing.status)) throw new BusinessRuleError('Signature envelope is closed');
       const updated = await prisma.quoteESignEnvelope.update({
-        where: { id: envelopeId },
+        where: { id: envelopeId, tenantId, status: existing.status },
         data: {
           status: input.status,
           viewedAt: input.status === 'VIEWED' ? ctx.now : existing.viewedAt,

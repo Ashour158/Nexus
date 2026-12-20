@@ -1,7 +1,10 @@
 import { readImportCsv as readCsv } from '@nexus/validation';
 export { readCsv };
 
+const activityFields = ['subject', 'accountId', 'dueDate', 'priority', 'description'];
 export const targets = {
+  tasks: activityFields,
+  activities: ['type', ...activityFields],
   leads: ['firstName', 'lastName', 'email', 'phone', 'company', 'jobTitle'],
   contacts: ['firstName', 'lastName', 'email', 'phone', 'accountId'],
   deals: ['name', 'accountId', 'amount', 'currency', 'expectedCloseDate', 'probability', 'pipelineId', 'stageId'],
@@ -19,7 +22,9 @@ export type ImportJob = {
 export function mappingError(entity: EntityType, fields: string[]) {
   const names = fields.filter(Boolean);
   if (entity === 'deals' && names.includes('pipelineId') !== names.includes('stageId')) return 'Map both pipelineId and stageId, or skip both.';
-  const required = entity === 'leads' ? ['firstName', 'lastName'] : entity === 'deals' ? ['name', 'accountId', 'amount', 'currency'] : entity === 'contacts' ? ['lastName', 'firstName', 'accountId'] : ['name'];
+  const required = entity === 'tasks' ? ['subject', 'accountId']
+    : entity === 'activities' ? ['type', 'subject', 'accountId']
+    : entity === 'leads' ? ['firstName', 'lastName'] : entity === 'deals' ? ['name', 'accountId', 'amount', 'currency'] : entity === 'contacts' ? ['lastName', 'firstName', 'accountId'] : ['name'];
   if (names.some(field => !targets[entity].includes(field))) return 'Unsupported destination field.';
   const missing = required.filter(field => !names.includes(field));
   if (missing.length) return 'Map ' + missing.join(', ') + ' to continue.';
@@ -114,6 +119,10 @@ export const starters = [
 
 export function starterCsv(entity: EntityType, example: typeof starters[number]) {
   const accountId = 'REPLACE_WITH_ACCOUNT_ID';
+  if (entity === 'tasks' || entity === 'activities') {
+    const exampleRow = ['Review ' + example.deal, accountId, '2027-12-01', 'NORMAL', 'Confirm next steps'];
+    return spreadsheetCsv([targets[entity], entity === 'tasks' ? exampleRow : ['CALL', ...exampleRow]]);
+  }
   if (entity === 'leads') return spreadsheetCsv([
     targets.leads, ['Alex', 'Morgan', 'buyer@example.test', '0012345678', example.account, 'Buyer'],
   ]);

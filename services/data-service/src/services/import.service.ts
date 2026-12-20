@@ -2,7 +2,7 @@ import type { NexusProducer } from '@nexus/kafka';
 import type { DataPrisma } from '../prisma.js';
 import { createCrmRow, initialStage } from './import-crm.js';
 import { parseCsv } from '../lib/csv.js';
-import { applyTransform, getModuleConfig, validateRow } from '../lib/import-modules.js';
+import { CRM_IMPORT_MODULES, applyTransform, getModuleConfig, validateRow } from '../lib/import-modules.js';
 
 type FieldMap = Record<string, string>;
 /** Optional per-target-field transforms, e.g. `{ email: 'lowercase' }`. */
@@ -63,7 +63,7 @@ export function createImportService(prisma: DataPrisma, producer?: NexusProducer
         let parsed: ReturnType<typeof parseCsv>;
         try {
           parsed = parseCsv(new TextDecoder('utf-8', { fatal: true }).decode(csvBuffer));
-          if (['accounts', 'contacts', 'deals', 'leads'].includes(job.module)) {
+          if (CRM_IMPORT_MODULES.some(name => name === job.module)) {
             if (parsed.rows.length > MAX_ERRORS) throw new Error('Upload up to 5,000 rows per file.');
             if (Object.keys(fieldMap).some(column => !parsed.headers.includes(column))) {
               throw new Error('A mapped column is missing from the file.');
@@ -94,7 +94,7 @@ export function createImportService(prisma: DataPrisma, producer?: NexusProducer
         let failed = 0;
         const errors: RowError[] = [];
 
-        const crm = ['contacts', 'accounts', 'deals', 'leads'].includes(job.module);
+        const crm = CRM_IMPORT_MODULES.some(name => name === job.module);
         let stage: ReturnType<typeof initialStage> | undefined;
         const defaultStage = () => stage ??= initialStage(job, authorization);
         const seen = new Set<string>();

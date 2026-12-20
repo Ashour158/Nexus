@@ -9,6 +9,7 @@ import type {
   PaginatedResult,
   TimelineEvent,
 } from '@nexus/shared-types';
+import { isAxiosError } from 'axios';
 import type { CreateDealInput, UpdateDealInput } from '@nexus/validation';
 import { api, apiClients } from '@/lib/api-client';
 import { notify } from '@/lib/toast';
@@ -129,6 +130,11 @@ export interface DealListFilters {
   sortDir?: 'asc' | 'desc';
 }
 
+function transitionMessage(error: Error): string {
+  const message = isAxiosError(error) ? error.response?.data?.error?.message : null;
+  return typeof message === 'string' ? message : error.message;
+}
+
 // ─── Queries ────────────────────────────────────────────────────────────────
 
 /** Fetches all deals in a pipeline (up to 500) — used by the Kanban board. */
@@ -226,6 +232,7 @@ export function useCreateDeal() {
     onSuccess: (_deal, vars) => {
       qc.invalidateQueries({ queryKey: dealKeys.pipeline(vars.pipelineId) });
       qc.invalidateQueries({ queryKey: dealKeys.lists() });
+      qc.invalidateQueries({ queryKey: ['analytics', 'forecast'] });
       notify.success('Deal created');
     },
     onError: (err) => {
@@ -241,10 +248,11 @@ export function useUpdateDeal() {
     onSuccess: (_d, { id }) => {
       qc.invalidateQueries({ queryKey: dealKeys.detail(id) });
       qc.invalidateQueries({ queryKey: dealKeys.lists() });
+      qc.invalidateQueries({ queryKey: ['analytics', 'forecast'] });
       notify.success('Deal updated');
     },
     onError: (err) => {
-      notify.error('Failed to update deal', err.message);
+      notify.error('Failed to update deal', transitionMessage(err));
     },
   });
 }
@@ -377,7 +385,7 @@ export function useMoveDeal() {
           qc.setQueryData(key, data);
         }
       });
-      notify.error('Failed to move deal');
+      notify.error('Failed to move deal', transitionMessage(_err));
     },
     onSettled: (_d, _e, { id }) => {
       qc.invalidateQueries({ queryKey: dealKeys.detail(id) });

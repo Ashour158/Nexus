@@ -5,6 +5,28 @@ import { checkPermission, NotFoundError, PERMISSIONS, requirePermission, Validat
 import { PatchTenantSchema } from '@nexus/validation';
 import type { AuthPrisma } from '../prisma.js';
 
+const term = z.string().trim().min(1).max(80);
+const branding = z.object({
+  workspaceName: term, accentColor: z.string().regex(/^#[0-9a-f]{6}$/i),
+  logoUrl: z.string().max(1024).refine(v => !v || /^https:\/\//i.test(v)),
+  termLeads: term, termAccounts: term, termContacts: term, termDeals: term, termQuotes: term, termTickets: term,
+}).partial().strict();
+const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const workspace = z.object({
+  defaultCurrency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/),
+  fromEmail: z.string().max(254).email(),
+  businessHoursStart: clock, businessHoursEnd: clock,
+  businessTimezone: z.string().max(64).refine(zone => {
+    try { new Intl.DateTimeFormat('en', { timeZone: zone }); return zone.length > 0; }
+    catch { return false; }
+  }),
+  dataRetentionDays: z.number().int().min(1).max(3650),
+  customization: branding,
+}).partial().strict();
+const workspaceRecord = workspace.extend({
+  updatedAt: z.string().optional(), updatedBy: z.string().optional(), revision: z.number().int().optional(),
+});
+
 const steps = z.object({
   profile: z.boolean(), pipeline: z.boolean(), team: z.boolean(), import: z.boolean(), done: z.boolean(),
 }).partial().strict();
@@ -49,6 +71,46 @@ export async function registerTenantsRoutes(app: FastifyInstance, prisma: AuthPr
       return reply.send({ success: true, data: tenant });
     });
 
+    // The navigation endpoint exposes names only. Never return the tenant's full settings to members.
+    r.get('/me/workspace-navigation', async (request, reply) => {
+      const jwt = request.user as JwtPayload;
+      if (!jwt?.tenantId || !jwt.sub) return reply.code(401).send({ success: false });
+      const member = await prisma.user.findFirst({
+        where: { id: jwt.sub, tenantId: jwt.tenantId, isActive: true, tenant: { isActive: true } },
+        select: { id: true },
+      });
+      if (!member) return reply.code(403).send({ success: false });
+      const row = await prisma.tenant.findUnique({ where: { id: jwt.tenantId }, select: { settings: true } });
+      const data = workspaceRecord.parse((row?.settings as Record<string, unknown>)?.workspace ?? {});
+      return reply.header('Cache-Control', 'no-store').send({ data: data.customization ?? {} });
+    });
+    r.get('/tenants/me/workspace', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
+      const jwt = request.user as JwtPayload;
+      const row = await prisma.tenant.findUnique({ where: { id: jwt.tenantId }, select: { settings: true } });
+      if (!row) throw new NotFoundError('Tenant', jwt.tenantId);
+      const data = workspaceRecord.parse((row.settings as Record<string, unknown>)?.workspace ?? {});
+      return reply.header('Cache-Control', 'no-store').send({ data });
+    });
+    r.patch('/tenants/me/workspace', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
+      const jwt = request.user as JwtPayload;
+      const input = workspace.extend({ revision: z.number().int().nonnegative().optional() }).safeParse(request.body);
+      if (!input.success) throw new ValidationError('Invalid workspace settings', input.error.flatten());
+      const data = await prisma.$transaction(async tx => {
+        const settings = await lockedSettings(tx, jwt.tenantId);
+        const previous = workspaceRecord.parse(settings.workspace ?? {});
+        const revision = previous.revision ?? 0;
+        if (input.data.revision !== undefined && input.data.revision !== revision) return null;
+        const next = { ...previous, ...input.data,
+          ...(input.data.customization && { customization: { ...previous.customization, ...input.data.customization } }),
+          updatedAt: new Date().toISOString(), updatedBy: jwt.sub, revision: revision + 1 };
+        await tx.tenant.update({ where: { id: jwt.tenantId }, data: { settings: { ...settings, workspace: next } as never } });
+        await tx.auditLog.create({ data: audit(request, jwt, 'WorkspaceSettings', next) });
+        return next;
+      });
+      if (!data) return reply.code(409).send({ error: 'Settings changed. Reload before saving.' });
+      return reply.send({ success: true, data });
+    });
+
     r.patch('/tenants/me', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
       const parsed = PatchTenantSchema.safeParse(request.body);
       if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
@@ -58,6 +120,8 @@ export async function registerTenantsRoutes(app: FastifyInstance, prisma: AuthPr
         // A generic settings replacement must never clear or overwrite setup.
         const settings = parsed.data.settings && { ...parsed.data.settings };
         if (settings) {
+          delete settings.workspace;
+          if (current.workspace !== undefined) settings.workspace = current.workspace;
           delete settings.onboarding;
           if (current.onboarding !== undefined) settings.onboarding = current.onboarding;
         }

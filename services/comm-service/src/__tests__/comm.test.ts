@@ -28,29 +28,25 @@ describeIfService('comm-service integration', () => {
   });
 
   it('GET /api/v1/templates with auth returns list', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request.get('/api/v1/templates').set('Authorization', `Bearer ${token}`);
-    expect([200, 403]).toContain(r.status);
+    expect(r.status).toBe(200);
+    expect(r.body.success).toBe(true);
     if (r.status === 200) expect(Array.isArray(r.body.data ?? r.body)).toBe(true);
   });
 
   it('POST /api/v1/templates with invalid body returns 400/422', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request
       .post('/api/v1/templates')
       .set('Authorization', `Bearer ${token}`)
       .send({ name: '' });
-    expect([400, 422, 403]).toContain(r.status);
+    expect([400, 422]).toContain(r.status);
+    expect(r.body.success === false || Boolean(r.body.error)).toBe(true);
   });
 
   it('POST /api/v1/templates with valid body creates template', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request
       .post('/api/v1/templates')
       .set('Authorization', `Bearer ${token}`)
@@ -58,16 +54,16 @@ describeIfService('comm-service integration', () => {
         name: 'Test Template',
         subject: 'Hello {{firstName}}',
         body: '<p>Hi {{firstName}},</p>',
-        channel: 'EMAIL',
+        type: 'EMAIL',
       });
-    expect([201, 400, 403, 422]).toContain(r.status);
+    expect(r.status).toBe(201);
+    expect(r.body.data.id).toEqual(expect.any(String));
   });
 
   it('GET /api/v1/sequences with auth returns list', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request.get('/api/v1/sequences').set('Authorization', `Bearer ${token}`);
-    expect([200, 403]).toContain(r.status);
+    expect(r.status).toBe(200);
+    expect(r.body.success).toBe(true);
   });
 });

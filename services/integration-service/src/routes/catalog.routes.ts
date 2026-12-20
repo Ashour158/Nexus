@@ -11,8 +11,10 @@ export async function registerCatalogRoutes(
       r.get(
         '/integrations/catalog',
         { preHandler: requirePermission(PERMISSIONS.INTEGRATIONS.READ) },
-        async (_request, reply) => {
-          const data = await catalog.listCatalog();
+        async (request, reply) => {
+          const { user } = request as unknown as { user?: { sub?: string } };
+          const data = await catalog.listCatalog(user?.sub);
+          reply.header('Cache-Control', 'no-store');
           return reply.send({ success: true, data });
         }
       );

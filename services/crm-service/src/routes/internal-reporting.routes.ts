@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { CrmPrisma } from '../prisma.js';
 import { ReportQuerySpecSchema, runReportQuery } from '../services/reports.query.js';
+import { effectiveProbability } from '../lib/forecast-rollup.service.js';
 import { verifyInternalServiceToken } from '@nexus/service-utils';
 
 function verifyServiceToken(req: FastifyRequest): boolean {
@@ -24,14 +25,21 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
         if (!tenantId) return reply.code(400).send({ success: false, error: { code: 'MISSING_X_TENANT_ID', message: 'Missing X-Tenant-Id header', requestId: req.id } });
 
         const q = req.query as Record<string, string | undefined>;
-        const limit = Math.min(Number(q.limit) || 2000, 5000);
+        const limit = Math.max(1, Math.min(Math.floor(Number(q.limit) || 2000), 5000));
+        const includeDeleted = q.includeDeleted === 'true';
         const from = q.from ? new Date(q.from) : undefined;
         const to = q.to ? new Date(q.to) : undefined;
         const pipelineId = q.pipelineId;
 
+        if (q.snapshot === 'true') {
+          const snapshot = await openPipelineStages(prisma, tenantId, pipelineId);
+          return reply.send({ success: true, snapshot });
+        }
+
         const deals = await prisma.deal.findMany({
           where: {
-            tenantId,
+            tenantId, deletedAt: includeDeleted ? {} : null,
+            ...(q.cursor ? { id: { gt: q.cursor } } : {}),
             ...(from || to
               ? {
                   createdAt: {
@@ -43,11 +51,12 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
             ...(pipelineId && pipelineId !== 'all' ? { pipelineId } : {}),
           },
           include: { stage: true },
-          take: limit,
-          orderBy: { createdAt: 'desc' },
+          take: limit + 1,
+          // Baseline scans include tombstones and use stable keyset pagination.
+          orderBy: includeDeleted || q.cursor ? { id: 'asc' } : { createdAt: 'desc' },
         });
 
-        const data = deals.map((d) => ({
+        const data = deals.slice(0, limit).map((d) => ({
           id: d.id,
           name: d.name,
           ownerId: d.ownerId,
@@ -59,7 +68,11 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
           value: Number(d.amount),
           amount: Number(d.amount),
           probability: d.probability,
-          expectedCloseDate: d.expectedCloseDate?.toISOString(),
+          stageProbability: effectiveProbability(d),
+          forecastCategory: d.forecastCategory,
+          version: d.version,
+          deletedAt: d.deletedAt?.toISOString() ?? null,
+          expectedCloseDate: d.expectedCloseDate?.toISOString() ?? null,
           actualCloseDate: d.actualCloseDate?.toISOString(),
           source: d.source,
           lostReason: d.lostReason,
@@ -70,7 +83,8 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
           lostAt: d.status === 'LOST' ? d.actualCloseDate?.toISOString() : undefined,
         }));
 
-        return reply.send({ success: true, data });
+        const hasMore = deals.length > limit;
+        return reply.send({ success: true, data, hasMore, nextCursor: hasMore && includeDeleted ? data[limit - 1].id : null });
       });
 
       /** Cohort-style aggregates (rep / industry / rough size bucket). */
@@ -245,4 +259,19 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
     },
     { prefix: '/api/v1' }
   );
+}
+
+// Restrict example IDs only after counting the entire open pipeline.
+export async function openPipelineStages(prisma: Pick<CrmPrisma, '$queryRaw'>, tenantId: string, pipelineId?: string) {
+  const filter = pipelineId && pipelineId !== 'all' ? pipelineId : null;
+  return prisma.$queryRaw`
+    SELECT s.name AS stage, d.currency, count(*)::int AS "dealCount",
+           sum(d.amount)::text AS "totalValue",
+           (array_agg(d.id ORDER BY d."createdAt" DESC, d.id))[1:100] AS "dealIds"
+      FROM "Deal" d JOIN "Stage" s ON s.id = d."stageId" AND s."tenantId" = d."tenantId"
+      WHERE d."tenantId" = ${tenantId} AND d."deletedAt" IS NULL AND d.status = 'OPEN'
+        AND d."forecastCategory" IN ('PIPELINE', 'BEST_CASE', 'COMMIT')
+        AND (${filter}::text IS NULL OR d."pipelineId" = ${filter})
+      GROUP BY s.name, d.currency
+  `;
 }

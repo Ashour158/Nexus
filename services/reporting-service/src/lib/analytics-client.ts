@@ -54,11 +54,9 @@ export interface QueryResult {
 }
 
 /**
- * Execute a ReportSpec through analytics-service's internal query route.
+ * Execute an interactive ReportSpec with the caller's original authorization.
  *
- * The public `POST /query` derives the tenant from the caller's JWT. A caller
- * that already has one (the BI route forwards it) can use that route directly;
- * everyone else comes through here with the service token and an explicit tenant.
+ * Only the background runner uses the service-token query route.
  */
 export function runReportSpec(
   tenantId: string,
@@ -86,22 +84,8 @@ export function runReportSpec(
     })();
   }
 
-  return (async () => {
-    try {
-      const body = await callInternalService<{ data?: QueryResult }>({
-        service: 'analytics-service',
-        baseUrl: analyticsBaseUrl(),
-        path: '/api/v1/internal/analytics/query',
-        method: 'POST',
-        tenantId,
-        body: { tenantId, spec },
-        timeoutMs: DEFAULT_TIMEOUT_MS,
-      });
-      return body.data ?? null;
-    } catch {
-      return null;
-    }
-  })();
+  // Never promote an interactive request with a missing JWT to service access.
+  return Promise.resolve(null);
 }
 
 export interface PipelineSummary {

@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import type { NexusProducer } from '@nexus/kafka';
-import { runInTenantScope } from '@nexus/service-utils';
+import { runInTenantScope, BusinessRuleError } from '@nexus/service-utils';
 import type { PortalPrisma } from '../prisma.js';
 import { emitPortalEngagement } from './portal-events.js';
 import { findPortalTokenByToken, type PinnedPortalToken } from '../lib/pinned-lookup.js';
@@ -19,8 +20,7 @@ export class IllegalPortalTransitionError extends Error {
   }
 }
 
-function serviceFor(entityType: EntityType): string {
-  if (entityType === 'ACCOUNT') return process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
+function serviceFor(): string {
   return process.env.FINANCE_SERVICE_URL ?? 'http://localhost:3002';
 }
 
@@ -49,7 +49,7 @@ async function markQuoteViewedInFinance(
   const base = process.env.FINANCE_SERVICE_URL ?? 'http://localhost:3002';
   const serviceToken = process.env.INTERNAL_SERVICE_TOKEN ?? '';
   try {
-    const res = await fetch(`${base}/api/v1/internal/quotes/${quoteId}/mark-viewed`, {
+    const res = await fetch(`${base}/api/v1/internal/quotes/${encodeURIComponent(quoteId)}/mark-viewed`, {
       method: 'POST',
       headers: {
         'x-service-token': serviceToken,
@@ -89,7 +89,7 @@ function serviceHeaders(tenantId: string) {
 }
 
 async function readQuote(tenantId: string, id: string): Promise<QuoteSnapshot | null> {
-  const url = serviceFor('QUOTE') + '/api/v1/internal/quotes/' + encodeURIComponent(id);
+  const url = serviceFor() + '/api/v1/internal/quotes/' + encodeURIComponent(id);
   try {
     const response = await fetch(url, { headers: serviceHeaders(tenantId), signal: AbortSignal.timeout(8000) });
     if (!response.ok) return null;
@@ -110,7 +110,7 @@ function confirmed(status: string, action: PortalDecision) {
 async function forwardDecisionToFinance(
   tenantId: string, quote: QuoteSnapshot, action: PortalDecision, reason?: string
 ): Promise<boolean> {
-  const url = serviceFor('QUOTE') + '/api/v1/internal/quotes/' + encodeURIComponent(quote.id) + '/decision';
+  const url = serviceFor() + '/api/v1/internal/quotes/' + encodeURIComponent(quote.id) + '/decision';
   try {
     const res = await fetch(url, {
       method: 'POST',
@@ -129,34 +129,19 @@ async function forwardDecisionToFinance(
 }
 
 
-/**
- * Where the portal reads the entity a token names.
- *
- * These are the internal, tenant-from-header read routes - one record each, id and
- * tenant in the same predicate on the serving side. The portal has no user session, so
- * the user-JWT routes were a 401 for every customer; the old code turned that 401 into
- * `data: null` and the page rendered blank with nothing logged, which is worse than an
- * error because it looks like an empty record.
- *
- * QUOTE uses the customer-safe projection. INVOICE and CONTRACT use revenue; ACCOUNT is crm's
- * internal account route. There is deliberately no list route here.
- */
-function entityReadRoute(entityType: EntityType, entityId: string): string {
-  const finance = process.env.FINANCE_SERVICE_URL ?? 'http://localhost:3002';
-  const crm = process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
-  const id = encodeURIComponent(entityId);
-  switch (entityType) {
-    case 'QUOTE':
-      return `${finance}/api/v1/internal/quotes/${id}`;
-    case 'INVOICE':
-      return `${finance}/api/v1/internal/revenue/invoices/${id}`;
-    case 'CONTRACT':
-      return `${finance}/api/v1/internal/revenue/contracts/${id}`;
-    case 'ACCOUNT':
-      return `${crm}/api/v1/internal/accounts/${id}`;
-    default:
-      throw new Error(`Portal has no read route for entity type ${String(entityType)}`);
+// Viewing a SENT quote and recording a decision each advance its revision
+// exactly once. Any extra revision requires a new customer link.
+function matchesQuote(row: PinnedPortalToken, quote: QuoteSnapshot) {
+  if (row.entityType !== 'QUOTE' || !row.quoteVersion || row.entityId !== quote.id ||
+      !['SENT', 'VIEWED'].includes(row.quoteStatus ?? '') ||
+      [quote.expiresAt, quote.validUntil].some(date => date && !(Date.parse(date) > Date.now()))) return false;
+  const delta = quote.version - row.quoteVersion;
+  if (quote.status === row.quoteStatus) return delta === 0;
+  if (quote.status === 'VIEWED') return row.quoteStatus === 'SENT' && delta === 1;
+  if (quote.status === 'ACCEPTED' || quote.status === 'REJECTED') {
+    return delta === 1 || (row.quoteStatus === 'SENT' && delta === 2);
   }
+  return false;
 }
 
 /**
@@ -172,7 +157,8 @@ async function readPortalEntity(
   entityId: string,
   tenantId: string
 ): Promise<unknown> {
-  const res = await fetch(entityReadRoute(entityType, entityId), {
+  const res = await fetch(serviceFor() + '/api/v1/internal/quotes/' + encodeURIComponent(entityId), {
+    signal: AbortSignal.timeout(8000),
     headers: {
       'x-service-token': process.env.INTERNAL_SERVICE_TOKEN ?? '',
       'x-tenant-id': tenantId,
@@ -228,15 +214,21 @@ export function createPortalService(
       createdBy: string,
       expiresInDays: number
     ) {
+      if (entityType !== 'QUOTE') throw new BusinessRuleError('Only quotes can be shared by link.');
+      const quote = await readQuote(tenantId, entityId);
+      if (!quote || !['SENT', 'VIEWED'].includes(quote.status) || quote.version < 1 ||
+          [quote.expiresAt, quote.validUntil].some(date => date && !(Date.parse(date) > Date.now()))) {
+        throw new BusinessRuleError('Select a current sent quote before sharing.');
+      }
       const expiresAt = new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000);
       return prisma.portalToken.create({
-        data: { tenantId, entityType, entityId, createdBy, expiresAt },
+        data: { token: randomUUID(), tenantId, entityType, entityId, createdBy, expiresAt, quoteVersion: quote.version, quoteStatus: quote.status },
       });
     },
 
     async listTokens(tenantId: string, entityId?: string) {
       return prisma.portalToken.findMany({
-        where: { tenantId, entityId },
+        where: { tenantId, entityId, entityType: 'QUOTE', quoteVersion: { not: null } },
         orderBy: { createdAt: 'desc' },
       });
     },
@@ -247,10 +239,17 @@ export function createPortalService(
 
     async getPortalContext(token: string, reqCtx: PortalRequestContext = {}) {
       const row = await findPortalTokenByToken(pinPrisma, token);
-      if (!row || row.expiresAt < new Date()) return null;
+      if (!row || row.expiresAt <= new Date() || row.entityType !== 'QUOTE' || !row.quoteVersion) return null;
       return runInTenantScope({ tenantId: row.tenantId }, async () => {
+        let entityData = await readPortalEntity(row.entityType, row.entityId, row.tenantId) as QuoteSnapshot | null;
+        if (!entityData || !matchesQuote(row, entityData)) return null;
+        if (entityData.status === 'SENT') {
+          await markQuoteViewedInFinance(row.tenantId, row.entityId, row.id);
+          entityData = await readPortalEntity(row.entityType, row.entityId, row.tenantId) as QuoteSnapshot | null;
+          if (!entityData || !matchesQuote(row, entityData)) return null;
+        }
         await prisma.portalToken.update({
-          where: { id: row.id },
+          where: { id: row.id, tenantId: row.tenantId, expiresAt: { gt: new Date() } },
           data: { viewCount: { increment: 1 } },
         });
         // Persist the view to the portal audit trail, populating ipAddress /
@@ -259,16 +258,6 @@ export function createPortalService(
           // eslint-disable-next-line no-console
           console.warn('[portal-service] failed to record portal view audit log:', err);
         });
-        // For shared quotes, flip the quote SENT → VIEWED in finance (authority).
-        if (row.entityType === 'QUOTE') {
-          await markQuoteViewedInFinance(row.tenantId, row.entityId, row.token);
-        }
-        const entityData = await readPortalEntity(row.entityType, row.entityId, row.tenantId);
-        // The token is live but the record it names is gone: there is nothing to show, and
-        // the route's "expired or invalid" answer is the truth from the customer's side.
-        if (entityData === null) return null;
-        if (row.entityType === 'QUOTE' && !['SENT', 'VIEWED', 'ACCEPTED', 'REJECTED', 'EXPIRED', 'CONVERTED']
-          .includes((entityData as QuoteSnapshot).status)) return null;
         const branding =
           (await prisma.portalBranding.findUnique({ where: { tenantId: row.tenantId } })) ??
           ({ logoUrl: null, primaryColor: '#3B82F6', companyName: 'Nexus' } as const);
@@ -336,10 +325,13 @@ export function createPortalService(
     /** Record a download against the token that named it. */
     async recordDownload(token: string, reqCtx: PortalRequestContext = {}) {
       const row = await findPortalTokenByToken(pinPrisma, token);
-      if (!row) return null;
-      return runInTenantScope({ tenantId: row.tenantId }, () =>
-        service.recordAction(row, 'downloaded', reqCtx)
-      );
+      if (!row || row.entityType !== 'QUOTE' || row.expiresAt <= new Date()) return null;
+      return runInTenantScope({ tenantId: row.tenantId }, async () => {
+        const quote = await readPortalEntity(row.entityType, row.entityId, row.tenantId) as QuoteSnapshot | null;
+        if (!quote || !matchesQuote(row, quote)) return null;
+        await service.recordAction(row, 'downloaded', reqCtx);
+        return true;
+      });
     },
 
     async priorDecision(token: string): Promise<PortalDecision | null> {
@@ -355,7 +347,7 @@ export function createPortalService(
       if (!row || row.expiresAt <= new Date() || row.entityType !== 'QUOTE') return null;
       return runInTenantScope({ tenantId: row.tenantId }, async () => {
         const quote = await readQuote(row.tenantId, row.entityId);
-        if (!quote) throw new PortalQuoteChangedError();
+        if (!quote || !matchesQuote(row, quote)) throw new PortalQuoteChangedError();
         const done = confirmed(quote.status, action);
         if (!done && (!['SENT', 'VIEWED'].includes(quote.status) ||
             (version !== undefined && version !== quote.version) ||

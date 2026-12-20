@@ -20,7 +20,7 @@ vi.mock('../lib/pinned-lookup.js', () => ({
     id: 'pt_1',
     tenantId: 'tenant_1',
     token: 'tok-live',
-    entityType: 'QUOTE',
+    entityType: 'QUOTE', quoteVersion: 1, quoteStatus: 'SENT',
     entityId: 'quote_1',
     createdBy: 'usr_1',
     expiresAt: new Date(Date.now() + 86_400_000),
@@ -43,7 +43,7 @@ const fetchStub = vi.fn(async (url: string | URL | Request, init?: RequestInit) 
       return new Response(JSON.stringify({ success: false }), { status: 401 });
     }
     return new Response(
-      JSON.stringify({ success: true, data: { id: 'quote_1', quoteNumber: 'Q-1', status: 'SENT' } }),
+      JSON.stringify({ success: true, data: { id: 'quote_1', version: 1, quoteNumber: 'Q-1', status: 'SENT' } }),
       { status: 200, headers: { 'content-type': 'application/json' } }
     );
   }
@@ -127,7 +127,7 @@ describe('GET /portal/:token/download for a live quote link', () => {
       'fetch',
       vi.fn(async (url: string | URL | Request) =>
         String(url).endsWith('/api/v1/internal/quotes/quote_1')
-          ? new Response(JSON.stringify({ success: true, data: { id: 'quote_1', status: 'SENT' } }), {
+          ? new Response(JSON.stringify({ success: true, data: { id: 'quote_1', version: 1, status: 'SENT' } }), {
               status: 200,
               headers: { 'content-type': 'application/json' },
             })

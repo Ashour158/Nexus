@@ -1,9 +1,11 @@
 import { callInternalService } from '@nexus/service-utils';
 import { Decimal } from 'decimal.js';
+import type { Prisma } from '../../../../node_modules/.prisma/incentive-client/index.js';
 import type { IncentivePrisma } from '../prisma.js';
 
 /** Shape of a won deal handed to the rules engine. */
 export interface WonDeal {
+  dealVersion?: number;
   dealId: string;
   ownerId: string;
   amount: number | string;
@@ -64,6 +66,7 @@ export function normalizeRevenueSplits(
       return null; // malformed percent
     }
     if (!percent.isFinite() || percent.lte(0) || percent.gt(100)) return null;
+    if (revenue.some(member => member.userId === s.userId)) return null;
     revenue.push({ userId: s.userId, percent });
   }
 
@@ -98,11 +101,60 @@ async function ledger(tenantId: string, query: { dealId: string } | { invoiceId:
 type Statement = NonNullable<Awaited<ReturnType<IncentivePrisma['commissionStatement']['findFirst']>>>;
 const REOPENED = 'Deal reopened. Reconcile the original award.';
 
-async function reconcile(prisma: IncentivePrisma, row: Statement, source: Ledger | null, reopened = false) {
-  if (row.holdReason === REOPENED) return row;
+const REVIEW = 'Payroll review required. The new award differs from the paid plan, split or currency.';
+export const STATEMENT_LIMIT = 5000;
+type Tx = Prisma.TransactionClient;
+
+// One decision per tenant/deal, including closures without an eligible plan
+// and reversals arriving before the first award. The lock covers first insert.
+async function claimOutcome(tx: Tx, tenantId: string, dealId: string, version: number | undefined, won: boolean) {
+  const dealVersion = version ?? 0;
+  if (!Number.isSafeInteger(dealVersion) || dealVersion < 0) throw new Error('Invalid deal version');
+  const key = JSON.stringify(['commission', tenantId, dealId]);
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+  const where = { tenantId_dealId: { tenantId, dealId } };
+  const last = await tx.commissionOutcome.findUnique({ where });
+  if (last) {
+    if (dealVersion < last.dealVersion) return 'stale';
+    if (dealVersion === last.dealVersion) {
+      if (last.won === won) return 'repeat';
+      // A legacy reversal may retire a legacy win. A win needs a later
+      // business version to resume payment. Conflicting versions fail closed.
+      if (won) return 'stale';
+    }
+  }
+  await tx.commissionOutcome.upsert({
+    where, create: { tenantId, dealId, dealVersion, won }, update: { dealVersion, won },
+  });
+  return 'accepted';
+}
+
+function paidEvidence(row: Statement) {
+  if (row.status !== 'PAID') return {};
+  const original = (row.evidence as Prisma.JsonObject | null)?.paidEvidence ?? row.evidence;
+  return { paidEvidence: original };
+}
+
+function statementVersion(row: Statement): number {
+  const value = (row.evidence as { dealVersion?: unknown } | null)?.dealVersion;
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : 0;
+}
+
+async function reconcile(prisma: Tx, row: Statement, source: Ledger | null, reopened = false, version?: number) {
+  const previousVersion = statementVersion(row);
+  if (!reopened && row.holdReason === REVIEW) return row;
+  if (row.holdReason === REOPENED) {
+    if (!reopened || !version) return row;
+    // Keep the high-water mark even when a later closure did not award this rep.
+    return prisma.commissionStatement.update({
+      where: { id: row.id, tenantId: row.tenantId, status: row.status, updatedAt: row.updatedAt, holdReason: row.holdReason },
+      data: { evidence: { ...(row.evidence as Record<string, string>), dealVersion: version } },
+    });
+  }
   if (!reopened && (!source || source.dealId !== row.dealId || !row.bookedAmount)) return row;
   let holdReason: string | null = reopened ? REOPENED : null;
-  let base = new Decimal(row.bookedAmount?.toString() ?? 0);
+  const proposed = (row.evidence as Prisma.JsonObject | null)?.proposedAward as Prisma.JsonObject | undefined;
+  let base = new Decimal(String(proposed?.bookedAmount ?? row.bookedAmount ?? 0));
   if (!reopened && row.basis === 'CASH') {
     const cleared = new Decimal(source!.settled[row.currency] ?? '0');
     if (base.lte(0) || cleared.mul(100).lt(base.mul(row.settlementPercent ?? 100))) {
@@ -126,15 +178,23 @@ async function reconcile(prisma: IncentivePrisma, row: Statement, source: Ledger
   const rate = selected?.rate ?? row.ratePercent.toString();
   const earned = base.mul(rate).div(100).toDecimalPlaces(2);
   const delta = earned.minus(row.commissionAmount.toString());
-  if (holdReason === row.holdReason && (row.status === 'PAID'
+  const evidence = row.evidence as { quoteId?: string; settled?: Record<string, string> } | null;
+  const sameProof = row.basis === 'CASH'
+    ? new Decimal(evidence?.settled?.[row.currency] ?? 0).eq(source?.settled[row.currency] ?? 0)
+    : (evidence?.quoteId ?? null) === (source?.quote?.id ?? null);
+  if (sameProof && holdReason === row.holdReason && (row.status === 'PAID'
     ? delta.eq(row.adjustmentDue.toString()) : delta.isZero() && base.toFixed(2) === row.baseAmount.toFixed(2))) return row;
   // Never rewrite paid payroll. Persist the exact reconciliation delta and
   // invalidate approvals if either entitlement or the evidence changes.
   return prisma.commissionStatement.update({
-    where: { id: row.id, tenantId: row.tenantId, updatedAt: row.updatedAt },
+    where: { id: row.id, tenantId: row.tenantId, status: row.status, updatedAt: row.updatedAt, holdReason: row.holdReason },
     data: {
       holdReason,
-      evidence: { tiers, settled: source?.settled ?? {}, quoteId: source?.quote?.id ?? null, reopened },
+      evidence: {
+        ...paidEvidence(row), ...(!reopened && proposed ? { proposedAward: proposed } : {}),
+        tiers, settled: source?.settled ?? {}, quoteId: source?.quote?.id ?? null,
+        reopened, dealVersion: version ?? previousVersion,
+      },
       ...(row.status === 'PAID' ? { adjustmentDue: delta.toFixed(2) } : {
         status: 'PENDING', approvedAt: null, approvedBy: null,
         baseAmount: base.toFixed(2), commissionAmount: earned.toFixed(2),
@@ -342,32 +402,42 @@ export function createCommissionService(prisma: IncentivePrisma) {
       filter: { ownerId?: string; periodMonth?: string; status?: 'PENDING' | 'APPROVED' | 'PAID' } = {},
     ) {
       return prisma.commissionStatement.findMany({
-        take: 500,
+        take: STATEMENT_LIMIT + 1,
         where: {
           tenantId,
           ownerId: filter.ownerId,
           periodMonth: filter.periodMonth,
           status: filter.status,
         },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       });
     },
 
     async reconcileInvoice(tenantId: string, invoiceId: string) {
-      const source = await ledger(tenantId, { invoiceId });
-      if (!source) return;
-      const rows = await prisma.commissionStatement.findMany({ where: { tenantId, dealId: source.dealId, basis: 'CASH' } });
-      for (const row of rows) await reconcile(prisma, row, source);
+      const linked = await ledger(tenantId, { invoiceId });
+      if (!linked) return;
+      const rows = await prisma.commissionStatement.findMany({ where: { tenantId, dealId: linked.dealId, basis: 'CASH' } });
+      if (!rows.some(needsFinance)) return;
+      // Snapshot the statement versions before reading the money. A delayed
+      // invoice lookup must not overwrite a later reconciliation.
+      const source = await ledger(tenantId, { dealId: linked.dealId });
+      if (!source || source.dealId !== linked.dealId) throw new Error('No matching finance evidence');
+      await prisma.$transaction(async tx => {
+        for (const row of rows) await reconcile(tx, row, source);
+      });
     },
 
-    async reopenDeal(tenantId: string, dealId: string) {
-      const rows = await prisma.commissionStatement.findMany({ where: { tenantId, dealId } });
-      for (const row of rows) await reconcile(prisma, row, null, true);
+    async reopenDeal(tenantId: string, dealId: string, dealVersion?: number) {
+      await prisma.$transaction(async tx => {
+        if (await claimOutcome(tx, tenantId, dealId, dealVersion, false) !== 'accepted') return;
+        const rows = await tx.commissionStatement.findMany({ where: { tenantId, dealId } });
+        for (const row of rows) await reconcile(tx, row, null, true, dealVersion);
+      });
     },
 
     async refreshStatement(tenantId: string, id: string) {
       const row = await prisma.commissionStatement.findFirst({ where: { tenantId, id } });
-      if (!row || (row.basis !== 'CASH' && row.basis !== 'MARGIN')) return row;
+      if (!row || row.holdReason === REVIEW || row.holdReason === REOPENED || (row.basis !== 'CASH' && row.basis !== 'MARGIN')) return row;
       const source = await ledger(tenantId, { dealId: row.dealId });
       if (!source || source.dealId !== row.dealId) throw new Error('No matching finance evidence');
       return reconcile(prisma, row, source);
@@ -418,50 +488,82 @@ export function createCommissionService(prisma: IncentivePrisma) {
      * OVERLAY splits are intentionally not credited here — see the change note.
      *
      * Idempotent per [tenantId, dealId, ownerId]: a replayed deal.won cannot
-     * double-credit any rep. Returns the array of statements created/existing
-     * for this deal (may be empty when no plan/rule applies to any member).
+     * double-credit any rep. Null denotes an ignored outcome so the consumer
+     * can also suppress repeated contest and badge increments.
      */
     async computeForWonDeal(tenantId: string, deal: WonDeal) {
       if (!tenantId || !deal.dealId || !deal.ownerId) return null;
 
-      const now = deal.occurredAt ? new Date(deal.occurredAt) : new Date();
-      const plans = await prisma.commissionPlan.findMany({
-        take: 100,
-        where: {
-          tenantId,
-          isActive: true,
-          AND: [
-            { OR: [{ effectiveFrom: null }, { effectiveFrom: { lte: now } }] },
-            { OR: [{ effectiveTo: null }, { effectiveTo: { gte: now } }] },
-          ],
-        },
-        include: { rules: true },
-        orderBy: { createdAt: 'desc' },
+      const { dealId } = deal;
+      const result = await prisma.$transaction(async tx => {
+        const decision = await claimOutcome(tx, tenantId, dealId, deal.dealVersion, true);
+        if (decision === 'stale') return null;
+        const previous = await tx.commissionStatement.findMany({ where: { tenantId, dealId } });
+        if (decision === 'repeat') return { rows: previous, replay: true };
+
+        const now = deal.occurredAt ? new Date(deal.occurredAt) : new Date();
+        const plans = await tx.commissionPlan.findMany({
+          where: {
+            tenantId,
+            isActive: true,
+            AND: [
+              { OR: [{ effectiveFrom: null }, { effectiveFrom: { lte: now } }] },
+              { OR: [{ effectiveTo: null }, { effectiveTo: { gte: now } }] },
+            ],
+          },
+          include: { rules: true },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        });
+
+        // Decide the set of reps to credit and each one's revenue weight.
+        // Fallback (null) → owner at 100%, preserving the legacy single-owner path.
+        const revenueSplits = normalizeRevenueSplits(deal.teamSplits);
+        const members: Array<{ ownerId: string; ownerRole?: string; weight: Decimal; splitType: string | null }> =
+          revenueSplits === null
+            ? [{ ownerId: deal.ownerId, ownerRole: deal.ownerRole, weight: new Decimal(100), splitType: null }]
+            : revenueSplits.map((r) => ({
+                ownerId: r.userId,
+                // Role scoping for split members isn't emitted per-member today;
+                // reuse the deal owner's role as the best available signal.
+                ownerRole: deal.ownerRole,
+                weight: r.percent,
+                splitType: 'REVENUE',
+              }));
+
+        const rows: Statement[] = [];
+        const retired = new Map(previous.map(row => [row.ownerId, row]));
+        for (const member of members) {
+          const stmt = await computeMemberStatement(tx, tenantId, deal, plans, member, retired.get(member.ownerId));
+          if (stmt) {
+            rows.push(stmt);
+            retired.delete(member.ownerId);
+          }
+        }
+        // A newer win can arrive before its intervening reopen. Retire
+        // everyone omitted from the new split, including ineligible reps.
+        for (const row of retired.values()) await reconcile(tx, row, null, true, deal.dealVersion);
+        return { rows, replay: false };
       });
+      if (!result) return null;
 
-      // Decide the set of reps to credit and each one's revenue weight.
-      // Fallback (null) → owner at 100%, preserving the legacy single-owner path.
-      const revenueSplits = normalizeRevenueSplits(deal.teamSplits);
-      const members: Array<{ ownerId: string; ownerRole?: string; weight: Decimal; splitType: string | null }> =
-        revenueSplits === null
-          ? [{ ownerId: deal.ownerId, ownerRole: deal.ownerRole, weight: new Decimal(100), splitType: null }]
-          : revenueSplits.map((r) => ({
-              ownerId: r.userId,
-              // Role scoping for split members isn't emitted per-member today;
-              // reuse the deal owner's role as the best available signal.
-              ownerRole: deal.ownerRole,
-              weight: r.percent,
-              splitType: 'REVENUE',
-            }));
-
-      const results = [];
-      for (const m of members) {
-        const stmt = await computeMemberStatement(prisma, tenantId, deal, plans, m);
-        if (stmt) results.push(stmt);
+      // Never wait on finance inside the write transaction. An outage leaves
+      // new cash/margin statements explicitly held until replay or refresh.
+      const { rows, replay } = result;
+      if (rows.some(needsFinance)) {
+        const source = await ledger(tenantId, { dealId }).catch(() => null);
+        if (source) {
+          for (const [index, row] of rows.entries()) {
+            if (needsFinance(row)) rows[index] = await reconcile(prisma, row, source);
+          }
+        }
       }
-      return results;
+      return replay ? null : rows;
     },
   };
+}
+
+function needsFinance(row: Statement) {
+  return (row.basis === 'CASH' || row.basis === 'MARGIN') && row.holdReason !== REVIEW && row.holdReason !== REOPENED;
 }
 
 /**
@@ -470,32 +572,22 @@ export function createCommissionService(prisma: IncentivePrisma) {
  * no active plan/rule matches this member.
  */
 async function computeMemberStatement(
-  prisma: IncentivePrisma,
+  prisma: Tx,
   tenantId: string,
   deal: WonDeal,
   plans: Array<{ id: string; basis: string; settlementPercent?: number; rules: Parameters<typeof selectRule>[0] }>,
   member: { ownerId: string; ownerRole?: string; weight: Decimal; splitType: string | null },
+  already?: Statement,
 ) {
-  // Idempotency: bail early if this rep is already credited for this deal.
-  const already = await prisma.commissionStatement.findUnique({
-    where: { tenantId_dealId_ownerId: { tenantId, dealId: deal.dealId, ownerId: member.ownerId } },
-  });
-  if (already && !already.basis) return already;
-  if (already && already.basis !== 'CASH' && already.basis !== 'MARGIN') return already;
-  if (already) {
-    const source = await ledger(tenantId, { dealId: deal.dealId });
-    return reconcile(prisma, already, source);
-  }
-
   const weightFraction = member.weight.div(100);
   const fullRevenue = new Decimal(String(deal.amount ?? 0));
-  const fullMargin = deal.marginAmount !== undefined ? new Decimal(String(deal.marginAmount)) : null;
 
   for (const plan of plans) {
     const basis = plan.basis as PlanBasis;
-    const holdReason = basis === 'MARGIN' && fullMargin == null ? 'Missing verified margin'
+    const holdReason = basis === 'MARGIN' ? 'Missing verified margin'
       : basis === 'CASH' ? 'Cleared cash below settlement threshold' : null;
-    const fullBase = basis === 'MARGIN' ? Decimal.max(0, fullMargin ?? 0) : fullRevenue;
+    // Margin and tier eligibility come only from the verified quote.
+    const fullBase = basis === 'MARGIN' ? new Decimal(0) : fullRevenue;
     // The member is credited on their proportional slice of the base amount.
     const baseAmount = fullBase.mul(weightFraction);
 
@@ -528,41 +620,50 @@ async function computeMemberStatement(
     const ratePercent = new Decimal(String(rule.ratePercent));
     const commissionAmount = baseAmount.mul(ratePercent).div(100);
 
-    // Guard the create against a race/replay via the unique constraint.
-    try {
-      const created = await prisma.commissionStatement.create({
-        data: {
-          tenantId,
-          ownerId: member.ownerId,
-          dealId: deal.dealId,
-          planId: plan.id, basis, holdReason,
-          evidence: { tiers },
-          bookedAmount: fullRevenue.toFixed(2), settlementPercent: plan.settlementPercent ?? 100,
-          ruleId: rule.id,
-          splitType: member.splitType,
-          splitPercent: member.splitType === null ? null : member.weight.toFixed(3),
-          baseAmount: holdReason ? "0.00" : baseAmount.toFixed(2),
-          ratePercent: ratePercent.toFixed(3),
-          commissionAmount: holdReason ? "0.00" : commissionAmount.toFixed(2),
-          currency: deal.currency ?? 'USD',
-          status: 'PENDING',
-          periodMonth: periodMonthFrom(deal.occurredAt),
-        },
+    const award = {
+      tenantId,
+      ownerId: member.ownerId,
+      dealId: deal.dealId,
+      planId: plan.id, basis, holdReason,
+      evidence: { tiers, dealVersion: deal.dealVersion ?? 0 },
+      bookedAmount: fullRevenue.toFixed(2), settlementPercent: plan.settlementPercent ?? 100,
+      ruleId: rule.id,
+      splitType: member.splitType,
+      splitPercent: member.splitType === null ? null : member.weight.toFixed(3),
+      baseAmount: holdReason ? "0.00" : baseAmount.toFixed(2),
+      ratePercent: ratePercent.toFixed(3),
+      commissionAmount: holdReason ? "0.00" : commissionAmount.toFixed(2),
+      currency: deal.currency ?? 'USD',
+      status: 'PENDING' as const,
+      periodMonth: periodMonthFrom(deal.occurredAt),
+    };
+    if (!already) return prisma.commissionStatement.create({ data: award });
+    const where = { id: already.id, tenantId, updatedAt: already.updatedAt, status: already.status };
+    if (already.status !== 'PAID') {
+      return prisma.commissionStatement.update({
+        where, data: { ...award, approvedBy: null, approvedAt: null, adjustmentDue: '0.00' },
       });
-      if (!holdReason) return created;
-      // The payment might have arrived before the win. A finance outage
-      // leaves an explicit, non-payable hold with an operator retry path.
-      const source = await ledger(tenantId, { dealId: deal.dealId }).catch(() => null);
-      return source ? reconcile(prisma, created, source) : created;
-    } catch (err) {
-      // Unique-constraint violation → another worker/replay won the race.
-      const existing = await prisma.commissionStatement.findUnique({
-        where: { tenantId_dealId_ownerId: { tenantId, dealId: deal.dealId, ownerId: member.ownerId } },
-      });
-      if (existing) return existing;
-      throw err;
     }
-  }
 
-  return null; // no applicable plan/rule for this member
+    // Keep the posted payroll and original evidence. A currency change
+    // reverses only the paid currency, with the proposed award kept separate.
+    const sameCurrency = already.currency === award.currency;
+    const review = !sameCurrency || already.planId !== plan.id || already.basis !== basis ||
+      already.ruleId !== rule.id || already.settlementPercent !== award.settlementPercent ||
+      !new Decimal(already.ratePercent.toString()).eq(award.ratePercent) ||
+      !new Decimal(already.splitPercent?.toString() ?? 100).eq(award.splitPercent ?? 100);
+    const adjustmentDue = new Decimal(sameCurrency ? award.commissionAmount : 0)
+      .minus(already.commissionAmount.toString()).toFixed(2);
+    return prisma.commissionStatement.update({
+      where,
+      data: {
+        adjustmentDue,
+        holdReason: review ? REVIEW : holdReason,
+        evidence: {
+          ...paidEvidence(already), ...award.evidence, proposedAward: award,
+        },
+      },
+    });
+  }
+  return null;
 }

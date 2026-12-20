@@ -186,7 +186,7 @@ export async function registerInvoicesRoutes(
 
           const html = buildInvoiceHTML({
             invoiceNumber: invoice.invoiceNumber,
-            issueDate: invoice.createdAt.toLocaleDateString('en-GB'),
+            issueDate: invoice.issuedAt?.toLocaleDateString('en-GB', { timeZone: 'UTC' }) ?? '',
             dueDate: invoice.dueDate
               ? invoice.dueDate.toLocaleDateString('en-GB')
               : 'Upon receipt',

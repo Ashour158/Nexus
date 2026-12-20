@@ -28,29 +28,26 @@ describeIfService('planning-service integration', () => {
   });
 
   it('GET /api/v1/quotas with auth returns data', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request.get('/api/v1/quotas').set('Authorization', `Bearer ${token}`);
-    expect([200, 403]).toContain(r.status);
+    expect(r.status).toBe(200);
+    expect(r.body.success).toBe(true);
   });
 
   it('GET /api/v1/forecasts with auth returns data', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request.get('/api/v1/forecasts').set('Authorization', `Bearer ${token}`);
-    expect([200, 403]).toContain(r.status);
+    expect(r.status).toBe(200);
+    expect(r.body.success).toBe(true);
   });
 
   it('POST /api/v1/quotas with invalid body returns 400/422', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request
       .post('/api/v1/quotas')
       .set('Authorization', `Bearer ${token}`)
       .send({});
-    expect([400, 422, 403]).toContain(r.status);
+    expect([400, 422]).toContain(r.status);
+    expect(r.body.success === false || Boolean(r.body.error)).toBe(true);
   });
 });

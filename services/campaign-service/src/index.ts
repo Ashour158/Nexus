@@ -1,8 +1,9 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
-import { createService, enterTenantScope, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
+import { activeTenants } from '@nexus/service-utils/prisma-tenant';
+import { externalProvidersEnabled, rawClientOf, runInTenantScope, createService, enterTenantScope, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
-import { NexusConsumer, NexusProducer, TOPICS } from '@nexus/kafka';
+import { NexusConsumer, NexusProducer, startConsumerWithRetry, TOPICS } from '@nexus/kafka';
 import { getPrisma, getPingClient } from './prisma.js';
 import { tenantBound } from './consumers-tenant-bound.js';
 import { createCampaignsService } from './services/campaigns.service.js';
@@ -31,7 +32,6 @@ const prisma = getPrisma();
 // The client the request path uses: every query runs in a transaction that binds
 // app.current_tenant_id, so the policy on each tenant-scoped table admits the row.
 const producer = new NexusProducer('campaign-service');
-const consumer = new NexusConsumer('campaign-service-events');
 
 const campaigns = createCampaignsService(prisma, producer);
 const members = createMembersService(prisma, producer);
@@ -72,22 +72,57 @@ registerHealthRoutes(app, 'campaign-service', [() => checkDatabase(getPingClient
 app.setErrorHandler(globalErrorHandler);
 
 await producer.connect().catch(() => undefined);
-await consumer.subscribe([TOPICS.EMAILS, TOPICS.DEALS], true);
+const engagementConsumer = startConsumerWithRetry({
+  name: 'campaign-service-events',
+  log: app.log,
+  start: async () => {
+    const consumer = new NexusConsumer('campaign-service-events');
+    await consumer.subscribe([TOPICS.EMAILS, TOPICS.DEALS], true);
 
-consumer.on('campaign.delivery.recorded', tenantBound('campaign.delivery.recorded', event =>
-  engagement.handleReceipt(event as never)));
+    consumer.on('campaign.delivery.recorded', tenantBound('campaign.delivery.recorded', event =>
+      engagement.handleReceipt(event as never)));
 
-// Inbound email engagement → CampaignMember status + timestamps.
-for (const t of ['email.sent', 'email.opened', 'email.clicked'] as const) {
-  consumer.on(t, tenantBound(t, (event) => engagement.handleEmailEvent(t, event as any)));
+    // Inbound email engagement → CampaignMember status + timestamps.
+    for (const t of ['email.sent', 'email.opened', 'email.clicked'] as const) {
+      consumer.on(t, tenantBound(t, (event) => engagement.handleEmailEvent(t, event as any)));
+    }
+    // Deal attribution → mark member CONVERTED + stamp convertedDealId.
+    consumer.on('deal.won', tenantBound('deal.won', event => engagement.handleDealEvent('deal.won', event as never)));
+    await consumer.start();
+    return consumer;
+  },
+});
+
+// Timed delivery is opt-in, including after an operator reconnects providers.
+let scanning = false;
+async function launchDue() {
+  if (scanning) return;
+  scanning = true;
+  try {
+    const dueAt = new Date();
+    const tenants = await activeTenants(rawClientOf(prisma as object), 'Campaign');
+    for (const tenantId of tenants) {
+      await runInTenantScope({ tenantId }, async () => {
+        const pending = await prisma.campaign.findMany({
+          where: { tenantId, deletedAt: null, status: 'SCHEDULED', scheduledAt: { lte: dueAt } },
+          select: { id: true }, orderBy: { scheduledAt: 'asc' }, take: 100,
+        });
+        for (const { id } of pending) {
+          await campaigns.send(tenantId, id, dueAt).catch(err =>
+            app.log.error({ err, tenantId, id }, 'Scheduled campaign needs review'));
+        }
+      }).catch(err => app.log.error({ err, tenantId }, 'Campaign scan failed'));
+    }
+  } finally { scanning = false; }
 }
-// Deal attribution → mark member CONVERTED + stamp convertedDealId.
-consumer.on('deal.won', tenantBound('deal.won', event => engagement.handleDealEvent('deal.won', event as never)));
-await consumer.start();
+const launcher = externalProvidersEnabled() && process.env.NEXUS_SCHEDULED_CAMPAIGNS === 'true'
+  ? setInterval(() => void launchDue().catch(err => app.log.error({ err }, 'Campaign scheduler failed')), 60_000) : null;
+launcher?.unref();
 
 app.addHook('onClose', async () => {
+  if (launcher) clearInterval(launcher);
   try { await producer.disconnect(); } catch { /* ignore */ }
-  try { await consumer.disconnect(); } catch { /* ignore */ }
+  await (await engagementConsumer).stop();
 });
 
 await startService(app, port, async () => {

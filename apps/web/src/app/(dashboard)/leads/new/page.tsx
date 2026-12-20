@@ -8,7 +8,7 @@ import type { CreateLeadInput } from '@nexus/validation';
 import { useCreateLead } from '@/hooks/use-leads';
 import { useUsers } from '@/hooks/use-users';
 import { useAuthStore } from '@/stores/auth.store';
-import { notify } from '@/lib/toast';
+import { isAxiosError } from 'axios';
 import {
   CRMCard,
   CRMFieldGrid,
@@ -48,7 +48,6 @@ type LeadDraft = {
   website: string;
   annualRevenue: string;
   employeeCount: string;
-  score: string;
   tags: string;
   notes: string;
   gdprConsent: boolean;
@@ -89,10 +88,9 @@ const initialDraft: LeadDraft = {
   website: '',
   annualRevenue: '',
   employeeCount: '',
-  score: '50',
   tags: '',
   notes: '',
-  gdprConsent: true,
+  gdprConsent: false,
   doNotContact: false,
 };
 
@@ -101,6 +99,7 @@ export default function NewLeadPage() {
   const createLead = useCreateLead();
   const users = useUsers();
   const currentUserId = useAuthStore((s) => s.userId);
+  const [matches, setMatches] = useState<Array<{ id: string; firstName: string; lastName: string; matchReason: string }>>([]);
   const [draft, setDraft] = useState<LeadDraft>(initialDraft);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -119,6 +118,7 @@ export default function NewLeadPage() {
   }, [currentUserId, draft.ownerId]);
 
   function update<K extends keyof LeadDraft>(key: K, value: LeadDraft[K]) {
+    setMatches([]);
     setDraft((prev) => ({ ...prev, [key]: value }));
     setErrors((prev) => {
       const next = { ...prev };
@@ -161,7 +161,7 @@ export default function NewLeadPage() {
         .split(',')
         .map((tag) => tag.trim())
         .filter(Boolean),
-      customFields: draft.notes.trim() ? { notes: draft.notes.trim(), intakeScore: Number(draft.score || 0) } : { intakeScore: Number(draft.score || 0) },
+      customFields: draft.notes.trim() ? { notes: draft.notes.trim() } : {},
       gdprConsent: draft.gdprConsent,
       doNotContact: draft.doNotContact,
     };
@@ -171,9 +171,11 @@ export default function NewLeadPage() {
     event.preventDefault();
     if (!validate()) return;
     createLead.mutate(buildPayload(), {
-      onSuccess: () => {
-        notify.success('Lead created');
-        router.push('/leads');
+      onSuccess: (lead) => router.push('/leads/' + encodeURIComponent(lead.id)),
+      onError: (error) => {
+        if (!isAxiosError(error) || error.response?.status !== 409) return;
+        const conflicts = error.response.data?.error?.details?.duplicates;
+        if (Array.isArray(conflicts)) setMatches(conflicts.filter(row => typeof row?.id === 'string'));
       },
     });
   }
@@ -200,11 +202,22 @@ export default function NewLeadPage() {
             <CRMMetricCard icon={UserPlus} label="Record" value="Lead" note="creates coded CRM item" />
             <CRMMetricCard icon={ShieldCheck} label="Consent" value={draft.gdprConsent ? 'Yes' : 'No'} note="privacy captured" tone={draft.gdprConsent ? 'emerald' : 'amber'} />
             <CRMMetricCard icon={CheckCircle2} label="Owner" value={draft.ownerId ? 'Set' : 'Open'} note="routing ready" />
-            <CRMMetricCard icon={FileText} label="Score" value={draft.score || 0} note={`${draft.rating.toLowerCase()} rating`} />
+            <CRMMetricCard icon={FileText} label="Rating" value={draft.rating} note="Score calculated on save" />
           </CRMMetricGrid>
         }
       />
 
+      {matches.length > 0 && (
+        <section role="alert" className="rounded-lg border border-warning bg-warning-container p-4 text-sm">
+          <strong>Possible matches found. No new lead was created.</strong>
+          <p>Open an existing record or correct the details below.</p>
+          {matches.map(match => (
+            <Link key={match.id} className="mt-2 block underline" href={'/leads/' + encodeURIComponent(match.id)}>
+              {match.firstName} {match.lastName} · matched by {match.matchReason}
+            </Link>
+          ))}
+        </section>
+      )}
       <form onSubmit={onSubmit} className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_320px]">
         <div className="space-y-3">
           <CRMFormSection
@@ -241,7 +254,6 @@ export default function NewLeadPage() {
           >
             <CRMFieldGrid>
               <SelectField label="Owner" required value={draft.ownerId} error={errors.ownerId} options={ownerOptions} onChange={(value) => update('ownerId', value)} />
-              <TextField label="Score" type="number" value={draft.score} onChange={(value) => update('score', value)} />
               <TextField label="Tags" value={draft.tags} hint="Comma separated, for example enterprise, priority" onChange={(value) => update('tags', value)} />
               <div className="grid gap-3 rounded-lg border border-outline-variant bg-surface-container-low p-4">
                 <CheckboxField label="GDPR consent captured" checked={draft.gdprConsent} onChange={(value) => update('gdprConsent', value)} />
@@ -253,7 +265,7 @@ export default function NewLeadPage() {
         </div>
 
         <div className="space-y-3">
-          <CRMSidePanel title="Creation checklist" description="The same side-panel pattern should be reused for every record creation workflow.">
+          <CRMSidePanel title="Creation checklist" description="Confirm ownership and contact preferences before saving.">
             <div className="space-y-3 text-sm">
               <CheckItem done={Boolean(draft.firstName && draft.lastName)} label="Identity captured" />
               <CheckItem done={Boolean(draft.ownerId)} label="Owner assigned" />
@@ -262,14 +274,8 @@ export default function NewLeadPage() {
             </div>
           </CRMSidePanel>
 
-          <CRMCard title="Shared design system" description="This page now uses the reusable CRM UI layer.">
-            <ul className="space-y-3 text-sm text-on-surface-variant">
-              <li>Cards: `CRMCard`, `CRMFormSection`</li>
-              <li>Forms: field grids, consistent inputs, validation copy</li>
-              <li>Dashboards: `CRMPageHeader`, metrics</li>
-              <li>Side panels: `CRMSidePanel`</li>
-              <li>Badges, filters, and tables are available in the same layer</li>
-            </ul>
+          <CRMCard title="How scoring works">
+            <p className="text-sm text-on-surface-variant">Nexus calculates the initial score from contact details, role, company profile and size. Review the score on the saved lead.</p>
           </CRMCard>
 
           <div className="sticky bottom-4 rounded-xl border border-outline-variant bg-surface p-4 shadow-lg">

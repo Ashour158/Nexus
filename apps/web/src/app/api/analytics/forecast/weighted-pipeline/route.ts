@@ -14,19 +14,21 @@ function fwd(req: NextRequest): HeadersInit {
 export async function GET(req: NextRequest) {
   if (DEV_PREVIEW_ENABLED) {
     const state = getDevPreviewState();
-    const stages = state.pipelines.find((pipeline) => pipeline.isDefault)?.stages ?? [];
+    const stages = state.pipelines.flatMap((pipeline) => pipeline.stages ?? []);
     const probById = new Map(stages.map((stage) => [stage.id, stage.probability]));
-    const open = state.deals.filter((deal) => deal.status === 'OPEN');
+    const open = state.deals.filter((deal) => deal.status === 'OPEN' &&
+      deal.forecastCategory !== 'OMITTED' && deal.forecastCategory !== 'CLOSED');
 
     let total = 0;
     let weighted = 0;
     const byMonth = new Map<string, { weighted: number; total: number }>();
     for (const deal of open) {
       const amount = Number(deal.amount) || 0;
-      const prob = (probById.get(deal.stageId) ?? 0) / 100;
+      const prob = Math.min(100, Math.max(0, Number(probById.get(deal.stageId) ?? deal.probability) || 0)) / 100;
       total += amount;
       weighted += amount * prob;
-      const month = new Date(deal.updatedAt).toISOString().slice(0, 7);
+      const month = typeof deal.expectedCloseDate === 'string' && deal.expectedCloseDate
+        ? deal.expectedCloseDate.slice(0, 7) : 'Unscheduled';
       const bucket = byMonth.get(month) ?? { weighted: 0, total: 0 };
       bucket.total += amount;
       bucket.weighted += amount * prob;

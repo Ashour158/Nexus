@@ -82,7 +82,7 @@ await startService(app, port, async (a) => {
 
   // Start background jobs (non-blocking)
   try {
-    startSnapshotScheduler(prisma);
+    startSnapshotScheduler(scopedPrisma);
   } catch (err) {
     a.log.warn({ err }, 'Snapshot scheduler failed to start');
   }

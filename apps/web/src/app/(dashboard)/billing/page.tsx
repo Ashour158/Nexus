@@ -1,5 +1,7 @@
 'use client';
 
+import { ExportButton } from '@/components/export/ExportButton';
+
 import { useState, type JSX } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, CircleDollarSign, Repeat, TrendingUp } from 'lucide-react';
@@ -97,6 +99,7 @@ export default function BillingPage(): JSX.Element {
       <CRMPageHeader
         eyebrow="Billing"
         icon={Repeat}
+        actions={<ExportButton module="subscriptions" filters={{ status: statusFilter }} />}
         title="Subscriptions"
         description="Recurring revenue created when contracts activate — the engine behind scheduled invoices."
         metrics={

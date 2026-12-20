@@ -1,12 +1,11 @@
+import { serviceApiBase } from '@/lib/server/service-url';
 import { NextRequest, NextResponse } from 'next/server';
 import {
   DEV_PREVIEW_ENABLED,
   getDevPreviewState,
 } from '@/lib/server/dev-preview-data';
 
-const CRM_URL = process.env.CRM_SERVICE_URL
-  ? `${process.env.CRM_SERVICE_URL}/api/v1`
-  : process.env.NEXT_PUBLIC_CRM_URL ?? 'http://localhost:3001/api/v1';
+const DATA_URL = serviceApiBase(process.env.DATA_SERVICE_URL, 'http://localhost:3015');
 
 const LEAD_EXPORT_FIELDS = [
   'id',
@@ -27,7 +26,8 @@ const LEAD_EXPORT_FIELDS = [
 
 function csvCell(value: unknown) {
   if (value === null || value === undefined) return '';
-  const text = Array.isArray(value) ? value.join('|') : String(value);
+  const raw = Array.isArray(value) ? value.join('|') : String(value);
+  const text = /^\s*[=+@-]/.test(raw) ? "'" + raw : raw;
   return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
@@ -35,15 +35,16 @@ export async function GET(req: NextRequest) {
   if (!DEV_PREVIEW_ENABLED) {
     const auth = req.headers.get('authorization');
     if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const res = await fetch(`${CRM_URL}/leads/export?${req.nextUrl.searchParams.toString()}`, {
-      headers: {
-        Authorization: auth,
-        'x-tenant-id': req.headers.get('x-tenant-id') ?? 'default',
-      },
+    const res = await fetch(DATA_URL + '/export/leads', {
+      method: 'POST', redirect: 'error',
+      headers: { Authorization: auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filters: Object.fromEntries(req.nextUrl.searchParams), format: 'csv' }),
     });
-    return new NextResponse(await res.text(), {
+    if (!res.ok) return NextResponse.json({ error: 'Export unavailable' }, { status: res.status });
+    return new NextResponse(res.body, {
       status: res.status,
       headers: {
+        'Cache-Control': 'private, no-store',
         'Content-Type': res.headers.get('content-type') ?? 'text/csv; charset=utf-8',
         'Content-Disposition': 'attachment; filename="leads-export.csv"',
       },

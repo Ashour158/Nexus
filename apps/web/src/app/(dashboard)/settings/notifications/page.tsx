@@ -34,6 +34,7 @@ interface ReminderPolicy {
   repeatMinutes: number | null;
   quietHoursStart: string | null;
   quietHoursEnd: string | null;
+  quietTimeZone?: string;
   templateId: string | null;
   customSubject: string;
   customMessage: string;
@@ -451,10 +452,24 @@ export default function NotificationSettingsPage() {
                             className="rounded-lg border border-outline-variant bg-surface px-3 py-1.5 text-sm"
                           />
                         </label>
+                        <label className="flex flex-col gap-1">
+                          <span className="text-[11px] font-semibold uppercase text-on-surface-variant">
+                            Quiet hours time zone
+                          </span>
+                          <input
+                            value={policy.quietTimeZone ?? 'UTC'}
+                            placeholder="Africa/Cairo"
+                            onChange={e => setPolicies(prev => prev.map(p =>
+                              p.key === policy.key ? { ...p, quietTimeZone: e.target.value } : p
+                            ))}
+                            className="rounded-lg border border-outline-variant bg-surface px-3 py-1.5 text-sm"
+                          />
+                          <span className="text-xs text-on-surface-variant">Use a region and city such as Africa/Cairo. In-app reminders remain visible.</span>
+                        </label>
                         <div className="grid grid-cols-2 gap-2">
                           <label className="flex flex-col gap-1">
                             <span className="text-[11px] font-semibold uppercase text-on-surface-variant">
-                              Quiet Hours Start (UTC)
+                              Quiet hours start
                             </span>
                             <input
                               type="time"
@@ -471,7 +486,7 @@ export default function NotificationSettingsPage() {
                           </label>
                           <label className="flex flex-col gap-1">
                             <span className="text-[11px] font-semibold uppercase text-on-surface-variant">
-                              Quiet Hours End (UTC)
+                              Quiet hours end
                             </span>
                             <input
                               type="time"
@@ -512,6 +527,7 @@ export default function NotificationSettingsPage() {
                                 customMessage: policy.customMessage,
                                 quietHoursStart: policy.quietHoursStart,
                                 quietHoursEnd: policy.quietHoursEnd,
+                                quietTimeZone: policy.quietTimeZone?.trim() || 'UTC',
                               })
                             }
                             className="rounded-lg bg-primary px-4 py-1.5 text-xs font-semibold text-on-primary hover:opacity-90"

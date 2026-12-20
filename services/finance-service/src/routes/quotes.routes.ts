@@ -1,3 +1,4 @@
+import { visibleQuoteData } from '../services/quote-visibility.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -195,7 +196,7 @@ export async function registerQuotesRoutes(
           }
           const jwt = request.user as JwtPayload;
           const result = await commercial.listQuotes(engineContextFromJwt(request.id, jwt), parsed.data);
-          return reply.send({ success: true, data: result });
+          return reply.send({ success: true, data: visibleQuoteData(jwt, result) });
         }
       );
 
@@ -212,7 +213,7 @@ export async function registerQuotesRoutes(
           }
           const jwt = request.user as JwtPayload;
           const result = await commercial.listArchivedQuotes(engineContextFromJwt(request.id, jwt), parsed.data);
-          return reply.send({ success: true, data: result });
+          return reply.send({ success: true, data: visibleQuoteData(jwt, result) });
         }
       );
 
@@ -224,7 +225,7 @@ export async function registerQuotesRoutes(
           const { id } = QuoteIdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           const quote = await commercial.restoreQuote(engineContextFromJwt(request.id, jwt), id);
-          return reply.send({ success: true, data: quote });
+          return reply.send({ success: true, data: visibleQuoteData(jwt, quote) });
         }
       );
 
@@ -241,7 +242,7 @@ export async function registerQuotesRoutes(
           const data = await commercial.createQuote(engineContextFromJwt(request.id, jwt), parsed.data);
           return reply.code(201).send({
             success: true,
-            data,
+            data: visibleQuoteData(jwt, data),
           });
         }
       );
@@ -254,7 +255,7 @@ export async function registerQuotesRoutes(
           const { id } = QuoteIdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           const quote = await commercial.getQuote(engineContextFromJwt(request.id, jwt), id);
-          return reply.send({ success: true, data: quote });
+          return reply.send({ success: true, data: visibleQuoteData(jwt, quote) });
         }
       );
 
@@ -274,11 +275,11 @@ export async function registerQuotesRoutes(
             return reply.code(202).send({
               success: true,
               meta: { requiresApproval: true, approvalRequestId: result.approval.requestId },
-              data: result.approval,
+              data: visibleQuoteData(jwt, result.approval),
               message: result.message,
             });
           }
-          return reply.send({ success: true, data: result.quote });
+          return reply.send({ success: true, data: visibleQuoteData(jwt, result.quote) });
         }
       );
 
@@ -291,7 +292,7 @@ export async function registerQuotesRoutes(
           const jwt = request.user as JwtPayload;
           const meta = transitionMeta(request);
           const quote = await commercial.sendQuote(engineContextFromJwt(request.id, jwt, meta.correlationId), id, meta);
-          return reply.send({ success: true, data: quote });
+          return reply.send({ success: true, data: visibleQuoteData(jwt, quote) });
         }
       );
 
@@ -303,7 +304,7 @@ export async function registerQuotesRoutes(
           const { id } = QuoteIdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           const quote = await commercial.approveQuoteLevel(engineContextFromJwt(request.id, jwt), id);
-          return reply.send({ success: true, data: quote });
+          return reply.send({ success: true, data: visibleQuoteData(jwt, quote) });
         }
       );
 
@@ -316,7 +317,7 @@ export async function registerQuotesRoutes(
           const jwt = request.user as JwtPayload;
           const meta = transitionMeta(request);
           const quote = await commercial.acceptQuote(engineContextFromJwt(request.id, jwt, meta.correlationId), id, meta);
-          return reply.send({ success: true, data: quote });
+          return reply.send({ success: true, data: visibleQuoteData(jwt, quote) });
         }
       );
 
@@ -333,7 +334,7 @@ export async function registerQuotesRoutes(
           const jwt = request.user as JwtPayload;
           const meta = transitionMeta(request);
           const quote = await commercial.rejectQuote(engineContextFromJwt(request.id, jwt, meta.correlationId), id, parsed.data.reason, meta);
-          return reply.send({ success: true, data: quote });
+          return reply.send({ success: true, data: visibleQuoteData(jwt, quote) });
         }
       );
 
@@ -345,7 +346,7 @@ export async function registerQuotesRoutes(
           const { id } = QuoteIdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           const quote = await commercial.duplicateQuote(engineContextFromJwt(request.id, jwt), id);
-          return reply.code(201).send({ success: true, data: quote });
+          return reply.code(201).send({ success: true, data: visibleQuoteData(jwt, quote) });
         }
       );
 
@@ -362,7 +363,7 @@ export async function registerQuotesRoutes(
           const jwt = request.user as JwtPayload;
           const meta = transitionMeta(request);
           const quote = await commercial.voidQuote(engineContextFromJwt(request.id, jwt, meta.correlationId), id, parsed.data.reason, meta);
-          return reply.send({ success: true, data: quote });
+          return reply.send({ success: true, data: visibleQuoteData(jwt, quote) });
         }
       );
 
@@ -374,7 +375,7 @@ export async function registerQuotesRoutes(
           const { id } = QuoteIdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           const rows = await versioning.listVersions(engineContextFromJwt(request.id, jwt), id);
-          return reply.send({ success: true, data: rows });
+          return reply.send({ success: true, data: visibleQuoteData(jwt, rows) });
         }
       );
 
@@ -386,7 +387,7 @@ export async function registerQuotesRoutes(
           const body = SnapshotBodySchema.parse(request.body ?? {});
           const jwt = request.user as JwtPayload;
           const revision = await versioning.snapshotVersion(engineContextFromJwt(request.id, jwt), id, body.reason ?? 'manual.snapshot');
-          return reply.code(201).send({ success: true, data: revision });
+          return reply.code(201).send({ success: true, data: visibleQuoteData(jwt, revision) });
         }
       );
 
@@ -400,7 +401,7 @@ export async function registerQuotesRoutes(
           const { against } = DiffQuerySchema.parse(request.query);
           const jwt = request.user as JwtPayload;
           const diff = await versioning.diffVersions(engineContextFromJwt(request.id, jwt), id, v, against);
-          return reply.send({ success: true, data: diff });
+          return reply.send({ success: true, data: visibleQuoteData(jwt, diff) });
         }
       );
 
@@ -411,7 +412,7 @@ export async function registerQuotesRoutes(
           const { id, v } = VersionParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           const revision = await versioning.getVersion(engineContextFromJwt(request.id, jwt), id, v);
-          return reply.send({ success: true, data: revision });
+          return reply.send({ success: true, data: visibleQuoteData(jwt, revision) });
         }
       );
 
@@ -428,7 +429,7 @@ export async function registerQuotesRoutes(
           return reply.code(code).send({
             success: true,
             meta: { requiresApproval: result.requiresApproval },
-            data: result,
+            data: visibleQuoteData(jwt, result),
           });
         }
       );
@@ -442,7 +443,7 @@ export async function registerQuotesRoutes(
           const q = PaginationSchema.parse(request.query);
           const jwt = request.user as JwtPayload;
           const result = await commercial.listDealQuotes(engineContextFromJwt(request.id, jwt), dealId, q);
-          return reply.send({ success: true, data: result });
+          return reply.send({ success: true, data: visibleQuoteData(jwt, result) });
         }
       );
     },

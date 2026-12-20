@@ -39,8 +39,9 @@ export async function registerAuditRoutes(app: FastifyInstance, prisma: DataPris
     return reply.send({ success: true, data });
   });
 
-  app.post('/api/v1/audit', { preHandler: requirePermission(PERMISSIONS.DATA.READ) }, async (request, reply) => {
+  app.post('/api/v1/audit', { preHandler: requirePermission(PERMISSIONS.DATA.UPDATE) }, async (request, reply) => {
     const body = CreateAuditSchema.parse(request.body);
+    if (body.module === 'data-exchange') return reply.code(403).send({ error: 'Reserved audit module.' });
     const user = (request as any).user as { tenantId: string; sub?: string; userId?: string };
     const changedBy = user.userId ?? user.sub ?? 'unknown';
     const data = await service.log(

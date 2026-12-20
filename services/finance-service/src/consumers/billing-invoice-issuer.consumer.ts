@@ -1,3 +1,4 @@
+import { checkDocumentCurrency } from '../lib/settlement-engine.js';
 /**
  * billing's invoice.created -> the AR invoice finance issues for that billing period.
  *
@@ -163,6 +164,7 @@ export async function handleBillingInvoiceCreated(
   }
 
   const currency = String(subscription.currency);
+  checkDocumentCurrency(currency);
   if (event.currency && event.currency.toUpperCase() !== currency.toUpperCase()) {
     log.error({ reason: 'currency_mismatch', tenantId, billingInvoiceId, eventCurrency: event.currency, currency }, 'REFUSED, no retry: billing and finance disagree on currency; not issuing');
     return 'skipped-currency-mismatch';
@@ -232,6 +234,7 @@ export async function handleBillingInvoiceCreated(
   try {
     await (prisma as any).$transaction(async (tx: any) => {
       const invoiceNumber = await generateInvoiceNumber(tx, tenantId);
+      const issuedAt = new Date();
       const created = await tx.invoice.create({
         data: {
           tenantId,
@@ -239,7 +242,7 @@ export async function handleBillingInvoiceCreated(
           subscriptionId: subscription.id,
           externalInvoiceId: billingInvoiceId,
           invoiceNumber,
-          status: 'SENT',
+          status: 'SENT', issuedAt, sentAt: issuedAt,
           currency,
           subtotal: computation.subtotal.toFixed(2),
           taxAmount: computation.taxTotal.toFixed(2),

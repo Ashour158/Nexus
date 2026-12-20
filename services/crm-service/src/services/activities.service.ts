@@ -252,7 +252,7 @@ export function createActivitiesService(
       id: string,
       data: UpdateActivityInput
     ): Promise<Activity> {
-      await loadOrThrow(tenantId, id);
+      const existing = await loadOrThrow(tenantId, id);
 
       if (data.dealId) await assertDealExists(tenantId, data.dealId);
       if (data.contactId) await assertContactExists(tenantId, data.contactId);
@@ -263,7 +263,12 @@ export function createActivitiesService(
       if (data.type !== undefined) updateData.type = data.type;
       if (data.subject !== undefined) updateData.subject = data.subject;
       if (data.description !== undefined) updateData.description = data.description;
-      if (data.status !== undefined) updateData.status = data.status;
+      if (data.status !== undefined) {
+        updateData.status = data.status;
+        if (data.status !== existing.status) {
+          updateData.completedAt = data.status === 'COMPLETED' ? new Date() : null;
+        }
+      }
       if (data.priority !== undefined) updateData.priority = data.priority;
       if (data.dueDate !== undefined)
         updateData.dueDate = data.dueDate === null ? null : new Date(data.dueDate);
@@ -345,7 +350,8 @@ export function createActivitiesService(
         );
       }
 
-      const patch = { status: 'COMPLETED' as const, outcome, endDate: existing.endDate ?? new Date() };
+      const completedAt = new Date();
+      const patch = { status: 'COMPLETED' as const, outcome, completedAt, endDate: existing.endDate ?? completedAt };
       let updated: Activity;
       if (followUp) {
         // A follow-up and its source task must advance together. Check the
@@ -381,7 +387,10 @@ export function createActivitiesService(
           },
         }).catch(() => undefined);
       } else {
-        updated = await prisma.activity.update({ where: { id }, data: patch });
+        updated = await prisma.activity.update({
+          where: { id, tenantId, status: existing.status, updatedAt: existing.updatedAt, deletedAt: null },
+          data: patch,
+        });
       }
 
       await producer

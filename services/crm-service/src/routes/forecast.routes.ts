@@ -4,10 +4,13 @@ import type { FastifyInstance } from 'fastify';
 import type { CrmPrisma } from '../prisma.js';
 import { ratesService } from '../lib/currency.js';
 import {
-  type ForecastDeal,
+  forecastOpenWhere,
+  forecastMoney,
+  isForecastEligible,
   emptyBuckets,
   addAmounts,
   foldDeal,
+  effectiveProbability,
   finalizeRep,
   fetchOrgChart,
   type OrgNode,
@@ -47,32 +50,14 @@ async function forecastCurrency(tenantId: string) {
 
 function getPeriodDates(period: string): { start: Date; end: Date } {
   const now = new Date();
-  const start = new Date(now);
-  const end = new Date(now);
-
-  if (period === 'this_month') {
-    start.setDate(1);
-    start.setHours(0, 0, 0, 0);
-    end.setMonth(end.getMonth() + 1, 0);
-    end.setHours(23, 59, 59, 999);
-  } else if (period === 'this_quarter') {
-    const q = Math.floor(now.getMonth() / 3);
-    start.setMonth(q * 3, 1);
-    start.setHours(0, 0, 0, 0);
-    end.setMonth(q * 3 + 3, 0);
-    end.setHours(23, 59, 59, 999);
-  } else if (period === 'next_quarter') {
-    const q = Math.floor(now.getMonth() / 3) + 1;
-    start.setMonth(q * 3, 1);
-    start.setHours(0, 0, 0, 0);
-    end.setMonth(q * 3 + 3, 0);
-    end.setHours(23, 59, 59, 999);
-  } else {
-    start.setMonth(0, 1);
-    start.setHours(0, 0, 0, 0);
-    end.setMonth(11, 31);
-    end.setHours(23, 59, 59, 999);
-  }
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth();
+  const quarter = Math.floor(month / 3) + (period === 'next_quarter' ? 1 : 0);
+  const isQuarter = period === 'this_quarter' || period === 'next_quarter';
+  const startMonth = period === 'this_month' ? month : isQuarter ? quarter * 3 : 0;
+  const months = period === 'this_month' ? 1 : isQuarter ? 3 : 12;
+  const start = new Date(Date.UTC(year, startMonth, 1));
+  const end = new Date(Date.UTC(year, startMonth + months, 1) - 1);
   return { start, end };
 }
 
@@ -106,15 +91,15 @@ async function computeRepRows(
   end: Date,
   owners?: string[]
 ) {
-  // Open (+DORMANT) pipeline bucketed on EXPECTED close date (never last-activity),
+  // Open pipeline bucketed on EXPECTED close date (never last-activity),
   // PLUS closed-won realized in the window (on ACTUAL close date) for attainment.
   const [openDeals, wonDeals] = await Promise.all([
     prisma.deal.findMany({
-      where: { tenantId, ...(owners && { ownerId: { in: owners } }), status: { in: ['OPEN', 'DORMANT'] }, expectedCloseDate: { gte: start, lte: end } },
+      where: { tenantId, ...(owners && { ownerId: { in: owners } }), ...forecastOpenWhere(true), expectedCloseDate: { gte: start, lte: end } },
       include: { stage: true },
     }),
     prisma.deal.findMany({
-      where: { tenantId, ...(owners && { ownerId: { in: owners } }), status: 'WON', actualCloseDate: { gte: start, lte: end } },
+      where: { tenantId, ...(owners && { ownerId: { in: owners } }), status: 'WON', deletedAt: null, actualCloseDate: { gte: start, lte: end } },
       include: { stage: true },
     }),
   ]);
@@ -131,14 +116,14 @@ async function computeRepRows(
   const bucketsByOwner = new Map<string, ReturnType<typeof emptyBuckets>>();
   for (const deal of deals) {
     const b = bucketsByOwner.get(deal.ownerId) ?? emptyBuckets();
-    foldDeal(b, deal as unknown as ForecastDeal, baseAmountByDeal.get(deal.id) ?? 0);
+    foldDeal(b, deal, baseAmountByDeal.get(deal.id) ?? 0);
     bucketsByOwner.set(deal.ownerId, b);
   }
 
   const ownerIds = [...bucketsByOwner.keys()];
   const profiles = ownerIds.length
     ? await prisma.user.findMany({
-        where: { id: { in: ownerIds } },
+        where: { tenantId, id: { in: ownerIds } },
         select: { id: true, firstName: true, lastName: true },
       })
     : [];
@@ -153,7 +138,7 @@ async function computeRepRows(
     return finalizeRep(ownerId, ownerName, bucketsByOwner.get(ownerId)!);
   });
   rows.sort((a, b) => a.ownerName.localeCompare(b.ownerName));
-  return { rows, ...fx.info, rowsById: new Map(rows.map((r) => [r.ownerId, r])) };
+  return { rows, bucketsByOwner, ...fx.info, rowsById: new Map(rows.map((r) => [r.ownerId, r])) };
 }
 
 export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPrisma): Promise<void> {
@@ -188,7 +173,13 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
       const own = emptyBuckets();
 
       const openDeals = await prisma.deal.findMany({
-        where: { tenantId, ...(owners && { ownerId: { in: owners } }), status: { in: ['OPEN', 'DORMANT'] }, expectedCloseDate: { gte: start, lte: end } },
+        where: {
+          tenantId, ...(owners && { ownerId: { in: owners } }),
+          OR: [
+            { ...forecastOpenWhere(true), expectedCloseDate: { gte: start, lte: end } },
+            { ...forecastOpenWhere(), expectedCloseDate: null },
+          ],
+        },
         include: { stage: true },
       });
       const baseAmountByDeal = new Map<string, number>();
@@ -200,49 +191,49 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
 
       // Category buckets (commit ⊆ best_case ⊆ pipeline) + weighted/AI over open.
       const agg = emptyBuckets();
-      const stageMap = new Map<string, { stageName: string; probability: number | null; totalAmount: number; dealCount: number }>();
+      const unscheduled = emptyBuckets();
+      const stageMap = new Map<string, { stageName: string; probability: number; buckets: ReturnType<typeof emptyBuckets> }>();
       for (const deal of openDeals) {
         const amt = baseAmountByDeal.get(deal.id) ?? 0;
-        foldDeal(agg, deal as unknown as ForecastDeal, amt);
-        if (deal.ownerId === ownerId) foldDeal(own, deal as unknown as ForecastDeal, amt);
-        const stageId = deal.stageId || 'unknown';
-        const stageName = deal.stage?.name || 'Unknown';
-        // No invented default: probability is null when neither stage nor deal
-        // carries one, and null stages are excluded from the weighted total.
-        const probability = deal.stage?.probability ?? deal.probability ?? null;
-        const entry = stageMap.get(stageId) ?? { stageName, probability, totalAmount: 0, dealCount: 0 };
-        entry.totalAmount = addAmounts(entry.totalAmount, amt);
-        entry.dealCount += 1;
-        stageMap.set(stageId, entry);
+        if (deal.expectedCloseDate === null) {
+          foldDeal(unscheduled, deal, amt);
+          continue;
+        }
+        foldDeal(agg, deal, amt);
+        if (deal.ownerId === ownerId) foldDeal(own, deal, amt);
+        if (!isForecastEligible(deal)) continue;
+        const entry = stageMap.get(deal.stageId) ?? {
+          stageName: deal.stage?.name || 'Unknown', probability: effectiveProbability(deal), buckets: emptyBuckets(),
+        };
+        foldDeal(entry.buckets, deal, amt);
+        stageMap.set(deal.stageId, entry);
       }
 
       const stages = Array.from(stageMap.entries())
-        .map(([stageId, s]) => ({
-          stageId,
-          stageName: s.stageName,
-          // Numeric for the UI; 0 means "no probability configured" (honest —
-          // NOT an invented default), so the stage simply carries no weight.
-          probability: s.probability ?? 0,
-          dealCount: s.dealCount,
-          totalAmount: s.totalAmount,
-          weightedAmount: s.probability == null ? 0 : Math.round(s.totalAmount * (s.probability / 100)),
+        .map(([stageId, { stageName, probability, buckets }]) => ({
+          stageId, stageName, probability,
+          dealCount: buckets.openDealCount,
+          totalAmount: addAmounts(buckets.commit, buckets.bestCase, buckets.pipeline),
+          weightedAmount: forecastMoney(buckets.weighted),
         }))
-        .sort((a, b) => (a.probability ?? 0) - (b.probability ?? 0));
+        .sort((a, b) => a.probability - b.probability);
 
       const closedDeals = await prisma.deal.findMany({
-        where: { tenantId, ...(owners && { ownerId: { in: owners } }), status: 'WON', actualCloseDate: { gte: start, lte: end } },
-        select: { amount: true, currency: true },
+        where: { tenantId, ...(owners && { ownerId: { in: owners } }), status: 'WON', deletedAt: null, actualCloseDate: { gte: start, lte: end } },
+        select: { ownerId: true, amount: true, currency: true },
       });
       const closedBaseAmounts = await Promise.all(
         closedDeals.map((d) => fx.convert(d.amount, d.currency))
       );
+      own.closed = closedBaseAmounts.reduce((sum, amt, i) =>
+        closedDeals[i].ownerId === ownerId ? addAmounts(sum, amt) : sum, 0);
       const closed = closedBaseAmounts.reduce((s, a) => addAmounts(s, a), 0);
 
       const committed = agg.commit;
       const bestCase = addAmounts(agg.commit, agg.bestCase);
       const pipeline = addAmounts(agg.commit, agg.bestCase, agg.pipeline);
-      const weighted = Math.round(agg.weighted);
-      const aiWeighted = Math.round(agg.aiWeighted);
+      const weighted = forecastMoney(agg.weighted);
+      const aiWeighted = forecastMoney(agg.aiWeighted);
 
       return reply.send({
         success: true,
@@ -255,6 +246,11 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
           committed,
           bestCase,
           omitted: agg.omitted,
+          unscheduled: {
+            openDealCount: unscheduled.openDealCount,
+            pipeline: addAmounts(unscheduled.commit, unscheduled.bestCase, unscheduled.pipeline),
+            weighted: forecastMoney(unscheduled.weighted),
+          },
           closed,
           openDealCount: agg.openDealCount,
           aiScoredCount: agg.aiScoredCount,
@@ -273,7 +269,7 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
       if (!tenantId) return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
       const { periodKey = 'this_quarter' } = req.query as { periodKey?: string };
       const { start, end } = resolveForecastWindow(periodKey);
-      const { rowsById } = await computeRepRows(prisma, tenantId, start, end, owners);
+      const { rowsById, bucketsByOwner } = await computeRepRows(prisma, tenantId, start, end, owners);
 
       const roots = await fetchOrgChart(req.headers.authorization, tenantId);
 
@@ -321,6 +317,7 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
         rolledUp: { commit: number; bestCase: number; pipeline: number; weighted: number; aiWeighted: number; closed: number; repCount: number };
         directReports: Node[];
       }
+      // Sum unrounded weighted values through the whole tree before formatting each node.
       const seen = new Set<string>();
       const build = (id: string): Node => {
         seen.add(id);
@@ -335,19 +332,26 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
           closed: rep?.closed ?? 0,
         };
         const children = (childrenOf.get(id) ?? []).filter((c) => !seen.has(c)).map(build);
-        const rolledUp = { ...own, repCount: rep ? 1 : 0 };
+        const raw = bucketsByOwner.get(id);
+        const rolledUp = { ...own, weighted: raw?.weighted ?? 0, aiWeighted: raw?.aiWeighted ?? 0, repCount: rep ? 1 : 0 };
         for (const c of children) {
-          rolledUp.commit += c.rolledUp.commit;
-          rolledUp.bestCase += c.rolledUp.bestCase;
-          rolledUp.pipeline += c.rolledUp.pipeline;
-          rolledUp.weighted += c.rolledUp.weighted;
-          rolledUp.aiWeighted += c.rolledUp.aiWeighted;
-          rolledUp.closed += c.rolledUp.closed;
+          rolledUp.commit = addAmounts(rolledUp.commit, c.rolledUp.commit);
+          rolledUp.bestCase = addAmounts(rolledUp.bestCase, c.rolledUp.bestCase);
+          rolledUp.pipeline = addAmounts(rolledUp.pipeline, c.rolledUp.pipeline);
+          rolledUp.weighted = addAmounts(rolledUp.weighted, c.rolledUp.weighted);
+          rolledUp.aiWeighted = addAmounts(rolledUp.aiWeighted, c.rolledUp.aiWeighted);
+          rolledUp.closed = addAmounts(rolledUp.closed, c.rolledUp.closed);
           rolledUp.repCount += c.rolledUp.repCount;
         }
         return { userId: id, name: m.name, jobTitle: m.jobTitle, own, rolledUp, directReports: children };
       };
       const tree = rootIds.filter((id) => !seen.has(id)).map(build);
+      const roundNode = (node: Node) => {
+        node.rolledUp.weighted = forecastMoney(node.rolledUp.weighted);
+        node.rolledUp.aiWeighted = forecastMoney(node.rolledUp.aiWeighted);
+        node.directReports.forEach(roundNode);
+      };
+      tree.forEach(roundNode);
 
       return reply.send({
         success: true,
@@ -369,7 +373,7 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
       const { start, end } = resolveForecastWindow(periodKey);
 
       const openDeals = await prisma.deal.findMany({
-        where: { tenantId, ...(owners && { ownerId: { in: owners } }), status: { in: ['OPEN', 'DORMANT'] }, expectedCloseDate: { gte: start, lte: end } },
+        where: { tenantId, ...(owners && { ownerId: { in: owners } }), ...forecastOpenWhere(), expectedCloseDate: { gte: start, lte: end } },
         include: { stage: true },
       });
       const fx = await forecastCurrency(tenantId);
@@ -388,7 +392,8 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
       const appliedSlip = new Set<string>();
       for (const deal of openDeals) {
         const amt = baseAmountByDeal.get(deal.id) ?? 0;
-        const d = deal as unknown as ForecastDeal;
+        if (!isForecastEligible(deal)) continue;
+        const d = deal;
         foldDeal(base, d, amt);
         if (slipSet.has(deal.id)) {
           appliedSlip.add(deal.id); // slipped out of the period entirely
@@ -404,10 +409,10 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
 
       const view = (b: ReturnType<typeof emptyBuckets>) => ({
         commit: b.commit,
-        bestCase: b.commit + b.bestCase,
-        pipeline: b.commit + b.bestCase + b.pipeline,
-        weighted: Math.round(b.weighted),
-        aiWeighted: Math.round(b.aiWeighted),
+        bestCase: addAmounts(b.commit, b.bestCase),
+        pipeline: addAmounts(b.commit, b.bestCase, b.pipeline),
+        weighted: forecastMoney(b.weighted),
+        aiWeighted: forecastMoney(b.aiWeighted),
         closed: b.closed,
       });
       const baseView = view(base);
@@ -420,10 +425,10 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
           base: baseView,
           scenario: scenarioView,
           delta: {
-            commit: scenarioView.commit - baseView.commit,
-            weighted: scenarioView.weighted - baseView.weighted,
-            aiWeighted: scenarioView.aiWeighted - baseView.aiWeighted,
-            closed: scenarioView.closed - baseView.closed,
+            commit: addAmounts(scenarioView.commit, -baseView.commit),
+            weighted: addAmounts(scenarioView.weighted, -baseView.weighted),
+            aiWeighted: addAmounts(scenarioView.aiWeighted, -baseView.aiWeighted),
+            closed: addAmounts(scenarioView.closed, -baseView.closed),
           },
         },
       });

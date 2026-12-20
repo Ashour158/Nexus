@@ -358,9 +358,14 @@ describe('CPQ transition route', () => {
     });
 
     expect(res.statusCode).toBe(422);
-    expect(prisma.cpqTransitionLedger.update).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ status: 'FAILED' }),
+    expect(prisma.cpqTransitionLedger.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        tenantId: 'ten_test', entity: 'quote', entityId: 'quote_1', action: 'CONVERT_TO_ORDER',
+        idempotencyKey: 'idem_failed', status: 'FAILED', error: expect.objectContaining({ message: expect.stringMatching(/accepted/) }),
+      }),
     }));
+    expect(prisma.quote.update).not.toHaveBeenCalled();
+    expect(prisma.outboxMessage.create).not.toHaveBeenCalled();
   });
 
   it('rejects stale quote to order transitions', async () => {
@@ -464,11 +469,13 @@ describe('Seller handoff', () => {
     const db = createMockPrisma({
       quote: { findFirst: () => quote, findFirstOrThrow: () => quote },
       quoteRevision: { findFirst: () => ({ version: quote.version, status }) },
+      salesOrder: { findFirst: () => null },
       quoteESignEnvelope: { findFirst: () => pending ? { id: 'pending' } : null },
     });
     const app = createTestApp(db);
     await registerQuoteDocumentRoutes(app, db as never, makeProducer() as never);
     const res = await app.inject({ method: 'GET', url: '/api/v1/quotes/quote_1/actions' });
+    expect(res.statusCode).toBe(200);
     expect(res.json().data?.allowed).toEqual(expected);
     await app.close();
   });

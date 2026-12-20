@@ -121,6 +121,7 @@ describe('money ledger regression protection', () => {
       $executeRaw: vi.fn(async () => 1),
       paymentSchedule: { findFirst: vi.fn(async () => null) },
       accountCreditProfile: { findFirst: vi.fn(async () => null) },
+      salesOrder: { findFirst: vi.fn(async () => order()) },
       invoice: { create, findFirst: vi.fn(async () => null) },
     };
     const prisma = {
@@ -168,6 +169,7 @@ describe('money ledger regression protection', () => {
       $executeRaw: vi.fn(async () => 1),
       paymentSchedule: { findFirst: vi.fn(async () => null) },
       accountCreditProfile: { findFirst: vi.fn(async () => null) },
+      salesOrder: { findFirst: vi.fn(async () => order()) },
       invoice: { create, findFirst: vi.fn(async () => null) },
     };
     const prisma = {
@@ -249,6 +251,7 @@ describe('money ledger regression protection', () => {
       $executeRaw: vi.fn(async () => 1),
       paymentSchedule: { findFirst: vi.fn(async () => null) },
       accountCreditProfile: { findFirst: vi.fn(async () => null) },
+      salesOrder: { findFirst: vi.fn(async () => order()) },
       invoice: { create, findFirst: vi.fn(async () => null) },
     };
     const prisma = {

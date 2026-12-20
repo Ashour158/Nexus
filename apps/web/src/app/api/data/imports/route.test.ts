@@ -14,6 +14,20 @@ function upload(entity: string, mapping: unknown) {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('Data import proxy', () => {
+  it.each(['tasks', 'activities'])('routes %s through authenticated CRM import jobs', async module => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({ data: { id: 'job' } }, { status: 202 }));
+    vi.stubGlobal('fetch', fetch);
+    const form = new FormData();
+    form.append('entityType', module);
+    form.append('mapping', JSON.stringify({ Company: 'accountId', Title: 'subject', ...(module === 'activities' ? { Type: 'type' } : {}) }));
+    form.append('file', new Blob(['Company,Title,Type\ncompany,Review,TASK']), 'work.csv');
+    const response = await POST(new NextRequest('http://local.test/api/data/imports', {
+      method: 'POST', body: form, headers: { authorization: 'Bearer rep' },
+    }));
+    expect(response.status).toBe(202);
+    expect(fetch.mock.calls[0][0]).toContain('/import/crm/' + module);
+    expect(fetch.mock.calls[0][1].headers.authorization).toBe('Bearer rep');
+  });
   it('uses the selected module and preserves the CSV column map', async () => {
     const fetch = vi.fn().mockResolvedValue(Response.json({ data: { id: 'job' } }, { status: 202 }));
     vi.stubGlobal('fetch', fetch);

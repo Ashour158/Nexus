@@ -96,8 +96,8 @@ function ConnectorCard({
           </div>
         </div>
         <StatusBadge
-          status={STATUS_LABEL[connector.status]}
-          variant={STATUS_VARIANT[connector.status]}
+          status={isPlanned || connector.providersEnabled ? STATUS_LABEL[connector.status] : 'Disabled'}
+          variant={connector.providersEnabled ? STATUS_VARIANT[connector.status] : 'neutral'}
         />
       </div>
 
@@ -127,6 +127,8 @@ function ConnectorCard({
             // should work and is broken", which is the impression a dead
             // affordance always leaves.
             <StatusBadge status="On the roadmap" variant="neutral" />
+          ) : !connector.providersEnabled ? (
+            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>View only</span>
           ) : connector.connected ? (
             <div className="flex items-center gap-2">
               {managePath ? (
@@ -191,6 +193,7 @@ export default function IntegrationsHubPage() {
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const canManage = hasPermission('integrations:manage');
 
+  const enabled = catalog.data?.[0]?.providersEnabled === true;
   const connectors = useMemo(() => catalog.data ?? [], [catalog.data]);
   const categories = useMemo(
     () => Array.from(new Set(connectors.map((c) => c.category))),
@@ -208,10 +211,12 @@ export default function IntegrationsHubPage() {
             Integration Hub
           </h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
-            Connect NEXUS to the tools your team already uses.
+            {enabled ? 'Manage connections and review sync settings.'
+              : catalog.data?.length ? 'External connections are disabled for this deployment. You can still review the connector catalog.'
+              : 'Review supported connectors and configuration options.'}
           </p>
         </div>
-        <div className="flex gap-2">
+        {enabled && <div className="flex gap-2">
           <Link href="/integrations">
             <Button variant="secondary" size="sm">
               <Plug className="h-4 w-4" />
@@ -225,7 +230,7 @@ export default function IntegrationsHubPage() {
               <ArrowRight className="h-3.5 w-3.5" />
             </Button>
           </Link>
-        </div>
+        </div>}
       </div>
 
       {catalog.isLoading ? (

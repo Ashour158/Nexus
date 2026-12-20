@@ -1,3 +1,4 @@
+import { checkDocumentCurrency } from '../lib/settlement-engine.js';
 /**
  * payment.received -> a Payment in finance, attached to the invoice it paid.
  *
@@ -124,6 +125,10 @@ export async function handlePaymentReceived(
     if (current?.invoiceId) return 'duplicate';
     if (current && (!current.amount.eq(amount.toString()) || current.currency !== locked.currency)) {
       throw new BusinessRuleError('Payment differs from the unapplied receipt');
+    }
+    checkDocumentCurrency(locked.currency);
+    if (!['SENT', 'OVERDUE', 'PARTIAL', 'UNCOLLECTIBLE'].includes(locked.status)) {
+      throw new BusinessRuleError('Payment requires an issued invoice with an open balance.');
     }
     const totals = balances(locked);
     if ((event.currency && event.currency !== locked.currency) || amount.gt(totals.outstandingAmount)) {

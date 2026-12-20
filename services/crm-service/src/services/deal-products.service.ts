@@ -83,7 +83,7 @@ export function createDealProductsService(prisma: CrmPrisma, producer: NexusProd
     const total = agg._sum.lineTotal ?? new Prisma.Decimal(0);
     await tx.deal.update({
       where: { id: dealId },
-      data: { amount: total },
+      data: { amount: total, version: { increment: 1 } },
     });
   }
 
@@ -102,6 +102,10 @@ export function createDealProductsService(prisma: CrmPrisma, producer: NexusProd
         status: deal.status,
         amount: Number(deal.amount.toFixed(2)),
         currency: deal.currency,
+        dealVersion: deal.version,
+        expectedCloseDate: deal.expectedCloseDate?.toISOString() ?? null,
+        forecastCategory: deal.forecastCategory,
+        probability: deal.probability,
         changedFields: ['amount'],
       },
     });

@@ -16,7 +16,7 @@ export class DealsSummaryProjection extends ReadModelProjection {
       case 'deal.won':
       case 'deal.lost': {
         const amount = Number(p.amount ?? 0);
-        const probability = Number(p.probability ?? 0);
+        const probability = Number(p.stageProbability ?? p.probability ?? 0);
         // base_amount / base_currency are stamped onto the payload by the consumer
         // (converted to the tenant base currency). Fall back to raw amount 1:1.
         const baseAmount = Number(p.base_amount ?? amount);
@@ -26,7 +26,7 @@ export class DealsSummaryProjection extends ReadModelProjection {
           values: [{
             tenant_id: event.tenantId,
             pipeline_id: String(p.pipelineId ?? ''),
-            stage_id: String(p.stageId ?? ''),
+            stage_id: String(p.stageId ?? p.newStageId ?? ''),
             owner_id: String(p.ownerId ?? ''),
             territory: String(p.territory ?? ''),
             total_amount: amount,

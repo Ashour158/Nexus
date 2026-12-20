@@ -2,16 +2,15 @@
  * End-to-end: a report returns real rows for a seeded tenant with no user JWT.
  *
  * The reporting engine runs against real crm-service and analytics-service
- * routes in this process. Only the databases are doubled: an in-memory Prisma
- * for CRM and a fake ClickHouse client for analytics, which is the provider
- * boundary analytics-service already talks to.
+ * routes in this process with an in-memory CRM database, fake ClickHouse
+ * client and fixed tenant FX snapshot. No finance provider is contacted.
  *
  * Before the fix, both paths sent `Authorization: Bearer ${INTERNAL_SERVICE_TOKEN}`
  * to end-user routes. That token is a shared secret, not a JWT, so the requests
  * were 401'd, the 401 was swallowed, and every analytics-backed report or
  * scheduled report for a non-deals dataset came back empty and healthy.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { registerInternalReportingRoutes } from '../../crm-service/src/routes/internal-reporting.routes';
 import { registerInternalAnalyticsRoutes } from '../../analytics-service/src/routes/internal.routes';
@@ -19,6 +18,10 @@ import { executeReport, type ReportQuery } from '../src/lib/report-engine';
 import { executeReport as executeBuilderReport } from '../src/services/executor.service';
 import { analyticsClient } from '../src/lib/analytics-client';
 import { memoryPrisma } from './helpers/memory-prisma';
+
+vi.mock('../../analytics-service/src/services/rates.service.js', () => ({
+  ratesService: { snapshot: async () => ({ baseCurrency: 'USD', fetchedAt: 0, toBase: {} }) },
+}));
 
 const SERVICE_TOKEN = 'test-mesh-token';
 const TENANT = 'tenant-report-test';
@@ -72,10 +75,16 @@ describe('reporting internal paths end to end', () => {
     const fakeClickhouse = {
       async query(args: { query: string; query_params?: Record<string, unknown> }) {
         clickhouseQueries.push({ query: args.query, params: args.query_params ?? {} });
-        if (args.query.includes('sumIf')) {
-          return { json: async () => [{ totalRevenue: '9000', wonDeals: '3', lostDeals: '1' }] };
+        // Dispatch on the result columns, not shared fields in the nested
+        // deal projection. Pipeline, revenue and forecast all read pipeline_id.
+        if (args.query.includes('AS totalDeals')) {
+          return {
+            json: async () => [
+              { totalDeals: '4', totalValue: '12000', avgDealSize: '3000', avgDaysInPipeline: '7' },
+            ],
+          };
         }
-        if (args.query.includes('GROUP BY owner_id')) {
+        if (args.query.includes('AS ownerId')) {
           return {
             json: async () => [
               { ownerId: 'user_1', totalRevenue: '6000', wonDeals: '2', lostDeals: '0' },
@@ -83,18 +92,21 @@ describe('reporting internal paths end to end', () => {
             ],
           };
         }
-        if (args.query.includes('forecast') || args.query.includes('pipeline_id')) {
+        if (args.query.includes('AS totalRevenue')) {
+          return { json: async () => [{ totalRevenue: '9000', wonDeals: '3', lostDeals: '1' }] };
+        }
+        if (args.query.includes('AS won,')) {
+          return { json: async () => [{ won: '2', total: '5' }] };
+        }
+        if (args.query.includes('AS converted')) {
           return {
             json: async () => [
-              { weightedPipeline: '50000', totalPipeline: '90000', winRatePct: '40', month: '2026-01' },
+              { deal_id: 'a', converted: '50000', probability: 80, expected_close_date: '2026-01-12' },
+              { deal_id: 'b', converted: '40000', probability: 25, expected_close_date: '2026-01-21' },
             ],
           };
         }
-        return {
-          json: async () => [
-            { totalDeals: '4', totalValue: '12000', avgDealSize: '3000', avgDaysInPipeline: '7' },
-          ],
-        };
+        throw new Error('Unexpected analytics query in reporting end-to-end test');
       },
     };
 
@@ -259,13 +271,18 @@ describe('reporting internal paths end to end', () => {
     expect(pipeline).toMatchObject({ totalDeals: 4, totalValue: 12000 });
 
     const byRep = await analyticsClient.getRevenueByRep(TENANT, { year: 2025 });
-    expect(byRep).not.toBeNull();
-    // The row mapping is analytics-service's; what matters here is that the call
-    // reached it over the internal route and came back with data.
-    expect(byRep?.length).toBeGreaterThanOrEqual(1);
+    expect(byRep).toMatchObject([
+      { ownerId: 'user_1', totalRevenue: 6000, wonDeals: 2 },
+      { ownerId: 'user_2', totalRevenue: 3000, wonDeals: 1 },
+    ]);
 
     const forecast = await analyticsClient.getForecast(TENANT);
-    expect(forecast).not.toBeNull();
+    expect(forecast).toMatchObject({
+      totalPipeline: '90000.00',
+      weightedPipeline: '50000.00',
+      winRatePct: 40,
+      forecastByMonth: [{ month: '2026-01', total: '90000.00', weighted: '50000.00' }],
+    });
 
     for (const request of analyticsRequests) {
       expect(request.path).toContain('/internal/analytics/');

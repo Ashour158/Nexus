@@ -18,6 +18,7 @@ describe.skipIf(!url)('Portal decision history on disposable PostgreSQL', () => 
     vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
       if (init.method !== 'POST') return Response.json({ success: true, data: quote });
       if (!online) return new Response(null, { status: 503 });
+      quote.version++;
       quote.status = JSON.parse(init.body).decision === 'accept' ? 'ACCEPTED' : 'REJECTED';
       return Response.json({ success: true, data: { status: quote.status } });
     }));

@@ -1,3 +1,4 @@
+import { visibleQuoteData } from '../services/quote-visibility.js';
 import { GraphQLScalarType, Kind } from 'graphql';
 import { assertRateFraction } from '../lib/tax-rate.js';
 import type { GraphQLContext } from './context.js';
@@ -99,13 +100,13 @@ export const resolvers = {
     async quotes(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
       const where = ctx.tenantId ? { tenantId: ctx.tenantId } : {};
       const records = await ctx.prisma.quote.findMany({ where, take: Math.min(limit, 100), skip: offset });
-      return records.map(mapRecord);
+      return visibleQuoteData(ctx.quoteViewer ?? { permissions: [], roles: [] }, records.map(mapRecord));
     },
     async quote(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
       const where: any = { id };
       if (ctx.tenantId) where.tenantId = ctx.tenantId;
       const record = await ctx.prisma.quote.findFirst({ where });
-      return record ? mapRecord(record) : null;
+      return record ? visibleQuoteData(ctx.quoteViewer ?? { permissions: [], roles: [] }, mapRecord(record)) : null;
     },
     async invoices(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
       const where = ctx.tenantId ? { tenantId: ctx.tenantId } : {};
@@ -253,23 +254,10 @@ export const resolvers = {
       void ctx;
       cpqMutationDisabled();
     },
-    async createInvoice(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
-      const record = await ctx.prisma.invoice.create({ data });
-      return mapRecord(record);
-    },
-    async updateInvoice(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.invoice.updateMany({ where, data: input });
-      if (count === 0) throw new Error('NOT_FOUND');
-      return mapRecord(await ctx.prisma.invoice.findUnique({ where: { id } }));
-    },
-    async deleteInvoice(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.invoice.deleteMany({ where });
-      if (count === 0) throw new Error('NOT_FOUND');
-      return true;
-    },
+    // Raw writes bypass invoice ownership, posting rules and the receipt ledger.
+    async createInvoice() { throw new Error('Use the finance invoice commands'); },
+    async updateInvoice() { throw new Error('Use the finance invoice commands'); },
+    async deleteInvoice() { throw new Error('Use the finance void command'); },
     async createContract(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
       const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
       const record = await ctx.prisma.contract.create({ data });
@@ -412,7 +400,7 @@ export const resolvers = {
       const where: any = { id: reference.id };
       if (ctx.tenantId) where.tenantId = ctx.tenantId;
       const record = await ctx.prisma.quote.findFirst({ where });
-      return record ? mapRecord(record) : null;
+      return record ? visibleQuoteData(ctx.quoteViewer ?? { permissions: [], roles: [] }, mapRecord(record)) : null;
     },
   },
   Invoice: {

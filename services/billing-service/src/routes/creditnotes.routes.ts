@@ -12,15 +12,15 @@ import {
 } from '@nexus/service-utils';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
 import type { BillingPrisma } from '../prisma.js';
-import { computeInvoiceBalance, money, toDecimal } from '../lib/billing-math.js';
+import { billingCurrencies, computeInvoiceBalance, money, preciseAmount } from '../lib/billing-math.js';
 import type { EntitlementResolver } from '@nexus/service-utils';
 
 const IdParamSchema = z.object({ id: z.string().cuid() });
 
 const IssueCreditNoteSchema = z.object({
-  amount: z.number().positive(),
+  amount: z.number().positive().refine(preciseAmount),
   legalEntityId: z.string().trim().min(1).max(200),
-  reason: z.string().min(1),
+  reason: z.string().trim().min(1),
   currency: z.string().length(3).optional(),
   metadata: z.record(z.string(), z.unknown()).default({}),
 });
@@ -64,16 +64,19 @@ export async function registerCreditNotesRoutes(
               include: { payments: true, creditNotes: true },
             });
             if (!invoice) throw new NotFoundError('Invoice not found');
-            if (invoice.status === 'VOID') {
-              throw new BusinessRuleError('Cannot issue a credit note against a VOID invoice');
+            if (!['OPEN', 'SENT', 'PARTIAL', 'OVERDUE', 'PAST_DUE'].includes(invoice.status)) {
+              throw new BusinessRuleError('Credit notes require an open invoice.');
             }
-
-            // A credit note may not exceed the invoice's remaining outstanding +
-            // already-credited amount (i.e. never credit more than the invoice).
-            const alreadyCredited = invoice.creditNotes
-              .filter((c) => c.status === 'ISSUED')
-              .reduce((s, c) => s.plus(toDecimal(c.amount)), new Decimal(0));
-            const creditable = toDecimal(invoice.amount).minus(alreadyCredited);
+            if (!(billingCurrencies as readonly string[]).includes(invoice.currency) ||
+                (parsed.data.currency && parsed.data.currency !== invoice.currency)) {
+              throw new BusinessRuleError('Use the supported invoice currency for credits.');
+            }
+            if (invoice.creditNotes.some(note => note.status === 'ISSUED' &&
+                (note.currency !== invoice.currency ||
+                 (note.metadata as { legalEntityId?: string } | null)?.legalEntityId !== parsed.data.legalEntityId))) {
+              throw new BusinessRuleError('Reconcile the existing credit issuer and currency first.');
+            }
+            const creditable = new Decimal(computeInvoiceBalance(invoice).outstanding);
             const requested = money(parsed.data.amount);
             if (requested.greaterThan(creditable)) {
               throw new BusinessRuleError(
@@ -81,6 +84,8 @@ export async function registerCreditNotesRoutes(
               );
             }
 
+            // Serialize the existing per-tenant counter across distinct invoices.
+            await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${jwt.tenantId}), hashtext('billing-credit'))::text`;
             const count = await tx.creditNote.count({ where: { tenantId: jwt.tenantId } });
             const number = `CN-${new Date().getFullYear()}-${String(count + 1).padStart(6, '0')}`;
 
@@ -91,7 +96,7 @@ export async function registerCreditNotesRoutes(
                 customerId: invoice.customerId,
                 number,
                 amount: requested.toFixed(2),
-                currency: parsed.data.currency ?? invoice.currency,
+                currency: invoice.currency,
                 reason: parsed.data.reason,
                 // The tightened client type surfaced this: a Zod record is not Prisma's
                 // InputJsonValue. The value is JSON the caller sent and is stored as-is.
@@ -107,7 +112,7 @@ export async function registerCreditNotesRoutes(
             });
             if (new Decimal(balance.outstanding).lessThanOrEqualTo(0) && invoice.status !== 'PAID') {
               await tx.invoice.update({
-                where: { id: invoice.id },
+                where: { id: invoice.id, tenantId: jwt.tenantId },
                 data: { status: 'PAID', paidAt: invoice.paidAt ?? new Date() },
               });
             }

@@ -2,6 +2,8 @@
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET } from './history/route';
+import { GET as getTeam } from './team/route';
+import { GET as getDeals } from './deals/route';
 import { POST } from './submit/route';
 
 const headers = { authorization: 'Bearer signed-in', 'x-tenant-id': 'org' };
@@ -108,5 +110,41 @@ describe('Forecast proxies', () => {
     api.mockResolvedValueOnce(ok(saved));
     expect((await submit(input)).status).toBe(200);
     expect(JSON.parse(api.mock.calls[3]![1].body)).toEqual({ period: form.weekOf, commitAmount: 10.5, bestCaseAmount: 20, pipelineAmount: 30 });
+  });
+});
+
+describe('Forecast reads', () => {
+  const request = (suffix: string) => new NextRequest('http://test/api/forecast/' + suffix, { headers });
+  const rep = { repId: 'sales', repName: 'Sales', quota: null, repCommit: 800, bestCase: 900, pipeline: 1000,
+    submitted: true, submittedAt: saved.submittedAt };
+  it('reads real team-summary categories and filters before paging', async () => {
+    api.mockResolvedValueOnce(ok({ reps: [{ ...rep, repId: 'other' }, rep] }));
+    const response = await getTeam(request('team?ownerId=sales&period=2026-Q4&limit=1'));
+    expect(await response.json()).toEqual([{ userId: 'sales', name: 'Sales', quota: null, commit: 800,
+      bestCase: 900, pipeline: 1000, submitted: true, submittedAt: saved.submittedAt }]);
+    expect(api.mock.calls[0][0]).toBe('http://planning.test/api/v1/forecast-overrides/team-summary?periodKey=2026-Q4');
+  });
+
+  it('requests a scoped CRM page and rejects mismatched rows', async () => {
+    const row = { tenantId: 'org', id: 'deal', ownerId: 'sales', status: 'OPEN', amount: '1200' };
+    const page = { page: 2, hasNextPage: true, data: [row] };
+    api.mockResolvedValueOnce(ok(page)).mockResolvedValueOnce(ok({ ...page, data: [{ ...row, ownerId: 'other' }] }));
+    const req = request('deals?ownerId=sales&period=2026-Q4&page=2&limit=1');
+    const response = await getDeals(req);
+    expect(await response.json()).toEqual([row]);
+    expect(response.headers.get('X-Has-Next-Page')).toBe('true');
+    const url = new URL(api.mock.calls[0][0]);
+    expect(url.pathname).toBe('/api/v1/deals');
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      status: 'OPEN', ownerId: 'sales', forecastPeriod: '2026-Q4', page: '2', limit: '1',
+    });
+    expect((await getDeals(req)).status).toBe(502);
+  });
+
+  it.each([getTeam, getDeals])('rejects denied and malformed responses instead of returning empty reports', async handler => {
+    api.mockResolvedValueOnce(new Response(null, { status: 403 })).mockResolvedValueOnce(ok(null));
+    expect((await handler(request('read?period=2026-Q4'))).status).toBe(403);
+    expect((await handler(request('read?period=2026-Q4'))).status).toBe(502);
+    expect((await handler(request('read?period=invalid'))).status).toBe(400);
   });
 });

@@ -28,11 +28,10 @@ describeIfService('notification-service integration', () => {
   });
 
   it('GET /api/v1/notifications with auth returns paginated list', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request.get('/api/v1/notifications').set('Authorization', `Bearer ${token}`);
-    expect([200, 403]).toContain(r.status);
+    expect(r.status).toBe(200);
+    expect(r.body.success).toBe(true);
     if (r.status === 200) {
       expect(r.body).toMatchObject({
         success: true,
@@ -49,8 +48,7 @@ describeIfService('notification-service integration', () => {
 
   it('Error responses use { success: false } shape', async () => {
     const r = await request.post('/api/v1/notifications').send({});
-    if (r.status >= 400) {
-      expect(r.body).toHaveProperty('success', false);
-    }
+    expect(r.status).toBeGreaterThanOrEqual(400);
+    expect(r.body).toHaveProperty('success', false);
   });
 });

@@ -549,7 +549,6 @@ export async function refreshTokens(
         tenantId: true,
         email: true,
         isActive: true,
-        userRoles: { select: { role: { select: { name: true, permissions: true } } } },
       },
     })
   );
@@ -573,7 +572,16 @@ export async function refreshTokens(
       where: { id: account.tenantId },
       select: { isActive: true },
     });
-    const accountUsable = account.isActive && tenant?.isActive !== false;
+    // The pre-tenant lookup can see this user, but never the tenant's roles.
+    // Resolve current grants under the tenant policy before issuing a successor.
+    const member = await prisma.user.findUnique({
+      where: { id: account.id, tenantId: account.tenantId },
+      select: {
+        isActive: true, email: true,
+        userRoles: { select: { role: { select: { name: true, permissions: true } } } },
+      },
+    });
+    const accountUsable = account.isActive && member?.isActive && tenant?.isActive;
     if (!accountUsable) {
       // Deactivated user or suspended workspace: drop this session and every
       // sibling, so the account cannot keep refreshing on another device.
@@ -582,7 +590,7 @@ export async function refreshTokens(
     }
 
     const { roleNames, permissions } = resolveUserPermissions(
-      account.userRoles.map((ur: { role: { name: string; permissions: unknown } }) => ur.role)
+      member.userRoles.map((ur: { role: { name: string; permissions: unknown } }) => ur.role)
     );
 
     // Rotate: the successor inherits the family, and this row is marked as used.
@@ -600,7 +608,7 @@ export async function refreshTokens(
     const payload: JwtPayload = {
       sub: account.id,
       tenantId: account.tenantId,
-      email: account.email,
+      email: member.email,
       roles: roleNames,
       permissions,
     };

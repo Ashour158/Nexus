@@ -204,6 +204,16 @@ check_env_file() {
     ok "all critical secrets present and non-placeholder"
   fi
 
+  # Compose gives the dedicated key precedence. Preserve legacy 32-byte keys.
+  local integration_key
+  integration_key="$(dotenv_value INTEGRATION_ENCRYPTION_KEY "$NEXUS_ENV_FILE")"
+  if [ -z "$integration_key" ]; then
+    integration_key="$(dotenv_value ENCRYPTION_MASTER_KEY "$NEXUS_ENV_FILE")"
+  fi
+  if ! valid_integration_key "$integration_key"; then
+    mark_fail "INTEGRATION_ENCRYPTION_KEY must be 32 UTF-8 bytes, 64 hex characters or 32 bytes encoded as base64. Restore the existing key for encrypted installations."
+  fi
+
   # Every service that ships committed migrations needs its datasource URL
   # here. Without it the migrate step fails after the pre-deploy snapshot has
   # already run; catching it in preflight keeps a broken config from touching

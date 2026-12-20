@@ -99,7 +99,11 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
     if (typeof value !== 'string') return '';
     const trimmed = value.trim();
     if (!trimmed) return '';
-    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+      const day = trimmed.slice(0, 10);
+      const date = new Date(day);
+      return Number.isFinite(date.getTime()) && date.toISOString().startsWith(day) ? day : '';
+    }
     const parsed = new Date(trimmed);
     return Number.isNaN(parsed.getTime()) ? '' : parsed.toISOString().slice(0, 10);
   }
@@ -117,7 +121,12 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
     return { probability: 0, probabilitySet: 0 };
   }
 
-  consumer.on('deal.created', async (event) => {
+  function dealVersion(payload: Record<string, unknown>): number {
+    const version = Number(payload.dealVersion ?? payload.version);
+    return Number.isSafeInteger(version) && version > 0 ? version : 0;
+  }
+
+  const projectDealSnapshot = async (event: NexusKafkaEvent) => {
     const p = asObj(event.payload);
     const dealId = requireDealId(event);
     const { baseAmount, baseCurrency } = await attachBaseAmount(event, 'amount');
@@ -127,12 +136,15 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
       values: [{
         tenant_id: event.tenantId,
         deal_id: dealId,
+        deal_version: dealVersion(p),
+        status: String(p.status ?? ''),
         owner_id: String(p.ownerId ?? ''),
         account_id: String(p.accountId ?? ''),
         pipeline_id: String(p.pipelineId ?? ''),
-        stage_id: String(p.stageId ?? ''),
+        stage_id: String(p.stageId ?? p.newStageId ?? ''),
         event_type: event.type,
         amount: Number(p.amount ?? 0),
+        amount_set: p.amount != null ? 1 : 0,
         currency: String(p.currency ?? 'USD'),
         base_amount: baseAmount,
         base_currency: baseCurrency,
@@ -140,22 +152,33 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
         probability_set: probabilitySet,
         forecast_category: String(p.forecastCategory ?? ''),
         expected_close_date: normalizeCloseDate(p.expectedCloseDate),
+        expected_close_date_set: p.expectedCloseDate !== undefined ? 1 : 0,
         occurred_at: chDateTime(event.timestamp),
       }],
       format: 'JSONEachRow',
     });
-    await dealsProjection.project(event);
-  });
+    if (event.type === 'deal.created') await dealsProjection.project(event);
+  };
+  consumer.on('deal.created', projectDealSnapshot);
+  consumer.on('deal.updated', projectDealSnapshot);
+  consumer.on('deal.archived', projectDealSnapshot);
+  consumer.on('deal.deleted', projectDealSnapshot);
+  consumer.on('deal.restored', projectDealSnapshot);
 
   consumer.on('deal.stage_changed', async (event) => {
     const p = asObj(event.payload);
     const dealId = requireDealId(event);
+    // Event amounts stay zero on transitions. The stage summary, however,
+    // needs the actual converted amount rather than a raw 1:1 fallback.
+    const { baseCurrency } = await attachBaseAmount(event, 'amount');
     const { probability, probabilitySet } = parseExplicitProbability(p);
     await client.insert({
       table: 'deal_events',
       values: [{
         tenant_id: event.tenantId,
         deal_id: dealId,
+        deal_version: dealVersion(p),
+        status: String(p.status ?? ''),
         owner_id: String(p.ownerId ?? ''),
         // Was hardcoded '' — presumably written to match a publisher that did not
         // send it. crm-service now includes accountId/currency on this event, and a
@@ -164,7 +187,7 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
         // a blank industry).
         account_id: String(p.accountId ?? ''),
         pipeline_id: String(p.pipelineId ?? ''),
-        stage_id: String(p.stageId ?? ''),
+        stage_id: String(p.stageId ?? p.newStageId ?? ''),
         event_type: event.type,
         // amount stays 0 DELIBERATELY. deal_events is append-only and the `deals`
         // dataset has no baseWhere, so an unfiltered sum(amount) spans every event
@@ -174,11 +197,12 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
         amount: 0,
         currency: String(p.currency ?? 'USD'),
         base_amount: 0,
-        base_currency: String(p.currency ?? 'USD'),
+        base_currency: baseCurrency,
         probability,
         probability_set: probabilitySet,
         forecast_category: String(p.forecastCategory ?? ''),
         expected_close_date: normalizeCloseDate(p.expectedCloseDate),
+        expected_close_date_set: p.expectedCloseDate !== undefined ? 1 : 0,
         occurred_at: chDateTime(event.timestamp),
       }],
       format: 'JSONEachRow',
@@ -196,6 +220,8 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
       values: [{
         tenant_id: event.tenantId,
         deal_id: dealId,
+        deal_version: dealVersion(p),
+        status: String(p.status ?? ''),
         owner_id: String(p.ownerId ?? ''),
         account_id: String(p.accountId ?? ''),
         pipeline_id: '',
@@ -225,6 +251,8 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
       values: [{
         tenant_id: event.tenantId,
         deal_id: dealId,
+        deal_version: dealVersion(p),
+        status: String(p.status ?? ''),
         owner_id: String(p.ownerId ?? ''),
         account_id: String(p.accountId ?? ''),
         pipeline_id: '',
@@ -254,13 +282,15 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
       values: [{
         tenant_id: event.tenantId,
         deal_id: dealId,
+        deal_version: dealVersion(p),
+        status: String(p.status ?? 'OPEN'),
         owner_id: String(p.ownerId ?? ''),
         account_id: String(p.accountId ?? ''),
         pipeline_id: String(p.pipelineId ?? ''),
         stage_id: String(p.stageId ?? ''),
         event_type: event.type,
         // Keep amount=0 so unfiltered sum(amount) is never inflated; forecast
-        // resolves amount from the latest non-zero row via argMaxIf.
+        // resolves the latest monetary snapshot, including explicit zero.
         amount: 0,
         currency: String(p.currency ?? 'USD'),
         base_amount: 0,
@@ -269,6 +299,7 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
         probability_set: probabilitySet,
         forecast_category: String(p.forecastCategory ?? 'PIPELINE'),
         expected_close_date: normalizeCloseDate(p.expectedCloseDate),
+        expected_close_date_set: p.expectedCloseDate !== undefined ? 1 : 0,
         occurred_at: chDateTime(event.timestamp),
       }],
       format: 'JSONEachRow',
@@ -323,7 +354,7 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
       table: 'quote_events',
       values: [{
         tenant_id: event.tenantId,
-        quote_id: String(p.quoteId ?? ''),
+        quote_id: String(p.quoteId ?? p.id ?? ''),
         deal_id: String(p.dealId ?? ''),
         account_id: String(p.accountId ?? ''),
         event_type: event.type,
@@ -357,7 +388,7 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
       table: 'invoice_events',
       values: [{
         tenant_id: event.tenantId,
-        invoice_id: String(p.invoiceId ?? ''),
+        invoice_id: String(p.invoiceId ?? p.id ?? ''),
         account_id: String(p.accountId ?? ''),
         event_type: event.type,
         total: rawTotal,
@@ -365,7 +396,7 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
         base_amount: baseAmount,
         base_currency: baseCurrency,
         status,
-        occurred_at: chDateTime(event.timestamp),
+        occurred_at: chDateTime(status === 'SENT' ? p.sentAt ?? event.timestamp : event.timestamp),
       }],
       format: 'JSONEachRow',
     });

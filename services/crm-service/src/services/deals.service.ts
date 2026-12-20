@@ -1,3 +1,4 @@
+import { effectiveProbability, deriveForecastCategory, forecastOpenWhere } from '../lib/forecast-rollup.service.js';
 import type { PaginatedResult, TimelineEvent } from '@nexus/shared-types';
 import {
   BusinessRuleError,
@@ -32,24 +33,7 @@ import {
   mergeForValidation,
 } from '../lib/write-guards.js';
 
-// ─── Forecast category derivation (B7) ────────────────────────────────────────
-
-/**
- * Maps a stage win-probability to a forecast category for OPEN deals. Closed
- * stages are handled separately (won→CLOSED, lost→OMITTED). Thresholds:
- *   ≥90 → COMMIT · ≥50 → BEST_CASE · else PIPELINE.
- * A manual override always wins over this derivation.
- */
-export function deriveForecastCategory(
-  stageProbability: number | null | undefined
-): 'PIPELINE' | 'BEST_CASE' | 'COMMIT' {
-  const p = typeof stageProbability === 'number' && Number.isFinite(stageProbability)
-    ? stageProbability
-    : 0;
-  if (p >= 90) return 'COMMIT';
-  if (p >= 50) return 'BEST_CASE';
-  return 'PIPELINE';
-}
+export { deriveForecastCategory } from '../lib/forecast-rollup.service.js';
 
 /**
  * Stage → outcome reconciliation (BL-05). A deal's outcome has ONE canonical
@@ -76,7 +60,10 @@ export function deriveStageOutcomeReconciliation(
   patch: Record<string, unknown>;
   transition: 'won' | 'lost' | 'reopen' | null;
 } {
-  const patch: Record<string, unknown> = {};
+  const patch: Record<string, unknown> = { stageEnteredAt: new Date() };
+  if ((stage.isWon && existing.status === 'LOST') || (stage.isLost && existing.status === 'WON')) {
+    throw new BusinessRuleError('Reopen this deal before changing its outcome.');
+  }
 
   if (stage.isWon) {
     patch.status = 'WON';
@@ -100,6 +87,7 @@ export function deriveStageOutcomeReconciliation(
     return { patch, transition: existing.status !== 'LOST' ? 'lost' : null };
   }
 
+  patch.probability = effectiveProbability({ stage });
   if (existing.status === 'WON' || existing.status === 'LOST') {
     // Moved back OUT of a terminal stage: reopen and clear close side-effects.
     patch.status = 'OPEN';
@@ -135,6 +123,7 @@ export type DealContactWithContact = Prisma.DealContactGetPayload<{
 
 /** Filters for `listDeals` (derived from `DealListQuerySchema`). */
 export interface DealListFilters {
+  forecastWindow?: { start: Date; end: Date };
   pipelineId?: string;
   stageId?: string;
   ownerId?: string;
@@ -190,6 +179,10 @@ function buildDealListWhere(
     where.deletedAt = {};
   }
 
+  if (filters.forecastWindow) {
+    Object.assign(where, forecastOpenWhere());
+    where.expectedCloseDate = { gte: filters.forecastWindow.start, lte: filters.forecastWindow.end };
+  }
   if (filters.pipelineId) where.pipelineId = filters.pipelineId;
   if (filters.stageId) where.stageId = filters.stageId;
   if (filters.ownerId) where.ownerId = filters.ownerId;
@@ -309,6 +302,15 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
     }).catch(() => undefined);
     return primary?.contactId;
   }
+  async function openStage(tenantId: string, pipelineId: string, preferred?: string) {
+    const where = { tenantId, pipelineId, isLost: false, isWon: false, deletedAt: null };
+    if (preferred) {
+      const current = await prisma.stage.findFirst({ where: { ...where, id: preferred } });
+      if (current) return current;
+    }
+    return prisma.stage.findFirst({ where, orderBy: { order: 'asc' } });
+  }
+
   /** Loads a deal scoped to the tenant or throws `NotFoundError`. */
   async function loadDealOrThrow(tenantId: string, id: string): Promise<Deal> {
     const row = await prisma.deal.findFirst({ where: { id, tenantId } });
@@ -381,10 +383,12 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       // Intersect the ownership-scope fragment with the filter-derived where.
       // `own`/`team` add an `ownerId` constraint; `all` (or omitted) adds nothing.
       // This is ADDITIVE to the tenantId isolation already baked into where.
-      const where = {
-        ...buildDealListWhere(tenantId, filters),
-        ...(access?.ownershipWhere ?? {}),
-      } as Prisma.DealWhereInput;
+      const where = buildDealListWhere(tenantId, filters);
+      if (access?.ownershipWhere) {
+        // An explicit owner filter must narrow a team grant, never replace it.
+        if (filters.ownerId) where.AND = [access.ownershipWhere];
+        else Object.assign(where, access.ownershipWhere);
+      }
       const { page, limit, sortDir } = pagination;
       const sortField = resolveSortField(pagination.sortBy);
       const orderBy: Prisma.DealOrderByWithRelationInput = {
@@ -405,14 +409,22 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
               skip: (page - 1) * limit,
               take: limit,
               orderBy: [orderBy, { id: sortDir }],
+              ...(filters.forecastWindow && { include: { stage: { select: { probability: true } } } }),
             }),
           ]);
 
+          // Historical rows can retain a stale probability until their next edit.
+          // Resolve it before masking and never expose the joined stage to the list.
+          const listRows = filters.forecastWindow
+            ? rows.map(({ stage, ...row }: Deal & { stage?: { probability: number } }) => ({
+                ...row, probability: effectiveProbability({ stage, probability: row.probability }),
+              }))
+            : rows;
           const masked = (await maskFieldPermissions(
             prisma,
             tenantId,
             'deal',
-            rows as unknown as Record<string, unknown>[],
+            listRows as unknown as Record<string, unknown>[],
             access?.roles
           )) as unknown as Deal[];
 
@@ -471,17 +483,15 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         }
       }
 
-      const probability = data.probability ?? stage.probability;
+      if (stage.isWon || stage.isLost) {
+        throw new BusinessRuleError('Create a deal in an open stage before closing it.');
+      }
+      const probability = effectiveProbability({ stage, probability: data.probability });
 
-      // B7: forecast category — honor a manual override, else derive from the
-      // destination stage's probability (won/lost stages force CLOSED/OMITTED).
-      const forecastCategory = data.forecastCategory
-        ? data.forecastCategory
-        : stage.isWon
-          ? 'CLOSED'
-          : stage.isLost
-            ? 'OMITTED'
-            : deriveForecastCategory(stage.probability);
+      if (data.forecastCategory === 'CLOSED') {
+        throw new BusinessRuleError('Only a won deal can have the CLOSED forecast category.');
+      }
+      const forecastCategory = data.forecastCategory ?? deriveForecastCategory(probability);
 
       // arr = mrr * 12 (and vice-versa) when only one side is supplied. Schema
       // may not expose these on create today; guarded so it works if it does.
@@ -610,7 +620,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
      * Copies account/owner/amount/currency (plus products + team) from the
      * source, flags the new deal `isRenewal=true` with `renewedFromDealId`
      * pointing at the source, and opens it at the first stage of a `renewal`-type
-     * pipeline if one exists (else the source deal's own pipeline/stage).
+     * pipeline if one exists (else an open stage in the source pipeline).
      * `deal.created` for the new row is published by the outbox write, as it is
      * for every other Deal insert.
      */
@@ -622,22 +632,14 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       const source = await loadDealOrThrow(tenantId, sourceId);
 
       // Prefer the first stage of a renewal-type pipeline; fall back to source's.
-      let targetPipelineId = source.pipelineId;
-      let targetStageId = source.stageId;
       const renewalPipeline = await prisma.pipeline.findFirst({
         where: { tenantId, type: 'renewal', isActive: true, deletedAt: null },
         orderBy: { createdAt: 'asc' },
       });
-      if (renewalPipeline) {
-        const firstStage = await prisma.stage.findFirst({
-          where: { tenantId, pipelineId: renewalPipeline.id, deletedAt: null },
-          orderBy: { order: 'asc' },
-        });
-        if (firstStage) {
-          targetPipelineId = renewalPipeline.id;
-          targetStageId = firstStage.id;
-        }
-      }
+      const target = (renewalPipeline && await openStage(tenantId, renewalPipeline.id))
+        || await openStage(tenantId, source.pipelineId, source.stageId);
+      if (!target) throw new BusinessRuleError('Configure an open stage before creating a renewal.');
+      const probability = effectiveProbability({ stage: target });
 
       const created = await prisma.$transaction(async (tx) => {
         const [products, team] = await Promise.all([
@@ -649,8 +651,10 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
             tenantId,
             ownerId: source.ownerId,
             accountId: source.accountId,
-            pipelineId: targetPipelineId,
-            stageId: targetStageId,
+            pipelineId: target.pipelineId,
+            stageId: target.id,
+            probability,
+            forecastCategory: deriveForecastCategory(probability),
             name: `${source.name} (Renewal)`,
             amount: source.amount,
             currency: source.currency,
@@ -774,12 +778,11 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           activities: safeActivities.map(a => ({ type: a.type, completed: a.status === 'COMPLETED' })),
         }, { toStageIsTerminal: Boolean(targetStage?.isWon || targetStage?.isLost) });
 
-        if (targetStage) {
-          stageOutcome = deriveStageOutcomeReconciliation(targetStage, {
-            status: existing.status,
-            lostReason: existing.lostReason,
-          }, data.lostReason ?? data.closeReason);
-        }
+        if (!targetStage) throw new NotFoundError('Stage', data.stageId);
+        stageOutcome = deriveStageOutcomeReconciliation(targetStage, {
+          status: existing.status,
+          lostReason: existing.lostReason,
+        }, data.lostReason ?? data.closeReason);
       }
 
       // Terminal-state guard (BL-13): a generic update must not silently change
@@ -806,7 +809,12 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       if (data.name !== undefined) updateData.name = data.name;
       if (data.amount !== undefined) updateData.amount = new Prisma.Decimal(data.amount);
       if (data.currency !== undefined) updateData.currency = data.currency;
-      if (data.probability !== undefined) updateData.probability = data.probability;
+      if (data.probability !== undefined && !stageOutcome) {
+        const stage = await prisma.stage.findFirst({ where: { tenantId, id: targetStageId } });
+        if (!stage) throw new NotFoundError('Stage', targetStageId);
+        updateData.probability = existing.status === 'WON' ? 100 : existing.status === 'LOST' ? 0
+          : effectiveProbability({ stage, probability: data.probability });
+      }
       if (data.expectedCloseDate !== undefined) {
         updateData.expectedCloseDate = data.expectedCloseDate
           ? new Date(data.expectedCloseDate)
@@ -878,6 +886,10 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         Object.assign(safeUpdateData, stageOutcome.patch);
       }
 
+      if (safeUpdateData.forecastCategory === 'CLOSED' && (safeUpdateData.status ?? existing.status) !== 'WON') {
+        throw new BusinessRuleError('Only a won deal can have the CLOSED forecast category.');
+      }
+
       // Validation rules run against the post-write record. Build the candidate
       // from the raw scalar patch merged onto the existing row, dropping any
       // fields the FieldPermission guard stripped.
@@ -890,38 +902,20 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         mergeForValidation(existing as Record<string, unknown>, patchForValidation)
       );
 
-      // Optimistic concurrency (DI-26): when the caller supplies the version it
-      // read, only apply the write if the row is still at that version — otherwise
-      // 409 instead of silently clobbering a concurrent edit. Callers that omit
-      // `version` keep the prior last-write-wins behaviour.
-      const expectedVersion = (data as { version?: number }).version;
+      // Compare and update in one statement. Losing a race must not increment
+      // the version or publish a duplicate close/reopen event.
+      const expectedVersion = (data as { version?: number }).version ?? (stageOutcome ? existing.version : undefined);
       let updated: Awaited<ReturnType<typeof prisma.deal.update>>;
-      if (typeof expectedVersion === 'number') {
-        // Atomic version claim: a single conditional updateMany either wins the
-        // row at the expected version (count 1) or loses the race (count 0). No
-        // interactive transaction needed — the claim itself is the CAS.
-        const claim = await prisma.deal.updateMany({
-          where: { id, tenantId, version: expectedVersion },
-          data: { version: { increment: 1 } },
-        });
-        if (claim.count === 0) {
-          const still = await prisma.deal.findFirst({ where: { id, tenantId }, select: { id: true } });
-          if (!still) throw new NotFoundError('Deal', id);
-          throw new NexusError(
-            'CONFLICT',
-            'Deal was modified by another user since you loaded it — reload and re-apply your changes',
-            409
-          );
-        }
-        // The claim already bumped version; strip the increment from the field
-        // patch so we don't double-count it.
-        const { version: _dropVersion, ...dataNoVersion } = safeUpdateData as Record<string, unknown>;
-        updated = await prisma.deal.update({ where: { id }, data: dataNoVersion as Prisma.DealUpdateInput });
-      } else {
+      try {
         updated = await prisma.deal.update({
-          where: { id },
+          where: { id, tenantId, version: expectedVersion },
           data: safeUpdateData,
         });
+      } catch (error) {
+        if ((error as { code?: string })?.code !== 'P2025') throw error;
+        const still = await prisma.deal.findFirst({ where: { id, tenantId }, select: { id: true } });
+        if (!still) throw new NotFoundError('Deal', id);
+        throw new NexusError('CONFLICT', 'This deal has changed. Refresh and try again.', 409);
       }
 
       if (actor) {
@@ -943,6 +937,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         payload: {
           id: updated.id,
           dealId: updated.id,
+          dealVersion: updated.version,
           name: updated.name,
           ownerId: updated.ownerId,
           accountId: updated.accountId,
@@ -968,6 +963,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           tenantId,
           payload: {
             dealId: updated.id,
+            dealVersion: updated.version,
             tenantId,
             newOwnerId: updated.ownerId,
             previousOwnerId: existing.ownerId ?? null,
@@ -1005,10 +1001,12 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           payload: {
             primaryContactId: await primaryContactId(tenantId, updated.id),
             dealId: updated.id,
+            dealVersion: updated.version,
             ownerId: updated.ownerId,
             accountId: updated.accountId,
             stageId: updated.stageId,
             pipelineId: updated.pipelineId,
+
             amountExact: updated.amount.toString(),
             amount: decimalToNumber(updated.amount),
             currency: updated.currency,
@@ -1017,12 +1015,33 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
             teamSplits,
           },
         });
+      } else if (stageOutcome?.transition === 'reopen') {
+        await producer.publish(TOPICS.DEALS, {
+          type: 'deal.reopened',
+          tenantId,
+          payload: {
+            dealId: updated.id,
+            dealVersion: updated.version,
+            ownerId: updated.ownerId,
+            accountId: updated.accountId,
+            stageId: updated.stageId,
+            pipelineId: updated.pipelineId,
+            currency: updated.currency,
+            expectedCloseDate: updated.expectedCloseDate?.toISOString() ?? null,
+            probability: updated.probability,
+            forecastCategory: updated.forecastCategory,
+
+            previousStatus: existing.status,
+            status: updated.status,
+          },
+        });
       } else if (stageOutcome?.transition === 'lost') {
         await producer.publish(TOPICS.DEALS, {
           type: 'deal.lost',
           tenantId,
           payload: {
             dealId: updated.id,
+            dealVersion: updated.version,
             ownerId: updated.ownerId,
             accountId: updated.accountId,
             stageId: updated.stageId,
@@ -1047,27 +1066,31 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       cloneName?: string
     ): Promise<Deal> {
       const source = await loadDealOrThrow(tenantId, sourceId);
+      const target = await openStage(tenantId, source.pipelineId, source.stageId);
+      if (!target) throw new BusinessRuleError('Configure an open stage before cloning a deal.');
+      const probability = effectiveProbability({ stage: target, probability: source.probability });
       return prisma.deal.create({
         data: {
           tenantId,
           ownerId: source.ownerId,
           accountId: source.accountId,
           pipelineId: source.pipelineId,
-          stageId: source.stageId,
+          stageId: target.id,
           name:
             cloneName?.trim() && cloneName.trim().length > 0
               ? cloneName.trim()
               : `${source.name} (Copy)`,
           amount: source.amount,
           currency: source.currency,
-          probability: source.probability,
+          probability,
           expectedCloseDate: source.expectedCloseDate,
           actualCloseDate: null,
           status: 'OPEN',
           lostReason: null,
           lostDetail: null,
           closeReason: null,
-          forecastCategory: source.forecastCategory,
+          forecastCategory: target.id === source.stageId && source.status === 'OPEN' && source.forecastCategory !== 'CLOSED'
+            ? source.forecastCategory : deriveForecastCategory(probability),
           meddicicScore: source.meddicicScore,
           meddicicData: source.meddicicData as Prisma.InputJsonValue,
           competitors: source.competitors,
@@ -1095,7 +1118,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         return;
       }
       await prisma.deal.update({
-        where: { id },
+        where: { id, tenantId, version: existing.version },
         data: {
           deletedAt: new Date(),
           deletedBy: deletedBy ?? null,
@@ -1108,6 +1131,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         tenantId,
         payload: {
           dealId: existing.id,
+          dealVersion: existing.version + 1,
           ownerId: existing.ownerId,
           accountId: existing.accountId,
           status: existing.status,
@@ -1118,7 +1142,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
     async restoreDeal(tenantId: string, id: string): Promise<Deal> {
       const result = await prisma.deal.updateMany({
         where: { id, tenantId, deletedAt: { not: null } },
-        data: { deletedAt: null, deletedBy: null, deletedByName: null },
+        data: { deletedAt: null, deletedBy: null, deletedByName: null, version: { increment: 1 } },
       });
       if (result.count === 0) throw new NotFoundError('Deal', id);
       const restored = await prisma.deal.findFirstOrThrow({ where: { id, tenantId } });
@@ -1127,6 +1151,14 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         tenantId,
         payload: {
           dealId: restored.id,
+          dealVersion: restored.version,
+          amount: decimalToNumber(restored.amount),
+          currency: restored.currency,
+          pipelineId: restored.pipelineId,
+          stageId: restored.stageId,
+          expectedCloseDate: restored.expectedCloseDate?.toISOString() ?? null,
+          probability: restored.probability,
+          forecastCategory: restored.forecastCategory,
           ownerId: restored.ownerId,
           accountId: restored.accountId,
           status: restored.status,
@@ -1215,7 +1247,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       }
 
       const updated = await prisma.deal.update({
-        where: { id },
+        where: { id, tenantId, version: existing.version },
         data: stageData,
       });
 
@@ -1224,6 +1256,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         tenantId,
         payload: {
           dealId: updated.id,
+          dealVersion: updated.version,
           previousStageId: existing.stageId,
           newStageId: stage.id,
           // `stageId`/`accountId`/`pipelineId`/`currency` are the field names every
@@ -1274,6 +1307,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           payload: {
             primaryContactId: await primaryContactId(tenantId, updated.id),
             dealId: updated.id,
+            dealVersion: updated.version,
             ownerId: updated.ownerId,
             accountId: updated.accountId,
             // Without stage/pipeline, won deals land in the read model with a
@@ -1281,6 +1315,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
             // measure, has nothing to group on.
             stageId: updated.stageId,
             pipelineId: updated.pipelineId,
+
             amountExact: updated.amount.toString(),
             amount: decimalToNumber(updated.amount),
             currency: updated.currency,
@@ -1295,6 +1330,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           tenantId,
           payload: {
             dealId: updated.id,
+            dealVersion: updated.version,
             ownerId: updated.ownerId,
             // deal.lost carried no accountId/currency at all, so "lost deals by
             // account industry" could never join, and lost value was untotalled
@@ -1315,6 +1351,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           tenantId,
           payload: {
             dealId: updated.id,
+            dealVersion: updated.version,
             ownerId: updated.ownerId,
             accountId: updated.accountId,
             stageId: updated.stageId,
@@ -1323,6 +1360,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
             expectedCloseDate: updated.expectedCloseDate?.toISOString() ?? null,
             probability: updated.probability,
             forecastCategory: updated.forecastCategory,
+
             previousStatus: existing.status,
             status: updated.status,
           },
@@ -1346,16 +1384,13 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         throw new BusinessRuleError('Cannot mark a lost deal as won');
       }
 
-      // Commercial closure policy (P0-06): if the pipeline defines a Won stage,
-      // enforce the exact same Blueprint transition checks as moveDealToStage so
-      // POST /deals/:id/won can never bypass mandatory closure gates, and keep
-      // stageId synchronized with status=WON.
-      const wonStage = prisma.stage?.findFirst
-        ? await prisma.stage.findFirst({
-            where: { tenantId, pipelineId: existing.pipelineId, isWon: true },
-          })
-        : null;
-      if (wonStage && wonStage.id !== existing.stageId) {
+      // The destination must exist so closure cannot bypass Blueprint validation.
+      const wonStage = await prisma.stage.findFirst({
+        where: { tenantId, pipelineId: existing.pipelineId, isWon: true, deletedAt: null },
+        orderBy: { order: 'asc' },
+      });
+      if (!wonStage) throw new BusinessRuleError('Configure a Won stage in this pipeline before closing the deal.');
+      if (wonStage.id !== existing.stageId) {
         const [contacts, activities] = await Promise.all([
           prisma.dealContact?.findMany
             ? prisma.dealContact.findMany({ where: { dealId: id }, include: { contact: true } })
@@ -1391,13 +1426,14 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       }
 
       const updated = await prisma.deal.update({
-        where: { id },
+        where: { id, tenantId, version: existing.version },
         data: {
           status: 'WON',
           actualCloseDate: new Date(),
           probability: 100,
           forecastCategory: 'CLOSED',
-          ...(wonStage ? { stageId: wonStage.id } : {}),
+          stageId: wonStage.id,
+          stageEnteredAt: new Date(),
           version: { increment: 1 },
         },
       });
@@ -1428,10 +1464,12 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         payload: {
           primaryContactId: await primaryContactId(tenantId, updated.id),
           dealId: updated.id,
+          dealVersion: updated.version,
           ownerId: updated.ownerId,
           accountId: updated.accountId,
           stageId: updated.stageId,
           pipelineId: updated.pipelineId,
+
           amountExact: updated.amount.toString(),
           amount: decimalToNumber(updated.amount),
           currency: updated.currency,
@@ -1462,12 +1500,14 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         throw new BusinessRuleError('Cannot mark a won deal as lost');
       }
 
-      const lostStage = prisma.stage?.findFirst
-        ? await prisma.stage.findFirst({
-            where: { tenantId, pipelineId: existing.pipelineId, isLost: true },
-          })
-        : null;
-      if (lostStage && lostStage.id !== existing.stageId) {
+      reason = reason.trim();
+      if (!reason || reason === 'Moved to lost stage') throw new BusinessRuleError('Provide a loss reason before closing this deal.');
+      const lostStage = await prisma.stage.findFirst({
+        where: { tenantId, pipelineId: existing.pipelineId, isLost: true, deletedAt: null },
+        orderBy: { order: 'asc' },
+      });
+      if (!lostStage) throw new BusinessRuleError('Configure a Lost stage in this pipeline before closing the deal.');
+      if (lostStage.id !== existing.stageId) {
         const [contacts, activities] = await Promise.all([
           prisma.dealContact?.findMany
             ? prisma.dealContact.findMany({ where: { dealId: id }, include: { contact: true } })
@@ -1503,7 +1543,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       }
 
       const updated = await prisma.deal.update({
-        where: { id },
+        where: { id, tenantId, version: existing.version },
         data: {
           status: 'LOST',
           actualCloseDate: new Date(),
@@ -1512,7 +1552,8 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           lostReason: reason,
           lostDetail: detail ?? null,
           closeReason: reason,
-          ...(lostStage ? { stageId: lostStage.id } : {}),
+          stageId: lostStage.id,
+          stageEnteredAt: new Date(),
           version: { increment: 1 },
         },
       });
@@ -1522,6 +1563,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         tenantId,
         payload: {
           dealId: updated.id,
+          dealVersion: updated.version,
           ownerId: updated.ownerId,
           accountId: updated.accountId,
           stageId: updated.stageId,
@@ -1561,6 +1603,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         tenantId,
         payload: {
           dealId: updated.id,
+          dealVersion: updated.version,
           ownerId: updated.ownerId,
           accountId: updated.accountId,
           meddicicScore: score,
@@ -1592,11 +1635,10 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       const now = Date.now();
       const DAY_MS = 24 * 60 * 60 * 1000;
 
-      // Stage age proxied by updatedAt (stage moves bump updatedAt), matching
-      // the rotten-deals poller convention.
+      // The stage-entry clock survives scoring and unrelated edits.
       const stageAgeDays = Math.max(
         0,
-        Math.floor((now - deal.updatedAt.getTime()) / DAY_MS)
+        Math.floor((now - deal.stageEnteredAt.getTime()) / DAY_MS)
       );
       const rottenDays = deal.stage?.rottenDays ?? null;
 

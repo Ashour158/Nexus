@@ -116,7 +116,12 @@ export default async function PublicDealRoomPage({ params: pendingParams }: { pa
         {room.documents.length > 0 ? (
           <div className="space-y-3 rounded-2xl border border-outline-variant bg-surface p-5">
             <h2 className="font-semibold text-on-surface">Documents</h2>
-            {room.documents.map((doc) => (
+            {room.documents.filter(doc => {
+              try {
+                const url = new URL(doc.url);
+                return url.protocol === 'https:' && !url.username && !url.password;
+              } catch { return false; }
+            }).map((doc) => (
               <a
                 key={doc.id}
                 href={doc.url}

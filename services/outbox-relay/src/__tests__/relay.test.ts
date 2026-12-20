@@ -26,6 +26,7 @@ function createMockLogger(): FastifyBaseLogger {
 function createMockPrisma(messages: unknown[] = []) {
   return {
     outboxMessage: {
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       findMany: vi.fn().mockResolvedValue(messages),
       update: vi.fn().mockImplementation((args: unknown) => args),
     },
@@ -37,6 +38,20 @@ function createMockPrisma(messages: unknown[] = []) {
 }
 
 describe('OutboxRelay', () => {
+  it('shares overlapping polls and sends only from the process that won the lease', async () => {
+    const prisma = createMockPrisma([{ id: 'one', status: 'PENDING', updatedAt: new Date() }]);
+    prisma.outboxMessage.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValue({ count: 0 });
+    const svc = { name: 'test', prisma: prisma as any };
+    const producer = createMockProducer();
+    const make = () => new OutboxRelay({ producer, services: [svc], log: createMockLogger(),
+      pollIntervalMs: 1000, batchSize: 10, maxRetries: 1, dlqEnabled: false });
+    const first = make();
+    await Promise.all([first['pollService'](svc), first['pollService'](svc), make()['pollService'](svc)]);
+    expect(prisma.outboxMessage.findMany).toHaveBeenCalledTimes(2);
+    expect(prisma.outboxMessage.updateMany).toHaveBeenCalledTimes(2);
+    expect(producer.send).toHaveBeenCalledTimes(1);
+  });
+
   beforeEach(() => {
     vi.useRealTimers();
   });
@@ -74,7 +89,7 @@ describe('OutboxRelay', () => {
     await new Promise((r) => setTimeout(r, 50));
 
     expect(mockPrisma.outboxMessage.findMany).toHaveBeenCalledWith({
-      where: { status: 'PENDING' },
+      where: { OR: [{ status: 'PENDING' }, { status: 'PROCESSING', updatedAt: { lt: expect.any(Date) } }] },
       orderBy: { createdAt: 'asc' },
       take: 100,
     });
@@ -94,7 +109,7 @@ describe('OutboxRelay', () => {
     expect(txCalls.length).toBe(1);
     expect(txCalls[0]).toEqual(
       expect.objectContaining({
-        where: { id: 'msg-1' },
+        where: { id: 'msg-1', status: 'PROCESSING', updatedAt: expect.any(Date) },
         data: expect.objectContaining({ status: 'SENT', sentAt: expect.any(Date) }),
       })
     );
@@ -140,7 +155,7 @@ describe('OutboxRelay', () => {
     const txCalls = mockPrisma.$transaction.mock.calls[0][0];
     expect(txCalls[0]).toEqual(
       expect.objectContaining({
-        where: { id: 'msg-2' },
+        where: { id: 'msg-2', status: 'PROCESSING', updatedAt: expect.any(Date) },
         data: expect.objectContaining({
           status: 'FAILED',
           error: 'Kafka down',

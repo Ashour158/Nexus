@@ -21,7 +21,8 @@ export class ActionHttpError extends Error {
 
 export async function handleActionNode(
   node: WorkflowNode,
-  context: ExecutionContext
+  context: ExecutionContext,
+  trustedInternal = false
 ): Promise<NodeResult> {
   const cfg = (node.config ?? {}) as {
     url?: string;
@@ -34,6 +35,9 @@ export async function handleActionNode(
     // that masks the misconfiguration as SUCCESS (the CRM_SERVICE_URL no-op bug).
     internal?: boolean;
   };
+  // Only the fixed CRM adapters pass the trusted argument. A stored node
+  // cannot grant itself permission by setting an "internal" property.
+  if (cfg.internal && !trustedInternal) throw new ActionHttpError(403, 'Reserved action configuration');
   if (!cfg.url) {
     if (cfg.internal) {
       throw new ActionHttpError(500, 'Internal action misconfigured: target URL is empty (check the peer *_SERVICE_URL env var)');
@@ -43,8 +47,7 @@ export async function handleActionNode(
 
   // SSRF protection: block internal/private addresses and non-HTTP(S) protocols
   const parsedUrl = new URL(cfg.url);
-  const blockedProtocols = ['file:', 'ftp:', 'gopher:', 'mailto:', 'data:', 'javascript:', 'vbscript:'];
-  if (blockedProtocols.includes(parsedUrl.protocol)) {
+  if (!['http:', 'https:'].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password) {
     if (cfg.internal) {
       throw new ActionHttpError(500, `Internal action misconfigured: blocked protocol ${parsedUrl.protocol}`);
     }
@@ -53,7 +56,7 @@ export async function handleActionNode(
   const hostname = parsedUrl.hostname;
   const isPrivate =
     hostname === 'localhost' ||
-    hostname === '127.0.0.1' ||
+    hostname.startsWith('127.') || hostname.startsWith('[') || hostname.startsWith('0.') ||
     hostname.startsWith('10.') ||
     hostname.startsWith('172.16.') ||
     hostname.startsWith('172.17.') ||
@@ -108,6 +111,18 @@ export async function handleActionNode(
     };
   }
 
+  if (!trustedInternal) {
+    const flag = process.env.NEXUS_EXTERNAL_PROVIDERS_ENABLED;
+    if (flag === 'false' || (process.env.NODE_ENV === 'production' && flag !== 'true')) {
+      throw new ActionHttpError(403, 'External workflow delivery is disabled');
+    }
+    if (process.env.NODE_ENV === 'production') {
+      const allowed = (process.env.NEXUS_WORKFLOW_HTTPS_ORIGINS ?? '').split(',').map(s => s.trim());
+      if (parsedUrl.protocol !== 'https:' || !allowed.includes(parsedUrl.origin)) {
+        throw new ActionHttpError(403, 'Workflow destination is not approved');
+      }
+    }
+  }
   // The fetch + response-status check live INSIDE the resilience callback so a
   // non-2xx response counts as a failed attempt: 5xx/429 is retried, and the
   // final failure propagates as a throw (never resolves as success — RR-C2).
@@ -115,6 +130,8 @@ export async function handleActionNode(
     async () => {
       const res = await fetch(cfg.url!, {
         method,
+        redirect: 'error',
+        signal: AbortSignal.timeout(9500),
         headers: {
           'content-type': 'application/json',
           'x-tenant-id': context.tenantId,

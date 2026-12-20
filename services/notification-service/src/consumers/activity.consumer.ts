@@ -24,6 +24,9 @@ export async function startActivityConsumer(
   consumer.on('activity.created', tenantBound('activity.created', async (event) => {
     if (event.type !== 'activity.created') return;
     const { payload } = event;
+    // Tasks, appointments and follow-ups have a durable schedule, including
+    // rescheduling and cancellation. A second immediate alert would ignore policy.
+    if (['TASK', 'FOLLOW_UP', 'MEETING', 'DEMO'].includes(payload.type)) return;
     const dueMs = payload.dueDate ? new Date(payload.dueDate).getTime() : null;
     const now = Date.now();
     const in24h = now + 24 * 60 * 60 * 1000;

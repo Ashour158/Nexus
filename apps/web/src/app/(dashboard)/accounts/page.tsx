@@ -11,6 +11,7 @@ import { formatCurrency, formatDate } from '@/lib/format';
 
 const AccountMapView = dynamic(() => import('./map-view'), { ssr: false, loading: () => <div className="p-10 text-center text-sm text-on-surface-variant">Loading map…</div> });
 import { useAuthStore } from '@/stores/auth.store';
+import { ImportButton } from '@/components/export/ImportButton';
 import { ExportButton } from '@/components/export/ExportButton';
 import {
   accountKeys,
@@ -179,6 +180,7 @@ export default function AccountsPage(): ReactElement {
         description="Review account health, ownership and annual revenue."
         actions={
           <>
+            <ImportButton module="accounts" />
             <ExportButton module="accounts" />
             <SavedViewsControl
               entityType="account"

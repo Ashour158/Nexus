@@ -1,3 +1,4 @@
+import { deriveForecastCategory, effectiveProbability } from '../lib/forecast-rollup.service.js';
 import { computeBlindIndex } from '@nexus/security';
 import { canonicalFields, indexPhonePatch } from '../lib/phone.js';
 import type { PaginatedResult } from '@nexus/shared-types';
@@ -336,7 +337,9 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         .catch(() => undefined);
 
       // Territory assignment (synchronous for immediate UX)
-      const assignment = await assignLeadToTerritory(prisma, tenantId, created);
+      // A guided import preserves its assigned owner and cannot enroll recipients.
+      const imported = data.source === 'IMPORT';
+      const assignment = imported ? null : await assignLeadToTerritory(prisma, tenantId, created);
       if (assignment) {
         await prisma.lead.update({
           where: { id: created.id },
@@ -374,7 +377,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       // We only consult the standalone territory-service as a fallback when the
       // native router did not assign, and only override the owner when the caller
       // did not explicitly choose one (territoryId enrichment always applies).
-      if (!assignment && isTerritoryRoutingEnabled()) {
+      if (!imported && !assignment && isTerritoryRoutingEnabled()) {
         const routing = await assignTerritory(tenantId, 'lead', {
           country: created.country ?? undefined,
           city: created.city ?? undefined,
@@ -424,7 +427,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       }
 
       // Cadence auto-enroll on lead.created — independent of territory routing.
-      if (isCadenceEnrollEnabled()) {
+      if (!imported && isCadenceEnrollEnabled()) {
         await autoEnrollCadence(tenantId, 'lead.created', {
           objectType: 'LEAD',
           objectId: created.id,
@@ -701,12 +704,15 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         // A conditional write serializes concurrent submissions. On rollback
         // the status change and every new record roll back together.
         const claim = await tx.lead.updateMany({
-          where: { tenantId, id, status: { not: 'CONVERTED' }, deletedAt: null },
+          where: {
+            tenantId, id, deletedAt: null, doNotContact: false,
+            status: { notIn: ['CONVERTED', 'UNQUALIFIED'] },
+          },
           data: { status: 'CONVERTED', convertedAt: new Date() },
         });
         if (!claim.count) {
           const receipt = await tx.idempotencyKey.findFirst({ where: { tenantId, key } });
-          if (!receipt) throw new BusinessRuleError('Lead already converted. Open the linked account.');
+          if (!receipt) throw new BusinessRuleError('Lead already converted or no longer eligible. Refresh before converting.');
           const links = receipt.response as ConversionLinks;
           const refreshed = await tx.lead.findFirstOrThrow({ where: { tenantId, id } });
           const account = await tx.account.findFirstOrThrow({ where: { tenantId, id: links.accountId } });
@@ -778,7 +784,8 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
               name: input.dealName ?? `${account.name} Opportunity`,
               amount: new Prisma.Decimal(input.dealAmount ?? 0),
               currency: dealStage.pipeline.currency,
-              probability: dealStage.probability,
+              probability: effectiveProbability({ stage: dealStage }),
+              forecastCategory: deriveForecastCategory(dealStage.probability),
               contacts: { create: [{ tenantId, contactId: contact.id, isPrimary: true }] },
             },
           });

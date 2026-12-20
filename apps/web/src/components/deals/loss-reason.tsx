@@ -9,11 +9,22 @@ type PendingLoss = { count: number; submit: (loss: Loss) => void };
 
 export function useLossReason() {
   const [pending, setPending] = useState<PendingLoss>();
-  function request(stage: Stage, count: number, submit: (loss?: Loss) => void) {
+  const [reopen, setReopen] = useState<{ stage: string; submit: () => void }>();
+  function request(stage: Stage, count: number, submit: (loss?: Loss) => void, status?: string) {
+    if (!stage.isWon && !stage.isLost && (status === 'WON' || status === 'LOST')) {
+      setReopen({ stage: stage.name, submit });
+      return;
+    }
     if (stage.isLost) setPending({ count, submit });
     else submit();
   }
-  const dialog = pending && <LossReason {...pending} close={() => setPending(undefined)} />;
+  const dialog = reopen ? <Modal open title="Reopen deal?" onClose={() => setReopen(undefined)}>
+    <p className="text-sm">Moving to {reopen.stage} returns this deal to the open forecast. Any prior win and related commission will be reconciled.</p>
+    <div className="mt-4 flex justify-end gap-4">
+      <button type="button" onClick={() => setReopen(undefined)}>Cancel</button>
+      <button type="button" className="rounded-md bg-primary px-4 py-2 text-on-primary" onClick={() => { setReopen(undefined); reopen.submit(); }}>Reopen deal</button>
+    </div>
+  </Modal> : pending && <LossReason {...pending} close={() => setPending(undefined)} />;
   return { request, dialog };
 }
 

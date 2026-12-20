@@ -141,3 +141,36 @@ export function useCreateInvoiceFromOrder() {
     onError: (err) => notify.error('Failed to create invoice', err.message),
   });
 }
+
+type OrderCommand = { action: 'confirm' | 'close' } | { action: 'cancel'; reason: string } |
+  { action: 'deliver'; deliveredQtyByLine: Record<string, number> };
+
+interface DeliveryProgress {
+  percentDelivered: number;
+  percentBilled: number;
+  fulfillments: { status: string; deliveredQtyByLine: Record<string, number> }[];
+}
+
+export function useOrderLifecycle(id: string) {
+  const qc = useQueryClient();
+  const path = '/orders/' + encodeURIComponent(id);
+  const progress = useQuery<DeliveryProgress>({
+    queryKey: [...orderKeys.detail(id), 'fulfillments'],
+    queryFn: () => apiClients.finance.get<DeliveryProgress>(path + '/fulfillments'),
+    enabled: Boolean(id),
+  });
+  const command = useMutation<unknown, Error, OrderCommand>({
+    mutationFn: input => {
+      if (input.action === 'cancel') return apiClients.finance.post(path + '/cancel', { reason: input.reason });
+      if (input.action === 'deliver') return apiClients.finance.post(path + '/fulfillments', {
+        deliveredQtyByLine: input.deliveredQtyByLine,
+      });
+      return apiClients.finance.patch(path, { status: input.action === 'confirm' ? 'CONFIRMED' : 'CLOSED' });
+    },
+    onSuccess: async () => {
+      await Promise.all([qc.invalidateQueries({ queryKey: orderKeys.detail(id) }),
+        qc.invalidateQueries({ queryKey: orderKeys.lists() }), qc.invalidateQueries({ queryKey: invoiceKeys.lists() })]);
+    },
+  });
+  return { progress, command };
+}

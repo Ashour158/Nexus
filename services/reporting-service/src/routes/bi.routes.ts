@@ -9,7 +9,7 @@
  * these are the closest BI/reporting grants exposed by @nexus/service-utils.
  */
 import type { FastifyInstance } from 'fastify';
-import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
+import { checkPermission, NexusError, PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { JwtPayload } from '@nexus/shared-types';
 import { Prisma } from '../../../../node_modules/.prisma/reporting-client/index.js';
 import type { ReportingPrisma } from '../prisma.js';
@@ -38,6 +38,22 @@ function unprocessable(reply: any, requestId: unknown, errors: string[]) {
   return reply
     .code(422)
     .send({ success: false, error: { code: 'INVALID_SPEC', message: 'Invalid ReportSpec', details: errors, requestId } });
+}
+
+// Cron executes with a service credential, so authorize the underlying data
+// when saving/changing the spec and when enabling or redirecting a schedule.
+function authorizeReport(jwt: JwtPayload, value: unknown) {
+  const { spec } = validateReportSpec(value);
+  if (!spec) throw new NexusError('VALIDATION_ERROR', 'Invalid report spec', 422);
+  const resources: Record<string, string> = {
+    revenue: 'deals', orders: 'quotes', commissions: 'commission', subscriptions: 'billing',
+  };
+  for (const { dataset } of [spec, ...(spec.joins ?? [])]) {
+    const permission = `${resources[dataset] ?? dataset}:read:all`;
+    if (!checkPermission(jwt.permissions ?? [], permission) || !checkPermission(jwt.permissions ?? [], PERMISSIONS.ANALYTICS.READ)) {
+      throw new NexusError('FORBIDDEN', 'Tenant-wide dataset read access is required', 403);
+    }
+  }
 }
 
 export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPrisma): Promise<void> {
@@ -77,6 +93,7 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
     }
     const validation = validateReportSpec(body.spec);
     if (!validation.valid) return unprocessable(reply, req.id, validation.errors);
+    authorizeReport(jwt, validation.spec);
 
     const report = await prisma.biSavedReport.create({
       data: {
@@ -104,6 +121,7 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
     if (body.spec !== undefined) {
       const validation = validateReportSpec(body.spec);
       if (!validation.valid) return unprocessable(reply, req.id, validation.errors);
+      authorizeReport(jwt, validation.spec);
       specJson = validation.spec as unknown as Prisma.InputJsonValue;
     }
 
@@ -153,6 +171,7 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
 
     const validation = validateReportSpec(report.spec);
     if (!validation.valid) return unprocessable(reply, req.id, validation.errors);
+    authorizeReport(jwt, validation.spec);
 
     const result = await runReportSpec(jwt.tenantId, validation.spec, req.headers.authorization);
     // Unlike the interactive /run (which degrades to empty rows), an export must
@@ -215,7 +234,7 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
     const jwt = (req as any).user as JwtPayload;
     const { id } = req.params as { id: string };
     const report = await prisma.biSavedReport.findFirst({
-      where: { id, tenantId: jwt.tenantId, OR: [{ ownerId: jwt.sub }, { isShared: true }] },
+      where: { id, tenantId: jwt.tenantId, ownerId: jwt.sub },
     });
     if (!report) return notFound(reply, req.id);
     const schedules = await prisma.biReportSchedule.findMany({
@@ -230,7 +249,7 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
     const jwt = (req as any).user as JwtPayload;
     const { id } = req.params as { id: string };
     const report = await prisma.biSavedReport.findFirst({
-      where: { id, tenantId: jwt.tenantId, OR: [{ ownerId: jwt.sub }, { isShared: true }] },
+      where: { id, tenantId: jwt.tenantId, ownerId: jwt.sub },
     });
     if (!report) return notFound(reply, req.id);
 
@@ -265,6 +284,7 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
     // in the background, where nobody is watching.
     const validation = validateReportSpec(report.spec);
     if (!validation.valid) return unprocessable(reply, req.id, validation.errors);
+    authorizeReport(jwt, validation.spec);
 
     const schedule = await prisma.biReportSchedule.create({
       data: {
@@ -307,6 +327,12 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
       });
     }
 
+    const schedule = await prisma.biReportSchedule.findFirst({
+      where: { id: scheduleId, tenantId: jwt.tenantId, report: { ownerId: jwt.sub, tenantId: jwt.tenantId } },
+      include: { report: true },
+    });
+    if (!schedule) return notFound(reply, req.id);
+    authorizeReport(jwt, schedule.report.spec);
     const data: Record<string, unknown> = {};
     if (body.cron !== undefined) {
       data.cron = body.cron;
@@ -320,7 +346,7 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
     if (body.isActive !== undefined) data.isActive = body.isActive;
 
     const result = await prisma.biReportSchedule.updateMany({
-      where: { id: scheduleId, tenantId: jwt.tenantId },
+      where: { id: scheduleId, tenantId: jwt.tenantId, report: { ownerId: jwt.sub, tenantId: jwt.tenantId } },
       data,
     });
     if (result.count === 0) return notFound(reply, req.id);
@@ -332,7 +358,7 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
     const jwt = (req as any).user as JwtPayload;
     const { scheduleId } = req.params as { scheduleId: string };
     const result = await prisma.biReportSchedule.deleteMany({
-      where: { id: scheduleId, tenantId: jwt.tenantId },
+      where: { id: scheduleId, tenantId: jwt.tenantId, report: { ownerId: jwt.sub, tenantId: jwt.tenantId } },
     });
     if (result.count === 0) return notFound(reply, req.id);
     return reply.send({ success: true });
@@ -350,6 +376,7 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
 
     const validation = validateReportSpec(report.spec);
     if (!validation.valid) return unprocessable(reply, req.id, validation.errors);
+    authorizeReport(jwt, validation.spec);
 
     const result = await runReportSpec(jwt.tenantId, validation.spec, req.headers.authorization);
 
@@ -360,6 +387,8 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
     return reply.send({
       success: true,
       data: {
+        ...result,
+        columns: result?.columns ?? [],
         rows: result?.rows ?? [],
         analyticsAvailable: result !== null,
       },
@@ -372,11 +401,14 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
     const body = req.body as { spec?: unknown };
     const validation = validateReportSpec(body.spec);
     if (!validation.valid) return unprocessable(reply, req.id, validation.errors);
+    authorizeReport(jwt, validation.spec);
 
     const result = await runReportSpec(jwt.tenantId, validation.spec, req.headers.authorization);
     return reply.send({
       success: true,
       data: {
+        ...result,
+        columns: result?.columns ?? [],
         rows: result?.rows ?? [],
         analyticsAvailable: result !== null,
       },
@@ -488,6 +520,7 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
     }
     const validation = validateReportSpec(body.spec);
     if (!validation.valid) return unprocessable(reply, req.id, validation.errors);
+    authorizeReport(jwt, validation.spec);
 
     const widget = await prisma.biDashboardWidget.create({
       data: {
@@ -529,6 +562,7 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
     if (body.spec !== undefined) {
       const validation = validateReportSpec(body.spec);
       if (!validation.valid) return unprocessable(reply, req.id, validation.errors);
+      authorizeReport(jwt, validation.spec);
       specJson = validation.spec as unknown as Prisma.InputJsonValue;
     }
 
@@ -570,14 +604,15 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
       return unprocessable(reply, req.id, ['order must be an array of { id, sortOrder }']);
     }
 
-    await prisma.$transaction(
-      body.order.map((item) =>
-        prisma.biDashboardWidget.updateMany({
+    const order = body.order;
+    await prisma.$transaction(async (tx) => {
+      for (const item of order) {
+        await tx.biDashboardWidget.updateMany({
           where: { id: item.id, tenantId: jwt.tenantId, dashboardId: id },
           data: { sortOrder: item.sortOrder },
-        })
-      )
-    );
+        });
+      }
+    });
     return reply.send({ success: true });
   });
 }

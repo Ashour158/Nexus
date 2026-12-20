@@ -288,6 +288,12 @@ jobs:
         run: pnpm db:generate
       - name: Build workspace packages
         run: pnpm --filter "./packages/**" run build
+      - name: Check forecast projections and Report Studio drill-downs in ClickHouse
+        run: |
+          set -euo pipefail
+          image=$(grep -oE 'clickhouse/clickhouse-server@sha256:[a-f0-9]{64}' docker-compose.yml | head -1)
+          docker pull "$image"
+          node --import tsx scripts/ci/check-starter-queries.mts
       # docker-compose.prod.yml decides whether a deploy completes on the 17th,
       # and nothing in CI parsed it until this step existed.
       #

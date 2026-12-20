@@ -67,6 +67,8 @@ describe('finance issues the AR invoice for a billing period', () => {
     expect(await handleBillingInvoiceCreated(prisma, l, ev({ financeSubscriptionId: 'fsub1' }))).toBe('issued');
     expect(invoices).toHaveLength(1);
     const inv = invoices[0];
+    expect(inv.issuedAt).toBeInstanceOf(Date);
+    expect(inv.sentAt).toEqual(inv.issuedAt);
     expect(inv.externalInvoiceId).toBe('bill1');
     expect(inv.subtotal).toBe('300.00');
     expect(inv.taxAmount).toBe('45.00');

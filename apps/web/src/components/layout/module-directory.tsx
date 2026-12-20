@@ -10,9 +10,9 @@ import { useAuthStore } from '@/stores/auth.store';
 import { useUiStore } from '@/stores/ui.store';
 import { useNavLabel } from './navigation-locale';
 
-type DirectoryProps = { onOpenChange: (open: boolean) => void };
+type DirectoryProps = { visible?: (href: string) => boolean; names?: Record<string, string>; onOpenChange: (open: boolean) => void };
 
-export function ModuleDirectory({ onOpenChange }: DirectoryProps) {
+export function ModuleDirectory({ onOpenChange, names = {}, visible }: DirectoryProps) {
   const label = useNavLabel();
   const pathname = usePathname();
   const admin = useAuthStore((s) => s.isAdmin());
@@ -22,7 +22,8 @@ export function ModuleDirectory({ onOpenChange }: DirectoryProps) {
   const term = query.trim().toLowerCase();
   const modules = CRM_MODULES.filter((item) => {
     if (item.adminOnly && !admin) return false;
-    const text = [item.label, item.groupLabel, item.href, label(item.label, item.href), label(item.groupLabel)];
+    if (visible && !visible(item.href)) return false;
+    const text = [names[item.href] || item.label, item.label, item.groupLabel, item.href, label(item.label, item.href), label(item.groupLabel)];
     if (item.href === '/accounts') text.push(label('Companies'));
     return text.some((value) => value.toLowerCase().includes(term));
   });
@@ -52,7 +53,7 @@ export function ModuleDirectory({ onOpenChange }: DirectoryProps) {
                   <Link key={href} href={href} prefetch={false} aria-current={pathname === href ? 'page' : undefined}
                     onClick={() => { onOpenChange(false); setMobileOpen(false); }}>
                     <Icon size={16} aria-hidden />
-                    <span>{label(name, href)}</span>
+                    <span>{names[href] || label(name, href)}</span>
                     {status === 'preview' && <small>{label('Preview')}</small>}
                   </Link>
                 ))}

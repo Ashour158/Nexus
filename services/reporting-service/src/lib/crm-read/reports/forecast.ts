@@ -1,3 +1,4 @@
+import { forecastScope, WEIGHTED } from '../forecast-scope.js';
 import { Decimal } from 'decimal.js';
 import { money, ratio, toSqlTimestamp, type ReportQuery, type SqlExecutor } from '../execute.js';
 import { ownerNameExpr, SqlParams } from '../sql-params.js';
@@ -29,6 +30,8 @@ const SUMMARY_COLUMNS = [
   amount('pipelineValue', 'Pipeline category'),
 ];
 
+const UNSCHEDULED = { key: 'unscheduled', title: 'Unscheduled', columns: SUMMARY_COLUMNS.slice(0, 3) };
+
 const MONTH_COLUMNS = [
   text('month', 'Month'),
   text('category', 'Forecast category'),
@@ -55,25 +58,17 @@ const OWNER_COLUMNS = [
   amount('bestCaseValue', 'Best case'),
 ];
 
-/** Canonical weighted-revenue rule shared with crm-service effectiveProbability():
- *  stage probability wins when present, else deal probability, else 0 (explicit 0% stays 0). */
-const WEIGHTED = `SUM(d."amount" * LEAST(100, GREATEST(0, COALESCE(s."probability", d."probability", 0))) / 100.0)`;
 const FROM_DEAL_STAGE = `FROM "Deal" d
       LEFT JOIN "Stage" s ON s."id" = d."stageId" AND s."tenantId" = d."tenantId"`;
 const CATEGORY_SUM = (category: string) =>
   `COALESCE(SUM(d."amount") FILTER (WHERE d."forecastCategory" = '${category}'), 0)::text`;
 
 function openScope(p: SqlParams, params: SalesReportParams): string[] {
-  const where = [
-    `d."tenantId" = ${p.add(params.tenantId)}::text`,
-    `d."status" = 'OPEN'`,
-    'd."deletedAt" IS NULL',
+  return [
+    ...forecastScope(p, params),
     `d."expectedCloseDate" >= ${p.add(toSqlTimestamp(params.from))}::timestamp`,
     `d."expectedCloseDate" < ${p.add(toSqlTimestamp(params.to))}::timestamp`,
   ];
-  if (params.pipelineId) where.push(`d."pipelineId" = ${p.add(params.pipelineId)}::text`);
-  if (params.ownerId) where.push(`d."ownerId" = ${p.add(params.ownerId)}::text`);
-  return where;
 }
 
 function build(params: SalesReportParams): ReportQuery[] {
@@ -149,7 +144,20 @@ function build(params: SalesReportParams): ReportQuery[] {
     params: ownerParams.all,
   };
 
-  return [summary, byMonth, actualByMonth, byOwner];
+  // No invented close month. This group is outside the dated totals and coverage.
+  const unscheduledParams = new SqlParams();
+  const unscheduledWhere = forecastScope(unscheduledParams, params);
+  const unscheduled: ReportQuery = {
+    name: 'forecast.unscheduled',
+    sql: `SELECT COUNT(*)::int AS "openDeals",
+        COALESCE(SUM(d."amount"), 0)::text AS "totalValue",
+        COALESCE(${WEIGHTED}, 0)::text AS "weightedValue"
+      ${FROM_DEAL_STAGE}
+      WHERE ${unscheduledWhere.join(' AND ')} AND d."expectedCloseDate" IS NULL`,
+    params: unscheduledParams.all,
+  };
+
+  return [summary, byMonth, actualByMonth, byOwner, unscheduled];
 }
 
 export const forecastReport: SalesReportDefinition = {
@@ -164,17 +172,20 @@ export const forecastReport: SalesReportDefinition = {
       { key: 'actualByMonth', title: 'Won by month', columns: ACTUAL_COLUMNS },
       { key: 'coverage', title: 'Forecast coverage', columns: COVERAGE_COLUMNS },
       { key: 'byOwner', title: 'By owner', columns: OWNER_COLUMNS },
+      UNSCHEDULED,
     ];
   },
   build,
   async run(exec: SqlExecutor, params: SalesReportParams) {
-    const [summaryQuery, monthQuery, actualQuery, ownerQuery] = build(params);
+    const queries = build(params);
+    const [summaryQuery, monthQuery, actualQuery, ownerQuery, unscheduledQuery] = queries;
     const summary = await exec(summaryQuery);
     const months = await exec(monthQuery);
     const actuals = await exec(actualQuery);
     const owners = await exec(ownerQuery);
     const row = summary.rows[0] ?? {};
-    const results = [summary, months, actuals, owners];
+    const unscheduled = await exec(unscheduledQuery);
+    const results = [summary, months, actuals, owners, unscheduled];
 
     const weightedByMonth = new Map<string, Decimal>();
     for (const r of months.rows) {
@@ -256,11 +267,19 @@ export const forecastReport: SalesReportDefinition = {
           bestCaseValue: money(r.bestCaseValue),
         })),
       },
+      {
+        ...UNSCHEDULED,
+        rows: unscheduled.rows.map(r => ({
+          openDeals: Number(r.openDeals ?? 0),
+          totalValue: money(r.totalValue),
+          weightedValue: money(r.weightedValue),
+        })),
+      },
     ];
 
     return {
       sections,
-      queries: [summaryQuery, monthQuery, actualQuery, ownerQuery].map((q, i) => ({
+      queries: queries.map((q, i) => ({
         name: q.name,
         durationMs: results[i]?.durationMs ?? 0,
         rowCount: results[i]?.rows.length ?? 0,

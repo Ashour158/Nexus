@@ -250,12 +250,18 @@ export async function registerDealRoomRoutes(
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const { dealId } = request.params as { dealId: string };
-          const body = request.body as {
-            name: string;
-            url: string;
-            fileType?: string;
-            uploadedBy: string;
-          };
+          const parsed = z.object({
+            name: z.string().trim().min(1).max(250),
+            url: z.string().trim().max(2048).url().refine(value => {
+              try {
+                const url = new URL(value);
+                return url.protocol === 'https:' && !url.username && !url.password;
+              } catch { return false; }
+            }),
+            fileType: z.string().max(120).optional(),
+          }).safeParse(request.body);
+          if (!parsed.success) throw new ValidationError('Provide a valid document name and HTTPS URL.');
+          const body = parsed.data;
 
           const room = await prisma.dealRoom.findFirst({
             where: { dealId, tenantId: jwt.tenantId },
@@ -269,7 +275,7 @@ export async function registerDealRoomRoutes(
               dealRoomId: room.id,
               name: body.name,
               url: body.url,
-              uploadedBy: body.uploadedBy,
+              uploadedBy: jwt.sub,
               ...(body.fileType !== undefined && { fileType: body.fileType }),
             },
           });

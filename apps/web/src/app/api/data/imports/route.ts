@@ -8,7 +8,7 @@ const DATA_SERVICE = serviceApiBase(process.env.DATA_SERVICE_URL, 'http://localh
 const CRM_SERVICE = serviceApiBase(process.env.CRM_SERVICE_URL, 'http://localhost:3001');
 
 /** Modules this route writes itself, through crm-service. */
-const CRM_MODULES = new Set(['contacts', 'accounts', 'deals']);
+const CRM_MODULES = new Set(['contacts', 'accounts', 'deals', 'leads']);
 
 function readMapping(formData: FormData): Record<string, string> {
   // The contacts dialog sends `mapping` as {csvColumn: nexusField}; the
@@ -40,6 +40,9 @@ function readMapping(formData: FormData): Record<string, string> {
 export async function POST(req: NextRequest) {
   const tenantId = req.headers.get('x-tenant-id') || 'default';
   const authorization = req.headers.get('authorization') ?? '';
+  if (Number(req.headers.get('content-length')) > 5_200_000) {
+    return NextResponse.json({ error: 'Maximum upload size is 5 MB.' }, { status: 413 });
+  }
   const formData = await req.formData();
   const file = formData.get('file');
   const moduleField = formData.get('module') ?? formData.get('entityType');
@@ -49,10 +52,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'file is required' }, { status: 400 });
   }
 
+  if (file.size > 5_000_000) return NextResponse.json({ error: 'Maximum file size is 5 MB.' }, { status: 413 });
   const mapping = readMapping(formData);
   // Explicit, mapped wizard jobs run asynchronously and post validated records
   // to CRM. All contacts use this path, including legacy module forms.
-  const wizard = targetModule === 'contacts' || formData.has('entityType') && !formData.has('module') &&
+  const wizard = targetModule === 'tasks' || targetModule === 'activities' || targetModule === 'leads' || targetModule === 'contacts' || formData.has('entityType') && !formData.has('module') &&
     (targetModule === 'accounts' || targetModule === 'contacts' || targetModule === 'deals');
   const preview = wizard && formData.get('preview') === 'true';
   if (wizard) {

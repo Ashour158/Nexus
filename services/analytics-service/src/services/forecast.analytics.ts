@@ -1,3 +1,4 @@
+import { dealRecords } from './deal-state.js';
 import { reportFx } from './report-fx.js';
 import type { ClickHouseClient } from '@clickhouse/client';
 import { Decimal } from 'decimal.js';
@@ -13,15 +14,15 @@ interface DealEventRow {
   owner_id: string;
   occurred_at: string;
   expected_close_date?: string | null;
+  expected_close_date_set?: number | string;
+  status?: string;
   close_month?: string;
   forecast_category?: string | null;
 }
 
 /**
- * Open-pipeline forecast categories (spec B7). CLOSED is intentionally excluded
- * from the open-pipeline breakdown; deals whose latest category is CLOSED are
- * dropped. Empty/unknown categories (old events that predate the column) are
- * treated as PIPELINE so nothing silently disappears from the roll-up.
+ * Only open pipeline categories are forecastable. An empty legacy category
+ * predating the column is treated as PIPELINE.
  */
 export type ForecastCategory = 'COMMIT' | 'BEST_CASE' | 'PIPELINE';
 const FORECAST_CATEGORIES: ForecastCategory[] = ['COMMIT', 'BEST_CASE', 'PIPELINE'];
@@ -62,9 +63,8 @@ export function createForecastAnalyticsService(client: ClickHouseClient) {
           SELECT
             countIf(event_type = 'deal.won') AS won,
             countIf(event_type IN ('deal.won', 'deal.lost')) AS total
-          FROM deal_events
-          WHERE tenant_id = {tenantId:String}
-            AND occurred_at >= now() - INTERVAL 12 MONTH
+          FROM ${dealRecords('closed')}
+          WHERE occurred_at >= now() - INTERVAL 12 MONTH
         `,
         format: 'JSONEachRow',
         query_params: { tenantId },
@@ -76,38 +76,19 @@ export function createForecastAnalyticsService(client: ClickHouseClient) {
         : new Decimal(0);
 
       // ── Open weighted pipeline ────────────────────────────────────────────
-      // Resolve the LATEST state per deal across ALL event types (not just
-      // deal.created), then keep only deals whose latest status is neither won
-      // nor lost — i.e. genuinely open pipeline.
-      //
-      //  - amount:              last NON-ZERO amount (created/won/lost carry the
-      //                         real amount; stage-change rows are stored as 0,
-      //                         so we skip them via argMaxIf on `amount != 0`).
-      //  - probability:         latest explicit probability (0-100), including an
-      //                         explicit 0% when `probability_set = 1`. Matches
-      //                         crm-service effectiveProbability() and
-      //                         reporting-service (missing probability → 0).
-      //  - expected_close_date: latest non-empty expected closing date (YYYY-MM-DD)
-      //                         used for monthly forecast bucketing (YYYY-MM);
-      //                         legacy rows without expected_close_date fall back
-      //                         to their most recent activity month.
+      // Apply current tenant FX after selecting one monetary snapshot per
+      // visible open deal. Missing rates stay visible in excludedCount.
       const fx = await reportFx(tenantId);
       const res = await client.query({
         query: `
           SELECT
             deal_id,
-            argMaxIf(ifNull(${fx.amount()}, 0), occurred_at, amount != 0) AS converted,
-            argMaxIf(isNull(${fx.amount()}), occurred_at, amount != 0) AS excluded,
-            argMaxIf(probability, occurred_at, probability_set = 1 OR probability != 0) AS probability,
-            max(probability_set) AS has_explicit_probability,
-            argMax(owner_id, occurred_at) AS owner_id,
-            argMaxIf(forecast_category, occurred_at, forecast_category != '') AS forecast_category,
-            argMaxIf(expected_close_date, occurred_at, expected_close_date != '') AS expected_close_date,
-            toStartOfMonth(max(occurred_at)) AS close_month
-          FROM deal_events
-          WHERE tenant_id = {tenantId:String}
-          GROUP BY deal_id
-          HAVING argMax(event_type, occurred_at) NOT IN ('deal.won', 'deal.lost')
+            ifNull(${fx.amount()}, 0) AS converted,
+            isNull(${fx.amount()}) AS excluded,
+            probability, has_explicit_probability, owner_id,
+            status, forecast_category, expected_close_date, expected_close_date_set,
+            toStartOfMonth(occurred_at) AS close_month
+          FROM ${dealRecords('open')}
         `,
         format: 'JSONEachRow',
         query_params: { tenantId, ...fx.params },
@@ -128,7 +109,12 @@ export function createForecastAnalyticsService(client: ClickHouseClient) {
         PIPELINE: { weighted: new Decimal(0), total: new Decimal(0), dealCount: 0 },
       };
 
+      let excludedCount = 0;
       for (const deal of deals) {
+        const category = deal.forecast_category || 'PIPELINE';
+        if (deal.status && deal.status !== 'OPEN') continue;
+        if (category !== 'PIPELINE' && category !== 'COMMIT' && category !== 'BEST_CASE') continue;
+        if (Number(deal.excluded) === 1) excludedCount++;
         const amount = new Decimal(deal.converted ?? deal.amount ?? 0);
         // Canonical probability rule shared with crm-service & reporting-service:
         // explicit 0..100 probability (including 0%) is clamped and used directly;
@@ -148,7 +134,9 @@ export function createForecastAnalyticsService(client: ClickHouseClient) {
         const expectedCloseDate = String(deal.expected_close_date ?? '').trim();
         const month = /^\d{4}-\d{2}/.test(expectedCloseDate)
           ? expectedCloseDate.slice(0, 7)
-          : (deal.close_month ?? 'unknown');
+          : Number(deal.expected_close_date_set) === 1
+            ? 'Unscheduled'
+            : (deal.close_month?.slice(0, 7) || 'unknown');
         byMonth[month] = byMonth[month] ?? {
           weighted: new Decimal(0),
           total: new Decimal(0),
@@ -156,27 +144,14 @@ export function createForecastAnalyticsService(client: ClickHouseClient) {
         byMonth[month].weighted = byMonth[month].weighted.plus(weighted);
         byMonth[month].total = byMonth[month].total.plus(amount);
 
-        // ── Forecast-category breakdown ──────────────────────────────────────
-        // Resolve the deal's LATEST forecast_category (argMaxIf already skipped
-        // empty rows in SQL). Normalize: empty / unknown / legacy-PIPELINE → the
-        // PIPELINE bucket so no open deal is silently dropped. An explicit CLOSED
-        // on a still-open deal is a data inconsistency — excluded from the open
-        // breakdown per spec (won/lost are already filtered out by status above).
-        const rawCategory = String(deal.forecast_category ?? '').trim().toUpperCase();
-        if (rawCategory !== 'CLOSED') {
-          const category: ForecastCategory =
-            rawCategory === 'COMMIT' || rawCategory === 'BEST_CASE'
-              ? rawCategory
-              : 'PIPELINE';
-          byCategory[category].weighted = byCategory[category].weighted.plus(weighted);
-          byCategory[category].total = byCategory[category].total.plus(amount);
-          byCategory[category].dealCount += 1;
-        }
+        byCategory[category].weighted = byCategory[category].weighted.plus(weighted);
+        byCategory[category].total = byCategory[category].total.plus(amount);
+        byCategory[category].dealCount += 1;
       }
 
       return {
         ...fx.metadata,
-        excludedCount: deals.filter(row => Number(row.excluded) === 1).length,
+        excludedCount,
         weightedPipeline: weightedPipeline.toFixed(2),
         totalPipeline: totalPipeline.toFixed(2),
         winRatePct: Number(winRate.mul(100).toFixed(2)),

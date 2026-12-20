@@ -66,8 +66,8 @@ export function SessionKeeper() {
       // requests (and cookie-clearing 401s) on the login/register screens.
       if (!document.cookie.includes('nexus_session=')) return;
       try {
-        await fetch('/api/auth/session/refresh', { method: 'POST' });
-        writeLastRefresh(Date.now());
+        const response = await fetch('/api/auth/session/refresh', { method: 'POST' });
+        if (response.ok) writeLastRefresh(Date.now());
       } catch {
         // Network blip — the interval and the 401 interceptor will retry.
       }

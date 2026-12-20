@@ -1,3 +1,4 @@
+import { externalProvidersEnabled, requirePermission, PERMISSIONS } from '@nexus/service-utils';
 import 'dotenv/config';
 import { erpRuntime } from './erp/runtime.js';
 import { registerPublicOAuth } from './api-tokens/oauth.routes.js';
@@ -63,8 +64,8 @@ const scopedPrisma = createTenantScopedClient(prisma);
 const producer = new NexusProducer('integration-service');
 
 const key = process.env.INTEGRATION_ENCRYPTION_KEY ?? process.env.INTEGRATION_SECRET_KEY;
-if (!key || key.length < 32) {
-  throw new Error('INTEGRATION_ENCRYPTION_KEY or INTEGRATION_SECRET_KEY must be set to at least 32 characters.');
+if (!key || Buffer.byteLength(key, 'utf8') !== 32) {
+  throw new Error('Set INTEGRATION_ENCRYPTION_KEY to exactly 32 UTF-8 bytes. Preserve existing encrypted installations.');
 }
 const crypto = createFieldCrypto(key);
 
@@ -82,6 +83,7 @@ const externalRedis = createRedisClient({ enableOfflineQueue: false, maxRetriesP
 externalRedis.on('error', () => { /* the token guard reports unavailability as 503 */ });
 const usesExternalTokenLimit = usesTokenLimit(apiTokenStore);
 
+const providersEnabled = externalProvidersEnabled();
 const app = await createService({
   usesExternalTokenLimit,
   name: 'integration-service',
@@ -121,7 +123,7 @@ app.addHook('preHandler', async (request) => {
 const webhooks = createWebhooksService({ prisma: scopedPrisma, raw: pinClient, crypto });
 const financeGateway = createHttpFinanceGateway();
 const connections = createConnectionsService(scopedPrisma, crypto);
-const catalog = createCatalogService(scopedPrisma);
+const catalog = createCatalogService(scopedPrisma, providersEnabled);
 const sync = createSyncService(scopedPrisma, producer, crypto);
 const erp = erpRuntime(scopedPrisma, producer, message => app.log.warn(message));
 registerHealthRoutes(app, 'integration-service', [() => checkDatabase(pinClient), erp.health]);
@@ -141,13 +143,13 @@ try {
 }
 
 try {
-  eventsConsumer = await startIntegrationEventsConsumer(webhooks, calendar, geocoding);
-  app.log.info('Integration events consumer started');
+  if (providersEnabled) eventsConsumer = await startIntegrationEventsConsumer(webhooks, calendar, geocoding);
+  if (eventsConsumer) app.log.info('Integration events consumer started');
 } catch (err) {
   app.log.warn({ err }, 'Kafka consumer start failed');
 }
 
-await erp.start().catch(() => app.log.error('ERP consumer start failed'));
+if (providersEnabled) await erp.start().catch(() => app.log.error('ERP consumer start failed'));
 
 const domainMetrics = await startDomainMetrics().catch((err) => {
   app.log.error({ err }, 'Domain event metrics unavailable');
@@ -158,8 +160,8 @@ const domainMetrics = await startDomainMetrics().catch((err) => {
 // cannot start it must never block the service or its endpoints.
 let webhookDeliveryPoller: ReturnType<typeof startWebhookDeliveryPoller> | null = null;
 try {
-  webhookDeliveryPoller = startWebhookDeliveryPoller(webhooks);
-  app.log.info('Webhook delivery poller started');
+  if (providersEnabled) webhookDeliveryPoller = startWebhookDeliveryPoller(webhooks);
+  if (webhookDeliveryPoller) app.log.info('Webhook delivery poller started');
 } catch (err) {
   app.log.warn({ err }, 'Webhook delivery poller start failed');
 }
@@ -177,6 +179,12 @@ app.addHook('onClose', async () => {
 await registerGraphQL(app, scopedPrisma);
 
 await startService(app, port, async (a) => {
+  a.get('/api/v1/integrations/availability', { preHandler: requirePermission(PERMISSIONS.INTEGRATIONS.READ) }, async (_request, reply) => {
+    return reply.header('Cache-Control', 'no-store').send({ success: true, data: {
+      externalProvidersEnabled: providersEnabled, deliveryWorkerRunning: Boolean(webhookDeliveryPoller),
+      status: providersEnabled ? 'CONFIGURATION_REQUIRED' : 'DISABLED',
+    } });
+  });
   await registerWebhooksRoutes(a, webhooks);
   await registerConnectionsRoutes(a, connections);
   await registerCatalogRoutes(a, catalog);

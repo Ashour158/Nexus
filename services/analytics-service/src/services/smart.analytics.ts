@@ -14,7 +14,6 @@
  */
 import type { ClickHouseClient } from '@clickhouse/client';
 import {
-  compileReportSpec,
   getDatasetSmartMeta,
   isDataset,
   SpecError,
@@ -24,6 +23,8 @@ import {
   type Filter,
   type CompiledColumn,
 } from './query.compiler.js';
+
+import { createQueryAnalyticsService } from './query.analytics.js';
 
 export class SmartQueryError extends Error {
   constructor(message: string) {
@@ -44,30 +45,12 @@ async function execSpec(
   tenantId: string,
   spec: unknown
 ): Promise<ExecResult> {
-  const compiled = compileReportSpec(spec, tenantId);
-  let rows: Array<Record<string, unknown>>;
   try {
-    const res = await client.query({
-      query: compiled.sql,
-      format: 'JSONEachRow',
-      query_params: compiled.params,
-    });
-    rows = (await res.json()) as Array<Record<string, unknown>>;
+    return await createQueryAnalyticsService(client).runReport(tenantId, spec);
   } catch (err) {
+    if (err instanceof SpecError) throw err;
     throw new SmartQueryError((err as Error)?.message ?? 'ClickHouse query failed');
   }
-  const numericKeys = new Set(
-    compiled.columns.filter((c) => c.type === 'number' || c.type === 'money').map((c) => c.key)
-  );
-  const normalized = rows.map((row) => {
-    const out: Record<string, unknown> = {};
-    for (const col of compiled.columns) {
-      const v = row[col.key];
-      out[col.key] = numericKeys.has(col.key) && v !== null && v !== undefined ? Number(v) : v;
-    }
-    return out;
-  });
-  return { columns: compiled.columns, rows: normalized };
 }
 
 function measureKeys(columns: CompiledColumn[]): string[] {

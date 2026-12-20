@@ -28,23 +28,21 @@ describeIfService('chatbot-service integration', () => {
   });
 
   it('GET /api/v1/conversations with auth returns array', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request.get('/api/v1/conversations').set('Authorization', `Bearer ${token}`);
-    expect([200, 403]).toContain(r.status);
+    expect(r.status).toBe(200);
+    expect(r.body.success).toBe(true);
     if (r.status === 200) expect(Array.isArray(r.body.data ?? r.body)).toBe(true);
   });
 
   it('POST /api/v1/chat/session with empty body returns 400/422', async () => {
-    // No token in the environment: these need a signed-in caller, and the
-    // report should say so rather than count a silent pass.
-    if (!token) return;
+    expect(token, 'TEST_JWT_TOKEN is required for live suites').toBeTruthy();
     const r = await request
       .post('/api/v1/chat/session')
       .set('Authorization', `Bearer ${token}`)
       .send({});
-    expect([400, 422, 403]).toContain(r.status);
+    expect([400, 422]).toContain(r.status);
+    expect(r.body.success === false || Boolean(r.body.error)).toBe(true);
   });
 
   it('Error responses use { success: false } shape', async () => {

@@ -877,6 +877,10 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
                 status: survivor.status,
                 amount: Number(survivor.amount),
                 currency: survivor.currency,
+                dealVersion: survivor.version,
+                probability: survivor.probability,
+                expectedCloseDate: survivor.expectedCloseDate?.toISOString() ?? null,
+                forecastCategory: survivor.forecastCategory,
                 changedFields: ['merge'],
               }
             : { id: survivorId, dealId: survivorId },

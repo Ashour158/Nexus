@@ -64,8 +64,11 @@ export function registerIncentiveConsumers(
   };
   onWithTenant(consumer, 'invoice.paid', refresh);
   onWithTenant(consumer, 'pdc.bounced', refresh);
+  onWithTenant(consumer, 'deal.lost', async event => {
+    if (event.payload?.dealId) await commission.reopenDeal(event.tenantId, event.payload.dealId, event.payload.dealVersion);
+  });
   onWithTenant(consumer, 'deal.reopened', async event => {
-    if (event.payload?.dealId) await commission.reopenDeal(event.tenantId, event.payload.dealId);
+    if (event.payload?.dealId) await commission.reopenDeal(event.tenantId, event.payload.dealId, event.payload.dealVersion);
   });
 
   // ── deal.won: keep legacy badge path AND drive contests + NEW_LOGOS ────────
@@ -73,6 +76,7 @@ export function registerIncentiveConsumers(
     const e = event as unknown as IncentiveEvent;
     const payload = (e.payload ?? {}) as {
       ownerId?: string;
+      dealVersion?: number;
       amountExact?: string;
       amount?: number | string;
       dealId?: string;
@@ -93,32 +97,14 @@ export function registerIncentiveConsumers(
     if (!e.tenantId || !payload.ownerId) return;
     const amount = Number(payload.amount ?? 0);
 
-    // Badge path. The legacy code passed a hardcoded count of 1 on every win,
-    // so cumulative badges (deal_10 = gte 10) could never fire. Track a running
-    // count so those award correctly; first_deal (gte 1) still awards on win 1.
-    await guard('deal.won:badges', async () => {
-      const totalWon = await metrics.increment(e.tenantId, payload.ownerId!, 'DEALS_WON_COUNT', 1);
-      await badges.checkAndAward(e.tenantId, payload.ownerId!, 'DEALS_WON_COUNT', totalWon);
-      // 'DEAL_VALUE' is the legacy metric key; 'DEALS_WON_REVENUE' matches the
-      // seeded big_deal badge condition. Both are checked so neither regresses.
-      await badges.checkAndAward(e.tenantId, payload.ownerId!, 'DEAL_VALUE', amount);
-      await badges.checkAndAward(e.tenantId, payload.ownerId!, 'DEALS_WON_REVENUE', amount);
-    });
-
-    // Contest metrics.
-    await guard('deal.won:contests', async () => {
-      await contests.applyEvent(e.tenantId, 'DEALS_WON_COUNT', payload.ownerId!, 1);
-      if (amount > 0) await contests.applyEvent(e.tenantId, 'DEALS_WON_REVENUE', payload.ownerId!, amount);
-      await contests.applyEvent(e.tenantId, 'NEW_LOGOS', payload.ownerId!, 1);
-    });
-
     // Commission: compute + persist a statement for the won deal. Idempotent
     // per [tenantId, dealId], so a replayed deal.won will not double-write.
     {
       const dealId = payload.dealId ?? payload.id;
       if (!dealId) return; // no deal identity → cannot make an idempotent statement
-      await commission.computeForWonDeal(e.tenantId, {
+      const accepted = await commission.computeForWonDeal(e.tenantId, {
         dealId,
+        dealVersion: payload.dealVersion,
         ownerId: payload.ownerId!,
         amount: payload.amountExact ?? payload.amount ?? 0,
         currency: payload.currency,
@@ -139,7 +125,27 @@ export function registerIncentiveConsumers(
             splitPercent: s.splitPercent,
           })),
       });
+      if (!accepted) return;
     }
+
+    // Badge path. The legacy code passed a hardcoded count of 1 on every win,
+    // so cumulative badges (deal_10 = gte 10) could never fire. Track a running
+    // count so those award correctly; first_deal (gte 1) still awards on win 1.
+    await guard('deal.won:badges', async () => {
+      const totalWon = await metrics.increment(e.tenantId, payload.ownerId!, 'DEALS_WON_COUNT', 1);
+      await badges.checkAndAward(e.tenantId, payload.ownerId!, 'DEALS_WON_COUNT', totalWon);
+      // 'DEAL_VALUE' is the legacy metric key; 'DEALS_WON_REVENUE' matches the
+      // seeded big_deal badge condition. Both are checked so neither regresses.
+      await badges.checkAndAward(e.tenantId, payload.ownerId!, 'DEAL_VALUE', amount);
+      await badges.checkAndAward(e.tenantId, payload.ownerId!, 'DEALS_WON_REVENUE', amount);
+    });
+
+    // Contest metrics.
+    await guard('deal.won:contests', async () => {
+      await contests.applyEvent(e.tenantId, 'DEALS_WON_COUNT', payload.ownerId!, 1);
+      if (amount > 0) await contests.applyEvent(e.tenantId, 'DEALS_WON_REVENUE', payload.ownerId!, amount);
+      await contests.applyEvent(e.tenantId, 'NEW_LOGOS', payload.ownerId!, 1);
+    });
   });
 
   // ── deal.created: wired for completeness. There is no ContestMetric for

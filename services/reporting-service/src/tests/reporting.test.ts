@@ -54,10 +54,9 @@ vi.mock('@nexus/service-utils', async (importOriginal) => {
 });
 
 vi.mock('../prisma.js', () => ({
-  getPrisma: vi.fn(() => harness.prisma),
-  // The request path wraps the client with the tenant binding; the mock returns the same fake, so
-  // the wiring is exercised without a database (the binding itself is proved in
-  // __tests__/tenant-isolation.test.ts against the real client).
+  // The plain client supports health checks only. A dashboard route that receives
+  // this client instead of the scoped one will fail the HTTP assertion below.
+  getPrisma: vi.fn(() => ({ $queryRaw: harness.prisma.$queryRaw, $disconnect: harness.prisma.$disconnect })),
   getScopedPrisma: vi.fn(() => harness.prisma),
 }));
 

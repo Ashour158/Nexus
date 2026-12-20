@@ -207,7 +207,7 @@ export default function LeadsPage(): ReactElement {
   const [massOwnerId, setMassOwnerId] = useState('');
 
   const { data, isLoading, isError, error, refetch } = useLeads({
-    limit: viewMode === 'kanban' ? 120 : 75,
+    limit: viewMode === 'kanban' ? 100 : 75,
     sortBy: 'createdAt',
     sortDir: 'desc',
   });
@@ -311,10 +311,11 @@ export default function LeadsPage(): ReactElement {
   async function runMassOwnerChange() {
     if (!massOwnerId || selectedIds.length === 0) return;
     try {
-      await api.patch('/leads/mass-update', { ids: selectedIds, data: { ownerId: massOwnerId } });
+      const result = await api.patch<{ count: number }>('/leads/mass-update', { ids: selectedIds, data: { ownerId: massOwnerId } });
       setSelectedIds([]);
       setMassOwnerId('');
-      notify.success('Leads reassigned');
+      if (result.count === selectedIds.length) notify.success('Leads reassigned');
+      else notify.error((result.count ?? 0) + ' reassignments confirmed. Review the remaining leads.');
       await qc.invalidateQueries({ queryKey: ['leads'] });
     } catch (err) {
       notify.error('Failed to reassign leads', err instanceof Error ? err.message : undefined);
@@ -325,9 +326,10 @@ export default function LeadsPage(): ReactElement {
     if (selectedIds.length === 0) return;
     if (!await confirm(`Delete ${selectedIds.length} leads?`, 'Delete Leads')) return;
     try {
-      await api.delete('/leads/mass-delete', { data: { ids: selectedIds } });
+      const result = await api.delete<{ count: number }>('/leads/mass-delete', { data: { ids: selectedIds } });
       setSelectedIds([]);
-      notify.success('Leads deleted');
+      if (result.count === selectedIds.length) notify.success('Leads archived');
+      else notify.error((result.count ?? 0) + ' archives confirmed. Review the remaining leads.');
       await qc.invalidateQueries({ queryKey: ['leads'] });
     } catch (err) {
       notify.error('Failed to delete leads', err instanceof Error ? err.message : undefined);

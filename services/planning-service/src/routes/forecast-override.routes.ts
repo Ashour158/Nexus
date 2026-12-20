@@ -147,6 +147,7 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
       totalValue: number;
       weightedValue: number;
       commitTotal: number;
+      bestCaseTotal?: number;
     }> = [];
     const crmController = new AbortController();
     const crmTimer = setTimeout(() => crmController.abort(), FETCH_TIMEOUT_MS);
@@ -239,15 +240,16 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
     const submissions = await prisma.forecastSubmission.findMany({ where: {
       tenantId: jwt.tenantId, period: periodKey, ...(visible ? { ownerId: { in: visible } } : {}),
     } });
-    const submitted = new Map(submissions.map(row => [row.ownerId, Number(row.commitAmount)]));
-    for (const [ownerId, commitTotal] of submitted) {
+    const submitted = new Map(submissions.map(row => [row.ownerId, row]));
+    for (const [ownerId, submission] of submitted) {
       if (!repForecasts.some(rep => rep.ownerId === ownerId)) {
-        repForecasts.push({ ownerId, ownerName: ownerId, commitTotal, weightedValue: 0, totalValue: 0 });
+        repForecasts.push({ ownerId, ownerName: ownerId, commitTotal: Number(submission.commitAmount), weightedValue: 0, totalValue: 0 });
       }
     }
     const reps = repForecasts.filter(rep => !visible || visible.includes(rep.ownerId)).map((rep) => {
       const override = overrideMap.get(rep.ownerId);
-      const repCommit = submitted.get(rep.ownerId) ?? rep.commitTotal;
+      const submission = submitted.get(rep.ownerId);
+      const repCommit = submission ? Number(submission.commitAmount) : rep.commitTotal;
       const overrideValue = override ? Number(override.overrideValue) : null;
       const finalForecast = overrideValue ?? repCommit;
       const quota = quotaByRep.get(rep.ownerId) ?? null;
@@ -255,7 +257,10 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
       const attainment = quota && quota > 0 && actual != null ? Number(((actual / quota) * 100).toFixed(1)) : null;
       return {
         repId: rep.ownerId,
-        submitted: submitted.has(rep.ownerId),
+        submitted: Boolean(submission),
+        submittedAt: submission?.submittedAt ?? null,
+        bestCase: submission ? Number(submission.bestCaseAmount) : rep.bestCaseTotal ?? null,
+        pipeline: submission ? Number(submission.pipelineAmount) : rep.totalValue,
         repName: rep.ownerName,
         // Original service fields (retained for back-compat).
         repCommit,

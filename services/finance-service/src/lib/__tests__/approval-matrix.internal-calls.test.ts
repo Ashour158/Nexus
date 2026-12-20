@@ -3,8 +3,9 @@
 // submit instead of parking the quote in PENDING_APPROVAL on a null request id.
 //
 // Unpatched failure text: "expected promise to reject, it resolved with undefined".
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import http from 'node:http';
+import { createMatrixApprovalRequest } from '../approval-matrix.js';
 import type { AddressInfo } from 'node:net';
 
 const TENANT = 'tenant-1';
@@ -40,12 +41,12 @@ beforeEach(async () => {
   seen = [];
   answer = 201;
   const port = await startServer();
-  process.env.APPROVAL_SERVICE_URL = `http://127.0.0.1:${port}`;
-  process.env.INTERNAL_SERVICE_TOKEN = 'mesh-secret';
+  vi.stubEnv('APPROVAL_SERVICE_URL', `http://127.0.0.1:${port}`);
+  vi.stubEnv('INTERNAL_SERVICE_TOKEN', 'mesh-secret');
 });
 
 afterEach(async () => {
-  delete process.env.APPROVAL_SERVICE_URL;
+  vi.unstubAllEnvs();
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
@@ -59,8 +60,7 @@ const step = {
 const metrics = { discountPct: 25, marginPct: 12, amount: 750, currency: 'USD' };
 
 async function create() {
-  const mod = await import('../approval-matrix.js');
-  return mod.createMatrixApprovalRequest(TENANT, 'quote-1', 'Q-1', 'user-1', step as never, metrics);
+  return createMatrixApprovalRequest(TENANT, 'quote-1', 'Q-1', 'user-1', step as never, metrics);
 }
 
 describe('matrix approval request', () => {

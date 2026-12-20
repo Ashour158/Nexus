@@ -44,6 +44,17 @@ describe('canonical deal outcome metrics', () => {
     });
   });
 
+  it('weights eligible deals by stage, preserving zero, and keeps dormant and omitted inventory out', () => {
+    const open = { status: 'OPEN', amount: 5000, probability: 40, forecastCategory: 'PIPELINE' };
+    expect(summarizeDeals([
+      { ...open, id: 'eligible', amount: 1000, stageProbability: 10 },
+      { ...open, id: 'zero', stageProbability: 0 },
+      { ...open, id: 'omitted', forecastCategory: 'OMITTED' },
+      { ...open, id: 'bad', forecastCategory: 'CLOSED' },
+      { ...open, id: 'dormant', status: 'DORMANT' },
+    ])).toMatchObject({ openDeals: 2, pipelineValue: 6000, weightedPipeline: 100, wonAmount: 0 });
+  });
+
   it('uses the same canonical counts in win/loss', () => {
     const report = buildWinLossReport(
       deals,

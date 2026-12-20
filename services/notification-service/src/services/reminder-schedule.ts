@@ -1,0 +1,116 @@
+import { z } from 'zod';
+import { rawClientOf, runInTenantScope } from '@nexus/service-utils';
+import { activeTenants } from '@nexus/service-utils/prisma-tenant';
+import type { NotificationPrisma } from '../prisma.js';
+import type { PreferencesService } from './preferences.service.js';
+import type { ReminderChannelsDispatcher, RemindersService } from './reminders.service.js';
+
+const sourceKeys: Record<string, string[]> = {
+  Activity: ['TASK_DUE', 'MEETING_UPCOMING', 'FOLLOWUP_OVERDUE'],
+  Deal: ['DEAL_CLOSING_SOON', 'DEAL_STAGNANT'],
+  Lead: ['LEAD_UNASSIGNED'],
+  Quote: ['QUOTE_EXPIRING'],
+  Invoice: ['INVOICE_DUE', 'INVOICE_OVERDUE'],
+  Contract: ['SUBSCRIPTION_RENEWAL'],
+  Ticket: ['SLA_BREACH_WARNING'],
+  ApprovalStep: ['APPROVAL_PENDING'],
+};
+const message = z.object({
+  source: z.string(), sourceId: z.string().min(1), reminderKey: z.string(),
+  userId: z.string().nullable(), dueAt: z.string().datetime({ offset: true }).nullable(),
+  variables: z.record(z.string(), z.unknown()).nullable(), actionUrl: z.string().regex(/^\/[a-z-]+$/).nullable(),
+  version: z.string().regex(/^[1-9]\d{0,18}$/),
+}).refine(v => Object.hasOwn(sourceKeys, v.source) && sourceKeys[v.source]?.includes(v.reminderKey));
+
+// Each source database increments its own sequence under the record lock.
+// Keep a tombstone when a user cancels, even if cancellation arrives first.
+export async function acceptSchedule(db: NotificationPrisma, tenantId: string, input: unknown) {
+  const m = message.parse(input);
+  const due = m.userId && m.dueAt ? new Date(m.dueAt) : null;
+  const vars = JSON.stringify(m.variables ?? {});
+  await db.$executeRaw`
+    INSERT INTO "ReminderSchedule" ("tenantId",source,"sourceId","reminderKey",version,
+        "userId","dueAt",variables,"actionUrl","nextCheck")
+    VALUES (${tenantId},${m.source},${m.sourceId},${m.reminderKey},${BigInt(m.version)},
+        ${m.userId},${due},${vars}::jsonb,${m.actionUrl},${due ? new Date() : null})
+    ON CONFLICT ("tenantId",source,"sourceId","reminderKey") DO UPDATE
+    SET version=EXCLUDED.version, "userId"=EXCLUDED."userId", "dueAt"=EXCLUDED."dueAt",
+        variables=EXCLUDED.variables, "actionUrl"=EXCLUDED."actionUrl", "nextCheck"=EXCLUDED."nextCheck",
+        "lastSentAt"=CASE WHEN ("ReminderSchedule"."userId","ReminderSchedule"."dueAt")
+          IS DISTINCT FROM (EXCLUDED."userId",EXCLUDED."dueAt") THEN NULL ELSE "ReminderSchedule"."lastSentAt" END
+    WHERE "ReminderSchedule".version < EXCLUDED.version
+  `;
+}
+
+type Deps = {
+  db: NotificationPrisma;
+  policies: RemindersService;
+  prefs: PreferencesService;
+  dispatcher: ReminderChannelsDispatcher;
+};
+const after = new Set(['FOLLOWUP_OVERDUE','INVOICE_OVERDUE','APPROVAL_PENDING','LEAD_UNASSIGNED','DEAL_STAGNANT']);
+const minute = 60_000;
+
+export async function scanTenant(deps: Deps, tenantId: string, now: Date) {
+  const { db, policies, prefs, dispatcher } = deps;
+  const due = await db.reminderSchedule.findMany({
+    where: { tenantId, nextCheck: { lte: now } }, orderBy: { nextCheck: 'asc' }, take: 200,
+  });
+  if (!due.length) return;
+  const config = new Map((await policies.listPolicies(tenantId)).map(p => [p.key, p]));
+  for (const row of due) {
+    const { userId, source, sourceId, reminderKey, version, dueAt, lastSentAt } = row;
+    const where = { tenantId, source, sourceId, reminderKey, version, nextCheck: row.nextCheck };
+    const policy = config.get(reminderKey);
+    const update = (nextCheck: Date | null, sent?: Date) => db.reminderSchedule.updateMany({
+      where, data: { nextCheck, ...(sent && { lastSentAt: sent }) },
+    });
+    if (!policy || !userId || !dueAt || (!after.has(reminderKey) && dueAt <= now)) {
+      await update(null);
+      continue;
+    }
+    const first = dueAt.getTime() + (after.has(reminderKey) ? 1 : -1) * policy.leadTimeMinutes * minute;
+    const repeat = (policy.repeatMinutes ?? 0) * minute;
+    if (lastSentAt && !repeat) { await update(null); continue; }
+    const planned = lastSentAt ? lastSentAt.getTime() + repeat : first;
+    if (planned > now.getTime() || !policy.enabled) {
+      // Re-evaluate changed policies even for deadlines several months away.
+      await update(new Date(now.getTime() + Math.min(15 * minute, policy.enabled ? planned - now.getTime() : 15 * minute)));
+      continue;
+    }
+    const claim = new Date(now.getTime() + 5 * minute);
+    if ((await update(claim)).count !== 1) continue;
+    const variables = Object.fromEntries(Object.entries(row.variables as Record<string, unknown>).map(([k,v]) => [k,String(v ?? '')]));
+    const result = await policies.dispatchReminder({
+      tenantId, userId, reminderKey, entityType: source, entityId: sourceId, actionUrl: row.actionUrl ?? undefined,
+      variables: { ...variables, leadTime: String(Math.max(0, Math.ceil((dueAt.getTime() - now.getTime()) / minute))) },
+      userGlobalPrefs: await prefs.getEffectivePreferences(tenantId, userId), dispatcher, now,
+      dedupKey: JSON.stringify([source, sourceId, reminderKey, userId, dueAt.getTime(), lastSentAt?.getTime() ?? 0]),
+    });
+    const sent = result.delivered.includes('IN_APP');
+    await db.reminderSchedule.updateMany({
+      where: { ...where, nextCheck: claim },
+      data: {
+        nextCheck: sent ? (repeat ? new Date(now.getTime() + repeat) : null) : new Date(now.getTime() + 15 * minute),
+        ...(sent && { lastSentAt: now }),
+      },
+    });
+  }
+}
+
+export function startReminderWorker(deps: Deps, raw: NotificationPrisma, log: { warn(obj: unknown, message: string): void }) {
+  let active: Promise<void> | undefined;
+  const run = async () => {
+    for (const tenantId of await activeTenants(rawClientOf(raw), 'ReminderSchedule')) {
+      await runInTenantScope({ tenantId }, () => scanTenant(deps, tenantId, new Date()))
+        .catch(err => log.warn({ err, tenantId }, 'Reminder scan failed for workspace'));
+    }
+  };
+  const tick = () => {
+    if (!active) active = run().catch(err => log.warn({ err }, 'Reminder scan failed')).finally(() => { active = undefined; });
+  };
+  const timer = setInterval(tick, minute);
+  timer.unref();
+  tick();
+  return async () => { clearInterval(timer); await active; };
+}

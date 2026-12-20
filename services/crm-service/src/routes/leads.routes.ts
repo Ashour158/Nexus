@@ -24,7 +24,7 @@ import { uploadToStorage } from '../lib/storage.js';
 import { createSalesRecordsUseCase } from '../use-cases/sales-records.use-case.js';
 import { buildReadAccessContext, resolveSubordinateIds } from '../lib/access-context.js';
 import { canAccessRecord, filterReadableRecords } from '../lib/sharing.js';
-import { guardRecordWrite, partitionWritableRecords } from '../lib/record-write-guard.js';
+import { guardRecordWrite } from '../lib/record-write-guard.js';
 import { resolveAssignee } from '../lib/assignment.js';
 import { withIdempotency } from '../lib/idempotency.js';
 import type { EngineContext } from '@nexus/domain-core';
@@ -35,7 +35,7 @@ const LeadMassUpdateSchema = z.object({
   ids: z.array(z.string().cuid()).min(1).max(200),
   data: z.object({
     ownerId: z.string().cuid().optional(),
-    status: z.enum(['NEW', 'ASSIGNED', 'WORKING', 'QUALIFIED', 'UNQUALIFIED', 'CONVERTED']).optional(),
+    status: z.enum(['NEW', 'ASSIGNED', 'WORKING', 'QUALIFIED', 'UNQUALIFIED']).optional(),
     rating: z.enum(['HOT', 'WARM', 'COLD']).optional(),
   }),
 });
@@ -71,6 +71,27 @@ export async function registerLeadsRoutes(
 ): Promise<void> {
   const leads = createLeadsService(prisma, producer);
   const attachments = createAttachmentsService(prisma);
+
+  async function massChange(jwt: JwtPayload, ids: string[], authorization: string | undefined,
+    change: (id: string) => Promise<{ count: number }>) {
+    const skipped: { id: string; code: string; status: number; message: string }[] = [];
+    let count = 0;
+    for (const id of new Set(ids)) {
+      try {
+        const guard = await guardRecordWrite(prisma, jwt, 'lead', id, authorization);
+        if (!guard.ok) {
+          skipped.push({ id, code: guard.code, status: guard.status, message: guard.message });
+          continue;
+        }
+        const result = await change(id);
+        if (result.count !== 1) throw new Error('Lead unavailable');
+        count++;
+      } catch {
+        skipped.push({ id, code: 'UNCONFIRMED', status: 500, message: 'Check this lead before retrying.' });
+      }
+    }
+    return { count, skipped };
+  }
   const salesRecords = createSalesRecordsUseCase({
     leads: {
       create: (tenantId, data, force) => leads.createLead(tenantId, data as never, force),
@@ -397,16 +418,18 @@ export async function registerLeadsRoutes(
         async (request, reply) => {
           const body = LeadMassUpdateSchema.parse(request.body);
           const jwt = request.user as JwtPayload;
-          // Data-governance guard (opt-in): skip locked/sharing-restricted records.
-          const { allowed, skipped } = await partitionWritableRecords(prisma, jwt, 'lead', body.ids, request.headers.authorization);
-          const data = allowed.length
-            ? await salesRecords.massUpdate(engineContextFromJwt(request.id, jwt), {
-                entityType: 'lead',
-                ids: allowed,
-                data: body.data,
-              })
-            : { count: 0 };
-          return reply.send({ success: true, data: { ...data, skipped } });
+          if (body.data.ownerId) {
+            if (!jwt.roles?.some(role => ['manager', 'admin', 'sales_manager', 'super_admin'].includes(role.toLowerCase()))) {
+              return reply.code(403).send({ success: false, error: 'Manager permission required.' });
+            }
+            const target = await prisma.user.findFirst({
+              where: { tenantId: jwt.tenantId, id: body.data.ownerId, isActive: true }, select: { id: true },
+            });
+            if (!target) return reply.code(400).send({ success: false, error: 'Invalid owner.' });
+          }
+          const data = await massChange(jwt, body.ids, request.headers.authorization, id =>
+            salesRecords.massUpdate(engineContextFromJwt(request.id, jwt), { entityType: 'lead', ids: [id], data: body.data }));
+          return reply.send({ success: true, data });
         }
       );
 
@@ -416,15 +439,9 @@ export async function registerLeadsRoutes(
         async (request, reply) => {
           const body = MassIdsSchema.parse(request.body);
           const jwt = request.user as JwtPayload;
-          // Data-governance guard (opt-in): skip locked/sharing-restricted records.
-          const { allowed, skipped } = await partitionWritableRecords(prisma, jwt, 'lead', body.ids, request.headers.authorization);
-          const data = allowed.length
-            ? await salesRecords.massArchive(engineContextFromJwt(request.id, jwt), {
-                entityType: 'lead',
-                ids: allowed,
-              })
-            : { count: 0 };
-          return reply.send({ success: true, data: { ...data, skipped } });
+          const data = await massChange(jwt, body.ids, request.headers.authorization, id =>
+            salesRecords.massArchive(engineContextFromJwt(request.id, jwt), { entityType: 'lead', ids: [id] }));
+          return reply.send({ success: true, data });
         }
       );
 

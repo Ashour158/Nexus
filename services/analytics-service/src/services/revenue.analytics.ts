@@ -1,3 +1,4 @@
+import { dealRecords } from './deal-state.js';
 import { reportFx } from './report-fx.js';
 import type { ClickHouseClient } from '@clickhouse/client';
 
@@ -51,9 +52,8 @@ export function createRevenueAnalyticsService(client: ClickHouseClient) {
             groupUniqArrayIf(currency, event_type = 'deal.won' AND isNull(${fx.amount()})) AS missingCurrencies,
             countIf(event_type = 'deal.won') AS wonDeals,
             countIf(event_type = 'deal.lost') AS lostDeals
-          FROM deal_events
-          WHERE tenant_id = {tenantId:String}
-            AND occurred_at >= parseDateTime64BestEffort({from:String})
+          FROM ${dealRecords('closed')}
+          WHERE occurred_at >= parseDateTime64BestEffort({from:String})
             AND occurred_at < parseDateTime64BestEffort({toExclusive:String})
         `,
         format: 'JSONEachRow',
@@ -93,9 +93,8 @@ export function createRevenueAnalyticsService(client: ClickHouseClient) {
             groupUniqArrayIf(currency, event_type = 'deal.won' AND isNull(${fx.amount()})) AS missingCurrencies,
             countIf(event_type = 'deal.won') AS wonDeals,
             countIf(event_type = 'deal.lost') AS lostDeals
-          FROM deal_events
-          WHERE tenant_id = {tenantId:String}
-            AND occurred_at >= parseDateTime64BestEffort({from:String})
+          FROM ${dealRecords('closed')}
+          WHERE occurred_at >= parseDateTime64BestEffort({from:String})
             AND occurred_at < parseDateTime64BestEffort({toExclusive:String})
           GROUP BY owner_id
           ORDER BY totalRevenue DESC

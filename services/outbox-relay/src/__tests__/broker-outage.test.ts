@@ -32,6 +32,7 @@ const pendingMsg = {
 function createMockPrisma() {
   return {
     outboxMessage: {
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       findMany: vi.fn().mockResolvedValue([pendingMsg]),
       update: vi.fn((args: unknown) => args),
     },

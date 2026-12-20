@@ -38,14 +38,15 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(apiSuccess(paginated(rows, req.nextUrl.searchParams)));
   }
 
-  const type = req.nextUrl.searchParams.get('type') ?? 'all';
-  const userId = req.headers.get('x-user-id') ?? '';
-
-  const res = await fetch(`${CRM_SERVICE_URL}/api/v1/activities?type=${type}&userId=${userId}`, {
-    headers: {
-      Authorization: auth ?? '',
-      'x-tenant-id': req.headers.get('x-tenant-id') ?? 'default',
-    },
+  const url = new URL('/api/v1/activities', CRM_SERVICE_URL);
+  for (const key of ['ownerId', 'accountId', 'contactId', 'dealId', 'leadId', 'type', 'status', 'overdue',
+    'dueBefore', 'dueAfter', 'page', 'limit', 'entityId', 'entityType', 'sortBy', 'sortDir']) {
+    const value = req.nextUrl.searchParams.get(key);
+    if (value && value !== 'all') url.searchParams.set(key, value);
+  }
+  const res = await fetch(url, {
+    headers: { Authorization: auth ?? '' },
+    cache: 'no-store',
   });
 
   const data = await res.json().catch(() => ({}));

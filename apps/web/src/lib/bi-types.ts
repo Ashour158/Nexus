@@ -69,6 +69,8 @@ export interface ReportSpecJoin {
 }
 export interface ReportSpec {
   dataset: Dataset;
+  /** Aggregate a single business record per id. Omit to query event history. */
+  perRecord?: boolean;
   joins?: ReportSpecJoin[];
   measures: ReportSpecMeasure[];
   dimensions: ReportSpecDimension[];
@@ -85,6 +87,7 @@ export interface DrillPoint {
 }
 export interface DrillDownSpec {
   dataset: Dataset;
+  perRecord?: boolean;
   joins?: ReportSpecJoin[];
   filters?: ReportSpecFilter[];
   at?: DrillPoint[];
@@ -96,7 +99,7 @@ export interface DrillDownSpec {
 export interface FieldDef {
   key: string;
   label: string;
-  type: 'string' | 'number' | 'currency' | 'date' | 'boolean';
+  type: 'string' | 'number' | 'currency' | 'money' | 'date' | 'datetime' | 'boolean';
 }
 
 export interface FieldCatalog {
@@ -113,6 +116,9 @@ export interface QueryResultColumn {
   type: string;
 }
 export interface QueryResult {
+  analyticsAvailable?: boolean;
+  baseCurrency?: string | null;
+  fxAsOf?: string | null;
   columns: QueryResultColumn[];
   rows: Array<Record<string, unknown>>;
 }

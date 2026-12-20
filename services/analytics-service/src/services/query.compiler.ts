@@ -1,3 +1,5 @@
+import { dealRecords } from './deal-state.js';
+
 /**
  * Flexible query execution engine — safe ReportSpec → ClickHouse SQL compiler.
  *
@@ -71,6 +73,8 @@ export interface Join {
 
 export interface ReportSpec {
   dataset: Dataset;
+  /** Aggregate a single business record per id. Omit to query event history. */
+  perRecord?: boolean;
   joins?: Join[];
   measures: Measure[];
   dimensions: Dimension[];
@@ -440,10 +444,11 @@ export interface CompiledQuery {
 }
 
 /** ClickHouse identifiers we emit are all whitelisted, but validate output aliases too. */
-const SAFE_ALIAS = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const SAFE_ALIAS = /^[A-Za-z_][A-Za-z0-9_]{0,95}$/;
 
 function assertArray(v: unknown, name: string): unknown[] {
   if (!Array.isArray(v)) throw new SpecError(`\`${name}\` must be an array`);
+  if (v.length > 64) throw new SpecError(name + ' may have at most 64 entries');
   return v;
 }
 
@@ -559,6 +564,7 @@ function createSpecContext(
   joinsRaw: unknown,
   tenantId: string
 ): SpecContext {
+  if (!tenantId?.trim()) throw new SpecError('tenantId is required');
   const params: Record<string, unknown> = { tenantId };
   let paramSeq = 0;
   const bind = (value: unknown): string => {
@@ -652,6 +658,79 @@ function createSpecContext(
   };
 
   return { params, bind, resolveField, joinClauses };
+}
+
+/**
+ * The raw catalog describes events. An opt-in record report groups them BEFORE
+ * applying user filters, so an earlier stage or priority cannot resurrect a row.
+ * Fields on sparse lifecycle events (e.g. an assignment with no priority) do
+ * not erase known data. Event time, lifecycle order and business values break
+ * ties consistently even when delivery is out of order or repeated. The UUID
+ * generated on insert is deliberately absent from the ordering.
+ */
+function reportSource(dataset: Dataset, perRecord: unknown): string {
+  const def = CATALOG[dataset];
+  if (perRecord === undefined || perRecord === false) {
+    // Rebuilding current state must never manufacture extra activity in event reports.
+    return def.table === 'deal_events' ? '(SELECT * FROM deal_events WHERE is_baseline = 0) AS events' : def.table;
+  }
+  if (perRecord !== true) throw new SpecError('perRecord must be boolean');
+
+  const key = DATASET_KEY[dataset];
+  const fields = Object.keys(def.fields).filter((name) => name !== key);
+  const condition: Record<string, string> = {};
+  let having = '';
+  let precedence = '0';
+  switch (dataset) {
+    case 'deals':
+      return dealRecords('open');
+    case 'invoices':
+      // Invoice issuance is distinct from collections. invoice.sent carries
+      // the issued net amount and the creation event carries the currency.
+      condition.currency = "e.event_type = 'invoice.created'";
+      condition.event_type = condition.status = condition.total = condition.occurred_at =
+        "e.event_type = 'invoice.sent'";
+      having = "HAVING countIf(e.event_type = 'invoice.sent') > 0";
+      break;
+    case 'quotes':
+      condition.total = condition.currency = "e.event_type IN ('quote.created', 'quote.created_from_rfq')";
+      precedence = "multiIf(e.event_type IN ('quote.accepted', 'quote.rejected'), 2, e.event_type = 'quote.sent', 1, 0)";
+      break;
+    case 'commissions':
+      condition.currency = condition.amount = "e.event_type = 'commission.calculated'";
+      precedence = "multiIf(e.event_type = 'commission.clawback', 2, e.event_type = 'commission.approved', 1, 0)";
+      break;
+    case 'tickets':
+      precedence = "e.event_type != 'ticket.created'";
+      break;
+    case 'leads':
+      condition.source = condition.occurred_at = "e.event_type IN ('lead.created', 'lead.captured')";
+      having = "HAVING countIf(e.event_type IN ('lead.created', 'lead.captured')) > 0";
+      break;
+    default:
+      throw new SpecError('perRecord is unavailable on this dataset');
+  }
+  // Keep private FX columns in the projection. The aggregate expressions
+  // reference them even though report authors cannot request them by name.
+  // Choose the same source event for all three amounts and currencies.
+  const monetaryEvent = condition.amount ?? condition.total;
+  if (monetaryEvent) {
+    fields.push('base_amount', 'base_currency');
+    condition.base_amount = condition.base_currency = monetaryEvent;
+  }
+  const order = `tuple(e.occurred_at, ${precedence}, ${fields.map((f) => 'e.' + f).join(', ')})`;
+  const projected = fields.map((name) => {
+    const predicate = condition[name] ?? (def.fields[name].type === 'string' ? `e.${name} != ''` : '1');
+    const aggregate = dataset === 'leads' && condition[name] ? 'argMinIf' : 'argMaxIf';
+    return `${aggregate}(e.${name}, ${order}, ${predicate}) AS ${name}`;
+  });
+  return `(
+    SELECT e.tenant_id AS tenant_id, e.${key} AS ${key}, ${projected.join(', ')}
+    FROM ${def.table} AS e
+    WHERE e.tenant_id = {tenantId:String} AND e.${key} != ''
+    GROUP BY e.tenant_id, e.${key}
+    ${having.replaceAll('ORDER_KEY', order)}
+  ) AS records`;
 }
 
 export function compileReportSpec(spec: unknown, tenantId: string): CompiledQuery {
@@ -814,7 +893,7 @@ export function compileReportSpec(spec: unknown, tenantId: string): CompiledQuer
 
   const sql = [
     `SELECT ${selectParts.join(', ')}`,
-    `FROM ${def.table}`,
+    `FROM ${reportSource(s.dataset, s.perRecord)}`,
     ...ctx.joinClauses(),
     `WHERE ${whereParts.join(' AND ')}`,
     groupByParts.length ? `GROUP BY ${groupByParts.join(', ')}` : '',
@@ -846,6 +925,7 @@ export interface DrillPoint {
  */
 export interface DrillDownSpec {
   dataset: Dataset;
+  perRecord?: boolean;
   joins?: Join[];
   /** The originating report's filters, so the drill-down respects its scope. */
   filters?: Filter[];
@@ -965,7 +1045,7 @@ export function compileDrillDown(spec: unknown, tenantId: string): CompiledQuery
 
   const sql = [
     `SELECT ${selectParts.join(', ')}`,
-    `FROM ${def.table}`,
+    `FROM ${reportSource(s.dataset, s.perRecord)}`,
     ...ctx.joinClauses(),
     `WHERE ${whereParts.join(' AND ')}`,
     orderParts.length ? `ORDER BY ${orderParts.join(', ')}` : '',
@@ -990,6 +1070,7 @@ function compileFilter(
     if (fd.type === 'datetime') throw new SpecError(`filter op "in" is not supported for datetime fields`);
     if (!Array.isArray(f.value)) throw new SpecError(`filter op "in" requires an array value`);
     if (f.value.length === 0) throw new SpecError(`filter op "in" requires a non-empty array`);
+    if (f.value.length > 1000) throw new SpecError('in filter may have at most 1000 values');
     const coerced = f.value.map((v) => coerceScalar(fd.type, v));
     const name = bind(coerced);
     return `${fieldExpr} IN ({${name}:Array(${chType})})`;

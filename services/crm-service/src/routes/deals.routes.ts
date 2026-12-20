@@ -21,6 +21,7 @@ import {
 import { Prisma } from '../../../../node_modules/.prisma/crm-client/index.js';
 import type { CrmPrisma } from '../prisma.js';
 import { createDealsService } from '../services/deals.service.js';
+import { resolveForecastWindow } from './forecast.routes.js';
 import { createAttachmentsService } from '../services/attachments.service.js';
 import { createQuoteProjectionsService } from '../services/quote-projections.service.js';
 import { getFieldHistory } from '../lib/field-history.js';
@@ -286,7 +287,9 @@ export async function registerDealsRoutes(
         '/deals',
         { preHandler: requirePermission(PERMISSIONS.DEALS.READ) },
         async (request, reply) => {
-          const parsed = DealListQuerySchema.safeParse(request.query);
+          const parsed = DealListQuerySchema.extend({
+            forecastPeriod: z.string().regex(/^\d{4}(?:-Q[1-4]|-(?:0[1-9]|1[0-2]))?$/).optional(),
+          }).safeParse(request.query);
           if (!parsed.success) {
             throw new ValidationError('Invalid query', parsed.error.flatten());
           }
@@ -309,6 +312,7 @@ export async function registerDealsRoutes(
             } });
           }
           const result = await deals.listDeals(jwt.tenantId, {
+            ...(q.forecastPeriod ? { forecastWindow: resolveForecastWindow(q.forecastPeriod) } : {}),
             pipelineId: q.pipelineId,
             stageId: q.stageId,
             ownerId: q.ownerId,

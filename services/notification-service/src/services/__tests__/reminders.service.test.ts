@@ -123,3 +123,10 @@ describe('reminders.service', () => {
     expect(dispatcher.sms.send).not.toHaveBeenCalled();
   });
 });
+
+it('uses the workspace policy zone across daylight-saving changes', () => {
+  const quiet = (date: string) => isWithinQuietHours(new Date(date), '21:00', '06:30', 'America/New_York');
+  expect(quiet('2026-01-15T01:30:00Z')).toBe(false);
+  expect(quiet('2026-07-15T01:30:00Z')).toBe(true);
+  expect(quiet('2026-07-15T10:30:00Z')).toBe(false);
+});

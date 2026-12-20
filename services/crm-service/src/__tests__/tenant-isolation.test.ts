@@ -19,7 +19,7 @@
  * external viewer.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { PrismaClient } from '../../../../node_modules/.prisma/crm-client/index.js';
 import { createService, createTenantScopedClient, enterTenantScope, globalErrorHandler, runInTenantScope, runWithTenant } from '@nexus/service-utils';
@@ -34,6 +34,7 @@ import { registerNotesRoutes } from '../routes/notes.routes.js';
 import { OutboxPublisher, OutboxWriteRefusedError } from '@nexus/outbox';
 import { resetDatabase } from '@nexus/testing';
 import { TOPICS } from '@nexus/kafka';
+import * as blueprint from '../lib/blueprint-client.js';
 // Declared here rather than imported from the enrichment suite's harness: this
 // file must stand on its own, and a test helper is not a reason to depend on a
 // sibling slice's file.
@@ -1135,9 +1136,17 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
     }, 60_000);
 
     for (const outcome of ['won', 'lost'] as const) {
-      it(`POST /api/v1/deals/:id/${outcome} as another tenant answers 404 and leaves the deal alone`, async () => {
+      it(`POST /api/v1/deals/:id/${outcome} as another tenant answers 404 and leaves the deal alone`, async ({ onTestFinished }) => {
         const { deal } = await seedDealRow('tenant-a');
         const before = await snapshot('deal', deal.id);
+        const terminal = await owner.stage.create({
+          data: { tenantId: 'tenant-a', pipelineId: deal.pipelineId, name: outcome, order: 2,
+            isWon: outcome === 'won', isLost: outcome === 'lost' },
+        });
+        // This suite runs PostgreSQL without a Blueprint HTTP server. Keep the actual
+        // stage lookup, tenant policies, transaction and persisted outcome in scope.
+        const validate = vi.spyOn(blueprint, 'assertValidStageTransition').mockResolvedValue(undefined);
+        onTestFinished(() => { validate.mockRestore(); });
         const body = outcome === 'won' ? { amount: 1 } : { reason: 'hijacked' };
         notFound(
           await app.inject({
@@ -1149,6 +1158,7 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
           `mark ${outcome}`
         );
         expect(await snapshot('deal', deal.id), `mark ${outcome} must leave the deal untouched`).toEqual(before);
+        expect(validate).not.toHaveBeenCalled();
 
         const own = await app.inject({
           method: 'POST',
@@ -1157,6 +1167,8 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
           payload: body,
         });
         expect(own.statusCode, `mark ${outcome}, owning tenant: ${own.payload.slice(0, 200)}`).toBeLessThan(400);
+        expect(validate.mock.calls[0]?.slice(0, 4)).toEqual(['tenant-a', deal.pipelineId, deal.stageId, terminal.id]);
+        expect(await snapshot('deal', deal.id)).toMatchObject({ status: outcome.toUpperCase(), stageId: terminal.id });
       }, 60_000);
     }
   });

@@ -1,4 +1,4 @@
-import { Money as Decimal, storable } from '../lib/settlement-engine.js';
+import { Money as Decimal, storable, checkDocumentCurrency } from '../lib/settlement-engine.js';
 import { TOPICS } from '@nexus/kafka';
 import { BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
 import type { OutboxWriter } from '@nexus/outbox';
@@ -23,6 +23,7 @@ export async function applyLockedReceipt(
   tx: Prisma.TransactionClient, outbox: OutboxWriter, invoice: Invoice, input?: Receipt, actor?: string,
 ) {
   const { tenantId, id: invoiceId } = invoice;
+  checkDocumentCurrency(invoice.currency);
   const receipts = await tx.payment.findMany({ where: { tenantId, invoiceId } });
   const reference = input?.reference?.trim() || null;
   const gatewayRef = input?.gatewayRef?.trim() || null;

@@ -1,0 +1,43 @@
+import { expect, it, vi } from 'vitest';
+import type { JwtPayload } from '@nexus/shared-types';
+import { requireDatasetAccess } from '../../routes/query.routes.js';
+import { createQueryAnalyticsService } from '../query.analytics.js';
+import { ratesService } from '../rates.service.js';
+
+it('requires tenant-wide access to both the base and joined datasets', () => {
+  const check = (...permissions: string[]) => requireDatasetAccess(
+    { permissions } as JwtPayload, { dataset: 'revenue', joins: [{ dataset: 'accounts' }] }
+  );
+  expect(() => check('analytics:read')).toThrow();
+  expect(() => check('deals:read:own', 'accounts:read')).toThrow();
+  expect(() => check('deals:read', 'accounts:read:team')).toThrow();
+  expect(() => check('deals:read', 'accounts:*')).not.toThrow();
+});
+
+it('enforces resource ceilings on both aggregate and detail queries', async () => {
+  const query = vi.fn().mockResolvedValue({ json: async () => [] });
+  const service = createQueryAnalyticsService({ query } as never);
+  await service.runReport('tenant', { dataset: 'tickets', dimensions: [{ field: 'priority' }] });
+  await service.runDrillDown('tenant', { dataset: 'tickets' });
+  for (const [options] of query.mock.calls) {
+    expect(options.clickhouse_settings).toMatchObject({
+      max_execution_time: 10, max_rows_to_read: '5000000', max_memory_usage: '268435456',
+      read_overflow_mode: 'throw', result_overflow_mode: 'throw',
+    });
+  }
+});
+
+it('refuses incomplete monetary results when the exchange rate is missing', async () => {
+  const snapshot = vi.spyOn(ratesService, 'snapshot').mockResolvedValue({
+    baseCurrency: 'EGP', fetchedAt: Date.now(), toBase: {},
+  });
+  const query = vi.fn().mockRejectedValue(new Error('REPORT_MISSING_RATE'));
+  try {
+    await expect(createQueryAnalyticsService({ query } as never).runReport('tenant', {
+      dataset: 'deals', perRecord: true, measures: [{ field: 'amount', agg: 'sum' }],
+    })).rejects.toThrow('exchange rate is missing');
+    expect(query.mock.calls[0][0].query).toContain('throwIf(isNull(');
+  } finally {
+    snapshot.mockRestore();
+  }
+});

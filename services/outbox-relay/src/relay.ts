@@ -14,6 +14,7 @@ export interface OutboxMessage {
   aggregateId: string | null;
   status: string;
   createdAt: Date;
+  updatedAt: Date;
   sentAt: Date | null;
   error: string | null;
 }
@@ -70,6 +71,7 @@ export class OutboxRelay {
   private isBrokerReady?: () => boolean;
   private intervals: NodeJS.Timeout[] = [];
   private running = false;
+  private inFlight = new Map<string, Promise<void>>();
   /**
    * Services whose outbox table does not exist. Postgres says so with 42P01
    * (undefined_table), which retrying cannot fix - a database without an
@@ -124,6 +126,7 @@ export class OutboxRelay {
       clearInterval(interval);
     }
     this.intervals = [];
+    await Promise.allSettled(this.inFlight.values());
     await this.producer.disconnect();
     await Promise.all(this.services.map((s) => s.prisma.$disconnect()));
     this.log.info('OutboxRelay stopped');
@@ -133,9 +136,24 @@ export class OutboxRelay {
     return this.services;
   }
 
-  private async pollService(svc: ServiceConnection): Promise<void> {
+  private pollService(svc: ServiceConnection): Promise<void> {
+    const active = this.inFlight.get(svc.name);
+    if (active) return active;
+    const task = this.drain(svc).finally(() => this.inFlight.delete(svc.name));
+    this.inFlight.set(svc.name, task);
+    return task;
+  }
+
+  private async drain(svc: ServiceConnection): Promise<void> {
     if (this.disabled.has(svc.name)) return;
     const batchStart = Date.now();
+    // Only one sender can change a row from its observed version. A crashed
+    // process loses its lease after five minutes. Delivery remains at-least-once:
+    // consumers deduplicate using the stable eventId after ambiguous broker acks.
+    const eligible = { OR: [
+      { status: 'PENDING' },
+      { status: 'PROCESSING', updatedAt: { lt: new Date(Date.now() - 300_000) } },
+    ] };
     let messages: OutboxMessage[] = [];
     let lastErr: unknown;
 
@@ -143,9 +161,7 @@ export class OutboxRelay {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         messages = (await svc.prisma.outboxMessage.findMany({
-          where: {
-            status: 'PENDING',
-          },
+          where: eligible,
           orderBy: { createdAt: 'asc' },
           take: this.batchSize,
         })) as OutboxMessage[];
@@ -190,9 +206,16 @@ export class OutboxRelay {
       'Polled outbox messages'
     );
 
-    const updates: Array<Prisma.PrismaPromise<OutboxMessage>> = [];
-
+    let completed = 0;
     for (const message of messages) {
+      const claimedAt = new Date();
+      const claimed = await svc.prisma.outboxMessage.updateMany({
+        where: { id: message.id, updatedAt: message.updatedAt, ...eligible },
+        data: { status: 'PROCESSING', updatedAt: claimedAt },
+      });
+      if (claimed.count !== 1) continue;
+      const owner = { id: message.id, status: 'PROCESSING', updatedAt: claimedAt };
+      const updates: Array<Prisma.PrismaPromise<OutboxMessage>> = [];
       let published = false;
       let lastError: Error | undefined;
 
@@ -214,7 +237,7 @@ export class OutboxRelay {
       if (published) {
         updates.push(
           svc.prisma.outboxMessage.update({
-            where: { id: message.id },
+            where: owner,
             data: { status: 'SENT', sentAt: new Date() },
           })
         );
@@ -232,6 +255,7 @@ export class OutboxRelay {
           },
           'Broker is not reachable; leaving outbox messages PENDING and retrying next poll'
         );
+        await svc.prisma.outboxMessage.update({ where: owner, data: { status: 'PENDING' } });
         break;
       } else {
         // publishWithRetry already retried the Kafka send this.maxRetries times.
@@ -239,7 +263,7 @@ export class OutboxRelay {
         // is marked FAILED (excluded from future polls) and routed to the DLQ.
         updates.push(
           svc.prisma.outboxMessage.update({
-            where: { id: message.id },
+            where: owner,
             data: {
               status: 'FAILED',
               error: lastError!.message,
@@ -262,20 +286,19 @@ export class OutboxRelay {
           }
         }
       }
+      // Finish each claim before starting the next send so that a slow batch
+      // cannot strand successfully delivered messages beyond the lease.
+      try {
+        await svc.prisma.$transaction(updates);
+        completed++;
+      } catch (err) {
+        this.effectProbes?.recordIntervalFailure(svc.name, err);
+        this.log.error({ err, service: svc.name }, 'Failed to finalize outbox claim');
+        return;
+      }
     }
 
-    try {
-      await svc.prisma.$transaction(updates);
-    } catch (err) {
-      this.effectProbes?.recordIntervalFailure(svc.name, err);
-      this.log.error(
-        { err, service: svc.name },
-        'Failed to commit batch updates'
-      );
-      return;
-    }
-
-    this.effectProbes?.recordInterval(svc.name, messages.length, updates.length);
+    this.effectProbes?.recordInterval(svc.name, messages.length, completed);
 
     const duration = Date.now() - batchStart;
     this.log.info(

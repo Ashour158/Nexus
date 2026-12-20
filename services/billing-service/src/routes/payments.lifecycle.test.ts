@@ -1,0 +1,52 @@
+import Fastify from 'fastify';
+import { afterEach, expect, it, vi } from 'vitest';
+import { globalErrorHandler } from '@nexus/service-utils';
+import { registerPaymentsRoutes } from './payments.routes.js';
+import { externalProvidersEnabled } from '../lib/external-providers.js';
+
+afterEach(() => vi.unstubAllEnvs());
+
+it('requires an explicit production opt-in and honors a global disable', () => {
+  vi.stubEnv('NODE_ENV', 'production');
+  vi.stubEnv('NEXUS_EXTERNAL_PROVIDERS_ENABLED', undefined);
+  expect(externalProvidersEnabled()).toBe(false);
+  vi.stubEnv('NEXUS_EXTERNAL_PROVIDERS_ENABLED', 'true');
+  expect(externalProvidersEnabled()).toBe(true);
+  vi.stubEnv('NODE_ENV', 'development');
+  vi.stubEnv('NEXUS_EXTERNAL_PROVIDERS_ENABLED', 'false');
+  expect(externalProvidersEnabled()).toBe(false);
+});
+
+it('keeps partial payments open, subtracts credits and posts one event per receipt', async () => {
+  vi.stubEnv('NEXUS_EXTERNAL_PROVIDERS_ENABLED', 'false');
+  const app = Fastify();
+  app.setErrorHandler(globalErrorHandler);
+  app.addHook('onRequest', async req => {
+    Object.assign(req, { user: { tenantId: 'tenant', sub: 'user', permissions: ['*'] } });
+  });
+  const invoiceId = 'clj8273000000t7s4w19jlpip';
+  const payments: unknown[] = [];
+  const tx = {
+    $queryRaw: vi.fn(),
+    invoice: { findFirst: () => ({ id: invoiceId, amount: 10, status: 'OPEN', currency: 'USD',
+      payments, creditNotes: [{ status: 'ISSUED', amount: 2 }] }), update: vi.fn() },
+    payment: { create: vi.fn(({ data }) => { payments.push(data); return { id: String(payments.length) }; }) },
+    outboxMessage: { create: vi.fn() },
+  };
+  const db = { $transaction: (run: (client: typeof tx) => unknown) => run(tx) };
+  await registerPaymentsRoutes(app, db as never, {} as never);
+  const pay = (amount: number, method = 'CASH', currency = 'USD') => app.inject({
+    method: 'POST', url: '/api/v1/billing/payments',
+    payload: { invoiceId, method, amount, currency, status: 'COMPLETED' },
+  });
+  try {
+    expect((await pay(1, 'STRIPE')).statusCode).toBe(503);
+    expect((await pay(1, 'CASH', 'EUR')).statusCode).toBe(422);
+    expect((await pay(3)).statusCode).toBe(201);
+    expect(tx.invoice.update).not.toHaveBeenCalled();
+    expect((await pay(5.01)).statusCode).toBe(422);
+    expect((await pay(5)).statusCode).toBe(201);
+    expect(tx.invoice.update).toHaveBeenCalledTimes(1);
+    expect(tx.outboxMessage.create).toHaveBeenCalledTimes(2);
+  } finally { await app.close(); }
+});

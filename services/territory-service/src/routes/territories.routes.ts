@@ -3,7 +3,6 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { createTerritoriesService } from '../services/territories.service.js';
-import { NexusCache } from '@nexus/cache';
 
 const Id = z.object({ id: z.string().cuid() });
 const TerritoryBody = z.object({
@@ -74,16 +73,12 @@ export async function registerTerritoriesRoutes(
   app: FastifyInstance,
   territories: ReturnType<typeof createTerritoriesService>
 ) {
-  const cache = new NexusCache();
+  // Assignment settings must reflect edits immediately. A cache outage must
+  // never turn a committed change into a failed request that a client retries.
 
   app.get('/api/v1/territories', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
-    const cacheKey = `territories:${tenantId}`;
-    const data = await cache.cacheAside(
-      cacheKey,
-      () => territories.listTerritories(tenantId),
-      300_000
-    );
+    const data = await territories.listTerritories(tenantId);
     return reply.send({ success: true, data });
   });
 
@@ -92,7 +87,6 @@ export async function registerTerritoriesRoutes(
     const body = TerritoryBody.parse(request.body);
     try {
       const data = await territories.createTerritory(tenantId, body);
-      await cache.del(`territories:${tenantId}`);
       return reply.code(201).send({ success: true, data });
     } catch (err) {
       const mapped = mapParentError(err, request.id);
@@ -119,12 +113,7 @@ export async function registerTerritoriesRoutes(
   app.get('/api/v1/territories/:id', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
     const { id } = Id.parse(request.params);
-    const cacheKey = `territory:${tenantId}:${id}`;
-    const data = await cache.cacheAside(
-      cacheKey,
-      () => territories.getTerritory(tenantId, id),
-      300_000
-    );
+    const data = await territories.getTerritory(tenantId, id);
     if (!data) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: request.id } });
     return reply.send({ success: true, data });
   });
@@ -136,8 +125,6 @@ export async function registerTerritoriesRoutes(
     try {
       const data = await territories.updateTerritory(tenantId, id, body);
       if (!data) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: request.id } });
-      await cache.del(`territory:${tenantId}:${id}`);
-      await cache.del(`territories:${tenantId}`);
       return reply.send({ success: true, data });
     } catch (err) {
       const mapped = mapParentError(err, request.id);
@@ -150,8 +137,6 @@ export async function registerTerritoriesRoutes(
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
     const { id } = Id.parse(request.params);
     const result = await territories.deleteTerritory(tenantId, id);
-    await cache.del(`territory:${tenantId}:${id}`);
-    await cache.del(`territories:${tenantId}`);
     return reply.send({ success: true, data: result });
   });
 

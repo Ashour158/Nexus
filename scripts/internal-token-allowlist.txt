@@ -26,7 +26,6 @@ services/crm-service/src/lib/storage.ts | sends the header to another service
 services/crm-service/src/lib/team-resolver.ts | sends the header to another service
 services/crm-service/src/lib/territory-client.ts | sends the header to another service
 services/crm-service/src/routes/internal.routes.ts | route gate; converts to verifyInternalServiceToken()
-services/data-service/src/services/export.service.ts | sends the header to another service
 services/data-service/src/services/recycle.service.ts | sends the header to another service
 services/integration-service/src/services/geocoding.service.ts | sends the header to another service
 services/planning-service/src/lib/org-subtree.ts | sends the header to another service

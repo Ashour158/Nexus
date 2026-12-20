@@ -50,6 +50,8 @@ interface ForecastSummary {
   committed: number;
   closed: number;
   stages: ForecastStage[];
+  omitted?: number;
+  unscheduled?: { openDealCount: number; pipeline: number; weighted: number };
 }
 
 type TeamRepRow = {
@@ -184,7 +186,7 @@ export default function ForecastPage() {
     !data?.baseCurrency || n == null ? 'Unavailable' : new Intl.NumberFormat('en-US', {
       style: 'currency',
       currency: data.baseCurrency,
-      maximumFractionDigits: 0,
+      maximumFractionDigits: 2,
     }).format(Number.isFinite(Number(n)) ? Number(n) : 0);
 
   // The upstream payload is only partially trusted: `/api/crm/forecast` can
@@ -309,6 +311,15 @@ export default function ForecastPage() {
         <CRMErrorState title={forecastError ?? 'Unable to load forecast'} />
       ) : (
         <>
+          {(Boolean(data.unscheduled?.openDealCount) || Boolean(data.omitted)) && (
+            <aside className="mb-4 flex flex-wrap gap-x-6 gap-y-1 rounded-lg border border-outline-variant px-4 py-3 text-sm" aria-label="Outside this forecast">
+              <strong>Outside this forecast</strong>
+              {data.unscheduled && data.unscheduled.openDealCount > 0 && (
+                <span>Unscheduled · {data.unscheduled.openDealCount} deals · {fmt(data.unscheduled.pipeline)}</span>
+              )}
+              {Boolean(data.omitted) && <span>Omitted this period · {fmt(data.omitted)}</span>}
+            </aside>
+          )}
           {stages.length === 0 ? (
             <CRMEmptyState
               icon={Gauge}

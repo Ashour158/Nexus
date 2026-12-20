@@ -114,7 +114,7 @@ export async function registerPortalRoutes(
         },
       });
     }
-    await portal.recordDownload(token, rc);
+    if (!await portal.recordDownload(token, rc)) return reply.code(404).send({ success: false, error: 'Portal link expired or invalid' });
     return reply.header('cache-control', 'private, no-store').header('content-type', 'application/pdf').send(Buffer.from(await res.arrayBuffer()));
   });
 
@@ -122,7 +122,7 @@ export async function registerPortalRoutes(
     const user = (request as unknown as { user: { tenantId: string; sub: string } }).user;
     const body = z
       .object({
-        entityType: z.enum(['QUOTE', 'CONTRACT', 'INVOICE', 'ACCOUNT']),
+        entityType: z.literal('QUOTE'),
         entityId: z.string().min(1),
         expiresInDays: z.number().int().positive().default(30),
       })

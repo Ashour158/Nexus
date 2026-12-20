@@ -21,6 +21,7 @@ export type ConnectorAuthType = 'oauth' | 'apikey' | 'none';
 export type ConnectorStatus = 'available' | 'beta' | 'planned';
 
 export interface CatalogConnector {
+  providersEnabled: boolean;
   id: string;
   name: string;
   description: string;

@@ -175,6 +175,8 @@ function isPublicRoute(url: string, method: string): boolean {
 }
 
 /** Section 35 — Fastify Service Bootstrap (plugins, JWT, hooks; health via Section 48 `registerHealthRoutes`). */
+import { externalProvidersEnabled, providerOperation } from './provider-policy.js';
+
 export async function createService(config: ServiceConfig): Promise<FastifyInstance<RawServerDefault>> {
   const logger = pino({
     level: process.env.LOG_LEVEL || 'info',
@@ -675,6 +677,16 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
   // Only mount the public documentation routes on explicit opt-in.
   if (isSwaggerEnabled()) {
     await registerSwagger(app as unknown as FastifyInstance, { name: config.name });
+  }
+
+  if (!externalProvidersEnabled()) {
+    app.addHook('preHandler', async (request, reply) => {
+      if (providerOperation(config.name, request.method, request.routeOptions.url ?? '')) {
+        return reply.code(503).send({ success: false, error: {
+          code: 'PROVIDER_DISABLED', message: 'External providers are disabled for this deployment.', requestId: request.id,
+        } });
+      }
+    });
   }
 
   registerVersionRoute(app as unknown as FastifyInstance, config.name);

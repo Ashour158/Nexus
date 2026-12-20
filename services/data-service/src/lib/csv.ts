@@ -15,7 +15,7 @@ export function parseCsv(input: string) {
  * Injection). Applied before RFC-4180 quoting so the guard survives quoting.
  */
 function neutralizeCsvFormula(str: string): string {
-  if (str.length > 0 && /^[=+\-@\t\r]/.test(str)) {
+  if (str.length > 0 && /^(?:[\t\r\n]|\s*[=+\-@])/.test(str)) {
     return `'${str}`;
   }
   return str;

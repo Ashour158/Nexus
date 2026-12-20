@@ -74,7 +74,7 @@ describeWithDb('public portal surfaces under row-level security', PORTAL_APP_URL
       data: {
         tenantId,
         token: `tok-${tenantId}-${Math.random().toString(36).slice(2, 10)}`,
-        entityType: 'QUOTE',
+        entityType: 'QUOTE', quoteVersion: 1, quoteStatus: 'SENT',
         entityId: `quote-${tenantId}`,
         createdBy: 'user-1',
         expiresAt: new Date(Date.now() + 86_400_000),

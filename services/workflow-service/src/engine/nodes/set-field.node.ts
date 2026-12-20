@@ -52,6 +52,7 @@ export async function handleSetFieldNode(
         },
       },
     },
-    context
+    context,
+    true
   );
 }

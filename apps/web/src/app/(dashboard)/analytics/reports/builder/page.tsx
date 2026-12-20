@@ -45,6 +45,7 @@ import {
   useFieldCatalog,
   useReports,
 } from '@/hooks/use-bi';
+import { STARTER_TEMPLATES, type MeasureDraft, type PreviewMode, type ReportTemplate } from './starters';
 import { formatCurrency } from '@/lib/format';
 
 const selectCls =
@@ -52,108 +53,11 @@ const selectCls =
 const inputCls =
   'rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-sm outline-none focus:border-primary';
 
-type PreviewMode = 'table' | 'bar' | 'hbar' | 'kpi' | 'funnel';
-
-interface MeasureDraft {
-  mode: 'agg' | 'formula';
-  field: string;
-  agg: AggFn;
-  formula: string;
-  alias: string;
-  quickCalc?: QuickCalc;
-}
-
 interface JoinDraft {
   dataset: Dataset;
   on: string;
   alias: string;
 }
-
-interface ReportTemplate {
-  id: string;
-  name: string;
-  description: string;
-  dataset: Dataset;
-  preview: PreviewMode;
-  measures: MeasureDraft[];
-  dimensions: Array<{ field: string; timeGrain?: TimeGrain }>;
-  filters: Array<{ field: string; op: FilterOp; value: string }>;
-}
-
-const STARTER_TEMPLATES: ReportTemplate[] = [
-  {
-    id: 'pipeline-by-stage',
-    name: 'Pipeline by Stage',
-    description: 'Deal value & count grouped by pipeline stage',
-    dataset: 'deals',
-    preview: 'funnel',
-    measures: [
-      { mode: 'agg', field: 'value', agg: 'sum', formula: '', alias: 'pipeline_value' },
-      { mode: 'agg', field: 'id', agg: 'count', formula: '', alias: 'deal_count' },
-    ],
-    dimensions: [{ field: 'stage' }],
-    filters: [],
-  },
-  {
-    id: 'monthly-revenue',
-    name: 'Monthly Revenue Trend',
-    description: 'Invoiced & collected revenue by month',
-    dataset: 'invoices',
-    preview: 'bar',
-    measures: [
-      { mode: 'agg', field: 'total', agg: 'sum', formula: '', alias: 'invoiced_total' },
-      { mode: 'agg', field: 'id', agg: 'count', formula: '', alias: 'invoice_count' },
-    ],
-    dimensions: [{ field: 'created_at', timeGrain: 'month' }],
-    filters: [],
-  },
-  {
-    id: 'quote-conversion',
-    name: 'Quotes by Status',
-    description: 'Quote volume & value across draft, sent, and accepted',
-    dataset: 'quotes',
-    preview: 'hbar',
-    measures: [
-      { mode: 'agg', field: 'total', agg: 'sum', formula: '', alias: 'quote_value' },
-      { mode: 'agg', field: 'id', agg: 'count', formula: '', alias: 'quote_count' },
-    ],
-    dimensions: [{ field: 'status' }],
-    filters: [],
-  },
-  {
-    id: 'lead-sources',
-    name: 'Lead Source Breakdown',
-    description: 'Inbound lead volume by acquisition source',
-    dataset: 'leads',
-    preview: 'hbar',
-    measures: [{ mode: 'agg', field: 'id', agg: 'count', formula: '', alias: 'lead_count' }],
-    dimensions: [{ field: 'source' }],
-    filters: [],
-  },
-  {
-    id: 'ticket-sla',
-    name: 'Support Tickets by Priority',
-    description: 'Open & resolved support workload by priority',
-    dataset: 'tickets',
-    preview: 'bar',
-    measures: [{ mode: 'agg', field: 'id', agg: 'count', formula: '', alias: 'ticket_count' }],
-    dimensions: [{ field: 'priority' }],
-    filters: [],
-  },
-  {
-    id: 'commission-summary',
-    name: 'Commission Summary',
-    description: 'Total commissions earned across reps',
-    dataset: 'commissions',
-    preview: 'kpi',
-    measures: [
-      { mode: 'agg', field: 'amount', agg: 'sum', formula: '', alias: 'commission_total' },
-      { mode: 'agg', field: 'id', agg: 'count', formula: '', alias: 'payout_count' },
-    ],
-    dimensions: [{ field: 'status' }],
-    filters: [],
-  },
-];
 
 const QUICK_CALC_OPTIONS: Array<{ value: '' | QuickCalc; label: string }> = [
   { value: '', label: 'None' },
@@ -166,6 +70,7 @@ const QUICK_CALC_OPTIONS: Array<{ value: '' | QuickCalc; label: string }> = [
 export default function ReportBuilderPage(): ReactElement {
   const [name, setName] = useState('');
   const [dataset, setDataset] = useState<Dataset>('deals');
+  const [perRecord, setPerRecord] = useState(false);
   const [joins, setJoins] = useState<JoinDraft[]>([]);
   const [measures, setMeasures] = useState<MeasureDraft[]>([]);
   const [dimensions, setDimensions] = useState<Array<{ field: string; timeGrain?: TimeGrain }>>([]);
@@ -225,6 +130,7 @@ export default function ReportBuilderPage(): ReactElement {
 
     return {
       dataset,
+      ...(perRecord ? { perRecord } : {}),
       ...(builtJoins.length ? { joins: builtJoins } : {}),
       measures: builtMeasures,
       dimensions: dimensions
@@ -232,17 +138,22 @@ export default function ReportBuilderPage(): ReactElement {
         .map((d) => ({ field: d.field, ...(d.timeGrain ? { timeGrain: d.timeGrain } : {}) })),
       filters: filters
         .filter((f) => f.field && f.value !== '')
-        .map<ReportSpecFilter>((f) => ({ field: f.field, op: f.op, value: f.value })),
+        .map<ReportSpecFilter>((f) => ({ field: f.field, op: f.op, value: f.op === 'in' ? f.value.split(',').map((v) => v.trim()) : f.value })),
       ...(sortField ? { sort: [{ field: sortField, dir: sortDir }] } : {}),
       limit: Math.min(10_000, Math.max(1, limit || 200)),
     };
-  }, [dataset, joins, measures, dimensions, filters, sortField, sortDir, limit]);
+  }, [dataset, perRecord, joins, measures, dimensions, filters, sortField, sortDir, limit]);
 
   async function run() {
     setRunning(true);
     setRunError(null);
     try {
-      setResult(await runAdHocReport(spec));
+      setResult(null);
+      const report = await runAdHocReport(spec);
+      if (report.analyticsAvailable === false) {
+        throw new Error('Report unavailable. Check dataset access, exchange rates and query limits.');
+      }
+      setResult(report);
     } catch (err) {
       setRunError((err as Error).message || 'Failed to run report');
     } finally {
@@ -260,6 +171,11 @@ export default function ReportBuilderPage(): ReactElement {
   function applyTemplate(tpl: ReportTemplate) {
     setName(tpl.name);
     setDataset(tpl.dataset);
+    setPerRecord(tpl.perRecord);
+    setSortField(tpl.dataset === 'invoices' ? 'occurred_at_month' : '');
+    setSortDir('asc');
+    setLimit(200);
+    setRunError(null);
     setJoins([]);
     setMeasures(tpl.measures);
     setDimensions(tpl.dimensions);
@@ -272,6 +188,8 @@ export default function ReportBuilderPage(): ReactElement {
   function loadSavedReport(saved: { name: string; spec: ReportSpec }) {
     setName(`${saved.name} (Copy)`);
     setDataset(saved.spec.dataset);
+    setPerRecord(saved.spec.perRecord ?? false);
+    setRunError(null);
     setJoins(
       (saved.spec.joins ?? []).map((j) => ({
         dataset: j.dataset,
@@ -326,10 +244,11 @@ export default function ReportBuilderPage(): ReactElement {
   const measureOpts = catalog?.measures ?? [];
   const dimensionOpts = catalog?.dimensions ?? [];
   const filterOpts = catalog?.filters ?? [];
-  const dimIsDate = (field: string) => dimensionOpts.find((d) => d.key === field)?.type === 'date';
+  const dimIsDate = (field: string) => ['date', 'datetime'].includes(dimensionOpts.find((d) => d.key === field)?.type ?? '');
 
   function onDatasetChange(next: Dataset) {
     setDataset(next);
+    setPerRecord(false);
     setJoins([]);
     setMeasures([]);
     setDimensions([]);
@@ -341,7 +260,7 @@ export default function ReportBuilderPage(): ReactElement {
   const numericCols = useMemo(
     () =>
       (result?.columns ?? []).filter(
-        (c) => c.type === 'number' || c.type === 'currency' || c.key.startsWith('sum_') || c.key.startsWith('count_')
+        (c) => c.type === 'number' || c.type === 'money' || c.type === 'currency' || c.key.startsWith('sum_') || c.key.startsWith('count_')
       ),
     [result]
   );
@@ -399,6 +318,15 @@ export default function ReportBuilderPage(): ReactElement {
               ))}
             </select>
           </label>
+          {STARTER_TEMPLATES.some((tpl) => tpl.dataset === dataset) && (
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={perRecord} onChange={(e) => {
+                setPerRecord(e.target.checked);
+                setResult(null);
+              }} />
+              {STARTER_TEMPLATES.find((tpl) => tpl.dataset === dataset)?.description}
+            </label>
+          )}
 
           {/* Cross-Object Joins */}
           <div className="space-y-2">
@@ -702,6 +630,11 @@ export default function ReportBuilderPage(): ReactElement {
               )}
             </div>
 
+            {result?.baseCurrency && (
+              <p className="mb-3 text-sm text-on-surface-variant">
+                Amounts in {result.baseCurrency}{result.fxAsOf ? ` at rates from ${new Date(result.fxAsOf).toLocaleString()}` : ''}
+              </p>
+            )}
             {runError && (
               <div className="mb-4 rounded-lg border border-error/40 bg-error-container/30 p-3 text-sm text-error">
                 {runError}
@@ -727,8 +660,8 @@ export default function ReportBuilderPage(): ReactElement {
                       <div className="text-xs font-semibold uppercase text-on-surface-variant">{col.label}</div>
                       <div className="mt-1 text-2xl font-bold text-on-surface">
                         {nums.length > 0
-                          ? col.type === 'currency'
-                            ? formatCurrency(total)
+                          ? (col.type === 'currency' || col.type === 'money') && result.baseCurrency
+                            ? formatCurrency(total, result.baseCurrency)
                             : total.toLocaleString()
                           : `${result.rows.length} rows`}
                       </div>
@@ -753,7 +686,7 @@ export default function ReportBuilderPage(): ReactElement {
                         <div className="flex justify-between text-xs">
                           <span className="font-medium text-on-surface">{lbl}</span>
                           <span className="font-semibold text-on-surface-variant">
-                            {primaryMetricCol?.type === 'currency' ? formatCurrency(val) : val.toLocaleString()}
+                            {(primaryMetricCol?.type === 'currency' || primaryMetricCol?.type === 'money') && result.baseCurrency ? formatCurrency(val, result.baseCurrency) : val.toLocaleString()}
                           </span>
                         </div>
                         <div className="h-3 w-full overflow-hidden rounded-full bg-surface-container-high">
@@ -817,8 +750,8 @@ export default function ReportBuilderPage(): ReactElement {
                         {result.columns.map((c) => {
                           const raw = row[c.key];
                           const formatted =
-                            c.type === 'currency' && typeof raw === 'number'
-                              ? formatCurrency(raw)
+                            (c.type === 'currency' || c.type === 'money') && result.baseCurrency && typeof raw === 'number'
+                              ? formatCurrency(raw, result.baseCurrency)
                               : String(raw ?? '—');
                           return (
                             <td key={c.key} className="whitespace-nowrap px-3 py-2 text-on-surface">

@@ -865,6 +865,7 @@ services:
       <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       PORT: '3015'
+      METADATA_SERVICE_URL: http://metadata-service:3004
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_data
       KAFKA_BROKERS: kafka:29092
       AUTH_JWKS_URL: http://auth-service:3000/.well-known/jwks.json
@@ -1271,6 +1272,7 @@ services:
       WORKFLOW_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_workflow
       BILLING_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_billing
       CAMPAIGN_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_campaign
+      TICKET_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_ticket
       COMM_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_comm
       DOCUMENT_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_document
       CADENCE_DATABASE_URL: postgresql://${POSTGRES_RELAY_USER:-nexus_relay}:${POSTGRES_RELAY_PASSWORD:-nexus_relay}@pgbouncer:6432/nexus_cadence
@@ -1396,7 +1398,9 @@ services:
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
       PORT: '3025'
+      NEXUS_SCHEDULED_CAMPAIGNS: ${NEXUS_SCHEDULED_CAMPAIGNS:-false}
       CAMPAIGN_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_campaign
+      TICKET_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_ticket
       KAFKA_BROKERS: kafka:29092
       JWT_SECRET: ${JWT_SECRET}
       REDIS_URL: redis://:${REDIS_PASSWORD:-nexus}@redis:6379
@@ -1417,8 +1421,8 @@ services:
     profiles: ['prod']
     restart: unless-stopped
     ports:
-      - '80:80'
-      - '443:443'
+      - '${NEXUS_EDGE_HTTP:-80}:80'
+      - '${NEXUS_EDGE_HTTPS:-443}:443'
     environment:
       DOMAIN: ${DOMAIN:-}
     volumes:

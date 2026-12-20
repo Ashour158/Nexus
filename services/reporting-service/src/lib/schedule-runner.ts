@@ -70,7 +70,7 @@ async function runSpecInternally(tenantId: string, spec: unknown, svc: string): 
   try {
     const res = await fetch(`${root}/api/v1/internal/analytics/query`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-service-token': svc },
+      headers: { 'Content-Type': 'application/json', 'x-service-token': svc, 'x-tenant-id': tenantId },
       body: JSON.stringify({ tenantId, spec }),
       signal: controller.signal,
     });
@@ -120,6 +120,7 @@ async function deliverReportEmail(
     headers: {
       'Content-Type': 'application/json',
       'x-service-token': svc,
+      'x-tenant-id': tenantId,
     },
     body: JSON.stringify({ tenantId, recipients, subject, htmlBody }),
   });

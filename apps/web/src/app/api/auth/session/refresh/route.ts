@@ -73,6 +73,10 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  if (upstream.status === 429 || upstream.status >= 500) {
+    return NextResponse.json({ success: false, error: 'Auth service unavailable' }, { status: 503 });
+  }
+
   if (!upstream.ok) {
     // Refresh token rejected (expired, revoked, or already rotated by a
     // concurrent refresh). The session is genuinely over.
@@ -85,7 +89,7 @@ export async function POST(req: NextRequest) {
   const accessToken = body?.data?.accessToken;
   const nextRefresh = body?.data?.refreshToken;
   if (!accessToken) {
-    return clearedResponse(401, 'Malformed refresh response');
+    return NextResponse.json({ success: false, error: 'Malformed refresh response' }, { status: 502 });
   }
 
   const res = NextResponse.json({ success: true, expiresIn: body?.data?.expiresIn ?? null });

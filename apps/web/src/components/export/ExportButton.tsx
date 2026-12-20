@@ -11,36 +11,34 @@ interface ExportButtonProps {
 }
 
 export function ExportButton({ module, filters }: ExportButtonProps) {
+  const [format, setFormat] = useState<'csv' | 'xlsx'>('csv');
   const [loading, setLoading] = useState(false);
 
   async function onExport(format: 'csv' | 'xlsx') {
     setLoading(true);
     try {
-      const params = new URLSearchParams();
-      Object.entries(filters ?? {}).forEach(([key, value]) => {
-        if (value !== undefined && value !== null && value !== '' && value !== 'ALL') {
-          params.set(key, String(value));
-        }
-      });
-      if (format !== 'csv') params.set('format', format);
-
-      // Always go same-origin with the bearer token attached. leads/deals have
-      // richer dedicated CRM export routes; everything else routes through the
-      // authenticated generic proxy (/api/export/:module) — never call
-      // data-service (localhost:3015) directly from the browser (unauth + CORS).
       const token = useAuthStore.getState().accessToken;
       const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-      const localExportModules = new Set(['leads', 'deals']);
-      const res = localExportModules.has(module)
-        ? await fetch(`/api/${module}/export?${params.toString()}`, { headers: authHeaders })
-        : await fetch(`/api/export/${module}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...authHeaders },
-            body: JSON.stringify({ filters, format }),
-          });
-
-      if (!res.ok) throw new Error('Export failed');
-      const blob = await res.blob();
+      const res = await fetch('/api/export/' + module, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({ filters, format: format === 'xlsx' ? 'json' : format }),
+      });
+      if (!res.ok) throw new Error('Check your permissions or narrow the filters.');
+      let blob: Blob;
+      if (format === 'xlsx') {
+        const rows = await res.json() as Record<string, unknown>[];
+        if (!Array.isArray(rows) || !rows.length) throw new Error('No records to export.');
+        if (rows.length > 5000) throw new Error('Filter to 5,000 rows or fewer for Excel.');
+        const columns = Array.from(new Set(rows.flatMap(row => Object.keys(row))));
+        const { writeWorkbook } = await import('../import/workbook');
+        const data = rows.map(row => columns.map(column => String(row[column] ?? '')));
+        blob = new Blob([writeWorkbook([columns, ...data])], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        });
+      } else {
+        blob = await res.blob();
+      }
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -58,10 +56,15 @@ export function ExportButton({ module, filters }: ExportButtonProps) {
   }
 
   return (
-    <div className="relative inline-block">
+    <div className="inline-flex items-center gap-1">
+      <select aria-label="Export format" className="rounded-md border border-outline-variant bg-surface px-2 py-1.5 text-sm"
+        value={format} disabled={loading} onChange={event => setFormat(event.target.value === 'xlsx' ? 'xlsx' : 'csv')}>
+        <option value="csv">CSV</option>
+        <option value="xlsx">Excel</option>
+      </select>
       <button
         disabled={loading}
-        onClick={() => onExport('csv')}
+        type="button" onClick={() => onExport(format)}
         className="inline-flex items-center gap-1.5 rounded-md border border-outline-variant bg-surface px-3 py-1.5 text-sm text-on-surface hover:bg-surface-container-low disabled:opacity-50"
       >
         <Download className="h-3.5 w-3.5" />

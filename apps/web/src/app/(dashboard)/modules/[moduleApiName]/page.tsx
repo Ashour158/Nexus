@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { Plus, Trash2, Pencil, Settings2, Search, Boxes } from 'lucide-react';
+import { ExportButton } from '@/components/export/ExportButton';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Modal } from '@/components/ui/modal';
@@ -128,6 +129,7 @@ export default function ModuleRecordsPage() {
           <Link href={`/settings/modules/${mod.id}`}>
             <Button variant="secondary"><Settings2 className="h-4 w-4" /> Configure</Button>
           </Link>
+          {!search && <ExportButton module="custom-records" filters={{ moduleId: mod.id }} />}
           <Button onClick={openCreate}><Plus className="h-4 w-4" /> New {mod.label.toLowerCase()}</Button>
         </div>
       </div>

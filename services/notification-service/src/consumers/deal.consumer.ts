@@ -16,6 +16,7 @@ interface OwnerLookup {
 }
 
 interface DealConsumerDeps {
+  stagnantEnabled?: (tenantId: string, userId: string) => Promise<boolean>;
   inApp: InAppChannel;
   email: EmailChannel;
   sms: SmsChannel;
@@ -390,6 +391,7 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
         (Date.now() - stageChangedAt) / (1000 * 60 * 60 * 24)
       );
       if (daysInStage > rottenDays) {
+        if (deps.stagnantEnabled && !await deps.stagnantEnabled(event.tenantId, payload.ownerId)) return;
         const title = '⏰ Deal is stalling';
         const body = `Deal ${payload.dealId} has been in stage for ${daysInStage} days (limit ${rottenDays}). Time to nudge it.`;
         await deps.inApp.send({
@@ -424,6 +426,7 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
     const evt = event as { tenantId: string; eventId?: string; payload?: unknown };
     const payload = (evt.payload ?? {}) as DealRottenPayload;
     if (!payload.dealId || !payload.ownerId) return;
+    if (deps.stagnantEnabled && !await deps.stagnantEnabled(evt.tenantId, payload.ownerId)) return;
     const idleDays = payload.idleDays;
     const rottenDays = payload.rottenDays;
     const idlePhrase =

@@ -99,6 +99,8 @@ export interface JoinClause {
 
 export interface ReportSpec {
   dataset: Dataset;
+  /** Aggregate a single business record per id. Omit to query event history. */
+  perRecord?: boolean;
   joins?: JoinClause[];
   measures: Measure[];
   dimensions: Dimension[];
@@ -164,6 +166,13 @@ export function validateReportSpec(input: unknown): ValidationResult {
   const dataset = input.dataset;
   if (typeof dataset !== 'string' || !DATASETS.includes(dataset as Dataset)) {
     errors.push(`dataset must be one of: ${DATASETS.join(', ')}`);
+  }
+
+  if (input.perRecord !== undefined && typeof input.perRecord !== 'boolean') {
+    errors.push('perRecord must be boolean');
+  }
+  if (input.perRecord && !['deals', 'quotes', 'tickets', 'invoices', 'commissions', 'leads'].includes(String(dataset))) {
+    errors.push('perRecord is unavailable on this dataset');
   }
 
   const measuresRaw = input.measures ?? [];
@@ -364,6 +373,7 @@ export function validateReportSpec(input: unknown): ValidationResult {
     errors: [],
     spec: {
       dataset: dataset as Dataset,
+      ...(input.perRecord ? { perRecord: true } : {}),
       ...(joins !== undefined && joins.length > 0 ? { joins } : {}),
       measures,
       dimensions,

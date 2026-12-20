@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
-import { NexusError, PERMISSIONS, ValidationError, requirePermission } from '@nexus/service-utils';
+import { checkPermission, NexusError, PERMISSIONS, ValidationError, requirePermission } from '@nexus/service-utils';
 import type { ClickHouseClient } from '@clickhouse/client';
 import { createQueryAnalyticsService, QueryExecutionError } from '../services/query.analytics.js';
 import {
@@ -8,6 +8,7 @@ import {
   describeDataset,
   describeAllDatasets,
   isDataset,
+  type Dataset,
   type Measure,
   type TimeGrain,
   type Filter,
@@ -29,6 +30,24 @@ import {
  * Fail-open: a bad spec → 422 (SpecError → ValidationError); a ClickHouse
  * failure → 502. Never fabricates rows.
  */
+function canReadDataset(jwt: JwtPayload, dataset: Dataset) {
+  // These reports span a whole tenant. An own/team grant cannot authorize
+  // the same query until the read model can enforce its ownership scope.
+  const resources: Partial<Record<Dataset, string>> = {
+    revenue: 'deals', orders: 'quotes', commissions: 'commission', subscriptions: 'billing',
+  };
+  return checkPermission(jwt.permissions ?? [], `${resources[dataset] ?? dataset}:read:all`);
+}
+
+export function requireDatasetAccess(jwt: JwtPayload, spec: Record<string, unknown>) {
+  const joins = Array.isArray(spec.joins) ? spec.joins : [];
+  for (const dataset of [spec.dataset, ...joins.map((join) => join?.dataset)]) {
+    if (isDataset(dataset) && !canReadDataset(jwt, dataset)) {
+      throw new NexusError('FORBIDDEN', 'Tenant-wide dataset read access is required', 403);
+    }
+  }
+}
+
 export async function registerQueryAnalyticsRoutes(
   app: FastifyInstance,
   clickhouse: ClickHouseClient
@@ -42,6 +61,7 @@ export async function registerQueryAnalyticsRoutes(
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const body = (request.body ?? {}) as Record<string, unknown>;
+          requireDatasetAccess(jwt, body);
           try {
             // Smart period-over-period: `compareToPrevious` + `range { field, from, to }`
             // returns current vs prior equal-length window with per-measure deltas.
@@ -75,6 +95,7 @@ export async function registerQueryAnalyticsRoutes(
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const body = (request.body ?? {}) as Record<string, unknown>;
+          requireDatasetAccess(jwt, body);
           try {
             const result = await svc.runDrillDown(jwt.tenantId, body);
             return reply.send({ success: true, data: result });
@@ -96,6 +117,7 @@ export async function registerQueryAnalyticsRoutes(
           if (!isDataset(dataset)) {
             throw new ValidationError('unknown or missing dataset');
           }
+          requireDatasetAccess(request.user as JwtPayload, { dataset });
           return reply.send({ success: true, data: describeDataset(dataset) });
         }
       );
@@ -105,8 +127,9 @@ export async function registerQueryAnalyticsRoutes(
       r.get(
         '/analytics/datasets',
         { preHandler: requirePermission(PERMISSIONS.ANALYTICS.READ) },
-        async (_request, reply) => {
-          return reply.send({ success: true, data: { datasets: describeAllDatasets() } });
+        async (request, reply) => {
+          const datasets = describeAllDatasets().filter(({ dataset }) => canReadDataset(request.user as JwtPayload, dataset));
+          return reply.send({ success: true, data: { datasets } });
         }
       );
 
@@ -125,6 +148,7 @@ export async function registerQueryAnalyticsRoutes(
             timeField?: string;
           };
           if (!isDataset(body.dataset)) throw new ValidationError('unknown or missing dataset');
+          requireDatasetAccess(jwt, { dataset: body.dataset });
           try {
             const result = await getTimeSeries(clickhouse, jwt.tenantId, {
               dataset: body.dataset,
@@ -157,6 +181,7 @@ export async function registerQueryAnalyticsRoutes(
             topN?: string;
           };
           if (!isDataset(q.dataset)) throw new ValidationError('unknown or missing dataset');
+          requireDatasetAccess(jwt, { dataset: q.dataset });
           const measure: Measure | undefined =
             q.measureField && q.measureAgg ? { field: q.measureField, agg: q.measureAgg } : undefined;
           try {

@@ -1,3 +1,4 @@
+import { checkDocumentCurrency } from '../lib/settlement-engine.js';
 import type { z } from 'zod';
 import { NotFoundError } from '@nexus/service-utils';
 import type { SalesOrder } from '../../../../node_modules/.prisma/finance-client/index.js';
@@ -94,6 +95,7 @@ async function issue(
     description: part.label, quantity: 1, unitPrice: net, taxAmount: money.taxAmount, lineTotal: money.total,
     taxPercent: new Money(net).gt(0) ? new Money(money.taxAmount).times(100).div(net).toFixed(8) : '0',
   };
+  checkDocumentCurrency(order.currency);
   const invoice = await tx.invoice.create({ data: {
     tenantId, accountId: order.accountId, orderId: order.id, quoteId: order.quoteId,
     invoiceNumber: await generateInvoiceNumber(tx, tenantId), currency: order.currency,

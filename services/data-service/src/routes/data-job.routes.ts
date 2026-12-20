@@ -102,8 +102,9 @@ export async function registerDataJobRoutes(
   // Manual "run now" — runs the job immediately and records a DataJobRun.
   app.post('/api/v1/data-jobs/:id/run', { preHandler: requirePermission(PERMISSIONS.DATA.ADMIN) }, async (request, reply) => {
     const { id } = IdParams.parse(request.params);
-    const user = (request as any).user as { tenantId: string };
-    const result = await service.runNow(user.tenantId, id, request.headers.authorization);
+    const user = (request as any).user as { tenantId: string; sub: string };
+    if (!user.sub) return reply.code(401).send({ success: false, error: 'Sign in before running this job.' });
+    const result = await service.runNow(user.tenantId, id, request.headers.authorization, user.sub);
     if (!result)
       return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: request.id } });
     return reply.send({ success: true, data: result });

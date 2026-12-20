@@ -15,7 +15,7 @@ export interface StartConsumerWithRetryOptions<T extends RetryableConsumer> {
   start: () => Promise<T>;
   /** Logger (Fastify/Pino compatible). */
   log: ConsumerRetryLogger;
-  /** Maximum total startup attempts before giving up (default: 10). */
+  /** Maximum total startup attempts before giving up (default: retry until stopped). */
   maxAttempts?: number;
   /** Base backoff delay in ms (default: 3_000). */
   initialDelayMs?: number;
@@ -45,7 +45,7 @@ export async function startConsumerWithRetry<T extends RetryableConsumer>(
     name,
     start,
     log,
-    maxAttempts = 10,
+    maxAttempts = Infinity,
     initialDelayMs = 3_000,
     maxDelayMs = 30_000,
   } = options;

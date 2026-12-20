@@ -112,7 +112,7 @@ export function computeProgress(
   // percentage above 100.
   const deliveredPerLine = new Map<string, Decimal>();
   for (const f of fulfillments) {
-    if (f.status === 'CANCELLED') continue;
+    if (f.status === 'CANCELLED' || f.status === 'PENDING') continue;
     const map = sanitizeDeliveredMap(f.deliveredQtyByLine);
     for (const [key, qty] of Object.entries(map)) {
       deliveredPerLine.set(key, (deliveredPerLine.get(key) ?? new Decimal(0)).plus(qty));
@@ -145,7 +145,7 @@ export function computeProgress(
   };
 }
 
-export function createFulfillmentService(prisma: FinancePrisma, producer: NexusProducer) {
+export function createFulfillmentService(prisma: FinancePrisma, _producer: NexusProducer) {
   async function emit(ctx: EngineContext, type: string, aggregateId: string, payload: Record<string, unknown>) {
     const tenantId = actor(ctx).tenantId;
     const eventPayload = {
@@ -170,7 +170,7 @@ export function createFulfillmentService(prisma: FinancePrisma, producer: NexusP
         retryCount: 0,
       },
     });
-    await producer.publish(TOPICS.QUOTES, { type, tenantId, payload: eventPayload }).catch(() => undefined);
+    // Delivery is handled by the outbox relay.
   }
 
   async function invoicedTotalFor(tenantId: string, orderId: string, db: Pick<Prisma.TransactionClient, 'invoice'> = prisma): Promise<Decimal> {
@@ -200,6 +200,11 @@ export function createFulfillmentService(prisma: FinancePrisma, producer: NexusP
       tenantId, accountId: order.accountId, actorId: actor(ctx).userId, entityType: 'ORDER',
       entityId: order.id, currency: order.currency, amount: '0', retainOrder: true,
     }, async tx => {
+      await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${order.id} FOR UPDATE`;
+      const current = await tx.salesOrder.findFirst({ where: { tenantId, id: order.id } });
+      if (!current || !['CONFIRMED', 'FULFILLING'].includes(current.status)) {
+        throw new BusinessRuleError('Only confirmed orders with remaining deliveries may be fulfilled.');
+      }
       const fulfillment = await write(tx);
       const result = await reconcileOrderStatus(tx, ctx, order);
       return { fulfillment, ...result };
@@ -221,11 +226,20 @@ export function createFulfillmentService(prisma: FinancePrisma, producer: NexusP
       tx.orderFulfillment.findMany({ where: { tenantId, orderId: order.id } }),
       invoicedTotalFor(tenantId, order.id, tx),
     ]);
+    const remaining = orderedQtyByLine(order.lineItems);
+    for (const delivery of fulfillments) {
+      if (['PENDING', 'CANCELLED'].includes(delivery.status)) continue;
+      for (const [key, qty] of Object.entries(sanitizeDeliveredMap(delivery.deliveredQtyByLine))) {
+        const left = remaining.get(key);
+        if (!left || left.lt(qty)) throw new BusinessRuleError('Delivery exceeds the remaining line quantity.');
+        remaining.set(key, left.minus(qty));
+      }
+    }
     const progress = computeProgress(order, fulfillments as unknown as FulfillmentRow[], invoiced);
 
     let nextStatus = order.status;
     if (order.status === 'CONFIRMED' || order.status === 'FULFILLING') {
-      if (progress.percentDelivered >= 100) nextStatus = 'FULFILLED';
+      if (remaining.size && [...remaining.values()].every(qty => qty.eq(0))) nextStatus = 'FULFILLED';
       else if (progress.percentDelivered > 0) nextStatus = 'FULFILLING';
     }
 

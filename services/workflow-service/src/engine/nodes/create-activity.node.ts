@@ -37,6 +37,7 @@ export async function handleCreateActivityNode(
         },
       },
     },
-    context
+    context,
+    true
   );
 }

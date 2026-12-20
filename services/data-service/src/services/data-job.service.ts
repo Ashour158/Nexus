@@ -1,4 +1,3 @@
-import { writeFile } from 'node:fs/promises';
 import type { NexusProducer } from '@nexus/kafka';
 import type { DataPrisma } from '../prisma.js';
 import type { Prisma } from '../../../../node_modules/.prisma/data-client/index.js';
@@ -38,9 +37,10 @@ const RUN_BATCH = 25;
 
 // CRM creation requires the permission context of the caller. Scheduled jobs
 // store no delegated user credential. Existing jobs remain available via Run now.
-const crmImports = ['account', 'accounts', 'contact', 'contacts', 'deal', 'deals'];
+const crmImports = ['account', 'accounts', 'contact', 'contacts', 'deal', 'deals', 'lead', 'leads', 'task', 'tasks', 'activity', 'activities'];
 function crmModule(module: string) {
   const name = module.trim().toLowerCase();
+  if (name === 'activity') return 'activities';
   return crmImports.includes(name) ? (name.endsWith('s') ? name : name + 's') : null;
 }
 
@@ -96,6 +96,7 @@ export function createDataJobService(prisma: DataPrisma, producer?: NexusProduce
           status = 'UNSUPPORTED';
           error = `Scheduled export of module "${job.module}" is not supported: ${support.reason}. No rows were read and no output was written.`;
         } else {
+        if (cfg.destination?.type === 'file') throw new Error('Server file destinations are disabled. Download a manual export instead.');
         const format: ExportFormat = cfg.format === 'json' ? 'json' : 'csv';
         const result = await exportService.exportData(
           job.tenantId,
@@ -107,14 +108,7 @@ export function createDataJobService(prisma: DataPrisma, producer?: NexusProduce
         );
         rowCount = result.rowCount;
 
-        if (cfg.destination?.type === 'file' && cfg.destination.path) {
-          await writeFile(cfg.destination.path, result.payload, 'utf8');
-          outputLocation = `file:${cfg.destination.path}`;
-        } else {
-          // No blob store in this service — record the payload size so the run
-          // history is meaningful without persisting the (potentially large) body.
-          outputLocation = `inline:${Buffer.byteLength(result.payload)}b`;
-        }
+        outputLocation = `inline:${Buffer.byteLength(result.payload)}b`;
         }
       } else {
         const target = crmModule(job.module);
@@ -123,18 +117,10 @@ export function createDataJobService(prisma: DataPrisma, producer?: NexusProduce
         let csv: Buffer | null = null;
         if (cfg.source?.csvBase64) {
           csv = Buffer.from(cfg.source.csvBase64, 'base64');
-        } else if (cfg.source?.url) {
-          // A configured CSV source is separate from the CRM destination.
-          const res = await fetch(cfg.source.url, {
-            headers: !target && authToken ? { Authorization: authToken } : undefined,
-          });
-          if (!res.ok) {
-            throw new Error(`Import source fetch failed (status ${res.status})`);
-          }
-          csv = Buffer.from(await res.arrayBuffer());
         } else {
-          throw new Error('Import job config.source must provide csvBase64 or url');
+          throw new Error('Provide a CSV upload. Remote job URLs are disabled.');
         }
+        if (csv.length > 5_000_000) throw new Error('Maximum upload size is 5 MB.');
 
         // Resolve the effective mapping from a template and/or inline fieldMap.
         let fieldMap: Record<string, string> = cfg.fieldMap ?? {};
@@ -293,14 +279,14 @@ export function createDataJobService(prisma: DataPrisma, producer?: NexusProduce
     },
 
     /** User-triggered "run now" for a single job (tenant-scoped). */
-    async runNow(tenantId: string, id: string, authToken?: string) {
+    async runNow(tenantId: string, id: string, authToken?: string, actorId?: string) {
       const job = await prisma.scheduledDataJob.findFirst({ where: { id, tenantId } });
       if (!job) return null;
       return runOne(
         {
           id: job.id,
           tenantId: job.tenantId,
-          createdBy: job.createdBy,
+          createdBy: actorId ?? job.createdBy,
           kind: job.kind as DataJobKind,
           module: job.module,
           config: job.config,

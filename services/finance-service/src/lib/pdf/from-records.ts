@@ -42,6 +42,7 @@ export interface QuoteRowLike {
 }
 
 export interface InvoiceRowLike {
+  issuedAt?: Date | null;
   invoiceNumber: string;
   status: string;
   currency: string;
@@ -167,7 +168,7 @@ export function invoiceDocumentModel(
     number: invoice.invoiceNumber,
     status: invoice.status,
     currency: invoice.currency,
-    issueDate: asDate(invoice.createdAt) ?? '',
+    issueDate: asDate(invoice.issuedAt) ?? '',
     dueDate: asDate(invoice.dueDate),
     seller: parties.seller,
     buyer: parties.buyer,

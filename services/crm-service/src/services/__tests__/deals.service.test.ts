@@ -37,6 +37,7 @@ function makeDeal(over: Partial<Record<string, unknown>> = {}) {
     accountId: 'acc_1',
     pipelineId: 'pipe_1',
     stageId: 'stage_1',
+    stageEnteredAt: new Date('2026-01-01T00:00:00Z'),
     name: 'Acme Expansion',
     amount: new Prisma.Decimal(100_000),
     currency: 'USD',
@@ -152,6 +153,19 @@ describe('createDeal', () => {
     prisma.deal.create.mockResolvedValue(makeDeal());
   }
 
+  it('rejects a CLOSED category for an open deal on both create and edit', async () => {
+    primeOk(ctx.prisma);
+    ctx.prisma.deal.findFirst.mockResolvedValue(makeDeal());
+    const input = { name: 'Test', accountId: 'acc_1', ownerId: 'user_1', pipelineId: 'pipe_1',
+      stageId: 'stage_1', forecastCategory: 'CLOSED' as const, amount: 1000, currency: 'USD',
+      tags: [], contactIds: [], customFields: {} };
+    await expect(ctx.service.createDeal(TENANT, input)).rejects.toThrow(BusinessRuleError);
+    await expect(ctx.service.updateDeal(TENANT, 'deal_1', { forecastCategory: 'CLOSED' }))
+      .rejects.toThrow(BusinessRuleError);
+    expect(ctx.prisma.deal.create).not.toHaveBeenCalled();
+    expect(ctx.prisma.deal.update).not.toHaveBeenCalled();
+  });
+
   it('throws NotFoundError when accountId not in tenant', async () => {
     ctx.prisma.account.findFirst.mockResolvedValue(null);
     ctx.prisma.pipeline.findFirst.mockResolvedValue(makePipeline());
@@ -211,6 +225,16 @@ describe('createDeal', () => {
     expect(dealCreated).toHaveLength(0);
   });
 
+  it('honors an explicit zero stage probability over an optimistic form value', async () => {
+    primeOk(ctx.prisma);
+    ctx.prisma.stage.findFirst.mockResolvedValue(makeStage({ probability: 0 }));
+    await ctx.service.createDeal(TENANT, {
+      name: 'X', accountId: 'acc_1', pipelineId: 'pipe_1', stageId: 'stage_1',
+      ownerId: 'user_1', amount: 10, probability: 90,
+    } as never);
+    expect(ctx.prisma.deal.create.mock.calls[0][0].data.probability).toBe(0);
+  });
+
   it('sets probability from stage default when not provided', async () => {
     primeOk(ctx.prisma);
     ctx.prisma.stage.findFirst.mockResolvedValue(makeStage({ probability: 72 }));
@@ -260,6 +284,16 @@ describe('markDealWon', () => {
 
   beforeEach(() => {
     ctx = makeService();
+    ctx.prisma.stage.findFirst.mockResolvedValue(makeStage({ id: 'won', isWon: true }));
+  });
+
+  it('refuses to bypass Blueprint when the pipeline has no terminal stage', async () => {
+    ctx.prisma.deal.findFirst.mockResolvedValue(makeDeal());
+    ctx.prisma.stage.findFirst.mockResolvedValue(null);
+    await expect(ctx.service.markDealWon(TENANT, 'deal_1')).rejects.toThrow(/Configure a Won/);
+    await expect(ctx.service.markDealLost(TENANT, 'deal_1', 'Price')).rejects.toThrow(/Configure a Lost/);
+    expect(ctx.prisma.deal.update).not.toHaveBeenCalled();
+    expect(ctx.producer.publish).not.toHaveBeenCalled();
   });
 
   it('throws BusinessRuleError when deal is LOST', async () => {
@@ -566,5 +600,51 @@ describe('getDealTimeline', () => {
     expect(page1.totalPages).toBe(2);
     expect(page1.hasNextPage).toBe(true);
     expect(page2.hasPrevPage).toBe(true);
+  });
+});
+
+it('intersects owner selection with a team grant and applies the forecast window before paging', async () => {
+  const { service, prisma } = makeService();
+  prisma.deal.count.mockResolvedValue(4);
+  prisma.deal.findMany.mockResolvedValue([makeDeal({ stage: { probability: 0 } })]);
+  const start = new Date('2026-10-01T00:00:00Z');
+  const end = new Date('2026-12-31T23:59:59.999Z');
+  const ownershipWhere = { ownerId: { in: ['me', 'team'] } };
+  const result = await service.listDeals(TENANT, { ownerId: 'other', status: 'OPEN', forecastWindow: { start, end } },
+    { page: 2, limit: 3, sortDir: 'asc' }, { ownershipWhere });
+  expect(result.data[0].probability).toBe(0);
+  expect(result.data[0]).not.toHaveProperty('stage');
+  expect(prisma.deal.findMany).toHaveBeenCalledWith(expect.objectContaining({
+    skip: 3, take: 3, where: { tenantId: TENANT, ownerId: 'other', AND: [ownershipWhere],
+      status: 'OPEN', deletedAt: null, forecastCategory: { in: ['PIPELINE', 'BEST_CASE', 'COMMIT'] },
+      expectedCloseDate: { gte: start, lte: end } },
+  }));
+});
+
+
+it.each(['WON', 'LOST'])('reopens %s through a generic edit and emits a single reversal', async status => {
+  const { prisma, producer, service } = makeService();
+  prisma.deal.findFirst.mockResolvedValue(makeDeal({ status, probability: 100 }));
+  prisma.stage.findFirst.mockResolvedValue(makeStage({ id: 'open', probability: 15 }));
+  prisma.pipeline.findFirst.mockResolvedValue(makePipeline());
+  prisma.deal.update.mockImplementation(({ data }) => makeDeal({ ...data, version: 2, stageId: 'open' }));
+  await service.updateDeal(TENANT, 'deal_1', { stageId: 'open', probability: 100 } as never);
+  expect(prisma.deal.update.mock.calls[0][0].data).toMatchObject({
+    status: 'OPEN', probability: 15, forecastCategory: 'PIPELINE', actualCloseDate: null,
+  });
+  const events = producer.publish.mock.calls.filter(([, e]) => e.type === 'deal.reopened');
+  expect(events).toHaveLength(1);
+  expect(events[0][1]).toMatchObject({ tenantId: TENANT, payload: {
+    dealId: 'deal_1', previousStatus: status, status: 'OPEN', probability: 15, dealVersion: 2,
+  } });
+});
+
+it('clones a terminal deal into an open stage with the destination forecast', async () => {
+  const { prisma, service } = makeService();
+  prisma.deal.findFirst.mockResolvedValue(makeDeal({ status: 'WON', forecastCategory: 'CLOSED', probability: 100 }));
+  prisma.stage.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(makeStage({ id: 'open', probability: 20 }));
+  await service.cloneDeal(TENANT, 'deal_1');
+  expect(prisma.deal.create.mock.calls[0][0].data).toMatchObject({
+    stageId: 'open', probability: 20, forecastCategory: 'PIPELINE', status: 'OPEN',
   });
 });

@@ -16,13 +16,21 @@ function fixture(basis: 'MARGIN' | 'REVENUE' | 'CASH') {
     return row;
   };
   const rule = { id: 'r', ratePercent: '10', priority: 1 };
-  const service = createCommissionService({
+  let outcome: unknown;
+  const db = {
+    $transaction: (execute: (tx: unknown) => Promise<unknown>) => execute(db),
+    $executeRaw: vi.fn(),
+    commissionOutcome: {
+      findUnique: async () => outcome,
+      upsert: async ({ create }: any) => { outcome = create; },
+    },
     commissionPlan: { findMany: async () => [{ id: 'plan', basis, rules: [rule], settlementPercent: 80 }] },
     commissionStatement: {
-      findFirst: async () => row, findUnique: async () => row, findMany: async () => [row],
+      findFirst: async () => row, findUnique: async () => row, findMany: async () => row ? [row] : [],
       create: save, update: save,
     },
-  } as never);
+  };
+  const service = createCommissionService(db as never);
   return { service, row: () => row };
 }
 
@@ -67,4 +75,67 @@ it('reverses a booked award when the deal is reopened', async () => {
   await service.reopenDeal('tenant', win.dealId);
   expect(row().commissionAmount).toBe('0.00');
   expect(row().holdReason).toMatch(/reopened/);
+});
+
+it.each([false, true])('re-awards only a later version and ignores delayed reversals (paid=%s)', async paid => {
+  const { service, row } = fixture('REVENUE');
+  await service.computeForWonDeal('tenant', { ...win, dealVersion: 3 });
+  if (paid) {
+    await service.approveStatement('tenant', 's', 'mgr');
+    await service.payStatement('tenant', 's');
+  }
+  await service.reopenDeal('tenant', win.dealId, 4);
+  await service.computeForWonDeal('tenant', { ...win, dealVersion: 3 });
+  expect(row().holdReason).toMatch(/reopened/);
+  if (paid) expect(row().adjustmentDue).toBe('-1000.00');
+  await service.computeForWonDeal('tenant', { ...win, dealVersion: 5, amount: '12000' });
+  await service.reopenDeal('tenant', win.dealId, 4);
+  expect(row().holdReason).toBeNull();
+  expect(row().status).toBe(paid ? 'PAID' : 'PENDING');
+  expect(row().commissionAmount).toBe(paid ? '1000.00' : '1200.00');
+  expect(row().adjustmentDue).toBe(paid ? '200.00' : '0.00');
+});
+
+it('uses the re-win cash threshold without changing the paid booking or its evidence', async () => {
+  const { service, row } = fixture('CASH');
+  finance.mockResolvedValue(receipt('8000'));
+  await service.computeForWonDeal('tenant', { ...win, dealVersion: 1 });
+  await service.approveStatement('tenant', 's', 'manager');
+  await service.payStatement('tenant', 's');
+  await service.computeForWonDeal('tenant', { ...win, dealVersion: 3, amount: '12000' });
+  expect(row().adjustmentDue).toBe('-1000.00');
+  finance.mockResolvedValue(receipt('9600'));
+  await service.reconcileInvoice('tenant', 'i');
+  await service.reconcileInvoice('tenant', 'i');
+  expect(row()).toMatchObject({
+    adjustmentDue: '200.00', bookedAmount: '10000.00', status: 'PAID',
+    evidence: { paidEvidence: { settled: { EGP: '8000' } }, proposedAward: { bookedAmount: '12000.00' } },
+  });
+});
+
+it('invalidates cash approval when the underlying receipt changes even above the threshold', async () => {
+  const { service, row } = fixture('CASH');
+  finance.mockResolvedValue(receipt('8000'));
+  await service.computeForWonDeal('tenant', win);
+  await service.approveStatement('tenant', 's', 'manager');
+  finance.mockResolvedValue(receipt('8100'));
+  await expect(service.payStatement('tenant', 's')).rejects.toThrow(/approve/);
+  expect(row()).toMatchObject({ status: 'PENDING', approvedBy: null, approvedAt: null });
+});
+
+it('does not award stale cash from a delayed invoice lookup', async () => {
+  const { service, row } = fixture('CASH');
+  await service.computeForWonDeal('tenant', win);
+  finance.mockResolvedValueOnce(receipt('10000')).mockResolvedValue(receipt('0'));
+  await service.reconcileInvoice('tenant', 'invoice');
+  expect(row().commissionAmount).toBe('0.00');
+  expect(row().holdReason).toMatch(/threshold/);
+});
+
+it('does not accept an event-supplied margin during a finance outage', async () => {
+  const { service, row } = fixture('MARGIN');
+  finance.mockRejectedValue(new Error('unavailable'));
+  await service.computeForWonDeal('tenant', { ...win, marginAmount: 5000 });
+  expect(row().commissionAmount).toBe('0.00');
+  expect(row().holdReason).toMatch(/margin/);
 });

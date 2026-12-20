@@ -1,3 +1,4 @@
+import { forecastScope, WEIGHTED } from '../forecast-scope.js';
 import { money, ratio, type ReportQuery, type SqlExecutor } from '../execute.js';
 import { ownerNameExpr, SqlParams } from '../sql-params.js';
 import {
@@ -47,25 +48,15 @@ const OWNER_COLUMNS = [
   num('avgAgeDays', 'Avg age (days)'),
 ];
 
-function filters(p: SqlParams, params: SalesReportParams): string[] {
-  const where = [`d."tenantId" = ${p.add(params.tenantId)}::text`, `d."status" = 'OPEN'`, 'd."deletedAt" IS NULL'];
-  if (params.pipelineId) where.push(`d."pipelineId" = ${p.add(params.pipelineId)}::text`);
-  if (params.ownerId) where.push(`d."ownerId" = ${p.add(params.ownerId)}::text`);
-  return where;
-}
-
 const FROM_STAGE = `FROM "Deal" d
   JOIN "Stage" s ON s."id" = d."stageId" AND s."tenantId" = d."tenantId"`;
 
 const AGE_DAYS = `COALESCE(AVG(EXTRACT(EPOCH FROM ((now() AT TIME ZONE 'UTC') - d."createdAt")) / 86400.0), 0)::text`;
 const ROTTEN = `COUNT(*) FILTER (WHERE d."createdAt" < (now() AT TIME ZONE 'UTC') - make_interval(days => s."rottenDays"))::int`;
-/** Canonical weighted-revenue rule shared with crm-service effectiveProbability():
- *  stage probability wins when present, else deal probability, else 0 (explicit 0% stays 0). */
-const WEIGHTED = `SUM(d."amount" * LEAST(100, GREATEST(0, COALESCE(s."probability", d."probability", 0))) / 100.0)`;
 
 function build(params: SalesReportParams): ReportQuery[] {
   const summaryParams = new SqlParams();
-  const summaryWhere = filters(summaryParams, params);
+  const summaryWhere = forecastScope(summaryParams, params);
   const summary: ReportQuery = {
     name: 'pipeline-value.summary',
     sql: `SELECT
@@ -81,7 +72,7 @@ function build(params: SalesReportParams): ReportQuery[] {
   };
 
   const stageParams = new SqlParams();
-  const stageWhere = filters(stageParams, params);
+  const stageWhere = forecastScope(stageParams, params);
   const byStage: ReportQuery = {
     name: 'pipeline-value.by-stage',
     sql: `SELECT
@@ -103,7 +94,7 @@ function build(params: SalesReportParams): ReportQuery[] {
   };
 
   const ownerParams = new SqlParams();
-  const ownerWhere = filters(ownerParams, params);
+  const ownerWhere = forecastScope(ownerParams, params);
   const byOwner: ReportQuery = {
     name: 'pipeline-value.by-owner',
     sql: `SELECT

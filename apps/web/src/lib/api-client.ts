@@ -182,12 +182,13 @@ function createApiClient(baseURL: string): AxiosInstance {
           // No Authorization header is set here on purpose: middleware attaches
           // the freshly-rotated cookie token when proxying the retry.
           return client.request(originalRequest);
-        } catch {
-          // Refresh genuinely failed (expired/revoked). The refresh endpoint has
-          // already cleared the HttpOnly cookies; drop local state too so the
-          // app redirects to login instead of looping on dead credentials.
-          useAuthStore.getState().clearSession();
-          clearAuthCookie();
+        } catch (refreshError) {
+          // Preserve the session during an outage. Only a rejected refresh
+          // proves the credentials are no longer usable.
+          if (axios.isAxiosError(refreshError) && refreshError.response?.status === 401) {
+            useAuthStore.getState().clearSession();
+            clearAuthCookie();
+          }
         }
       }
 

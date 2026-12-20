@@ -232,6 +232,7 @@ export function useCreateDeal() {
     onSuccess: (_deal, vars) => {
       qc.invalidateQueries({ queryKey: dealKeys.pipeline(vars.pipelineId) });
       qc.invalidateQueries({ queryKey: dealKeys.lists() });
+      qc.invalidateQueries({ queryKey: ['analytics', 'forecast'] });
       notify.success('Deal created');
     },
     onError: (err) => {
@@ -247,6 +248,7 @@ export function useUpdateDeal() {
     onSuccess: (_d, { id }) => {
       qc.invalidateQueries({ queryKey: dealKeys.detail(id) });
       qc.invalidateQueries({ queryKey: dealKeys.lists() });
+      qc.invalidateQueries({ queryKey: ['analytics', 'forecast'] });
       notify.success('Deal updated');
     },
     onError: (err) => {

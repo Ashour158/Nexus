@@ -1,4 +1,4 @@
-import { effectiveProbability, deriveForecastCategory } from '../lib/forecast-rollup.service.js';
+import { effectiveProbability, deriveForecastCategory, forecastOpenWhere } from '../lib/forecast-rollup.service.js';
 import type { PaginatedResult, TimelineEvent } from '@nexus/shared-types';
 import {
   BusinessRuleError,
@@ -180,6 +180,7 @@ function buildDealListWhere(
   }
 
   if (filters.forecastWindow) {
+    Object.assign(where, forecastOpenWhere());
     where.expectedCloseDate = { gte: filters.forecastWindow.start, lte: filters.forecastWindow.end };
   }
   if (filters.pipelineId) where.pipelineId = filters.pipelineId;
@@ -408,14 +409,22 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
               skip: (page - 1) * limit,
               take: limit,
               orderBy: [orderBy, { id: sortDir }],
+              ...(filters.forecastWindow && { include: { stage: { select: { probability: true } } } }),
             }),
           ]);
 
+          // Historical rows can retain a stale probability until their next edit.
+          // Resolve it before masking and never expose the joined stage to the list.
+          const listRows = filters.forecastWindow
+            ? rows.map(({ stage, ...row }: Deal & { stage?: { probability: number } }) => ({
+                ...row, probability: effectiveProbability({ stage, probability: row.probability }),
+              }))
+            : rows;
           const masked = (await maskFieldPermissions(
             prisma,
             tenantId,
             'deal',
-            rows as unknown as Record<string, unknown>[],
+            listRows as unknown as Record<string, unknown>[],
             access?.roles
           )) as unknown as Deal[];
 
@@ -479,6 +488,9 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       }
       const probability = effectiveProbability({ stage, probability: data.probability });
 
+      if (data.forecastCategory === 'CLOSED') {
+        throw new BusinessRuleError('Only a won deal can have the CLOSED forecast category.');
+      }
       const forecastCategory = data.forecastCategory ?? deriveForecastCategory(probability);
 
       // arr = mrr * 12 (and vice-versa) when only one side is supplied. Schema
@@ -874,6 +886,10 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         Object.assign(safeUpdateData, stageOutcome.patch);
       }
 
+      if (safeUpdateData.forecastCategory === 'CLOSED' && (safeUpdateData.status ?? existing.status) !== 'WON') {
+        throw new BusinessRuleError('Only a won deal can have the CLOSED forecast category.');
+      }
+
       // Validation rules run against the post-write record. Build the candidate
       // from the raw scalar patch merged onto the existing row, dropping any
       // fields the FieldPermission guard stripped.
@@ -1073,7 +1089,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           lostReason: null,
           lostDetail: null,
           closeReason: null,
-          forecastCategory: target.id === source.stageId && source.status === 'OPEN'
+          forecastCategory: target.id === source.stageId && source.status === 'OPEN' && source.forecastCategory !== 'CLOSED'
             ? source.forecastCategory : deriveForecastCategory(probability),
           meddicicScore: source.meddicicScore,
           meddicicData: source.meddicicData as Prisma.InputJsonValue,

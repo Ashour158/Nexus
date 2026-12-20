@@ -63,7 +63,13 @@ async function fixture(label) {
   const claims = nexusClaims(token, `tenant ${label} password login`);
   assert(claims.tenantId === signup.tenantId && claims.sub === signup.sub,
     `tenant ${label} password login returned a different tenant or user from registration`);
-  return { name, token, claims };
+  const rotated = success(await request(auth, 'POST', '/auth/refresh', {
+    payload: { refreshToken: loggedIn.refreshToken },
+  }), 200, 'tenant session refresh');
+  const renewed = nexusClaims(rotated.accessToken, 'refreshed login');
+  assert(renewed.tenantId === claims.tenantId && renewed.sub === claims.sub,
+    'session rotation changed the tenant or user');
+  return { name, token: rotated.accessToken, claims: renewed, credentials };
 }
 
 function denied(result, statuses, label) {
@@ -98,6 +104,28 @@ async function smoke() {
     'tenant A own-account read returned a row that did not match the account, tenant, or owner');
   denied(await request(crm, 'GET', path), [401], 'Absent token');
   denied(await request(crm, 'GET', path, { token: b.token }), [403, 404], 'Tenant B token reading tenant A account');
+  // Browser checks are opt-in for the disposable stack with a configured USD base.
+  const web = process.env.NEXUS_FORECAST_SMOKE_WEB_URL;
+  if (web) {
+    const origin = new URL(web);
+    assert(origin.hostname === '127.0.0.1' && origin.protocol === 'http:' && !origin.username && !origin.password,
+      'Forecast smoke requires a loopback web origin');
+    const create = async (route, payload) =>
+      success(await request(crm, 'POST', route, { token: a.token, payload }), 201, route);
+    const pipeline = await create('/pipelines', {
+      name: a.name, stages: [{ name: 'Qualified', order: 0, probability: 40 }],
+    });
+    const deal = amount => create('/deals', {
+      name: 'Renewal ' + amount, accountId: account.id, ownerId: a.claims.sub,
+      pipelineId: pipeline.id, stageId: pipeline.stages[0].id, amount,
+      currency: 'USD', expectedCloseDate: new Date().toISOString(), forecastCategory: 'PIPELINE',
+    });
+    await deal(1000);
+    const target = await deal(5000);
+    const { signInAndExerciseForecast } = await import('./forecast-journey.mjs');
+    await signInAndExerciseForecast(origin.origin, a.credentials, target.id);
+    denied(await request(crm, 'GET', '/deals/' + target.id, { token: b.token }), [403, 404], 'Cross-tenant deal');
+  }
   console.log('Auth tenant smoke passed: password login, own row matched the tenant claim, both negative controls denied. This checks API behavior, not database RLS enforcement.');
 }
 

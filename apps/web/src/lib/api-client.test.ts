@@ -57,7 +57,7 @@ describe('apiClients', () => {
     expect(notify.error).toHaveBeenCalled();
   });
 
-  it('should clear session on 401 when no refresh token', async () => {
+  it.each([401, 503])('only clears a rejected session on refresh status %i', async (status) => {
     const clearSession = vi.fn();
     // Override getState to return no tokens so the 401 handler falls through to clearSession
     const originalGetState = useAuthStore.getState;
@@ -71,7 +71,7 @@ describe('apiClients', () => {
 
     server.use(
       // This session has no valid refresh cookie. Model both calls in the sign-out flow.
-      http.post('*/api/auth/session/refresh', () => new HttpResponse(null, { status: 401 })),
+      http.post('*/api/auth/session/refresh', () => new HttpResponse(null, { status })),
       http.delete('*/api/auth/session', () => new HttpResponse(null, { status: 204 })),
       http.get('http://localhost:3001/api/v1/test', () =>
         new HttpResponse(null, { status: 401 })
@@ -80,7 +80,7 @@ describe('apiClients', () => {
 
     const { apiClients } = await import('./api-client');
     await expect(apiClients.crm.get('/test')).rejects.toBeDefined();
-    expect(clearSession).toHaveBeenCalled();
+    expect(clearSession).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
 
     // Restore
     useAuthStore.getState = originalGetState;

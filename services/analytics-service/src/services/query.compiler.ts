@@ -670,7 +670,10 @@ function createSpecContext(
  */
 function reportSource(dataset: Dataset, perRecord: unknown): string {
   const def = CATALOG[dataset];
-  if (perRecord === undefined || perRecord === false) return def.table;
+  if (perRecord === undefined || perRecord === false) {
+    // Rebuilding current state must never manufacture extra activity in event reports.
+    return def.table === 'deal_events' ? '(SELECT * FROM deal_events WHERE is_baseline = 0) AS events' : def.table;
+  }
   if (perRecord !== true) throw new SpecError('perRecord must be boolean');
 
   const key = DATASET_KEY[dataset];

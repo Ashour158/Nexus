@@ -41,6 +41,10 @@ on:
         description: 'Image tag to start (a commit SHA that CI has built and pushed)'
         required: true
         type: string
+      certify_release:
+        description: 'Run five clean starts of this exact revision with policies and authenticated journeys'
+        type: boolean
+        default: false
       timeout_seconds:
         description: 'How long the stack gets to reach every healthcheck'
         required: false
@@ -101,7 +105,12 @@ concurrency:
 
 jobs:
   cold-start:
-    name: Cold start from empty volumes
+    name: Cold start from empty volumes (attempt ${{ matrix.attempt }})
+    strategy:
+      max-parallel: 1
+      fail-fast: true
+      matrix:
+        attempt: ${{ fromJSON(inputs.certify_release && '[1,2,3,4,5]' || '[1]') }}
     # A standard runner has 16GB of RAM and ~14GB of free disk. The stack's own
     # memory limits sum to 24.6GiB and its 34 images need more disk than that, so
     # if this job is starved the right answer is a bigger runner, not a smaller
@@ -126,10 +135,20 @@ jobs:
         id: rel
         env:
           REQUESTED_TAG: ${{ inputs.image_tag }}
+          CERTIFY: ${{ inputs.certify_release }}
+          POSTURE: ${{ inputs.rls_posture }}
+          AUTH_CHECK: ${{ inputs.auth_tenant_smoke }}
+          TIMELINE_CHECK: ${{ inputs.deal_timeline_smoke }}
         run: |
           set -euo pipefail
           tag="${REQUESTED_TAG:-${{ github.event.workflow_run.head_sha }}}"
           [ -n "$tag" ] || { echo "no image tag: dispatch needs one, workflow_run needs a head_sha" >&2; exit 1; }
+          if [[ "$CERTIFY" == true ]]; then
+            [[ "$tag" == "$GITHUB_SHA" && "$POSTURE" == policies && "$AUTH_CHECK" == true && "$TIMELINE_CHECK" == true ]] || {
+              echo "::error::Certification requires the checked-out SHA, policies and both journeys."
+              exit 1
+            }
+          fi
           # OCI repository names must be lowercase and github.repository_owner
           # preserves the account's casing, which is why the CI image job lowercases
           # it too. Same value here or the gate pulls names that do not exist.
@@ -257,7 +276,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cold-start-gate-${{ steps.rel.outputs.tag }}
+          name: cold-start-gate-${{ steps.rel.outputs.tag }}-${{ matrix.attempt }}-${{ github.run_attempt }}
           path: .gate-logs/
           # .gate-logs starts with a dot, and upload-artifact v4 skips hidden
           # files unless told otherwise. Without this the step reports success,

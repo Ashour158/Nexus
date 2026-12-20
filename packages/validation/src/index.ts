@@ -107,6 +107,8 @@ export const CreateDealSchema = z.object({
 });
 
 export const UpdateDealSchema = patchSchema(CreateDealSchema).extend({
+  // Omitted leaves the current date untouched. Null explicitly unschedules the deal.
+  expectedCloseDate: z.string().datetime().nullable().optional(),
   status: z.enum(['OPEN', 'WON', 'LOST', 'DORMANT']).optional(),
   lostReason: z.string().optional(),
   closeReason: z.string().max(500).optional(),

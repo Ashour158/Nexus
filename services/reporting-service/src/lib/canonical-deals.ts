@@ -12,6 +12,8 @@ export interface CanonicalDeal {
   value?: number;
   amount?: number;
   probability?: number;
+  stageProbability?: number;
+  forecastCategory?: string;
   lostReason?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -42,8 +44,9 @@ export function isLostDeal(deal: Pick<CanonicalDeal, 'status'>): boolean {
   return deal.status === 'LOST';
 }
 
-export function isOpenDeal(deal: Pick<CanonicalDeal, 'status'>): boolean {
-  return !isWonDeal(deal) && !isLostDeal(deal);
+export function isOpenDeal(deal: Pick<CanonicalDeal, 'status' | 'forecastCategory'>): boolean {
+  // Older CRM snapshots omitted the category.
+  return deal.status === 'OPEN' && ['PIPELINE', 'BEST_CASE', 'COMMIT'].includes(deal.forecastCategory ?? 'PIPELINE');
 }
 
 export function dealAmount(deal: Pick<CanonicalDeal, 'amount' | 'value'>): number {
@@ -69,10 +72,10 @@ export function summarizeDeals(deals: CanonicalDeal[]): DealSummary {
     } else if (isLostDeal(deal)) {
       lostDeals += 1;
       lostAmount += amount;
-    } else {
+    } else if (isOpenDeal(deal)) {
       openDeals += 1;
       pipelineValue += amount;
-      const probability = Number(deal.probability ?? 0);
+      const probability = Number(deal.stageProbability ?? deal.probability ?? 0);
       const probabilityPct = Number.isFinite(probability)
         ? Math.min(100, Math.max(0, probability))
         : 0;

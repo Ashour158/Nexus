@@ -74,6 +74,8 @@ export async function ensureCurrencyColumns(client: ClickHouseClient): Promise<v
     // Legacy create/update rows always carried amounts. A new partial edit
     // can omit the amount or explicitly clear the date, independent of 0/''.
     `ALTER TABLE deal_events ADD COLUMN IF NOT EXISTS deal_version UInt64 DEFAULT 0`,
+    `ALTER TABLE deal_events ADD COLUMN IF NOT EXISTS status String DEFAULT ''`,
+    `ALTER TABLE deal_events ADD COLUMN IF NOT EXISTS is_baseline UInt8 DEFAULT 0`,
     `ALTER TABLE deal_events ADD COLUMN IF NOT EXISTS amount_set UInt8 DEFAULT 1`,
     `ALTER TABLE deal_events ADD COLUMN IF NOT EXISTS expected_close_date_set UInt8 DEFAULT 0`,
     `ALTER TABLE deal_events ADD COLUMN IF NOT EXISTS probability_set UInt8 DEFAULT 0`,

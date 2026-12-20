@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
-import type { createCommissionService } from '../services/commission.service.js';
+import { STATEMENT_LIMIT, type createCommissionService } from '../services/commission.service.js';
 
 type CommissionService = ReturnType<typeof createCommissionService>;
 
@@ -130,7 +130,13 @@ export async function registerCommissionRoutes(app: FastifyInstance, commission:
           status: z.enum(['PENDING', 'APPROVED', 'PAID']).optional(),
         })
         .parse(request.query);
-      return reply.send({ success: true, data: await commission.listStatements(tenantOf(request), q) });
+      const data = await commission.listStatements(tenantOf(request), q);
+      if (data.length > STATEMENT_LIMIT) {
+        return reply.code(422).send({
+          success: false, error: 'More than 5000 statements match. Filter by owner, month or status before downloading.',
+        });
+      }
+      return reply.send({ success: true, data });
     },
   );
 

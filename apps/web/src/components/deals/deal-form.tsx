@@ -116,7 +116,6 @@ function buildDefaultValues(
     ownerId: seed?.ownerId ?? '',
     amount: seed?.amount ?? 0,
     currency: seed?.currency ?? 'USD',
-    probability: seed?.probability,
     expectedCloseDate: seed?.expectedCloseDate,
     source: seed?.source,
     campaignId: seed?.campaignId,
@@ -260,6 +259,7 @@ export function DealForm({
   );
 
   const stages = stagesQuery.data ?? [];
+  const selectedStageId = watch('stageId');
   const pipelines = pipelinesQuery.data ?? [];
 
   // ── Reference-data error surfacing ──────────────────────────────────────
@@ -553,26 +553,14 @@ export function DealForm({
         {/* Probability */}
         <FormField
           label="Probability (%)"
-          error={errors.probability?.message}
-          hint="Optional override — usually derived from the stage."
+          hint="Set by the selected stage."
         >
           {({ id, describedBy }) => (
             <Input
               id={id}
-              type="number"
-              min={0}
-              max={100}
-              step="1"
-              inputMode="numeric"
+              readOnly
+              value={stages.find(stage => stage.id === selectedStageId)?.probability ?? ''}
               aria-describedby={describedBy}
-              invalid={Boolean(errors.probability)}
-              {...register('probability', {
-                setValueAs: (v: unknown) => {
-                  if (v === '' || v === null || v === undefined) return undefined;
-                  const n = typeof v === 'number' ? v : Number(v);
-                  return Number.isFinite(n) ? n : undefined;
-                },
-              })}
             />
           )}
         </FormField>

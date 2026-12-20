@@ -312,6 +312,37 @@ describe.skipIf(!URL)('sales reports against a real Postgres', () => {
     expect(sectionRows(sections, 'actualByMonth')[0]).toMatchObject({ month: '2026-10', wonDeals: 2, wonValue: 1500 });
   });
 
+  it('reconciles category, owner, period and stage after omissions, reactivation and clearing the date', async () => {
+    const compare = async (count: number, value: number, weighted: number, unscheduled = 0) => {
+      const { sections } = await forecastReport.run(exec(), params);
+      expect(sectionRows(sections, 'summary')[0]).toMatchObject({
+        openDeals: count, totalValue: value, weightedValue: weighted,
+      });
+      expect(sectionRows(sections, 'unscheduled')[0]).toMatchObject({ totalValue: unscheduled });
+      for (const key of ['byMonth', 'byOwner']) {
+        const rows = sectionRows(sections, key);
+        expect(rows.reduce((n, r) => n + Number(r.totalValue), 0)).toBe(value);
+        expect(rows.reduce((n, r) => n + Number(r.weightedValue), 0)).toBe(weighted);
+      }
+      const pipeline = await pipelineValueReport.run(exec(), params);
+      const stages = sectionRows(pipeline.sections, 'byStage');
+      expect(stages.reduce((n, r) => n + Number(r.pipelineValue), 0)).toBe(value + unscheduled);
+    };
+    try {
+      for (const [status, category] of [['OPEN', 'OMITTED'], ['OPEN', 'CLOSED'], ['DORMANT', 'PIPELINE']]) {
+        await pool.query(`UPDATE "Deal" SET status = $1, "forecastCategory" = $2 WHERE id = 'd-open-2'`, [status, category]);
+        await compare(2, 1400, 720);
+      }
+      await pool.query(`UPDATE "Deal" SET status = 'OPEN' WHERE id = 'd-open-2'`);
+      await compare(3, 1900, 1020);
+      await pool.query(`UPDATE "Deal" SET "expectedCloseDate" = NULL WHERE id = 'd-open-2'`);
+      await compare(2, 1400, 720, 500);
+    } finally {
+      await pool.query(`UPDATE "Deal" SET status = 'OPEN', "forecastCategory" = 'PIPELINE',
+        "expectedCloseDate" = '2026-11-15 00:00:00' WHERE id = 'd-open-2'`);
+    }
+  });
+
   it('keeps tenants apart: another tenant sees only its own rows', async () => {
     const { sections } = await pipelineValueReport.run(exec(), { ...params, tenantId: OTHER_TENANT });
     expect(sectionRows(sections, 'summary')[0]).toMatchObject({ openDeals: 1, pipelineValue: 7777 });

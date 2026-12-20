@@ -2,7 +2,7 @@ import { assertQuoteRelease } from '../services/quote-release.js';
 import { checkDocumentCurrency, checkOrderAmounts } from '../lib/settlement-engine.js';
 import { withCreditGate } from './credit-gate.js';
 import { processOrderMilestones } from '../services/payment-schedules.service.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { toPaginatedResult } from '@nexus/shared-types';
 import type { EngineContext } from '@nexus/domain-core';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
@@ -17,6 +17,7 @@ import type {
 import {
   Prisma,
   type QuoteTemplate,
+  type SalesOrder,
 } from '../../../../node_modules/.prisma/finance-client/index.js';
 import type { FinancePrisma } from '../prisma.js';
 import type {
@@ -677,7 +678,8 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       aggregateId: string;
       payload: Record<string, unknown>;
       topic?: string;
-    }
+    },
+    client: Pick<FinancePrisma, 'outboxMessage'> = prisma,
   ) {
     const tenantId = actor(ctx).tenantId;
     const topic = input.topic ?? TOPICS.QUOTES;
@@ -695,7 +697,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       aggregateType: input.aggregateType,
     };
 
-    await prisma.outboxMessage.create({
+    await client.outboxMessage.create({
       data: {
         topic,
         key: input.aggregateId,
@@ -2901,148 +2903,202 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       }
       const updated = await prisma.$transaction(async tx => {
         await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${order.id} FOR UPDATE`;
+        const cancelled = await tx.salesOrder.findFirst({ where: { tenantId, id, status: 'CANCELLED' } });
+        if (cancelled) return cancelled;
         if (await tx.invoice.findFirst({ where: { tenantId, orderId: order.id, status: { not: 'VOID' } } }) ||
             await tx.orderFulfillment.findFirst({ where: { tenantId, orderId: order.id, status: { not: 'CANCELLED' } } })) {
           throw new BusinessRuleError('Reconcile active invoices and deliveries before cancelling this order.');
         }
-        return tx.salesOrder.update({
-        where: { id: order.id, tenantId, status: current, updatedAt: order.updatedAt },
-        data: {
-          status: 'CANCELLED',
-          cancelledAt: ctx.now,
-          customFields: {
-            ...customFieldsOf(order.customFields),
-            cancelReason: reason,
-            cancelledById: actor(ctx).userId,
-          } as Prisma.InputJsonValue,
-        },
+        const updated = await tx.salesOrder.update({
+          where: { id: order.id, tenantId, status: current, updatedAt: order.updatedAt },
+          data: {
+            status: 'CANCELLED',
+            cancelledAt: ctx.now,
+            customFields: {
+              ...customFieldsOf(order.customFields),
+              cancelReason: reason,
+              cancelledById: actor(ctx).userId,
+            } as Prisma.InputJsonValue,
+          },
         });
-      });
-      await emitCommercialEvent(ctx, {
-        type: 'order.cancelled',
-        aggregateType: 'order',
-        aggregateId: updated.id,
-        payload: {
-          orderId: updated.id,
-          orderNumber: updated.orderNumber,
-          accountId: updated.accountId,
-          previousStatus: current,
-          status: 'CANCELLED',
-          reason,
-        },
+        await emitCommercialEvent(ctx, {
+          type: 'order.cancelled',
+          aggregateType: 'order',
+          aggregateId: updated.id,
+          payload: {
+            orderId: updated.id,
+            orderNumber: updated.orderNumber,
+            accountId: updated.accountId,
+            previousStatus: current,
+            status: 'CANCELLED',
+            reason,
+          },
+        }, tx);
+        return updated;
       });
       return updated;
     },
 
     async convertQuoteToOrder(ctx: EngineContext, quoteId: string, meta: CpqTransitionMeta = {}) {
       const tenantId = actor(ctx).tenantId;
-      return persistCpqTransition(ctx, {
-        entity: 'quote',
-        entityId: quoteId,
-        action: 'CONVERT_TO_ORDER',
-        nextStatus: 'CONVERTED',
-        ...meta,
-      }, async (transitionLedgerId) => {
-      const quote = await transitionCpqEntity({
-        tenantId,
-        actorId: actor(ctx).userId,
-        entity: 'quote',
-        entityId: quoteId,
-        action: 'CONVERT_TO_ORDER',
-        idempotencyKey: meta.idempotencyKey,
-        payload: { now: ctx.now },
-      }) as Awaited<ReturnType<typeof prisma.quote.findFirst>>;
-      if (!quote) throw new NotFoundError('Quote', quoteId);
-      checkDocumentCurrency(quote.currency);
-      const pendingSignature = await prisma.quoteESignEnvelope.findFirst({
-        where: { tenantId, quoteId: quote.id, status: { in: ['SENT', 'VIEWED'] } },
-      });
-      if (pendingSignature) {
-        throw new BusinessRuleError('Quote has an open signature envelope; complete or void it before order conversion');
-      }
-
-      const order = await withCreditGate(prisma, {
-        tenantId, accountId: quote.accountId, actorId: actor(ctx).userId,
-        entityType: 'QUOTE', entityId: quote.id, currency: quote.currency, amount: quote.total.toString(),
-      }, async tx => {
-        // BL-04: allocate inside the conversion transaction so a rolled-back
-        // conversion never burns an order number.
-        const orderNumber = await generateOrderNumber(tx, tenantId);
-        const created = await tx.salesOrder.create({
-          data: {
-            tenantId,
-            accountId: quote.accountId,
-            contactId: quote.contactId,
-            dealId: quote.dealId,
-            quoteId: quote.id,
-            ownerId: quote.ownerId,
-            orderNumber,
-            name: `Order from ${quote.quoteNumber}`,
-            status: 'CONFIRMED',
-            currency: quote.currency,
-            subtotal: quote.subtotal,
-            taxAmount: quote.taxAmount,
-            discountAmount: quote.discountAmount,
-            total: quote.total,
-            orderedAt: ctx.now,
-            lineItems: quote.lineItems as Prisma.InputJsonValue,
-            customFields: {
-              sourceQuoteId: quote.id,
-              sourceQuoteNumber: quote.quoteNumber,
-              sourceQuoteVersion: quote.version,
-              ...Object.fromEntries(['legalEntityId', 'taxClassification', 'category']
-                .filter(key => hasText(customFieldsOf(quote.customFields)[key]))
-                .map(key => [key, String(customFieldsOf(quote.customFields)[key])])),
-            },
-          },
-        });
-        await tx.quote.update({
-          where: { id: quote.id, tenantId, status: quote.status, version: quote.version },
-          data: { status: 'CONVERTED', version: { increment: 1 } },
-        });
-        // RR-H9: consume promo redemptions atomically as part of the commit. A
-        // capped promo throws here and rolls the whole conversion back.
-        await commitPromoRedemptions(tx as unknown as SqlRunner, tenantId, quote.appliedPromos);
-        await processOrderMilestones(tx, tenantId, created.id, actor(ctx).userId, 'ON_ACCEPTANCE', ctx.now);
-        return created;
-      });
-
-      await emitCommercialEvent(ctx, {
-        type: 'quote.converted_to_order',
-        aggregateType: 'quote',
-        aggregateId: quote.id,
-        payload: {
-          quoteId: quote.id,
-          quoteNumber: quote.quoteNumber,
-          orderId: order.id,
-          orderNumber: order.orderNumber,
-          accountId: order.accountId,
-          contactId: order.contactId,
-          dealId: order.dealId,
-          total: Number(order.total.toFixed(2)),
-          currency: order.currency,
-          metadata: transitionMetadata(meta, transitionLedgerId),
-        },
-      });
-
-      // ─── Quote-to-cash handoff (finance = system-of-record) ─────────────
-      // For orders carrying recurring products, materialize finance
-      // Subscription rows and publish `subscription.created` so downstream
-      // satellites (billing/Stripe) can mirror the SoR. Fully guarded: a
-      // failure here must never roll back an otherwise-successful conversion.
+      const key = {
+        tenantId, entity: 'quote', entityId: quoteId, action: 'CONVERT_TO_ORDER',
+        idempotencyKey: meta.idempotencyKey?.trim() || 'convert-order',
+      };
+      // Fast path for lost HTTP responses. The same check runs under the
+      // account lock in case another request committed while we waited.
+      const replay = async (client: Pick<FinancePrisma, 'cpqTransitionLedger'>) => {
+        const prior = await client.cpqTransitionLedger.findFirst({ where: key });
+        if (prior?.status === 'SUCCEEDED') return { value: prior.result as unknown as SalesOrder };
+        if (prior?.status === 'FAILED') {
+          throw new BusinessRuleError('CPQ transition previously failed', { ledgerId: prior.id, error: prior.error });
+        }
+        return null;
+      };
+      const prior = await replay(prisma);
+      if (prior) return prior.value;
+      const audit = {
+        ...key, actorId: actor(ctx).userId,
+        correlationId: meta.correlationId ?? ctx.audit.correlationId ?? ctx.audit.requestId,
+        source: meta.source ?? ctx.audit.source, sourceEventId: meta.sourceEventId,
+        approvalRequestId: meta.approvalRequestId,
+      };
       try {
-        await createSubscriptionsForOrder(ctx, quote, order);
-      } catch (err) {
-        // Best-effort: log-and-continue. The order + quote conversion stand.
-        producer.publish(TOPICS.CONTRACTS, {
-          type: 'subscription.creation_failed',
-          tenantId: actor(ctx).tenantId,
-          payload: { orderId: order.id, quoteId: quote.id, error: err instanceof Error ? err.message : String(err) },
-        }).catch(() => undefined);
-      }
+        const quote = await transitionCpqEntity({
+          tenantId,
+          actorId: actor(ctx).userId,
+          entity: 'quote',
+          entityId: quoteId,
+          action: 'CONVERT_TO_ORDER',
+          idempotencyKey: key.idempotencyKey,
+          payload: { now: ctx.now },
+        }) as Awaited<ReturnType<typeof prisma.quote.findFirst>>;
+        if (!quote) throw new NotFoundError('Quote', quoteId);
+        if (meta.expectedQuoteVersion != null && quote.version !== meta.expectedQuoteVersion) {
+          throw new BusinessRuleError('Quote revision changed before conversion');
+        }
+        checkDocumentCurrency(quote.currency);
+        const pendingSignature = await prisma.quoteESignEnvelope.findFirst({
+          where: { tenantId, quoteId: quote.id, status: { in: ['SENT', 'VIEWED'] } },
+        });
+        if (pendingSignature) {
+          throw new BusinessRuleError('Quote has an open signature envelope; complete or void it before order conversion');
+        }
 
-      return order;
-      });
+        const order = await withCreditGate<SalesOrder>(prisma, {
+          tenantId, accountId: quote.accountId, actorId: actor(ctx).userId,
+          entityType: 'QUOTE', entityId: quote.id, currency: quote.currency, amount: quote.total.toString(),
+        }, async tx => {
+          // STARTED may survive an interrupted pre-migration request. Only
+          // resume after all current approval, revision and exposure checks.
+          const existing = await tx.cpqTransitionLedger.findFirst({ where: key });
+          const transition = existing ?? await tx.cpqTransitionLedger.create({ data: {
+            ...audit, previousStatus: quote.status, status: 'STARTED',
+          } });
+          // BL-04: allocate inside the conversion transaction so a rolled-back
+          // conversion never burns an order number.
+          const orderNumber = await generateOrderNumber(tx, tenantId);
+          const created = await tx.salesOrder.create({
+            data: {
+              tenantId,
+              accountId: quote.accountId,
+              contactId: quote.contactId,
+              dealId: quote.dealId,
+              quoteId: quote.id,
+              ownerId: quote.ownerId,
+              orderNumber,
+              name: `Order from ${quote.quoteNumber}`,
+              status: 'CONFIRMED',
+              currency: quote.currency,
+              subtotal: quote.subtotal,
+              taxAmount: quote.taxAmount,
+              discountAmount: quote.discountAmount,
+              total: quote.total,
+              orderedAt: ctx.now,
+              lineItems: quote.lineItems as Prisma.InputJsonValue,
+              customFields: {
+                sourceQuoteId: quote.id,
+                sourceQuoteNumber: quote.quoteNumber,
+                sourceQuoteVersion: quote.version,
+                ...Object.fromEntries(['legalEntityId', 'taxClassification', 'category']
+                  .filter(key => hasText(customFieldsOf(quote.customFields)[key]))
+                  .map(key => [key, String(customFieldsOf(quote.customFields)[key])])),
+              },
+            },
+          });
+          await tx.quote.update({
+            where: {
+              id: quote.id, tenantId, status: quote.status, version: quote.version,
+              approvalRequired: quote.approvalRequired, approvalStatus: quote.approvalStatus,
+            },
+            data: { status: 'CONVERTED', version: { increment: 1 } },
+          });
+          // RR-H9: consume promo redemptions atomically as part of the commit. A
+          // capped promo throws here and rolls the whole conversion back.
+          await commitPromoRedemptions(tx as unknown as SqlRunner, tenantId, quote.appliedPromos);
+          await processOrderMilestones(tx, tenantId, created.id, actor(ctx).userId, 'ON_ACCEPTANCE', ctx.now);
+          await emitCommercialEvent(ctx, {
+            type: 'quote.converted_to_order',
+            aggregateType: 'quote',
+            aggregateId: quote.id,
+            payload: {
+              quoteId: quote.id,
+              quoteNumber: quote.quoteNumber,
+              orderId: created.id,
+              orderNumber: created.orderNumber,
+              accountId: created.accountId,
+              contactId: created.contactId,
+              dealId: created.dealId,
+              total: Number(created.total.toFixed(2)),
+              currency: created.currency,
+              metadata: transitionMetadata({ ...meta, idempotencyKey: key.idempotencyKey }, transition.id),
+            },
+          }, tx);
+          const result = attachTransitionLedgerId(created, transition.id);
+          await tx.cpqTransitionLedger.update({
+            where: { id: transition.id, tenantId, status: 'STARTED' },
+            data: { status: 'SUCCEEDED', nextStatus: 'CONVERTED', result: jsonSafe(result) },
+          });
+          return result;
+        }, replay);
+
+        // ─── Quote-to-cash handoff (finance = system-of-record) ─────────────
+        // For orders carrying recurring products, materialize finance
+        // Subscription rows and publish `subscription.created` so downstream
+        // satellites (billing/Stripe) can mirror the SoR. Fully guarded: a
+        // failure here must never roll back an otherwise-successful conversion.
+        try {
+          await createSubscriptionsForOrder(ctx, quote, order);
+        } catch (err) {
+          // Best-effort: log-and-continue. The order + quote conversion stand.
+          producer.publish(TOPICS.CONTRACTS, {
+            type: 'subscription.creation_failed',
+            tenantId: actor(ctx).tenantId,
+            payload: { orderId: order.id, quoteId: quote.id, error: err instanceof Error ? err.message : String(err) },
+          }).catch(() => undefined);
+        }
+
+        return order;
+      } catch (error) {
+        // Only deterministic business denials survive a rolled-back conversion.
+        // Transport failures and credit holds must leave the original key retryable.
+        if (!(error instanceof BusinessRuleError)) throw error;
+        const committed = await replay(prisma);
+        if (committed) return committed.value;
+        try {
+          await prisma.cpqTransitionLedger.create({ data: {
+            ...audit, status: 'FAILED', error: structuredError(error),
+            // A caller without an explicit key must be able to retry after approval.
+            idempotencyKey: meta.idempotencyKey?.trim() || randomUUID(),
+          } });
+        } catch (conflict) {
+          if (!(conflict instanceof Prisma.PrismaClientKnownRequestError) || conflict.code !== 'P2002') throw conflict;
+          // A concurrent request may have committed after our last read.
+          const winner = await replay(prisma);
+          if (winner) return winner.value;
+        }
+        throw error;
+      }
     },
 
     async listQuoteRevisions(ctx: EngineContext, quoteId: string) {

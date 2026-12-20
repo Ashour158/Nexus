@@ -27,7 +27,6 @@ export default function DealEditPage() {
   const [name, setName] = useState('');
   const [amount, setAmount] = useState('');
   const [currency, setCurrency] = useState('USD');
-  const [probability, setProbability] = useState('');
   const [expectedCloseDate, setExpectedCloseDate] = useState('');
   const lossPrompt = useLossReason();
   const [status, setStatus] = useState('OPEN');
@@ -48,7 +47,6 @@ export default function DealEditPage() {
       setName(deal.name);
       setAmount(String(deal.amount ?? ''));
       setCurrency(deal.currency ?? 'USD');
-      setProbability(String(deal.probability ?? ''));
       setExpectedCloseDate(deal.expectedCloseDate ? deal.expectedCloseDate.slice(0, 10) : '');
       setStatus(deal.status);
       setStageId(deal.stageId);
@@ -79,15 +77,19 @@ export default function DealEditPage() {
           name: name.trim(),
           amount: amount ? Number(amount) : undefined,
           currency: currency.trim() || undefined,
-          probability: probability ? Number(probability) : undefined,
-          expectedCloseDate: expectedCloseDate ? new Date(expectedCloseDate).toISOString() : undefined,
+          version: deal.version,
+          expectedCloseDate: expectedCloseDate === (deal.expectedCloseDate?.slice(0, 10) ?? '')
+            ? undefined
+            : expectedCloseDate ? new Date(expectedCloseDate).toISOString() : null,
           status: stageId !== deal.stageId || status === deal.status ? undefined : status as 'OPEN' | 'DORMANT',
           lostReason: loss?.reason,
           closeReason: loss?.detail?.slice(0, 500),
           stageId: stageId || undefined,
           ownerId: ownerId || undefined,
           pipelineId: pipelineId || undefined,
-          forecastCategory: forecastCategory as 'PIPELINE' | 'BEST_CASE' | 'COMMIT' | 'CLOSED' | 'OMITTED',
+          forecastCategory: target?.isWon || target?.isLost || forecastCategory === deal.forecastCategory
+            ? undefined
+            : forecastCategory as 'PIPELINE' | 'BEST_CASE' | 'COMMIT' | 'CLOSED' | 'OMITTED',
         },
       },
       {
@@ -149,11 +151,12 @@ export default function DealEditPage() {
         <div className="grid grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-medium text-on-surface-variant">Probability (%)</label>
-            <Input type="number" min={0} max={100} value={probability} onChange={(e) => setProbability(e.target.value)} className="mt-1" />
+            <Input readOnly aria-label="Stage probability" value={stages.find(s => s.id === stageId)?.probability ?? deal.probability ?? ''} className="mt-1" />
+            <p className="mt-1 text-xs text-on-surface-variant">Set by the selected stage.</p>
           </div>
           <div>
             <label className="block text-xs font-medium text-on-surface-variant">Expected Close Date</label>
-            <Input type="date" value={expectedCloseDate} onChange={(e) => setExpectedCloseDate(e.target.value)} className="mt-1" />
+            <Input aria-label="Expected close date" type="date" value={expectedCloseDate} onChange={(e) => setExpectedCloseDate(e.target.value)} className="mt-1" />
           </div>
         </div>
 
@@ -175,6 +178,8 @@ export default function DealEditPage() {
           <div>
             <label className="block text-xs font-medium text-on-surface-variant">Forecast Category</label>
             <select
+              aria-label="Forecast category"
+              disabled={deal.status === 'WON' || deal.status === 'LOST' || stages.some(s => s.id === stageId && (s.isWon || s.isLost))}
               value={forecastCategory}
               onChange={(e) => setForecastCategory(e.target.value)}
               className="mt-1 h-9 w-full rounded-md border border-outline-variant bg-surface px-2 text-sm"
@@ -182,7 +187,7 @@ export default function DealEditPage() {
               <option value="PIPELINE">Pipeline</option>
               <option value="BEST_CASE">Best Case</option>
               <option value="COMMIT">Commit</option>
-              <option value="CLOSED">Closed</option>
+              {forecastCategory === 'CLOSED' && <option disabled value="CLOSED">Closed</option>}
               <option value="OMITTED">Omitted</option>
             </select>
           </div>

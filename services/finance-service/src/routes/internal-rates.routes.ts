@@ -66,10 +66,26 @@ export async function registerInternalRatesRoutes(
             }))?.order?.dealId : query.dealId;
         if (!dealId) return reply.send({ success: true, data: null });
         const [receipts, quotes] = await Promise.all([
-          prisma.invoice.groupBy({
-            by: ['currency'], where: { tenantId, status: 'PAID', order: { tenantId, dealId } },
-            _sum: { paidAmount: true },
-          }),
+          // A PAID flag alone cannot prove settlement. Compare each invoice
+          // to its own completed receipts before aggregating by currency, so
+          // two offsetting discrepancies cannot masquerade as cleared cash.
+          prisma.$queryRaw<Array<{ currency: string; amount: string }>>`
+            SELECT cleared.currency, SUM(cleared.amount)::text AS amount
+            FROM (
+              SELECT i.id, i.currency, SUM(p.amount) AS amount
+              FROM "Invoice" i
+              JOIN "SalesOrder" o ON o.id = i."orderId" AND o."tenantId" = i."tenantId"
+              JOIN "Payment" p ON p."invoiceId" = i.id AND p."tenantId" = i."tenantId"
+              WHERE i."tenantId" = ${tenantId} AND o."dealId" = ${dealId}
+                AND o.status IN ('CONFIRMED', 'FULFILLING', 'FULFILLED', 'CLOSED')
+                AND o.currency = i.currency AND o."accountId" = i."accountId"
+                AND i.status = 'PAID' AND p.status = 'COMPLETED'
+                AND i."paidAmount" = i.total - i."withholdingAmount" AND i."pendingChequeAmount" = 0
+              GROUP BY i.id
+              HAVING BOOL_AND(p.currency = i.currency AND p.amount > 0) AND SUM(p.amount) = i."paidAmount"
+            ) cleared
+            GROUP BY cleared.currency
+          `,
           prisma.quote.findMany({
             where: { tenantId, dealId, status: { in: ['ACCEPTED', 'CONVERTED', 'SIGNED'] } },
             select: { id: true, currency: true, marginTotal: true }, take: 2,
@@ -77,7 +93,7 @@ export async function registerInternalRatesRoutes(
         ]);
         return reply.send({ success: true, data: {
           dealId,
-          settled: Object.fromEntries(receipts.map(r => [r.currency, String(r._sum.paidAmount ?? 0)])),
+          settled: Object.fromEntries(receipts.map(r => [r.currency, r.amount])),
           quote: quotes.length === 1 ? quotes[0] : null,
         } });
       });

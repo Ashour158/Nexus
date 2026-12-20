@@ -3,6 +3,8 @@ CREATE TABLE IF NOT EXISTS deal_events (
   tenant_id    String,
   deal_id      String,
   deal_version UInt64 DEFAULT 0,
+  status       String DEFAULT '',
+  is_baseline  UInt8 DEFAULT 0,
   owner_id     String,
   account_id   String,
   pipeline_id  String,

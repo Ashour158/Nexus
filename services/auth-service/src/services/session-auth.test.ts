@@ -141,10 +141,21 @@ describe('refreshTokens', () => {
     const consumed = prisma.session.update.mock.calls[0][0].data;
     expect(consumed.replacedBy).toBe('ses_new');
 
-    // The rotation is three reads because it has no JWT: the session by the hash
+    // The rotation uses three scopes because it has no JWT: the session by the hash
     // the caller presented, the account by the id that row names, everything else
     // under the tenant. A single joined query returned nothing under the policies.
-    expect(prisma.user.findFirst.mock.calls[0][0].where).toEqual({ id: 'ses_1'.replace('ses_1', USER.id) });
+    expect(prisma.user.findFirst.mock.calls[0][0].where).toEqual({ id: USER.id });
+    expect(prisma.user.findFirst.mock.calls[0][0].select).not.toHaveProperty('userRoles');
+    expect(prisma.user.findUnique.mock.calls[0][0].where).toEqual({ id: USER.id, tenantId: USER.tenantId });
+    expect(prisma.user.findUnique.mock.calls[0][0].select).toHaveProperty('userRoles');
+  });
+
+  it('refuses a refresh if tenant membership disappeared during lookup', async () => {
+    prisma.session.findFirst.mockResolvedValueOnce(sessionOnly());
+    prisma.user.findFirst.mockResolvedValueOnce(accountRow());
+    prisma.user.findUnique.mockResolvedValueOnce(null);
+    await expect(refreshTokens(keyStore, prisma, 'stale-member')).rejects.toThrow(/invalid refresh token/i);
+    expect(prisma.session.create).not.toHaveBeenCalled();
   });
 
   it('revokes the whole family when an already-rotated token is replayed', async () => {

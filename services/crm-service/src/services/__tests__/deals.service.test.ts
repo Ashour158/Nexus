@@ -153,6 +153,19 @@ describe('createDeal', () => {
     prisma.deal.create.mockResolvedValue(makeDeal());
   }
 
+  it('rejects a CLOSED category for an open deal on both create and edit', async () => {
+    primeOk(ctx.prisma);
+    ctx.prisma.deal.findFirst.mockResolvedValue(makeDeal());
+    const input = { name: 'Test', accountId: 'acc_1', ownerId: 'user_1', pipelineId: 'pipe_1',
+      stageId: 'stage_1', forecastCategory: 'CLOSED' as const, amount: 1000, currency: 'USD',
+      tags: [], contactIds: [], customFields: {} };
+    await expect(ctx.service.createDeal(TENANT, input)).rejects.toThrow(BusinessRuleError);
+    await expect(ctx.service.updateDeal(TENANT, 'deal_1', { forecastCategory: 'CLOSED' }))
+      .rejects.toThrow(BusinessRuleError);
+    expect(ctx.prisma.deal.create).not.toHaveBeenCalled();
+    expect(ctx.prisma.deal.update).not.toHaveBeenCalled();
+  });
+
   it('throws NotFoundError when accountId not in tenant', async () => {
     ctx.prisma.account.findFirst.mockResolvedValue(null);
     ctx.prisma.pipeline.findFirst.mockResolvedValue(makePipeline());
@@ -592,16 +605,19 @@ describe('getDealTimeline', () => {
 
 it('intersects owner selection with a team grant and applies the forecast window before paging', async () => {
   const { service, prisma } = makeService();
-  prisma.deal.count.mockResolvedValue(0);
-  prisma.deal.findMany.mockResolvedValue([]);
+  prisma.deal.count.mockResolvedValue(4);
+  prisma.deal.findMany.mockResolvedValue([makeDeal({ stage: { probability: 0 } })]);
   const start = new Date('2026-10-01T00:00:00Z');
   const end = new Date('2026-12-31T23:59:59.999Z');
   const ownershipWhere = { ownerId: { in: ['me', 'team'] } };
-  await service.listDeals(TENANT, { ownerId: 'other', status: 'OPEN', forecastWindow: { start, end } },
+  const result = await service.listDeals(TENANT, { ownerId: 'other', status: 'OPEN', forecastWindow: { start, end } },
     { page: 2, limit: 3, sortDir: 'asc' }, { ownershipWhere });
+  expect(result.data[0].probability).toBe(0);
+  expect(result.data[0]).not.toHaveProperty('stage');
   expect(prisma.deal.findMany).toHaveBeenCalledWith(expect.objectContaining({
     skip: 3, take: 3, where: { tenantId: TENANT, ownerId: 'other', AND: [ownershipWhere],
-      status: 'OPEN', expectedCloseDate: { gte: start, lte: end } },
+      status: 'OPEN', deletedAt: null, forecastCategory: { in: ['PIPELINE', 'BEST_CASE', 'COMMIT'] },
+      expectedCloseDate: { gte: start, lte: end } },
   }));
 });
 

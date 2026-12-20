@@ -1,3 +1,5 @@
+import Fastify from 'fastify';
+import { registerInternalRatesRoutes } from '../routes/internal-rates.routes.js';
 import { createTestEngineContext } from '@nexus/domain-core';
 import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
 import { randomUUID } from 'node:crypto';
@@ -73,14 +75,26 @@ it.skipIf(!url)('allows one order and one conversion for competing requests on a
   const db = createTenantScopedClient(raw, { onMissingTenant: 'throw' }) as FinancePrisma;
   const tenantId = randomUUID();
   const actor = { userId: randomUUID(), tenantId, roles: ['admin'], permissions: ['*'] };
+  let interrupt = true;
+  const failing = raw.$extends({ query: { outboxMessage: {
+    async create({ args, query }) {
+      if (interrupt && args.data.eventType === 'quote.converted_to_order') {
+        interrupt = false;
+        throw new Error('Simulated outbox interruption');
+      }
+      return query(args);
+    },
+  } } });
   const commercial = createCommercialRecordsUseCase({
-    prisma: db,
+    prisma: createTenantScopedClient(failing, { onMissingTenant: 'throw' }) as unknown as FinancePrisma,
     producer: { publish: vi.fn() } as never,
     quotes: {} as never, discountRequests: {} as never, pricingEngine: {} as never,
     checkDiscountApproval: vi.fn(),
   });
   try {
     await runInTenantScope({ tenantId }, async () => {
+      // Exercise the local credit check regardless of the host's CRM_SERVICE_URL.
+      await db.accountCreditProfile.create({ data: { tenantId, accountId: 'buyer', currency: 'USD', creditLimit: '500' } });
       const quote = await db.quote.create({ data: {
         tenantId, dealId: 'deal', accountId: 'buyer', ownerId: actor.userId, quoteNumber: 'Q-RACE',
         name: 'Concurrency test', status: 'ACCEPTED', approvalRequired: true, approvalStatus: 'APPROVED',
@@ -93,6 +107,10 @@ it.skipIf(!url)('allows one order and one conversion for competing requests on a
         createTestEngineContext({ audit: { actor, source: 'api', requestId: key } }),
         quote.id, { idempotencyKey: key },
       );
+      await expect(convert('one')).rejects.toThrow('Simulated outbox interruption');
+      expect(await db.salesOrder.count({ where: { tenantId } })).toBe(0);
+      expect(await db.cpqTransitionLedger.count({ where: { tenantId } })).toBe(0);
+      expect(await db.quote.findFirst({ where: { tenantId, id: quote.id } })).toMatchObject({ status: 'ACCEPTED', version: 1 });
       const results = await Promise.allSettled([convert('one'), convert('two')]);
       const winner = results.findIndex(result => result.status === 'fulfilled');
       if (winner < 0) throw (results[0] as PromiseRejectedResult).reason;
@@ -102,6 +120,62 @@ it.skipIf(!url)('allows one order and one conversion for competing requests on a
       expect(orders).toHaveLength(1);
       expect(order.id).toBe(orders[0]?.id);
       expect(await db.quote.findFirst({ where: { tenantId, id: quote.id } })).toMatchObject({ status: 'CONVERTED', version: 2 });
+      expect(await db.outboxMessage.count({ where: { tenantId, eventType: 'quote.converted_to_order' } })).toBe(1);
+      const ctx = createTestEngineContext({ audit: { actor, source: 'api', requestId: 'cancel' } });
+      await Promise.all(['Reissue with a new accepted revision', 'Retry'].map(reason =>
+        commercial.cancelOrder(ctx, order.id, reason)));
+      expect(await db.outboxMessage.count({ where: { tenantId, eventType: 'order.cancelled' } })).toBe(1);
+      await expect(convert('premature')).rejects.toThrow(/accepted/);
+      expect(await db.cpqTransitionLedger.findFirst({
+        where: { tenantId, entityId: quote.id, idempotencyKey: 'premature' },
+      })).toMatchObject({ status: 'FAILED', error: { message: expect.stringMatching(/accepted/) } });
+      await expect(convert('premature')).rejects.toThrow(/previously failed/);
+      // A cancellation alone cannot authorize a replacement. Seed a fresh acceptance.
+      await db.quote.update({ where: { id: quote.id, tenantId }, data: { version: 3, status: 'ACCEPTED' } });
+      await db.quoteRevision.create({ data: {
+        tenantId, quoteId: quote.id, version: 3, status: 'ACCEPTED', reason: 'new acceptance', snapshot: {},
+      } });
+      await db.cpqTransitionLedger.create({ data: {
+        tenantId, entity: 'quote', entityId: quote.id, action: 'CONVERT_TO_ORDER',
+        idempotencyKey: 'replacement', status: 'STARTED',
+      } });
+      const [replacement, same] = await Promise.all([convert('replacement'), convert('replacement')]);
+      expect(same.id).toBe(replacement.id);
+      expect(replacement.id).not.toBe(order.id);
+      expect((await convert('replacement')).id).toBe(replacement.id);
+      expect((await convert(winner === 0 ? 'one' : 'two')).id).toBe(order.id);
+      expect(await db.salesOrder.count({ where: { tenantId, status: { not: 'CANCELLED' } } })).toBe(1);
+      expect(await db.outboxMessage.count({ where: { tenantId, eventType: 'quote.converted_to_order' } })).toBe(2);
+
+      const app = Fastify();
+      vi.stubEnv('INTERNAL_SERVICE_TOKEN', randomUUID());
+      try {
+        await registerInternalRatesRoutes(app, db);
+        const invoice = await db.invoice.create({ data: {
+          tenantId, orderId: replacement.id, accountId: 'buyer', invoiceNumber: 'QA-I', status: 'PAID',
+          currency: 'USD', total: '100', subtotal: '100', paidAmount: '95', withholdingAmount: '5',
+        } });
+        const read = async (tenant: string) => {
+          const response = await app.inject({
+            method: 'GET', url: '/api/v1/internal/rates/commission-receipts?invoiceId=' + invoice.id,
+            headers: { 'x-service-token': process.env.INTERNAL_SERVICE_TOKEN!, 'x-tenant-id': tenant },
+          });
+          expect(response.statusCode).toBe(200);
+          return response.json().data;
+        };
+        expect(await read(randomUUID())).toBeNull();
+        expect((await read(tenantId)).settled).toEqual({});
+        const receipt = { tenantId, invoiceId: invoice.id, method: 'OTHER' as const, status: 'COMPLETED' as const };
+        await db.payment.create({ data: { ...receipt, currency: 'USD', amount: '80' } });
+        expect((await read(tenantId)).settled).toEqual({});
+        await db.payment.create({ data: { ...receipt, currency: 'USD', amount: '15' } });
+        expect((await read(tenantId)).settled).toEqual({ USD: '95.00' });
+        await db.payment.create({ data: { ...receipt, currency: 'EUR', amount: '1' } });
+        expect((await read(tenantId)).settled).toEqual({});
+      } finally {
+        vi.unstubAllEnvs();
+        await app.close();
+      }
     });
   } finally {
     await raw.$disconnect();

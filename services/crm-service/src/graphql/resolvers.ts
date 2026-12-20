@@ -6,6 +6,7 @@ import {
   readableRecords,
   requireTenant,
 } from './sharing-guard.js';
+import { invalidateListCache } from '../lib/read-cache.js';
 import type { GraphQLContext } from './context.js';
 
 const DateTime = new GraphQLScalarType({
@@ -170,9 +171,10 @@ export const resolvers = {
     },
     async updateDeal(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
       const tenantId = await assertWritableRecord(ctx, 'deal', id);
-      const { count } = await ctx.prisma.deal.updateMany({ where: { id, tenantId }, data: input });
-      if (count === 0) throw new Error('NOT_FOUND');
-      return mapRecord(await ctx.prisma.deal.findFirst({ where: { id, tenantId } }));
+      // Single-row update runs the CRM outbox and cache hooks, including on date clears.
+      return mapRecord(await ctx.prisma.deal.update({
+        where: { id, tenantId }, data: { ...input, version: { increment: 1 } },
+      }));
     },
     async deleteDeal(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
       const tenantId = await assertWritableRecord(ctx, 'deal', id);
@@ -229,6 +231,7 @@ export const resolvers = {
       const tenantId = requireTenant(ctx);
       const { count } = await ctx.prisma.stage.updateMany({ where: { id, tenantId }, data: input });
       if (count === 0) throw new Error('NOT_FOUND');
+      if (input.probability !== undefined) await invalidateListCache('deal', tenantId);
       return mapRecord(await ctx.prisma.stage.findFirst({ where: { id, tenantId } }));
     },
     async deleteStage(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {

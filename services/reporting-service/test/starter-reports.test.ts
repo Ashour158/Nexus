@@ -24,7 +24,8 @@ describe('Report Studio starter contracts', () => {
       expect(sql).toContain(`WHERE e.tenant_id = {tenantId:String} AND e.${key} != ''`);
       expect(sql).toContain(`GROUP BY e.tenant_id, e.${key}`);
       expect(sql).not.toContain('first-tenant');
-      expect(sql).toContain('tuple(e.occurred_at,');
+      expect(sql).toContain(template.dataset === 'deals'
+        ? 'tuple(e.deal_version, e.is_baseline,' : 'tuple(e.occurred_at,');
       expect(sql).not.toContain('event_id');
       if (template.measures.some(m => m.agg === 'sum')) {
         expect(sql).toContain('argMaxIf(e.base_amount,');
@@ -33,9 +34,11 @@ describe('Report Studio starter contracts', () => {
       expect(compile(saved.spec, 'second-tenant').params.tenantId).toBe('second-tenant');
       switch (template.dataset) {
         case 'deals':
-          expect(sql).toContain("e.event_type IN ('deal.created', 'deal.updated')) AS amount");
+          expect(sql).toContain("e.event_type IN ('deal.created', 'deal.updated') OR (e.event_type = 'deal.restored'");
           expect(sql).toContain("e.event_type != ''");
-          expect(sql).toContain("'deal.won', 'deal.lost')) IN ('deal.created', 'deal.reopened')");
+          expect(sql).toContain("IN ('deal.created', 'deal.reopened', 'deal.restored')");
+          expect(sql).toContain("IN ('', 'PIPELINE', 'BEST_CASE', 'COMMIT')");
+          expect(sql).toContain("IN ('', 'OPEN')");
           expect(sql).toContain('argMaxIf(e.stage_id');
           break;
         case 'invoices':

@@ -78,6 +78,27 @@ describe('forecast percentage & unified calculation contract', () => {
     expect(result.weightedPipeline).toBe('0.00');
   });
 
+  it('filters eligibility before totals and groups explicit date clears as Unscheduled', async () => {
+    const deal = {
+      converted: 5000, probability: 40, status: 'OPEN', forecast_category: 'PIPELINE',
+      expected_close_date: '', expected_close_date_set: 1, close_month: '2026-12-01',
+    };
+    const query = vi.fn()
+      .mockResolvedValueOnce({ json: async () => [] })
+      .mockResolvedValueOnce({ json: async () => [
+        deal,
+        { ...deal, status: 'DORMANT' },
+        { ...deal, forecast_category: 'OMITTED', excluded: 1 },
+        { ...deal, forecast_category: 'CLOSED' },
+      ] });
+    const result = await createForecastAnalyticsService({ query } as never).getWeightedPipeline('t');
+    expect(result).toMatchObject({
+      totalPipeline: '5000.00', weightedPipeline: '2000.00', excludedCount: 0,
+      forecastByMonth: [{ month: 'Unscheduled', total: '5000.00', weighted: '2000.00' }],
+    });
+    expect(result.forecastByCategory.find(row => row.category === 'PIPELINE')?.dealCount).toBe(1);
+  });
+
   it('buckets open deals by expected_close_date (YYYY-MM) and falls back to close_month for legacy rows', async () => {
     const query = vi
       .fn()

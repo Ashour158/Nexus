@@ -226,7 +226,7 @@ describe('analytics deal.created deal_id (defect 2)', () => {
         ...event, type,
         payload: {
           ...event.payload, amount: '0', stageProbability: 0, probability: 85,
-          expectedCloseDate: null, dealVersion: 5,
+          expectedCloseDate: null, dealVersion: 5, status: 'DORMANT',
         },
       });
     }
@@ -234,7 +234,7 @@ describe('analytics deal.created deal_id (defect 2)', () => {
     const rows = rowsFor('deal_events');
     expect(rows.map(row => row.event_type)).toEqual(changes);
     expect(rows[0]).toMatchObject({
-      deal_id: DEAL_ID, deal_version: 5, tenant_id: TENANT,
+      deal_id: DEAL_ID, deal_version: 5, tenant_id: TENANT, status: 'DORMANT',
       amount: 0, amount_set: 1, base_amount: 0, base_currency: 'USD',
       probability: 0, probability_set: 1,
       expected_close_date: '', expected_close_date_set: 1,

@@ -310,7 +310,7 @@ function StatementsView({
     [isAdmin, currentUserId, status, period],
   );
 
-  const { data: statements, isLoading } = useCommissionStatements(filters);
+  const { data: statements, isLoading, isError } = useCommissionStatements(filters);
   const approve = useApproveStatement();
   const pay = usePayStatement();
 
@@ -318,7 +318,7 @@ function StatementsView({
     <div className="space-y-4">
       <CRMToolbar>
         <div className="flex flex-wrap items-center gap-3">
-        <ExportButton module="commissions" filters={filters} />
+        {!isError && !isLoading && <ExportButton module="commissions" filters={filters} />}
         <Select value={status} onChange={(e) => setStatus(e.target.value as CommissionStatementStatus | '')} className="w-44">
           <option value="">All statuses</option>
           <option value="PENDING">Pending</option>
@@ -334,7 +334,11 @@ function StatementsView({
         </div>
       </CRMToolbar>
 
-      {isLoading ? (
+      {isError ? (
+        <p role="alert" className="rounded-lg bg-error-container p-4 text-sm text-on-error-container">
+          Unable to load commission statements. Narrow the month or status to 5,000 statements or fewer and retry.
+        </p>
+      ) : isLoading ? (
         <div className="animate-pulse space-y-3">
           {[1, 2, 3].map((i) => (
             <div key={i} className="h-12 rounded-lg bg-surface-container-high" />

@@ -1,4 +1,4 @@
-import { dealRecords } from './deal-state.js';
+import { dealOrder, dealRecords, openMoney } from './deal-state.js';
 import { reportFx } from './report-fx.js';
 import type { ClickHouseClient } from '@clickhouse/client';
 
@@ -63,22 +63,21 @@ export function createPipelineAnalyticsService(client: ClickHouseClient) {
           -- Carry forward the amount as of each visit (including snapshots
           -- before the reporting period), then count each deal once per stage.
           WITH visits AS (
-            SELECT deal_id, stage_id, occurred_at, deal_version,
-              argMaxIf(tuple(amount, currency), tuple(occurred_at, deal_version),
-                amount_set = 1 AND event_type IN ('deal.created', 'deal.updated'))
-                OVER (PARTITION BY deal_id ORDER BY occurred_at, deal_version) AS money
-            FROM deal_events
+            SELECT deal_id, stage_id, occurred_at, is_baseline, ${dealOrder} AS seq,
+              argMaxIf(tuple(amount, currency), ${dealOrder}, ${openMoney})
+                OVER (PARTITION BY deal_id ORDER BY ${dealOrder}) AS money
+            FROM deal_events AS e
             WHERE tenant_id = {tenantId:String} AND deal_id != ''
               AND occurred_at <= parseDateTime64BestEffort({to:String})
-              AND event_type IN ('deal.created', 'deal.updated', 'deal.stage_changed', 'deal.reopened')
+              AND event_type IN ('deal.created', 'deal.updated', 'deal.stage_changed', 'deal.reopened', 'deal.restored')
           )
           SELECT stage_id AS stageId, count() AS count, sum(${fx.amount()}) AS value
           FROM (
             SELECT stage_id, deal_id,
-              argMax(money.1, tuple(occurred_at, deal_version)) AS amount,
-              argMax(money.2, tuple(occurred_at, deal_version)) AS currency
+              argMax(money.1, seq) AS amount,
+              argMax(money.2, seq) AS currency
             FROM visits
-            WHERE stage_id != '' AND occurred_at >= parseDateTime64BestEffort({from:String})
+            WHERE is_baseline = 0 AND stage_id != '' AND occurred_at >= parseDateTime64BestEffort({from:String})
             GROUP BY stage_id, deal_id
           )
           GROUP BY stage_id
@@ -111,7 +110,7 @@ export function createPipelineAnalyticsService(client: ClickHouseClient) {
               occurred_at AS entered_at,
               lead(occurred_at) OVER (PARTITION BY deal_id ORDER BY occurred_at ASC) AS exited_at
             FROM deal_events
-            WHERE tenant_id = {tenantId:String}
+            WHERE tenant_id = {tenantId:String} AND is_baseline = 0
               AND occurred_at >= parseDateTime64BestEffort({from:String})
               AND occurred_at <= parseDateTime64BestEffort({to:String})
               AND event_type IN ('deal.created', 'deal.stage_changed', 'deal.won', 'deal.lost')

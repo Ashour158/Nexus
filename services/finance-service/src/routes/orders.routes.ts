@@ -187,7 +187,8 @@ export async function registerOrdersRoutes(
         async (request, reply) => {
           const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
           const jwt = request.user as JwtPayload;
-          const order = await commercial.convertQuoteToOrder(engineContextFromJwt(request.id, jwt), id);
+          const idempotencyKey = z.string().trim().min(1).max(255).optional().parse(request.headers['idempotency-key']);
+          const order = await commercial.convertQuoteToOrder(engineContextFromJwt(request.id, jwt), id, { idempotencyKey });
           return reply.code(201).send({ success: true, data: order });
         }
       );

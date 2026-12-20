@@ -10,6 +10,7 @@ import type {
   Pipeline,
   Stage,
 } from '../../../../node_modules/.prisma/crm-client/index.js';
+import { invalidateListCache } from '../lib/read-cache.js';
 import type { CrmPrisma } from '../prisma.js';
 
 export type PipelineWithStages = Prisma.PipelineGetPayload<{
@@ -228,7 +229,10 @@ export function createPipelinesService(prisma: CrmPrisma) {
       if (data.color !== undefined) update.color = data.color;
       if (data.isWon !== undefined) update.isWon = data.isWon;
       if (data.isLost !== undefined) update.isLost = data.isLost;
-      return prisma.stage.update({ where: { id: stageId }, data: update });
+      // crm_stage_forecast_delta updates deal versions and queues deal.updated atomically.
+      const updated = await prisma.stage.update({ where: { id: stageId, tenantId, pipelineId }, data: update });
+      if (data.probability !== undefined) await invalidateListCache('deal', tenantId);
+      return updated;
     },
 
     async deleteStage(

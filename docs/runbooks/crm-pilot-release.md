@@ -13,6 +13,24 @@
 5. Verify `GET /api/v1/integrations/availability` as a user with `integrations:read`. Expect `DISABLED`, no active delivery worker and a read-only Integration Hub. Check a restricted principal cannot read the endpoint. Test each disabled payment and send operation with synthetic data. No external action should execute or appear successful. The deployment switch does not verify credential validity or vendor connectivity.
 6. For future activation, configure only the providers to be tested in a separate environment. Verify signatures on original request bodies, duplicate and out-of-order callbacks, revoked credentials, consent, failed payments, refunds, reconciliation and sandbox receipts. Review all consumers and workers before turning on the shared switch. A provider-specific release requires its own evidence.
 
+## Forecast and commercial cutover
+
+1. Migrate CRM and Incentive before starting the new writers. Install the tenant policies including CommissionOutcome. Let Analytics add the status and baseline columns before consuming deal snapshots. A stage probability change can update many deals and enqueue one event per active deal. Measure transaction time and broker lag on a representative stage before changing a large live pipeline.
+2. In each approved tenant use a settings administrator to POST `/api/v1/analytics/admin/rebuild?dataset=deals`. This reads the current ledger, including tombstones, and appends versioned ClickHouse snapshots. It does not issue sales, payment or commission events. Require HTTP 200 with zero orphaned and mismatched deals. Run again with sales writes paused and require zero new rows. A 409 means newer or inconsistent data needs investigation. A 502 requires checking CRM access, pagination, FX and missing historical close dates. Preserve both histories. Never infer a missing close date from a draft or use a rebuild to issue historical payments.
+3. Compare each owner, period, stage and currency against CRM. Only live OPEN deals in Pipeline, Best Case or Commit contribute. Won deals remain separate. Omitted, dormant and inconsistent open/closed records do not count. Unscheduled deals belong outside dated periods. Analytics also shows an all-period total, so compare its matching month for monthly reconciliation. Resolve outstanding FX conversions and historical open/closed conflicts before relying on totals.
+4. Confirm two keys for one accepted quote create one order. Retry the winning key after interruption. Block any ambiguous legacy transition until its revision and existing order are reconciled. Require a newly accepted revision for a replacement after cancellation. Check completed payments against the order and review changed paid commissions in payroll before posting any adjustment. The outcome migration preserves known statement versions only. Investigate missing historical outcomes against CRM and the payout ledger before replay.
+5. Run the following from an installed checkout against a **disposable**, provider-disabled stack with local password login, Chromium, and a configured USD base. The test creates two tenants, a pipeline and deals, then edits the larger deal using the web interface. The web service must route to the same Auth and CRM instances. Use the actual loopback ports.
+
+```sh
+NEXUS_AUTH_SMOKE_DISPOSABLE=1 \
+NEXUS_AUTH_SMOKE_AUTH_URL=http://127.0.0.1:3000 \
+NEXUS_AUTH_SMOKE_CRM_URL=http://127.0.0.1:3001 \
+NEXUS_FORECAST_SMOKE_WEB_URL=http://127.0.0.1:8080 \
+node scripts/ci/auth-tenant-smoke.mjs
+```
+
+6. Once all images for the release commit exist, run the cold-start workflow on a ref pointing at that exact commit. Select `certify_release`, set `image_tag` to the full commit SHA and keep both smoke options and policies enabled. Retain all five sequential attempts. A default single start is insufficient for certification. Confirm staged image IDs with `scripts/prod/verify-release-images.sh`, restore both backup types with `scripts/prod/backup-verify.sh` and check the rollback target with `scripts/prod/rollback-drill.sh`. Measure an actual rollback on an isolated staging copy. Production approval remains separate.
+
 ## Existing records and reminders
 
 New writes produce schedules and cancellations through transactional outboxes. Existing records are not bulk-notified on deployment. Review tenant policies first. To initialize an approved workspace, run the following against the **owning database** using a protected connection profile. The default preview rolls back all rows. PostgreSQL sequence values can advance during preview.

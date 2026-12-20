@@ -140,6 +140,17 @@ model CommissionRule {
   @@unique([id, tenantId])
 }
 
+/// Last accepted business outcome, including reversals that precede any statement.
+model CommissionOutcome {
+  tenantId    String
+  dealId      String
+  dealVersion Int
+  won         Boolean
+  updatedAt   DateTime @updatedAt
+
+  @@id([tenantId, dealId])
+}
+
 /// The computed commission owed to a rep for a specific won deal. Unique on
 /// [tenantId, dealId, ownerId] so a replayed `deal.won` event cannot
 /// double-write, while still allowing one statement per deal-team member when a

@@ -13,6 +13,11 @@ export function addAmounts(...values: number[]) {
   return values.reduce((sum, value) => sum.plus(String(value)), new Prisma.Decimal(0)).toNumber();
 }
 
+// Match Reporting's half-up rounding only after a bucket has been summed.
+export function forecastMoney(value: number): number {
+  return new Prisma.Decimal(value).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+}
+
 /** A single deal's fields needed for forecasting (subset of Prisma Deal). */
 export interface ForecastDeal {
   id: string;
@@ -24,6 +29,21 @@ export interface ForecastDeal {
   status: string; // OPEN | WON | LOST | DORMANT
   forecastCategory: string; // PIPELINE | BEST_CASE | COMMIT | CLOSED | OMITTED
   stage?: { probability?: number | null } | null;
+}
+
+const FORECAST_CATEGORIES = ['PIPELINE', 'BEST_CASE', 'COMMIT'] as const;
+
+/** Dated queries add their expected-close range to this same scope before paging. */
+export function forecastOpenWhere(includeOmitted = false): Prisma.DealWhereInput {
+  return {
+    status: 'OPEN',
+    deletedAt: null,
+    forecastCategory: { in: includeOmitted ? [...FORECAST_CATEGORIES, 'OMITTED'] : [...FORECAST_CATEGORIES] },
+  };
+}
+
+export function isForecastEligible(deal: Pick<ForecastDeal, 'status' | 'forecastCategory'>): boolean {
+  return deal.status === 'OPEN' && FORECAST_CATEGORIES.some(category => category === deal.forecastCategory);
 }
 
 export interface RepBuckets {
@@ -88,24 +108,12 @@ export function foldDeal(b: RepBuckets, deal: ForecastDeal, baseAmount: number):
     b.closed = addAmounts(b.closed, amt);
     return;
   }
-  if (status === 'LOST') {
-    // Lost deals contribute to nothing (kept out of every open bucket).
-    return;
-  }
-  // Open (OPEN | DORMANT): bucket by the deal's forecast category.
-  const cat = String(deal.forecastCategory);
-  if (cat === 'OMITTED') {
-    b.omitted = addAmounts(b.omitted, amt);
-    return;
-  }
-  if (cat === 'CLOSED') {
-    // Category says closed but status is still open — treat as realized.
-    b.closed = addAmounts(b.closed, amt);
-    return;
-  }
+  const cat = deal.forecastCategory;
+  if (status === 'OPEN' && cat === 'OMITTED') b.omitted = addAmounts(b.omitted, amt);
+  if (!isForecastEligible(deal)) return;
   if (cat === 'COMMIT') b.commit = addAmounts(b.commit, amt);
   else if (cat === 'BEST_CASE') b.bestCase = addAmounts(b.bestCase, amt);
-  else b.pipeline = addAmounts(b.pipeline, amt); // PIPELINE (and any unknown) → pipeline
+  else b.pipeline = addAmounts(b.pipeline, amt);
 
   // Weighted + AI-weighted apply to the OPEN, non-omitted pipeline only.
   const prob = effectiveProbability(deal) / 100;
@@ -127,14 +135,13 @@ export function finalizeRep(ownerId: string, ownerName: string, b: RepBuckets): 
     ownerId,
     ownerName,
     ...b,
-    // round money-ish values to whole units to match the existing surface.
-    weighted: Math.round(b.weighted),
-    aiWeighted: Math.round(b.aiWeighted),
+    weighted: forecastMoney(b.weighted),
+    aiWeighted: forecastMoney(b.aiWeighted),
     commitTotal,
     bestCaseTotal,
     pipelineTotal,
     totalValue: pipelineTotal,
-    weightedValue: Math.round(b.weighted),
+    weightedValue: forecastMoney(b.weighted),
   };
 }
 

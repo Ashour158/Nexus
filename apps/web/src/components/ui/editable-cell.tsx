@@ -24,6 +24,7 @@ export function EditableCell({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
   const [saving, setSaving] = useState(false);
+  const committing = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const startEdit = useCallback(() => {
@@ -34,10 +35,12 @@ export function EditableCell({
   }, [disabled, value]);
 
   const commit = useCallback(async () => {
+    if (committing.current) return;
     if (draft === value) {
       setEditing(false);
       return;
     }
+    committing.current = true;
     setSaving(true);
     try {
       await onSave(draft);
@@ -46,6 +49,7 @@ export function EditableCell({
       setDraft(value);
       setEditing(false);
     } finally {
+      committing.current = false;
       setSaving(false);
     }
   }, [draft, value, onSave]);
@@ -71,6 +75,7 @@ export function EditableCell({
         <input
           ref={inputRef}
           type="text"
+          aria-label="Edit value"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onBlur={() => void commit()}
@@ -90,9 +95,17 @@ export function EditableCell({
 
   return (
     <span
+      role={disabled ? undefined : 'button'}
+      tabIndex={disabled ? undefined : 0}
+      onKeyDown={event => {
+        if (!disabled && (event.key === 'Enter' || event.key === ' ')) {
+          event.preventDefault();
+          startEdit();
+        }
+      }}
       onDoubleClick={startEdit}
       className={cn('inline-block max-w-full cursor-text rounded px-1 py-0.5 hover:bg-surface-container-low', className)}
-      title="Double-click to edit"
+      title={disabled ? undefined : 'Double-click or press Enter to edit'}
     >
       {children}
     </span>

@@ -1,12 +1,12 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { RecordWorkspace } from './record-tabs';
 import { NavigationLocale } from './navigation-locale';
 import { usePathname } from 'next/navigation';
 import { useAuthStore } from '@/stores/auth.store';
 import { Sidebar } from './sidebar';
-import { GlobalSearch } from '@/components/search/global-search';
+import { CommandPalette } from './command-palette';
 import { MobileNav } from './mobile-nav';
 import { cn } from '@/lib/cn';
 import { useUiStore } from '@/stores/ui.store';
@@ -71,6 +71,7 @@ export function AppShell({ children, className, locale = 'en' }: AppShellProps):
   }, [mobile, mobileOpen, setMobileOpen, toggle]);
 
   const openSearch = () => setSearch(true);
+  const closeSearch = useCallback(() => setSearch(false), []);
 
   return (
     <NavigationLocale.Provider value={locale}>
@@ -89,7 +90,7 @@ export function AppShell({ children, className, locale = 'en' }: AppShellProps):
           </RecordWorkspace>
           {mobile && <MobileNav onSearch={openSearch} />}
         </div>
-        {search && <GlobalSearch onOpenChange={setSearch} />}
+        {search && <CommandPalette open onClose={closeSearch} />}
       </div>
     </NavigationLocale.Provider>
   );

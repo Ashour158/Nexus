@@ -32,15 +32,20 @@ export function registerInboxRoutes(app: FastifyInstance, deps: ServiceDeps) {
     // The list view shows the sender of the newest message in each thread.
     const threadIds = threads.map((t: any) => t.providerThreadId);
     const messages = threadIds.length
-      ? await prisma.emailMessage.findMany({ where: { tenantId, threadId: { in: threadIds } }, orderBy: { sentAt: 'asc' } })
+      ? await prisma.emailMessage.findMany({ where: { tenantId, userId, threadId: { in: threadIds } }, orderBy: { sentAt: 'asc' } })
       : [];
     const senderByThread = new Map<string, string>();
-    for (const m of messages) if (!senderByThread.has(m.threadId)) senderByThread.set(m.threadId, m.from);
+    const unreadFrom = new Map<string, string>();
+    for (const m of messages) {
+      senderByThread.set(m.threadId, m.from);
+      if (m.isInbound && !m.isRead) unreadFrom.set(m.threadId, m.from);
+    }
 
     return threads.map((t: any) => ({
       id: t.providerThreadId,
       threadId: t.id,
       subject: t.subject,
+      unreadFrom: unreadFrom.get(t.providerThreadId) ?? null,
       from: senderByThread.get(t.providerThreadId) ?? null,
       snippet: t.snippet,
       sentAt: new Date(t.lastMessageAt).toISOString(),

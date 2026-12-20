@@ -20,6 +20,7 @@ export interface ComboboxOption {
 interface ComboboxProps {
   id?: string;
   value: string | null;
+  selectedLabel?: string;
   onChange: (value: string | null) => void;
   options: ComboboxOption[];
   /** Called when the typed search text changes — lets parents fetch async. */
@@ -43,6 +44,7 @@ interface ComboboxProps {
 export function Combobox({
   id,
   value,
+  selectedLabel,
   onChange,
   options,
   onSearchChange,
@@ -102,22 +104,28 @@ export function Combobox({
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       setOpen(true);
-      setActiveIndex((i) => Math.min(i + 1, filtered.length - 1));
+      if (filtered.length) setActiveIndex((i) => Math.min(i + 1, filtered.length - 1));
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       setActiveIndex((i) => Math.max(i - 1, 0));
     } else if (event.key === 'Enter') {
       event.preventDefault();
       const choice = filtered[activeIndex];
-      if (choice) handleSelect(choice);
-    } else if (event.key === 'Escape') {
+      if (choice && !isLoading && open) handleSelect(choice);
+    } else if (event.key === 'Escape' && open) {
+      event.stopPropagation();
+      inputRef.current?.blur();
       setOpen(false);
     } else if (event.key === 'Backspace' && query === '' && value) {
       onChange(null);
     }
   };
 
-  const displayValue = open ? query : selected?.label ?? '';
+  useEffect(() => {
+    if (open) rootRef.current?.querySelectorAll('[role="option"]')[activeIndex]?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, activeIndex]);
+
+  const displayValue = open ? query : selected?.label ?? selectedLabel ?? '';
 
   return (
     <div ref={rootRef} className="relative">
@@ -128,6 +136,7 @@ export function Combobox({
         role="combobox"
         aria-expanded={open}
         aria-controls={listboxId}
+        aria-activedescendant={open && !isLoading && filtered[activeIndex] ? `${listboxId}-${activeIndex}` : undefined}
         aria-autocomplete="list"
         aria-invalid={invalid || undefined}
         aria-describedby={describedBy}
@@ -136,6 +145,11 @@ export function Combobox({
         value={displayValue}
         placeholder={placeholder}
         onFocus={() => setOpen(true)}
+        onBlur={() => {
+          setOpen(false);
+          setQuery('');
+          setActiveIndex(0);
+        }}
         onChange={(e) => {
           const next = e.target.value;
           setQuery(next);
@@ -179,6 +193,7 @@ export function Combobox({
             return (
               <li
                 key={opt.id}
+                id={`${listboxId}-${index}`}
                 role="option"
                 aria-selected={isSelected}
                 onMouseDown={(e) => {

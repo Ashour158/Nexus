@@ -273,3 +273,60 @@ describe('CRM reconciliation', () => {
     expect((await queue.listQueue(scope))[0]).toMatchObject<Partial<QueueItem>>({ remoteId: 'meeting', status: 'synced' });
   });
 });
+
+describe('assigned books and offline deal changes', () => {
+  const edit: Capture = { ...note, kind: 'deal-edit', stageId: 'review', expectedCloseDate: '2027-01-31',
+    baseUpdatedAt: '2026-12-01T00:00:00Z' };
+  const original = { id: edit.entityId, status: 'OPEN', updatedAt: edit.baseUpdatedAt, version: 4 };
+
+  it('isolates up to 100 records per kind and keeps stage names for offline lookup', async () => {
+    const { queue, reopen, advance } = await setup();
+    const rows = Array.from({ length: 103 }, (_, i) => ({ id: String(i), name: 'Item ' + i, token: 'secret' }));
+    await queue.remember(scope, rows, 'account');
+    await queue.remember(scope, rows.map(entry => ({ ...entry, stages: [{ id: 'a', name: 'Proposal' }] })), 'deal');
+    const db = await reopen();
+    expect(await db.book(scope, 'deal')).toHaveLength(100);
+    expect((await db.book(scope, 'deal'))[0]).toEqual({ id: '0', name: 'Item 0', stages: [{ id: 'a', name: 'Proposal' }] });
+    expect(await db.book(scope, 'account')).toHaveLength(100);
+    expect(await db.book({ ...scope, userId: 'different' }, 'deal')).toHaveLength(0);
+    expect(await db.book({ ...scope, tenantId: 'different' }, 'account')).toHaveLength(0);
+    advance(86_400_001);
+    expect(await db.book(scope, 'deal')).toHaveLength(0);
+  });
+
+  it('recovers a saved PATCH after an offline restart and lost acknowledgement', async () => {
+    const { queue, reopen } = await setup();
+    await queue.enqueue(scope, edit);
+    await queue.sync(scope, transport(() => { throw new TypeError('offline'); }));
+    const resumed = await reopen();
+    let patches = 0;
+    await resumed.sync(scope, transport((url, init) => {
+      if (init.method === 'GET') return ok(original);
+      expect(url).toMatch(/deals\/deal1$/);
+      expect(init.method).toBe('PATCH');
+      expect(JSON.parse(String(init.body))).toEqual({ stageId: 'review', expectedCloseDate: '2027-01-31T00:00:00.000Z', version: 4 });
+      patches++;
+      throw new TypeError('lost receipt');
+    }));
+    const result = await queue.sync(scope, transport((_url, init) => {
+      if (init.method !== 'GET') patches++;
+      return ok({ ...original, stageId: 'review', expectedCloseDate: '2027-01-31T00:00:00Z', version: 5, updatedAt: '2026-12-02T00:00:00Z' });
+    }));
+    expect(result.synced).toBe(1);
+    expect(patches).toBe(1);
+  });
+
+  it('rejects invalid dates, requires review on conflict, and supports clearing a date', async () => {
+    const { queue } = await setup();
+    await expect(queue.enqueue(scope, { ...edit, expectedCloseDate: '2027-02-29' })).rejects.toThrow();
+    await queue.enqueue(scope, { ...edit, stageId: undefined, expectedCloseDate: null });
+    const newer = { ...original, updatedAt: '2026-12-03T00:00:00Z', expectedCloseDate: '2026-12-31' };
+    const result = await queue.sync(scope, transport(() => ok(newer)));
+    expect(result.conflicts).toBe(1);
+    await queue.resolveConflict(scope, edit.id, 'keep-local');
+    expect((await queue.sync(scope, transport((_url, init) => {
+      if (init.method === 'PATCH') expect(JSON.parse(String(init.body))).toEqual({ version: 4, expectedCloseDate: null });
+      return ok(newer);
+    }))).synced).toBe(1);
+  });
+});

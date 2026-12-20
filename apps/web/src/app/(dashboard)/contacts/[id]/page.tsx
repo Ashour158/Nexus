@@ -28,6 +28,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { CallTranscripts } from '@/components/crm/call-transcripts';
 import { CallButton } from '@/components/crm/call-button';
 import { ComposeEmailButton } from '@/components/communications/ComposeEmailButton';
 import { DetailQuickActions } from '@/components/crm/DetailQuickActions';
@@ -472,13 +473,16 @@ function ContactDetailPageContent() {
           )}
           {tab === 'activities' && <ActivitiesTab data={activitiesQuery.data} isLoading={activitiesQuery.isLoading} />}
           {tab === 'timeline' && (
-            <RecordsTab
-              showTypeIcon
-              rows={timelineQuery.data?.events ?? []}
-              isLoading={timelineQuery.isLoading}
-              emptyTitle="No timeline events"
-              emptyDescription="Audit, mail, documents, activities, and field changes will appear here."
-            />
+            <>
+              <CallTranscripts contactId={contactId} />
+              <RecordsTab
+                showTypeIcon
+                rows={timelineQuery.data?.events ?? []}
+                isLoading={timelineQuery.isLoading}
+                emptyTitle="No timeline events"
+                emptyDescription="Audit, mail, documents, activities, and field changes will appear here."
+              />
+            </>
           )}
           {tab === 'documents' && (
             <RecordsTab rows={documentsQuery.data ?? []} isLoading={documentsQuery.isLoading} emptyTitle="No documents" emptyDescription="Attach documents to this contact to build the complete customer record." />

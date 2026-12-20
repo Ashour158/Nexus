@@ -1,8 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { PhoneOutgoing, StickyNote } from 'lucide-react';
+import { Modal } from '@/components/ui/modal';
 import { Button } from '@/components/ui/button';
 import { useAuthStore } from '@/stores/auth.store';
 import { notify } from '@/lib/toast';
@@ -11,6 +12,8 @@ import { LogCallModal } from '@/components/crm/LogCallModal';
 interface DetailQuickActionsProps {
   contactId?: string;
   accountId?: string;
+  leadId?: string;
+  dealId?: string;
   /** react-query keys to invalidate after a call/note is logged (e.g. timeline, activities). */
   invalidateKeys?: unknown[][];
 }
@@ -20,7 +23,7 @@ interface DetailQuickActionsProps {
  * action rows. Log-a-call posts to /api/crm/activities/call (via LogCallModal);
  * add-note posts to the generic /api/notes endpoint with accountId/contactId set.
  */
-export function DetailQuickActions({ contactId, accountId, invalidateKeys = [] }: DetailQuickActionsProps) {
+export function DetailQuickActions({ contactId, accountId, leadId, dealId, invalidateKeys = [] }: DetailQuickActionsProps) {
   const token = useAuthStore((s) => s.accessToken);
   const qc = useQueryClient();
   const [logCallOpen, setLogCallOpen] = useState(false);
@@ -28,7 +31,10 @@ export function DetailQuickActions({ contactId, accountId, invalidateKeys = [] }
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
 
+  const closeNote = useCallback(() => setNoteOpen(false), []);
   const invalidate = () => {
+    void qc.invalidateQueries({ queryKey: ['notes'] });
+    void qc.invalidateQueries({ queryKey: ['activities'] });
     for (const key of invalidateKeys) qc.invalidateQueries({ queryKey: key });
   };
 
@@ -42,7 +48,7 @@ export function DetailQuickActions({ contactId, accountId, invalidateKeys = [] }
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({ content: note.trim(), contactId, accountId }),
+        body: JSON.stringify({ content: note.trim(), contactId, accountId, leadId, dealId }),
       });
       if (!res.ok) throw new Error('Failed to save note');
       notify.success('Note added');
@@ -68,7 +74,7 @@ export function DetailQuickActions({ contactId, accountId, invalidateKeys = [] }
       </Button>
 
       {noteOpen ? (
-        <div className="absolute right-0 top-full z-40 mt-2 w-80 rounded-xl border border-outline-variant bg-surface p-3 shadow-xl">
+        <Modal open onClose={closeNote} title="Add note">
           <textarea
             autoFocus
             rows={3}
@@ -97,13 +103,15 @@ export function DetailQuickActions({ contactId, accountId, invalidateKeys = [] }
               {saving ? 'Saving…' : 'Save Note'}
             </button>
           </div>
-        </div>
+        </Modal>
       ) : null}
 
       {logCallOpen ? (
         <LogCallModal
           contactId={contactId}
           accountId={accountId}
+          leadId={leadId}
+          dealId={dealId}
           onClose={() => setLogCallOpen(false)}
           onSaved={() => {
             notify.success('Call logged');

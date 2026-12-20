@@ -4,7 +4,10 @@ export const MAX_TEXT_LENGTH = 4_800;
 export type Scope = { tenantId: string; userId: string };
 export interface Capture {
   id: string;
-  kind: 'visit' | 'note' | 'photo' | 'voice';
+  kind: 'visit' | 'note' | 'photo' | 'voice' | 'deal-edit';
+  stageId?: string;
+  expectedCloseDate?: string | null;
+  recordName?: string;
   entity: 'account' | 'deal' | 'contact' | 'lead';
   prospect?: { firstName: string; lastName: string; email: string };
   entityId: string;
@@ -25,7 +28,7 @@ export type QueueItem = Capture & {
   nextAttemptAt: number;
   remoteId: string | null;
 };
-export type Operation = 'lead' | 'visit' | 'complete' | 'note' | 'attachment';
+export type Operation = 'lead' | 'visit' | 'complete' | 'note' | 'attachment' | 'deal-edit';
 export type Progress = Partial<Record<Operation, string>> & { uncertain?: Operation; match?: Match };
 export type Checkpoint = (progress: Progress) => Promise<void>;
 export type Sender = (scope: Scope, item: QueueItem, progress: Progress, save: Checkpoint) => Promise<string>;
@@ -49,9 +52,17 @@ export function versionChanged(original?: string, current?: string) {
 
 export function assertCapture(item: Capture) {
   if (!/^[a-zA-Z0-9_-]{1,100}$/.test(item.id) || !/^[a-zA-Z0-9_-]{1,128}$/.test(item.entityId) ||
-      !['visit', 'note', 'photo', 'voice'].includes(item.kind) || !['account', 'contact', 'deal', 'lead'].includes(item.entity) ||
+      !['visit', 'note', 'photo', 'voice', 'deal-edit'].includes(item.kind) || !['account', 'contact', 'deal', 'lead'].includes(item.entity) ||
       !Number.isSafeInteger(item.createdAt) || !Number.isFinite(new Date(item.createdAt).getTime())) {
     throw new Error('Missing or invalid capture information.');
+  }
+  if (item.kind === 'deal-edit') {
+    if (item.entity !== 'deal' || !item.baseUpdatedAt || !Number.isFinite(Date.parse(item.baseUpdatedAt)) ||
+        (item.stageId === undefined && item.expectedCloseDate === undefined) ||
+        (item.stageId !== undefined && !/^[a-zA-Z0-9_-]{1,128}$/.test(item.stageId)) ||
+        (item.expectedCloseDate != null && !validCloseDate(item.expectedCloseDate))) {
+      throw new Error('Check the deal stage and close date.');
+    }
   }
   if (item.prospect && (item.entity !== 'lead' || item.kind !== 'visit' ||
       !item.prospect.firstName.trim() || !item.prospect.lastName.trim() ||
@@ -77,4 +88,9 @@ export function retryAt(now: number, attempts: number, minimum = 0) {
 
 export function operationKey(item: Capture, step: Operation) {
   return 'nexus-field-' + item.id + '-' + step;
+}
+
+export function validCloseDate(value: string) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString().slice(0, 10) === value;
 }

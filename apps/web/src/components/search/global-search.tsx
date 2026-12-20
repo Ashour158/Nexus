@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Bookmark, BookmarkPlus, Building2, Clock, FileText, Search, TrendingUp, Trash2, User, X } from 'lucide-react';
+import { Bookmark, BookmarkPlus, Building2, Clock, FileText, Plus, Search, TrendingUp, Trash2, User, X } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { useNavLabel } from '@/components/layout/navigation-locale';
@@ -67,7 +67,10 @@ async function searchAll(q: string, signal: AbortSignal): Promise<SearchResult[]
   });
 }
 
-export function GlobalSearch({ onOpenChange }: { onOpenChange: (value: boolean) => void }) {
+export function GlobalSearch({ onOpenChange, commands = [] }: {
+  onOpenChange: (value: boolean) => void;
+  commands?: Array<{ name: string; run: () => void }>;
+}) {
   const label = useNavLabel();
   const router = useRouter();
   const [query, setQuery] = useState('');
@@ -76,7 +79,6 @@ export function GlobalSearch({ onOpenChange }: { onOpenChange: (value: boolean) 
   const [failed, setFailed] = useState(false);
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
-  const current = useRef<HTMLAnchorElement>(null);
 
   const { data: recent = [] } = useRecentSearches(10, true);
   const { data: saved = [] } = useSavedSearches();
@@ -84,6 +86,10 @@ export function GlobalSearch({ onOpenChange }: { onOpenChange: (value: boolean) 
   const deleteSaved = useDeleteSavedSearch();
 
   const trimmed = query.trim();
+  const matches = commands.filter((command) =>
+    command.name.toLowerCase().includes(trimmed.toLowerCase())
+  );
+  const count = matches.length + results.length;
   const alreadySaved = saved.some((s) => s.query.toLowerCase() === trimmed.toLowerCase());
 
   function handleSaveCurrent() {
@@ -118,19 +124,24 @@ export function GlobalSearch({ onOpenChange }: { onOpenChange: (value: boolean) 
   }, [trimmed]);
 
   useEffect(() => {
-    current.current?.scrollIntoView?.({ block: 'nearest' });
+    document.getElementById('nexus-result-' + active)?.scrollIntoView?.({ block: 'nearest' });
   }, [active]);
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (!results.length) return;
+    if (!count) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const change = event.key === 'ArrowDown' ? 1 : -1;
-      setActive((i) => (i + change + results.length) % results.length);
-    } else if (event.key === 'Enter' && results[active]) {
+      setActive((i) => (i + change + count) % count);
+    } else if (event.key === 'Enter') {
       event.preventDefault();
-      onOpenChange(false);
-      router.push(results[active].href);
+      const command = matches[active];
+      const result = results[active - matches.length];
+      if (command) command.run();
+      else if (result) {
+        onOpenChange(false);
+        router.push(result.href);
+      }
     }
   }
 
@@ -147,8 +158,8 @@ export function GlobalSearch({ onOpenChange }: { onOpenChange: (value: boolean) 
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onKeyDown}
             aria-label={label('Search Nexus')}
-            aria-controls={results.length ? 'nexus-results' : undefined}
-            aria-activedescendant={results[active] ? 'nexus-result-' + active : undefined}
+            aria-controls={count ? 'nexus-results' : undefined}
+            aria-activedescendant={active < count ? 'nexus-result-' + active : undefined}
             placeholder={label('Search contacts, deals, companies, leads...')}
             className="min-w-0 flex-1 bg-transparent py-4 text-base md:text-sm text-on-surface outline-none placeholder-on-surface-variant/60"
           />
@@ -174,109 +185,129 @@ export function GlobalSearch({ onOpenChange }: { onOpenChange: (value: boolean) 
           ) : null}
         </div>
 
-        {!trimmed ? (
-          <div className="max-h-72 overflow-y-auto py-1">
-            {recent.length > 0 ? (
-              <div>
-                <p className="px-4 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-on-surface-variant">
-                  {label('Recent')}
-                </p>
-                {recent.map((r) => (
-                  <button
-                    key={r.id}
-                    onClick={() => {
-                      setQuery(r.query);
-                      setTimeout(() => inputRef.current?.focus(), 0);
-                    }}
-                    className="flex w-full items-center gap-3 px-4 py-2 text-start transition-colors hover:bg-surface-container-low"
-                  >
-                    <Clock className="h-3.5 w-3.5 flex-shrink-0 text-on-surface-variant" />
-                    <span className="truncate text-sm text-on-surface">{r.query}</span>
-                  </button>
-                ))}
-              </div>
-            ) : null}
-
-            {saved.length > 0 ? (
-              <div>
-                <p className="px-4 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-on-surface-variant">
-                  {label('Saved')}
-                </p>
-                {saved.map((s) => (
-                  <div
-                    key={s.id}
-                    className="group flex items-center gap-3 px-4 py-2 transition-colors hover:bg-surface-container-low"
-                  >
-                    <Bookmark className="h-3.5 w-3.5 flex-shrink-0 fill-current text-primary" />
+        <div id="nexus-results" className="max-h-[55vh] overflow-y-auto">
+          {matches.length > 0 && (
+            <div className="py-1">
+              <p className="px-4 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-on-surface-variant">
+                {label('Quick actions')}
+              </p>
+              {matches.map((command, i) => (
+                <button
+                  key={command.name}
+                  id={'nexus-result-' + i}
+                  type="button"
+                  onClick={command.run}
+                  className={`flex w-full items-center gap-3 px-4 py-2 text-sm ${i === active ? 'bg-primary-container' : 'hover:bg-surface-container-low'}`}
+                >
+                  <Plus className="h-4 w-4 text-primary" aria-hidden />
+                  {command.name}
+                </button>
+              ))}
+            </div>
+          )}
+          {!trimmed ? (
+            <div className="py-1">
+              {recent.length > 0 ? (
+                <div>
+                  <p className="px-4 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-on-surface-variant">
+                    {label('Recent')}
+                  </p>
+                  {recent.map((r) => (
                     <button
+                      key={r.id}
                       onClick={() => {
-                        setQuery(s.query);
+                        setQuery(r.query);
                         setTimeout(() => inputRef.current?.focus(), 0);
                       }}
-                      className="min-w-0 flex-1 text-start"
+                      className="flex w-full items-center gap-3 px-4 py-2 text-start transition-colors hover:bg-surface-container-low"
                     >
-                      <span className="block truncate text-sm text-on-surface">{s.name}</span>
-                      {s.name !== s.query ? (
-                        <span className="block truncate text-xs text-on-surface-variant">{s.query}</span>
-                      ) : null}
+                      <Clock className="h-3.5 w-3.5 flex-shrink-0 text-on-surface-variant" />
+                      <span className="truncate text-sm text-on-surface">{r.query}</span>
                     </button>
-                    <button
-                      onClick={() => deleteSaved.mutate(s.id)}
-                      aria-label={`${label("Delete saved search")} ${s.name}`}
-                      className="flex-shrink-0 rounded p-1 text-on-surface-variant opacity-60 transition hover:bg-error-container hover:text-error group-hover:opacity-100"
+                  ))}
+                </div>
+              ) : null}
+
+              {saved.length > 0 ? (
+                <div>
+                  <p className="px-4 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-on-surface-variant">
+                    {label('Saved')}
+                  </p>
+                  {saved.map((s) => (
+                    <div
+                      key={s.id}
+                      className="group flex items-center gap-3 px-4 py-2 transition-colors hover:bg-surface-container-low"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            ) : null}
+                      <Bookmark className="h-3.5 w-3.5 flex-shrink-0 fill-current text-primary" />
+                      <button
+                        onClick={() => {
+                          setQuery(s.query);
+                          setTimeout(() => inputRef.current?.focus(), 0);
+                        }}
+                        className="min-w-0 flex-1 text-start"
+                      >
+                        <span className="block truncate text-sm text-on-surface">{s.name}</span>
+                        {s.name !== s.query ? (
+                          <span className="block truncate text-xs text-on-surface-variant">{s.query}</span>
+                        ) : null}
+                      </button>
+                      <button
+                        onClick={() => deleteSaved.mutate(s.id)}
+                        aria-label={`${label("Delete saved search")} ${s.name}`}
+                        className="flex-shrink-0 rounded p-1 text-on-surface-variant opacity-60 transition hover:bg-error-container hover:text-error group-hover:opacity-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
 
-            {recent.length === 0 && saved.length === 0 ? (
-              <div className="px-4 py-6 text-center text-sm text-on-surface-variant">
-                {label('Type a name, company or deal title to begin.')}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
+              {recent.length === 0 && saved.length === 0 ? (
+                <div className="px-4 py-6 text-center text-sm text-on-surface-variant">
+                  {label('Type a name, company or deal title to begin.')}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
-        {loading ? <div className="px-4 py-6 text-center text-sm text-on-surface-variant">{label('Searching...')}</div> : null}
-        {failed && <div role="alert" className="p-5 text-error">{label('Search unavailable. Try again.')}</div>}
-        {!failed && !loading && results.length === 0 && query.trim() ? (
-          <div className="px-4 py-6 text-center text-sm text-on-surface-variant">{label('No results for')} &quot;{query}&quot;</div>
-        ) : null}
+          {loading ? <div className="px-4 py-6 text-center text-sm text-on-surface-variant">{label('Searching...')}</div> : null}
+          {failed && <div role="alert" className="p-5 text-error">{label('Search unavailable. Try again.')}</div>}
+          {!failed && !loading && !count && query.trim() ? (
+            <div className="px-4 py-6 text-center text-sm text-on-surface-variant">{label('No results for')} &quot;{query}&quot;</div>
+          ) : null}
 
-        {!loading && results.length > 0 ? (
-          <div id="nexus-results" className="max-h-72 overflow-y-auto py-1">
-            {results.map((r, i) => {
-              const cfg = TYPE_CONFIG[r.type];
-              const Icon = cfg.icon;
-              return (
-                <Link
-                  key={r.type + r.id}
-                  ref={i === active ? current : undefined}
-                  id={'nexus-result-' + i}
-                  href={r.href}
-                  onClick={() => {
-                    onOpenChange(false);
-                    setQuery('');
-                  }}
-                  className={`flex items-center gap-3 px-4 py-2.5 transition-colors ${i === active ? 'bg-primary-container' : 'hover:bg-surface-container-low'}`}
-                >
-                  <span className={`flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md ${cfg.bg}`}>
-                    <Icon className={`h-3.5 w-3.5 ${cfg.color}`} />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-on-surface">{r.title}</p>
-                    <p className="truncate text-xs text-on-surface-variant">{r.subtitle}</p>
-                  </div>
-                  <span className={`rounded px-1.5 py-0.5 text-xs font-medium ${cfg.bg} ${cfg.color}`}>{label(cfg.label)}</span>
-                </Link>
-              );
-            })}
-          </div>
-        ) : null}
-
+          {!loading && results.length > 0 ? (
+            <div className="py-1">
+              {results.map((r, index) => {
+                const i = index + matches.length;
+                const cfg = TYPE_CONFIG[r.type];
+                const Icon = cfg.icon;
+                return (
+                  <Link
+                    key={r.type + r.id}
+                    id={'nexus-result-' + i}
+                    href={r.href}
+                    onClick={() => {
+                      onOpenChange(false);
+                      setQuery('');
+                    }}
+                    className={`flex items-center gap-3 px-4 py-2.5 transition-colors ${i === active ? 'bg-primary-container' : 'hover:bg-surface-container-low'}`}
+                  >
+                    <span className={`flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md ${cfg.bg}`}>
+                      <Icon className={`h-3.5 w-3.5 ${cfg.color}`} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium text-on-surface">{r.title}</p>
+                      <p className="truncate text-xs text-on-surface-variant">{r.subtitle}</p>
+                    </div>
+                    <span className={`rounded px-1.5 py-0.5 text-xs font-medium ${cfg.bg} ${cfg.color}`}>{label(cfg.label)}</span>
+                  </Link>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
         <div className="hidden items-center gap-3 border-t border-outline-variant bg-surface-container-low px-4 py-2 text-[11px] text-on-surface-variant sm:flex">
           <span>&#8593;&#8595; {label('navigate')}</span>
           <span>&#8629; {label('select')}</span>

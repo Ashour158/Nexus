@@ -1,3 +1,4 @@
+import { microsoftConfig } from '../providers/outlook.provider.js';
 import type { FastifyInstance } from 'fastify';
 import { ServiceDeps, fail, selfOnly, tenantOf } from './types.js';
 import { normalizeMessageId } from '../providers/mail.provider.js';
@@ -34,7 +35,11 @@ export async function sendEmail(deps: ServiceDeps, tenantId: string, input: Send
   const userId = input.userId;
   if (!userId) return { error: { status: 400, code: 'VALIDATION_ERROR', message: 'userId is required.' } };
   const conn = await prisma.emailConnection.findUnique({ where: { userId } });
-  if (!conn) return { error: { status: 404, code: 'NOT_CONNECTED', message: 'No email connection found. Connect Gmail first.' } };
+  if (!conn) return { error: { status: 404, code: 'NOT_CONNECTED', message: 'No email connection found. Connect Gmail or Outlook first.' } };
+
+  if (conn.provider === 'outlook' && !microsoftConfig()) {
+    return { error: { status: 503, code: 'NOT_CONFIGURED', message: 'Outlook is not configured.' } };
+  }
 
   let subject = input.subject ?? '';
   let body = input.body ?? '';
@@ -64,7 +69,7 @@ export async function sendEmail(deps: ServiceDeps, tenantId: string, input: Send
   let parent: any = null;
   let threadRow: any = null;
   if (input.replyToMessageId) {
-    parent = await prisma.emailMessage.findFirst({ where: { tenantId, id: input.replyToMessageId } });
+    parent = await prisma.emailMessage.findFirst({ where: { tenantId, userId, id: input.replyToMessageId } });
   }
   if (input.threadId) {
     threadRow = await prisma.emailThread.findFirst({ where: { tenantId, userId, id: input.threadId } });
@@ -92,6 +97,7 @@ export async function sendEmail(deps: ServiceDeps, tenantId: string, input: Send
     body,
     inReplyTo,
     references,
+    parentExternalId: parent?.provider === conn.provider ? parent.messageId : undefined,
     providerThreadId: parent?.threadId ?? threadRow?.providerThreadId ?? null,
   });
 

@@ -33,6 +33,9 @@ function DataQualityBadge({ score }: { score?: number | null }) {
 }
 
 interface DealCardProps {
+  rottenDays?: number;
+  accountName?: string;
+  hasNextActivity?: boolean;
   deal: Deal;
   /**
    * When `true`, the card renders in its "lifted" visual state for the
@@ -61,6 +64,9 @@ interface DealCardProps {
  */
 export function DealCard({
   deal,
+  rottenDays = 30,
+  accountName,
+  hasNextActivity,
   isDragging = false,
   disabled = false,
   onClick,
@@ -84,8 +90,10 @@ export function DealCard({
   const style = transform ? { transform: CSS.Translate.toString(transform) } : undefined;
   const lifted = isDragging || dndIsDragging;
 
-  const related = deal as Deal & { accountName?: string; account?: { name?: string }; ownerName?: string };
-  const account = related.accountName || related.account?.name;
+  const related = deal as Deal & { stageEnteredAt?: string; accountName?: string; account?: { name?: string }; ownerName?: string };
+  const account = related.accountName || related.account?.name || accountName;
+  const age = Math.max(0, Math.floor((Date.now() - Date.parse(related.stageEnteredAt ?? '')) / 86_400_000));
+  const stale = rottenDays > 0 && age >= rottenDays;
   const close = deal.expectedCloseDate?.slice(0, 10);
   const today = new Date();
   const localDate = new Date(today.getTime() - today.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
@@ -150,6 +158,14 @@ export function DealCard({
         </span>
       </div>
 
+      {deal.status === 'OPEN' && (Number.isFinite(age) || hasNextActivity === false) && (
+        <div className="my-1 flex flex-wrap gap-x-3 text-xs">
+          {Number.isFinite(age) && <span className={stale ? 'font-medium text-error' : 'text-muted-foreground'}>
+            {age} {age === 1 ? 'day' : 'days'} in stage{stale && ' · Stale'}
+          </span>}
+          {hasNextActivity === false && <span className="text-on-surface-variant">No next activity</span>}
+        </div>
+      )}
       {account && <p className="truncate text-xs text-muted-foreground">{account}</p>}
       <div className="my-2 flex flex-wrap items-center justify-between gap-1 tabular-nums">
         <strong className="font-semibold">{formatCurrency(deal.amount, deal.currency)}</strong>
@@ -171,7 +187,7 @@ export function DealCard({
         </div>
       ) : null}
 
-      {deal.tags.length > 0 && (
+      {deal.tags?.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-1">
           {deal.tags.slice(0, 3).map((tag) => (
             <span

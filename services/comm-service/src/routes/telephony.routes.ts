@@ -76,6 +76,7 @@ export async function registerTelephonyRoutes(
       const agentUserId = jwt.sub ?? 'system';
       const body = (req.body ?? {}) as {
         toNumber?: string;
+        leadId?: string;
         contactId?: string;
         dealId?: string;
         accountId?: string;
@@ -97,8 +98,8 @@ export async function registerTelephonyRoutes(
         });
       }
 
-      const entityType = body.dealId ? 'DEAL' : body.accountId ? 'ACCOUNT' : body.contactId ? 'CONTACT' : undefined;
-      const entityId = body.dealId ?? body.accountId ?? body.contactId;
+      const entityType = body.dealId ? 'DEAL' : body.accountId ? 'ACCOUNT' : body.contactId ? 'CONTACT' : body.leadId ? 'LEAD' : undefined;
+      const entityId = body.dealId ?? body.accountId ?? body.contactId ?? body.leadId;
 
       const result = await telephony.initiateCall({
         tenantId,
@@ -126,6 +127,7 @@ export async function registerTelephonyRoutes(
           fromNumber: result.fromNumber,
           toNumber: result.toNumber,
           agentUserId,
+          leadId: body.leadId ?? null,
           contactId: body.contactId ?? null,
           dealId: body.dealId ?? null,
           accountId: body.accountId ?? null,
@@ -238,6 +240,7 @@ export async function registerTelephonyRoutes(
         fromNumber: updated.fromNumber,
         toNumber: updated.toNumber,
         agentUserId: updated.agentUserId,
+        leadId: updated.leadId,
         contactId: updated.contactId,
         dealId: updated.dealId,
         accountId: updated.accountId,
@@ -270,6 +273,7 @@ export async function registerTelephonyRoutes(
             type: 'CALL',
             ownerId: updated.agentUserId,
             actorId: updated.agentUserId,
+            leadId: updated.leadId,
             contactId: updated.contactId,
             dealId: updated.dealId,
             accountId: updated.accountId,
@@ -295,8 +299,9 @@ export async function registerTelephonyRoutes(
     async (req, reply) => {
       const jwt = (req as any).user as JwtPayload;
       const tenantId = jwt.tenantId ?? 'default';
-      const q = (req.query ?? {}) as { contactId?: string; dealId?: string; accountId?: string };
+      const q = (req.query ?? {}) as { leadId?: string; contactId?: string; dealId?: string; accountId?: string };
       const where: Record<string, unknown> = { tenantId };
+      if (q.leadId) where.leadId = q.leadId;
       if (q.contactId) where.contactId = q.contactId;
       if (q.dealId) where.dealId = q.dealId;
       if (q.accountId) where.accountId = q.accountId;

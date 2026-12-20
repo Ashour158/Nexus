@@ -20,6 +20,7 @@ import { formatCount } from '@/lib/format';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuthStore } from '@/stores/auth.store';
 import { DealCard } from './deal-card';
+import { useDealContext } from './use-deal-context';
 import { PipelineColumn } from './pipeline-column';
 
 // ─── Props ──────────────────────────────────────────────────────────────────
@@ -88,6 +89,7 @@ export function PipelineBoard({
   }, [query.data, search, ownerId, stageId, renewalsOnly, contractEndBefore]);
 
   /** Stages in their canonical order, with deals bucketed per stage. */
+  const { scheduled, accounts } = useDealContext(deals);
   const columns = useMemo(() => {
     const byStage = new Map<string, Deal[]>();
     for (const stage of stages) byStage.set(stage.id, []);
@@ -219,6 +221,8 @@ export function PipelineBoard({
               key={stage.id}
               stage={stage}
               deals={columnDeals}
+              scheduled={scheduled}
+              accounts={accounts}
               dragDisabled={!canMoveDeals}
               onDealClick={onDealClick}
             />

@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react';
-import { Alert, Keyboard, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, Keyboard, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { assigned, type Scope } from '../sync';
+import { DealEditor } from './DealEditor';
 import type { ApiClient } from '../api';
 import { approvalDetails, approvalReason, approvalTitle, approvalValue, blocked, decide, type Decision } from './approvals';
 import { approvalKind, date, details, fields, human, label, modules, name, summary, target, text,
@@ -53,11 +55,29 @@ function DealPeople({ row }: { row: Row }) {
   )}</>;
 }
 
-export function Records({ api, onCapture }: { api: ApiClient; onCapture: (value: Target) => void }) {
+export function Records({ api, scope, onCapture, onEdited }: {
+  api: ApiClient; scope: Scope; onCapture: (value: Target) => void; onEdited: () => void;
+}) {
+  const [saved, setSaved] = useState<Row[] | null>(null);
+  const [loading, setLoading] = useState(false);
   const [section, setSection] = useState<Module>('deals');
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState('');
   const term = query.trim();
+
+  async function toggleSaved() {
+    if (saved) return setSaved(null);
+    setLoading(true);
+    try {
+      const deals = section === 'deals';
+      const entries = await assigned(scope, deals ? 'deal' : 'account');
+      setSaved(entries.map(({ version, ...entry }) => ({
+        ...entry, updatedAt: version,
+        ...(deals && { status: 'OPEN', stage: entry.stages?.find(value => value.id === entry.stageId) }),
+      })));
+    } catch { Alert.alert('Could not read saved records.'); }
+    finally { setLoading(false); }
+  }
   return <View style={s.page}>
     <View style={selected ? styles.hidden : s.fill}>
       <View style={styles.tabs}>
@@ -65,7 +85,7 @@ export function Records({ api, onCapture }: { api: ApiClient; onCapture: (value:
           const chosen = module === section;
           return <Pressable key={module} accessibilityRole="tab" accessibilityState={{ selected: chosen }}
             style={({ pressed }) => [styles.tab, chosen && styles.selected, pressed && s.pressed]}
-            onPress={() => { if (!chosen) { Keyboard.dismiss(); setSection(module); setQuery(''); } }}>
+            onPress={() => { if (!chosen && !loading) { setSaved(null); Keyboard.dismiss(); setSection(module); setQuery(''); } }}>
             <Text style={chosen ? s.value : s.muted}>{human(module)}</Text>
           </Pressable>;
         })}
@@ -76,12 +96,18 @@ export function Records({ api, onCapture }: { api: ApiClient; onCapture: (value:
           autoCorrect={false} returnKeyType="search" autoCapitalize="none" />
         {query ? <Button title="Clear" tone="link" onPress={() => setQuery('')} /> : null}
       </View>
+      {(section === 'accounts' || section === 'deals') && <Button tone="link" disabled={loading}
+        title={saved ? 'Show live records' : 'Open saved ' + section + ' offline'} onPress={() => void toggleSaved()} />}
+      {saved ? <FlatList data={saved.filter(row => name(section, row).toLowerCase().includes(term.toLowerCase()))}
+        keyExtractor={item => item.id} ListEmptyComponent={<Text style={s.gutter}>No saved matches. Refresh while connected.</Text>}
+        renderItem={({ item }) => <RowButton title={name(section, item)} hint={label(section, item)} end="Saved"
+          onPress={() => { Keyboard.dismiss(); setSelected(item.id); }} />} /> :
       <Pages key={section + ':' + term} api={api} section={section} query={term}
         empty={term ? 'No matching ' + section + '. Try a different search.' : 'No ' + section + ' to show.'}
         render={row => <RowButton title={name(section, row)} hint={label(section, row)} end={summary(section, row)}
-          onPress={() => { Keyboard.dismiss(); setSelected(row.id); }} />} />
+          onPress={() => { Keyboard.dismiss(); setSelected(row.id); }} />} />}
     </View>
-    {selected ? <DetailScreen api={api} section={section} id={selected} back={() => setSelected('')}>
+    {selected ? <DetailScreen api={api} section={section} id={selected} saved={saved?.find(row => row.id === selected)} back={() => setSelected('')}>
       {row => {
         const capture = target(section, row);
         const value = summary(section, row);
@@ -93,6 +119,7 @@ export function Records({ api, onCapture }: { api: ApiClient; onCapture: (value:
             <WhatsApp row={row} />
             {section === 'deals' && <DealPeople row={row} />}
           </View>
+          {section === 'deals' && row.status === 'OPEN' && <DealEditor row={row} api={api} scope={scope} onEdited={onEdited} />}
           <Summary details={details(section, row)} />
         </>;
       }}

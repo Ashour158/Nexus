@@ -12,8 +12,9 @@ vi.mock('@/hooks/use-deals', () => ({
   useQuickUpdateDeal: () => ({ mutate: save }),
   useMoveDeal: () => ({ mutate: move, mutateAsync: move }),
 }));
-vi.mock('@/hooks/use-accounts', () => ({ useAccounts: () => ({ data: { data: [{ id: 'a', name: 'North' }] } }) }));
-vi.mock('@/hooks/use-activities', () => ({ useActivities: () => ({}) }));
+vi.mock('./use-deal-context', () => ({ useDealContext: () => ({
+  accounts: new Map([['a', 'North']]), steps: new Map(), scheduled: new Map()
+}) }));
 vi.mock('@/hooks/use-pipelines', () => ({ useStages: () => ({ data: [{ id: 'one', name: 'Discovery', order: 1 }, { id: 'lost', name: 'Lost', order: 2, isLost: true }] }) }));
 
 const deals = [

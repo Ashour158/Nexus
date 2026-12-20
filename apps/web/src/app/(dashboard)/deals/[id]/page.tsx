@@ -11,6 +11,11 @@ import type { Deal, Note, PaginatedResult, TimelineEvent } from '@nexus/shared-t
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { CallTranscripts } from '@/components/crm/call-transcripts';
+import { DealMeddicicForm } from '@/components/deals/deal-meddic-form';
+import { useContacts } from '@/hooks/use-contacts';
+import { DetailQuickActions } from '@/components/crm/DetailQuickActions';
+import { ComposeEmailButton } from '@/components/communications/ComposeEmailButton';
 import { CallButton } from '@/components/crm/call-button';
 import { FollowButton } from '@/components/crm/FollowButton';
 import { AiPredictionPanel } from '@/components/crm/AiPredictionPanel';
@@ -51,7 +56,7 @@ import { formatCurrency, formatDate, formatDateTime } from '@/lib/format';
 import { cn } from '@/lib/cn';
 import { useAuthStore } from '@/stores/auth.store';
 
-type DealTab = 'health' | 'journey' | 'timeline' | 'notes' | 'products' | 'team' | 'dealroom' | 'cpq' | 'orders' | 'documents' | 'stakeholders' | 'governance' | 'competitors';
+type DealTab = 'qualification' | 'health' | 'journey' | 'timeline' | 'notes' | 'products' | 'team' | 'dealroom' | 'cpq' | 'orders' | 'documents' | 'stakeholders' | 'governance' | 'competitors';
 type AnyRecord = Record<string, unknown>;
 
 interface Competitor {
@@ -181,6 +186,7 @@ function DealDetailPageContent() {
     { id: 'health', label: 'Health' },
     { id: 'timeline', label: 'Timeline' },
     { id: 'notes', label: 'Notes' },
+    { id: 'qualification', label: 'Qualification · MEDDPICC' },
     { id: 'products', label: 'Products' },
     { id: 'team', label: 'Team & Splits' },
     { id: 'dealroom', label: 'Deal Room' },
@@ -192,7 +198,7 @@ function DealDetailPageContent() {
     { id: 'competitors', label: 'Competitors' },
   ];
 
-  const primaryTabs: DealTab[] = ['journey', 'notes', 'cpq', 'health'];
+  const primaryTabs: DealTab[] = ['journey', 'notes', 'qualification', 'cpq', 'health'];
   const dealRecord = deal as unknown as AnyRecord;
   const stageRecord = dealRecord.stage && typeof dealRecord.stage === 'object' ? dealRecord.stage as AnyRecord : {};
   const accountRecord = dealRecord.account && typeof dealRecord.account === 'object' ? dealRecord.account as AnyRecord : {};
@@ -223,7 +229,9 @@ function DealDetailPageContent() {
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="secondary" onClick={() => router.push('/deals')}>Back</Button>
             <FollowButton entityType="deal" entityId={dealId} />
-            <CallButton dealId={dealId} accountId={deal.accountId ?? undefined} />
+            <CallButton dealId={dealId} accountId={deal.accountId ?? undefined} defaultNumber={typeof accountRecord.phone === 'string' ? accountRecord.phone : null} />
+            <DetailQuickActions dealId={dealId} invalidateKeys={[['deals', 'detail', dealId, 'timeline']]} />
+            <ComposeEmailButton entityType="deal" entityId={dealId} to={typeof accountRecord.email === 'string' ? accountRecord.email : null} />
             {canUpdate && !deal.isRenewal ? (
               <ConvertToRenewalButton dealId={dealId} />
             ) : null}
@@ -317,7 +325,13 @@ function DealDetailPageContent() {
               activitiesLoading={dealActivitiesQuery.isLoading}
             />
           )}
-          {tab === 'timeline' && <TimelineTab data={timelineQuery.data} isLoading={timelineQuery.isLoading} />}
+          {tab === 'qualification' && <Qualification key={dealId} deal={deal} canUpdate={canUpdate} />}
+          {tab === 'timeline' && (
+            <>
+              <CallTranscripts dealId={dealId} />
+              <TimelineTab data={timelineQuery.data} isLoading={timelineQuery.isLoading} />
+            </>
+          )}
           {tab === 'notes' && (
             <NotesTab
               data={notesQuery.data}
@@ -698,6 +712,13 @@ function TimelineTab({ data, isLoading }: { data: PaginatedResult<TimelineEvent>
         );
       })}
     </div>
+  );
+}
+
+function Qualification({ deal, canUpdate }: { deal: Deal; canUpdate: boolean }) {
+  const contacts = useContacts({ accountId: deal.accountId, limit: 100 });
+  return (
+    <DealMeddicicForm dealId={deal.id} initialData={deal.meddicicData} contacts={contacts.data?.data} readOnly={!canUpdate} />
   );
 }
 

@@ -1,11 +1,10 @@
 'use client';
 
-import { useMemo, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import type { Deal, Stage } from '@nexus/shared-types';
 import { ArrowRightLeft, Columns2, Pencil, Rows3, Trash2, X } from 'lucide-react';
-import { useAccounts } from '@/hooks/use-accounts';
-import { useActivities } from '@/hooks/use-activities';
+import { useDealContext } from './use-deal-context';
 import { useDeleteDeal, useMoveDeal, useQuickUpdateDeal } from '@/hooks/use-deals';
 import { useStages } from '@/hooks/use-pipelines';
 import { useLossReason } from './loss-reason';
@@ -16,7 +15,7 @@ import { formatCurrency, parseDecimal } from '@/lib/format';
 import { notify } from '@/lib/toast';
 import { CompanyMark, OwnerMark } from './record-marks';
 import { dealTotals } from './deal-totals';
-import { closeLabel, nextSteps, registerRecord, statusOptions, userName, type RegisterRecord, type RegisterSort } from './register-data';
+import { closeLabel, registerRecord, statusOptions, userName, type RegisterRecord, type RegisterSort } from './register-data';
 
 const dialColors = ['#b3773b', '#4384d5', '#9862c3', '#17967d'];
 
@@ -137,11 +136,13 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
   const lossPrompt = useLossReason();
   const remove = useDeleteDeal();
   const deletable = useAuthStore(s => s.hasPermission('deals:delete')) || process.env.NODE_ENV === 'development';
-  const accountsQuery = useAccounts({ limit: 100 });
-  const activitiesQuery = useActivities({ limit: 100 });
-  const accounts = useMemo(() => new Map((accountsQuery.data?.data ?? []).map(a => [a.id, a.name])), [accountsQuery.data]);
-  const steps = useMemo(() => nextSteps(activitiesQuery.data?.data ?? []), [activitiesQuery.data]);
-  const records = deals.map(d => registerRecord(d, accounts, owners, steps));
+  const { accounts, steps, scheduled, complete, accountsLoaded } = useDealContext(deals);
+  const records = deals.map(d => {
+    const row = registerRecord(d, accounts, owners, steps);
+    if (!row.step && complete && !scheduled.has(d.id)) row.step = 'Activities unavailable';
+    if (!row.company && d.accountId && accountsLoaded) row.company = 'Account unavailable';
+    return row;
+  });
   const selected = records.filter(r => ids.has(r.id));
   const count = selected.length;
   const samePipeline = selected.every(r => r.pipelineId === selected[0]?.pipelineId);

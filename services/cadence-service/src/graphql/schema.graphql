@@ -110,6 +110,7 @@ enum EnrollmentStatus {
 }
 
 enum ExecutionStatus {
+  AWAITING_REP
   PENDING
   EXECUTED
   SKIPPED

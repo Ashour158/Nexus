@@ -149,6 +149,7 @@ model CallLog {
   fromNumber      String
   toNumber        String
   agentUserId     String
+  leadId          String?
   contactId       String?
   dealId          String?
   accountId       String?

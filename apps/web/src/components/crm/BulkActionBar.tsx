@@ -1,5 +1,6 @@
 'use client';
 
+import { EnrollInCadence } from '@/components/cadences/EnrollInCadence';
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth.store';
@@ -71,12 +72,13 @@ export function BulkActionBar({ entityType, selectedIds, onClear, queryKey, owne
   if (count === 0) return null;
 
   return (
-    <fieldset disabled={action.isPending} className="fixed bottom-6 start-1/2 z-40 flex min-w-[400px] -translate-x-1/2 items-center gap-4 rounded-2xl bg-inverse-surface px-5 py-3 text-white shadow-2xl">
+    <fieldset disabled={action.isPending} className="fixed bottom-6 start-1/2 z-40 flex w-max max-w-[95vw] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl bg-inverse-surface px-5 py-3 text-white shadow-2xl">
       <div className="flex items-center gap-2">
         <span className="rounded-full bg-primary px-2 py-0.5 text-xs font-bold text-white">{count}</span>
         <span className="text-sm text-outline">selected</span>
         <button onClick={onClear} className="ms-1 text-on-surface-variant hover:text-outline"><X className="h-3.5 w-3.5" /></button>
       </div>
+      {entityType === 'contact' && <EnrollInCadence objectType="CONTACT" ids={selectedIds} onDone={onClear} />}
       <div className="h-6 w-px bg-surface-container-high" />
       <div className="relative">
         <button onClick={() => { setShowTagInput((s) => !s); setShowReassign(false); }} className="flex items-center gap-1.5 text-sm text-outline hover:text-white"><Tag className="h-4 w-4" /> Tag</button>

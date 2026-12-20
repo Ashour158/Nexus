@@ -17,6 +17,7 @@ model EmailConnection {
   accessToken  String
   refreshToken String?
   tokenExpiry  DateTime?
+  deltaCursor  String?
   syncEnabled  Boolean  @default(true)
   lastSyncAt   DateTime?
   createdAt    DateTime @default(now())

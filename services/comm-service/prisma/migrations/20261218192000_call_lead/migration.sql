@@ -1,0 +1,1 @@
+ALTER TABLE "CallLog" ADD COLUMN "leadId" TEXT;

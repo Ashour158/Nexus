@@ -71,6 +71,7 @@ export interface DealMeddicicFormProps {
   initialData?: Partial<MeddicicData>;
   /** Optional contacts list for the "Champion" selector. */
   contacts?: Array<{ id: string; firstName: string; lastName: string }>;
+  readOnly?: boolean;
   onSave?: () => void;
 }
 
@@ -94,6 +95,22 @@ const DEFAULT_STATE: SectionState = {
 
 function mergeInitial(initial?: Partial<MeddicicData>): SectionState {
   if (!initial) return DEFAULT_STATE;
+  // Restore the structured suffixes written by buildPayload. Keep the free
+  // text separate so reopening and saving never appends duplicate controls.
+  const buyer = initial.economicBuyer?.notes ?? '';
+  const access = buyer.match(/(?:^|\n)Access: (DIRECT|INDIRECT)$/);
+  const process = initial.decisionProcess?.notes ?? '';
+  const expected = process.match(/(?:^|\n)Expected: (\d{4}-\d{2}-\d{2})$/);
+  const withoutDate = expected ? process.slice(0, expected.index) : process;
+  const next = withoutDate.match(/(?:^|\n)Next step: ([^\n]+)$/);
+  const paper = initial.paperProcess?.notes ?? '';
+  const procurement = paper.match(/(?:^|\n)Procurement: (NONE|STANDARD|ENTERPRISE|LEGAL_HEAVY)(\nLegal review required)?$/);
+  const champion = initial.champion?.notes ?? '';
+  const strength = champion.match(/(?:^|\n)Strength: ([1-5])\/5$/);
+  const pain = initial.identifyPain?.notes ?? '';
+  const impact = pain.match(/(?:^|\n)Business impact: ([^\n]+)$/);
+  const competition = initial.competition?.notes ?? '';
+  const differences = competition.match(/(?:^|\n)Differentiators: ([^\n]+)$/);
   return {
     ...DEFAULT_STATE,
     metrics: { ...DEFAULT_STATE.metrics, ...(initial.metrics ?? {}) },
@@ -101,7 +118,8 @@ function mergeInitial(initial?: Partial<MeddicicData>): SectionState {
       ...DEFAULT_STATE.economicBuyer,
       identified: initial.economicBuyer?.identified ?? false,
       name: initial.economicBuyer?.name ?? '',
-      notes: initial.economicBuyer?.notes ?? '',
+      accessLevel: (access?.[1] as SectionState['economicBuyer']['accessLevel']) ?? 'NO_ACCESS',
+      notes: access ? buyer.slice(0, access.index) : buyer,
     },
     decisionCriteria: {
       ...DEFAULT_STATE.decisionCriteria,
@@ -110,28 +128,36 @@ function mergeInitial(initial?: Partial<MeddicicData>): SectionState {
     decisionProcess: {
       ...DEFAULT_STATE.decisionProcess,
       score: initial.decisionProcess?.score ?? 0,
-      notes: initial.decisionProcess?.notes ?? '',
+      expectedDecisionDate: expected?.[1] ?? '',
+      nextStep: next?.[1] ?? '',
+      notes: next ? withoutDate.slice(0, next.index) : withoutDate,
     },
     paperProcess: {
       ...DEFAULT_STATE.paperProcess,
       score: initial.paperProcess?.score ?? 0,
-      notes: initial.paperProcess?.notes ?? '',
+      procurementType: (procurement?.[1] as SectionState['paperProcess']['procurementType']) ?? 'NONE',
+      legalReviewRequired: Boolean(procurement?.[2]),
+      notes: procurement ? paper.slice(0, procurement.index) : paper,
     },
     identifyPain: {
       ...DEFAULT_STATE.identifyPain,
       score: initial.identifyPain?.score ?? 0,
-      notes: initial.identifyPain?.notes ?? '',
+      businessImpact: impact?.[1] ?? '',
+      notes: impact ? pain.slice(0, impact.index) : pain,
     },
     champion: {
       ...DEFAULT_STATE.champion,
       identified: initial.champion?.identified ?? false,
-      notes: initial.champion?.notes ?? '',
+      contactId: initial.champion?.name ?? '',
+      strength: Number(strength?.[1] ?? 3) as SectionState['champion']['strength'],
+      notes: strength ? champion.slice(0, strength.index).replace(/(?:^|\n)Contact: [^\n]+$/, '') : champion,
     },
     competition: {
       ...DEFAULT_STATE.competition,
       identified: initial.competition?.identified ?? false,
       competitors: initial.competition?.competitors ?? [],
-      notes: initial.competition?.notes ?? '',
+      differentiators: differences?.[1] ?? '',
+      notes: differences ? competition.slice(0, differences.index) : competition,
     },
   };
 }
@@ -142,6 +168,7 @@ export function DealMeddicicForm({
   dealId,
   initialData,
   contacts = [],
+  readOnly = false,
   onSave,
 }: DealMeddicicFormProps): JSX.Element {
   const [state, setState] = useState<SectionState>(() => mergeInitial(initialData));
@@ -264,6 +291,7 @@ export function DealMeddicicForm({
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (readOnly) return;
     setServerError(null);
     const payload = buildPayload();
     const parsed = MeddicicDataSchema.safeParse(payload);
@@ -282,6 +310,7 @@ export function DealMeddicicForm({
   return (
     <form onSubmit={onSubmit} className="space-y-3">
       <Section
+        readOnly={readOnly}
         label="Metrics"
         description="Quantifiable business value"
         open={open.metrics}
@@ -308,6 +337,7 @@ export function DealMeddicicForm({
       </Section>
 
       <Section
+        readOnly={readOnly}
         label="Economic Buyer"
         description="Has budget authority"
         open={open.economicBuyer}
@@ -382,6 +412,7 @@ export function DealMeddicicForm({
       </Section>
 
       <Section
+        readOnly={readOnly}
         label="Decision Criteria"
         description="How the decision will be made"
         open={open.decisionCriteria}
@@ -411,6 +442,7 @@ export function DealMeddicicForm({
       </Section>
 
       <Section
+        readOnly={readOnly}
         label="Decision Process"
         description="Stakeholders & steps"
         open={open.decisionProcess}
@@ -471,6 +503,7 @@ export function DealMeddicicForm({
       </Section>
 
       <Section
+        readOnly={readOnly}
         label="Paper Process"
         description="Procurement & legal"
         open={open.paperProcess}
@@ -538,6 +571,7 @@ export function DealMeddicicForm({
       </Section>
 
       <Section
+        readOnly={readOnly}
         label="Identify Pain"
         description="Customer's explicit pain"
         open={open.identifyPain}
@@ -585,6 +619,7 @@ export function DealMeddicicForm({
       </Section>
 
       <Section
+        readOnly={readOnly}
         label="Champion"
         description="Internal advocate"
         open={open.champion}
@@ -671,6 +706,7 @@ export function DealMeddicicForm({
       </Section>
 
       <Section
+        readOnly={readOnly}
         label="Competition"
         description="Deals we're fighting"
         open={open.competition}
@@ -767,7 +803,7 @@ export function DealMeddicicForm({
             {serverError}
           </p>
         ) : null}
-        <Button type="submit" isLoading={updateMeddic.isPending}>
+        <Button type="submit" disabled={readOnly} isLoading={updateMeddic.isPending}>
           <CheckIcon size={14} /> Save MEDDIC
         </Button>
       </div>
@@ -778,6 +814,7 @@ export function DealMeddicicForm({
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
 interface SectionProps {
+  readOnly: boolean;
   label: string;
   description: string;
   open: boolean;
@@ -792,6 +829,7 @@ function Section({
   description,
   open,
   onToggle,
+  readOnly,
   score,
   binaryIdentified,
   children,
@@ -832,7 +870,7 @@ function Section({
           </span>
         ) : null}
       </button>
-      {open ? <div className="space-y-3 px-3 pb-3">{children}</div> : null}
+      {open ? <fieldset disabled={readOnly} className="space-y-3 px-3 pb-3">{children}</fieldset> : null}
     </div>
   );
 }

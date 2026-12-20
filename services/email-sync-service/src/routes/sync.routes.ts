@@ -1,5 +1,6 @@
+import { microsoftConfig } from '../providers/outlook.provider.js';
 import type { FastifyInstance } from 'fastify';
-import { ServiceDeps, fail, tenantOf } from './types.js';
+import { ServiceDeps, fail, selfOnly, tenantOf } from './types.js';
 import { syncMailbox } from '../services/mail-sync.service.js';
 import { pullCalendar } from '../services/calendar.service.js';
 
@@ -8,9 +9,13 @@ export function registerSyncRoutes(app: FastifyInstance, deps: ServiceDeps) {
 
   app.post('/sync/:userId', async (req, reply) => {
     const { userId } = req.params as { userId: string };
+    if (!selfOnly(req, reply, userId)) return reply;
     tenantOf(req);
     const conn = await prisma.emailConnection.findUnique({ where: { userId } });
-    if (!conn) return fail(reply, 404, 'NOT_CONNECTED', 'No email connection found. Connect Gmail first.');
+    if (!conn) return fail(reply, 404, 'NOT_CONNECTED', 'No email connection found. Connect Gmail or Outlook first.');
+    if (conn.provider === 'outlook' && !microsoftConfig()) {
+      return fail(reply, 503, 'NOT_CONFIGURED', 'Outlook is not configured.');
+    }
     try {
       const result = await syncMailbox(
         { prisma, provider: deps.mailProviderFor(conn as any), log: deps.log, resolveRecord: deps.resolveRecord, producer: deps.producer },

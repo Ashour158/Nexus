@@ -43,7 +43,7 @@ export function crmSender(
       const timer = setTimeout(() => controller.abort(), 20_000);
       try {
         const response = await http(api + path, {
-          method: step ? 'POST' : 'GET', credentials: 'omit', signal: controller.signal,
+          method: step === 'deal-edit' ? 'PATCH' : step ? 'POST' : 'GET', credentials: 'omit', signal: controller.signal,
           headers: {
             Accept: 'application/json', Authorization: 'Bearer ' + connection.token,
             'X-Tenant-Id': scope.tenantId,
@@ -173,6 +173,23 @@ export function crmSender(
     }
     if (entity.deletedAt) throw new SyncError('The record is no longer available.', 'conflict');
     const version = typeof entity.updatedAt === 'string' ? entity.updatedAt : undefined;
+    if (item.kind === 'deal-edit') {
+      const { stageId, expectedCloseDate } = item;
+      const currentDate = typeof entity.expectedCloseDate === 'string' ? entity.expectedCloseDate.slice(0, 10) : null;
+      // The previous PATCH may have committed just before a lost response.
+      if ((!stageId || stageId === entity.stageId) && (expectedCloseDate === undefined || expectedCloseDate === currentDate)) {
+        return item.entityId;
+      }
+      if (entity.status !== 'OPEN' || !version || versionChanged(item.baseUpdatedAt, version)) {
+        throw new SyncError('The deal changed. Review the current stage and close date before applying your edit.', 'conflict', version);
+      }
+      const updated = await request(parent, 'deal-edit', {
+        stageId, expectedCloseDate: expectedCloseDate ? expectedCloseDate + 'T00:00:00.000Z' : expectedCloseDate,
+        version: entity.version,
+      });
+      if (receiptId(updated) !== item.entityId) throw new SyncError('Could not confirm deal edit.', 'conflict');
+      return item.entityId;
+    }
     const pending = progress.uncertain;
     if (pending) {
       const receipt = await recover(pending);

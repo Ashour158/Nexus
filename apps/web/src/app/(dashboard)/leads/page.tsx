@@ -49,6 +49,7 @@ import { SavedViewsSidebar } from '@/components/saved-views-sidebar';
 import { ExportButton } from '@/components/export/ExportButton';
 import { ImportButton } from '@/components/export/ImportButton';
 import { ColumnChooser, useColumnVisibility } from '@/components/ui/column-chooser';
+import { EnrollInCadence } from '@/components/cadences/EnrollInCadence';
 import { EditableCell, EditableSelectCell } from '@/components/ui/editable-cell';
 import {
   CRMEmptyState,
@@ -580,6 +581,7 @@ function LeadTable({
       {selectedIds.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-primary/20 bg-primary-container p-3 text-sm shadow-card">
           <span className="font-bold text-primary">{selectedIds.length} selected</span>
+          <EnrollInCadence objectType="LEAD" ids={selectedIds} onDone={() => setSelectedIds([])} />
           <select
             className="h-9 rounded-lg border border-primary/20 bg-surface px-3 text-xs text-on-surface outline-none"
             value={massOwnerId}

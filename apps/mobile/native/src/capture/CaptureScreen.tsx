@@ -9,11 +9,12 @@ import {
 } from 'expo-audio';
 import { randomUUID } from 'expo-crypto';
 import { File } from 'expo-file-system';
+import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
 import { assigned, enqueue, MAX_TEXT_LENGTH, type Capture, type Scope } from '../sync';
 import { Action, Options, color, s } from './controls';
 import { checkSize, clearTemp, persistMedia, preparePhoto, type Media } from './media';
-import { captureText, elapsed, kindLabel, recordLabel, type CaptureTarget } from './model';
+import { captureText, gpsCheckIn, elapsed, kindLabel, recordLabel, type CaptureTarget } from './model';
 
 type Props = { scope: Scope; target?: CaptureTarget; onSaved: () => void; onCancel: () => void };
 const recordingOptions = { ...RecordingPresets.HIGH_QUALITY, bitRate: 48000, numberOfChannels: 1 };
@@ -42,20 +43,23 @@ export function CaptureScreen(props: Props) {
 }
 
 function Editor({ scope, target, onSaved, onCancel }: Props) {
-  const [kind, setKind] = useState<Capture['kind']>('visit');
+  const [kind, setKind] = useState<keyof typeof kindLabel>('visit');
   const [entity, setEntity] = useState<Capture['entity']>(target?.entity ?? 'account');
   const [entityId, setEntityId] = useState(target?.entityId ?? '');
-  const [contacts, setContacts] = useState<Awaited<ReturnType<typeof assigned>>>([]);
+  const [search, setSearch] = useState('');
+  const [records, setRecords] = useState<Awaited<ReturnType<typeof assigned>>>([]);
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
   const provisional = entity === 'lead' && !target;
   useEffect(() => {
     let mounted = true;
-    void assigned(scope).then(rows => { if (mounted) setContacts(rows); }).catch(() => undefined);
+    if (target || entity === 'lead') return;
+    void assigned(scope, entity).then(rows => { if (mounted) setRecords(rows); }).catch(() => undefined);
     return () => { mounted = false; };
-  }, [scope]);
+  }, [scope, entity, target]);
   const [note, setNote] = useState('');
+  const [gps, setGps] = useState('');
   const [place, setPlace] = useState('');
   const [media, setMedia] = useState<Media>();
   const [message, setMessage] = useState('');
@@ -168,7 +172,9 @@ function Editor({ scope, target, onSaved, onCancel }: Props) {
     }
   }
 
-  const text = captureText(kind, note, place);
+  const selected = records.find(row => row.id === entityId);
+  const matches = records.filter(row => row.name.toLowerCase().includes(search.trim().toLowerCase()));
+  const text = captureText(kind, note, [place.trim(), gps].filter(Boolean).join(' · '));
   const attachment = kind === 'photo' || kind === 'voice';
   const locked = recording || busy;
   const validId = /^[a-zA-Z0-9_-]{1,128}$/.test(entityId.trim());
@@ -184,7 +190,8 @@ function Editor({ scope, target, onSaved, onCancel }: Props) {
       await enqueue(scope, {
         id, kind, entity, entityId: provisional ? id : entityId.trim(), createdAt: Date.now(), text,
         ...(provisional ? { prospect: { firstName: firstName.trim(), lastName: lastName.trim(), email: email.trim().toLowerCase() } } : {}),
-        ...(!target && entity === 'contact' ? { baseUpdatedAt: contacts.find(row => row.id === entityId)?.version } : {}),
+        recordName: target?.label || selected?.name,
+        ...(!target && selected ? { baseUpdatedAt: selected.version } : {}),
         ...(target?.baseUpdatedAt ? { baseUpdatedAt: target.baseUpdatedAt } : {}), ...stored,
       });
     } catch (error) {
@@ -195,7 +202,7 @@ function Editor({ scope, target, onSaved, onCancel }: Props) {
   }
 
   function cancel() {
-    if (!note && !place && !media && !email && !firstName && !lastName) return onCancel();
+    if (!note && !gps && !place && !media && !email && !firstName && !lastName) return onCancel();
     Alert.alert('Discard this capture?', 'It has not been saved to the queue.', [
       { text: 'Keep editing', style: 'cancel' },
       { text: 'Discard', style: 'destructive', onPress: onCancel },
@@ -215,22 +222,21 @@ function Editor({ scope, target, onSaved, onCancel }: Props) {
           <View style={s.section}>
             <Text style={s.label}>Link to a record</Text>
             <Options label="Record type" entries={recordLabel} selected={entity} locked={locked || !!media}
-              change={value => { if (entity !== value) setEntityId(''); if (value === 'lead') setKind('visit'); setEntity(value); }} />
+              change={value => { if (entity !== value) { setEntityId(''); setRecords([]); setSearch(''); } if (value === 'lead') setKind('visit'); setEntity(value); }} />
             {provisional ? <>
               <Text style={s.caption}>Save a visit now. When connected, Nexus checks for matches before creating a lead. You choose whether to link an existing record.</Text>
               <TextInput style={s.field} value={firstName} onChangeText={setFirstName} accessibilityLabel="First name" placeholder="First name" maxLength={100} editable={!locked} />
               <TextInput style={s.field} value={lastName} onChangeText={setLastName} accessibilityLabel="Last name" placeholder="Last name" maxLength={100} editable={!locked} />
               <TextInput style={s.field} value={email} onChangeText={setEmail} accessibilityLabel="Prospect email" placeholder="Work email" autoCapitalize="none" keyboardType="email-address" maxLength={254} editable={!locked} />
             </> : <>
-            {entity === 'contact' && contacts.length > 0 && <>
-              <Text style={s.caption}>Assigned contacts saved for one day</Text>
-              {contacts.map(contact => <Action key={contact.id} tone={entityId === contact.id ? 'primary' : 'secondary'}
-                label={contact.name} unavailable={locked} onPress={() => setEntityId(contact.id)} />)}
-            </>}
-            <TextInput style={s.field} value={entityId} onChangeText={setEntityId}
-              placeholder={recordLabel[entity] + ' ID'} placeholderTextColor={color.muted}
-              accessibilityLabel={recordLabel[entity] + ' ID'} autoCapitalize="none" autoCorrect={false} editable={!locked} />
-            {entityId && !validId ? <Text style={s.error}>Enter a valid record ID.</Text> : null}
+              <Text style={s.caption}>Assigned {recordLabel[entity].toLowerCase()}s saved for one day</Text>
+              <TextInput style={s.field} value={search} onChangeText={value => { setSearch(value); setEntityId(''); }}
+                placeholder={'Search saved ' + recordLabel[entity].toLowerCase() + 's'} placeholderTextColor={color.muted}
+                accessibilityLabel={'Search ' + recordLabel[entity].toLowerCase() + 's'} autoCorrect={false} editable={!locked} />
+              {selected ? <Action label={selected.name + ' · Change'} unavailable={locked} onPress={() => setEntityId('')} /> :
+                matches.map(row => <Action key={row.id} tone="secondary" label={row.name} unavailable={locked}
+                  onPress={() => setEntityId(row.id)} />)}
+              {!matches.length && <Text style={s.caption}>No saved matches. Open a record while connected to log an activity.</Text>}
             </>}
           </View>
         )}
@@ -241,7 +247,15 @@ function Editor({ scope, target, onSaved, onCancel }: Props) {
             <Text style={s.label}>Location</Text>
             <TextInput accessibilityLabel="Location" style={s.field} value={place} onChangeText={setPlace}
               maxLength={160} placeholder="Office or site name" placeholderTextColor={color.muted} editable={!busy} />
-            <Text style={s.caption}>Enter a location or visit notes. GPS is off.</Text>
+            <Text style={s.caption}>Enter a location or visit notes. GPS is optional and shared with this visit.</Text>
+            {gps ? <Action label={gps + ' · Remove'} tone="secondary" unavailable={locked} onPress={() => setGps('')} /> :
+              <Action label="Use GPS check-in" tone="secondary" unavailable={locked} onPress={() => void run(async () => {
+                const value = await gpsCheckIn(Location);
+                if (mounted.current) {
+                  if (value) setGps(value);
+                  else setMessage('GPS unavailable. Type the location or a visit note instead.');
+                }
+              })} />}
           </View>
         )}
         {media ? (

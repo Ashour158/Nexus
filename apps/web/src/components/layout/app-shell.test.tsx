@@ -14,7 +14,6 @@ vi.mock('@/stores/auth.store', () => {
     getState: () => session,
   }) };
 });
-vi.mock('@/components/quick-create-fab', () => ({ QuickCreateFab: () => null }));
 vi.mock('@/components/notifications/notification-bell', () => ({ NotificationBell: () => null }));
 vi.mock('@/hooks/use-saved-searches', () => ({
   useCreateSavedSearch: () => ({}),
@@ -80,6 +79,9 @@ describe('Workspace navigation', () => {
     fireEvent.keyDown(document, { key: 'k', ctrlKey: true });
     const input = screen.getByRole('textbox', { name: 'Search Nexus' });
     expect(input).toHaveFocus();
+    for (const name of ['New Lead', 'New Deal', 'New Task', 'Log Call']) {
+      expect(screen.getByRole('button', { name })).toBeInTheDocument();
+    }
     fireEvent.change(input, { target: { value: 'Renewal' } });
     await screen.findByText('Renewal Co');
     fireEvent.keyDown(input, { key: 'ArrowDown' });

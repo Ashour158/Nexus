@@ -162,7 +162,9 @@ export async function registerCallIntelligenceRoutes(
       let result;
       try {
         result = await transcription.transcribe({
+          tenantId,
           storagePath,
+          format: call.recordingFormat as string | undefined,
           language: body.language,
           durationSec: call.recordingDurationSec as number | undefined,
         });

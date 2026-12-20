@@ -4,6 +4,8 @@ import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Activity, Clock3, MailCheck, PauseCircle, Plus, RefreshCw, Route, Send, Users } from 'lucide-react';
+import { DueStepsQueue } from '@/components/cadences/DueStepsQueue';
+import { useAuthStore } from '@/stores/auth.store';
 import { apiClients } from '@/lib/api-client';
 import {
   CRMCard,
@@ -29,6 +31,7 @@ type Cadence = {
 
 export default function CadencesPage() {
   const qc = useQueryClient();
+  const manage = useAuthStore(s => s.hasPermission('settings:update') && s.hasPermission('settings:read'));
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [objectType, setObjectType] = useState<'CONTACT' | 'LEAD'>('CONTACT');
@@ -37,6 +40,7 @@ export default function CadencesPage() {
   const cadences = useQuery({
     queryKey: ['cadences'],
     queryFn: () => apiClients.cadence.get<Cadence[]>('/cadences'),
+    enabled: manage,
     retry: 1,
   });
 
@@ -84,19 +88,19 @@ export default function CadencesPage() {
         eyebrow="Engagement engine"
         icon={Route}
         title="Cadence Sequences"
-        description="Govern outbound lead and contact sequences with pause/resume controls, enrollment visibility, and service-owned execution state."
+        description="Work through your due calls, emails and tasks in order. Record each outcome to move on."
         badges={
           <span className="rounded-lg bg-surface-container-high px-3 py-2 text-xs font-semibold text-on-surface-variant">
             Reply and meeting exits enabled
           </span>
         }
-        metrics={
+        metrics={manage && (
           <CRMMetricGrid>
             <CRMMetricCard icon={MailCheck} label="Active" value={active} tone="emerald" />
             <CRMMetricCard icon={Users} label="Enrolled" value={enrollments} tone="blue" />
             <CRMMetricCard icon={Activity} label="Lead flows" value={leadCadences} tone="amber" />
             <CRMMetricCard icon={Clock3} label="Contact flows" value={contactCadences} tone="slate" />
-          </CRMMetricGrid>
+          </CRMMetricGrid>)
         }
         actions={
           <>
@@ -116,6 +120,8 @@ export default function CadencesPage() {
         }
       />
 
+      <DueStepsQueue />
+      {manage && <>
       <CRMToolbar>
         <div className="grid w-full gap-3 lg:grid-cols-[1.2fr_1.4fr_180px_180px]">
           <input
@@ -233,6 +239,7 @@ export default function CadencesPage() {
           </table>
         </CRMTableShell>
       </CRMCard>
+      </>}
     </CRMModuleShell>
   );
 }

@@ -114,14 +114,15 @@ export function Pages({ api, section, query = '', empty, render }: {
       : !page.rows.length ? <Notice message={empty} /> : undefined} />;
 }
 
-export function DetailScreen({ api, section, id, back, children, locked = false }: {
-  api: ApiClient; section: Section; id: string; back: () => void; locked?: boolean;
+export function DetailScreen({ api, section, id, back, children, saved, locked = false }: {
+  api: ApiClient; section: Section; id: string; back: () => void; saved?: Row; locked?: boolean;
   children: (row: Row) => ReactNode;
 }) {
-  const [item, setItem] = useState<Row | null>(null);
+  const [item, setItem] = useState<Row | null>(saved ?? null);
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
   useEffect(() => {
+    if (saved) return;
     let active = true;
     void (async () => {
       try {
@@ -131,7 +132,7 @@ export function DetailScreen({ api, section, id, back, children, locked = false 
       } catch (err) { if (active) setError(failure(err)); }
     })();
     return () => { active = false; };
-  }, [api, section, id, revision]);
+  }, [api, section, id, revision, saved]);
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (!locked) back();

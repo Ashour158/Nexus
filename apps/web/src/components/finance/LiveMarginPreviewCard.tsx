@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Gauge, ShieldX } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAuthStore } from '@/stores/auth.store';
@@ -45,6 +45,10 @@ type SimulationResponse = {
 };
 
 export interface LiveMarginPreviewCardProps {
+  live?: boolean;
+  dealId?: string;
+  paymentTerms?: string;
+  appliedPromos?: string[];
   accountId: string;
   currency: string;
   items: MarginPreviewItem[];
@@ -58,6 +62,10 @@ export interface LiveMarginPreviewCardProps {
  * promo redemptions so reps see GREEN / AMBER / RED margin health before submitting.
  */
 export function LiveMarginPreviewCard({
+  live = false,
+  dealId,
+  appliedPromos,
+  paymentTerms,
   accountId,
   currency,
   items,
@@ -71,8 +79,16 @@ export function LiveMarginPreviewCard({
 
   const canSimulate = Boolean(accountId && items.length > 0);
 
-  async function runSimulation() {
+  const body = JSON.stringify({
+    accountId, dealId, currency: currency || 'SAR', paymentTerms, appliedPromos,
+    legalEntityId: legalEntityId ?? undefined, priceBookId: priceBookId ?? undefined, items,
+  });
+  const active = useRef<AbortController | null>(null);
+  const runSimulation = useCallback(async () => {
     if (!canSimulate) return;
+    active.current?.abort();
+    const controller = new AbortController();
+    active.current = controller;
     setLoading(true);
     setError(null);
     try {
@@ -82,25 +98,31 @@ export function LiveMarginPreviewCard({
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({
-          accountId,
-          currency: currency || 'SAR',
-          legalEntityId: legalEntityId ?? undefined,
-          priceBookId: priceBookId ?? undefined,
-          items,
-        }),
+        body, signal: controller.signal,
       });
       const json = await res.json();
       if (!res.ok || json.success === false) {
         throw new Error(json.error?.message ?? json.error ?? `Simulation failed (${res.status})`);
       }
-      setResult(json.data as SimulationResponse);
+      if (!json.data?.simulation) throw new Error('Margin information is unavailable.');
+      if (!controller.signal.aborted) setResult(json.data as SimulationResponse);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to simulate margin');
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Unable to simulate margin');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }
+  }, [body, canSimulate, token]);
+
+  useEffect(() => {
+    setResult(null);
+    setError(null);
+    setLoading(false);
+    const timer = live && canSimulate ? setTimeout(() => void runSimulation(), 400) : undefined;
+    return () => {
+      clearTimeout(timer);
+      active.current?.abort();
+    };
+  }, [runSimulation, live, canSimulate]);
 
   const health = result?.simulation.marginHealth ?? 'UNKNOWN';
   const healthStyles =
@@ -151,7 +173,7 @@ export function LiveMarginPreviewCard({
               )}
               <span>
                 Margin Health: {health}
-                {result.marginPercent !== undefined
+                {typeof result.marginPercent === 'number'
                   ? ` (${result.marginPercent.toFixed(2)}% · ${formatCurrency(result.marginTotal ?? 0, currency)})`
                   : ' (Cost data unavailable)'}
               </span>
@@ -174,7 +196,7 @@ export function LiveMarginPreviewCard({
             </p>
           ) : null}
 
-          {result.approvalReasons.length > 0 ? (
+          {result.approvalReasons?.length > 0 ? (
             <ul className="list-disc space-y-0.5 ps-5 text-xs text-error">
               {result.approvalReasons.map((r) => (
                 <li key={r}>{r}</li>
@@ -182,7 +204,7 @@ export function LiveMarginPreviewCard({
             </ul>
           ) : null}
 
-          {result.simulation.warnings.length > 0 ? (
+          {result.simulation.warnings?.length > 0 ? (
             <ul className="list-disc space-y-0.5 ps-5 text-xs text-amber-700 dark:text-amber-300">
               {result.simulation.warnings.map((w) => (
                 <li key={w}>{w}</li>
@@ -192,7 +214,7 @@ export function LiveMarginPreviewCard({
         </div>
       ) : (
         <p className="mt-2 text-xs text-on-surface-variant">
-          Run a real-time pricing waterfall simulation to preview gross margin and approver routing before issuing the quote.
+          {live ? 'Checking margin and approval requirements…' : 'Preview margin and approval requirements before issuing this quote.'}
         </p>
       )}
     </section>

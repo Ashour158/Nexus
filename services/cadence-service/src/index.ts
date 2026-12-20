@@ -8,6 +8,8 @@ import { tenantBound } from './consumers-tenant-bound.js';
 import { createCadencesService } from './services/cadences.service.js';
 import { createEnrollmentsService } from './services/enrollments.service.js';
 import { startStepRunner } from './workers/step-runner.js';
+import { createRepStepsService } from './services/rep-steps.service.js';
+import { registerRepStepsRoutes } from './routes/rep-steps.routes.js';
 import { registerCadencesRoutes } from './routes/cadences.routes.js';
 import { registerEnrollmentsRoutes } from './routes/enrollments.routes.js';
 import { registerInternalRoutes } from './routes/internal.routes.js';
@@ -134,6 +136,7 @@ await registerGraphQL(app, prisma);
 
 await startService(app, port, async () => {
   await registerCadencesRoutes(app, cadences);
+  await registerRepStepsRoutes(app, createRepStepsService(prisma));
   await registerEnrollmentsRoutes(app, enrollments);
   await registerInternalRoutes(app, enrollments);
 });

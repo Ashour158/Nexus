@@ -80,7 +80,10 @@ export function createRepStepsService(prisma: CadencePrisma) {
         // Compare-and-set the active enrollment before advancing. A concurrent
         // reply, pause or second submit must never create two successors.
         const change = await tx.cadenceEnrollment.updateMany({
-          where: { ...owner, id: enrollment.id, status: 'ACTIVE', currentStep: stepPosition },
+          where: {
+            tenantId: owner.tenantId, ownerId: owner.ownerId,
+            id: enrollment.id, status: 'ACTIVE', currentStep: stepPosition,
+          },
           data: next ? { currentStep: next.stepPosition } : { status: 'COMPLETED' },
         });
         if (!change.count) return false;

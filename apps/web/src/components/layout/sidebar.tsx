@@ -57,7 +57,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       const signal = controller.signal;
       const load = (url: string) => fetch(url, { signal, cache: 'no-store' })
         .then(r => r.ok ? r.json() : null).then(body => body?.data ?? {}).catch(() => ({}));
-      void Promise.all([load('/bff/auth/workspace-navigation'), load('/bff/metadata/feature-flags/navigation')])
+      void Promise.all([load('/bff/auth/me/workspace-navigation'), load('/bff/metadata/feature-flags/navigation')])
         .then(([terms, flags]) => { if (!signal.aborted) setNavigation({ tenantId, userId, terms, flags }); });
     };
     refresh();

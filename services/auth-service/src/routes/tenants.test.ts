@@ -61,8 +61,13 @@ describe('Setup permissions', () => {
       expect((await patch({ settings: { workspace: { forged: true } } }, '/api/v1/tenants/me')).statusCode).toBe(200);
       permissions.length = 0;
       expect((await patch(change, url)).statusCode).toBe(403);
-      const nav = await app.inject({ method: 'GET', url: '/api/v1/workspace-navigation' });
+      const nav = await app.inject({ method: 'GET', url: '/api/v1/me/workspace-navigation' });
       expect(nav.json()).toEqual({ data: change.customization });
+      expect(nav.headers['cache-control']).toBe('no-store');
+      db.user.findFirst.mockResolvedValueOnce(null);
+      const denied = await app.inject({ method: 'GET', url: '/api/v1/me/workspace-navigation' });
+      expect(denied.statusCode).toBe(403);
+      expect(denied.json()).toEqual({ success: false });
       expect(settings).toMatchObject({ workspace: { revision: 1, updatedBy: 'user' } });
       db.user.findFirst.mockResolvedValueOnce(null);
       expect((await patch({ completed: false })).statusCode).toBe(401);

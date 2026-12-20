@@ -72,7 +72,7 @@ export async function registerTenantsRoutes(app: FastifyInstance, prisma: AuthPr
     });
 
     // The navigation endpoint exposes names only. Never return the tenant's full settings to members.
-    r.get('/workspace-navigation', async (request, reply) => {
+    r.get('/me/workspace-navigation', async (request, reply) => {
       const jwt = request.user as JwtPayload;
       if (!jwt?.tenantId || !jwt.sub) return reply.code(401).send({ success: false });
       const member = await prisma.user.findFirst({

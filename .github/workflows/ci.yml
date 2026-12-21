@@ -558,7 +558,7 @@ jobs:
             # Pass the flag directly to Vitest so it applies to every project.
             pnpm exec vitest run --no-file-parallelism --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/root.json"
           else
-            pnpm test --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/root.json"
+            pnpm exec vitest run --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/root.json"
           fi
           node scripts/ci/root-skips.mjs "$RUNNER_TEMP/root.json" "$RUNNER_TEMP/root-skips.json"
         env:

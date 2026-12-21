@@ -101,7 +101,7 @@ export const SETUP_CATEGORIES: SetupCategory[] = [
       { id: 'customization', label: 'System & Feature Customization', href: '/settings/customization', icon: Palette, description: 'Turn CRM modules & features ON/OFF, customize branding, and rename terminology.', isNew: true },
       { id: 'flags', label: 'Feature Flags', href: '/settings/flags', icon: ToggleLeft, description: 'Runtime feature-flag toggles per tenant/environment.' },
       { id: 'health', label: 'System Health', href: '/settings/health', icon: Activity, description: 'Live per-service health, latency, and queue depth.' },
-      { id: 'tenants', label: 'Tenants', href: '/settings/tenants', icon: Building2, description: 'Tenant management, provisioning, and configuration.' },
+      { id: 'tenants', label: 'Current workspace', href: '/settings/tenants', icon: Building2, description: 'View your tenant ID, status, and workspace settings.' },
       { id: 'territories', label: 'Territories', href: '/settings/territories', icon: Globe2, description: 'Segment and route records by geography, industry, size, or custom rules.', isNew: true },
       { id: 'system', label: 'System Settings', href: '/settings/system', icon: SlidersHorizontal, description: 'Platform-level configuration and defaults.' },
     ],

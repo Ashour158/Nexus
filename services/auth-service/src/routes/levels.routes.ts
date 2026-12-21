@@ -48,7 +48,7 @@ export async function registerLevelsRoutes(
           const jwt = req.user as JwtPayload;
           const body = CreateSchema.parse(req.body);
           try {
-            const level = await (prisma as any).level.create({ data: body });
+            const level = await prisma.level.create({ data: { ...body, tenantId: jwt.tenantId } });
             await (prisma as any).auditLog.create({
               data: {
                 tenantId: jwt.tenantId,

@@ -1,6 +1,6 @@
 import type { JwtPayload } from '@nexus/shared-types';
 import {
-  checkPermission, createHttpClient, ForbiddenError, NotFoundError, PERMISSIONS, resolveRecordScope,
+  checkPermission, createHttpClient, currentInternalServiceToken, ForbiddenError, NotFoundError, PERMISSIONS, resolveRecordScope,
 } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
 
@@ -14,15 +14,13 @@ export async function orderOwners(jwt: JwtPayload, permission: string | string[]
   if (scopes.includes('own')) return [jwt.sub];
   if (!scopes.includes('team')) return undefined;
 
-  const token = process.env.INTERNAL_SERVICE_TOKEN;
-  if (!token) return [jwt.sub];
   const auth = createHttpClient({
     baseURL: process.env.AUTH_SERVICE_URL ?? 'http://auth-service:3000', timeoutMs: 2500,
   });
   try {
     const result = await auth.get<{ success: boolean; data: { userId: string; tenantId: string }[] }>(
       `/api/v1/internal/users/${encodeURIComponent(jwt.sub)}/reports?recursive=true`,
-      { 'x-service-token': token, 'x-tenant-id': jwt.tenantId },
+      { 'x-service-token': currentInternalServiceToken(), 'x-tenant-id': jwt.tenantId },
     );
     if (result.success && Array.isArray(result.data)) {
       return [jwt.sub, ...result.data.filter(row => row.tenantId === jwt.tenantId &&

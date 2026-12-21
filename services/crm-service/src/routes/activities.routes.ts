@@ -26,6 +26,7 @@ import { createActivitiesService } from '../services/activities.service.js';
 import { canAccessRecord, filterReadableRecords, loadRecordForAccess } from '../lib/sharing.js';
 import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
 import { resolveSubordinateIds } from '../lib/access-context.js';
+import { isActiveActivityOwner } from '../lib/activity-owner.js';
 import { guardRecordWrite } from '../lib/record-write-guard.js';
 
 const flag = z.enum(['true', 'false']).transform(v => v === 'true').optional();
@@ -360,11 +361,7 @@ export async function registerActivitiesRoutes(
                 } });
               }
               // CRM has no user FK. Validate even tenant-wide assignments through Auth.
-              const owner = await authClient.get<{
-                success: boolean; data?: { id: string; tenantId: string; isActive: boolean };
-              }>('/api/v1/users/' + encodeURIComponent(target), { authorization: token }).catch(() => null);
-              if (!owner?.success || owner.data?.id !== target || owner.data.tenantId !== jwt.tenantId ||
-                  owner.data.isActive !== true) {
+              if (!await isActiveActivityOwner(authClient, jwt.tenantId, target, token)) {
                 return reply.code(403).send({ success: false, error: {
                   code: 'REASSIGN_FORBIDDEN', message: 'Could not verify an active owner for this workspace.', requestId: request.id,
                 } });

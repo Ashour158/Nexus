@@ -190,6 +190,8 @@ function DealDetailPageContent() {
     { id: 'competitors', label: 'Competitors' },
   ];
 
+  const recommendation = deal.status === 'OPEN' && insightsQuery.data?.dealId === deal.id
+    ? insightsQuery.data.recommendations?.find(item => item.trim()) : undefined;
   const primaryTabs: DealTab[] = ['journey', 'notes', 'qualification', 'cpq', 'health'];
   const dealRecord = deal as unknown as AnyRecord;
   const stageRecord = dealRecord.stage && typeof dealRecord.stage === 'object' ? dealRecord.stage as AnyRecord : {};
@@ -244,6 +246,18 @@ function DealDetailPageContent() {
         </dl>
       </section>
       <DealStagePath deal={deal} fallback={stageName} />
+      {recommendation && (
+        <aside aria-label="Recommended next step" className="flex flex-wrap items-center justify-between gap-3 border-l-4 border-primary bg-primary-container/30 px-4 py-3">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm font-semibold">Recommended next step</h2>
+            <p className="text-sm text-on-surface">{recommendation}</p>
+          </div>
+          <button type="button" className="text-sm font-semibold text-primary underline" onClick={() => {
+            setTab('health');
+            document.getElementById('deal-workspace-sections')?.scrollIntoView({ block: 'start' });
+          }}>Review deal health</button>
+        </aside>
+      )}
       <div className="grid min-w-0 gap-3 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
         <div className="min-w-0 space-y-3">
           <DynamicRecordLayout
@@ -285,7 +299,7 @@ function DealDetailPageContent() {
         <div className="min-w-0">
           <div className="mb-3 flex flex-wrap items-center gap-1 rounded-xl border border-outline-variant bg-surface px-2">
             {tabs.filter((t) => primaryTabs.includes(t.id)).map((t) => (
-              <button key={t.id} type="button" aria-pressed={tab === t.id} onClick={() => setTab(t.id)}
+              <button key={t.id} id={t.id === 'health' ? 'deal-workspace-sections' : undefined} type="button" aria-pressed={tab === t.id} onClick={() => setTab(t.id)}
                 className={cn('border-b-[3px] px-2 py-2.5 text-sm font-medium',
                   tab === t.id ? 'border-primary text-primary' : 'border-transparent text-on-surface-variant hover:text-primary')}>
                 {t.label}

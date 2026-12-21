@@ -52,6 +52,8 @@ export type DeskLead = Lead & {
   assignmentReason?: string;
   firstTouchDueAt?: string;
   firstTouchComplete?: boolean;
+  firstTouchAt?: string | null;
+  firstTouchLate?: boolean | null;
 };
 type LeadListResponse = PaginatedResult<DeskLead> & {
   summary?: { deadlineConfigured: boolean; counts: Record<string, number>; averageScore: number | null };

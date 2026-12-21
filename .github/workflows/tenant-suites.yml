@@ -232,7 +232,7 @@ jobs:
             exit 1
           }
 
-          node scripts/ci/tenant-suite-results.mjs "$svc" "$out"
+          node scripts/ci/tenant-suite-results.mjs "$svc" "$out" "$RUNNER_TEMP/tenant-cases-service.json"
 
       - name: Verify guided import across Data and CRM
         if: matrix.service == 'crm-service'
@@ -245,4 +245,12 @@ jobs:
           DATA_DATABASE_URL="$QA_DATA_DATABASE_URL" pnpm --filter @nexus/data-service exec prisma db push --skip-generate
           out="$(mktemp)"
           pnpm exec vitest run services/data-service/tests/csv-crm.integration.test.ts --reporter=json --outputFile="$out"
-          node scripts/ci/tenant-suite-results.mjs crm-service "$out"
+          node scripts/ci/tenant-suite-results.mjs crm-service "$out" "$RUNNER_TEMP/tenant-cases-import.json" --paired-import
+
+      - name: Publish tenant assertion inventory
+        uses: actions/upload-artifact@v4
+        with:
+          name: tenant-cases-${{ matrix.service }}
+          path: ${{ runner.temp }}/tenant-cases-*.json
+          if-no-files-found: error
+          retention-days: 14

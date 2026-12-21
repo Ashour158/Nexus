@@ -93,7 +93,7 @@ function buildWhere(
 function firstTouch(tenantId: string): Prisma.ActivityWhereInput {
   return {
     tenantId, deletedAt: null, status: 'COMPLETED',
-    type: { notIn: ['TASK', 'NOTE'] },
+    type: { in: ['CALL', 'EMAIL', 'MEETING', 'DEMO', 'FOLLOW_UP', 'PROPOSAL', 'NEGOTIATION'] },
   };
 }
 
@@ -202,12 +202,20 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         }
       }
       const due = page.filter(row => row.firstTouchDueAt).map(row => row.id);
-      const touched = new Set(due.length ? (await prisma.activity.findMany({
+      // A legacy completion without a timestamp proves activity, but cannot prove timeliness.
+      const touched = new Map(due.length ? (await prisma.activity.findMany({
         where: { ...firstTouch(tenantId), leadId: { in: due } },
-        select: { leadId: true }, distinct: ['leadId'],
-      })).map(row => row.leadId) : []);
+        select: { leadId: true, completedAt: true }, distinct: ['leadId'],
+        orderBy: { completedAt: { sort: 'asc', nulls: 'first' } },
+      })).map(row => [row.leadId, row.completedAt] as const) : []);
       return {
-        ...toPaginatedResult(page.map(row => ({ ...row, firstTouchComplete: touched.has(row.id) })),
+        ...toPaginatedResult(page.map(row => {
+          const firstTouchAt = touched.get(row.id) ?? null;
+          return {
+            ...row, firstTouchComplete: touched.has(row.id), firstTouchAt,
+            firstTouchLate: firstTouchAt && row.firstTouchDueAt ? firstTouchAt > row.firstTouchDueAt : null,
+          };
+        }),
           total, pagination.page, pagination.limit),
         summary: { counts, deadlineConfigured: !!firstTouchDueAt(new Date()), averageScore: scored ? Math.round(score / scored) : null },
       };

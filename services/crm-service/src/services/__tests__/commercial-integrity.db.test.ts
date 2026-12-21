@@ -194,8 +194,25 @@ it.skipIf(!url)('counts and pages the same readable lead set through encrypted-f
     expect(final.summary.counts.QUALIFIED).toBe(1);
     expect((await list({ queue: 'unassigned' })).total).toBe(1);
     expect((await list({ queue: 'overdue' })).total).toBe(1);
-    await db.activity.create({ data: { tenantId, ownerId, type: 'CALL', subject: 'Intro', status: 'COMPLETED', leadId: prospect.id } });
+    const activity = { tenantId, ownerId, leadId: prospect.id, status: 'COMPLETED' as const };
+    await db.activity.createMany({ data: [
+      { ...activity, type: 'LUNCH', subject: 'Lunch', completedAt: new Date(10) },
+      { ...activity, type: 'CONFERENCE', subject: 'Summit', completedAt: new Date(30) },
+    ] });
+    expect((await list({ queue: 'overdue' })).total).toBe(1);
+    await db.activity.create({ data: { ...activity, type: 'CALL', subject: 'Intro', completedAt: new Date(120) } });
     expect((await list({ queue: 'overdue' })).total).toBe(0);
+    const touch = async () => (await list({ search: 'Jasmine' })).data[0];
+    expect(await touch()).toMatchObject({ firstTouchComplete: true, firstTouchAt: new Date(120), firstTouchLate: true });
+    await db.activity.create({ data: { ...activity, type: 'EMAIL', subject: 'Earlier outreach', completedAt: new Date(100) } });
+    expect(await touch()).toMatchObject({ firstTouchAt: new Date(100), firstTouchLate: false });
+    // Migrations stamp completed activities automatically. A schema-only fixture
+    // also exercises legacy rows without that clock.
+    const recorded = await db.activity.create({ data: { ...activity, type: 'CALL', subject: 'Logged call' } });
+    const earliest = recorded.completedAt === null ? null : new Date(100);
+    expect(await touch()).toMatchObject({
+      firstTouchComplete: true, firstTouchAt: earliest, firstTouchLate: earliest === null ? null : false,
+    });
   } finally {
     await db.activity.deleteMany({ where: { tenantId } });
     await db.lead.deleteMany({ where: { tenantId } });

@@ -268,7 +268,10 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
         await assertValidParent(tenantId, data.parentAccountId, null);
       }
       // Enforce active validation rules (fail-open: no rules / eval error => allow).
-      await enforceValidationRules(prisma, tenantId, 'account', data as Record<string, unknown>);
+      await enforceValidationRules(prisma, tenantId, 'account', {
+        ...data, accountKind: data.accountKind ?? 'ORGANIZATION',
+        status: data.status ?? 'ACTIVE', currency: data.currency ?? 'USD',
+      });
       // Low-code governance: validate customFields against CustomFieldDefinition (422 on violation, fail-open).
       await validateCustomFields(prisma, tenantId, 'account', data.customFields);
       const created = await prisma.account.create({

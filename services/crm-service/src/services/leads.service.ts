@@ -335,7 +335,9 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         }
       }
       // Enforce active validation rules (fail-open: no rules / eval error => allow).
-      await enforceValidationRules(prisma, tenantId, 'lead', data as Record<string, unknown>);
+      await enforceValidationRules(prisma, tenantId, 'lead', {
+        ...data, status: 'NEW', source: data.source ?? 'MANUAL',
+      });
 
       const score = scoreLead(data as Partial<Lead>);
       const imported = data.source === 'IMPORT';

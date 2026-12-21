@@ -1,3 +1,4 @@
+import { createdReference, recordSources, registerReference } from './record-reference.js';
 import Fastify, { type FastifyInstance, type RawServerDefault } from 'fastify';
 import fastifyJwt from '@fastify/jwt';
 import fastifyCors from '@fastify/cors';
@@ -582,6 +583,23 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
 
   // ─── Audit trail on mutating requests ──────────────────────────────────────
   //
+  // Register only committed creates. A metadata outage cannot roll back a legal document.
+  if (process.env.METADATA_SERVICE_URL && recordSources.has(config.name)) {
+    const baseUrl = process.env.METADATA_SERVICE_URL;
+    app.addHook('preSerialization', async (request, reply, payload) => {
+      if (request.method === 'POST' && reply.statusCode === 201) {
+        const user = request.user as { tenantId?: string; sub?: string } | undefined;
+        const entry = createdReference(config.name, pathOnly(request.url), user, payload);
+        if (entry) {
+          await registerReference(baseUrl, entry).catch(() => {
+            request.log.warn({ entityType: entry.entityType, entityId: entry.entityId }, 'Record registration failed after retry');
+          });
+        }
+      }
+      return payload;
+    });
+  }
+
   // One hook covers every service: who (verified JWT subject), what (route
   // pattern + record id), and the outcome, published to nexus.compliance.audit
   // where audit-consumer stores it append-only. Bodies are deliberately not

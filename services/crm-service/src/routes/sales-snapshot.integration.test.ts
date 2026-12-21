@@ -48,7 +48,7 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
           ...base, name: 'Recent ' + i, currency: 'EGP', amount: '100.01', updatedAt: new Date('2026-12-16'),
         })),
         { ...base, name: 'Old renewal', currency: 'EGP', amount: 440000, updatedAt: new Date('2024-03-19') },
-        { ...base, name: 'US deal', currency: 'USD', amount: 2500 },
+        { ...base, name: 'US deal', currency: 'USD', amount: 2500, aiScoredAt: new Date(), aiWinProbability: 0.32, aiInsights: { lowData: false, sampleSize: 180 } },
         { ...base, name: 'Won deal', currency: 'EGP', amount: 50000, status: 'WON' },
         { ...base, name: 'Other rep', ownerId: 'unrelated', currency: 'USD', amount: 999999 },
         { ...other, name: 'Other tenant', currency: 'USD', amount: 999999 },
@@ -57,6 +57,9 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
       expect(response.statusCode, response.payload.slice(0, 200)).toBe(200);
       const { data } = response.json();
       expect(data.total).toBe(103);
+      const scored = data.data.find((d: { name: string }) => d.name === 'US deal');
+      expect(scored).toMatchObject({ aiWinProbability: 0.32, aiLowData: false });
+      expect(scored).not.toHaveProperty('aiInsights');
       expect(data.openTotals).toEqual({ EGP: 450001, USD: 2500 });
       const names = data.data.map((d: { name: string }) => d.name);
       expect(new Set(names).size).toBe(103);
@@ -67,6 +70,9 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
         const response = await app.inject({ method: 'GET', url: '/api/v1/deals/executive-summary?currency=' + currency });
         expect(response.json().data).toMatchObject({ currency, pipeline, currencies: ['EGP', 'USD'] });
       }
+      const inaccessible = await db.deal.findFirstOrThrow({ where: { tenantId, ownerId: 'unrelated' } });
+      const denied = await app.inject({ method: 'GET', url: '/api/v1/deals/' + inaccessible.id + '/scoring-insights' });
+      expect(denied.statusCode).toBe(403);
       actingId = 'manager';
       team.set(actingId, [ownerId]);
       const managed = await app.inject({ method: 'GET', url: '/api/v1/deals?view=salesSnapshot' });

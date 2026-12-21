@@ -16,6 +16,7 @@ import { useUiStore } from '@/stores/ui.store';
 import { useNavLabel } from './navigation-locale';
 import { ModuleDirectory } from './module-directory';
 import { navigationVisible } from '@/config/navigation-visibility';
+import { assigned, workspaces } from '@/components/dashboard/workspace-model';
 import { AccountMenu } from './account-menu';
 
 type Destination = [href: string, label: string, icon: LucideIcon];
@@ -26,7 +27,7 @@ const primary: Destination[] = [
   ['/inbox', 'Inbox', Inbox],
   ['/tasks', 'My tasks', SquareCheckBig],
 ];
-const sales: Destination[] = [
+const salesLinks: Destination[] = [
   ['/leads', 'Leads', Target],
   ['/deals', 'Deals', BriefcaseBusiness],
   ['/pipeline', 'Pipeline', Columns3],
@@ -93,7 +94,15 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       }).catch(() => { /* Keep the static directory usable when metadata is offline. */ });
     return () => controller.abort();
   }, [tenantId, userId]);
-  const active = [...primary, ...sales, ...custom, reports, ...builders, settings].find(([href]) =>
+  const roles = useAuthStore(s => s.roles);
+  const can = useAuthStore(s => s.hasPermission);
+  const role = assigned(roles ?? [])[0]!;
+  const home = workspaces[role];
+  const specialist = ['FINANCE', 'MARKETING', 'CUSTOMER_SUCCESS', 'ADMIN'].includes(role);
+  const sales: Destination[] = specialist ? home.links
+    .filter(([, path, permission]) => path !== '/tasks' && can?.(permission))
+    .map(([title, path]) => [path, title, salesLinks.find(([url]) => url === path)?.[2] ?? LayoutGrid]) : salesLinks;
+  const active = [...primary, ...sales, ...custom, reports, ...builders, settings].sort((a,b) => b[0].length - a[0].length).find(([href]) =>
     pathname === href || pathname.startsWith(href + '/')
   );
   const collapseLabel = label(collapsed ? 'Expand navigation' : 'Collapse navigation');
@@ -171,8 +180,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           <kbd className="rail-label" dir="ltr">{mac ? '⌘ K' : 'Ctrl K'}</kbd>
         </button>
         <nav aria-label={label('Primary navigation')} className="rail-list">
-          {primary.map(destination)}
-          <h2>{label('Sales')}</h2>
+          {primary.filter(([path]) => path !== '/tasks' || !specialist || can?.('activities:read')).map(destination)}
+          <h2>{specialist ? home.title : label('Sales')}</h2>
           {sales.map(destination)}
           {custom.map(destination)}
           <h2>{label('Workspace')}</h2>

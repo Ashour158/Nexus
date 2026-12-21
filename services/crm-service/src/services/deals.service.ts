@@ -504,7 +504,10 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       );
 
       // Enforce active validation rules (fail-open: no rules / eval error => allow).
-      await enforceValidationRules(prisma, tenantId, 'deal', data as Record<string, unknown>);
+      await enforceValidationRules(prisma, tenantId, 'deal', {
+        ...data, amount: data.amount ?? 0, currency: data.currency ?? 'USD',
+        status: 'OPEN', probability, forecastCategory,
+      });
 
       const created = await prisma.deal.create({
         data: {
@@ -900,6 +903,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       // Closed Won, and the deal must actually close.
       if (stageOutcome) {
         Object.assign(safeUpdateData, stageOutcome.patch);
+        Object.assign(candidate, stageOutcome.patch);
       }
 
       if (safeUpdateData.forecastCategory === 'CLOSED' && (safeUpdateData.status ?? existing.status) !== 'WON') {
@@ -1259,6 +1263,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         stageData.lostDetail = loss.detail?.trim() || null;
       }
 
+      await enforceValidationRules(prisma, tenantId, 'deal', { ...existing, ...stageData });
       const updated = await prisma.deal.update({
         where: { id, tenantId, version: existing.version },
         data: stageData,
@@ -1439,6 +1444,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         );
       }
 
+      await enforceValidationRules(prisma, tenantId, 'deal', { ...existing, stageId: wonStage.id, status: 'WON', probability: 100, forecastCategory: 'CLOSED' });
       const updated = await prisma.deal.update({
         where: { id, tenantId, version: existing.version },
         data: {
@@ -1557,6 +1563,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         );
       }
 
+      await enforceValidationRules(prisma, tenantId, 'deal', { ...existing, stageId: lostStage.id, status: 'LOST', probability: 0, forecastCategory: 'OMITTED', lostReason: reason, closeReason: reason, lostDetail: detail ?? null });
       const updated = await prisma.deal.update({
         where: { id, tenantId, version: existing.version },
         data: {

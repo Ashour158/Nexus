@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
@@ -12,6 +13,11 @@ type Rule = {
   isActive: boolean; resetPolicy: string; sequenceScope: string;
 };
 
+const modules: Record<string, string> = {
+  ACCOUNT:'accounts', CONTACT:'contacts', LEAD:'leads', DEAL:'deals', ACTIVITY:'activities', TASK:'tasks',
+  PRODUCT:'products', QUOTE:'quotes', ORDER:'orders', INVOICE:'invoices', TICKET:'tickets',
+  CAMPAIGN:'campaigns', CONTRACT:'contracts', SUBSCRIPTION:'subscriptions', WORKFLOW:'workflows',
+};
 const api = apiClients.customModules;
 const field = 'mt-1 block w-full rounded-md border border-outline-variant bg-surface px-3 py-2 text-sm';
 const formats = [
@@ -21,39 +27,44 @@ const formats = [
 ];
 
 export default function CodingRulesPage() {
+  const [entity, setEntity] = useState('ACCOUNT');
   const tenant = useAuthStore(s => s.tenantId);
   const read = useAuthStore(s => s.hasPermission('settings:read'));
   const write = useAuthStore(s => s.hasPermission('settings:update'));
   const query = useQuery({
-    queryKey: ['account-coding-rules', tenant],
+    queryKey: ['account-coding-rules', tenant, entity],
     enabled: read && Boolean(tenant),
-    queryFn: () => api.get<Rule[]>('/coding-rules', { params: { entityType: 'ACCOUNT' } }),
+    queryFn: () => api.get<Rule[]>('/coding-rules', { params: { entityType: entity } }),
   });
 
   if (!read) return <PermissionDenied permission="settings:read" />;
   return (
-    <main className="max-w-3xl space-y-5 p-6">
+    <main className="max-w-5xl space-y-5 p-6">
       <header>
-        <h1 className="text-xl font-semibold">Account numbering</h1>
+        <h1 className="text-xl font-semibold">Record numbering and archive</h1>
         <p className="mt-2 text-sm text-on-surface-variant">
-          Assign a reference when an account is created without a code. Existing accounts and manually entered
-          codes stay unchanged. Invoice and quote numbering are managed separately.
+          Use a separate filing sequence for each module. Existing codes and legal document numbers stay unchanged.
+          Account rules also supply missing account codes on creation.
         </p>
       </header>
+      <label className="block max-w-xs text-sm">Module<select className={field} value={entity} onChange={e=>setEntity(e.target.value)}>
+        {Object.entries(modules).map(([id,name])=><option key={id} value={id}>{name.charAt(0).toUpperCase()+name.slice(1)}</option>)}
+      </select></label>
       {query.isError ? <p role="alert">Could not load numbering rules. <button className="underline" onClick={() => void query.refetch()}>Retry</button></p>
         : !query.data ? <p>Loading numbering rules…</p>
         : query.data.length ? query.data.map(rule => (
           <RuleEditor key={[tenant, rule.id, rule.name, rule.prefix, rule.pattern, rule.separator, rule.isActive].join(':')}
-            saved={rule} write={write} anotherActive={query.data.some(r => r.id !== rule.id && r.isActive)} />
-        )) : write ? <RuleEditor key={tenant} write /> : <p>No account numbering rule configured.</p>}
+            saved={rule} write={write} entity={entity} anotherActive={query.data.some(r => r.id !== rule.id && r.isActive)} />
+        )) : write ? <RuleEditor key={entity + tenant} entity={entity} write /> : <p>No numbering rule configured.</p>}
+      {write && <Register key={entity + tenant} entity={entity} />}
     </main>
   );
 }
 
-function RuleEditor({ saved, write, anotherActive }: { saved?: Rule; write: boolean; anotherActive?: boolean }) {
+function RuleEditor({ saved, write, anotherActive, entity }: { entity:string; saved?: Rule; write: boolean; anotherActive?: boolean }) {
   const qc = useQueryClient();
-  const [name, setName] = useState(saved?.name ?? 'Account reference');
-  const [prefix, setPrefix] = useState(saved?.prefix ?? 'ACC');
+  const [name, setName] = useState(saved?.name ?? entity.charAt(0)+entity.slice(1).toLowerCase()+' reference');
+  const [prefix, setPrefix] = useState(saved?.prefix ?? entity.slice(0,3));
   const [separator, setSeparator] = useState(saved?.separator ?? '-');
   const [pattern, setPattern] = useState(saved?.pattern ?? formats[0].pattern);
   const [active, setActive] = useState(saved?.isActive ?? true);
@@ -64,7 +75,7 @@ function RuleEditor({ saved, write, anotherActive }: { saved?: Rule; write: bool
     mutationFn: async () => {
       const body = { name: name.trim(), prefix: prefix.trim(), separator, pattern, isActive: active };
       if (saved) return api.patch('/coding-rules/' + saved.id, body);
-      return api.post('/coding-rules', { ...body, entityType: 'ACCOUNT', sequenceScope: 'TENANT',
+      return api.post('/coding-rules', { ...body, entityType: entity, sequenceScope: 'TENANT',
         resetPolicy: 'NEVER', isRequired: false, isManualOverrideAllowed: true });
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['account-coding-rules'] }),
@@ -99,4 +110,48 @@ function RuleEditor({ saved, write, anotherActive }: { saved?: Rule; write: bool
       {preview.isError && <p role="alert">Unable to preview the saved rule.</p>}
     </form>
   );
+}
+
+type Entry = { id:string; entityId:string; code:string; sourceCode?:string; allocatedAt:string; archivedAt?:string; restoredAt?:string };
+function Register({entity}:{entity:string}) {
+  const tenant = useAuthStore(s=>s.tenantId);
+  const qc = useQueryClient();
+  const [archived,setArchived] = useState(false);
+  const [page,setPage] = useState(1);
+  const [search,setSearch] = useState('');
+  const path = '/coding-rules/register/records';
+  const records = useQuery({
+    queryKey:['register',tenant,entity,archived,page,search],
+    queryFn:()=>api.get<{rows:Entry[]; more:boolean}>(path,{params:{entityType:entity, archived, page, search}}),
+  });
+  const move = useMutation({
+    mutationFn:(id:string)=>api.patch(path+'/'+id,{archive:!archived}),
+    onSuccess:async ()=>{if (records.data?.rows.length===1 && page>1)setPage(page-1);await qc.invalidateQueries({queryKey:['register',tenant,entity]});},
+  });
+  return <section className="space-y-3 border-t border-outline-variant pt-5 text-sm">
+    <h2 className="text-lg font-semibold">Filing register</h2>
+    <p>Archive a filing reference to take it out of the active register. The original record and its business status stay unchanged.</p>
+    <div className="flex flex-wrap items-center gap-2">
+      {[false,true].map(state=><Button key={String(state)} variant={state===archived?'primary':'secondary'} disabled={move.isPending} aria-pressed={state===archived} onClick={()=>{setArchived(state);setPage(1);}}>{state?'Archived':'Active'}</Button>)}
+      <input className={field+' max-w-xs'} type="search" aria-label="Find reference" placeholder="Find reference or source number" value={search} maxLength={100} onChange={e=>{setSearch(e.target.value);setPage(1);}}/>
+    </div>
+    {move.isError && <p role="alert">Reference not changed. Refresh the register and retry.</p>}
+    {records.isError ? <button onClick={()=>void records.refetch()}>Unable to load the register. Retry</button> :
+      !records.data ? <p>Loading references…</p> : !records.data.rows.length ? <p>No matching references.</p> :
+      <div className="overflow-x-auto"><table className="w-full text-start">
+        <thead><tr>{['Reference','Source number',archived?'Archived':'Registered','Action'].map(title=><th key={title} className="py-2 text-start">{title}</th>)}</tr></thead>
+        <tbody>{records.data.rows.map(row=><tr className="border-t border-outline-variant" key={row.id}>
+          <td className="py-2">{['TASK','ACTIVITY','CONTRACT','SUBSCRIPTION'].includes(entity) ? row.code :
+            <Link className="font-semibold underline" href={'/'+modules[entity]+'/'+encodeURIComponent(row.entityId)}>{row.code}</Link>}</td>
+          <td>{row.sourceCode || '—'}</td>
+          <td>{new Date(row.archivedAt || row.allocatedAt).toLocaleDateString()}</td>
+          <td><Button variant="secondary" disabled={move.isPending} onClick={()=>move.mutate(row.id)}>{archived?'Restore':'Archive'}</Button></td>
+        </tr>)}</tbody>
+      </table></div>}
+    <div className="flex items-center gap-3">
+      <Button variant="secondary" disabled={page===1 || move.isPending} onClick={()=>setPage(page-1)}>Previous</Button>
+      Page {page}
+      <Button variant="secondary" disabled={!records.data?.more || move.isPending} onClick={()=>setPage(page+1)}>Next</Button>
+    </div>
+  </section>;
 }

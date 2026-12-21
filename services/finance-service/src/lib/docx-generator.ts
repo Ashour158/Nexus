@@ -115,7 +115,39 @@ function tableRow(cells: unknown[]) {
   return `<w:tr>${cells.map((cell) => tableCell(cell)).join('')}</w:tr>`;
 }
 
-export function buildQuoteDocxBuffer(quote: Record<string, unknown>): Buffer {
+// Convert validated, field-expanded layout text. Never copy imported XML,
+// relationships or embedded objects into the exported package.
+function layoutParagraphs(html: string): string {
+  const parts: string[] = [];
+  let style = '';
+  let text = '';
+  function flush() {
+    if (text.trim()) parts.push(paragraph(text.trim(), style));
+    style = '';
+    text = '';
+  }
+  for (const token of html.split(/(<[^>]*>)/)) {
+    if (!token.startsWith('<')) {
+      text += token.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'").replaceAll('&amp;', '&');
+      continue;
+    }
+    const tag = token.toLowerCase().replace(/[\s<>/]/g, '');
+    if (['span','strong','small','b','i','em'].includes(tag)) continue;
+    if (tag === 'td' || tag === 'th') {
+      if (token.startsWith('</')) text += '   ';
+      continue;
+    }
+    flush();
+    if (token.startsWith('</')) continue;
+    if (tag === 'h1') style = 'Heading1';
+    if (['h2', 'h3', 'h4'].includes(tag)) style = 'Heading2';
+    if (tag === 'li') text = '• ';
+  }
+  flush();
+  return parts.join('');
+}
+export function buildQuoteDocxBuffer(quote: Record<string, unknown>, layout?: string): Buffer {
   const currency = String(quote.currency ?? 'USD');
   const lineItems = Array.isArray(quote.lineItems) ? (quote.lineItems as Array<Record<string, unknown>>) : [];
   const rows = [
@@ -138,7 +170,7 @@ export function buildQuoteDocxBuffer(quote: Record<string, unknown>): Buffer {
   const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body>
-    ${paragraph('Nexus CRM Enterprise Quote Package', 'Title')}
+    ${layout ? layoutParagraphs(layout) : `${paragraph('Nexus CRM Enterprise Quote Package', 'Title')}
     ${paragraph(`Quote: ${quote.quoteNumber ?? '-'}`)}
     ${paragraph(`Version: ${quote.version ?? '-'}`)}
     ${paragraph(`Expires: ${String(quote.expiresAt ?? quote.validUntil ?? '-').slice(0, 10)}`)}
@@ -156,6 +188,7 @@ export function buildQuoteDocxBuffer(quote: Record<string, unknown>): Buffer {
     ${paragraph(quote.terms ?? '')}
     ${paragraph('Notes', 'Heading2')}
     ${paragraph(quote.notes ?? '')}
+`}
     <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr>
   </w:body>
 </w:document>`;

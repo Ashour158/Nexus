@@ -381,11 +381,11 @@ export default function QuoteDetailPage(): JSX.Element {
                 Template
                 <select
                   className="mt-1 h-9 w-full rounded-md border border-outline-variant bg-surface px-3 text-sm normal-case text-on-surface"
-                  disabled={documentFormat === 'DOCX'}
-                  value={documentFormat === 'DOCX' ? '' : templateId}
+
+                  value={templateId}
                   onChange={(e) => setTemplateId(e.target.value)}
                 >
-                  <option value="">{documentFormat === 'DOCX' ? 'Standard DOCX layout' : 'Saved quote template or workspace default'}</option>
+                  <option value="">Saved quote template or workspace default</option>
                   {(templates.data ?? []).filter(t => t.isActive && t.status === 'ACTIVE' && t.contentType !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document').map((template) => (
                     <option key={template.id} value={template.id}>
                       {template.name} v{template.version} {template.isDefault ? '(default)' : ''}
@@ -407,7 +407,7 @@ export default function QuoteDetailPage(): JSX.Element {
               </label>
               <Button
                 type="button"
-                onClick={() => renderDocument.mutate({ quoteId: quote.id, templateId: documentFormat === 'DOCX' ? undefined : templateId || undefined, format: documentFormat })}
+                onClick={() => renderDocument.mutate({ quoteId: quote.id, templateId: templateId || undefined, format: documentFormat })}
                 isLoading={renderDocument.isPending}
               >
                 Render package

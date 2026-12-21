@@ -111,9 +111,9 @@ export function useOrders(filters: OrderListFilters = {}) {
     status: filters.status || undefined,
     sortDir: filters.sortDir ?? 'desc',
   };
-  return useQuery<PaginatedResult<SalesOrder>>({
+  return useQuery<PaginatedResult<SalesOrder> & { hierarchyUnavailable?: boolean }>({
     queryKey: orderKeys.list(normalized),
-    queryFn: () => apiClients.finance.get<PaginatedResult<SalesOrder>>('/orders', { params: normalized }),
+    queryFn: () => apiClients.finance.get<PaginatedResult<SalesOrder> & { hierarchyUnavailable?: boolean }>('/orders', { params: normalized }),
     staleTime: 30_000,
     placeholderData: (prev) => prev,
   });

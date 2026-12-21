@@ -59,9 +59,15 @@ describe('finance GraphQL CPQ authority', () => {
 describe('quote margin visibility', () => {
   it('redacts sensitive values in direct and federated reads', async () => {
     const row = { id: 'q', marginTotal: 44, pricingBreakdown: { marginTotal: 44, tax: 2 } };
-    const ctx = { tenantId: 'tenant', prisma: { quote: { findFirst: async () => row } } };
+    const findFirst = vi.fn().mockResolvedValue(row);
+    const ctx = { tenantId: 'tenant', userId: 'seller', quoteViewer: { permissions: ['quotes:read', 'deals:read:own'] },
+      prisma: { quote: { findFirst } } };
     const expected = { id: 'q', pricingBreakdown: { tax: 2 } };
     expect(await resolvers.Query.quote(null, { id: 'q' }, ctx as never)).toEqual(expected);
     expect(await resolvers.Quote.__resolveReference({ id: 'q' }, ctx as never)).toEqual(expected);
+    for (const [query] of findFirst.mock.calls) {
+      expect(query.where).toEqual({ tenantId: 'tenant', id: 'q', ownerId: { in: ['seller'] } });
+    }
+    await expect(resolvers.Query.quote(null, { id: 'q' }, { ...ctx, userId: null } as never)).rejects.toThrow();
   });
 });

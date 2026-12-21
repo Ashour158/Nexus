@@ -1,5 +1,7 @@
 'use client';
 
+import { HierarchyWarning } from '@/components/finance/hierarchy-warning';
+
 import { useOfferSummaries } from '@/components/finance/offer-followup';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
@@ -176,6 +178,7 @@ export default function QuotesPage(): JSX.Element {
         }
       />
 
+      {query.data?.hierarchyUnavailable && <HierarchyWarning retry={() => void query.refetch()} />}
       <CRMToolbar>
         <CRMSegmentedControl
           value={view}

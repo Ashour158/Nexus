@@ -1,6 +1,6 @@
 import { resolveUserPermissions } from '../lib/permissions.js';
 import { usageService, commandInput, planInput } from '../services/usage.service.js';
-import { runInTenantScope } from '@nexus/service-utils';
+import { checkPermission, PERMISSIONS, runInTenantScope } from '@nexus/service-utils';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { verifyInternalServiceToken } from '@nexus/service-utils';
@@ -79,8 +79,22 @@ export async function registerInternalRoutes(
       r.post('/internal/statement-names', async (request, reply) => {
         const tenantId = tenant(request);
         if (!tenantId) return reply.code(403).send({ success: false });
-        const input = z.object({ ids: z.array(z.string().min(1).max(160)).min(1).max(500) }).safeParse(request.body);
+        const input = z.object({ ids: z.array(z.string().min(1).max(160)).min(1).max(500), renewalOwnersOnly: z.boolean().optional() }).safeParse(request.body);
         if (!input.success) return reply.code(400).send({ success: false });
+        if (input.data.renewalOwnersOnly) {
+          const candidates = await runInTenantScope({ tenantId }, () => prisma.user.findMany({
+            where: { tenantId, isActive: true, tenant: { isActive: true }, id: { in: input.data.ids } },
+            select: { id: true, userRoles: { select: { role: {
+              select: { tenantId: true, name: true, permissions: true },
+            } } } },
+          }));
+          const data = candidates.filter(user => {
+            const { permissions } = resolveUserPermissions(user.userRoles.map(link => link.role)
+              .filter(role => role.tenantId === tenantId));
+            return checkPermission(permissions, PERMISSIONS.CONTRACTS.READ);
+          }).map(({ id }) => ({ id, eligible: true }));
+          return { success: true, data };
+        }
         const data = await runInTenantScope({ tenantId }, () => prisma.user.findMany({
           where: { tenantId, id: { in: input.data.ids } },
           select: { id: true, firstName: true, lastName: true },

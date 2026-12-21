@@ -1,3 +1,4 @@
+import { guardOrderRecord } from '../lib/order-access.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -414,6 +415,7 @@ export async function registerConfiguratorRoutes(
           const jwt = request.user as JwtPayload;
           const parsed = ApplyToQuoteSchema.safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
+          await guardOrderRecord(prisma, jwt, parsed.data.quoteId, PERMISSIONS.QUOTES.UPDATE, 'quote');
           const result = await configurator.applyToQuote(jwt.tenantId, {
             quoteId: parsed.data.quoteId,
             configurableProductId: parsed.data.configurableProductId,

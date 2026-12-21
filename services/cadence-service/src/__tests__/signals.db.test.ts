@@ -1,3 +1,4 @@
+import { createCadencesService } from '../services/cadences.service.js';
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import Fastify from 'fastify';
@@ -14,6 +15,38 @@ if (url) {
     throw new Error('Expected a local cadence test database');
   }
 }
+
+it.skipIf(!url)('counts large cohorts, repeated executions and variants without double-counting reach', async () => {
+  const db = new PrismaClient({ datasources: { db: { url } } });
+  const tenantId = randomUUID(), cadenceId = randomUUID();
+  try {
+    await db.cadenceTemplate.create({ data: { id: cadenceId, tenantId, name: 'Large cohort',
+      steps: { create: { position: 0, type: 'EMAIL', variantB: { subject: 'B' } } } } });
+    const ids = Array.from({ length: 5001 }, (_, i) => tenantId + '-' + i);
+    await db.cadenceEnrollment.createMany({ data: ids.map((id, i) => ({
+      id, tenantId, cadenceId, ownerId: 'rep', objectId: id, objectType: 'LEAD' as const,
+      status: i === 0 ? 'EXITED' as const : 'ACTIVE' as const,
+    })) });
+    const schedule = { stepPosition: 0, stepType: 'EMAIL' as const, scheduledAt: new Date() };
+    await db.stepExecution.createMany({ data: ids.map(enrollmentId => ({
+      ...schedule, enrollmentId, status: 'EXECUTED' as const,
+    })) });
+    await db.stepExecution.createMany({ data: Array.from({ length: 1001 }, () => ({
+      ...schedule, enrollmentId: ids[0], status: 'FAILED' as const, variant: 'B',
+    })) });
+    const service = createCadencesService(db);
+    expect(await service.getAnalytics(randomUUID(), cadenceId)).toBeNull();
+    expect(await service.getAnalytics(tenantId, cadenceId)).toMatchObject({
+      totalEnrollments: 5001, email: { reported: 5001, failed: 1001, delivered: 0 },
+      perStep: [{ reached: 5001, completionRate: 1, exitRate: 1 / 5001,
+        abTest: { enabled: true, variantA: { executed: 5001 }, variantB: { failed: 1001 } } }],
+    });
+  } finally {
+    await db.cadenceEnrollment.deleteMany({ where: { tenantId } });
+    await db.cadenceTemplate.deleteMany({ where: { tenantId } });
+    await db.$disconnect();
+  }
+}, 60000);
 
 it.skipIf(!url)('scopes booking, reply, rep queue and restart by tenant, type, run and execution', async () => {
   const db = new PrismaClient({ datasources: { db: { url } } });

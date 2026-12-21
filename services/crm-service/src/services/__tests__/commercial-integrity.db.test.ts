@@ -182,7 +182,7 @@ it.skipIf(!url)('counts and pages the same readable lead set through encrypted-f
     await db.lead.create({ data: { tenantId, ownerId: randomUUID(), firstName: 'Noura', lastName: 'Farouk', company: 'Jasmine' } });
     const list = (filters: Parameters<typeof service.listLeads>[1], page = 1, roles: string[] = []) =>
       service.listLeads(tenantId, filters, { page, limit: 75, sortDir: 'desc' }, { roles },
-        { tenantId, sub: ownerId, roles } as never, new Set([ownerId]));
+        { tenantId, sub: ownerId, roles, permissions: ['activities:read'] } as never, new Set([ownerId]));
     for (const search of ['Noura Farouk', 'jasmine', 'QA-EMAIL']) {
       const result = await list({ search });
       expect(result.data.map(row => row.id)).toEqual([prospect.id]);
@@ -200,12 +200,17 @@ it.skipIf(!url)('counts and pages the same readable lead set through encrypted-f
       { ...activity, type: 'CONFERENCE', subject: 'Summit', completedAt: new Date(30) },
     ] });
     expect((await list({ queue: 'overdue' })).total).toBe(1);
-    await db.activity.create({ data: { ...activity, type: 'CALL', subject: 'Intro', completedAt: new Date(120) } });
+    await db.activity.create({ data: { ...activity, type: 'CALL', subject: 'Intro', outcome: 'VOICEMAIL', completedAt: new Date(120) } });
     expect((await list({ queue: 'overdue' })).total).toBe(0);
+    const stats = async () => (await list({ search: 'Jasmine', sla: true })).summary.sla;
+    expect(await stats()).toMatchObject({ contacted: 1, responded: 0, late: 1, overdue: 0, noDeadline: 0 });
     const touch = async () => (await list({ search: 'Jasmine' })).data[0];
     expect(await touch()).toMatchObject({ firstTouchComplete: true, firstTouchAt: new Date(120), firstTouchLate: true });
     await db.activity.create({ data: { ...activity, type: 'EMAIL', subject: 'Earlier outreach', completedAt: new Date(100) } });
     expect(await touch()).toMatchObject({ firstTouchAt: new Date(100), firstTouchLate: false });
+    await db.activity.create({ data: { ...activity, type: 'CALL', subject: 'Reached customer', outcome: 'CONNECTED', completedAt: new Date(150) } });
+    expect(await stats()).toMatchObject({ contacted: 1, responded: 1, onTime: 1, late: 0 });
+    expect(await touch()).toMatchObject({ responseRecorded: true, firstResponseAt: new Date(150) });
     // Migrations stamp completed activities automatically. A schema-only fixture
     // also exercises legacy rows without that clock.
     const recorded = await db.activity.create({ data: { ...activity, type: 'CALL', subject: 'Logged call' } });

@@ -64,6 +64,8 @@ describe('outreach', () => {
     api.complete.mockRejectedValueOnce(new Error('lost response'));
     api.activity.mockResolvedValueOnce({ status: 'COMPLETED' });
     show(<LogCallModal leadId="lead" onClose={vi.fn()} onSaved={saved} />);
+    expect(screen.getByLabelText('Outcome')).toHaveValue('UNCONFIRMED');
+    fireEvent.change(screen.getByLabelText('Outcome'), { target: { value: 'CONNECTED' } });
     fireEvent.click(screen.getByText('Log Call'));
     fireEvent.click(await screen.findByText('Retry completion'));
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));

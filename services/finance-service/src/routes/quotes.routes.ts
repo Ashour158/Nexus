@@ -1,3 +1,4 @@
+import { commercialScope, orderOwners, guardOrderRecord } from '../lib/order-access.js';
 import { visibleQuoteData } from '../services/quote-visibility.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -5,6 +6,7 @@ import type { JwtPayload } from '@nexus/shared-types';
 import type { EngineContext } from '@nexus/domain-core';
 import {
   PERMISSIONS,
+  ForbiddenError,
   requirePermission,
   ValidationError,
 } from '@nexus/service-utils';
@@ -195,7 +197,9 @@ export async function registerQuotesRoutes(
             throw new ValidationError('Invalid query', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
-          const result = await commercial.listQuotes(engineContextFromJwt(request.id, jwt), parsed.data);
+          const { owners, hierarchyUnavailable } = await commercialScope(jwt, PERMISSIONS.QUOTES.READ);
+          const result = await commercial.listQuotes(engineContextFromJwt(request.id, jwt), parsed.data, owners);
+          if (hierarchyUnavailable) return reply.send({ success: true, data: visibleQuoteData(jwt, { ...result, hierarchyUnavailable }) });
           return reply.send({ success: true, data: visibleQuoteData(jwt, result) });
         }
       );
@@ -212,7 +216,9 @@ export async function registerQuotesRoutes(
             throw new ValidationError('Invalid query', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
-          const result = await commercial.listArchivedQuotes(engineContextFromJwt(request.id, jwt), parsed.data);
+          const { owners, hierarchyUnavailable } = await commercialScope(jwt, PERMISSIONS.QUOTES.READ);
+          const result = await commercial.listArchivedQuotes(engineContextFromJwt(request.id, jwt), parsed.data, owners);
+          if (hierarchyUnavailable) return reply.send({ success: true, data: visibleQuoteData(jwt, { ...result, hierarchyUnavailable }) });
           return reply.send({ success: true, data: visibleQuoteData(jwt, result) });
         }
       );
@@ -224,6 +230,7 @@ export async function registerQuotesRoutes(
         async (request, reply) => {
           const { id } = QuoteIdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE, 'quote');
           const quote = await commercial.restoreQuote(engineContextFromJwt(request.id, jwt), id);
           return reply.send({ success: true, data: visibleQuoteData(jwt, quote) });
         }
@@ -239,6 +246,8 @@ export async function registerQuotesRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          const owners = await orderOwners(jwt, PERMISSIONS.QUOTES.CREATE);
+          if (owners && !owners.includes(parsed.data.ownerId)) throw new ForbiddenError();
           const data = await commercial.createQuote(engineContextFromJwt(request.id, jwt), parsed.data);
           return reply.code(201).send({
             success: true,
@@ -254,6 +263,7 @@ export async function registerQuotesRoutes(
         async (request, reply) => {
           const { id } = QuoteIdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.READ, 'quote');
           const quote = await commercial.getQuote(engineContextFromJwt(request.id, jwt), id);
           return reply.send({ success: true, data: visibleQuoteData(jwt, quote) });
         }
@@ -270,6 +280,7 @@ export async function registerQuotesRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE, 'quote');
           const result = await commercial.updateQuote(engineContextFromJwt(request.id, jwt), id, parsed.data);
           if (result.requiresApproval) {
             return reply.code(202).send({
@@ -290,6 +301,7 @@ export async function registerQuotesRoutes(
         async (request, reply) => {
           const { id } = QuoteIdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.SEND, 'quote');
           const meta = transitionMeta(request);
           const quote = await commercial.sendQuote(engineContextFromJwt(request.id, jwt, meta.correlationId), id, meta);
           return reply.send({ success: true, data: visibleQuoteData(jwt, quote) });
@@ -303,6 +315,7 @@ export async function registerQuotesRoutes(
         async (request, reply) => {
           const { id } = QuoteIdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.APPROVE, 'quote');
           const quote = await commercial.approveQuoteLevel(engineContextFromJwt(request.id, jwt), id);
           return reply.send({ success: true, data: visibleQuoteData(jwt, quote) });
         }
@@ -315,6 +328,7 @@ export async function registerQuotesRoutes(
         async (request, reply) => {
           const { id } = QuoteIdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE, 'quote');
           const meta = transitionMeta(request);
           const quote = await commercial.acceptQuote(engineContextFromJwt(request.id, jwt, meta.correlationId), id, meta);
           return reply.send({ success: true, data: visibleQuoteData(jwt, quote) });
@@ -332,6 +346,7 @@ export async function registerQuotesRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE, 'quote');
           const meta = transitionMeta(request);
           const quote = await commercial.rejectQuote(engineContextFromJwt(request.id, jwt, meta.correlationId), id, parsed.data.reason, meta);
           return reply.send({ success: true, data: visibleQuoteData(jwt, quote) });
@@ -345,6 +360,7 @@ export async function registerQuotesRoutes(
         async (request, reply) => {
           const { id } = QuoteIdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.CREATE, 'quote');
           const quote = await commercial.duplicateQuote(engineContextFromJwt(request.id, jwt), id);
           return reply.code(201).send({ success: true, data: visibleQuoteData(jwt, quote) });
         }
@@ -361,6 +377,7 @@ export async function registerQuotesRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE, 'quote');
           const meta = transitionMeta(request);
           const quote = await commercial.voidQuote(engineContextFromJwt(request.id, jwt, meta.correlationId), id, parsed.data.reason, meta);
           return reply.send({ success: true, data: visibleQuoteData(jwt, quote) });
@@ -374,6 +391,7 @@ export async function registerQuotesRoutes(
         async (request, reply) => {
           const { id } = QuoteIdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.READ, 'quote');
           const rows = await versioning.listVersions(engineContextFromJwt(request.id, jwt), id);
           return reply.send({ success: true, data: visibleQuoteData(jwt, rows) });
         }
@@ -386,6 +404,7 @@ export async function registerQuotesRoutes(
           const { id } = QuoteIdParamSchema.parse(request.params);
           const body = SnapshotBodySchema.parse(request.body ?? {});
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE, 'quote');
           const revision = await versioning.snapshotVersion(engineContextFromJwt(request.id, jwt), id, body.reason ?? 'manual.snapshot');
           return reply.code(201).send({ success: true, data: visibleQuoteData(jwt, revision) });
         }
@@ -400,6 +419,7 @@ export async function registerQuotesRoutes(
           const { id, v } = VersionParamSchema.parse(request.params);
           const { against } = DiffQuerySchema.parse(request.query);
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.READ, 'quote');
           const diff = await versioning.diffVersions(engineContextFromJwt(request.id, jwt), id, v, against);
           return reply.send({ success: true, data: visibleQuoteData(jwt, diff) });
         }
@@ -411,6 +431,7 @@ export async function registerQuotesRoutes(
         async (request, reply) => {
           const { id, v } = VersionParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.READ, 'quote');
           const revision = await versioning.getVersion(engineContextFromJwt(request.id, jwt), id, v);
           return reply.send({ success: true, data: visibleQuoteData(jwt, revision) });
         }
@@ -424,6 +445,7 @@ export async function registerQuotesRoutes(
           const { id } = QuoteIdParamSchema.parse(request.params);
           const body = SubmitForApprovalBodySchema.parse(request.body ?? {});
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE, 'quote');
           const result = await versioning.submitForApprovalMatrix(engineContextFromJwt(request.id, jwt), id, body.quoteReference);
           const code = result.requiresApproval ? 202 : 200;
           return reply.code(code).send({
@@ -442,7 +464,9 @@ export async function registerQuotesRoutes(
           const { dealId } = DealParamsSchema.parse(request.params);
           const q = PaginationSchema.parse(request.query);
           const jwt = request.user as JwtPayload;
-          const result = await commercial.listDealQuotes(engineContextFromJwt(request.id, jwt), dealId, q);
+          const { owners, hierarchyUnavailable } = await commercialScope(jwt, PERMISSIONS.QUOTES.READ);
+          const result = await commercial.listDealQuotes(engineContextFromJwt(request.id, jwt), dealId, q, owners);
+          if (hierarchyUnavailable) return reply.send({ success: true, data: visibleQuoteData(jwt, { ...result, hierarchyUnavailable }) });
           return reply.send({ success: true, data: visibleQuoteData(jwt, result) });
         }
       );

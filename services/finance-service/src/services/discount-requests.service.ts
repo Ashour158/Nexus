@@ -114,12 +114,13 @@ export function createDiscountRequestsService(
 
     async listDiscountRequests(
       tenantId: string,
-      filters: DiscountRequestFilters,
+      filters: DiscountRequestFilters & { owners?: string[] },
       pagination: { page: number; limit: number; sortDir: 'asc' | 'desc' }
     ): Promise<PaginatedResult<DiscountRequest>> {
       const where: Prisma.DiscountRequestWhereInput = {
         tenantId,
         quoteId: filters.quoteId,
+        ...(filters.owners && { quote: { tenantId, ownerId: { in: filters.owners } } }),
         requestedById: filters.requestedById,
         status: filters.status,
       };

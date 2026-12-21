@@ -17,7 +17,7 @@ const BOOK_TTL = 86_400_000;
 export type Stage = { id: string; name: string };
 export type BookEntry = { id: string; pinned?: boolean; name: string; version?: string;
   stageId?: string; expectedCloseDate?: string | null; pipelineId?: string; stages?: Stage[] };
-export type BookKind = 'account' | 'deal' | 'contact';
+export type BookKind = 'account' | 'deal' | 'contact' | 'lead';
 const LEASE = 120_000;
 const MATCH = 'tenantId = ? AND userId = ?';
 const BY_ID = MATCH + ' AND id = ?';
@@ -135,11 +135,11 @@ export async function openQueue(
     const contacts = await book(scope, 'contact');
     const accounts = await book(scope, 'account');
     const deals = await book(scope, 'deal');
-    const books = { contact: contacts, account: accounts, deal: deals };
+    const books = { contact: contacts, account: accounts, deal: deals, lead: await book(scope, 'lead') };
     return { refreshed: data.expires - BOOK_TTL, visits: visits.filter(v => v.at >= now()).map(v => {
       const item = v.kind && books[v.kind].find(item => item.id === v.target);
       const changes = pending.filter(r => r.entity === v.kind && r.entityId === v.target);
-      const issue = !v.target ? 'No linked account, deal or contact' :
+      const issue = !v.target ? 'No linked account, deal, contact or lead' :
         !item ? 'Record unavailable or reassigned' : !item.version || item.name === 'Untitled' ? 'Missing name or version' :
         changes.some(c => c.status === 'conflict' || c.status === 'failed') ? 'Review sync queue' : '';
       return { ...v, item, issue, changes: changes.length };

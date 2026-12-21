@@ -30,6 +30,7 @@ export interface LeadListFilters {
   page?: number;
   limit?: number;
   search?: string;
+  sla?: boolean;
   queue?: 'unassigned' | 'overdue';
   status?: LeadStatusLiteral;
   ownerId?: string;
@@ -53,10 +54,13 @@ export type DeskLead = Lead & {
   firstTouchDueAt?: string;
   firstTouchComplete?: boolean;
   firstTouchAt?: string | null;
+  responseRecorded?: boolean | null;
+  firstResponseAt?: string | null;
   firstTouchLate?: boolean | null;
 };
 type LeadListResponse = PaginatedResult<DeskLead> & {
-  summary?: { deadlineConfigured: boolean; counts: Record<string, number>; averageScore: number | null };
+  summary?: { sla?: { onTime: number; late: number; overdue: number; unknown: number; noDeadline: number;
+    pending: number; closedUntouched: number; contacted: number; responded: number | null }; deadlineConfigured: boolean; counts: Record<string, number>; averageScore: number | null };
 };
 
 /**
@@ -89,6 +93,7 @@ export function useLeads(filters: LeadListFilters = {}) {
     limit: filters.limit ?? 25,
     search: filters.search?.trim() || undefined,
     status: filters.status,
+    sla: filters.sla ? 'true' : undefined,
     queue: filters.queue,
     ownerId: filters.ownerId,
     source: filters.source,

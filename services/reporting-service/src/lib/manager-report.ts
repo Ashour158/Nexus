@@ -1,3 +1,4 @@
+import { salesCalendar } from '@nexus/service-utils';
 import { z } from 'zod';
 
 const amount = z.number().finite().nullable();
@@ -14,30 +15,30 @@ const summary = z.object({
   degradedReasons: z.array(z.string()), reps: z.array(row), unassigned: z.array(row),
 });
 
-// Compare closed revenue with the share of weekdays elapsed, including the
-// current UTC business day. Frozen reports use their own source cutoff.
-export function workingDays(period: string, asOf: string) {
+// Compare the period's working dates to the local date of the source cutoff.
+export function workingDays(period: string, asOf: string, tenantId = '') {
+  const calendar = salesCalendar(tenantId);
   const [year, unit] = period.split('-');
   const month = !unit ? 0 : unit.startsWith('Q') ? (Number(unit.slice(1)) - 1) * 3 : Number(unit) - 1;
   const months = !unit ? 12 : unit.startsWith('Q') ? 3 : 1;
   const start = Date.UTC(Number(year), month, 1);
   const end = Date.UTC(Number(year), month + months, 1);
-  const cutoff = Date.parse(asOf);
+  const cutoff = calendar.localDate(Date.parse(asOf));
   let elapsed = 0;
   let total = 0;
   for (let date = start; date < end; date += 86_400_000) {
-    const day = new Date(date).getUTCDay();
-    if (day === 0 || day === 6) continue;
+    if (!calendar.works(date)) continue;
     total++;
     if (date <= cutoff) elapsed++;
   }
   return { start: new Date(start).toISOString(), end: new Date(end - 1).toISOString(),
-    elapsed, total, expected: Math.round(elapsed / total * 10000) / 100 };
+    timeZone: calendar.timeZone, workingDays: calendar.workingDays,
+    elapsed, total, expected: total ? Math.round(elapsed / total * 10000) / 100 : 0 };
 }
 
-export function managerReport(input: unknown) {
+export function managerReport(input: unknown, tenantId = '') {
   const { reps, unassigned, ...meta } = summary.parse(input);
-  const pace = workingDays(meta.period, meta.asOf ?? meta.readAt);
+  const pace = workingDays(meta.period, meta.asOf ?? meta.readAt, tenantId);
   const seen = new Set<string>();
   const forecast = reps.map(rep => {
     if (!rep.repId || seen.has(rep.repId)) throw new Error('Expected one row per owner');
@@ -97,5 +98,5 @@ export async function readManagerReport(tenantId: string, authorization: string,
   if (!result.ok) throw Object.assign(new Error('Team report unavailable'), { status: result.status });
   const body = await result.json() as { success?: boolean; data?: { period: string } };
   if (!body.success || body.data?.period !== period) throw new Error('Unexpected forecast period');
-  return managerReport(body.data);
+  return managerReport(body.data, tenantId);
 }

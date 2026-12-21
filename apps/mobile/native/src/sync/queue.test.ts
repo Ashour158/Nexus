@@ -236,7 +236,7 @@ describe('CRM reconciliation', () => {
       const path = new URL(url).pathname.replace('/api/v1', '');
       if (init.method === 'GET' && url.includes('?')) return ok({ data: path === '/' + match + 's'
         ? [{ ...prospect, id: 'existing', tenantId: scope.tenantId, updatedAt: 'v1' }] : [] });
-      if (init.method === 'GET') return ok({ id: match === 'none' ? 'created' : 'existing', updatedAt: 'v1' });
+      if (init.method === 'GET') return ok({ id: match === 'none' ? 'created' : 'existing', ownerId: scope.userId, updatedAt: 'v1' });
       posts.push(path);
       if (path === '/activities') {
         const link = match === 'contact' ? 'contactId' : 'leadId';
@@ -278,6 +278,27 @@ describe('assigned books and offline deal changes', () => {
   const edit: Capture = { ...note, kind: 'deal-edit', stageId: 'review', expectedCloseDate: '2027-01-31',
     baseUpdatedAt: '2026-12-01T00:00:00Z' };
   const original = { id: edit.entityId, status: 'OPEN', updatedAt: edit.baseUpdatedAt, version: 4 };
+
+  it.each(['seller', 'other'])('retains lead-only visits through restart and repeated sync with owner %s', async ownerId => {
+    const { queue, reopen } = await setup();
+    const version = new Date(0).toISOString();
+    await queue.rememberVisits(scope, [{ id: 'm', title: 'Intro', at: 100000, kind: 'lead', target: 'l1' }]);
+    await queue.remember(scope, [{ id: 'l1', name: 'Amina', version }], 'lead');
+    await queue.enqueue(scope, { ...note, entity: 'lead', entityId: 'l1', baseUpdatedAt: version });
+    const next = await reopen();
+    expect((await next.readiness(scope))?.visits[0]).toMatchObject({ issue: '', changes: 1, item: { name: 'Amina' } });
+    const posts: string[] = [];
+    const send = transport((url, init) => {
+      if (init.method === 'GET') return ok({ id: 'l1', ownerId, updatedAt: version });
+      posts.push(new URL(url).pathname);
+      expect(JSON.parse(String(init.body))).toMatchObject({ leadId: 'l1' });
+      return ok({ id: 'note1' });
+    });
+    await next.sync(scope, send);
+    await next.sync(scope, send);
+    expect(posts).toEqual(ownerId === scope.userId ? ['/api/v1/notes'] : []);
+    expect((await next.listQueue(scope))[0]).toMatchObject({ status: ownerId === scope.userId ? 'synced' : 'conflict' });
+  });
 
   it('rechecks visit readiness after reassignment and expiry without discarding an unsynced note', async () => {
     const { queue, reopen, advance } = await setup();

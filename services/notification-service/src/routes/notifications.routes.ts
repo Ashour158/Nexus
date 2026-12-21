@@ -9,9 +9,12 @@ import {
 import type { NotificationPrisma } from '../prisma.js';
 import { createNotificationsService } from '../services/notifications.service.js';
 
+import { callbackDelivery } from '../services/reminder-schedule.js';
+
 const IdParamSchema = z.object({ id: z.string().cuid() });
 
 const ListQuerySchema = z.object({
+  callbacks: z.enum(['true','false']).optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   isRead: z
@@ -47,14 +50,17 @@ export async function registerNotificationsRoutes(
             throw new ValidationError('Invalid query', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
-          const { page, limit, ...filters } = parsed.data;
+          const { page, limit, callbacks, ...filters } = parsed.data;
           const result = await svc.listNotifications(
             jwt.tenantId,
             jwt.sub,
             filters,
             { page, limit }
           );
-          return reply.send({ success: true, data: result });
+          const data = callbacks === 'true'
+            ? { ...result, callbacks: await callbackDelivery(prisma, jwt.tenantId, jwt.sub, new Date()) }
+            : result;
+          return reply.send({ success: true, data });
         }
       );
 

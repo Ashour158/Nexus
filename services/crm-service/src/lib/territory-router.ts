@@ -146,12 +146,13 @@ export async function assignLeadToTerritory(
           data: { totalLeads: { increment: 1 }, activeLeads: { increment: 1 } },
         });
         if (reserved.count !== 1) return null;
+        const deadline = lead.firstTouchDueAt ?? firstTouchDueAt(lead.createdAt, tenantId);
         const updated = await tx.lead.update({
           where: { id: lead.id, tenantId, updatedAt: lead.updatedAt, assignedTo: null, deletedAt: null, convertedAt: null, status: { notIn: ['CONVERTED','UNQUALIFIED'] } },
-          data: { ownerId: rep.userId, territoryId: territory.id, assignedTo: rep.id, needsAssignment: false, assignmentReason: reason, firstTouchDueAt: firstTouchDueAt(lead.createdAt) },
+          data: { ownerId: rep.userId, territoryId: territory.id, assignedTo: rep.id, needsAssignment: false, assignmentReason: reason, firstTouchDueAt: deadline },
           select: { updatedAt: true },
         });
-        const dueAt = firstTouchDueAt(lead.createdAt)?.toISOString() ?? null;
+        const dueAt = deadline?.toISOString() ?? null;
         await tx.leadRoutingEvent.create({
           data: {
             tenantId, leadId: lead.id, territoryId: territory.id, salesRepId: rep.id,

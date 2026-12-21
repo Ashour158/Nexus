@@ -7,12 +7,12 @@ Use synthetic workspaces and a test payroll reference. Keep outbound delivery di
 - Apply the Auth, CRM and Incentive migrations before starting the updated services. Sign in again to refresh grants. Keep the application database role subject to tenant policies.
 - Set `CRM_FIRST_TOUCH_MINUTES` to the approved response window. Review existing assignments, deadline configuration and routing capacity before handing the queue to the team.
 - Enable in-app task reminders for pilot sellers and confirm one arrives. Do not rely on external callback channels. Treat first touch as completed outreach, not proof of a reply. Calls, emails, meetings, demos, follow-ups, proposals and negotiations qualify. The earliest completion is on time through the deadline. Missing completion timestamps leave timing unknown.
-- Use synthetic quotes. Verify whether the sales desk should share quotes before introducing real buyer data. Check a known direct report with a manager login to detect an unavailable reporting hierarchy.
+- Use synthetic quotes. Use two sellers to check each other's quote details, exports, sending, discounts, approval and conversion. Verify scoped sellers cannot access a peer's quote. Check a known direct report with a manager login to detect an unavailable reporting hierarchy.
 - Give individual sellers `commission:dispute` to read and challenge only their own statements. The Auth migration updates existing built-in sales reps with the expected own-lead grant. Review custom grants separately.
 - Assign `commission:approve` and `commission:pay` to separate staff. Existing finance roles need an explicit payment-confirmation grant. New finance roles include both capabilities, but the service still requires three distinct people on each award. Recording a payroll reference does not transfer money. Historical approvals with no independent reviewer need reapproval. Existing paid statements retain their original evidence.
 - Check tenant reminder policies, enabled channels, quiet hours and delivery workers. Callbacks use the chosen customer time zone and save the absolute due time. The scanner checks for a due callback within 15 minutes after its scheduled time. Respect delivery preferences during tests.
 - For automated cadence email, the internal communications service returns receipt states by execution ID. A trusted adapter can post a delivery or bounce with execution ID and reference to `/api/v1/internal/outbox/cadence-outcome`. Keep this interface inside the authenticated service network. Provider integration and live receipts need separate validation.
-- Use UTC reporting periods. Pace uses Monday through Friday. Forecast coverage includes individual contributors in the organization chart and owners with sales, quota or submission data. Review non-selling staff before locking a period.
+- Use UTC reporting periods. Pace uses Monday through Friday in UTC unless a [sales calendar](SALES_CALENDARS.md) is configured. Forecast coverage includes individual contributors in the organization chart and owners with sales, quota or submission data. Review non-selling staff before locking a period.
 
 ## Acceptance checklist
 
@@ -35,7 +35,12 @@ Use synthetic workspaces and a test payroll reference. Keep outbound delivery di
 
 ## Pilot access and recovery checks
 
-Use synthetic records for the first rehearsal. Assign a renewals owner with `contracts:read` and a reporting owner. Check the seller roster against the organization chart before comparing coverage. Document any difference between regional working days and the Monday–Friday pace calculation.
+Use synthetic records for the first rehearsal. Assign a renewals owner with `contracts:read` and a reporting owner. Check the seller roster against the organization chart before comparing coverage. Confirm the calendar against local closures and check the first-touch SLA on a late call, voicemail and logged reply.
+
+- Use Transfer renewal on an active contract. This moves contract ownership too. Verify that a disabled member, a member without contract access and a stale version cannot take ownership. Reload as the new owner and check Assigned to me.
+- Compare cadence totals on a run above 5,000 records. Repeated executions count separately in email outcomes and only once per enrollment in step reach.
+- Disable the reporting hierarchy in an isolated test and confirm a manager gets an incomplete-results warning. Restore access and retry.
+- Review the callback panel under Notifications. It shows up to 20 recent due callbacks from the last week, with unsent alerts first. Verify the in-app alert before marking the callback complete.
 
 - Give two sellers different orders in the same workspace. Check lists, direct links, order edits, payment schedules, deliveries and invoice creation. Each seller should see only their own orders. A manager with team scope should see only their team, falling back to their own orders when the reporting hierarchy is unavailable.
 - Confirm a seller with `quotes:update` alone cannot cancel an order or its remaining quantities. A desk reviewer needs both `quotes:update` and `quotes:approve` within their scope. Confirm that the cancellation reason is saved.

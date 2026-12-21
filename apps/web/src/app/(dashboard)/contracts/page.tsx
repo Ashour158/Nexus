@@ -37,6 +37,7 @@ import { ExportButton } from '@/components/export/ExportButton';
 
 interface Contract extends RenewalContract {
   ownerId: string;
+  version: number;
   status: 'DRAFT' | 'PENDING_SIGNATURE' | 'ACTIVE' | 'EXPIRED' | 'TERMINATED' | 'RENEWED';
   totalValue: string;
   currency: string;
@@ -118,6 +119,21 @@ function ContractsRegister(): JSX.Element {
     startDate: '',
     endDate: '',
   });
+  const [mine, setMine] = useState(false);
+  const canAssign = useAuthStore(s => s.hasPermission('contracts:update'));
+  const [handoff, setHandoff] = useState<{ id: string; version: number; to: string } | null>(null);
+  const transfer = useMutation({
+    mutationFn: (change: { id: string; version: number; to: string }) =>
+      apiClients.finance.patch('/contracts/' + encodeURIComponent(change.id), {
+        ownerId: change.to, expectedVersion: change.version,
+      }),
+    onSuccess: async () => {
+      setHandoff(null);
+      await qc.invalidateQueries({ queryKey: ['contracts'] });
+      toast({ variant: 'success', title: 'Contract and renewal owner updated' });
+    },
+    onError: () => { void qc.invalidateQueries({ queryKey: ['contracts'] }); },
+  });
   const ownerId = form.ownerId ?? userId ?? '';
   const query = useQuery({
     queryKey: ['contracts', tenantId, userId, contractId, status],
@@ -179,7 +195,8 @@ function ContractsRegister(): JSX.Element {
     const timer = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, []);
-  const agenda = useMemo(() => renewalAgenda(query.data ?? [], now), [query.data, now]);
+  const agenda = useMemo(() => renewalAgenda((query.data ?? []).filter(row =>
+    !mine || row.ownerId === userId), now), [query.data, now, mine, userId]);
   const contracts = status === 'DUE' ? agenda.due : agenda.ordered;
   const names = useContractNames(contracts);
   const activeContracts = contracts.filter((c) => c.status === 'ACTIVE');
@@ -231,6 +248,9 @@ function ContractsRegister(): JSX.Element {
             (value) => ({ value: value as typeof status, label: value === 'DUE' ? 'Renewal action due' : value })
           )}
         />}
+        {!contractId && <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={mine} onChange={e => setMine(e.target.checked)} />Assigned to me
+        </label>}
       </CRMToolbar>
 
       <CRMTableShell>
@@ -258,7 +278,21 @@ function ContractsRegister(): JSX.Element {
                 <tr key={contract.id}>
                   <td className="px-3 py-2 font-medium">{contract.name}</td>
                   <td>{names.account(contract.accountId)}</td>
-                  <td>{names.owner(contract.ownerId)}</td>
+                  <td>{names.owner(contract.ownerId)}
+                    {canAssign && contract.status === 'ACTIVE' && (handoff?.id === contract.id ?
+                      <div className="my-2 min-w-52 space-y-2">
+                        <p className="text-xs">Transfer this contract and its renewal to an active member with contract access.</p>
+                        <RecordPicker field="ownerId" value={handoff.to} onChange={to => setHandoff({ ...handoff, to })} />
+                        {transfer.isError && <p role="alert">Handoff failed. Check access and reopen the latest contract.</p>}
+                        <Button disabled={!handoff.to || handoff.to === contract.ownerId || transfer.isPending}
+                          onClick={() => transfer.mutate(handoff)}>Confirm transfer</Button>
+                        <Button variant="secondary" disabled={transfer.isPending} onClick={() => setHandoff(null)}>Cancel</Button>
+                      </div> :
+                      <button className="block text-xs text-primary underline" disabled={transfer.isPending}
+                        onClick={() => { transfer.reset(); setHandoff({ id: contract.id, version: contract.version, to: '' }); }}>
+                        Transfer renewal
+                      </button>)}
+                  </td>
                   <td><CRMStatusBadge tone={statusTones[contract.status]}>{contract.status}</CRMStatusBadge></td>
                   <td>{formatCurrency(contract.totalValue, contract.currency)}</td>
                   <td>{contract.startDate ? formatDate(contract.startDate) : '—'}</td>

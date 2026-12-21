@@ -108,50 +108,79 @@ export function createCadencesService(prisma: CadencePrisma) {
     async getAnalytics(tenantId: string, cadenceId: string) {
       const template = await prisma.cadenceTemplate.findFirst({ where: { tenantId, id: cadenceId }, select: { id: true } });
       if (!template) return null;
-      const [enrollments, steps, executions] = await Promise.all([
-        prisma.cadenceEnrollment.findMany({ where: { tenantId, cadenceId }, take: 5001 }),
-        prisma.cadenceStep.findMany({ where: { cadenceId }, orderBy: { position: 'asc' } }),
-        prisma.stepExecution.findMany({
-          where: { enrollment: { tenantId, cadenceId } },
-          take: 5001,
-        }),
-      ]);
-      if (enrollments.length > 5000 || executions.length > 5000) throw new Error('Cadence exceeds the live analytics limit');
-      const receipts = await readReceipts(tenantId, executions);
-      const totalEnrollments = enrollments.length;
-      const perStep = steps.map((s) => {
-        const stepExec = executions.filter((e) => e.stepPosition === s.position);
-        const reached = new Set(stepExec.map(e => e.enrollmentId)).size;
-        const exited = enrollments.filter(
-          (e) => e.status === 'EXITED' && e.currentStep === s.position
-        ).length;
-        const outcomes = emailOutcomes(stepExec, receipts);
-        // Per-variant outcome counts so an A/B step can be analyzed. Derived
-        // from the StepExecution.variant column already recorded by the worker.
-        const variantStats = (variant: 'A' | 'B') => {
-          const rows = stepExec.filter((e) => e.variant === variant);
-          return {
-            reached: rows.length,
-            executed: rows.filter((e) => e.status === 'EXECUTED').length,
-            skipped: rows.filter((e) => e.status === 'SKIPPED').length,
-            failed: rows.filter((e) => e.status === 'FAILED').length,
-          };
-        };
-        const hasVariantB = s.variantB !== null && s.variantB !== undefined;
+      const steps = await prisma.cadenceStep.findMany({ where: { cadenceId }, orderBy: { position: 'asc' } });
+      const variant = () => ({ reached: 0, executed: 0, skipped: 0, failed: 0 });
+      const empty = () => emailOutcomes([], new Map());
+      const email = empty();
+      const stats = new Map(steps.map(step => [step.position, {
+        reached: 0, exited: 0, outcomes: empty(), A: variant(), B: variant(),
+      }]));
+      let totalEnrollments = 0;
+      let after = '';
+      // Keep retries for the same enrollment together, including across execution
+      // pages. Never hold a database transaction open during receipt lookups.
+      for (;;) {
+        const batch = await prisma.cadenceEnrollment.findMany({
+          where: { tenantId, cadenceId, id: { gt: after } },
+          select: { id: true, status: true, currentStep: true },
+          orderBy: { id: 'asc' }, take: 250,
+        });
+        if (!batch.length) break;
+        totalEnrollments += batch.length;
+        after = batch[batch.length - 1].id;
+        for (const item of batch) {
+          const stat = stats.get(item.currentStep);
+          if (stat && item.status === 'EXITED') stat.exited++;
+        }
+        const seen = new Map<number, Set<string>>();
+        let cursor = '';
+        for (;;) {
+          const rows = await prisma.stepExecution.findMany({
+            where: { enrollmentId: { in: batch.map(e => e.id) }, id: { gt: cursor } },
+            select: { id: true, enrollmentId: true, stepPosition: true, stepType: true,
+              variant: true, status: true, result: true },
+            orderBy: { id: 'asc' }, take: 1000,
+          });
+          if (!rows.length) break;
+          cursor = rows[rows.length - 1].id;
+          const receipts = await readReceipts(tenantId, rows);
+          for (const row of rows) {
+            const stat = stats.get(row.stepPosition);
+            if (row.stepType === 'EMAIL') {
+              const outcome = emailOutcomes([row], receipts);
+              for (const key of Object.keys(outcome) as Array<keyof typeof outcome>) {
+                email[key] += outcome[key];
+                if (stat) stat.outcomes[key] += outcome[key];
+              }
+            }
+            if (!stat) continue;
+            const reached = seen.get(row.stepPosition) ?? new Set<string>();
+            reached.add(row.enrollmentId);
+            seen.set(row.stepPosition, reached);
+            if (row.variant !== 'A' && row.variant !== 'B') continue;
+            const v = stat[row.variant];
+            v.reached++;
+            if (row.status === 'EXECUTED') v.executed++;
+            if (row.status === 'SKIPPED') v.skipped++;
+            if (row.status === 'FAILED') v.failed++;
+          }
+          if (rows.length < 1000) break;
+        }
+        for (const [position, ids] of seen) stats.get(position)!.reached += ids.size;
+        if (batch.length < 250) break;
+      }
+      const perStep = steps.map(step => {
+        const { reached, exited, outcomes, A, B } = stats.get(step.position)!;
         return {
-          position: s.position,
-          type: s.type,
-          reached,
+          position: step.position, type: step.type, reached,
           completionRate: totalEnrollments ? reached / totalEnrollments : 0,
           exitRate: totalEnrollments ? exited / totalEnrollments : 0,
           emailExecutions: outcomes.accepted + outcomes.delivered + outcomes.bounced,
           outcomes,
-          abTest: hasVariantB
-            ? { enabled: true, variantA: variantStats('A'), variantB: variantStats('B') }
-            : { enabled: false },
+          abTest: step.variantB != null ? { enabled: true, variantA: A, variantB: B } : { enabled: false },
         };
       });
-      return { totalEnrollments, perStep, email: emailOutcomes(executions, receipts) };
+      return { totalEnrollments, perStep, email };
     },
   };
 }

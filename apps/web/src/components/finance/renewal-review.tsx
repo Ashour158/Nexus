@@ -83,12 +83,12 @@ function RenewalContext({ contract }: { contract: RenewalContract }) {
     <p>Last account or renewal contact · {last.isError ? 'Unavailable' : last.data ?? 'Checking…'}</p>
     <p>Next renewal task · {next.isError ? 'Unavailable' : next.isLoading ? 'Checking…' : next.data ?
       next.data.subject + ' · ' + (next.data.dueDate ? formatDateTime(next.data.dueDate) : 'No due date') : 'None scheduled'}</p>
-    <p>Renewal quote · {!dealId ? 'Link a renewal deal first' : quotes.isError ? 'Unavailable' : quotes.isLoading ? 'Checking…' :
+    <p>Renewal quote · {!dealId ? 'Link a renewal deal first' : quotes.data?.hierarchyUnavailable ? 'Team lookup failed. Quote history incomplete.' : quotes.isError ? 'Unavailable' : quotes.isLoading ? 'Checking…' :
       offer ? <Link className="text-primary underline" href={'/quotes/' + offer.id}>{offer.quoteNumber} · {offer.status}</Link> : 'No current offer'}</p>
-    {(last.isError || next.isError || quotes.isError) && <button className="underline" onClick={() => {
+    {(last.isError || next.isError || quotes.isError || quotes.data?.hierarchyUnavailable) && <button className="underline" onClick={() => {
       if (last.isError) void last.refetch();
       if (next.isError) void next.refetch();
-      if (quotes.isError) void quotes.refetch();
+      if (quotes.isError || quotes.data?.hierarchyUnavailable) void quotes.refetch();
     }}>Retry missing details</button>}
   </div>;
 }

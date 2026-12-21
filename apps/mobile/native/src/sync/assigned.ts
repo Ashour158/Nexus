@@ -49,13 +49,14 @@ export async function loadAssigned(api: ApiClient, scope: Scope, kind: BookKind,
   }
   const rank = new Map(priority.map((id, i) => [id, i]));
   const assigned = all.filter(row => !row.deletedAt && row.ownerId === scope.userId &&
-    (!row.tenantId || row.tenantId === scope.tenantId) && (kind !== 'deal' || row.status === 'OPEN'))
+    (!row.tenantId || row.tenantId === scope.tenantId) && (kind !== 'deal' || row.status === 'OPEN') &&
+    (kind !== 'lead' || !['CONVERTED', 'UNQUALIFIED'].includes(row.status ?? '')))
     .sort((a,b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity))
     .slice(0, 500);
   if (new Set(assigned.map(r => r.id)).size !== assigned.length) throw new Error('Assignments changed during refresh');
   return assigned.map(row => ({
       id: row.id, version: row.updatedAt,
-      name: (kind === 'contact' ? [row.firstName, row.lastName].filter(Boolean).join(' ') : row.name) || 'Untitled',
+      name: (kind === 'contact' || kind === 'lead' ? [row.firstName, row.lastName].filter(Boolean).join(' ') : row.name) || 'Untitled',
       ...(kind === 'deal' && { pipelineId: row.pipelineId, stageId: row.stageId,
         expectedCloseDate: row.expectedCloseDate, stages: stages.get(row.pipelineId ?? '') }),
     }));

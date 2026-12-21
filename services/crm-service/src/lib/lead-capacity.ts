@@ -2,12 +2,18 @@ import type { Prisma, SalesRep } from '../../../../node_modules/.prisma/crm-clie
 
 import type { CrmPrisma } from '../prisma.js';
 
+import { salesCalendar } from '@nexus/service-utils';
+
 type CapacityTx = Pick<CrmPrisma,'salesRep' | 'lead'>;
 
-export function firstTouchDueAt(start: Date): Date | null {
+export function firstTouchMinutes(): number | null {
   const minutes = Number(process.env.CRM_FIRST_TOUCH_MINUTES);
-  return Number.isInteger(minutes) && minutes > 0 && minutes <= 525600
-    ? new Date(start.getTime() + minutes * 60000) : null;
+  return Number.isInteger(minutes) && minutes > 0 && minutes <= 525600 ? minutes : null;
+}
+
+export function firstTouchDueAt(start: Date, tenantId: string): Date | null {
+  const minutes = firstTouchMinutes();
+  return minutes ? salesCalendar(tenantId).deadline(start, minutes) : null;
 }
 
 const active = {

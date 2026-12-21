@@ -96,6 +96,8 @@ const base = await listen(server);
 const app = next({ dev: false, hostname: host, port: server.address().port });
 let browser;
 const failures = [];
+let pilotCase = '';
+let contractOwner = 'user';
 const counters = {};
 const sent = key => counters[key] = (counters[key] || 0) + 1;
 const today = new Date().toISOString();
@@ -121,6 +123,31 @@ try {
     if (p === '/api/auth/session/refresh') return ok({});
     if (url.origin === base && !p.startsWith('/api/') && !p.startsWith('/bff/')) return route.continue();
     if (url.origin === base && p === '/api/portal/c0000000000000000000valid') return route.continue();
+    if (pilotCase && p.endsWith('/users')) return ok(paged([
+      { id: 'user', firstName: 'Salma', lastName: 'Ali', isActive: true },
+      { id: 'new-owner', firstName: 'Hana', lastName: 'Mina', isActive: true },
+    ]));
+    if (pilotCase === 'handoff' && p.endsWith('/contracts')) return ok(paged([{
+      id: 'c1', version: 4, name: 'Service renewal', status: 'ACTIVE', ownerId: contractOwner,
+      currency: 'EGP', totalValue: 5000, endDate: today, renewalNoticeDays: 30,
+    }]));
+    if (pilotCase === 'handoff' && p.endsWith('/contracts/c1') && method === 'PATCH') {
+      const body = req.postDataJSON();
+      if (body.expectedVersion !== 4 || body.ownerId !== 'new-owner') return reject();
+      contractOwner = body.ownerId;
+      return ok({ id: 'c1', ownerId: contractOwner });
+    }
+    if (pilotCase === 'team' && /\/(quotes|orders)$/.test(p))
+      return ok({ ...paged([]), hierarchyUnavailable: sent(p) === 1 });
+    if (pilotCase === 'callback' && p.endsWith('/notifications') && url.searchParams.get('callbacks'))
+      return ok({ ...paged([]), callbacks: { more: false, items: [
+        { id: 'callback-1', title: 'Call Hana', dueAt: today, status: 'missed', sentAt: null },
+      ] } });
+    if (pilotCase === 'sla' && p.endsWith('/leads')) return ok({ ...paged([]),
+      summary: { counts: {}, deadlineConfigured: true, sla: url.searchParams.has('sla') ? {
+        onTime: 3, late: 1, overdue: 1, pending: 0, unknown: 0, noDeadline: 0, closedUntouched: 0,
+        contacted: 4, responded: 1,
+      } : undefined } });
     if (p.endsWith('/whatsapp/window')) return ok({ state: 'SessionOpen24h' });
     if (p.endsWith('/whatsapp/send')) {
       assert.equal(route.request().postDataJSON().text, 'Please confirm');
@@ -275,6 +302,44 @@ try {
       permissions: ['*'], roles: ['SUPER_ADMIN'],
     }, version: 0 }));
   });
+  await check('pilot-team-retry', async () => {
+    pilotCase = 'team';
+    for (const path of ['/quotes', '/orders']) {
+      await go(path);
+      await see('The team hierarchy is unavailable');
+      await click('Retry team lookup');
+      await page.getByText('The team hierarchy is unavailable').waitFor({ state: 'hidden' });
+    }
+  });
+  await check('pilot-callback-inbox', async () => {
+    pilotCase = 'callback';
+    await go('/notifications');
+    await see('Call Hana');
+    await see('Alert missed');
+  });
+  await check('pilot-sla', async () => {
+    pilotCase = 'sla';
+    await go('/leads');
+    await click('Show first-touch SLA');
+    await see('60% on time');
+    await see('4 with outreach');
+  });
+  await check('pilot-renewal-transfer', async () => {
+    pilotCase = 'handoff';
+    await go('/contracts');
+    await click('Transfer renewal');
+    const row = page.getByRole('row').filter({ hasText: 'Service renewal' });
+    await row.getByPlaceholder('Search owner…').click();
+    await page.getByRole('option', { name: /Hana Mina/ }).click();
+    await click('Confirm transfer');
+    await row.getByText('Hana Mina', { exact: true }).waitFor();
+    await page.reload();
+    await row.getByText('Hana Mina', { exact: true }).waitFor();
+    await page.getByLabel('Assigned to me').check();
+    await row.waitFor({ state: 'hidden' });
+    assert.equal(contractOwner, 'new-owner');
+  });
+  pilotCase = '';
   await check('email-retry', async () => {
     await go('/inbox');
     await click('Compose');

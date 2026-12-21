@@ -1,6 +1,6 @@
 import Fastify from 'fastify';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ROLE_PERMISSIONS } from '@nexus/service-utils';
+import { salesCalendar, ROLE_PERMISSIONS } from '@nexus/service-utils';
 import { registerReportsRoutes } from '../routes/reports.routes.js';
 import { readManagerReport, managerReport } from '../lib/manager-report.js';
 
@@ -68,6 +68,21 @@ it('reports delayed projections, frozen cutoffs and excluded FX separately for a
   expect(missing.attainmentBasis).toMatchObject({coverage:'unavailable',excludedFx:1,included:0});
   expect(missing.excludedFx).toBe(3);
   expect(missing.attainment).toBeNull();
+});
+
+it('uses tenant-local dates for pace, skips holidays and preserves working minutes across weekends', () => {
+  vi.stubEnv('CRM_SALES_CALENDARS', JSON.stringify({
+    gulf: { timeZone: 'Asia/Riyadh', workingDays: [0,1,2,3,4], openHour: 9, closeHour: 17, holidays: ['2027-03-07'] },
+    east: { timeZone: 'America/New_York', workingDays: [1,2,3,4,5], openHour: 9, closeHour: 17 },
+  }));
+  const cutoff = '2027-02-28T22:30:00Z';
+  const period = { ...ledger, period: '2027-03', asOf: cutoff, readAt: cutoff };
+  expect(managerReport(period, 'gulf').pace).toMatchObject({ elapsed: 1, total: 22, timeZone: 'Asia/Riyadh' });
+  expect(managerReport(period, 'unconfigured').pace.elapsed).toBe(0);
+  const start = new Date('2027-03-04T13:45:00Z');
+  expect(salesCalendar('gulf').deadline(start, 30)).toEqual(new Date('2027-03-08T06:15:00Z'));
+  expect(salesCalendar('unconfigured').deadline(start, 30)).toEqual(new Date('2027-03-04T14:15:00Z'));
+  expect(salesCalendar('east').deadline(new Date('2027-03-12T21:45:00Z'), 30)).toEqual(new Date('2027-03-15T13:15:00Z'));
 });
 
 it('compares the same target to elapsed weekdays and disambiguates the coached owner', () => {

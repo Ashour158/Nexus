@@ -1,0 +1,50 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
+import type { createAttributionService } from '../services/attribution.service.js';
+
+const Id = z.object({ id: z.string().min(1) });
+const RecordBody = z.object({
+  dealId: z.string().min(1),
+  contactId: z.string().optional(),
+  amount: z.union([z.number(), z.string()]),
+  currency: z.string().min(1).optional(),
+  model: z.string().optional(),
+  source: z.string().optional(),
+});
+const PageQuery = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+});
+
+const tenantOf = (request: unknown) => (request as { user: { tenantId: string } }).user.tenantId;
+
+export async function registerAttributionRoutes(
+  app: FastifyInstance,
+  attribution: ReturnType<typeof createAttributionService>
+) {
+  app.post('/api/v1/campaigns/:id/attribution', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.UPDATE) }, async (request, reply) => {
+    const { id } = Id.parse(request.params);
+    const body = RecordBody.parse(request.body);
+    const data = await attribution.record(tenantOf(request), { campaignId: id, ...body });
+    return reply.code(201).send({ success: true, data });
+  });
+
+  app.get('/api/v1/campaigns/:id/attribution', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.READ) }, async (request, reply) => {
+    const { id } = Id.parse(request.params);
+    const q = PageQuery.parse(request.query);
+    const data = await attribution.list(tenantOf(request), id, q.page, q.limit);
+    return reply.send({ success: true, data: data.items, pagination: data.pagination });
+  });
+
+  app.get('/api/v1/campaigns/:id/attribution/summary', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.READ) }, async (request, reply) => {
+    const { id } = Id.parse(request.params);
+    const data = await attribution.summary(tenantOf(request), id);
+    return reply.send({ success: true, data });
+  });
+
+  app.get('/api/v1/attribution/summary', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.READ) }, async (request, reply) => {
+    const data = await attribution.summaryAll(tenantOf(request));
+    return reply.send({ success: true, data });
+  });
+}

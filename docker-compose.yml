@@ -1420,6 +1420,9 @@ services:
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
       PORT: '3025'
+      CRM_SERVICE_URL: http://crm-service:3001
+      METADATA_SERVICE_URL: http://metadata-service:3004
+      WORKFLOW_SERVICE_URL: http://workflow-service:3007
       NEXUS_SCHEDULED_CAMPAIGNS: ${NEXUS_SCHEDULED_CAMPAIGNS:-false}
       CAMPAIGN_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_campaign
       TICKET_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_ticket

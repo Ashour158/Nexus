@@ -1,4 +1,4 @@
-import { cacheAssigned, clearAssignments } from './src/sync';
+import { cacheAssigned, clearAssignments, visitReadiness } from './src/sync';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -74,7 +74,7 @@ function SignIn({ onLogin, initial }: { onLogin: (value: Session) => void; initi
   </KeyboardAvoidingView>;
 }
 
-const tabs = ['Records', 'Approvals', 'Queue'] as const;
+const tabs = ['Records', 'Visits', 'Approvals', 'Queue'] as const;
 type Tab = typeof tabs[number];
 function Field({ session, onLogout }: { session: Session; onLogout: (email: string) => void }) {
   const [tab, setTab] = useState<Tab>('Records');
@@ -87,6 +87,16 @@ function Field({ session, onLogout }: { session: Session; onLogout: (email: stri
   const api = useMemo(() => auth.client(), []);
   const scope = useMemo(() => ({ userId, tenantId: workspace.tenantId }), [userId, workspace.tenantId]);
   const [offline, setOffline] = useState('Checking offline records…');
+  const [manifest, setManifest] = useState<Awaited<ReturnType<typeof visitReadiness>>>(null);
+  useEffect(() => {
+    if (tab !== 'Visits') return;
+    let active = true;
+    const read = () => void visitReadiness(scope).then(v => { if (active) setManifest(v); })
+      .catch(() => { if (active) setManifest(null); });
+    read();
+    const timer = setInterval(read, 30_000);
+    return () => { active = false; clearInterval(timer); };
+  }, [scope, tab, offline, revision]);
   const generation = useRef(0);
   const cancelRefresh = useCallback(() => { generation.current++; }, []);
   const refreshRecords = useCallback(async () => {
@@ -95,7 +105,7 @@ function Field({ session, onLogout }: { session: Session; onLogout: (email: stri
     const results = await cacheAssigned(scope, api, current);
     if (!current()) return;
     const summary = results.map((r, index) => r.status === 'fulfilled' ? r.value :
-      ['contacts', 'accounts', 'deals'][index] + ' unavailable').join(' · ');
+      ['contacts', 'accounts', 'deals', 'visit check'][index] + ' unavailable').join(' · ');
     setOffline('Offline refresh at ' + new Date().toLocaleTimeString() + ' · ' + summary);
   }, [api, scope]);
   const sync = useCallback(async (manual = false) => {
@@ -140,6 +150,24 @@ function Field({ session, onLogout }: { session: Session; onLogout: (email: stri
     </View>
     <View style={s.canvas}>
       {tab === 'Records' && <Records api={api} scope={scope} onCapture={setCapture} onEdited={() => { setTab('Queue'); void sync(); }} />}
+      {tab === 'Visits' && <ScrollView contentContainerStyle={{ padding: 18, gap: 12 }}>
+        <Text style={{ fontSize: 22, fontWeight: '700' }}>Before departure</Text>
+        <Text>Planned meetings in the 24 hours after your last complete refresh.</Text>
+        <Text>{offline}</Text>
+        <Action label="Refresh visits and records" onPress={() => void refreshRecords()} />
+        {!manifest ? <Text>Visit list unavailable or expired. Refresh online before leaving coverage.</Text> : <>
+          <Text>Last complete refresh · {new Date(manifest.refreshed).toLocaleString()}</Text>
+          {!manifest.visits.length && <Text>No remaining visits in this snapshot.</Text>}
+          {manifest.visits.map(v => <View key={v.id} style={{ backgroundColor: '#fff', padding: 14, gap: 6 }}>
+            <Text style={{ fontWeight: '600' }}>{new Date(v.at).toLocaleString()} · {v.title}</Text>
+            <Text>{v.item?.name ?? v.kind} · {v.changes} pending changes</Text>
+            <Text style={{ color: v.issue ? '#A33232' : '#086B59' }}>{v.issue || 'Ready for offline capture'}</Text>
+            {!v.issue && v.kind && v.item && <Action subtle label="Capture notes" onPress={() => setCapture({
+              entity: v.kind!, entityId: v.item!.id, label: v.item!.name, baseUpdatedAt: v.item!.version,
+            })} />}
+          </View>)}
+        </>}
+      </ScrollView>}
       {tab === 'Approvals' && <Approvals api={api} userId={userId} />}
       {tab === 'Queue' && <QueueScreen key={revision} scope={scope} onSync={() => sync(true)} onCapture={() => setCapture('manual')} />}
     </View>

@@ -13,7 +13,7 @@ import {
   type DragStartEvent,
 } from '@dnd-kit/core';
 import Link from 'next/link';
-import { useDeferredValue, useMemo, useState, type ReactElement } from 'react';
+import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   BarChart3,
@@ -29,7 +29,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import type { Lead, LeadStatusLiteral } from '@nexus/shared-types';
+import type { LeadStatusLiteral } from '@nexus/shared-types';
 import type { UpdateLeadInput } from '@nexus/validation';
 import { cn } from '@/lib/cn';
 import { formatDate } from '@/lib/format';
@@ -38,6 +38,8 @@ import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
 import { useUiStore } from '@/stores/ui.store';
 import {
+  type DeskLead as Lead,
+  useLeadReceipt,
   useConvertLead,
   useLeads,
   useUpdateLead,
@@ -66,7 +68,7 @@ import {
 
 const STATUS_COLUMNS: Array<{ id: LeadStatusLiteral; label: string; hint: string }> = [
   { id: 'NEW', label: 'New', hint: 'Fresh capture' },
-  { id: 'ASSIGNED', label: 'Contacted', hint: 'Owner assigned' },
+  { id: 'ASSIGNED', label: 'Assigned', hint: 'Owner assigned' },
   { id: 'WORKING', label: 'Working', hint: 'Active follow-up' },
   { id: 'QUALIFIED', label: 'Qualified', hint: 'Ready to convert' },
   { id: 'CONVERTED', label: 'Converted', hint: 'CRM record created' },
@@ -103,6 +105,25 @@ function initials(lead: Lead): string {
   return `${lead.firstName?.[0] ?? ''}${lead.lastName?.[0] ?? ''}`.toUpperCase() || 'LD';
 }
 
+type DeskView = { search: string; page: number; statusFilter: 'ALL' | LeadStatusLiteral; queue: '' | 'overdue' | 'unassigned' };
+type DeskRow = Lead & { ownerName?: string };
+
+function RoutingNote({ lead, owner }: { lead: DeskRow; owner?: boolean }) {
+  const due = lead.firstTouchDueAt && !lead.firstTouchComplete && !['CONVERTED','UNQUALIFIED'].includes(lead.status)
+    ? new Date(lead.firstTouchDueAt) : null;
+  return (
+    <div className="mt-1 max-w-64 space-y-1 whitespace-normal text-xs text-on-surface-variant">
+      {owner && <p className="font-medium">{lead.needsAssignment ? 'Custodian' : 'Owner'} · {lead.ownerName}</p>}
+      {lead.needsAssignment && <p className="font-bold text-warning">Unassigned</p>}
+      {lead.assignmentReason && <p>{lead.assignmentReason}</p>}
+      {due && <p className={due.getTime() < Date.now() ? 'font-semibold text-error' : ''}>
+        {due.getTime() < Date.now() ? 'First touch overdue' : 'First touch due'} · {due.toLocaleString()}
+      </p>}
+      {lead.firstTouchComplete && <p>First touch complete</p>}
+    </div>
+  );
+}
+
 function LeadCard({ lead }: { lead: Lead }): ReactElement {
   const { attributes, listeners, setNodeRef, transform, isDragging } =
     useDraggable({ id: lead.id });
@@ -126,11 +147,12 @@ function LeadCard({ lead }: { lead: Lead }): ReactElement {
           {initials(lead)}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-bold text-on-surface">{displayName(lead)}</div>
+          <Link href={'/leads/' + lead.id} className="block truncate text-sm font-bold text-on-surface hover:underline">{displayName(lead)}</Link>
           <div className="truncate text-xs text-on-surface-variant">{lead.company ?? 'No account yet'}</div>
         </div>
         <GripVertical className="h-4 w-4 shrink-0 text-outline" />
       </div>
+      <RoutingNote lead={lead} owner />
       <div className="mt-4 flex items-center justify-between gap-2">
         <span className={cn('inline-flex h-7 min-w-9 items-center justify-center rounded px-2 text-xs font-semibold', scoreColor(lead.score))}>
           {lead.score}
@@ -147,12 +169,14 @@ function KanbanColumn({
   hint,
   leads,
   canDrag,
+  total,
 }: {
   status: LeadStatusLiteral;
   label: string;
   hint: string;
   leads: Lead[];
   canDrag: boolean;
+  total: number;
 }): ReactElement {
   const { setNodeRef, isOver } = useDroppable({ id: status });
   return (
@@ -169,20 +193,21 @@ function KanbanColumn({
           <div className="mt-0.5 text-xs text-on-surface-variant">{hint}</div>
         </div>
         <span className="rounded-lg bg-surface px-2.5 py-1 text-xs font-bold text-on-surface-variant shadow-card">
-          {leads.length}
+          {leads.length} / {total}
         </span>
       </div>
       <div className="flex flex-1 flex-col gap-3 overflow-y-auto pe-1">
         {leads.length === 0 ? (
           <div className="rounded-lg border border-dashed border-outline-variant bg-surface/70 p-6 text-center text-xs text-on-surface-variant">
-            Drop leads here
+            {total ? 'More leads on other pages' : 'No matching leads'}
           </div>
         ) : canDrag ? (
           leads.map((lead) => <LeadCard key={lead.id} lead={lead} />)
         ) : (
           leads.map((lead) => (
             <div key={lead.id} className="rounded-lg border border-outline-variant bg-surface p-4 text-sm">
-              <div className="truncate font-bold text-on-surface">{displayName(lead)}</div>
+              <Link href={'/leads/' + lead.id} className="block truncate font-bold text-on-surface hover:underline">{displayName(lead)}</Link>
+              <RoutingNote lead={lead} owner />
               <div className="truncate text-xs text-on-surface-variant">{lead.company ?? 'No account yet'}</div>
             </div>
           ))
@@ -199,16 +224,33 @@ export default function LeadsPage(): ReactElement {
   const qc = useQueryClient();
   const { confirm, ConfirmDialog } = useConfirm();
 
-  const [search, setSearch] = useState('');
-  const deferredSearch = useDeferredValue(search);
-  const [statusFilter, setStatusFilter] = useState<'ALL' | LeadStatusLiteral>('ALL');
+  const tenant = useAuthStore(s => s.tenantId);
+  const rep = useAuthStore(s => s.userId);
+  // Keep the rep's place on return from a call. Leave search text out of URLs.
+  const deskKey = ['lead-desk-position', tenant, rep];
+  const [view, setView] = useState<DeskView>(() => qc.getQueryData<DeskView>(deskKey)
+    ?? { search: '', page: 1, statusFilter: 'ALL', queue: '' });
+  const { search, statusFilter, page, queue } = view;
+  const [query, setQuery] = useState(search);
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(search), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+  function changeView(patch: Partial<DeskView>) {
+    const next = { ...view, page: 1, ...patch };
+    setSelectedIds([]);
+    setView(next);
+    qc.setQueryData(deskKey, next);
+  }
   const [activeLead, setActiveLead] = useState<Lead | null>(null);
   const [convertTarget, setConvertTarget] = useState<Lead | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [massOwnerId, setMassOwnerId] = useState('');
 
   const { data, isLoading, isError, error, refetch } = useLeads({
-    limit: viewMode === 'kanban' ? 100 : 75,
+    page, limit: 75, search: query,
+    status: statusFilter === 'ALL' ? undefined : statusFilter,
+    queue: queue || undefined,
     sortBy: 'createdAt',
     sortDir: 'desc',
   });
@@ -216,6 +258,7 @@ export default function LeadsPage(): ReactElement {
   const updateLead = useUpdateLead();
   const updateStatus = useUpdateLeadStatus();
   const convertLead = useConvertLead();
+  const { receipt, dismiss } = useLeadReceipt();
 
   const leadCols = useColumnVisibility('leads', [
     { key: 'name', label: 'Name' },
@@ -231,39 +274,19 @@ export default function LeadsPage(): ReactElement {
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
   );
 
-  const allLeads = useMemo(() => data?.data ?? [], [data?.data]);
-  const leads = useMemo(() => {
-    const q = deferredSearch.trim().toLowerCase();
-    return allLeads.filter((lead) => {
-      const matchesStatus = statusFilter === 'ALL' || lead.status === statusFilter;
-      if (!matchesStatus) return false;
-      if (!q) return true;
-      return [
-        displayName(lead),
-        lead.email,
-        lead.phone,
-        lead.company,
-        lead.jobTitle,
-        lead.source,
-        lead.code,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-        .includes(q);
-    });
-  }, [allLeads, deferredSearch, statusFilter]);
-
-  const stats = useMemo(() => {
-    const total = data?.total ?? allLeads.length;
-    const qualified = allLeads.filter((lead) => lead.status === 'QUALIFIED').length;
-    const working = allLeads.filter((lead) => lead.status === 'WORKING').length;
-    const converted = allLeads.filter((lead) => lead.status === 'CONVERTED').length;
-    const averageScore = allLeads.length
-      ? Math.round(allLeads.reduce((sum, lead) => sum + (lead.score ?? 0), 0) / allLeads.length)
-      : 0;
-    return { total, qualified, working, converted, averageScore };
-  }, [allLeads, data?.total]);
+  const leads: DeskRow[] = useMemo(() => {
+    const names = new Map(users.data?.data.map(user => [user.id, user.firstName + ' ' + user.lastName]));
+    return (data?.data ?? []).map(lead => ({
+      ...lead,
+      ownerName: names.get(lead.ownerId ?? '') || (lead.ownerId === rep ? 'You' : lead.ownerId || 'Unassigned'),
+    }));
+  }, [data?.data, users.data, rep]);
+  const counts = data?.summary?.counts ?? {};
+  const stats = {
+    total: data?.total ?? 0, qualified: counts.QUALIFIED ?? 0, working: counts.WORKING ?? 0,
+    converted: counts.CONVERTED ?? 0, averageScore: data?.summary?.averageScore ?? '—',
+  };
+  const pages = Math.max(1, Math.ceil(stats.total / 75));
 
   const columns = useMemo(() => {
     const byStatus = new Map<LeadStatusLiteral, Lead[]>();
@@ -289,6 +312,11 @@ export default function LeadsPage(): ReactElement {
     const target = event.over.id as LeadStatusLiteral;
     const lead = leads.find((item) => item.id === id);
     if (!lead || lead.status === target) return;
+    if (target === 'CONVERTED') {
+      if (canConvert) setConvertTarget(lead);
+      return;
+    }
+    if (lead.status === 'CONVERTED') return;
     updateStatus.mutate(
       { id, status: target },
       { onError: (err) => notify.error('Failed to move lead', err.message) }
@@ -339,6 +367,10 @@ export default function LeadsPage(): ReactElement {
 
   return (
     <div className="space-y-6">
+      {receipt && <div role="status" className="flex items-center justify-between gap-3 rounded-lg bg-primary-container p-3 text-sm text-on-surface">
+        {receipt}
+        <button type="button" onClick={dismiss} className="font-semibold text-primary">Dismiss</button>
+      </div>}
       <CRMPageHeader
         eyebrow="Sales"
         icon={Target}
@@ -374,9 +406,13 @@ export default function LeadsPage(): ReactElement {
             module="lead"
             onViewSelect={(view) => {
               const filters = view.filters ?? {};
-              setSearch(typeof filters.search === 'string' ? filters.search : '');
+              changeView({
+                search: typeof filters.search === 'string' ? filters.search : '',
+                statusFilter: STATUS_COLUMNS.find(col => col.id === filters.status)?.id ?? 'ALL',
+                queue: filters.queue === 'overdue' || filters.queue === 'unassigned' ? filters.queue : '',
+              });
             }}
-            currentFilters={{ search, status: statusFilter }}
+            currentFilters={{ search, status: statusFilter, queue }}
             currentColumns={leadCols.visibleKeys}
           />
         </aside>
@@ -389,7 +425,7 @@ export default function LeadsPage(): ReactElement {
                 { value: 'ALL', label: 'All' },
                 ...STATUS_COLUMNS.map((status) => ({ value: status.id, label: status.label })),
               ]}
-              onChange={setStatusFilter}
+              onChange={statusFilter => changeView({ statusFilter })}
             />
 
             <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
@@ -399,7 +435,7 @@ export default function LeadsPage(): ReactElement {
                 <input
                   type="search"
                   value={search}
-                  onChange={(event) => setSearch(event.target.value)}
+                  onChange={(event) => changeView({ search: event.target.value })}
                   placeholder="Search name, company, email, code..."
                   className="h-11 w-full rounded-lg border border-outline-variant bg-surface-container-low pl-10 pr-3 text-sm text-on-surface outline-none transition focus:border-primary focus:bg-surface focus:ring-2 focus:ring-primary/30"
                 />
@@ -412,7 +448,10 @@ export default function LeadsPage(): ReactElement {
                   onReset={leadCols.reset}
                 />
                 <ImportButton module="leads" onImported={() => void refetch()} />
-                <ExportButton module="leads" visible={leads} selectedIds={selectedIds} filters={{ search, status: statusFilter }} />
+                {search === query && data && (
+                  <ExportButton module="leads" visible={leads} selectedIds={selectedIds}
+                    filters={{ search: query.trim(), status: statusFilter, queue }} />
+                )}
               </div>
             </div>
           </CRMToolbar>
@@ -426,13 +465,28 @@ export default function LeadsPage(): ReactElement {
               ]}
               onChange={setViewMode}
             />
-            <div className="inline-flex items-center gap-2 rounded-lg bg-surface-container-low px-3 py-2 text-xs font-semibold text-on-surface-variant">
-              <Filter className="h-4 w-4" />
-              {statusFilter === 'ALL' ? 'All statuses' : STATUS_COLUMNS.find((item) => item.id === statusFilter)?.label}
-            </div>
+            <label className="inline-flex items-center gap-2 text-sm text-on-surface-variant">
+              <Filter className="h-4 w-4" /> Queue
+              <select value={queue} className="rounded-lg border border-outline-variant bg-surface px-2 py-2"
+                onChange={event => changeView({ queue: event.target.value as DeskView['queue'] })}>
+                <option value="">All leads</option>
+                <option value="unassigned">Unassigned</option>
+                <option value="overdue">First touch overdue</option>
+              </select>
+            </label>
+            <nav aria-label="Lead pages" className="inline-flex items-center gap-3 text-sm">
+              <button type="button" className="text-primary disabled:opacity-50" disabled={page <= 1}
+                onClick={() => changeView({ page: Math.min(page - 1, pages) })}>Previous</button>
+              <span aria-live="polite">Page {page} of {pages}</span>
+              <button type="button" className="text-primary disabled:opacity-50" disabled={page >= pages}
+                onClick={() => changeView({ page: page + 1 })}>Next</button>
+            </nav>
           </CRMToolbar>
 
-          {isLoading ? (
+          {data?.summary && !data.summary.deadlineConfigured && (
+            <p role="status" className="text-sm text-on-surface-variant">First touch deadline not configured. Only existing deadlines can appear in the overdue queue.</p>
+          )}
+          {isLoading || search !== query ? (
             <CRMTableShell>
               <TableSkeleton rows={8} cols={8} />
             </CRMTableShell>
@@ -485,6 +539,7 @@ export default function LeadsPage(): ReactElement {
                     label={column.label}
                     hint={column.hint}
                     leads={columns.get(column.id) ?? []}
+                    total={counts[column.id] ?? 0}
                     canDrag={canUpdate}
                   />
                 ))}
@@ -562,7 +617,7 @@ function LeadTable({
   canConvert,
   setConvertTarget,
 }: {
-  leads: Lead[];
+  leads: DeskRow[];
   selectedSet: Set<string>;
   selectedIds: string[];
   setSelectedIds: React.Dispatch<React.SetStateAction<string[]>>;
@@ -684,8 +739,10 @@ function LeadTable({
                     <td className="px-5 py-4">
                       <EditableSelectCell
                         value={lead.status}
-                        options={STATUS_OPTIONS}
-                        onSave={(value) => updateLead(lead.id, { status: value as LeadStatusLiteral })}
+                        options={STATUS_OPTIONS.filter(option => option.value !== 'CONVERTED')}
+                        onSave={(value) => {
+                          if (lead.status !== 'CONVERTED') updateLead(lead.id, { status: value as LeadStatusLiteral });
+                        }}
                       >
                         <CRMStatusBadge tone={statusTone(lead.status)}>{lead.status}</CRMStatusBadge>
                       </EditableSelectCell>
@@ -705,8 +762,9 @@ function LeadTable({
                         options={users.map((user) => ({ label: `${user.firstName} ${user.lastName}`, value: user.id }))}
                         onSave={(value) => updateLead(lead.id, { ownerId: value })}
                       >
-                        {lead.ownerId ? lead.ownerId : 'Unassigned'}
+                        {lead.needsAssignment ? 'Custodian · ' : ''}{lead.ownerName}
                       </EditableSelectCell>
+                      <RoutingNote lead={lead} />
                     </td>
                   ) : null}
                   {visibleColumns.includes('created') ? (

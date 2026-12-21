@@ -7,6 +7,7 @@ import { ArrowRightLeft, Columns2, Pencil, Rows3, Trash2, X } from 'lucide-react
 import { useDealContext } from './use-deal-context';
 import { useDeleteDeal, useMoveDeal, useQuickUpdateDeal } from '@/hooks/use-deals';
 import { useStages } from '@/hooks/use-pipelines';
+import { evidenceLabel, requirements } from './stage-requirements';
 import { useLossReason } from './loss-reason';
 import { useConfirm } from '@/hooks/use-confirm';
 import { useAuthStore } from '@/stores/auth.store';
@@ -170,6 +171,7 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
     }
     const accepted = loss || (stage
       ? await confirm({ title: 'Move stage', message: 'Move ' + qty + ' to ' + stage.name + '?' +
+          (requirements(stage).length ? ' Required fields · ' + requirements(stage).map(evidenceLabel).join(', ') + '.' : '') +
           (!stage.isWon && changes.some(row => row.status === 'WON' || row.status === 'LOST')
             ? ' Closed deals will reopen and previous wins and commissions will be reconciled.' : ''), danger: false, confirmLabel: 'Move' })
       : await confirm('Delete ' + qty + '?', 'Delete deals'));
@@ -265,7 +267,7 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
                       </div>
                     </div>
                   </td>
-                  {show('stage') && <td className="reg-stage"><StageCell row={r} move={disabled || move.isPending ? undefined : stage => lossPrompt.request(stage, 1, loss => move.mutate({ id: r.id, stageId: stage.id, loss }), r.status)} /></td>}
+                  {show('stage') && <td className="reg-stage"><StageCell row={r} move={disabled || move.isPending ? undefined : stage => lossPrompt.request(stage, 1, loss => move.mutate({ id: r.id, stageId: stage.id, loss }), r.status, r.id)} /></td>}
                   {show('amount') && <td className="reg-value">
                     <EditField type="number" label={'Value for ' + r.name} disabled={disabled} value={String(r.amount ?? '')}
                       save={v => patch({ amount: Number(v) })}>

@@ -236,6 +236,8 @@ export function decideAccess(
   mode: AccessMode,
   subordinateIds?: ReadonlySet<string>
 ): boolean {
+  // This boundary precedes admin, hierarchy, manual shares and public defaults.
+  if (record.entityType === 'COACHING') return record.ownerId === jwt.sub;
   const roles = jwt.roles ?? [];
   if (roles.some((r) => ADMIN_ROLES.has(r))) return true;
 
@@ -376,7 +378,7 @@ export async function loadRecordForAccess(
       return r ?? null;
     }
     case 'activity': {
-      const r = await prisma.activity.findFirst({ where: { id: recordId, tenantId }, select: { id: true, ownerId: true } });
+      const r = await prisma.activity.findFirst({ where: { id: recordId, tenantId }, select: { id: true, ownerId: true, entityType: true } });
       return r ?? null;
     }
     default:

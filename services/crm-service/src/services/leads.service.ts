@@ -3,7 +3,7 @@ import { requireStageEvidence } from '../lib/stage-evidence.js';
 import { deriveForecastCategory, effectiveProbability } from '../lib/forecast-rollup.service.js';
 import { computeBlindIndex } from '@nexus/security';
 import { canonicalFields, indexPhonePatch } from '../lib/phone.js';
-import type { PaginatedResult } from '@nexus/shared-types';
+import type { JwtPayload } from '@nexus/shared-types';
 import { BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
 import type {
   ConvertLeadInput,
@@ -22,7 +22,8 @@ import type {
 } from '../../../../node_modules/.prisma/crm-client/index.js';
 import type { CrmPrisma } from '../prisma.js';
 import { toPaginatedResult } from '@nexus/shared-types';
-import { cachedListRead } from '../lib/read-cache.js';
+import { firstTouchDueAt, syncCapacity } from '../lib/lead-capacity.js';
+import { filterReadableRecords } from '../lib/sharing.js';
 import { assignLeadToTerritory } from '../lib/territory-router.js';
 import { assignTerritory, isTerritoryRoutingEnabled } from '../lib/territory-client.js';
 import { autoEnrollCadence, isCadenceEnrollEnabled } from '../lib/cadence-client.js';
@@ -43,7 +44,7 @@ import type { ReadAccessContext } from './deals.service.js';
 type LeadListFilters = Omit<
   LeadListQuery,
   'page' | 'limit' | 'sortBy' | 'sortDir' | 'cursor'
->;
+> & { queue?: 'unassigned' | 'overdue' };
 
 interface ListPagination {
   page: number;
@@ -68,7 +69,15 @@ function buildWhere(
   tenantId: string,
   filters: LeadListFilters
 ): Prisma.LeadWhereInput {
-  const where: Prisma.LeadWhereInput = { tenantId };
+  const where: Prisma.LeadWhereInput = { tenantId, deletedAt: null };
+  if (filters.queue) {
+    where.AND = [{ convertedAt: null, status: { notIn: ['CONVERTED', 'UNQUALIFIED'] } }];
+    if (filters.queue === 'unassigned') where.needsAssignment = true;
+    if (filters.queue === 'overdue') {
+      where.firstTouchDueAt = { lt: new Date() };
+      where.activities = { none: firstTouch(tenantId) };
+    }
+  }
   if (filters.ownerId) where.ownerId = filters.ownerId;
   if (filters.status) where.status = filters.status;
   if (filters.source) where.source = filters.source;
@@ -81,17 +90,18 @@ function buildWhere(
   return where;
 }
 
-/** Case-insensitive substring match across decrypted fields. */
-function leadMatchesQuery(row: Record<string, unknown>, q: string): boolean {
-  const needle = q.toLowerCase();
-  return ['firstName', 'lastName', 'email', 'company'].some((f) => {
-    const v = row[f];
-    return typeof v === 'string' && v.toLowerCase().includes(needle);
-  });
+function firstTouch(tenantId: string): Prisma.ActivityWhereInput {
+  return {
+    tenantId, deletedAt: null, status: 'COMPLETED',
+    type: { notIn: ['TASK', 'NOTE'] },
+  };
 }
 
-/** Cap for decrypt-side search/sort passes — see contacts.service for rationale. */
-const DECRYPT_SEARCH_CAP = 5000;
+function leadMatchesQuery(row: Lead, needle: string): boolean {
+  return [row.firstName, row.lastName, row.company, row.email, row.phone, row.jobTitle,
+    row.source, row.id, (row as Lead & { code?: string }).code]
+    .filter(Boolean).join(' ').toLowerCase().includes(needle);
+}
 
 function resolveSortField(
   sortBy: string | undefined
@@ -135,75 +145,72 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       tenantId: string,
       filters: LeadListFilters,
       pagination: ListPagination,
-      access?: ReadAccessContext
-    ): Promise<PaginatedResult<Lead>> {
-      // Ownership scope is intersected into the tenant+filter where (additive).
-      const where = {
-        ...buildWhere(tenantId, filters),
-        ...(access?.ownershipWhere ?? {}),
-      } as Prisma.LeadWhereInput;
-      const sortField = resolveSortField(pagination.sortBy);
-      const orderBy: Prisma.LeadOrderByWithRelationInput = {
-        [sortField]: pagination.sortDir,
+      access: ReadAccessContext,
+      jwt: JwtPayload,
+      subordinates: ReadonlySet<string>
+    ) {
+      const where: Prisma.LeadWhereInput = {
+        tenantId, deletedAt: null, AND: [buildWhere(tenantId, filters), access.ownershipWhere ?? {}],
       };
-      // RR-H13: cache-aside; key folds tenant + filters + pagination + ownership
-      // scope + roles so RBAC-scoped / field-masked results never leak.
-      return cachedListRead(
-        'lead',
-        tenantId,
-        { filters, pagination, ownership: access?.ownershipWhere ?? null, roles: access?.roles ?? null },
-        async () => {
-          const q = filters.search?.trim();
-          const encryptedSort = sortField === 'lastName';
-          if (q || encryptedSort) {
-            const all = await prisma.lead.findMany({
-              where,
-              take: DECRYPT_SEARCH_CAP,
-              orderBy: { createdAt: 'desc' },
-            });
-            let rows = q
-              ? (all as unknown as Record<string, unknown>[]).filter((r) => leadMatchesQuery(r, q))
-              : (all as unknown as Record<string, unknown>[]);
-            if (encryptedSort) {
-              const dir = pagination.sortDir === 'desc' ? -1 : 1;
-              rows = [...rows].sort((a, b) =>
-                String(a.lastName ?? '').localeCompare(String(b.lastName ?? '')) * dir
-              );
-            }
-            const total = rows.length;
-            const page = rows.slice(
-              (pagination.page - 1) * pagination.limit,
-              pagination.page * pagination.limit
-            );
-            const masked = (await maskFieldPermissions(
-              prisma,
-              tenantId,
-              'lead',
-              page,
-              access?.roles
-            )) as unknown as Lead[];
-            return toPaginatedResult(masked, total, pagination.page, pagination.limit);
-          }
-
-          const [total, rows] = await Promise.all([
-            prisma.lead.count({ where }),
-            prisma.lead.findMany({
-              where,
-              skip: (pagination.page - 1) * pagination.limit,
-              take: pagination.limit,
-              orderBy,
-            }),
-          ]);
-          const masked = (await maskFieldPermissions(
-            prisma,
-            tenantId,
-            'lead',
-            rows as unknown as Record<string, unknown>[],
-            access?.roles
-          )) as unknown as Lead[];
-          return toPaginatedResult(masked, total, pagination.page, pagination.limit);
+      const sort = resolveSortField(pagination.sortBy);
+      const orderBy: Prisma.LeadOrderByWithRelationInput[] = [
+        { [sort]: pagination.sortDir }, { id: pagination.sortDir },
+      ];
+      const needle = filters.search?.trim().toLowerCase();
+      const offset = (pagination.page - 1) * pagination.limit;
+      const counts: Record<string, number> = {};
+      let total = 0, score = 0, scored = 0;
+      let page: Lead[] = [];
+      const admin = jwt.roles?.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN');
+      if (!needle && sort !== 'lastName' && admin) {
+        const [summary, rows] = await Promise.all([
+          prisma.lead.groupBy({ by: ['status'], where, _count: true, _sum: { score: true } }),
+          prisma.lead.findMany({ where, orderBy, skip: offset, take: pagination.limit }),
+        ]);
+        page = rows;
+        for (const group of summary) {
+          counts[group.status] = group._count;
+          total += group._count;
+          score += group._sum.score ?? 0;
         }
-      );
+        scored = total;
+      } else {
+        // Search decrypted, permitted fields only. Apply sharing BEFORE counting
+        // and slicing. Don't cache across users or reuse an old rights snapshot.
+        // Only an encrypted name sort requires retaining all matches.
+        let cursor: string | undefined;
+        for (;;) {
+          const rows: Lead[] = await prisma.lead.findMany({
+            where, orderBy, take: 500, ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+          });
+          const visible = await filterReadableRecords(prisma, tenantId, jwt, 'lead', rows, subordinates);
+          const masked = await maskFieldPermissions(prisma, tenantId, 'lead', visible, access.roles) as Lead[];
+          for (const lead of masked) {
+            if (needle && !leadMatchesQuery(lead, needle)) continue;
+            if (sort === 'lastName' || (total >= offset && page.length < pagination.limit)) page.push(lead);
+            total++;
+            if (lead.status) counts[lead.status] = (counts[lead.status] ?? 0) + 1;
+            if (typeof lead.score === 'number') { score += lead.score; scored++; }
+          }
+          if (rows.length < 500) break;
+          cursor = rows[rows.length - 1].id;
+        }
+        if (sort === 'lastName') {
+          const dir = pagination.sortDir === 'desc' ? -1 : 1;
+          page = page.sort((a,b) => (a.lastName ?? '').localeCompare(b.lastName ?? '') * dir)
+            .slice(offset, offset + pagination.limit);
+        }
+      }
+      const due = page.filter(row => row.firstTouchDueAt).map(row => row.id);
+      const touched = new Set(due.length ? (await prisma.activity.findMany({
+        where: { ...firstTouch(tenantId), leadId: { in: due } },
+        select: { leadId: true }, distinct: ['leadId'],
+      })).map(row => row.leadId) : []);
+      return {
+        ...toPaginatedResult(page.map(row => ({ ...row, firstTouchComplete: touched.has(row.id) })),
+          total, pagination.page, pagination.limit),
+        summary: { counts, deadlineConfigured: !!firstTouchDueAt(new Date()), averageScore: scored ? Math.round(score / scored) : null },
+      };
     },
 
     async getLeadById(tenantId: string, id: string, access?: ReadAccessContext): Promise<Lead> {
@@ -264,7 +271,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       return duplicates;
     },
 
-    async createLead(tenantId: string, data: CreateLeadInput, force = false): Promise<Lead> {
+    async createLead(tenantId: string, data: CreateLeadInput & { assignmentMode?: 'auto' | 'manual'; ruleOwnerId?: string }, force = false): Promise<Lead> {
       if (!force) {
         const duplicates = await this.findDuplicateLeads(tenantId, {
           email: data.email ?? null,
@@ -283,8 +290,13 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       await enforceValidationRules(prisma, tenantId, 'lead', data as Record<string, unknown>);
 
       const score = scoreLead(data as Partial<Lead>);
-      const created = await prisma.lead.create({
-        data: {
+      const imported = data.source === 'IMPORT';
+      const manual = imported || data.assignmentMode === 'manual';
+      const createdAt = new Date();
+      const initial: Prisma.LeadUncheckedCreateInput = {
+          createdAt, firstTouchDueAt: firstTouchDueAt(createdAt),
+          needsAssignment: !manual,
+          assignmentReason: imported ? 'Imported owner' : manual ? 'Assigned explicitly' : 'No eligible route yet. Check location and team capacity.',
           tenantId,
           ownerId: data.ownerId,
           firstName: data.firstName,
@@ -317,8 +329,30 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
           customFields: data.customFields as Prisma.InputJsonValue,
           tags: data.tags,
           score,
-        },
-      });
+      };
+      const created = manual || data.ruleOwnerId ? await prisma.$transaction(async tx => {
+        const ownerId = manual ? data.ownerId : data.ruleOwnerId!;
+        if (!manual && !await tx.user.findFirst({ where: { id: ownerId, tenantId, isActive: true } })) {
+          return tx.lead.create({ data: initial });
+        }
+        const rep = await tx.salesRep.findFirst({ where: { tenantId, userId: ownerId, deletedAt: null } });
+        if (rep && !manual) {
+          await syncCapacity(tx, tenantId, rep.id);
+          // Never let an automatic rule bypass the last-slot reservation.
+          const available = await tx.salesRep.findFirst({
+            where: { tenantId, id: rep.id, isActive: true, activeLeads: { lt: rep.capacity }, capacity: rep.capacity },
+          });
+          if (!available) return tx.lead.create({ data: initial });
+        }
+        const row = await tx.lead.create({
+          data: {
+            ...initial, ownerId, needsAssignment: false, assignmentReason: manual ? initial.assignmentReason : 'Assignment rule',
+            assignedTo: rep?.isActive ? rep.id : null, territoryId: rep?.isActive ? rep.territoryId : null,
+          },
+        });
+        await syncCapacity(tx, tenantId, row.assignedTo);
+        return row;
+      }) : await prisma.lead.create({ data: initial });
 
       await producer
         .publish(TOPICS.LEADS, {
@@ -340,12 +374,13 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
 
       // Territory assignment (synchronous for immediate UX)
       // A guided import preserves its assigned owner and cannot enroll recipients.
-      const imported = data.source === 'IMPORT';
-      const assignment = imported ? null : await assignLeadToTerritory(prisma, tenantId, created);
+      const ruleApplied = !manual && !!data.ruleOwnerId && !created.needsAssignment;
+      const assignment = manual || ruleApplied ? null : await assignLeadToTerritory(prisma, tenantId, created);
       if (assignment) {
         Object.assign(created, {
           ownerId: assignment.userId, territoryId: assignment.territoryId,
           assignedTo: assignment.salesRepId, updatedAt: assignment.updatedAt,
+          needsAssignment: false, assignmentReason: assignment.reason,
         });
         // Notify downstream (realtime + notification) that the lead now has an
         // owner. Fire-and-forget/guarded so a publish failure never breaks create.
@@ -375,7 +410,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       // We only consult the standalone territory-service as a fallback when the
       // native router did not assign, and only override the owner when the caller
       // did not explicitly choose one (territoryId enrichment always applies).
-      if (!imported && !assignment && isTerritoryRoutingEnabled()) {
+      if (!manual && !ruleApplied && !assignment && isTerritoryRoutingEnabled()) {
         const routing = await assignTerritory(tenantId, 'lead', {
           country: created.country ?? undefined,
           city: created.city ?? undefined,
@@ -387,19 +422,34 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
             created.annualRevenue != null ? Number(created.annualRevenue) : undefined,
         });
         if (routing?.territoryId) {
-          const ownerExplicitlySet = Boolean(data.ownerId);
+          const ownerExplicitlySet = data.assignmentMode !== 'auto' && Boolean(data.ownerId);
           const prevOwnerId = created.ownerId;
           const nextOwnerId =
             !ownerExplicitlySet && routing.ownerId ? routing.ownerId : prevOwnerId;
           try {
-            await prisma.lead.update({
-              where: { id: created.id },
-              data: { territoryId: routing.territoryId, ownerId: nextOwnerId },
+            const accepted = !!routing.ownerId && !ownerExplicitlySet;
+            const result = await prisma.$transaction(async tx => {
+              const rep = accepted ? await tx.salesRep.findFirst({
+                where: { tenantId, userId: nextOwnerId, deletedAt: null, isActive: true },
+              }) : null;
+              if (accepted && !await tx.user.findFirst({ where: { id: nextOwnerId, tenantId, isActive: true } })) return created;
+              if (rep) {
+                await syncCapacity(tx, tenantId, rep.id);
+                const current = await tx.salesRep.findFirstOrThrow({ where: { id: rep.id, tenantId } });
+                if (current.activeLeads >= current.capacity || !current.isActive) return created;
+              }
+              const row = await tx.lead.update({
+                where: { id: created.id, tenantId, updatedAt: created.updatedAt },
+                data: {
+                  territoryId: routing.territoryId, ownerId: nextOwnerId, assignedTo: rep?.id,
+                  ...(accepted ? { needsAssignment: false, assignmentReason: 'External territory rule' } : {}),
+                },
+              });
+              await syncCapacity(tx, tenantId, row.assignedTo);
+              return row;
             });
-            // Reflect the persisted routing on the returned object.
-            created.territoryId = routing.territoryId;
-            created.ownerId = nextOwnerId;
-            if (nextOwnerId !== prevOwnerId) {
+            Object.assign(created, result);
+            if (created.ownerId !== prevOwnerId) {
               await producer
                 .publish(TOPICS.LEADS, {
                   type: 'lead.assigned',
@@ -531,9 +581,34 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         mergeForValidation(existing as Record<string, unknown>, safeUpdate as Record<string, unknown>)
       );
 
-      const updated = await prisma.lead.update({
+      const { ownerId, status } = safeUpdate as Prisma.LeadUncheckedUpdateInput;
+      if (status === 'CONVERTED' && !existing.convertedAt) {
+        throw new BusinessRuleError('Use Convert to create the account and contact.');
+      }
+      if (status && status !== 'CONVERTED' && existing.convertedAt) {
+        throw new BusinessRuleError('Cannot change the status of a converted lead');
+      }
+      const updated = await (ownerId || status ? prisma.$transaction(async tx => {
+        const reassigned = typeof ownerId === 'string' && (ownerId !== existing.ownerId || existing.needsAssignment);
+        const rep = reassigned ? await tx.salesRep.findFirst({
+          where: { userId: ownerId, tenantId, deletedAt: null, isActive: true },
+        }) : null;
+        const row = await tx.lead.update({
+          // Compare the previous assignment too, so concurrent transfers cannot
+          // miss an intermediate rep or reopen a converted lead.
+          where: { id, tenantId, deletedAt: null, ownerId: existing.ownerId, assignedTo: existing.assignedTo,
+            convertedAt: existing.convertedAt, ...revision },
+          data: {
+            ...safeUpdate,
+            ...(reassigned ? { assignedTo: rep?.id ?? null, territoryId: rep?.territoryId ?? null,
+              needsAssignment: false, assignmentReason: 'Assigned explicitly' } : {}),
+          } as Prisma.LeadUncheckedUpdateInput,
+        });
+        await syncCapacity(tx, tenantId, existing.assignedTo, row.assignedTo);
+        return row;
+      }) : prisma.lead.update({
         where: { id, tenantId, ...revision }, data: safeUpdate,
-      }).catch(error => revisionFailure(error, ifMatch));
+      })).catch(error => revisionFailure(error, ifMatch));
       if (changedBy) {
         await recordFieldChanges(prisma, tenantId, 'lead', id, oldValues, data as Record<string, unknown>, changedBy, changedByName);
       }
@@ -619,9 +694,12 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       deletedByName?: string
     ): Promise<void> {
       const existing = await loadOrThrow(tenantId, id);
-      await prisma.lead.update({
-        where: { id } as any,
-        data: { deletedAt: new Date(), deletedBy: deletedBy ?? null, deletedByName: deletedByName ?? null } as any,
+      await prisma.$transaction(async tx => {
+        const row = await tx.lead.update({
+          where: { id, tenantId, deletedAt: null },
+          data: { deletedAt: new Date(), deletedBy: deletedBy ?? null, deletedByName: deletedByName ?? null },
+        });
+        await syncCapacity(tx, tenantId, row.assignedTo);
       });
       await producer
         .publish(TOPICS.LEADS, {
@@ -637,12 +715,16 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
     },
 
     async restoreLead(tenantId: string, id: string): Promise<Lead> {
-      const result = await prisma.lead.updateMany({
-        where: { id, tenantId, deletedAt: { not: null } } as any,
-        data: { deletedAt: null, deletedBy: null, deletedByName: null } as any,
+      const restored = await prisma.$transaction(async tx => {
+        const result = await tx.lead.updateMany({
+          where: { id, tenantId, deletedAt: { not: null } },
+          data: { deletedAt: null, deletedBy: null, deletedByName: null },
+        });
+        if (result.count === 0) throw new NotFoundError('Lead', id);
+        const row = await tx.lead.findFirstOrThrow({ where: { id, tenantId } });
+        await syncCapacity(tx, tenantId, row.assignedTo);
+        return row;
       });
-      if (result.count === 0) throw new NotFoundError('Lead', id);
-      const restored = await prisma.lead.findFirstOrThrow({ where: { id, tenantId } });
       await producer
         .publish(TOPICS.LEADS, {
           type: 'lead.restored',
@@ -809,6 +891,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         });
 
         const refreshed = await tx.lead.findFirstOrThrow({ where: { id } });
+        await syncCapacity(tx, tenantId, refreshed.assignedTo);
         await tx.idempotencyKey.create({
           data: { tenantId, key, statusCode: 200, response: { accountId: account.id, contactId: contact.id, dealId: deal?.id ?? null } },
         });

@@ -1,5 +1,6 @@
 'use client';
 
+import { useOfferSummaries } from '@/components/finance/offer-followup';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { Archive, CheckCircle2, FileSignature, FileText, Hourglass } from 'lucide-react';
@@ -68,6 +69,7 @@ export default function QuotesPage(): JSX.Element {
   const restoreQuote = useRestoreQuote();
 
   const rows = query.data?.data ?? [];
+  const offerSummary = useOfferSummaries(view === 'active' ? rows : []);
   const total = query.data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / 25));
 
@@ -280,6 +282,7 @@ export default function QuotesPage(): JSX.Element {
                   </td>
                   <td className="px-3 py-2">
                     <StatusPill status={q.status} />
+                    {offerSummary(q.id)}
                   </td>
                   <td className="px-3 py-2 text-end">{formatCurrency(q.total, q.currency)}</td>
                   <td className="px-3 py-2"><ApprovalCell quote={q} /></td>

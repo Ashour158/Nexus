@@ -50,6 +50,10 @@ model Lead {
   territoryId      String?
   territory        Territory?         @relation("LeadTerritory", fields: [territoryId], references: [id], onDelete: SetNull)
   assignedTo       String?
+  // The creator retains custody of unmatched leads until assignment succeeds.
+  needsAssignment  Boolean            @default(false)
+  assignmentReason String?
+  firstTouchDueAt  DateTime?
   priority         String?            @default("medium") // urgent, high, medium, low
   deletedAt        DateTime?
   deletedBy        String?
@@ -81,6 +85,8 @@ model Lead {
   @@index([tenantId, updatedAt])
   @@index([territoryId])
   @@index([assignedTo])
+  @@index([tenantId, needsAssignment, createdAt])
+  @@index([tenantId, firstTouchDueAt])
   @@index([priority])
   @@index([tenantId, deletedAt])
 }

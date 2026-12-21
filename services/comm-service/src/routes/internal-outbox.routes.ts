@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { runInTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 import type { createOutboxService } from '../services/outbox.service.js';
@@ -26,6 +26,29 @@ export async function registerInternalOutboxRoutes(
 ): Promise<void> {
   await app.register(
     async (r) => {
+      const handleCadence = (operation: 'cadence-receipts' | 'cadence-outcome') =>
+        async (request: FastifyRequest, reply: FastifyReply) => {
+          if (!verifyInternalServiceToken(request.headers['x-service-token'])) {
+            return reply.code(401).send({ success: false });
+          }
+          const tenantId = request.headers['x-tenant-id'];
+          if (!tenantId || typeof tenantId !== 'string') return reply.code(400).send({ success: false });
+          return runInTenantScope({ tenantId }, async () => {
+            if (operation === 'cadence-receipts') {
+              const body = z.object({ executionIds: z.array(z.string().cuid()).min(1).max(200) }).safeParse(request.body);
+              if (!body.success) return reply.code(400).send({ success: false });
+              return { success: true, data: await outbox.cadenceReceipts(tenantId, body.data.executionIds) };
+            }
+            const body = z.object({ executionId: z.string().cuid(), status: z.enum(['BOUNCED', 'DELIVERED']),
+              reference: z.string().trim().min(1).max(200) }).safeParse(request.body);
+            if (!body.success) return reply.code(400).send({ success: false });
+            const { executionId, status, reference } = body.data;
+            return { success: true, data: await outbox.cadenceOutcome(tenantId, executionId, status, reference) };
+          });
+        };
+      r.post('/internal/outbox/cadence-receipts', handleCadence('cadence-receipts'));
+      r.post('/internal/outbox/cadence-outcome', handleCadence('cadence-outcome'));
+
       r.post('/internal/outbox/email-broadcast', async (request, reply) => {
         // The shared verifier, not a local comparison: it accepts the current token and
         // INTERNAL_SERVICE_TOKEN_PREVIOUS, so this route keeps working through a rotation

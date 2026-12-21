@@ -7,7 +7,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { ArrowLeft, CheckCircle2, FileText, ShieldCheck, Target, UserPlus } from 'lucide-react';
 import type { CreateLeadInput } from '@nexus/validation';
-import { useCreateLead } from '@/hooks/use-leads';
+import { leadHandoff, useCreateLead } from '@/hooks/use-leads';
 import { useUsers } from '@/hooks/use-users';
 import { useAuthStore } from '@/stores/auth.store';
 import { isAxiosError } from 'axios';
@@ -44,6 +44,9 @@ type LeadDraft = {
   company: string;
   jobTitle: string;
   ownerId: string;
+  assignmentMode: 'auto' | 'manual';
+  country: string;
+  city: string;
   source: LeadSource;
   rating: LeadRating;
   industry: string;
@@ -84,6 +87,9 @@ const initialDraft: LeadDraft = {
   company: '',
   jobTitle: '',
   ownerId: '',
+  assignmentMode: 'auto',
+  country: '',
+  city: '',
   source: 'MANUAL',
   rating: 'COLD',
   industry: '',
@@ -144,11 +150,16 @@ export default function NewLeadPage() {
     return Object.keys(next).length === 0;
   }
 
-  function buildPayload(): CreateLeadInput {
+  const auto = draft.assignmentMode === 'auto' && draft.source !== 'IMPORT';
+
+  function buildPayload(): CreateLeadInput & { assignmentMode: 'auto' | 'manual' } {
     return {
       firstName: draft.firstName.trim(),
       lastName: draft.lastName.trim(),
-      ownerId: draft.ownerId,
+      ownerId: auto ? currentUserId ?? draft.ownerId : draft.ownerId,
+      assignmentMode: auto ? 'auto' : 'manual',
+      city: draft.city.trim() || undefined,
+      country: draft.country.trim() || undefined,
       email: draft.email.trim() || undefined,
       phone: draft.phone.trim() || undefined,
       company: draft.company.trim() || undefined,
@@ -173,7 +184,8 @@ export default function NewLeadPage() {
     event.preventDefault();
     if (!validate()) return;
     createLead.mutate(buildPayload(), {
-      onSuccess: (lead) => router.push('/leads/' + encodeURIComponent(lead.id)),
+      onSuccess: (lead) => router.push(leadHandoff(lead, currentUserId, useAuthStore.getState().isAdmin())
+        ? '/leads' : '/leads/' + encodeURIComponent(lead.id)),
       onError: (error) => {
         if (!isAxiosError(error) || error.response?.status !== 409) return;
         const conflicts = error.response.data?.error?.details?.duplicates;
@@ -203,7 +215,7 @@ export default function NewLeadPage() {
           <CRMMetricGrid>
             <CRMMetricCard icon={UserPlus} label="Record" value="Lead" note="creates coded CRM item" />
             <CRMMetricCard icon={ShieldCheck} label="Consent" value={draft.gdprConsent ? 'Yes' : 'No'} note="privacy captured" tone={draft.gdprConsent ? 'emerald' : 'amber'} />
-            <CRMMetricCard icon={CheckCircle2} label="Owner" value={draft.ownerId ? 'Set' : 'Open'} note="routing ready" />
+            <CRMMetricCard icon={CheckCircle2} label="Owner" value={auto ? 'Auto' : draft.ownerId ? 'Set' : 'Open'} note="routing ready" />
             <CRMMetricCard icon={FileText} label="Rating" value={draft.rating} note="Score calculated on save" />
           </CRMMetricGrid>
         }
@@ -244,6 +256,8 @@ export default function NewLeadPage() {
               <TextField label="Job title" value={draft.jobTitle} onChange={(value) => update('jobTitle', value)} />
               <SelectField label="Source" value={draft.source} options={SOURCE_OPTIONS} onChange={(value) => update('source', value as LeadSource)} />
               <SelectField label="Rating" value={draft.rating} options={RATING_OPTIONS} onChange={(value) => update('rating', value as LeadRating)} />
+              <TextField label="Country" value={draft.country} hint="Used for territory matching" onChange={(value) => update('country', value)} />
+              <TextField label="City" value={draft.city} onChange={(value) => update('city', value)} />
               <TextField label="Industry" value={draft.industry} onChange={(value) => update('industry', value)} />
               <TextField label="Website" value={draft.website} error={errors.website} onChange={(value) => update('website', value)} />
               <TextField label="Annual revenue" type="number" value={draft.annualRevenue} onChange={(value) => update('annualRevenue', value)} />
@@ -256,7 +270,16 @@ export default function NewLeadPage() {
             description="Every lead should have a responsible owner and clear communication permissions."
           >
             <CRMFieldGrid>
-              <SelectField label="Owner" required value={draft.ownerId} error={errors.ownerId} options={ownerOptions} onChange={(value) => update('ownerId', value)} />
+              {draft.source !== 'IMPORT' && (
+                <SelectField label="Assignment" required value={draft.assignmentMode} options={[
+                  { value: 'auto', label: 'Auto-route' }, { value: 'manual', label: 'Assign explicitly' },
+                ]} onChange={value => update('assignmentMode', value === 'manual' ? 'manual' : 'auto')} />
+              )}
+              {auto ? (
+                <p className="text-sm text-on-surface-variant">We’ll check assignment rules and territory capacity. If no one matches, you keep custody and the lead appears in Unassigned.</p>
+              ) : (
+                <SelectField label="Owner" required value={draft.ownerId} error={errors.ownerId} options={ownerOptions} onChange={(value) => update('ownerId', value)} />
+              )}
               <TextField label="Tags" value={draft.tags} hint="Comma separated, for example enterprise, priority" onChange={(value) => update('tags', value)} />
               <div className="grid gap-3 rounded-lg border border-outline-variant bg-surface-container-low p-4">
                 <CheckboxField label="GDPR consent captured" checked={draft.gdprConsent} onChange={(value) => update('gdprConsent', value)} />
@@ -271,7 +294,7 @@ export default function NewLeadPage() {
           <CRMSidePanel title="Creation checklist" description="Confirm ownership and contact preferences before saving.">
             <div className="space-y-3 text-sm">
               <CheckItem done={Boolean(draft.firstName && draft.lastName)} label="Identity captured" />
-              <CheckItem done={Boolean(draft.ownerId)} label="Owner assigned" />
+              <CheckItem done={Boolean(draft.ownerId)} label={auto ? 'Auto-routing selected' : 'Owner assigned'} />
               <CheckItem done={Boolean(draft.source)} label="Source selected" />
               <CheckItem done={draft.gdprConsent || draft.doNotContact} label="Contact policy clear" />
             </div>

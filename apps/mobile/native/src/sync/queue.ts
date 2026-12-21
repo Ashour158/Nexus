@@ -1,3 +1,4 @@
+import type { Visit } from './visits';
 import { assertCapture, retryAt, SyncError } from './model';
 import type { Capture, Progress, QueueItem, Resolution, Scope, Sender } from './model';
 
@@ -53,6 +54,10 @@ export async function openQueue(
     CREATE TABLE IF NOT EXISTS assigned_records (
       tenantId TEXT NOT NULL, userId TEXT NOT NULL, kind TEXT NOT NULL, expires INTEGER NOT NULL, entries TEXT NOT NULL,
       PRIMARY KEY (tenantId, userId, kind)
+    );
+    CREATE TABLE IF NOT EXISTS field_visits (
+      tenantId TEXT NOT NULL, userId TEXT NOT NULL, expires INTEGER NOT NULL, entries TEXT NOT NULL,
+      PRIMARY KEY (tenantId,userId)
     );
     CREATE TABLE IF NOT EXISTS field_pins (
       tenantId TEXT NOT NULL, userId TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL,
@@ -114,8 +119,35 @@ export async function openQueue(
     return book(scope, kind);
   }
 
+  async function rememberVisits(scope: Scope, visits: Visit[]) {
+    const entries = JSON.stringify(visits, ['id','at','title','kind','target']);
+    await db.runAsync('INSERT OR REPLACE INTO field_visits (tenantId,userId,expires,entries) VALUES (?,?,?,?)',
+      ...principal(scope), now() + BOOK_TTL, entries);
+  }
+
+  async function readiness(scope: Scope) {
+    await db.runAsync('DELETE FROM field_visits WHERE expires <= ?', now());
+    const data = await db.getFirstAsync<{ entries: string; expires: number }>(
+      'SELECT entries,expires FROM field_visits WHERE ' + MATCH, ...principal(scope));
+    if (!data) return null;
+    const visits = JSON.parse(data.entries) as Visit[];
+    const pending = (await listQueue(scope)).filter(r => !['synced', 'discarded'].includes(r.status));
+    const contacts = await book(scope, 'contact');
+    const accounts = await book(scope, 'account');
+    const deals = await book(scope, 'deal');
+    const books = { contact: contacts, account: accounts, deal: deals };
+    return { refreshed: data.expires - BOOK_TTL, visits: visits.filter(v => v.at >= now()).map(v => {
+      const item = v.kind && books[v.kind].find(item => item.id === v.target);
+      const changes = pending.filter(r => r.entity === v.kind && r.entityId === v.target);
+      const issue = !v.target ? 'No linked account, deal or contact' :
+        !item ? 'Record unavailable or reassigned' : !item.version || item.name === 'Untitled' ? 'Missing name or version' :
+        changes.some(c => c.status === 'conflict' || c.status === 'failed') ? 'Review sync queue' : '';
+      return { ...v, item, issue, changes: changes.length };
+    }) };
+  }
+
   async function clearAssignments(scope: Scope) {
-    for (const table of ['assigned_records', 'assigned_contacts', 'field_pins']) {
+    for (const table of ['assigned_records', 'assigned_contacts', 'field_pins', 'field_visits']) {
       await db.runAsync('DELETE FROM ' + table + ' WHERE ' + MATCH, ...principal(scope));
     }
   }
@@ -251,5 +283,5 @@ export async function openQueue(
     return result;
   }
 
-  return { remember, book, pin, clearAssignments, enqueue, listQueue, resolveConflict, retry, sync };
+  return { remember, rememberVisits, readiness, book, pin, clearAssignments, enqueue, listQueue, resolveConflict, retry, sync };
 }

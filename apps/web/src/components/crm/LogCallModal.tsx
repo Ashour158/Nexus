@@ -1,5 +1,6 @@
 'use client';
 
+import { CallbackFields, callbackInstant, defaultTime } from './CallbackTime';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { apiClients } from '@/lib/api-client';
 import { Modal } from '@/components/ui/modal';
@@ -31,6 +32,7 @@ export function LogCallModal({
   const [recordingUrl, setRecordingUrl] = useState('');
   const [followUp, setFollowUp] = useState(false);
   const [subject, setSubject] = useState('');
+  const [callback, setCallback] = useState(defaultTime);
   const [dueDate, setDueDate] = useState('');
   const [savedCall, setSavedCall] = useState<string>();
   const [requestId] = useState(() => crypto.randomUUID());
@@ -56,6 +58,11 @@ export function LogCallModal({
 
   async function save() {
     if (disabled || saving) return;
+    const instant = followUp && callbackInstant(dueDate, callback);
+    if (followUp && (!instant || Date.parse(instant) <= Date.now())) {
+      setError('Choose a valid future callback time and time zone.');
+      return;
+    }
     if (followUp && !subject.trim()) { setError('Enter a follow-up subject.'); return; }
     setSaving(true);
     setError('');
@@ -84,13 +91,13 @@ export function LogCallModal({
         (await apiClients.activities.get<{ status: string }>('/activities/' + id)).status === 'COMPLETED';
       if (!confirmed) {
         await complete.mutateAsync({ id, outcome, followUp: followUp ? {
-          requestId, subject: subject.trim(), dueDate: new Date(dueDate + 'T10:00:00').toISOString(),
+          requestId, subject: subject.trim(), dueDate: instant as string, timeZone: callback.zone,
         } : undefined });
       }
       onSaved();
       onClose();
     } catch (err) {
-      setError(id ? (followUp ? 'Call saved. The follow-up was not confirmed. Retry to finish scheduling it.'
+      setError(id ? (followUp ? 'Call saved. The follow-up was not confirmed. Check Tasks before changing the time or retry with the original details.'
         : 'Call saved. Completion was not confirmed. Retry to finish logging it.')
         : err instanceof Error ? err.message : 'Unable to log call.');
     } finally {
@@ -138,6 +145,7 @@ export function LogCallModal({
         {followUp && <fieldset disabled={saving} className="space-y-2">
           <label className="block">Subject<input required maxLength={200} className={field} value={subject} onChange={e => setSubject(e.target.value)} /></label>
           <label className="block">Due date<input required type="date" className={field} value={dueDate} onChange={e => setDueDate(e.target.value)} /></label>
+          <CallbackFields day={dueDate} value={callback} change={setCallback} disabled={saving} />
         </fieldset>}
         {error && <p role="alert" className="rounded-lg bg-error-container p-3 text-on-error-container">{error}</p>}
         <div className="flex gap-3">

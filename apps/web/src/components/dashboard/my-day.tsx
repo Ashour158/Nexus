@@ -1,5 +1,6 @@
 import { OutreachActions } from '@/components/crm/OutreachActions';
 import { StepPane } from '@/components/cadences/DueStepsQueue';
+import { CallbackFields, callbackInstant, defaultTime, type CallbackTime } from '../crm/CallbackTime';
 import { useDayAgenda, dueDay, localDay, timeZone } from './day-agenda';
 import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
@@ -68,7 +69,7 @@ interface DayProps {
 }
 
 interface Draft {
-  followUp?: { requestId: string; subject: string; day: string };
+  followUp?: { requestId: string; subject: string; day: string } & CallbackTime;
   note?: string;
   date?: string;
   version?: number;
@@ -137,8 +138,9 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
     e.preventDefault();
     if (!active || saving) return;
     const finish = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('name') === 'complete';
-    if (followUp && (!finish || !followUp.subject.trim() || !followUp.day || followUp.day < today)) {
-      setError('Enter a follow-up and a due date to finish this task.');
+    const instant = followUp && callbackInstant(followUp.day, followUp);
+    if (followUp && (!finish || !followUp.subject.trim() || !instant || Date.parse(instant) <= now.getTime())) {
+      setError('Enter a subject and a valid future callback time in the customer’s time zone.');
       return;
     }
     setSaving(true);
@@ -165,7 +167,7 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
           id: active.id, outcome: active.outcome || 'Completed from My day',
           followUp: followUp && {
             requestId: followUp.requestId, subject: followUp.subject.trim(),
-            dueDate: new Date(followUp.day + 'T10:00:00').toISOString(),
+            dueDate: instant!, timeZone: followUp.zone,
           },
         });
         setLastDone(active);
@@ -177,7 +179,9 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
       if (!finish) setNotice('Saved');
     } catch {
       setChanges((prev) => ({ ...prev, [active.id]: remaining }));
-      setError('Could not ' + failedAction + '. Check your changes and retry.');
+      setError('Could not ' + failedAction + (followUp
+        ? '. Check Tasks for an existing follow-up before changing the time. Retry with the original details.'
+        : '. Check your changes and retry.'));
     } finally {
       setSaving(false);
     }
@@ -303,16 +307,18 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
                       <input type="text" required maxLength={200} disabled={saving} value={followUp.subject}
                         onChange={e => edit({ followUp: { ...followUp, subject: e.target.value } })} />
                     </label>
-                    <label>Due date · 10 am {timeZone}
-                      <input type="date" required min={today} value={followUp.day} disabled={saving}
+                    <label>Due date
+                      <input type="date" required value={followUp.day} disabled={saving}
                         onChange={e => edit({ followUp: { ...followUp, day: e.target.value } })} />
                     </label>
+                    <CallbackFields day={followUp.day} value={followUp} disabled={saving}
+                      change={value => edit({ followUp: { ...followUp, ...value } })} />
                     <button type="button" className="justify-self-start text-primary underline" disabled={saving}
                       onClick={() => edit({ followUp: undefined })}>Remove follow-up</button>
                   </fieldset>
                 ) : (
                   <button type="button" className="justify-self-start text-primary underline" disabled={saving}
-                    onClick={() => edit({ followUp: { requestId: crypto.randomUUID(), day: offset(today, 1), subject: '' } })}>
+                    onClick={() => edit({ followUp: { requestId: crypto.randomUUID(), day: offset(today, 1), ...defaultTime(), subject: '' } })}>
                     Schedule a follow-up
                   </button>
                 )

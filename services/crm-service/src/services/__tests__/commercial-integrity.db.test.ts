@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { PrismaClient } from '../../../../../node_modules/.prisma/crm-client/index.js';
 import { assignLeadToTerritory } from '../../lib/territory-router.js';
+import { createLeadsService } from '../leads.service.js';
 import { createActivitiesService } from '../activities.service.js';
 import { createDedupService } from '../dedup.service.js';
 import { createAccountsService } from '../accounts.service.js';
@@ -28,9 +29,12 @@ it.skipIf(!url)('reserves one final slot across two concurrent leads and records
       const user = await db.user.create({ data: {
         tenantId, email: name + '@example.invalid', firstName: name, lastName: 'Test', isActive: i !== 0,
       } });
-      await db.salesRep.create({ data: {
+      const rep = await db.salesRep.create({ data: {
         tenantId, territoryId: territory.id, userId: user.id, capacity: 1, activeLeads: i === 1 ? 1 : 0,
       } });
+      if (i === 1) await db.lead.create({
+        data: { tenantId, ownerId: user.id, firstName: 'Active', lastName: 'Test', assignedTo: rep.id, territoryId: territory.id },
+      });
     }
     const leads = await Promise.all(['A', 'B'].map(firstName => db.lead.create({
       data: { tenantId, firstName, lastName: 'Test', ownerId },
@@ -107,3 +111,94 @@ it.skipIf(!url)('preserves opt-outs and the survivor on retry and ranks the next
     await db.$disconnect();
   }
 }, 30000);
+
+it.skipIf(!url)('releases one assignment across conversion retries, reassignment, archive, restore and qualification', async () => {
+  const db = new PrismaClient({ datasources: { db: { url } } });
+  const tenantId = randomUUID(), ownerId = randomUUID();
+  const service = createLeadsService(db as never, { publish: vi.fn().mockResolvedValue(undefined) } as never);
+  try {
+    const route = await db.territory.create({ data: { tenantId, name: 'North', countries: ['EG'], assignmentMode: 'auto' } });
+    const reps = await Promise.all(['One', 'Two'].map(async (name,i) => {
+      const user = await db.user.create({ data: { tenantId, email: name + '@example.test', firstName: name, lastName: 'Test' } });
+      return db.salesRep.create({ data: {
+        tenantId, userId: user.id, territoryId: i === 0 ? route.id : null, capacity: 1, activeLeads: i === 0 ? 1 : 0,
+      } });
+    }));
+    const check = async (one: number, two: number) => {
+      const rows = await Promise.all(reps.map(r => db.salesRep.findFirstOrThrow({ where: { tenantId, id: r.id } })));
+      expect(rows.map(r => r.activeLeads)).toEqual([one, two]);
+    };
+    const capture = (name: string, mode: 'auto' | 'manual' = 'auto') => service.createLead(tenantId, {
+      firstName: name, lastName: 'Buyer', country: 'EG', company: name,
+      assignmentMode: mode, ownerId: mode === 'auto' ? ownerId : reps[1].userId,
+      tags: [], customFields: {}, source: 'MANUAL', rating: 'COLD',
+    }, true);
+    const first = await capture('First');
+    expect(first.assignedTo).toBe(reps[0].id); // Repairs stale capacity before considering a slot.
+    await check(1, 0);
+    const unmatched = await capture('Overflow');
+    expect(unmatched.needsAssignment).toBe(true);
+    expect(unmatched.ownerId).toBe(ownerId);
+    const convert = () => service.convertLead(tenantId, first.id, { createDeal: false });
+    const [a, b] = await Promise.all([convert(), convert()]);
+    expect(a.contact.id).toBe(b.contact.id);
+    await check(0, 0);
+    const second = await capture('Second');
+    expect(second.ownerId).toBe(reps[0].userId);
+    await convert();
+    await check(1, 0);
+    await service.updateLead(tenantId, second.id, { ownerId: reps[1].userId });
+    await check(0, 1);
+    await service.deleteLead(tenantId, second.id);
+    await check(0, 0);
+    await service.restoreLead(tenantId, second.id);
+    await check(0, 1);
+    await service.updateLead(tenantId, second.id, { status: 'UNQUALIFIED' });
+    await check(0, 0);
+    const explicit = await capture('Manual', 'manual');
+    expect(explicit.assignedTo).toBe(reps[1].id);
+    await check(0, 1);
+  } finally {
+    for (const table of [db.leadRoutingEvent, db.lead, db.salesRep, db.territory, db.user, db.fieldChangeLog,
+      db.contact, db.account, db.idempotencyKey]) {
+      await (table as unknown as typeof db.activity).deleteMany({ where: { tenantId } });
+    }
+    await db.$disconnect();
+  }
+}, 30000);
+
+it.skipIf(!url)('counts and pages the same readable lead set through encrypted-field scans, queues and first touches', async () => {
+  const db = new PrismaClient({ datasources: { db: { url } } });
+  const tenantId = randomUUID(), ownerId = randomUUID();
+  const service = createLeadsService(db as never, {} as never);
+  try {
+    const prospect = await db.lead.create({ data: {
+      tenantId, ownerId, firstName: 'Noura', lastName: 'Farouk', email: 'qa-email@example.test', company: 'Jasmine',
+      createdAt: new Date(0), status: 'QUALIFIED', score: 92, firstTouchDueAt: new Date(100), needsAssignment: true,
+    } });
+    await db.lead.createMany({ data: Array.from({ length: 5001 }, (_,i) => ({
+      tenantId, ownerId, firstName: 'Local', lastName: String(i), createdAt: new Date(1000),
+    })) });
+    await db.lead.create({ data: { tenantId, ownerId: randomUUID(), firstName: 'Noura', lastName: 'Farouk', company: 'Jasmine' } });
+    const list = (filters: Parameters<typeof service.listLeads>[1], page = 1, roles: string[] = []) =>
+      service.listLeads(tenantId, filters, { page, limit: 75, sortDir: 'desc' }, { roles },
+        { tenantId, sub: ownerId, roles } as never, new Set([ownerId]));
+    for (const search of ['Noura Farouk', 'jasmine', 'QA-EMAIL']) {
+      const result = await list({ search });
+      expect(result.data.map(row => row.id)).toEqual([prospect.id]);
+      expect(result.summary).toMatchObject({ counts: { QUALIFIED: 1 }, averageScore: 92 });
+    }
+    const final = await list({}, 67, ['ADMIN']);
+    expect(final.total).toBe(5003);
+    expect(final.data.at(-1)?.id).toBe(prospect.id);
+    expect(final.summary.counts.QUALIFIED).toBe(1);
+    expect((await list({ queue: 'unassigned' })).total).toBe(1);
+    expect((await list({ queue: 'overdue' })).total).toBe(1);
+    await db.activity.create({ data: { tenantId, ownerId, type: 'CALL', subject: 'Intro', status: 'COMPLETED', leadId: prospect.id } });
+    expect((await list({ queue: 'overdue' })).total).toBe(0);
+  } finally {
+    await db.activity.deleteMany({ where: { tenantId } });
+    await db.lead.deleteMany({ where: { tenantId } });
+    await db.$disconnect();
+  }
+}, 60000);

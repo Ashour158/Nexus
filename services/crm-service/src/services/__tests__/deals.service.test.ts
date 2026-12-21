@@ -115,6 +115,7 @@ function buildPrismaMock() {
     activity: { findMany: vi.fn() },
     note: { findMany: vi.fn() },
     quote: { count: vi.fn(), findMany: vi.fn() },
+    fieldPermission: { findMany: vi.fn().mockResolvedValue([]) },
     validationRule: { findMany: vi.fn().mockResolvedValue([]) },
     $transaction: vi.fn(async (ops: unknown[]) => Promise.all(ops as Promise<unknown>[])),
   };
@@ -647,4 +648,23 @@ it('clones a terminal deal into an open stage with the destination forecast', as
   expect(prisma.deal.create.mock.calls[0][0].data).toMatchObject({
     stageId: 'open', probability: 20, forecastCategory: 'PIPELINE', status: 'OPEN',
   });
+});
+
+it('validates the proposed evidence, amount and close date before changing a stage', async () => {
+  const { prisma, service } = makeService();
+  prisma.deal.findFirst.mockResolvedValue(makeDeal());
+  prisma.stage.findFirst.mockResolvedValue(makeStage({ id: 'proposal', requiredFields: ['customFields.economicBuyer', 'customFields.decision'] }));
+  prisma.pipeline.findFirst.mockResolvedValue(makePipeline());
+  prisma.deal.update.mockImplementation(({ data }) => makeDeal({ ...data, version: 2, stageId: 'proposal' }));
+  const draft = { stageId: 'proposal', amount: 2000, name: 'Renewal', expectedCloseDate: '2027-03-01T00:00:00.000Z' };
+  await expect(service.updateDeal(TENANT, 'deal_1', draft)).rejects.toThrow(/customFields.economicBuyer, customFields.decision/);
+  expect(prisma.deal.update).not.toHaveBeenCalled();
+  prisma.fieldPermission.findMany.mockResolvedValueOnce([{ field: 'customFields', canEdit: false }]);
+  await expect(service.updateDeal(TENANT, 'deal_1', {
+    ...draft, customFields: { economicBuyer: 'Amina', decision: 'Committee' },
+  }, undefined, ['SALES_REP'])).rejects.toThrow(/customFields.economicBuyer, customFields.decision/);
+  expect(prisma.deal.update).not.toHaveBeenCalled();
+  await service.updateDeal(TENANT, 'deal_1', { ...draft, customFields: { economicBuyer: 'Amina', decision: 'Committee' } });
+  expect(mockAssertValidStageTransition).toHaveBeenCalledWith(TENANT, 'pipe_1', 'stage_1', 'proposal',
+    expect.objectContaining({ name: 'Renewal', amount: 2000, expectedCloseDate: draft.expectedCloseDate }), expect.any(Object));
 });

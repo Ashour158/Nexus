@@ -7,9 +7,15 @@ import { fetchContact } from '../lib/crm-client.js';
 import { serviceAuthHeaders } from '../lib/http.js';
 
 const details = z.object({
-  accountId: z.string(), contactId: z.string(), total: z.string().regex(/^\d+\.\d{2}$/),
+  accountId: z.string(), contactId: z.string(), total: z.string(),
   quoteNumber: z.string(), currency: z.string().regex(/^[A-Z]{3}$/), quoteVersion: z.number().int(),
   documentId: z.string(), signature: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+}).refine(({ currency, total }) => {
+  // Finance validates release and binds the exact amount to a signed package.
+  // Match its document scale without rounding, or enabling a billing currency.
+  if (['KWD', 'BHD', 'OMR'].includes(currency)) return /^\d+\.\d{3}$/.test(total);
+  if (['JPY', 'KRW'].includes(currency)) return /^\d+$/.test(total);
+  return /^\d+\.\d{2}$/.test(total);
 });
 
 const deliveryKey = (tenant: string, id: string) =>

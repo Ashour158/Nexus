@@ -1,3 +1,5 @@
+import { useAuthStore } from '@/stores/auth.store';
+import { useLeadReceipt } from '@/hooks/use-leads';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,6 +8,12 @@ import ActivitiesPage from '@/app/(dashboard)/activities/page';
 import ContractsPage from '@/app/(dashboard)/contracts/page';
 import { QuickCreateFab } from './quick-create-fab';
 import { CommandPalette } from './layout/command-palette';
+
+const push = vi.hoisted(() => vi.fn());
+vi.mock('next/navigation', async importOriginal => ({
+  ...await importOriginal<typeof import('next/navigation')>(),
+  useRouter: () => ({ push }),
+}));
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock('@/lib/api-client', () => ({
@@ -41,6 +49,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -82,6 +91,28 @@ describe('Quick capture', () => {
     expect(api.post).toHaveBeenLastCalledWith('/leads', expect.objectContaining({
       firstName: 'Amna', lastName: 'Adel', email: 'aa@example.org', ownerId: 'test-user', company: 'South Ltd',
     }));
+  });
+
+  it('routes a seller to the desk with a receipt when another owner receives a lead', async () => {
+    vi.spyOn(useAuthStore.getState(), 'isAdmin').mockReturnValue(false);
+    api.post.mockResolvedValueOnce({ id: 'lead-1', ownerId: 'other-rep', assignmentReason: 'North territory' });
+    function Receipt() {
+      const { receipt } = useLeadReceipt();
+      return <p>{receipt}</p>;
+    }
+    mount(<><QuickCreateFab /><Receipt /></>);
+    click('New record');
+    click('New Lead');
+    fill('First name', 'Mona');
+    fill('Last name', 'Ali');
+    fill('Country', 'EG');
+    fill('City', 'Cairo');
+    click('Create');
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/leads'));
+    expect(api.post).toHaveBeenCalledWith('/leads', expect.objectContaining({
+      assignmentMode: 'auto', country: 'EG', city: 'Cairo',
+    }));
+    expect(await screen.findByText(/Owner · other-rep · North territory · First touch deadline not configured/)).toBeVisible();
   });
 
   it('preserves quick account creation with an editable currency', async () => {

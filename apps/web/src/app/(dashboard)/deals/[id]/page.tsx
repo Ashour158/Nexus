@@ -2,6 +2,7 @@
 
 import { Trophy } from 'lucide-react';
 import { RecordTab } from '@/components/layout/record-tabs';
+import { CommercialTab } from '@/components/deals/commercial-tab';
 import { DealStagePath } from '@/components/deals/deal-stage-path';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -108,18 +109,6 @@ function DealDetailPageContent() {
     queryKey: ['deals', dealId, 'competitors'],
     queryFn: () => api.get<{ data: Competitor[] }>(`/deals/${dealId}/competitors`),
     enabled: Boolean(dealId) && tab === 'competitors',
-  });
-
-  const quotesQuery = useQuery<unknown>({
-    queryKey: ['deals', dealId, 'quotes'],
-    queryFn: () => api.get<unknown>(`/deals/${dealId}/quotes`),
-    enabled: Boolean(dealId) && tab === 'cpq',
-  });
-
-  const ordersQuery = useQuery<unknown>({
-    queryKey: ['deals', dealId, 'orders'],
-    queryFn: () => api.get<unknown>(`/deals/${dealId}/orders`),
-    enabled: Boolean(dealId) && tab === 'orders',
   });
 
   const documentsQuery = useQuery<unknown>({
@@ -274,12 +263,13 @@ function DealDetailPageContent() {
           />
           <RenewalPanel deal={deal} canEdit={canUpdate} />
           <div className="rounded-xl border border-outline-variant bg-surface p-5">
-            <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-on-surface-variant">Stage readiness</h2>
+            <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-on-surface-variant">Deal basics</h2>
             <div className="space-y-3 text-sm">
               <ReadinessItem label="Account linked" ok={Boolean(deal.accountId)} />
               <ReadinessItem label="Pipeline active" ok={Boolean(deal.pipelineId && deal.stageId)} />
               <ReadinessItem label="Expected close" ok={Boolean(deal.expectedCloseDate)} />
               <ReadinessItem label="Commercial value" ok={Number(deal.amount) > 0} />
+              {canUpdate && <Link className="block text-primary underline" href={'/deals/' + dealId + '/edit'}>Preview stage requirements</Link>}
             </div>
           </div>
         </div>
@@ -364,10 +354,10 @@ function DealDetailPageContent() {
                   + New Quote
                 </Link>
               </div>
-              <CommercialTab title="Quotes" rows={unwrapRows<AnyRecord>(quotesQuery.data)} isLoading={quotesQuery.isLoading} />
+              <CommercialTab kind="quotes" dealId={dealId} />
             </div>
           )}
-          {tab === 'orders' && <CommercialTab title="Orders" rows={unwrapRows<AnyRecord>(ordersQuery.data)} isLoading={ordersQuery.isLoading} />}
+          {tab === 'orders' && <CommercialTab kind="orders" dealId={dealId} />}
           {tab === 'documents' && (
             <DocumentsTab
               rows={unwrapRows<AnyRecord>(documentsQuery.data)}
@@ -749,40 +739,6 @@ function NotesTab({
           <div className="mt-2 text-xs text-on-surface-variant">{formatDate(note.createdAt)}</div>
         </div>
       ))}
-    </div>
-  );
-}
-
-function CommercialTab({ title, rows, isLoading }: { title: string; rows: AnyRecord[]; isLoading: boolean }) {
-  if (isLoading) return <Skeleton className="h-32" />;
-  if (rows.length === 0) return <EmptyState icon="table" title={`No ${title.toLowerCase()}`} description={`${title} linked to this deal will appear here.`} />;
-  return (
-    <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface">
-      <div className="border-b border-outline-variant p-4">
-        <h3 className="text-sm font-semibold text-on-surface">{title}</h3>
-      </div>
-      <div className="overflow-x-auto">
-        <table className="w-full text-left text-sm">
-          <thead className="bg-surface-container-low text-xs uppercase tracking-wider text-on-surface-variant">
-            <tr>
-              <th className="px-4 py-3">Reference</th>
-              <th className="px-4 py-3">Status</th>
-              <th className="px-4 py-3">Total</th>
-              <th className="px-4 py-3">Updated</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-outline-variant">
-            {rows.map((row, index) => (
-              <tr key={String(row.id ?? index)}>
-                <td className="px-4 py-3 font-medium text-on-surface">{String(row.quoteNumber ?? row.orderNumber ?? row.code ?? row.id ?? '-')}</td>
-                <td className="px-4 py-3">{String(row.status ?? '-')}</td>
-                <td className="px-4 py-3">{String(row.total ?? row.grandTotal ?? row.amount ?? '-')} {String(row.currency ?? '')}</td>
-                <td className="px-4 py-3 text-on-surface-variant">{row.updatedAt ? formatDate(String(row.updatedAt)) : '-'}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
     </div>
   );
 }

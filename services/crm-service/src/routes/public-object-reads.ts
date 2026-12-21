@@ -1,3 +1,4 @@
+import { activityVisibility } from '../lib/private-coaching.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { runInTenantScope, verifyInternalServiceToken, NexusError } from '@nexus/service-utils';
@@ -38,7 +39,7 @@ export async function registerPublicObjectReads(app: FastifyInstance, prisma: Cr
         ownerId: true, firstName: true, lastName: true, email: true, company: true, jobTitle: true, source: true, status: true, phone: true, convertedAt: true },
     }),
     activities: (args: Page) => prisma.activity.findMany({
-      ...args, where: { deletedAt: null, ...args.where },
+      ...args, where: { deletedAt: null, ...activityVisibility(), ...args.where },
       select: { id: true, createdAt: true, updatedAt: true,
         ownerId: true, type: true, subject: true, status: true, priority: true, dueDate: true, startDate: true, endDate: true, leadId: true, contactId: true, accountId: true, dealId: true },
     }),

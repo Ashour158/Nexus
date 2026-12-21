@@ -60,6 +60,9 @@ describe.skipIf(!url)('sales lifecycle on an isolated QA database', () => {
       const followUp = { requestId: randomUUID(), subject: 'Call buyer', dueDate: '2027-01-03T08:00:00Z' };
       await Promise.all([tasks.completeActivity(tenantId, source.id, 'Sent', followUp),
         tasks.completeActivity(tenantId, source.id, 'Sent', followUp)]);
+      await expect(tasks.completeActivity(tenantId, source.id, 'Sent', {
+        ...followUp, dueDate: '2027-01-03T09:00:00Z',
+      })).rejects.toThrow(/existing follow-up/);
       expect(await db.activity.count({ where: { tenantId } })).toBe(2);
       expect(await db.activity.findFirst({ where: { id: source.id, tenantId } }))
         .toMatchObject({ subject: 'Send terms', status: 'COMPLETED' });

@@ -6,7 +6,7 @@ import { readManagerReport, managerReport } from '../lib/manager-report.js';
 
 afterEach(() => vi.unstubAllGlobals());
 const row = {
-  repId: 'a', repName: 'A', openPipeline: 125000, weighted: 75000, finalForecast: 70000, bestCase: 80000,
+  repId: 'a', repName: 'A', openPipeline: 125000, weighted: 75000, repCommit: 60000, submitted: true, adjustmentDelta: 10000, finalForecast: 70000, bestCase: 80000,
   quota: 100, quotaCurrency: 'EGP', actual: 145, attainment: 145,
   reason: null, excludedFx: { open: 0, won: 0 },
 };
@@ -17,9 +17,16 @@ const ledger = {
   unassigned: [{ ...row, repId: '', repName: 'Unassigned' }],
 };
 
+it('preserves three-decimal amounts when computing attainment', () => {
+  const data = managerReport({ ...ledger, baseCurrency: 'KWD', reps: [
+    { ...row, actual: 1.004, quota: 1, quotaCurrency: 'KWD', attainment: 100.4 },
+  ] });
+  expect(data.attainment).toBe(100.4);
+});
+
 it('reconciles distinct owners, excludes unassigned and unscored rows and exposes partial coverage', () => {
   const data = managerReport(ledger);
-  expect(data.forecast[0]).toMatchObject({ pipeline: 125000, weighted: 75000, commit: 70000 });
+  expect(data.forecast[0]).toMatchObject({ pipeline: 125000, weighted: 75000, commit: 60000, adjustment: 10000, finalForecast: 70000 });
   expect(data).toMatchObject({ attainment: 145, population: { owners: 2, eligible: 1, excluded: 1 },
     bands: { onTrack: 1, behind: 0, atRisk: 0 }, coverage: 'complete' });
   const outage = managerReport({ ...ledger, asOf: null, crmAvailable: false, degradedReasons: ['CRM unavailable'],
@@ -61,4 +68,16 @@ it('reports delayed projections, frozen cutoffs and excluded FX separately for a
   expect(missing.attainmentBasis).toMatchObject({coverage:'unavailable',excludedFx:1,included:0});
   expect(missing.excludedFx).toBe(3);
   expect(missing.attainment).toBeNull();
+});
+
+it('compares the same target to elapsed weekdays and disambiguates the coached owner', () => {
+  const evaluate = (day: string) => managerReport({ ...ledger, period: '2027-03',
+    asOf: '2027-03-' + day + 'T00:00:00Z', readAt: '2027-03-' + day + 'T00:00:00Z',
+    reps: [row, { ...row, repId: 'other', actual: 20, attainment: 20, submitted: false }] });
+  expect(evaluate('02').bands.onTrack).toBe(2);
+  const late = evaluate('29');
+  expect(late.pace).toMatchObject({ elapsed: 21, total: 23 });
+  expect(late.bands.behind).toBe(1);
+  expect(late.coaching).toMatchObject([{ repId: 'other' }]);
+  expect(late.forecast[1]).toMatchObject({ commit: null, gap: 80 });
 });

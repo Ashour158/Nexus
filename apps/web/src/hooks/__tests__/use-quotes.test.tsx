@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
-import { apiClients, api } from '@/lib/api-client';
+import { apiClients } from '@/lib/api-client';
 import {
   useQuotes,
   useQuote,
@@ -100,7 +100,7 @@ describe('useQuotes', () => {
   });
 
   it('fetches deal-scoped quotes', async () => {
-    vi.mocked(api.get).mockResolvedValueOnce({
+    vi.mocked(apiClients.finance.get).mockResolvedValueOnce({
       data: [{ id: 'q1', name: 'Quote 1', status: 'DRAFT', dealId: 'd1' }],
       total: 1,
       page: 1,
@@ -110,7 +110,7 @@ describe('useQuotes', () => {
 
     const { result } = renderHook(() => useDealQuotes('d1'), { wrapper: createWrapper() });
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(api.get).toHaveBeenCalledWith('/deals/d1/quotes');
+    expect(apiClients.finance.get).toHaveBeenCalledWith('/quotes', expect.objectContaining({ params: { dealId: 'd1', page: 1, limit: 50 } }));
     expect(result.current.data?.data).toHaveLength(1);
   });
 

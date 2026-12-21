@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
+import { useAuthStore } from '@/stores/auth.store';
 import { notify } from '@/lib/toast';
 
 /**
@@ -61,6 +62,13 @@ export interface CommissionStatement {
   approvedAt: string | null;
   approvedBy: string | null;
   paidAt: string | null;
+  ownerName?: string;
+  approverName?: string;
+  confirmerName?: string;
+  paidBy?: string | null;
+  paymentReference?: string | null;
+  disputed?: boolean;
+  disputeHistory?: { actor: string; at: string; note: string; resolved: boolean }[];
   createdAt: string;
   updatedAt: string;
 }
@@ -170,8 +178,9 @@ export function useDeleteCommissionRule() {
 
 // ── Statements ───────────────────────────────────────────────────────────
 export function useCommissionStatements(filters: StatementFilters = {}) {
+  const { tenantId, userId, permissions } = useAuthStore();
   return useQuery<CommissionStatement[]>({
-    queryKey: commissionKeys.statements(filters),
+    queryKey: [...commissionKeys.statements(filters), tenantId, userId, permissions],
     queryFn: () =>
       apiClients.incentive.get<CommissionStatement[]>('/commission/statements', {
         params: {
@@ -181,7 +190,6 @@ export function useCommissionStatements(filters: StatementFilters = {}) {
         },
       }),
     staleTime: 30_000,
-    placeholderData: (prev) => prev,
   });
 }
 
@@ -197,10 +205,20 @@ export function useApproveStatement() {
   });
 }
 
+export function useStatementReview() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, action, note }: { id: string; action: 'dispute' | 'resolve'; note: string }) =>
+      apiClients.incentive.post<CommissionStatement>(`/commission/statements/${id}/${action}`, { note }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: [...commissionKeys.all, 'statements'] }),
+    onError: (err) => notify.error('Review not recorded', err.message),
+  });
+}
+
 export function usePayStatement() {
   const qc = useQueryClient();
-  return useMutation<CommissionStatement, Error, string>({
-    mutationFn: (id) => apiClients.incentive.post<CommissionStatement>(`/commission/statements/${id}/pay`),
+  return useMutation<CommissionStatement, Error, { id: string; amount: string; currency: string; reference: string }>({
+    mutationFn: ({ id, ...receipt }) => apiClients.incentive.post<CommissionStatement>(`/commission/statements/${id}/pay`, receipt),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: [...commissionKeys.all, 'statements'] });
       notify.success('Statement marked paid');

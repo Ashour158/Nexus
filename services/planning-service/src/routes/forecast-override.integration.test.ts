@@ -29,12 +29,13 @@ describe.skipIf(!url)('forecast override API on an isolated PostgreSQL database'
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(new Date('2026-12-31T23:59:59Z'));
-      const payload = { repId: 'sales', periodKey: '2027-Q1', managerOverride: 950 };
+      const payload = { repId: 'sales', periodKey: '2027-Q1', managerOverride: 950, note: 'Updated timing' };
       expect((await app.inject({ method: 'PUT', url: api, payload })).statusCode).toBe(409);
       await db.forecastSubmission.create({ data: {
         tenantId, ownerId: 'sales', period: payload.periodKey,
         commitAmount: '800', bestCaseAmount: '900', pipelineAmount: '1000',
       } });
+      expect((await app.inject({ method: 'PUT', url: api, payload: { ...payload, note: '  ' } })).statusCode).toBe(400);
       const put = await app.inject({ method: 'PUT', url: api, payload });
       expect(put.statusCode, put.body).toBe(200);
       vi.setSystemTime(new Date('2027-01-01T00:00:00Z'));
@@ -56,6 +57,7 @@ describe.skipIf(!url)('forecast override API on an isolated PostgreSQL database'
       vi.unstubAllGlobals();
       await app.close();
       await db.forecastOverride.deleteMany({ where: { tenantId } });
+      await db.forecastReview.deleteMany({ where: { submission: { tenantId } } });
       await db.forecastSubmission.deleteMany({ where: { tenantId } });
       await db.$disconnect();
     }

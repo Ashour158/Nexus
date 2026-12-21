@@ -66,12 +66,17 @@ export async function scanTenant(deps: Deps, tenantId: string, now: Date) {
     const update = (nextCheck: Date | null, sent?: Date) => db.reminderSchedule.updateMany({
       where, data: { nextCheck, ...(sent && { lastSentAt: sent }) },
     });
-    if (!policy || !userId || !dueAt || (!after.has(reminderKey) && dueAt <= now)) {
+    // A callback is an appointment at the chosen instant. Allow the scanner
+    // one polling/retry window, without sending a stale callback hours later.
+    const callback = source === 'Activity' && reminderKey === 'TASK_DUE' &&
+      (row.variables as Record<string, unknown> | null)?.callback === true;
+    if (!policy || !userId || !dueAt || (callback ? now.getTime() >= dueAt.getTime() + 15 * minute
+      : !after.has(reminderKey) && dueAt <= now)) {
       await update(null);
       continue;
     }
-    const first = dueAt.getTime() + (after.has(reminderKey) ? 1 : -1) * policy.leadTimeMinutes * minute;
-    const repeat = (policy.repeatMinutes ?? 0) * minute;
+    const first = dueAt.getTime() + (callback ? 0 : after.has(reminderKey) ? 1 : -1) * policy.leadTimeMinutes * minute;
+    const repeat = callback ? 0 : (policy.repeatMinutes ?? 0) * minute;
     if (lastSentAt && !repeat) { await update(null); continue; }
     const planned = lastSentAt ? lastSentAt.getTime() + repeat : first;
     if (planned > now.getTime() || !policy.enabled) {

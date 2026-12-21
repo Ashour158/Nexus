@@ -1,10 +1,12 @@
 'use client';
 
+import type { Deal } from '@nexus/shared-types';
+import { StageRequirements, type EvidenceDraft } from '@/components/deals/stage-requirements';
 import { useLossReason } from '@/components/deals/loss-reason';
 
 import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { useDeal, useUpdateDeal } from '@/hooks/use-deals';
+import { useDeal, useUpdateDeal, transitionMessage } from '@/hooks/use-deals';
 import { usePipelines, useStages } from '@/hooks/use-pipelines';
 import { useUsers } from '@/hooks/use-users';
 import { Button } from '@/components/ui/button';
@@ -35,26 +37,34 @@ export default function DealEditPage() {
   const [pipelineId, setPipelineId] = useState('');
   const [forecastCategory, setForecastCategory] = useState('PIPELINE');
 
-  const deal = dealQuery.data;
+  // Keep the original concurrency token and draft across background refreshes.
+  const [snapshot, setSnapshot] = useState<Deal>();
+  const [evidence, setEvidence] = useState<EvidenceDraft>({});
+  const deal = snapshot?.id === dealId ? snapshot : undefined;
   const pipelines = pipelinesQuery.data ?? [];
   const selectedPipeline = pipelines.find((p) => p.id === pipelineId);
   const stagesQuery = useStages(selectedPipeline?.id ?? null);
   const stages = stagesQuery.data ?? [];
+  const destination = stages.find(s => s.id === stageId);
   const owners = usersQuery.data?.data ?? [];
 
   useEffect(() => {
-    if (deal) {
+    const incoming = dealQuery.data;
+    if (incoming?.id === dealId && !deal) {
+      const deal = incoming;
+      setSnapshot(deal);
+      setEvidence({});
       setName(deal.name);
       setAmount(String(deal.amount ?? ''));
       setCurrency(deal.currency ?? 'USD');
       setExpectedCloseDate(deal.expectedCloseDate ? deal.expectedCloseDate.slice(0, 10) : '');
       setStatus(deal.status);
-      setStageId(deal.stageId);
+      setStageId(new URLSearchParams(window.location.search).get('stageId') || deal.stageId);
       setOwnerId(deal.ownerId);
       setPipelineId(deal.pipelineId);
       setForecastCategory(deal.forecastCategory);
     }
-  }, [deal]);
+  }, [deal, dealId, dealQuery.data]);
 
   if (!canUpdate) {
     return (
@@ -68,12 +78,13 @@ export default function DealEditPage() {
 
   function onSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!deal) return;
+    if (!deal || !destination) return;
     const target = stages.find(s => s.id === stageId);
     const save = (loss?: { reason: string; detail?: string }) => updateDeal.mutate(
       {
         id: dealId,
         data: {
+          ...evidence,
           name: name.trim(),
           amount: amount ? Number(amount) : undefined,
           currency: currency.trim() || undefined,
@@ -102,7 +113,7 @@ export default function DealEditPage() {
     else save();
   }
 
-  if (dealQuery.isLoading) {
+  if (dealQuery.isLoading || (!deal && !dealQuery.isError)) {
     return (
       <div className="mx-auto max-w-4xl">
         <Skeleton className="h-8 w-48" />
@@ -111,7 +122,7 @@ export default function DealEditPage() {
     );
   }
 
-  if (dealQuery.isError || !deal) {
+  if (!deal) {
     return (
       <div className="mx-auto max-w-4xl">
         <div className="rounded-lg border border-error/30 bg-error-container p-6 text-sm text-error">
@@ -134,17 +145,17 @@ export default function DealEditPage() {
       <form onSubmit={onSubmit} className="surface-card space-y-4 p-4 sm:p-5">
         <div>
           <label className="block text-xs font-medium text-on-surface-variant">Name</label>
-          <Input value={name} onChange={(e) => setName(e.target.value)} required className="mt-1" />
+          <Input id="evidence-name" value={name} onChange={(e) => setName(e.target.value)} required className="mt-1" />
         </div>
 
         <div className="grid grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-medium text-on-surface-variant">Amount</label>
-            <Input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} className="mt-1" />
+            <Input type="number" step="any" id="evidence-amount" value={amount} onChange={(e) => setAmount(e.target.value)} className="mt-1" />
           </div>
           <div>
             <label className="block text-xs font-medium text-on-surface-variant">Currency</label>
-            <Input value={currency} onChange={(e) => setCurrency(e.target.value)} className="mt-1" maxLength={3} />
+            <Input id="evidence-currency" value={currency} onChange={(e) => setCurrency(e.target.value)} className="mt-1" maxLength={3} />
           </div>
         </div>
 
@@ -156,7 +167,7 @@ export default function DealEditPage() {
           </div>
           <div>
             <label className="block text-xs font-medium text-on-surface-variant">Expected Close Date</label>
-            <Input aria-label="Expected close date" type="date" value={expectedCloseDate} onChange={(e) => setExpectedCloseDate(e.target.value)} className="mt-1" />
+            <Input aria-label="Expected close date" type="date" id="evidence-expectedCloseDate" value={expectedCloseDate} onChange={(e) => setExpectedCloseDate(e.target.value)} className="mt-1" />
           </div>
         </div>
 
@@ -165,7 +176,7 @@ export default function DealEditPage() {
             <label className="block text-xs font-medium text-on-surface-variant">Status</label>
             <select
               disabled={deal.status === 'WON' || deal.status === 'LOST' || deal.stageId !== stageId}
-              value={status}
+              id="evidence-status" value={status}
               onChange={(e) => setStatus(e.target.value)}
               className="mt-1 h-9 w-full rounded-md border border-outline-variant bg-surface px-2 text-sm"
             >
@@ -180,7 +191,7 @@ export default function DealEditPage() {
             <select
               aria-label="Forecast category"
               disabled={deal.status === 'WON' || deal.status === 'LOST' || stages.some(s => s.id === stageId && (s.isWon || s.isLost))}
-              value={forecastCategory}
+              id="evidence-forecastCategory" value={forecastCategory}
               onChange={(e) => setForecastCategory(e.target.value)}
               className="mt-1 h-9 w-full rounded-md border border-outline-variant bg-surface px-2 text-sm"
             >
@@ -197,7 +208,7 @@ export default function DealEditPage() {
           <div>
             <label className="block text-xs font-medium text-on-surface-variant">Pipeline</label>
             <select
-              value={pipelineId}
+              id="evidence-pipelineId" value={pipelineId}
               onChange={(e) => {
                 const nextPipelineId = e.target.value;
                 setPipelineId(nextPipelineId);
@@ -217,10 +228,11 @@ export default function DealEditPage() {
           <div>
             <label className="block text-xs font-medium text-on-surface-variant">Stage</label>
             <select
-              value={stageId}
+              aria-label="Stage" required value={stageId}
               onChange={(e) => setStageId(e.target.value)}
               className="mt-1 h-9 w-full rounded-md border border-outline-variant bg-surface px-2 text-sm"
             >
+              {!destination && <option value="">Choose a stage</option>}
               {stages.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
@@ -233,7 +245,7 @@ export default function DealEditPage() {
         <div>
           <label className="block text-xs font-medium text-on-surface-variant">Owner</label>
           <select
-            value={ownerId}
+            id="evidence-ownerId" value={ownerId}
             onChange={(e) => setOwnerId(e.target.value)}
             className="mt-1 h-9 w-full rounded-md border border-outline-variant bg-surface px-2 text-sm"
           >
@@ -245,18 +257,21 @@ export default function DealEditPage() {
           </select>
         </div>
 
+        {pipelinesQuery.isError && <button type="button" onClick={() => void pipelinesQuery.refetch()}>Unable to load pipelines. Retry</button>}
+        {stagesQuery.isError && <button type="button" onClick={() => void stagesQuery.refetch()}>Unable to load stage requirements. Retry</button>}
+        {destination && destination.id !== deal.stageId && <StageRequirements stage={destination}
+          record={{ ...deal, name, amount, currency, expectedCloseDate, ownerId, pipelineId, stageId }}
+          draft={evidence} change={setEvidence} />}
+        {updateDeal.error && <p role="alert" className="text-sm text-error">{transitionMessage(updateDeal.error)}</p>}
         <div className="flex justify-end gap-2 pt-2">
           <Button
             type="submit"
             isLoading={updateDeal.isPending}
-            disabled={updateDeal.isPending}
+            disabled={updateDeal.isPending || !destination}
           >
             Save Changes
           </Button>
         </div>
-        {stageId && deal.stageId !== stageId && <p className="text-sm text-on-surface-variant">
-          The destination stage determines the deal status. Nexus checks the linked contacts, completed activities and required fields against this transition’s rules on save.
-        </p>}
       </form>
     </div>
   );

@@ -27,6 +27,23 @@ export default function DashboardPage() {
   }, []);
   const today = cairoDay(now);
   const userId = useAuthStore((s) => s.userId);
+  const tenantId = useAuthStore(s => s.tenantId);
+  const roles = useAuthStore(s => s.roles);
+  const preference = tenantId && userId ? 'nexus:dashboard:' + tenantId + ':' + userId : '';
+  useEffect(() => {
+    if (!preference) return;
+    const seller = roles.some(role => /^(sales[ _-]?rep|seller|sdr|account[ _-]?executive)$/i.test(role));
+    let saved: string | null = null;
+    try { saved = localStorage.getItem(preference); } catch { /* storage disabled */ }
+    const personal = saved ? saved === 'day' : seller;
+    setVisited(personal);
+    setMyDay(personal);
+  }, [preference, roles]);
+  function chooseView(personal: boolean) {
+    if (personal) setVisited(true);
+    setMyDay(personal);
+    try { if (preference) localStorage.setItem(preference, personal ? 'day' : 'team'); } catch { /* session only */ }
+  }
   const canCreate = useAuthStore((s) => s.hasPermission('deals:create'));
   const deals = useDeals({ salesSnapshot: true, limit: 100 });
   const recent = useActivities({ limit: 100 });
@@ -54,8 +71,8 @@ export default function DashboardPage() {
         <h1>Dashboard</h1>
         <Link className="text-xs font-medium text-primary hover:underline" href="/dashboard/executive">Executive summary</Link>
         <div className="switcher" role="group" aria-label="Dashboard view">
-          <button aria-pressed={!myDay} onClick={() => setMyDay(false)}>Team overview</button>
-          <button aria-pressed={myDay} onClick={() => { setVisited(true); setMyDay(true); }}>My day</button>
+          <button aria-pressed={!myDay} onClick={() => chooseView(false)}>Team overview</button>
+          <button aria-pressed={myDay} onClick={() => chooseView(true)}>My day</button>
         </div>
         <span className="stamp ln end">
           <CalendarDays size={15} />

@@ -1,7 +1,8 @@
+import { activityVisibility } from './lib/private-coaching.js';
 import { activityEventScope } from './lib/activity-events.js';
 import { PrismaClient } from '../../../node_modules/.prisma/crm-client/index.js';
 import { createPrismaClientWithReplicas } from '@nexus/service-utils/prisma-client';
-import { createTenantScopedClient } from '@nexus/service-utils';
+import { currentTenantScope, createTenantScopedClient } from '@nexus/service-utils';
 import { withFieldEncryption } from '@nexus/security';
 import { alsStore } from './request-context.js';
 import { OutboxPublisher, isOutboxWriteRefusal, withOutboxContext } from '@nexus/outbox';
@@ -95,7 +96,7 @@ export async function publishMutationEvent(
   if (!eventType) return;
 
   const record = result as Record<string, unknown> | null;
-  if (!record) return;
+  if (!record || (model === 'Activity' && record.entityType === 'COACHING')) return;
 
   const tenantId = record.tenantId as string | undefined;
   if (!tenantId) return;
@@ -171,6 +172,15 @@ export function createCrmPrisma() {
         }) {
           if (readOperations.has(operation)) {
             args = applySoftDeleteFilter(model, args);
+          }
+          // Background readers and generic mutations cannot access coaching
+          // records. A private task follows only its authenticated manager.
+          if (model === 'Activity' && (readOperations.has(operation) ||
+              ['update', 'updateMany', 'delete', 'deleteMany', 'upsert'].includes(operation))) {
+            const input = args as { where?: Record<string, unknown> };
+            const where = input.where ?? {};
+            const existing = where.AND === undefined ? [] : Array.isArray(where.AND) ? where.AND : [where.AND];
+            args = { ...input, where: { ...where, AND: [...existing, activityVisibility(currentTenantScope()?.userId)] } };
           }
           return query(args);
         },

@@ -75,6 +75,7 @@ export async function registerCadencesRoutes(
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
     const { id } = Id.parse(request.params);
     const data = await cadences.getAnalytics(tenantId, id);
+    if (!data) return reply.code(404).send({ success: false, error: 'Cadence not found' });
     return reply.send({ success: true, data });
   });
 }

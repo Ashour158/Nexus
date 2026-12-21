@@ -15,6 +15,7 @@ import {
   type BackendCadenceStep,
 } from '@/hooks/use-cadences';
 
+import { CadenceReceipts } from '@/components/cadences/CadenceReceipts';
 const EmailStepEditor = dynamic(() => import('@/components/cadences/EmailStepEditor').then((m) => m.EmailStepEditor), { ssr: false, loading: () => <div className="h-[200px] animate-pulse rounded-lg bg-surface-container-high" /> });
 
 type StepType = 'email' | 'task' | 'wait';
@@ -302,6 +303,7 @@ export default function CadenceBuilderPage() {
 
   return (
     <main className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      {!isNew && <CadenceReceipts id={id} />}
       <section className="space-y-2 lg:col-span-3 rounded-xl border border-outline-variant bg-surface p-3">
         <h2 className="text-sm font-semibold text-on-surface">Step timeline</h2>
         {steps.map((step, idx) => (

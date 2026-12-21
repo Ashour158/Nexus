@@ -1154,6 +1154,7 @@ services:
       <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       PORT: '3024'
+      AUTH_SERVICE_URL: http://auth-service:3000
       FINANCE_SERVICE_URL: http://finance-service:3002
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_incentive

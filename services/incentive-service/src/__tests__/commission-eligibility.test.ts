@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { Decimal } from 'decimal.js';
-import { createCommissionService } from '../services/commission.service.js';
+import { createCommissionService, payrollReview } from '../services/commission.service.js';
 
 const finance = vi.hoisted(() => vi.fn());
 vi.mock('@nexus/service-utils', () => ({ callInternalService: finance }));
@@ -36,6 +36,37 @@ function fixture(basis: 'MARGIN' | 'REVENUE' | 'CASH') {
 
 beforeEach(() => { finance.mockReset().mockResolvedValue(receipt('0')); });
 
+it('excludes self-approved legacy amounts until an independent reviewer signs', async () => {
+  const { service, row } = fixture('REVENUE');
+  await service.computeForWonDeal('tenant', win);
+  Object.assign(row(), { status: 'APPROVED', approvedBy: 'rep', updatedAt: new Date() });
+  expect(payrollReview([row()]).totals[0].approved).toBe('0.00');
+  await service.approveStatement('tenant', 's', 'mgr');
+  expect(payrollReview([row()]).totals[0].approved).toBe('1000.00');
+  expect(row().disputeHistory[0].note).toMatch(/rep/);
+});
+
+it('requires three identities, resolved disputes and matching payment evidence', async () => {
+  const { service, row } = fixture('REVENUE');
+  await service.computeForWonDeal('tenant', win);
+  await expect(service.approveStatement('tenant', 's', 'rep')).rejects.toThrow(/beneficiary/);
+  await service.approveStatement('tenant', 's', 'mgr');
+  const pay = (actor: string, amount = '1000', currency = 'EGP', reference = 'PAY-9') =>
+    service.payStatement('tenant', 's', actor, { amount, currency, reference });
+  for (const actor of ['rep', 'mgr']) await expect(pay(actor)).rejects.toThrow(/different people/);
+  await expect(pay('finance', '999')).rejects.toThrow(/exact/);
+  await expect(pay('finance', '1000', 'USD')).rejects.toThrow(/currency/);
+  await expect(pay('finance', '1000', 'EGP', ' ')).rejects.toThrow(/reference/);
+  expect(await service.recordDispute('tenant', 's', 'peer', false, 'Credit')).toBeNull();
+  await service.recordDispute('tenant', 's', 'rep', false, 'Check split');
+  await expect(pay('finance')).rejects.toThrow(/dispute/);
+  expect(await service.recordDispute('tenant', 's', 'rep', true, 'Own review')).toBeNull();
+  await service.recordDispute('tenant', 's', 'mgr', true, 'Verified split');
+  await pay('finance');
+  expect(row().disputeHistory).toHaveLength(2);
+  expect(row()).toMatchObject({ paidBy: 'finance', paidAt: expect.any(Date), paymentReference: 'PAY-9' });
+});
+
 it('holds an unverified margin, then earns ten percent of confirmed margin, never revenue', async () => {
   const { service, row } = fixture('MARGIN');
   await service.computeForWonDeal('tenant', win);
@@ -57,10 +88,10 @@ it('waits for cleared cash, pays once, and exposes the adjustment after a bounce
   finance.mockResolvedValue(receipt('8000'));
   await service.reconcileInvoice('tenant', 'i');
   await service.approveStatement('tenant', 's', 'mgr');
-  await service.payStatement('tenant', 's');
+  await service.payStatement('tenant', 's', 'payroll', { reference: 'batch-1', amount: '1000', currency: 'EGP' });
   await service.reconcileInvoice('tenant', 'i');
   expect(row().status).toBe('PAID');
-  await expect(service.payStatement('tenant', 's')).rejects.toThrow();
+  await expect(service.payStatement('tenant', 's', 'payroll', { reference: 'batch-1', amount: '1000', currency: 'EGP' })).rejects.toThrow();
   finance.mockResolvedValue(receipt('100'));
   await service.reconcileInvoice('tenant', 'i');
   await service.reconcileInvoice('tenant', 'i');
@@ -82,7 +113,7 @@ it.each([false, true])('re-awards only a later version and ignores delayed rever
   await service.computeForWonDeal('tenant', { ...win, dealVersion: 3 });
   if (paid) {
     await service.approveStatement('tenant', 's', 'mgr');
-    await service.payStatement('tenant', 's');
+    await service.payStatement('tenant', 's', 'payroll', { reference: 'batch-1', amount: '1000', currency: 'EGP' });
   }
   await service.reopenDeal('tenant', win.dealId, 4);
   await service.computeForWonDeal('tenant', { ...win, dealVersion: 3 });
@@ -101,7 +132,7 @@ it('uses the re-win cash threshold without changing the paid booking or its evid
   finance.mockResolvedValue(receipt('8000'));
   await service.computeForWonDeal('tenant', { ...win, dealVersion: 1 });
   await service.approveStatement('tenant', 's', 'manager');
-  await service.payStatement('tenant', 's');
+  await service.payStatement('tenant', 's', 'payroll', { reference: 'batch-1', amount: '1000', currency: 'EGP' });
   await service.computeForWonDeal('tenant', { ...win, dealVersion: 3, amount: '12000' });
   expect(row().adjustmentDue).toBe('-1000.00');
   finance.mockResolvedValue(receipt('9600'));
@@ -119,7 +150,7 @@ it('invalidates cash approval when the underlying receipt changes even above the
   await service.computeForWonDeal('tenant', win);
   await service.approveStatement('tenant', 's', 'manager');
   finance.mockResolvedValue(receipt('8100'));
-  await expect(service.payStatement('tenant', 's')).rejects.toThrow(/approve/);
+  await expect(service.payStatement('tenant', 's', 'payroll', { reference: 'batch-1', amount: '1000', currency: 'EGP' })).rejects.toThrow(/approve/);
   expect(row()).toMatchObject({ status: 'PENDING', approvedBy: null, approvedAt: null });
 });
 

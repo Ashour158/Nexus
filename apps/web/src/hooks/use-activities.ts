@@ -187,7 +187,7 @@ export function useCompleteActivity() {
   return useMutation<
     Activity,
     Error,
-    { id: string; outcome: string; followUp?: { requestId: string; subject: string; dueDate: string } }
+    { id: string; outcome: string; followUp?: { requestId: string; subject: string; dueDate: string; timeZone?: string } }
   >({
     mutationFn: ({ id, outcome, followUp }) =>
       apiClients.activities.post<Activity>(`/activities/${id}/complete`, { outcome, followUp }),

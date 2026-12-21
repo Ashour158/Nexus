@@ -1,3 +1,4 @@
+import { emailOutcomes, readReceipts } from './email-outcomes.js';
 import type { CadencePrisma } from '../prisma.js';
 import type { Prisma } from '../../../../node_modules/.prisma/cadence-client/index.js';
 
@@ -105,22 +106,26 @@ export function createCadencesService(prisma: CadencePrisma) {
     },
 
     async getAnalytics(tenantId: string, cadenceId: string) {
+      const template = await prisma.cadenceTemplate.findFirst({ where: { tenantId, id: cadenceId }, select: { id: true } });
+      if (!template) return null;
       const [enrollments, steps, executions] = await Promise.all([
-        prisma.cadenceEnrollment.findMany({ where: { tenantId, cadenceId }, take: 5000 }),
-        prisma.cadenceStep.findMany({ where: { cadenceId }, orderBy: { position: 'asc' }, take: 100 }),
+        prisma.cadenceEnrollment.findMany({ where: { tenantId, cadenceId }, take: 5001 }),
+        prisma.cadenceStep.findMany({ where: { cadenceId }, orderBy: { position: 'asc' } }),
         prisma.stepExecution.findMany({
           where: { enrollment: { tenantId, cadenceId } },
-          take: 5000,
+          take: 5001,
         }),
       ]);
+      if (enrollments.length > 5000 || executions.length > 5000) throw new Error('Cadence exceeds the live analytics limit');
+      const receipts = await readReceipts(tenantId, executions);
       const totalEnrollments = enrollments.length;
       const perStep = steps.map((s) => {
         const stepExec = executions.filter((e) => e.stepPosition === s.position);
-        const reached = stepExec.length;
+        const reached = new Set(stepExec.map(e => e.enrollmentId)).size;
         const exited = enrollments.filter(
           (e) => e.status === 'EXITED' && e.currentStep === s.position
         ).length;
-        const sent = s.type === 'EMAIL' ? stepExec.filter((e) => e.status === 'EXECUTED').length : 0;
+        const outcomes = emailOutcomes(stepExec, receipts);
         // Per-variant outcome counts so an A/B step can be analyzed. Derived
         // from the StepExecution.variant column already recorded by the worker.
         const variantStats = (variant: 'A' | 'B') => {
@@ -139,13 +144,14 @@ export function createCadencesService(prisma: CadencePrisma) {
           reached,
           completionRate: totalEnrollments ? reached / totalEnrollments : 0,
           exitRate: totalEnrollments ? exited / totalEnrollments : 0,
-          emailExecutions: sent,
+          emailExecutions: outcomes.accepted + outcomes.delivered + outcomes.bounced,
+          outcomes,
           abTest: hasVariantB
             ? { enabled: true, variantA: variantStats('A'), variantB: variantStats('B') }
             : { enabled: false },
         };
       });
-      return { totalEnrollments, perStep };
+      return { totalEnrollments, perStep, email: emailOutcomes(executions, receipts) };
     },
   };
 }

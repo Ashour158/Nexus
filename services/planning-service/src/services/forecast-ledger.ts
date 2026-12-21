@@ -151,7 +151,7 @@ async function liveLedger(prisma: LedgerDb, jwt: JwtPayload, period: string, roo
       submitted: Boolean(submission), submittedAt: submission?.submittedAt ?? null,
       repCommit, weightedCommit: repCommit, managerOverride, override: managerOverride,
       finalForecast: managerOverride ?? repCommit, overrideNote: override?.note ?? null,
-      adjustedBy: override?.managerId ?? null, adjustmentDelta: managerOverride != null && repCommit != null
+      adjustedAt: override?.updatedAt ?? null, adjustedBy: override?.managerId ?? null, adjustmentDelta: managerOverride != null && repCommit != null
         ? new Decimal(managerOverride).minus(repCommit).toNumber() : 0,
       bestCase: submission ? Number(submission.bestCaseAmount) : live('bestCaseTotal'),
       pipeline: submission ? Number(submission.pipelineAmount) : live('pipelineTotal'),
@@ -166,14 +166,38 @@ async function liveLedger(prisma: LedgerDb, jwt: JwtPayload, period: string, roo
   if (rows.some(row => row.excludedFx.open || row.excludedFx.won)) degradedReasons.push('Missing exchange rates');
   if (rows.some(row => row.reason && row.quota != null)) degradedReasons.push('Some attainment values are unavailable');
   return {
-    period, chart, baseCurrency: currency, fxAsOf: crm?.fxAsOf ?? null, fxRates: crm?.fxRates ?? {},
+    freezeExceptions: [] as FreezeException[], period, chart, baseCurrency: currency, fxAsOf: crm?.fxAsOf ?? null, fxRates: crm?.fxRates ?? {},
     asOf: crm?.asOf ?? null, readAt: new Date().toISOString(), degradedReasons, crmAvailable: Boolean(crm),
     reps: rows.filter(row => allocated(row.repId)), unassigned: rows.filter(row => !allocated(row.repId)),
   };
 }
 
+type FreezeException = { key: string; repId: string; reason: string; actorId: string };
 export type Ledger = Awaited<ReturnType<typeof liveLedger>>;
 export type RepRow = Ledger['reps'][number];
+
+// The org chart has no seller flag. Include every individual contributor, even
+// without a deal or quota, plus anyone carrying sales figures in this period.
+export function checkCoverage(ledger: Ledger) {
+  const expected = new Map<string, string>();
+  function collectExpectedSellers(node: OrgNode) {
+    if (!node.directReports?.length) expected.set(node.userId, node.name || node.userId);
+    node.directReports?.forEach(collectExpectedSellers);
+  }
+  ledger.chart.forEach(collectExpectedSellers);
+  const byId = new Map(ledger.reps.map(row => [row.repId, row]));
+  ledger.reps.forEach(row => expected.set(row.repId, row.repName));
+  const missing = [...expected].flatMap(([repId, repName]) => {
+    const row = byId.get(repId);
+    const gaps = [];
+    if (!row?.submitted) gaps.push('submission');
+    if (!row?.quota || row.quota <= 0 || row.quotaCurrency !== ledger.baseCurrency) gaps.push('comparable quota');
+    if (!gaps.length) return [];
+    const key = JSON.stringify([repId, ...gaps]);
+    return [{ repId, repName, gaps, key }];
+  });
+  return { expected: expected.size, missing };
+}
 
 export async function readLedger(prisma: PlanningPrisma, jwt: JwtPayload, key: string, auth: string, partial = false) {
   const period = canonicalPeriod(key);
@@ -196,7 +220,7 @@ export async function readLedger(prisma: PlanningPrisma, jwt: JwtPayload, key: s
         return [{ ...node, directReports }];
       }
       const chart = historical ? prune(historical) : [];
-      ledger = { ...ledger, chart, reps: ledger.reps.filter(row => allowed.has(row.repId)), unassigned: [] };
+      ledger = { ...ledger, chart, freezeExceptions: [], reps: ledger.reps.filter(row => allowed.has(row.repId)), unassigned: [] };
     }
   } else {
     const [roots, crm] = await Promise.all([fetchOrgChart(tenantId, auth), readCrm(jwt, period, auth).catch(error => {
@@ -207,11 +231,11 @@ export async function readLedger(prisma: PlanningPrisma, jwt: JwtPayload, key: s
   }
   const sum = (key: 'repCommit' | 'finalForecast') => ledger.reps.some(row => row[key] == null) ? null :
     ledger.reps.reduce((total, row) => total.plus(row[key]!), new Decimal(0)).toNumber();
-  return { ...ledger, frozenAt: freeze?.createdAt ?? null,
+  return { ...ledger, coverageCheck: checkCoverage(ledger), frozenAt: freeze?.createdAt ?? null,
     totals: { repTotal: sum('repCommit'), managerTotal: sum('finalForecast') } };
 }
 
-export async function freezeLedger(prisma: PlanningPrisma, jwt: JwtPayload, period: string, auth: string) {
+export async function freezeLedger(prisma: PlanningPrisma, jwt: JwtPayload, period: string, auth: string, exceptions: unknown = []) {
   if (ledgerScope(jwt) !== 'all' || period !== canonicalPeriod(period)) throw new LedgerError(403, 'A tenant-wide dated forecast is required');
   const { tenantId } = jwt;
   const [roots, crm] = await Promise.all([fetchOrgChart(tenantId, auth), readCrm(jwt, period, auth)]);
@@ -221,6 +245,18 @@ export async function freezeLedger(prisma: PlanningPrisma, jwt: JwtPayload, peri
     if (ledger.degradedReasons.length || !ledger.asOf || !ledger.fxAsOf) {
       throw new LedgerError(409, 'Cannot freeze incomplete forecast data');
     }
+    const { missing, expected } = checkCoverage(ledger);
+    if (!expected || !Array.isArray(exceptions) || exceptions.length !== missing.length) {
+      throw new LedgerError(409, 'Review the expected sellers and document every missing submission or quota before freezing.');
+    }
+    const reasons = new Map(exceptions.map(item => [item?.key, item?.reason]));
+    ledger.freezeExceptions = missing.map(({ key, repId }) => {
+      const reason = reasons.get(key);
+      if (typeof reason !== 'string' || !reason.trim() || reason.length > 500) {
+        throw new LedgerError(409, 'Coverage changed or a reason is missing. Refresh the forecast and review the exceptions.');
+      }
+      return { key, repId, reason: reason.trim(), actorId: jwt.sub };
+    });
     return tx.forecastFreeze.create({ data: { tenantId, period, actorId: jwt.sub,
       ledger: JSON.parse(JSON.stringify(ledger)) }, select: { id: true, period: true, createdAt: true } });
   });

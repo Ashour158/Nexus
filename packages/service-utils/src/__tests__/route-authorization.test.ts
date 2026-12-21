@@ -11,6 +11,14 @@ import { ROLE_PERMISSIONS } from '../rbac.js';
 
 const perms = (role: string): string[] => ROLE_PERMISSIONS[role] ?? [];
 
+it('routes seller statements and disputes without granting plan read or payroll permission', () => {
+  const rep = perms('SALES_REP');
+  expect(evaluateRouteAccess(rep, 'GET', '/api/v1/commission/statements').allowed).toBe(true);
+  expect(evaluateRouteAccess(rep, 'POST', '/api/v1/commission/statements/one/dispute').allowed).toBe(true);
+  expect(rep).not.toContain('commission:read');
+  expect(rep).not.toContain('commission:pay');
+});
+
 describe('resolveRouteRequirement', () => {
   it('permits sales to advance a record without granting blueprint design access', () => {
     const run = '/api/v1/blueprints/records/:module/:recordId/transition';

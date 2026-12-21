@@ -68,8 +68,15 @@ it.skipIf(!url)('audits a monthly target, scopes delegated reads and freezes sou
     expect((await hierarchy()).grandTotal).toMatchObject({ quota: '220.03', pipeline: '125000.00', weighted: '75000.00', repCount: 2 });
     permissions = ['*'];
     await db.forecastSubmission.create({ data: { tenantId, ownerId: 'a', period, commitAmount: 600, bestCaseAmount: 800, pipelineAmount: 900 } });
-    expect((await app.inject({ method: 'PUT', url: '/api/v1/forecast-overrides', payload: { repId: 'a', periodKey: period, managerOverride: 710 } })).statusCode).toBe(200);
-    const frozen = await app.inject({ method: 'POST', url: '/api/v1/forecasts/freeze', payload: { period } });
+    expect((await app.inject({ method: 'PUT', url: '/api/v1/forecast-overrides', payload: { repId: 'a', periodKey: period, managerOverride: 710, note: 'Confirmed expansion' } })).statusCode).toBe(200);
+    const preflight = await read();
+    expect(preflight.reps[0]).toMatchObject({ repCommit: 600, adjustmentDelta: 110, finalForecast: 710,
+      adjustedBy: 'mgr', adjustedAt: expect.any(String), overrideNote: 'Confirmed expansion' });
+    expect(preflight.coverageCheck.missing).toContainEqual(expect.objectContaining({ repId: 'b', gaps: ['submission'] }));
+    const freeze = (exceptions: unknown[]) => app.inject({ method: 'POST', url: '/api/v1/forecasts/freeze', payload: { period, exceptions } });
+    expect((await freeze([])).statusCode).toBe(409);
+    const exceptions = preflight.coverageCheck.missing.map(({ key }: { key: string }) => ({ key, reason: 'Approved leave' }));
+    const frozen = await freeze(exceptions);
     expect(frozen.statusCode, frozen.body).toBe(200);
     const rates = vi.spyOn(ratesService, 'convertToBase').mockResolvedValue({
       resolved: true, baseCurrency: 'EGP', baseAmount: 145, fxAsOf: '2099-01-01T00:00:00Z',
@@ -104,6 +111,7 @@ it.skipIf(!url)('audits a monthly target, scopes delegated reads and freezes sou
     await db.quotaChange.deleteMany({ where });
     await db.quota.deleteMany({ where });
     await db.quotaPlan.deleteMany({ where });
+    await db.forecastReview.deleteMany({ where: { submission: { tenantId } } });
     await db.forecastSubmission.deleteMany({ where });
     await db.forecastOverride.deleteMany({ where });
     await db.$disconnect();
@@ -140,7 +148,8 @@ it.skipIf(!url)('preserves three monthly books under a multi-level transfer and 
     for (const period of periods) {
       await db.forecastSubmission.create({ data:{tenantId,period,ownerId:'seller',commitAmount:600+revision,bestCaseAmount:700,pipelineAmount:900} });
       await db.forecastOverride.create({ data:{tenantId,periodKey:period,repId:'seller',managerId:revision?'west':'east',originalValue:600+revision,overrideValue:710+revision} });
-      await freezeLedger(db,admin,period,'Bearer scoped');
+      const exceptions = (await live(period)).coverageCheck.missing.map(({ key }) => ({ key, reason: 'Historical migration' }));
+      await freezeLedger(db,admin,period,'Bearer scoped',exceptions);
       revision++;
     }
     outage='crm';
@@ -175,6 +184,7 @@ it.skipIf(!url)('preserves three monthly books under a multi-level transfer and 
     const where={tenantId};
     await db.forecastFreeze.deleteMany({where});
     await db.forecastOverride.deleteMany({where});
+    await db.forecastReview.deleteMany({ where: { submission: { tenantId } } });
     await db.forecastSubmission.deleteMany({where});
     await db.$disconnect();
   }

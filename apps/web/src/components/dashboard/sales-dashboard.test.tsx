@@ -105,6 +105,8 @@ describe('sales dashboard', () => {
     renderDay();
     fireEvent.click(screen.getByRole('button', { name: 'Schedule a follow-up' }));
     fireEvent.change(screen.getByLabelText('Follow-up task'), { target: { value: 'Check contract' } });
+    fireEvent.change(screen.getByLabelText('Callback time'), { target: { value: '15:00' } });
+    fireEvent.change(screen.getByLabelText('Customer time zone'), { target: { value: 'Asia/Riyadh' } });
     const submit = screen.getByRole('button', { name: 'Complete and schedule' });
     fireEvent.click(submit);
     await screen.findByRole('alert');
@@ -112,7 +114,7 @@ describe('sales dashboard', () => {
     await screen.findByRole('button', { name: 'Undo' });
     expect(mock.complete.mock.calls[0]).toEqual(mock.complete.mock.calls[1]);
     expect(mock.complete).toHaveBeenCalledWith(expect.objectContaining({
-      id: 'task1', followUp: { requestId: expect.any(String), subject: 'Check contract', dueDate: new Date('2026-12-17T10:00:00').toISOString() },
+      id: 'task1', followUp: { requestId: expect.any(String), subject: 'Check contract', timeZone: 'Asia/Riyadh', dueDate: '2026-12-17T12:00:00.000Z' },
     }));
     expect(mock.change).not.toHaveBeenCalled();
     mock.complete.mockClear();

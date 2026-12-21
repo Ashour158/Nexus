@@ -183,6 +183,10 @@ model CommissionStatement {
   approvedAt       DateTime?
   approvedBy       String?
   paidAt           DateTime?
+  paidBy           String?
+  paymentReference String?
+  disputed         Boolean                   @default(false)
+  disputeHistory   Json?
   createdAt        DateTime                  @default(now())
   updatedAt        DateTime                  @updatedAt
 

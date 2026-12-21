@@ -4,7 +4,8 @@ import { Decimal } from 'decimal.js';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { collectPages } from '@/lib/collect-pages';
-import { Suspense, useMemo, useState, type JSX } from 'react';
+import { renewalAgenda, RenewalReview } from '@/components/finance/renewal-review';
+import { Suspense, useEffect, useMemo, useState, type JSX } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 import { Button } from '@/components/ui/button';
@@ -107,7 +108,7 @@ function ContractsRegister(): JSX.Element {
   const qc = useQueryClient();
   const toast = useUiStore((s) => s.pushToast);
   const userId = useAuthStore((s) => s.userId);
-  const [status, setStatus] = useState<'ALL' | Contract['status']>('ALL');
+  const [status, setStatus] = useState<'ALL' | 'DUE' | Contract['status']>('ALL');
   const [form, setForm] = useState({
     name: '',
     accountId: '',
@@ -128,7 +129,7 @@ function ContractsRegister(): JSX.Element {
       }
       const result = await collectPages<Contract>(page =>
         apiClients.finance.get<Paginated<Contract>>('/contracts', {
-          params: { status: status !== 'ALL' ? status : undefined, page, limit: 100 }, signal,
+          params: { status: status === 'DUE' ? 'ACTIVE' : status !== 'ALL' ? status : undefined, page, limit: 100 }, signal,
         }), signal);
       return result.data;
     },
@@ -173,7 +174,13 @@ function ContractsRegister(): JSX.Element {
     },
   });
 
-  const contracts = useMemo(() => query.data ?? [], [query.data]);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  const agenda = useMemo(() => renewalAgenda(query.data ?? [], now), [query.data, now]);
+  const contracts = status === 'DUE' ? agenda.due : agenda.ordered;
   const names = useContractNames(contracts);
   const activeContracts = contracts.filter((c) => c.status === 'ACTIVE');
   const values = new Map<string, Decimal>();
@@ -182,11 +189,7 @@ function ContractsRegister(): JSX.Element {
   }
   const totalValue = Array.from(values, ([currency, amount]) =>
     formatCurrency(amount.toString(), currency)).join(' · ') || '—';
-  const expiringSoon = activeContracts.filter((contract) => {
-    if (!contract.endDate) return false;
-    const days = (new Date(contract.endDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24);
-    return days >= 0 && days <= 30;
-  }).length;
+  const expiringSoon = agenda.expiring.length;
 
   return (
     <CRMModuleShell>
@@ -200,6 +203,7 @@ function ContractsRegister(): JSX.Element {
             <CRMMetricCard icon={FileSignature} label="Active Contracts" value={activeContracts.length} tone="blue" />
             <CRMMetricCard icon={CircleDollarSign} label="Total Value" value={totalValue} tone="emerald" />
             <CRMMetricCard icon={Clock3} label="Expiring Soon" value={expiringSoon} tone="amber" />
+            <CRMMetricCard icon={Clock3} label="Renewal action due" value={agenda.due.length} tone="amber" />
           </CRMMetricGrid>
         }
       />
@@ -223,8 +227,8 @@ function ContractsRegister(): JSX.Element {
         {contractId ? <Link className="text-primary underline" href="/contracts">View all contracts</Link> : <CRMFilterPills
           value={status}
           onChange={setStatus}
-          options={['ALL', 'DRAFT', 'PENDING_SIGNATURE', 'ACTIVE', 'EXPIRED', 'TERMINATED', 'RENEWED'].map(
-            (value) => ({ value: value as 'ALL' | Contract['status'], label: value })
+          options={['ALL', 'DUE', 'DRAFT', 'PENDING_SIGNATURE', 'ACTIVE', 'EXPIRED', 'TERMINATED', 'RENEWED'].map(
+            (value) => ({ value: value as typeof status, label: value === 'DUE' ? 'Renewal action due' : value })
           )}
         />}
       </CRMToolbar>
@@ -237,11 +241,11 @@ function ContractsRegister(): JSX.Element {
         ) : contracts.length === 0 ? (
           <CRMEmptyState
             icon={FileSignature}
-            title="No contracts found"
+            title={status === 'DUE' ? 'No renewal actions due' : 'No contracts found'}
             description={
               status === 'ALL'
                 ? 'Create a contract above to track its lifecycle and signatures.'
-                : `No contracts with status ${status}. Try a different filter.`
+                : status === 'DUE' ? 'Active contracts will appear on their notice date.' : `No contracts with status ${status}. Try a different filter.`
             }
           />
         ) : (
@@ -258,13 +262,8 @@ function ContractsRegister(): JSX.Element {
                   <td><CRMStatusBadge tone={statusTones[contract.status]}>{contract.status}</CRMStatusBadge></td>
                   <td>{formatCurrency(contract.totalValue, contract.currency)}</td>
                   <td>{contract.startDate ? formatDate(contract.startDate) : '—'}</td>
-                  <td>{contract.endDate ? formatDate(contract.endDate) : '—'}
-                    {contract.status === 'ACTIVE' && contract.endDate && (
-                      <p className="text-xs text-on-surface-variant">
-                        {contract.renewalDealId ? 'Review renewal deal' : contract.autoRenew ? 'Confirm automatic renewal' : 'Prepare renewal'}
-                        {' by '}{formatDate(new Date(Date.parse(contract.endDate) - (contract.renewalNoticeDays ?? 30) * 86_400_000))}
-                      </p>
-                    )}
+                  <td>{contract.endDate ? contract.endDate.slice(0, 10) : '—'}
+                    <RenewalReview contract={contract} now={now} />
                   </td>
                   <td className="space-y-2 pe-3 text-end">
                     {contract.status === 'DRAFT' ? <Button variant="secondary" onClick={() => sign.mutate(contract.id)} disabled={sign.isPending}>Sign</Button> : null}

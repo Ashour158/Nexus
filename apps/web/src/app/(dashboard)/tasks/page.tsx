@@ -13,6 +13,7 @@ import {
   Search,
   UserRound,
 } from 'lucide-react';
+import { toDateInput, taskDueChange } from './task-time';
 import { cn } from '@/lib/cn';
 import { useActivities, useCompleteActivity, useCreateActivity, useUpdateActivity } from '@/hooks/use-activities';
 import { useUsers } from '@/hooks/use-users';
@@ -53,7 +54,18 @@ const EMPTY_CREATE_DRAFT = {
   relatedToId: '',
 };
 
+function customerTime(task: TaskItem) {
+  const timeZone = task.customFields?.callbackZone;
+  if (!task.dueDate || !timeZone || typeof timeZone !== 'string') return null;
+  try {
+    return <small className="block">{new Date(task.dueDate).toLocaleString(undefined, {
+      dateStyle: 'medium', timeStyle: 'short', timeZone,
+    })} · {timeZone}</small>;
+  } catch { return null; }
+}
+
 interface TaskItem {
+  customFields?: { callbackZone?: string };
   id: string;
   type: string;
   subject: string;
@@ -102,12 +114,7 @@ function isOverdue(task: TaskItem): boolean {
 
 function formatDate(value: string | null): string {
   if (!value) return 'No due date';
-  return new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(value));
-}
-
-function toDateInput(value: string | null): string {
-  if (!value) return '';
-  return new Date(value).toISOString().slice(0, 10);
+  return new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(new Date(value));
 }
 
 export default function TasksPage(): ReactElement {
@@ -116,6 +123,7 @@ export default function TasksPage(): ReactElement {
   const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>('all');
   const [dueFilter, setDueFilter] = useState<DueFilter>('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [coaching, setCoaching] = useState<{ repId: string; period: string; requestId: string } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [createDraft, setCreateDraft] = useState(EMPTY_CREATE_DRAFT);
   const [draft, setDraft] = useState({
@@ -129,6 +137,26 @@ export default function TasksPage(): ReactElement {
 
   const toast = useUiStore((s) => s.pushToast);
   const userId = useAuthStore((s) => s.userId);
+  useEffect(() => {
+    if (!userId) return;
+    const query = new URLSearchParams(window.location.search);
+    const repId = query.get('coach');
+    const period = query.get('period');
+    if (!repId || !period || !/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(period)) return;
+    const due = new Date();
+    do { due.setDate(due.getDate() + 1); } while (due.getDay() === 0 || due.getDay() === 6);
+    due.setHours(10, 0, 0, 0);
+    const dueDate = toDateInput(due.toISOString());
+    setCoaching({ repId, period, requestId: crypto.randomUUID() });
+    setCreateDraft({
+      ...EMPTY_CREATE_DRAFT, dueDate, priority: 'HIGH',
+      subject: 'Coaching with ' + (query.get('name') || repId).slice(0, 90) + ' · ' + period,
+      description: [query.get('reason') || 'Review pipeline', 'Seller · ' + repId, 'Manager · ' + userId, 'Period · ' + period].join('\n'),
+    });
+    setCreateOpen(true);
+    // Reload must show the saved task, not a second draft.
+    window.history.replaceState(window.history.state, '', window.location.pathname);
+  }, [userId]);
   const [allTeam, setAllTeam] = useState(false);
   const today = new Date();
   const midnight = (days: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + days);
@@ -200,6 +228,7 @@ export default function TasksPage(): ReactElement {
   }
 
   function openCreate(): void {
+    setCoaching(null);
     setCreateDraft(EMPTY_CREATE_DRAFT);
     setCreateOpen(true);
   }
@@ -214,7 +243,11 @@ export default function TasksPage(): ReactElement {
       toast({ variant: 'error', title: 'You must be signed in to create a task' });
       return;
     }
-    if (!createDraft.relatedToId.trim()) {
+    if (coaching && (!createDraft.description.trim() || !createDraft.dueDate)) {
+      toast({ variant: 'error', title: 'Add the coaching reason and due date' });
+      return;
+    }
+    if (!coaching && !createDraft.relatedToId.trim()) {
       toast({ variant: 'error', title: 'A related record is required' });
       return;
     }
@@ -225,9 +258,10 @@ export default function TasksPage(): ReactElement {
         description: createDraft.description.trim() || undefined,
         priority: createDraft.priority,
         ownerId: userId,
-        dueDate: createDraft.dueDate ? new Date(createDraft.dueDate).toISOString() : undefined,
-        [createDraft.relatedToField]: createDraft.relatedToId.trim(),
-        customFields: {},
+        ...taskDueChange(createDraft.dueDate, null),
+        ...(coaching ? { entityType: 'COACHING', entityId: coaching.repId,
+          customFields: { period: coaching.period, requestId: coaching.requestId } } :
+          { [createDraft.relatedToField]: createDraft.relatedToId.trim(), customFields: {} }),
       } as never);
       toast({ variant: 'success', title: `"${createDraft.subject.trim()}" created` });
       setCreateOpen(false);
@@ -245,7 +279,7 @@ export default function TasksPage(): ReactElement {
         data: {
           subject: draft.subject,
           description: draft.description || undefined,
-          dueDate: draft.dueDate ? new Date(draft.dueDate).toISOString() : undefined,
+          ...taskDueChange(draft.dueDate, selectedTask.dueDate),
           priority: draft.priority as never,
           status: draft.status as never,
         },
@@ -367,7 +401,7 @@ export default function TasksPage(): ReactElement {
                           </CRMStatusBadge>
                         ) : null}
                       </td>
-                      <td className="p-4 text-on-surface-variant">{formatDate(task.dueDate)}</td>
+                      <td className="p-4 text-on-surface-variant">{formatDate(task.dueDate)}{customerTime(task)}</td>
                       <td className="p-4">
                         <CRMStatusBadge tone={PRIORITY_TONES[task.priority] ?? 'amber'} className="uppercase">
                           {task.priority}
@@ -417,8 +451,8 @@ export default function TasksPage(): ReactElement {
                 <textarea className="form-textarea min-h-28 w-full resize-none rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30" value={draft.description} onChange={(event) => setDraft((prev) => ({ ...prev, description: event.target.value }))} />
               </Field>
               <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
-                <Field label="Due Date">
-                  <input type="date" className="form-input h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30" value={draft.dueDate} onChange={(event) => setDraft((prev) => ({ ...prev, dueDate: event.target.value }))} />
+                <Field label="Due date and time (local)">
+                  <input type="datetime-local" className="form-input h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30" value={draft.dueDate} onChange={(event) => setDraft((prev) => ({ ...prev, dueDate: event.target.value }))} />
                 </Field>
                 <Field label="Priority">
                   <select className="form-select h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30" value={draft.priority} onChange={(event) => setDraft((prev) => ({ ...prev, priority: event.target.value }))}>
@@ -507,9 +541,9 @@ export default function TasksPage(): ReactElement {
               />
             </Field>
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Due Date">
+              <Field label="Due date and time (local)">
                 <input
-                  type="date"
+                  type="datetime-local"
                   className="form-input h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30"
                   value={createDraft.dueDate}
                   onChange={(event) => setCreateDraft((prev) => ({ ...prev, dueDate: event.target.value }))}
@@ -528,10 +562,11 @@ export default function TasksPage(): ReactElement {
                 </select>
               </Field>
             </div>
+            {coaching ? <p className="text-sm">Coaching · {coaching.period} · Seller {coaching.repId} · Manager {userId}</p> :
             <RelatedRecordPicker
               value={createDraft}
               onChange={(record) => setCreateDraft((prev) => ({ ...prev, ...record }))}
-            />
+            />}
             <DialogFooter className="mt-2">
               <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>
                 Cancel

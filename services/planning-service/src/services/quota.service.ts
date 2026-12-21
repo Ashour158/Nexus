@@ -73,6 +73,7 @@ export function createQuotaService(prisma: PlanningPrisma) {
     async create(tenantId: string, input: QuotaInput, actorId: string) {
       return prisma.$transaction(async tx => {
         const period = input.period;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${period}))`;
         if (!writablePeriod(period) || await tx.forecastFreeze.findFirst({ where: { tenantId, period } })) return null;
         const row = await tx.quota.create({ data: {
           tenantId, ownerType: input.ownerType ?? 'USER', ownerId: input.ownerId, period,
@@ -87,6 +88,7 @@ export function createQuotaService(prisma: PlanningPrisma) {
       return prisma.$transaction(async tx => {
         const existing = await tx.quota.findFirst({ where: { tenantId, id } });
         if (!existing) return null;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${existing.period}))`;
         if (!writablePeriod(existing.period) || await tx.forecastFreeze.findFirst({ where: { tenantId, period: existing.period } })) return false;
         const where = { id, tenantId, updatedAt: existing.updatedAt };
         const row = input ? await tx.quota.update({

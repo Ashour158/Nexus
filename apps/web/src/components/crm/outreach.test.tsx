@@ -75,11 +75,12 @@ describe('outreach', () => {
   it('retries an interrupted follow-up with the original request id and never posts the call twice', async () => {
     const saved = vi.fn();
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ success: true, data: { id: 'call' } })));
+    const day = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
     api.complete.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce({});
     show(<LogCallModal dealId="deal" onClose={vi.fn()} onSaved={saved} />);
     fireEvent.click(screen.getByLabelText('Create follow-up task'));
     fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'Send terms' } });
-    fireEvent.change(screen.getByLabelText('Due date'), { target: { value: '2027-02-23' } });
+    fireEvent.change(screen.getByLabelText('Due date'), { target: { value: day } });
     fireEvent.click(screen.getByText('Log Call'));
     expect(await screen.findByRole('alert')).toHaveTextContent('Call saved');
     fireEvent.click(screen.getByText('Retry follow-up'));
@@ -87,7 +88,7 @@ describe('outreach', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(api.complete.mock.calls[0]).toEqual(api.complete.mock.calls[1]);
     expect(api.complete).toHaveBeenCalledWith('/activities/call/complete', expect.objectContaining({
-      followUp: { requestId: expect.any(String), subject: 'Send terms', dueDate: new Date('2027-02-23T10:00:00').toISOString() },
+      followUp: { requestId: expect.any(String), subject: 'Send terms', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, dueDate: new Date(day + 'T10:00:00').toISOString() },
     }));
   });
 

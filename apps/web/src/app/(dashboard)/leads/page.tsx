@@ -119,7 +119,10 @@ function RoutingNote({ lead, owner }: { lead: DeskRow; owner?: boolean }) {
       {due && <p className={due.getTime() < Date.now() ? 'font-semibold text-error' : ''}>
         {due.getTime() < Date.now() ? 'First touch overdue' : 'First touch due'} · {due.toLocaleString()}
       </p>}
-      {lead.firstTouchComplete && <p>First touch complete</p>}
+      {lead.firstTouchComplete && <p className={lead.firstTouchLate ? 'text-warning' : ''}>
+        First touch complete{lead.firstTouchLate == null ? ' · Timing unknown' : lead.firstTouchLate ? ' · Late' : ' · On time'}
+        {lead.firstTouchAt && ' · ' + new Date(lead.firstTouchAt).toLocaleString()}
+      </p>}
     </div>
   );
 }

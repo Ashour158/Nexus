@@ -67,11 +67,25 @@ jobs:
             cd "${{ secrets.DEPLOY_PATH || '/srv/nexus' }}"
             export IMAGE_TAG="$IMAGE_TAG_VALUE" GIT_SHA="$IMAGE_TAG_VALUE"
 
+            # Prepare the synthetic pilot before changing any application service.
+            export NEXUS_EXTERNAL_PROVIDERS_ENABLED=false
+            export NEXUS_ENV_FILE=/etc/nexus/staging.env
+            # shellcheck source=scripts/prod/lib.sh
+            . scripts/prod/lib.sh
+            require_cmd psql "the posture step needs psql on the host"
+            # migrate.sh requires a local postgres container. Never pass an
+            # empty list to compose up, which would start every application.
+            [ "$NEXUS_TARGET_KIND" = vps ] || die "Staging needs the VPS compose target"
+            read -r -a datastores <<< "$NEXUS_TARGET_DATASTORE_SERVICES"
+            [[ " ${datastores[*]} " == *" postgres "* ]] || die "Staging requires postgres"
+
             echo "Pulling images for ${IMAGE_TAG}"
-            docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file /etc/nexus/staging.env pull
+            nexus_compose pull
+            echo "Starting the staging datastores"
+            nexus_compose up -d --wait --wait-timeout 180 "${datastores[@]}"
 
             echo "Applying migrations"
-            bash scripts/prod/migrate.sh --create-missing-dbs --env-file /etc/nexus/staging.env
+            bash scripts/prod/migrate.sh --create-missing-dbs --env-file "$NEXUS_ENV_FILE"
 
             echo "Installing the tenant isolation posture"
             # Staging never ran this step. With no posture step the application role is
@@ -80,12 +94,6 @@ jobs:
             # not ask the database anything. This step installs the real chain, and it is
             # allowed to go red for a real reason rather than green for a check that cannot
             # fail.
-            export NEXUS_ENV_FILE=/etc/nexus/staging.env
-            # shellcheck source=scripts/prod/lib.sh
-            . scripts/prod/lib.sh
-
-            require_cmd psql "the posture step needs psql on the host"
-
             POSTURE="$(dotenv_value NEXUS_RLS_POSTURE "$NEXUS_ENV_FILE")"
             # Staging rehearses the posture production launches at, so the five
             # positive sweeper lines ("<service> started (sweeper role verified)")
@@ -185,6 +193,7 @@ jobs:
             cd "${{ secrets.DEPLOY_PATH || '/srv/nexus' }}"
             export IMAGE_TAG="$IMAGE_TAG_VALUE" GIT_SHA="$IMAGE_TAG_VALUE"
             export NEXUS_ENV_FILE=/etc/nexus/staging.env
+            export NEXUS_EXTERNAL_PROVIDERS_ENABLED=false
             bash scripts/prod/health-gate.sh --timeout 600 --env-file /etc/nexus/staging.env
             bash scripts/prod/verify-release-images.sh "$IMAGE_TAG_VALUE"
 

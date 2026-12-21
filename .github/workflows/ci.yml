@@ -687,6 +687,8 @@ jobs:
       # exist', because the deploy migrates the services before it installs the
       # role. This asserts both deploy paths keep that order, and proves the
       # mechanism on a database nobody has deployed to.
+      - name: Prod script tests (staging infrastructure before migrations)
+        run: bash scripts/prod/__tests__/staging-startup.test.sh
       - name: Prod script tests (application role before migrations)
         run: bash scripts/prod/__tests__/app-role-before-migrations.test.sh
       # The sweeper's identity is proved by logging in as it, and that login was

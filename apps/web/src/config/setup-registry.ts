@@ -88,6 +88,7 @@ export const SETUP_CATEGORIES: SetupCategory[] = [
     icon: Settings,
     description: 'Personal, company, localization, modules, and platform basics.',
     items: [
+      { id: 'guided-setup', label: 'Guided Setup', href: '/settings/setup', icon: Compass, description: 'Start from a workspace template for your pipeline and fields.' },
       { id: 'profile', label: 'Personal Settings', href: '/settings/profile', icon: User, description: 'Your profile, preferences, and personal defaults.' },
       { id: 'account', label: 'Account & Security', href: '/settings/account', icon: Shield, description: 'Profile, notifications, MFA/security, and personal API keys.' },
       { id: 'company', label: 'Company Settings', href: '/settings/company', icon: Building2, description: 'Company identity, address, logo, timezone, and localization.' },
@@ -185,6 +186,10 @@ export const SETUP_CATEGORIES: SetupCategory[] = [
     items: [
       { id: 'templates', label: 'Templates', href: '/settings/templates', icon: LayoutTemplate, description: 'WYSIWYG email, SMS, and document templates with merge fields and live preview.', isNew: true },
       { id: 'integrations', label: 'Integrations', href: '/settings/integrations', icon: Plug, description: 'Mail, calendar, maps, Slack, Teams, ZATCA, and ERP integrations.' },
+      { id: 'slack', label: 'Slack', href: '/settings/integrations/slack', icon: Plug, description: 'Connect Slack and configure notifications.' },
+      { id: 'teams', label: 'Microsoft Teams', href: '/settings/integrations/teams', icon: Plug, description: 'Manage Teams integration settings.' },
+      { id: 'zatca', label: 'ZATCA', href: '/settings/integrations/zatca', icon: Plug, description: 'Configure Saudi e-invoicing.' },
+      { id: 'integration-webhooks', label: 'Integration Webhooks', href: '/settings/integrations/webhooks', icon: Plug, description: 'Manage integration webhook endpoints.' },
       { id: 'outbound-webhooks', label: 'Outbound Webhooks', href: '/settings/outbound-webhooks', icon: Webhook, description: 'Push CRM events to external endpoints and inspect deliveries.', isNew: true },
       { id: 'mail-accounts', label: 'Email & Mail Accounts', href: '/settings/mail-accounts', icon: Mail, description: 'Shared/team mailboxes and outbound sending domains.' },
       { id: 'api-keys', label: 'API Keys', href: '/settings/api-keys', icon: KeyRound, description: 'Programmatic API keys, scopes, and rotation.' },
@@ -202,3 +207,8 @@ export const SETUP_ITEMS = SETUP_CATEGORIES.flatMap((category) =>
     categoryLabel: category.label,
   }))
 );
+
+export function activeSetupItem(pathname: string) {
+  return SETUP_ITEMS.filter(({ href }) => pathname === href || pathname.startsWith(href + '/'))
+    .sort((a, b) => b.href.length - a.href.length)[0];
+}

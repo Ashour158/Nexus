@@ -90,11 +90,11 @@ export const BASE_URLS: Record<string, string> = {
     bff('metadata', 'http://localhost:3004/api/v1'),
   commandCenter:
     (DEV_BFF_URL ? `${DEV_BFF_URL}/command-center` : undefined) ??
-    process.env.NEXT_PUBLIC_WF_URL ??
+    (process.env.NEXT_PUBLIC_WF_URL ? process.env.NEXT_PUBLIC_WF_URL.replace(/\/$/, '') + '/command-center' : undefined) ??
     bff('command-center', 'http://localhost:3007/api/v1/command-center'),
   telephony:
     (DEV_BFF_URL ? `${DEV_BFF_URL}/telephony` : undefined) ??
-    process.env.NEXT_PUBLIC_COMMS_URL ??
+    (process.env.NEXT_PUBLIC_COMMS_URL ? process.env.NEXT_PUBLIC_COMMS_URL.replace(/\/$/, '') + '/telephony' : undefined) ??
     bff('telephony', 'http://localhost:3009/api/v1/telephony'),
 };
 

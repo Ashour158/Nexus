@@ -6,7 +6,7 @@ import { usePathname } from 'next/navigation';
 import {
   BriefcaseBusiness, Building2, ChartNoAxesColumn, ChevronRight, Columns3,
   Files, Inbox, LayoutGrid, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
-  Search, Settings2, SquareCheckBig, Users, X, type LucideIcon,
+  Search, Settings2, SquareCheckBig, Target, Users, X, type LucideIcon,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth.store';
 import { NexusMark } from '@/components/ui/nexus-mark';
@@ -15,6 +15,7 @@ import { QuickCreateFab } from '@/components/quick-create-fab';
 import { useUiStore } from '@/stores/ui.store';
 import { useNavLabel } from './navigation-locale';
 import { ModuleDirectory } from './module-directory';
+import { navigationVisible } from '@/config/navigation-visibility';
 import { AccountMenu } from './account-menu';
 
 type Destination = [href: string, label: string, icon: LucideIcon];
@@ -26,6 +27,7 @@ const primary: Destination[] = [
   ['/tasks', 'My tasks', SquareCheckBig],
 ];
 const sales: Destination[] = [
+  ['/leads', 'Leads', Target],
   ['/deals', 'Deals', BriefcaseBusiness],
   ['/pipeline', 'Pipeline', Columns3],
   ['/contacts', 'Contacts', Users],
@@ -70,13 +72,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     '/deals': terms.termDeals, '/quotes': terms.termQuotes, '/contacts': terms.termContacts,
     '/accounts': terms.termAccounts, '/leads': terms.termLeads, '/tickets': terms.termTickets,
   };
-  const switches: Record<string, string> = {
-    deals: 'SALES_PIPELINES', pipeline: 'SALES_PIPELINES', products: 'PRODUCT_CATALOG',
-    commissions: 'COMMISSION_TRACKER', reports: 'ADVANCED_REPORTING', analytics: 'ADVANCED_REPORTING',
-    workflows: 'VISUAL_WORKFLOWS', modules: 'CUSTOM_MODULES', forecast: 'RULE_FORECASTING',
-    sequences: 'EMAIL_SEQUENCES', whatsapp: 'WHATSAPP_INTEGRATION', calling: 'CALLING_MODULE',
-  };
-  const visible = (href: string) => current?.flags[switches[href.split('/')[1]]] !== false;
+  const visible = (href: string) => navigationVisible(href, current?.flags);
   const [custom, setCustom] = useState<Destination[]>([]);
   useEffect(() => {
     setCustom([]);

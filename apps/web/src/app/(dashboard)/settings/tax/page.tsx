@@ -111,6 +111,7 @@ export default function TaxSettingsPage(): JSX.Element {
         <h2 className="mb-2 text-sm font-semibold dark:text-outline">Add Tax Rate</h2>
         <div className="grid gap-2 md:grid-cols-5">
           <select
+            aria-label="Tax zone"
             value={rateForm.zoneId}
             onChange={(e) => setRateForm((s) => ({ ...s, zoneId: e.target.value }))}
             className="rounded border bg-surface px-3 py-2 text-sm dark:border-outline-variant dark:bg-surface "

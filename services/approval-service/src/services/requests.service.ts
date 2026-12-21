@@ -40,10 +40,33 @@ type LevelOutcome = 'PENDING' | 'SATISFIED' | 'FAILED';
  */
 export type EscalationClient = Pick<ApprovalPrisma, 'approvalRequest' | 'approvalStep' | '$transaction'>;
 
+/** Minimal logger the sweep reports skipped and failed requests to. */
+export interface EscalationLogger {
+  warn: (obj: Record<string, unknown>, msg: string) => void;
+}
+
+/**
+ * Who takes an escalated request: the configured fallback approver, else the
+ * approver of the highest existing level. Never the requester or the quote owner,
+ * and never a placeholder id no inbox would match.
+ */
+export function escalationApprover(
+  req: { requestedBy: string; steps: Array<{ order: number; approverId: string }> },
+  ownerId: unknown,
+  configured = process.env.APPROVAL_ESCALATION_FALLBACK_APPROVER?.trim()
+): string | null {
+  const independent = (id: string | undefined): id is string =>
+    Boolean(id) && id !== req.requestedBy && id !== ownerId;
+  if (configured) return independent(configured) ? configured : null;
+  const byLevel = [...req.steps].sort((a, b) => b.order - a.order);
+  return byLevel.map(step => step.approverId).find(independent) ?? null;
+}
+
 export async function escalatePendingRequests(
   client: EscalationClient,
   producer: NexusProducer,
-  olderThan: Date
+  olderThan: Date,
+  log?: EscalationLogger
 ): Promise<number> {
   let escalated = 0;
   let lastId: string | undefined;
@@ -53,6 +76,7 @@ export async function escalatePendingRequests(
       include: { steps: true }, orderBy: { id: 'asc' }, take: 100,
     });
     for (const req of stale) {
+      let escalatedStep = req.currentStep;
       try {
         // The callback form, not the array form: on the tenant-scoped client each
         // delegate call would open its own transaction and commit before the batch
@@ -69,13 +93,9 @@ export async function escalatePendingRequests(
             });
             return;
           }
-          const maxOrder = req.steps.reduce((max, s) => Math.max(max, s.order), 0);
-          const nextOrder = maxOrder + 1;
-          const lastApprover = req.steps[req.steps.length - 1]?.approverId;
-          const fallbackApproverId =
-            process.env.APPROVAL_ESCALATION_FALLBACK_APPROVER?.trim() ||
-            (lastApprover && lastApprover !== req.requestedBy ? lastApprover : 'ADMIN');
-          if (fallbackApproverId === req.requestedBy || fallbackApproverId === data?.ownerId) {
+          const nextOrder = req.steps.reduce((max, s) => Math.max(max, s.order), 0) + 1;
+          const fallbackApproverId = escalationApprover(req, data?.ownerId);
+          if (!fallbackApproverId) {
             throw new BusinessRuleError('Escalation requires an independent approver.');
           }
 
@@ -99,6 +119,7 @@ export async function escalatePendingRequests(
             where: { id: req.id, tenantId: req.tenantId, status: 'PENDING', currentStep: req.currentStep },
             data: { status: 'ESCALATED', currentStep: nextOrder },
           });
+          escalatedStep = nextOrder;
         });
         escalated += 1;
         try {
@@ -109,14 +130,17 @@ export async function escalatePendingRequests(
               requestId: req.id,
               module: req.module,
               recordId: req.recordId,
-              currentStep: req.currentStep,
+              currentStep: escalatedStep,
             },
           });
-        } catch {
-          /* Kafka hiccup — status already persisted, ignore */
+        } catch (err) {
+          // The status is persisted; a missed event must still be visible.
+          log?.warn({ err, requestId: req.id, tenantId: req.tenantId }, 'approval escalation event not published');
         }
-      } catch {
-        /* DB hiccup on one request — continue with the rest */
+      } catch (err) {
+        // One request must not stop the sweep, but a request that cannot escalate
+        // (no independent approver, concurrent decision) must not fail silently.
+        log?.warn({ err, requestId: req.id, tenantId: req.tenantId }, 'approval request not escalated');
       }
     }
     if (stale.length < 100) break;

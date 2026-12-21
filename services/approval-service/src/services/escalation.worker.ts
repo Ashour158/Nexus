@@ -57,7 +57,7 @@ export async function startEscalationWorker(
       let count = 0;
       for (const tenantId of tenants) {
         count += await runInTenantScope({ tenantId }, () =>
-          escalatePendingRequests(getPrisma(), producer, olderThan)
+          escalatePendingRequests(getPrisma(), producer, olderThan, log)
         );
       }
       // One audit line per sweep, whether or not it found anything: the declared

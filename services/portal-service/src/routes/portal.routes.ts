@@ -39,8 +39,17 @@ export async function registerPortalRoutes(
     const { token } = z.object({ token: z.string().min(1) }).parse(request.params);
     let data;
     try {
-      const { version } = z.object({ version: z.number().int().positive().optional() }).parse(request.body ?? {});
-      data = await portal.accept(token, reqCtx(request), version);
+      const body = z.object({
+        version: z.number().int().positive().optional(),
+        signerName: z.string().trim().min(1).max(200).optional(),
+        signerTitle: z.string().trim().min(1).max(200).optional(),
+        signedAt: z.string().datetime({ offset: true }).optional(),
+      }).parse(request.body ?? {});
+      data = await portal.accept(token, reqCtx(request), body.version, {
+        ...(body.signerName && { signerName: body.signerName }),
+        ...(body.signerTitle && { signerTitle: body.signerTitle }),
+        ...(body.signedAt && { clientSignedAt: body.signedAt }),
+      });
     } catch (err) {
       if (err instanceof PortalQuoteChangedError) {
         return reply.code(409).send({ success: false, error: { code: 'QUOTE_CHANGED', message: 'Refresh this quote before responding.', requestId: request.id } });

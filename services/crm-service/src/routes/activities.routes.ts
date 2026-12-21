@@ -21,6 +21,9 @@ import {
   UpcomingActivitiesQuerySchema,
 } from '@nexus/validation';
 import type { CrmPrisma } from '../prisma.js';
+
+/** The shared update shape plus an owner change, which only this route authorizes. */
+const UpdateActivityWithOwnerSchema = UpdateActivitySchema.extend({ ownerId: z.string().cuid().optional() });
 import { createActivitiesService } from '../services/activities.service.js';
 import { canAccessRecord, filterReadableRecords, loadRecordForAccess } from '../lib/sharing.js';
 import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
@@ -82,12 +85,36 @@ const authClient = createHttpClient({
  * Cross-entity feeds (`/deals/:dealId/activities` etc.) live here so the
  * handlers can share a single `activities` service instance.
  */
+
+/**
+ * Whether the caller may move an activity from one owner to another. Tenant-wide
+ * update scope may assign anyone; team scope may only move work between people in
+ * the caller's own subtree (themselves included); own scope may not reassign.
+ */
+export async function mayReassignActivity(
+  jwt: Pick<JwtPayload, 'sub' | 'permissions'>, from: string, to: string, loadTeam: () => Promise<ReadonlySet<string>>,
+): Promise<boolean> {
+  const scope = resolveRecordScope(jwt.permissions ?? [], PERMISSIONS.ACTIVITIES.UPDATE);
+  if (scope === 'all') return true;
+  if (scope !== 'team') return false;
+  const team = await loadTeam();
+  const inTeam = (id: string) => id === jwt.sub || team.has(id);
+  return inTeam(from) && inTeam(to);
+}
+
 export async function registerActivitiesRoutes(
   app: FastifyInstance,
   prisma: CrmPrisma,
   producer: NexusProducer
 ): Promise<void> {
   const activities = createActivitiesService(prisma, producer);
+  /**
+   * A new owner must be reachable under the caller's update scope: anyone for
+   * `all`, the caller or their reporting team for `team` (both the current and
+   * the new owner), and nobody else for `own`.
+   */
+  const mayReassign = (jwt: JwtPayload, from: string, to: string, token?: string) =>
+    mayReassignActivity(jwt, from, to, () => resolveSubordinateIds(jwt, token));
   async function visibleTo(jwt: JwtPayload, token?: string, ownerId?: string) {
     const team = await resolveSubordinateIds(jwt, token);
     const scope = resolveRecordScope(jwt.permissions ?? [], PERMISSIONS.ACTIVITIES.READ);
@@ -301,7 +328,7 @@ export async function registerActivitiesRoutes(
         { preHandler: requirePermission(PERMISSIONS.ACTIVITIES.UPDATE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
-          const parsed = UpdateActivitySchema.safeParse(request.body);
+          const parsed = UpdateActivityWithOwnerSchema.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
@@ -310,6 +337,17 @@ export async function registerActivitiesRoutes(
           const guard = await guardRecordWrite(prisma, jwt, 'activity', id, request.headers.authorization);
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
+          if (parsed.data.ownerId !== undefined) {
+            const current = await prisma.activity.findFirst({
+              where: { id, tenantId: jwt.tenantId, deletedAt: null }, select: { ownerId: true },
+            });
+            if (current && current.ownerId !== parsed.data.ownerId &&
+                !await mayReassign(jwt, current.ownerId, parsed.data.ownerId, request.headers.authorization)) {
+              return reply.code(403).send({ success: false, error: {
+                code: 'REASSIGN_FORBIDDEN', message: 'You can only assign tasks within your team.', requestId: request.id,
+              } });
+            }
           }
           const row = await activities.updateActivity(jwt.tenantId, id, parsed.data, request.headers['if-match']);
           return reply.send({ success: true, data: row });

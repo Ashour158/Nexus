@@ -139,7 +139,8 @@ export function useUpdateActivity() {
   return useMutation<
     Activity,
     Error,
-    { id: string; data: UpdateActivityInput }
+    // ownerId is accepted by crm-service's activity update, which authorizes the reassignment.
+    { id: string; data: UpdateActivityInput & { ownerId?: string } }
   >({
     mutationFn: ({ id, data }) => apiClients.activities.patch<Activity>(`/activities/${id}`, data),
     onSuccess: (_d, { id }) => {

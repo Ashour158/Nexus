@@ -122,7 +122,7 @@ const assert = require('node:assert/strict');
       await p.locator('main h1,main h2').first().waitFor();
       await p.waitForTimeout(900);
       assert.doesNotMatch(
-        await p.locator('main').innerText(),
+        await p.locator('main').first().innerText(),
         /application error|failed to load|could not load|not authorized|access denied|something went wrong|not found/i,
       );
       console.log('Verified', role, destination);

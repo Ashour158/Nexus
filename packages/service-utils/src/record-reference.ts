@@ -41,7 +41,9 @@ export function createdReference(
   if (!user?.tenantId || !user.sub || !route || !map || !Object.hasOwn(map, route)) return;
   const [entityType, field] = map[route]!;
   const result = payload as { success?: boolean; data?: Record<string, unknown> } | undefined;
-  const row = result?.data;
+  // CPQ returns { quote, pricing }. Pricing is never a source of record identity.
+  const nested = entityType === 'QUOTE' ? result?.data?.quote : undefined;
+  const row = nested === undefined ? result?.data : (nested as Record<string, unknown> | null);
   if (!result?.success || !row || typeof row.id !== 'string' || !row.id) return;
   if (row.tenantId !== undefined && row.tenantId !== user.tenantId) return;
   const source = field && row[field];

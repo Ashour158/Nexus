@@ -69,7 +69,7 @@ const QUICK_CALC_OPTIONS: Array<{ value: '' | QuickCalc; label: string }> = [
 ];
 
 export default function ReportBuilderPage(): ReactElement {
-  return <Suspense fallback={<p role="status">Loading report builder…</p>}><BuilderEntry /></Suspense>;
+  return <Suspense fallback={<p role="status">Loading report builder...</p>}><BuilderEntry /></Suspense>;
 }
 
 function BuilderEntry() {

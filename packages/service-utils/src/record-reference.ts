@@ -35,7 +35,8 @@ export function createdReference(
   user: { tenantId?: string; sub?: string } | undefined,
   payload: unknown,
 ) {
-  const route = /^\/api\/v1\/([a-z]+)\/?$/.exec(path)?.[1];
+  const collection = service === 'billing-service' ? /^\/api\/v1\/billing\/([a-z]+)\/?$/ : /^\/api\/v1\/([a-z]+)\/?$/;
+  const route = collection.exec(path)?.[1];
   const map = recordSources.get(service);
   if (!user?.tenantId || !user.sub || !route || !map || !Object.hasOwn(map, route)) return;
   const [entityType, field] = map[route]!;

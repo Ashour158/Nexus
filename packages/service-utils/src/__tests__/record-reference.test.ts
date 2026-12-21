@@ -16,7 +16,7 @@ describe('filing reference boundaries', () => {
   it('covers each mapped collection and excludes actions, mismatched tenants and unsuccessful responses', () => {
     for (const [service, map] of recordSources)
       for (const [collection, [type]] of Object.entries(map)) {
-        const path = '/api/v1/' + collection;
+        const path = (service === 'billing-service' ? '/api/v1/billing/' : '/api/v1/') + collection;
         expect(createdReference(service, path, user, success)?.entityType).toBe(type);
         expect(createdReference(service, path + '/one/approve', user, success)).toBeUndefined();
         expect(createdReference(service, path, { ...user, tenantId: 'elsewhere' }, success)).toBeUndefined();

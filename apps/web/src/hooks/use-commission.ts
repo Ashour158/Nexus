@@ -61,6 +61,10 @@ export interface CommissionStatement {
   approvedAt: string | null;
   approvedBy: string | null;
   paidAt: string | null;
+  paidBy?: string | null;
+  paymentReference?: string | null;
+  disputed?: boolean;
+  disputeHistory?: { actor: string; at: string; note: string; resolved: boolean }[];
   createdAt: string;
   updatedAt: string;
 }
@@ -197,10 +201,20 @@ export function useApproveStatement() {
   });
 }
 
+export function useStatementReview() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, action, note }: { id: string; action: 'dispute' | 'resolve'; note: string }) =>
+      apiClients.incentive.post<CommissionStatement>(`/commission/statements/${id}/${action}`, { note }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: [...commissionKeys.all, 'statements'] }),
+    onError: (err) => notify.error('Review not recorded', err.message),
+  });
+}
+
 export function usePayStatement() {
   const qc = useQueryClient();
-  return useMutation<CommissionStatement, Error, string>({
-    mutationFn: (id) => apiClients.incentive.post<CommissionStatement>(`/commission/statements/${id}/pay`),
+  return useMutation<CommissionStatement, Error, { id: string; amount: string; currency: string; reference: string }>({
+    mutationFn: ({ id, ...receipt }) => apiClients.incentive.post<CommissionStatement>(`/commission/statements/${id}/pay`, receipt),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: [...commissionKeys.all, 'statements'] });
       notify.success('Statement marked paid');

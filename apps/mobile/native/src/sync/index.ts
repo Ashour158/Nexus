@@ -3,6 +3,7 @@ import { File, Paths } from 'expo-file-system';
 import { MAX_FILE_BYTES, SyncError } from './model';
 import type { Capture, Resolution, Scope } from './model';
 import type { ApiClient } from '../api';
+import { loadVisits } from './visits';
 import { loadAssigned } from './assigned';
 import { openQueue, type BookKind } from './queue';
 import { crmSender } from './transport';
@@ -52,12 +53,26 @@ export async function pinAssigned(scope: Scope, kind: BookKind, id: string, enab
 
 export async function cacheAssigned(scope: Scope, api: ApiClient, current: () => boolean) {
   // Independent refreshes preserve the last working book when one service is unavailable.
-  return Promise.allSettled((['contact', 'account', 'deal'] as const).map(async kind => {
-    const rows = await loadAssigned(api, scope, kind);
+  const visits = await loadVisits(api, scope).catch(() => null);
+  const results = await Promise.allSettled((['contact', 'account', 'deal'] as const).map(async kind => {
+    const ids = (visits ?? []).flatMap(v => v.kind === kind && v.target ? [v.target] : []);
+    const rows = await loadAssigned(api, scope, kind, ids);
     const store = await queue();
     if (current()) await store.remember(scope, rows, kind);
     return kind + 's ' + rows.length + (rows.length === 500 ? ' (limit reached)' : '');
   }));
+  // Only certify a manifest after every source has refreshed. An older
+  // snapshot remains available offline, with its original age and expiry.
+  if (visits && results.every(r => r.status === 'fulfilled')) {
+    const store = await queue();
+    if (current()) await store.rememberVisits(scope, visits);
+    results.push({ status: 'fulfilled', value: visits.length + ' upcoming meetings' });
+  } else results.push({ status: 'rejected', reason: 'Refresh incomplete' });
+  return results;
+}
+
+export async function visitReadiness(scope: Scope) {
+  return (await queue()).readiness(scope);
 }
 
 export async function enqueue(scope: Scope, capture: Capture) {

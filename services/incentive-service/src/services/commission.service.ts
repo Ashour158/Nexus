@@ -116,7 +116,7 @@ export function payrollReview(rows: Statement[]) {
     if (row.status === 'PAID') {
       totals.paid = totals.paid.plus(amount);
       totals.adjustment = totals.adjustment.plus(adjustment);
-    } else if (row.status === 'APPROVED' && !row.holdReason && adjustment.isZero()) {
+    } else if (row.status === 'APPROVED' && !row.holdReason && !row.disputed && adjustment.isZero()) {
       totals.approved = totals.approved.plus(amount);
     }
     groups.set(row.currency, totals);
@@ -124,7 +124,8 @@ export function payrollReview(rows: Statement[]) {
     const proposed = evidence?.proposedAward as Prisma.JsonObject | undefined;
     return {
       statementId: row.id, dealId: row.dealId, ownerId: row.ownerId, updatedAt: row.updatedAt,
-      status: row.status, approvedBy: row.approvedBy, paidAt: row.paidAt, periodMonth: row.periodMonth,
+      status: row.status, approvedBy: row.approvedBy, approvedAt: row.approvedAt,
+      paidBy: row.paidBy, paymentReference: row.paymentReference, disputed: row.disputed, paidAt: row.paidAt, periodMonth: row.periodMonth,
       currency: row.currency, amount: amount.toFixed(2), adjustmentDue: adjustment.toFixed(2),
       holdReason: row.holdReason, dealVersion: statementVersion(row),
       proposedCurrency: proposed?.currency ?? null, proposedAmount: proposed?.commissionAmount ?? null,
@@ -476,20 +477,37 @@ export function createCommissionService(prisma: IncentivePrisma) {
       return reconcile(prisma, row, source);
     },
 
+    async recordDispute(tenantId: string, id: string, actor: string, resolve: boolean, note: string) {
+      const row = await prisma.commissionStatement.findFirst({ where: { tenantId, id } });
+      if (!row || !actor || (resolve ? actor === row.ownerId : actor !== row.ownerId)) return null;
+      if (!!row.disputed !== resolve) throw new Error('Dispute state changed');
+      const history = Array.isArray(row.disputeHistory) ? row.disputeHistory : [];
+      return prisma.commissionStatement.update({
+        where: { id, tenantId, updatedAt: row.updatedAt, disputed: resolve },
+        data: {
+          disputed: !resolve,
+          disputeHistory: [...history, { actor, note, resolved: resolve, at: new Date().toISOString() }],
+        },
+      });
+    },
+
     async approveStatement(tenantId: string, id: string, approvedBy: string) {
       const existing = await this.refreshStatement(tenantId, id);
       if (!existing) return null;
       if (existing.holdReason) throw new Error(existing.holdReason);
+      if (!approvedBy || approvedBy === existing.ownerId) throw new Error('The beneficiary cannot approve their own award');
+      if (existing.disputed) throw new Error('Resolve the dispute before approval');
       if (existing.status !== 'PENDING') {
         throw new Error(`Cannot approve a statement in status ${existing.status}`);
       }
       return prisma.commissionStatement.update({
-        where: { id, tenantId, updatedAt: existing.updatedAt, status: existing.status, holdReason: null },
+        where: { id, tenantId, updatedAt: existing.updatedAt, status: existing.status, holdReason: null, disputed: false },
         data: { status: 'APPROVED', approvedAt: new Date(), approvedBy },
       });
     },
 
-    async payStatement(tenantId: string, id: string) {
+    async payStatement(tenantId: string, id: string, paidBy: string,
+      receipt: { amount: string; currency: string; reference: string }) {
       const existing = await this.refreshStatement(tenantId, id);
       if (!existing) return null;
       if (existing.holdReason) throw new Error(existing.holdReason);
@@ -502,9 +520,19 @@ export function createCommissionService(prisma: IncentivePrisma) {
       if (existing.status !== 'APPROVED') {
         throw new Error(`Cannot pay a statement in status ${existing.status}; approve it first`);
       }
+      if (existing.disputed) throw new Error('Resolve the dispute before payment');
+      if (!paidBy || !existing.approvedBy || existing.approvedBy === existing.ownerId ||
+          paidBy === existing.ownerId || paidBy === existing.approvedBy) {
+        throw new Error('Beneficiary, approver and payment confirmer must be different people');
+      }
+      if (!receipt.reference.trim() || receipt.currency !== existing.currency ||
+          !new Decimal(existing.commissionAmount.toString()).equals(receipt.amount)) {
+        throw new Error('Confirm the payment reference, exact amount and currency against payroll');
+      }
       return prisma.commissionStatement.update({
-        where: { id, tenantId, updatedAt: existing.updatedAt, status: existing.status, holdReason: null },
-        data: { status: 'PAID', paidAt: new Date() },
+        where: { id, tenantId, updatedAt: existing.updatedAt, status: existing.status, holdReason: null,
+          approvedBy: existing.approvedBy, disputed: false },
+        data: { status: 'PAID', paidAt: new Date(), paidBy, paymentReference: receipt.reference.trim() },
       });
     },
 

@@ -65,6 +65,27 @@ const emailBody = {
 const smsBody = { tenantId: 'tenant-1', recipients: ['+201000000000'], body: 'Hello' };
 
 describe('internal outbox broadcast routes during a rotation window', () => {
+  it('binds receipt reads and provider outcomes to the authenticated tenant', async () => {
+    const id = 'clp0000000000000000000001';
+    const instance = await app({
+      cadenceReceipts: async (tenant: string) => tenant === 'a' ? [{ executionId: id, status: 'SENT' }] : [],
+      cadenceOutcome: async (tenant: string, executionId: string, status: string) => ({ tenant, executionId, status }),
+    });
+    try {
+      const read = (tenant: string, token: string) => instance.inject({
+        url: '/api/v1/internal/outbox/cadence-receipts', method: 'POST',
+        headers: { 'x-service-token': token, 'x-tenant-id': tenant }, payload: { executionIds: [id] },
+      });
+      expect((await read('a', 'invalid')).statusCode).toBe(401);
+      expect((await read('b', CURRENT)).json().data).toEqual([]);
+      expect((await read('a', CURRENT)).json().data[0].status).toBe('SENT');
+      const receipt = await instance.inject({ method: 'POST', url: '/api/v1/internal/outbox/cadence-outcome',
+        headers: { 'x-service-token': CURRENT, 'x-tenant-id': 'a' },
+        payload: { tenantId: 'b', executionId: id, reference: 'mail-1', status: 'BOUNCED' } });
+      expect(receipt.json().data).toEqual({ tenant: 'a', executionId: id, status: 'BOUNCED' });
+    } finally { await instance.close(); }
+  });
+
   it('accepts the current token on both routes', async () => {
     const o = outbox();
     const instance = await app(o.service);

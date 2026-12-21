@@ -91,7 +91,7 @@ export const PERMISSIONS = {
     CREDIT: 'billing:credit',
   },
   CONTRACTS: { READ: 'contracts:read', CREATE: 'contracts:create', UPDATE: 'contracts:update', DELETE: 'contracts:delete', SIGN: 'contracts:sign' },
-  COMMISSION: { READ: 'commission:read', MANAGE: 'commission:manage', APPROVE: 'commission:approve' },
+  COMMISSION: { READ: 'commission:read', MANAGE: 'commission:manage', APPROVE: 'commission:approve', PAY: 'commission:pay' },
   WORKFLOWS: {
     READ: 'workflows:read',
     CREATE: 'workflows:create',
@@ -255,6 +255,7 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'contracts:*',
     'commission:read',
     'commission:approve',
+    'commission:pay',
     'products:*',
     // Deal desk / finance must see and gate quotes in a quote-to-cash CRM.
     'quotes:read',

@@ -65,6 +65,8 @@ export const MESH_CAPABILITY_POLICY: readonly MeshCapabilityEntry[] = [
   { service: 'cadence-service', method: 'GET', path: '/internal/cadence/executions/:id/eligible', capability: 'cadence-service.cadence.executions.id.eligible.read', issuers: [] },
   { service: 'cadence-service', method: 'POST', path: '/internal/cadence/reply-signal', capability: 'cadence-service.cadence.reply-signal.write', issuers: [] },
   { service: 'comm-service', method: 'POST', path: '/internal/sms/resolve-sender', capability: 'comm-service.sms.resolve-sender.write', issuers: [] },
+  { service: 'comm-service', method: 'POST', path: '/internal/outbox/cadence-receipts', capability: 'comm-service.outbox.cadence-receipts.write', issuers: [] },
+  { service: 'comm-service', method: 'POST', path: '/internal/outbox/cadence-outcome', capability: 'comm-service.outbox.cadence-outcome.write', issuers: [] },
   { service: 'comm-service', method: 'POST', path: '/internal/outbox/email-broadcast', capability: 'comm-service.outbox.email-broadcast.write', issuers: [] },
   { service: 'comm-service', method: 'POST', path: '/internal/outbox/sms-broadcast', capability: 'comm-service.outbox.sms-broadcast.write', issuers: [] },
   { service: 'crm-service', method: 'POST', path: '/internal/contacts/resolve-sender', capability: 'crm-service.contacts.resolve-sender.write', issuers: [] },

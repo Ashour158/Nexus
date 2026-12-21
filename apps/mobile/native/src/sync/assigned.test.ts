@@ -1,6 +1,26 @@
 import { expect, it, vi } from 'vitest';
 import type { ApiClient } from '../api';
+import { loadVisits } from './visits';
 import { loadAssigned } from './assigned';
+
+it('brings the next visit into the offline set even when it falls on page six', async () => {
+  const scope = { tenantId: 'a', userId: 'rep' };
+  const records = Array.from({ length: 501 }, (_, i) => ({ id: String(i), ownerId: 'rep', firstName: 'Customer' }));
+  const visit = { id: 'm', subject: 'Visit', type: 'MEETING', ownerId: 'rep', status: 'PLANNED',
+    contactId: '500', startDate: new Date(60_000).toISOString() };
+  const api = { get: async (path: string) => {
+    const offset = (Number(new URL(path, 'https://example.test').searchParams.get('page') || '1') - 1) * 100;
+    if (path.includes('activities')) return { success: true, data: { data: [
+      visit, { ...visit, ownerId: 'peer' }, { ...visit, tenantId: 'b' }, { ...visit, status: 'CANCELLED' },
+    ] } };
+    return { success: true, data: { total: records.length, data: records.slice(offset, offset + 100) } };
+  } } as unknown as ApiClient;
+  const visits = await loadVisits(api, scope, 0);
+  expect(visits).toHaveLength(1);
+  const rows = await loadAssigned(api, scope, 'contact', visits.map(v => v.target!));
+  expect(rows).toHaveLength(500);
+  expect(rows[0].id).toBe('500');
+});
 
 it('requests only assigned open deals and filters foreign owners, closed deals and unavailable stages', async () => {
   const scope = { tenantId: 'a', userId: 'seller' };

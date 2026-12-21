@@ -100,7 +100,7 @@ export function StepPane({ step, onDone }: { step: DueStep; onDone?: () => void 
           <select className="mt-1 block rounded-lg border bg-surface px-3 py-2" value={disposition}
             onChange={e => setDisposition(e.target.value)} disabled={record.isPending}>
             <option value="">Select outcome</option>
-            {[...options, 'Skipped'].map(o => <option key={o}>{o}</option>)}
+            {[...options, 'Skipped'].map(o => <option key={o} value={o}>{o === 'Sent' ? 'Sent externally (self-reported)' : o}</option>)}
           </select>
         </label>
         <Button disabled={!disposition || record.isPending} onClick={() => record.mutate()}>Save and next</Button>

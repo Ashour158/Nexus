@@ -279,6 +279,21 @@ describe('assigned books and offline deal changes', () => {
     baseUpdatedAt: '2026-12-01T00:00:00Z' };
   const original = { id: edit.entityId, status: 'OPEN', updatedAt: edit.baseUpdatedAt, version: 4 };
 
+  it('rechecks visit readiness after reassignment and expiry without discarding an unsynced note', async () => {
+    const { queue, reopen, advance } = await setup();
+    await queue.rememberVisits(scope, [{ id: 'm', title: 'Review', at: 100000, kind: 'deal', target: note.entityId }]);
+    await queue.remember(scope, [{ id: note.entityId, name: 'Quote', version: 'v1' }], 'deal');
+    await queue.enqueue(scope, note);
+    const next = await reopen();
+    expect(await next.readiness(scope)).toMatchObject({ refreshed: 1000, visits: [{ issue: '', changes: 1 }] });
+    expect(await next.readiness({ ...scope, userId: 'other' })).toBeNull();
+    await next.remember(scope, [], 'deal');
+    expect((await next.readiness(scope))?.visits[0].issue).toMatch(/reassigned/);
+    advance(86400001);
+    expect(await next.readiness(scope)).toBeNull();
+    expect(await next.listQueue(scope)).toHaveLength(1);
+  });
+
   it('isolates up to 500 records per kind and keeps stage names for offline lookup', async () => {
     const { queue, reopen, advance } = await setup();
     const rows = Array.from({ length: 503 }, (_, i) => ({ id: String(i), name: 'Item ' + i, token: 'secret' }));

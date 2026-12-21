@@ -40,7 +40,7 @@ it.skipIf(!url)('serializes split changes, reversals and paid re-wins across two
       const [a] = await service.listStatements(left, { ownerId: 'a' });
       const [b] = await service.listStatements(left, { ownerId: 'b' });
       await service.approveStatement(left, a!.id, 'manager');
-      const paid = await service.payStatement(left, a!.id);
+      const paid = await service.payStatement(left, a!.id, 'payroll', { reference: 'batch-1', amount: '600', currency: 'USD' });
       if (!paid) throw new Error('Missing paid statement');
       await service.approveStatement(left, b!.id, 'manager');
       const rewon = { ...first, dealVersion: 6, occurredAt: '2026-12-01T00:00:00Z', teamSplits: [

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
+import { PERMISSIONS, requirePermission, requireAnyPermission, checkPermission } from '@nexus/service-utils';
 import { payrollReview, STATEMENT_LIMIT, type createCommissionService } from '../services/commission.service.js';
 
 type CommissionService = ReturnType<typeof createCommissionService>;
@@ -17,7 +17,7 @@ const ruleSchema = z.object({
 
 export async function registerCommissionRoutes(app: FastifyInstance, commission: CommissionService): Promise<void> {
   const tenantOf = (request: unknown) => (request as { user: { tenantId: string } }).user.tenantId;
-  const userOf = (request: unknown) => (request as { user: { tenantId: string; sub: string } }).user;
+  const userOf = (request: unknown) => (request as { user: { tenantId: string; sub: string; permissions?: string[] } }).user;
 
   // ── Plans + nested rules ────────────────────────────────────────────────
   app.get(
@@ -117,7 +117,7 @@ export async function registerCommissionRoutes(app: FastifyInstance, commission:
 
   // ── Statements ──────────────────────────────────────────────────────────
   app.get('/api/v1/commission/payroll-reconciliation', {
-    preHandler: requirePermission(PERMISSIONS.COMMISSION.APPROVE),
+    preHandler: requireAnyPermission([PERMISSIONS.COMMISSION.APPROVE, PERMISSIONS.COMMISSION.PAY]),
   }, async (request, reply) => {
     const filter = z.object({
       ownerId: z.string().min(1).optional(),
@@ -143,7 +143,11 @@ export async function registerCommissionRoutes(app: FastifyInstance, commission:
           status: z.enum(['PENDING', 'APPROVED', 'PAID']).optional(),
         })
         .parse(request.query);
-      const data = await commission.listStatements(tenantOf(request), q);
+      const user = userOf(request);
+      if (!user.sub) return reply.code(401).send({ success: false, error: 'Missing identity' });
+      const canReview = [PERMISSIONS.COMMISSION.APPROVE, PERMISSIONS.COMMISSION.PAY, PERMISSIONS.COMMISSION.MANAGE]
+        .some(permission => checkPermission(user.permissions ?? [], permission + ':all'));
+      const data = await commission.listStatements(user.tenantId, canReview ? q : { ...q, ownerId: user.sub });
       if (data.length > STATEMENT_LIMIT) {
         return reply.code(422).send({
           success: false, error: 'More than 5000 statements match. Filter by owner, month or status before downloading.',
@@ -180,13 +184,39 @@ export async function registerCommissionRoutes(app: FastifyInstance, commission:
     },
   );
 
+  for (const action of ['dispute', 'resolve'] as const) {
+    const resolve = action === 'resolve';
+    app.post('/api/v1/commission/statements/:id/' + action, {
+      preHandler: requirePermission(resolve ? PERMISSIONS.COMMISSION.APPROVE : PERMISSIONS.COMMISSION.READ),
+    }, async (request, reply) => {
+      const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
+      const body = z.object({ note: z.string().trim().min(4).max(1000) }).safeParse(request.body);
+      if (!body.success) return reply.code(400).send({ success: false, error: 'A review note is required' });
+      const user = userOf(request);
+      try {
+        const data = await commission.recordDispute(user.tenantId, id, user.sub, resolve, body.data.note);
+        if (!data) return reply.code(404).send({ success: false, error: 'Statement not found' });
+        return reply.send({ success: true, data });
+      } catch {
+        return reply.code(409).send({ success: false, error: 'Refresh the statement and retry' });
+      }
+    });
+  }
+
   app.post(
     '/api/v1/commission/statements/:id/pay',
-    { preHandler: requirePermission(PERMISSIONS.COMMISSION.APPROVE) },
+    { preHandler: requirePermission(PERMISSIONS.COMMISSION.PAY) },
     async (request, reply) => {
       const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
       try {
-        const updated = await commission.payStatement(tenantOf(request), id);
+        const user = userOf(request);
+        const receipt = z.object({
+          reference: z.string().trim().min(1).max(120),
+          currency: z.string().regex(/^[A-Z]{3}$/),
+          amount: z.string().regex(/^\d{1,16}(?:\.\d{1,2})?$/),
+        }).safeParse(request.body);
+        if (!receipt.success) return reply.code(400).send({ success: false, error: 'Include payroll reference, amount and currency' });
+        const updated = await commission.payStatement(user.tenantId, id, user.sub, receipt.data);
         if (!updated) return reply.code(404).send({ success: false, error: 'Statement not found' });
         return reply.send({ success: true, data: updated });
       } catch (err) {

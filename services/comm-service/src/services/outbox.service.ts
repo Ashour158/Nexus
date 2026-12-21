@@ -108,6 +108,24 @@ export function createOutboxService(
   }
 
   return {
+    async cadenceReceipts(tenantId: string, executionIds: string[]) {
+      const rows = await prisma.commOutbox.findMany({
+        where: { tenantId, channel: 'EMAIL', id: { in: executionIds.map(id => 'cadence-' + id) } },
+        select: { id: true, status: true },
+      });
+      return rows.map(({ id, status }) => ({ executionId: id.slice(8), status }));
+    },
+
+    // Only trusted delivery adapters can record a final provider outcome.
+    // A delayed acceptance/open must never overwrite a bounce.
+    async cadenceOutcome(tenantId: string, executionId: string, status: 'BOUNCED' | 'DELIVERED', reference: string) {
+      return prisma.commOutbox.updateMany({
+        where: { tenantId, id: 'cadence-' + executionId, channel: 'EMAIL',
+          status: { in: status === 'BOUNCED' ? ['SENT', 'DELIVERED'] : ['SENT'] } },
+        data: { status, decisions: { push: decision('delivery-adapter', status, reference) } },
+      });
+    },
+
     async queueEmail(
       tenantId: string,
       args: {
@@ -298,7 +316,7 @@ export function createOutboxService(
      */
     async trackOpen(messageId: string, client: any = prisma): Promise<void> {
       const result = await client.commOutbox.updateMany({
-        where: { id: messageId, openedAt: null },
+        where: { id: messageId, openedAt: null, status: { notIn: ['BOUNCED', 'SUPPRESSED', 'HELD', 'FAILED'] } },
         data: { openedAt: new Date(), status: 'DELIVERED' },
       });
       if (result.count) await publishTracking(client, messageId, true);

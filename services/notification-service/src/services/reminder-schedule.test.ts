@@ -59,6 +59,20 @@ it.skipIf(!url)('delivers once across concurrent scans, respects cancellations a
       await Promise.all([scanTenant(deps, tenantId, at), scanTenant(deps, tenantId, at)]);
       await scanTenant(deps, tenantId, at);
       expect(await db.notification.count({ where: { tenantId } })).toBe(2);
+
+      // An unavailable channel can recover before the 15-minute callback deadline.
+      const pending = { ...revised, sourceId: 'retry' };
+      await acceptSchedule(db, tenantId, pending);
+      await acceptSchedule(db, tenantId, { ...pending, sourceId: 'expired',
+        dueAt: new Date(at.getTime() - 14 * 60_000).toISOString() });
+      const outage = { ...deps, policies: { ...deps.policies, dispatchReminder: async () => ({ delivered: [] }) } };
+      await scanTenant(outage, tenantId, at);
+      expect(await db.notification.count({ where: { tenantId } })).toBe(2);
+      const recovered = new Date(at.getTime() + 2 * 60_000);
+      await Promise.all([scanTenant(deps, tenantId, recovered), scanTenant(deps, tenantId, recovered)]);
+      await scanTenant(deps, tenantId, new Date(at.getTime() + 15 * 60_000));
+      expect(await db.notification.count({ where: { tenantId, entityId: 'retry' } })).toBe(1);
+      expect(await db.notification.count({ where: { tenantId, entityId: 'expired' } })).toBe(0);
     });
     await runInTenantScope({ tenantId: randomUUID() }, async () => {
       expect(await db.notification.count({ where: { tenantId } })).toBe(0);

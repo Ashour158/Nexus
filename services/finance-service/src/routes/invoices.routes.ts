@@ -1,3 +1,4 @@
+import { guardOrderRecord } from '../lib/order-access.js';
 import type { FastifyInstance } from 'fastify';
 import { Decimal } from 'decimal.js';
 import { creditCommand } from '../services/invoice-credits.js';
@@ -89,6 +90,7 @@ export async function registerInvoicesRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.INVOICES.CREATE);
           const invoice = await invoices.createInvoiceFromOrder(
             jwt.tenantId,
             id,

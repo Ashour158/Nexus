@@ -2708,9 +2708,10 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       });
     },
 
-    async listOrders(ctx: EngineContext, query: OrderListQuery) {
+    async listOrders(ctx: EngineContext, query: OrderListQuery, owners?: string[]) {
       const q = query;
       const where: Prisma.SalesOrderWhereInput = {
+        ...(owners && { ownerId: { in: owners } }),
         tenantId: actor(ctx).tenantId,
         accountId: q.accountId,
         contactId: q.contactId,

@@ -37,6 +37,7 @@ function lineLabel(item: OrderLineItem, i: number): string {
 
 function OrderActions({ order }: { order: SalesOrder }) {
   const canChange = useAuthStore(s => s.hasPermission('quotes:update'));
+  const canApprove = useAuthStore(s => s.hasPermission('quotes:approve'));
   const { progress, command } = useOrderLifecycle(order.id);
   const [mode, setMode] = useState<'deliver' | 'cancel' | null>(null);
   const disabled = command.isPending;
@@ -44,7 +45,8 @@ function OrderActions({ order }: { order: SalesOrder }) {
   const canConfirm = ['DRAFT', 'PENDING_APPROVAL'].includes(order.status);
   const remainderOnly = order.status === 'FULFILLING' && progress.data?.percentBilled === 0 &&
     progress.data.percentDelivered > 0 && progress.data.percentDelivered < 100;
-  const canCancel = remainderOnly || canConfirm || (canDeliver && progress.data?.percentDelivered === 0 && progress.data.percentBilled === 0);
+  const canCancel = canApprove && (remainderOnly || canConfirm ||
+    (canDeliver && progress.data?.percentDelivered === 0 && progress.data.percentBilled === 0));
   const lines = order.lineItems.map((line, index) => {
     const key = String(line.id ?? line.lineId ?? line.productId ?? line.sku ?? ('line-' + index));
     const delivered = progress.data?.fulfillments.reduce((sum, item) =>
@@ -65,7 +67,7 @@ function OrderActions({ order }: { order: SalesOrder }) {
           {canCancel && <Button variant="secondary" disabled={disabled} onClick={() => setMode('cancel')}>{remainderOnly ? 'Cancel remaining quantities' : 'Cancel order'}</Button>}
         </div>}
       </div>
-      {canChange && mode && <form className="space-y-3" onSubmit={event => {
+      {canChange && mode && (mode !== 'cancel' || canCancel) && <form className="space-y-3" onSubmit={event => {
         event.preventDefault();
         const values = new FormData(event.currentTarget);
         const reset = () => setMode(null);

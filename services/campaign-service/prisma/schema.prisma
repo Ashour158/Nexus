@@ -22,7 +22,7 @@ model Campaign {
   scheduledAt  DateTime?
   startedAt    DateTime?
   completedAt  DateTime?
-  budget       Decimal?         @db.Decimal(14, 2)
+  budget       Decimal?         @db.Decimal(20, 6)
   ownerId      String
   tags         String[]
   customFields Json             @default("{}")

@@ -18,7 +18,7 @@ import {
 } from '@/components/ui/crm';
 
 const money = (value: number, currency: string) =>
-  new Intl.NumberFormat(undefined, { style: 'currency', currency, maximumFractionDigits: 0 }).format(value);
+  currency === 'MIXED' ? 'Multiple currencies' : new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(value);
 
 export default function AttributionPage() {
   const summary = useAttributionSummary();
@@ -39,7 +39,7 @@ export default function AttributionPage() {
     }),
     [rows]
   );
-  const currency = rows[0]?.currency ?? 'USD';
+  const currency = new Set(rows.filter(row => row.deals > 0).map(row => row.currency)).size > 1 ? 'MIXED' : rows.find(row => row.deals > 0)?.currency ?? 'USD';
 
   return (
     <div className="space-y-6">

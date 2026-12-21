@@ -28,12 +28,12 @@ describe.skipIf(!url)('Portal decision history on disposable PostgreSQL', () => 
       const expired = await service.createToken(tenantId, 'QUOTE', 'q1', 'tester', -1);
       expect(await service.accept(expired.token)).toBeNull();
       await expect(service.accept(token, {}, 2)).rejects.toBeInstanceOf(PortalQuoteChangedError);
-      expect(await service.accept(token, {}, 3)).toEqual({ accepted: false, statusFlipped: false });
+      const signer = { signerName: 'Mona Adel', signerTitle: 'Procurement Lead', clientSignedAt: '2026-12-21T10:00:00.000Z' };
+      expect(await service.accept(token, {}, 3, signer)).toEqual({ accepted: false, statusFlipped: false });
       expect(await service.priorDecision(token)).toBe('accepted');
       await expect(service.reject(token)).rejects.toBeInstanceOf(IllegalPortalTransitionError);
       online = true;
-      const signer = { signerName: 'Mona Adel', signerTitle: 'Procurement Lead', clientSignedAt: '2026-12-21T10:00:00.000Z' };
-      expect(await service.accept(token, {}, 3, signer)).toEqual({ accepted: true, statusFlipped: true });
+            expect(await service.accept(token, {}, 3, { ...signer, signerName: "Different retry" })).toEqual({ accepted: true, statusFlipped: true });
       const evidence = await prisma.portalAuditLog.findFirst({ where: { tenantId, action: 'accepted' } });
       expect(evidence?.attestation).toEqual(signer);
       expect(await service.accept(token)).toEqual({ accepted: true, statusFlipped: true });

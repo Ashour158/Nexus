@@ -22,7 +22,7 @@ A segment (`services/campaign-service/src/segmentation/`) is stored data:
 - Operators: `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `contains`, `starts_with`,
   `in`, `exists`, `is_empty`. Numbers compare as numbers, dates as times.
 - Evaluation asks the owning service for that module's records over HTTP (with
-  the internal token and the tenant), matches them here, then writes the members
+  the caller’s verified authorization and the tenant), matches them here, then writes the members
   it matched and removes the ones that stopped matching. The evaluation row
   records candidates, matched, added, removed, duration and any error.
 - `POST /segments/preview` answers "who would this select right now" without
@@ -51,21 +51,14 @@ at it.
   so the screen shows where people actually are (ACTIVE, COMPLETED, EXITED,
   FAILED) rather than where they started.
 
-The marketing action is a workflow node: `SEND_CAMPAIGN`
-(`services/workflow-service/src/engine/nodes/send-campaign.node.ts`), usable as a
-journey `ACTION` step (`config.action: "send_campaign"`) and as a rule action. It
-calls campaign-service's internal engage route, which records the member row and a
-`campaign.sent` event. It throws on failure, so a journey enrollment that could not
-be reached is marked FAILED with the reason instead of walking on as if the person
-had been reached. A dry run reports `simulated` and calls nothing.
+Delivery remains subject to the existing campaign send and receipt gates. Enrolling a contact does not record a send.
 
 ## 3. Attribution: the money, not the opens
 
 `CampaignAttribution` is one won deal credited to one campaign, unique per
 (tenant, campaign, deal), so an event that arrives twice cannot inflate the number.
 
-- On `deal.won`, campaign-service credits every campaign whose member list
-  contains the deal's contact, using the deal amount and currency from the event.
+- On `deal.won`, campaign-service credits the last eligible campaign click, using the deal amount and currency from the event.
 - `GET /campaigns/:id/attribution/summary` returns deals, revenue, average deal,
   members, converted members, conversion rate, and the deals behind the number.
 - `GET /attribution/summary` returns every campaign ranked by revenue, which is
@@ -92,7 +85,6 @@ had been reached. A dry run reports `simulated` and calls nothing.
 | GET | `/api/v1/campaigns/:id/attribution` | Credited deals |
 | GET | `/api/v1/campaigns/:id/attribution/summary` | The campaign's number |
 | GET | `/api/v1/attribution/summary` | Every campaign by revenue |
-| POST | `/api/v1/internal/campaigns/:id/engage` | Internal: the engine recording a send |
 
 ## Data model
 

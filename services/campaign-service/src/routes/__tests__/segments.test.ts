@@ -165,6 +165,10 @@ beforeEach(async () => {
 
   const prisma = createFakePrisma();
   const segments = createSegmentsService(prisma as never, {
+    addMembers: async (tenantId, campaignId, rows) => {
+      const result = await prisma.campaignMember.createMany({ data: rows.map(row => ({ ...row, tenantId, campaignId })) });
+      return { added: result.count, requested: rows.length };
+    },
     records: { list: async () => contacts.map((c) => ({ ...c })) },
     fields: { fieldsFor: async () => ['customTier'] },
   });

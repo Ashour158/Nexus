@@ -81,9 +81,9 @@ export function createAttributionService(prisma: CampaignPrisma) {
         campaignId,
         campaignName: campaign.name,
         deals,
-        revenue: Math.round(revenue * 100) / 100,
-        currency: rows[0]?.currency ?? 'USD',
-        averageDeal: deals === 0 ? 0 : Math.round((revenue / deals) * 100) / 100,
+        revenue: Math.round(revenue * 1000000) / 1000000,
+        currency: new Set(rows.map(r => r.currency)).size > 1 ? 'MIXED' : rows[0]?.currency ?? 'USD',
+        averageDeal: deals === 0 ? 0 : Math.round((revenue / deals) * 1000000) / 1000000,
         members: memberCount,
         convertedMembers: convertedCount,
         conversionRate: memberCount === 0 ? 0 : Math.round((convertedCount / memberCount) * 10000) / 100,
@@ -113,8 +113,8 @@ export function createAttributionService(prisma: CampaignPrisma) {
           campaignName: campaign.name,
           status: campaign.status,
           deals: rows.length,
-          revenue: Math.round(revenue * 100) / 100,
-          currency: rows[0]?.currency ?? 'USD',
+          revenue: Math.round(revenue * 1000000) / 1000000,
+          currency: new Set(rows.map(r => r.currency)).size > 1 ? 'MIXED' : rows[0]?.currency ?? 'USD',
         });
       }
       return out.sort((a, b) => b.revenue - a.revenue);

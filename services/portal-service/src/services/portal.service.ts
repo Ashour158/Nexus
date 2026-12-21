@@ -367,6 +367,7 @@ export function createPortalService(
             [quote.expiresAt, quote.validUntil].some(d => d && !(Date.parse(d) > Date.now())))) {
           throw new PortalQuoteChangedError();
         }
+        let decisionReason = reason;
         const reserve = async (final: boolean) => prisma.$transaction(async tx => {
           // Serialize decisions for one token without holding a lock over a network request.
           const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "PortalToken"
@@ -379,6 +380,11 @@ export function createPortalService(
           if (prior) {
             const previous = prior.action.endsWith('accepted') ? 'accepted' : 'rejected';
             if (previous !== action) throw new IllegalPortalTransitionError(previous, action);
+            // A retry cannot replace a signed receipt or change the reason sent to Finance.
+            const original = prior.attestation;
+            if (original && typeof original === 'object' && !Array.isArray(original)) {
+              decisionReason = typeof original.reason === 'string' ? original.reason : undefined;
+            }
             if (!final || prior.action === action) return false;
           } else if (done) {
             return false;
@@ -387,15 +393,17 @@ export function createPortalService(
             data: { tenantId: row.tenantId, entityType: row.entityType, entityId: row.entityId, token,
               action: final ? action : 'pending_' + action,
               ipAddress: reqCtx.ipAddress ?? null, userAgent: reqCtx.userAgent ?? null,
-              ...(attestation && Object.keys(attestation).length ? { attestation: { ...attestation } } : {}) },
+              ...(prior?.attestation != null
+                ? { attestation: prior.attestation }
+                : attestation && Object.keys(attestation).length ? { attestation: { ...attestation } } : {}) },
           });
           return true;
         });
         await reserve(false);
-        const statusFlipped = done || await forwardDecisionToFinance(row.tenantId, quote, action, reason);
+        const statusFlipped = done || await forwardDecisionToFinance(row.tenantId, quote, action, decisionReason);
         if (statusFlipped && await reserve(true)) {
           await emitPortalEngagement(producer, {
-            tenantId: row.tenantId, entityType: row.entityType, entityId: row.entityId, action, token, reason,
+            tenantId: row.tenantId, entityType: row.entityType, entityId: row.entityId, action, token, reason: decisionReason,
           });
         }
         return statusFlipped;

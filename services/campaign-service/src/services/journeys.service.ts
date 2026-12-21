@@ -92,6 +92,8 @@ export function createJourneysService(prisma: CampaignPrisma, deps: JourneysDeps
       });
       if (!segment) throw new BusinessRuleError('The segment attached to this journey no longer exists');
 
+      if (segment.module !== 'CONTACT') throw new BusinessRuleError('Choose a contact segment for a workflow journey');
+      if (journey.status === 'ARCHIVED' || journey.status === 'PAUSED') throw new BusinessRuleError('Resume this journey before launching it');
       const members = await prisma.segmentMember.findMany({ where: { tenantId, segmentId: journey.segmentId } });
       if (members.length === 0) {
         throw new BusinessRuleError('The segment has no members yet. Evaluate the segment before launching the journey.');
@@ -170,9 +172,14 @@ export function createJourneysService(prisma: CampaignPrisma, deps: JourneysDeps
       const local = await prisma.marketingJourneyEnrollment.findMany({ where: { tenantId, journeyId: id } });
       if (local.length === 0) return { updated: 0, total: 0 };
 
-      const remote = await deps.engine.listEnrollments(tenantId, journey.workflowJourneyId, 1, 200);
+      const remote = await deps.engine.listEnrollments(tenantId, journey.workflowJourneyId, 1, 100);
       const byEntity = new Map(remote.items.map((item) => [item.entityId, item]));
 
+      for (let page = 2; (page - 1) * 100 < remote.total; page++) {
+        const next = await deps.engine.listEnrollments(tenantId, journey.workflowJourneyId, page, 100);
+        if (!next.items.length) break;
+        for (const item of next.items) byEntity.set(item.entityId, item);
+      }
       let updated = 0;
       for (const row of local) {
         const match = byEntity.get(row.entityId);

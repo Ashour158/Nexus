@@ -1,3 +1,4 @@
+import type { createMembersService } from './members.service.js';
 import { BusinessRuleError, NotFoundError } from '@nexus/service-utils';
 import type { CampaignPrisma } from '../prisma.js';
 import {
@@ -17,6 +18,7 @@ export interface SegmentInput {
 }
 
 export interface SegmentsDeps {
+  addMembers: ReturnType<typeof createMembersService>['add'];
   records: SegmentRecordSource;
   fields: SegmentFieldCatalog;
   now?: () => Date;
@@ -280,8 +282,9 @@ export function createSegmentsService(prisma: CampaignPrisma, deps: SegmentsDeps
       });
       const withEmail = rows.filter((r) => r.email.length > 0);
       const skippedNoEmail = rows.length - withEmail.length;
-      const result = await prisma.campaignMember.createMany({ data: withEmail as any, skipDuplicates: true });
-      return { attached: result.count, alreadyPresent: withEmail.length - result.count, skippedNoEmail, segmentSize: members.length };
+      const result = await deps.addMembers(tenantId, campaignId, withEmail);
+      if ('error' in result) throw new BusinessRuleError('Choose an editable campaign.');
+      return { attached: result.added, alreadyPresent: withEmail.length - result.added, skippedNoEmail, segmentSize: members.length };
     },
   };
 }

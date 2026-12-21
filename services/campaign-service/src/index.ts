@@ -48,6 +48,7 @@ const metrics = createMetricsService(prisma);
 const engagement = createEngagementService(prisma);
 
 const segments = createSegmentsService(prisma, {
+  addMembers: members.add,
   records: createHttpRecordSource(),
   fields: createMetadataFieldCatalog(),
 });

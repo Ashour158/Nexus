@@ -8,7 +8,7 @@ const RecordBody = z.object({
   dealId: z.string().min(1),
   contactId: z.string().optional(),
   amount: z.union([z.number(), z.string()]),
-  currency: z.string().min(1).optional(),
+  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
   model: z.string().optional(),
   source: z.string().optional(),
 });

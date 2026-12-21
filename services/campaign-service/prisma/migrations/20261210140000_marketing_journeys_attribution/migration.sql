@@ -38,7 +38,7 @@ CREATE TABLE "CampaignAttribution" (
     "campaignId" TEXT NOT NULL,
     "dealId" TEXT NOT NULL,
     "contactId" TEXT,
-    "amount" DECIMAL(14,2) NOT NULL,
+    "amount" DECIMAL(20,6) NOT NULL,
     "currency" TEXT NOT NULL DEFAULT 'USD',
     "model" TEXT NOT NULL DEFAULT 'LAST_TOUCH',
     "source" TEXT NOT NULL DEFAULT 'deal.won',

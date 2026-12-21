@@ -180,11 +180,11 @@ export type RepRow = Ledger['reps'][number];
 // without a deal or quota, plus anyone carrying sales figures in this period.
 export function checkCoverage(ledger: Ledger) {
   const expected = new Map<string, string>();
-  function visit(node: OrgNode) {
+  function collectExpectedSellers(node: OrgNode) {
     if (!node.directReports?.length) expected.set(node.userId, node.name || node.userId);
-    node.directReports?.forEach(visit);
+    node.directReports?.forEach(collectExpectedSellers);
   }
-  ledger.chart.forEach(visit);
+  ledger.chart.forEach(collectExpectedSellers);
   const byId = new Map(ledger.reps.map(row => [row.repId, row]));
   ledger.reps.forEach(row => expected.set(row.repId, row.repName));
   const missing = [...expected].flatMap(([repId, repName]) => {

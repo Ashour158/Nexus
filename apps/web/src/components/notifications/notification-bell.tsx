@@ -1,5 +1,7 @@
 'use client';
 
+import { NotificationAction, NotificationDetail } from './notification-action';
+import type { NotificationItem } from '@/hooks/use-notifications';
 import { Bell, CheckCircle2, MessageSquare, Phone, Trophy, UserPlus } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -30,7 +32,8 @@ export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
-  const { data, isLoading } = useNotifications(5);
+  const [detail, setDetail] = useState<NotificationItem | null>(null);
+  const { data, isLoading, isError, error, refetch } = useNotifications(5);
   const { data: unreadData } = useUnreadNotificationsCount();
   const markRead = useMarkNotificationRead();
   const markAllRead = useMarkAllNotificationsRead();
@@ -61,6 +64,7 @@ export function NotificationBell() {
         onClick={() => setOpen((o) => !o)}
         className="relative rounded-lg p-2 transition-colors hover:bg-surface-container-high"
         aria-label="Notifications"
+        aria-expanded={open}
         title="Notifications"
       >
         <Bell className="h-5 w-5 text-on-surface-variant" />
@@ -71,6 +75,7 @@ export function NotificationBell() {
         ) : null}
       </button>
 
+      <NotificationDetail item={detail} close={() => setDetail(null)} />
       {open ? (
         <div className="absolute end-0 top-full z-50 mt-2 w-96 max-md:fixed max-md:inset-x-2 max-md:top-12 max-md:w-auto overflow-hidden rounded-xl border border-outline-variant bg-surface shadow-xl">
           <div className="flex items-center justify-between border-b border-outline-variant px-4 py-3">
@@ -89,18 +94,22 @@ export function NotificationBell() {
           <div className="max-h-80 divide-y divide-outline-variant overflow-y-auto">
             {isLoading ? (
               <p className="py-8 text-center text-sm text-on-surface-variant">Loading…</p>
+            ) : isError ? (
+              <div role="alert" className="p-4 text-sm">
+                {(error as { response?: { status?: number } })?.response?.status === 403
+                  ? 'Your role cannot view notifications.' : 'Could not load notifications.'}
+                <button type="button" className="ms-2 underline" onClick={() => void refetch()}>Retry</button>
+              </div>
             ) : notifications.length === 0 ? (
               <p className="py-8 text-center text-sm text-on-surface-variant">No notifications</p>
             ) : (
               notifications.map((n) => {
                 const Icon = TYPE_ICON[n.type] ?? MessageSquare;
                 return (
-                  <div
-                    key={n.id}
-                    onClick={() => {
-                      if (!n.isRead) markRead.mutate(n.id);
-                    }}
-                    className={`flex cursor-pointer gap-3 px-4 py-3 transition-colors hover:bg-surface-container-low ${!n.isRead ? 'bg-primary-container/40' : ''}`}
+                  <NotificationAction key={n.id} item={n} onRead={() => markRead.mutate(n.id)}
+                    onDetail={item => { setDetail(item); setOpen(false); }}
+                    onFollow={() => setOpen(false)}
+                    className={`flex w-full gap-3 px-4 py-3 text-start hover:bg-surface-container-low focus-visible:ring-2 ${!n.isRead ? 'bg-primary-container/40' : ''}`}
                   >
                     <span className="mt-0.5 flex-shrink-0 rounded-md bg-surface-container-high p-1">
                       <Icon className="h-4 w-4 text-on-surface-variant" />
@@ -115,7 +124,7 @@ export function NotificationBell() {
                       <p className="mt-0.5 line-clamp-2 text-xs text-on-surface-variant">{n.body}</p>
                       <p className="mt-1 text-[11px] text-on-surface-variant">{timeAgo(n.createdAt)}</p>
                     </div>
-                  </div>
+                  </NotificationAction>
                 );
               })
             )}

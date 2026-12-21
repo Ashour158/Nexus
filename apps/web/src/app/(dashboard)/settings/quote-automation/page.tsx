@@ -49,11 +49,13 @@ export default function QuoteAutomationPage(): JSX.Element {
   const [templateForm, setTemplateForm] = useState({
     name: '',
     version: '1',
+    terms: '',
+    paymentTerms: 'NET_30',
     language: 'en',
     isDefault: false,
-    body: '<h1>{{quoteNumber}}</h1><p>{{name}}</p><p>Total: {{total}}</p><p>Valid until: {{expiresAt}}</p>',
+    body: '<h1>Quote {{quoteNumber}}</h1><h2>{{name}}</h2>{{lineItems}}<p>Total: {{currency}} {{total}}</p><p>Valid until: {{expiresAt}}</p><p>Payment: {{paymentTerms}}</p><p>{{terms}}</p><p>{{notes}}</p>',
     fileName: '',
-    contentBase64: '',
+
     contentType: 'text/html',
   });
 
@@ -75,6 +77,7 @@ export default function QuoteAutomationPage(): JSX.Element {
         headers: { Authorization: `Bearer ${token}` },
       });
       const json = await res.json();
+      if (!res.ok || !json.success) throw new Error('Could not load quote templates');
       return (json.data ?? []) as Template[];
     },
   });
@@ -112,7 +115,7 @@ export default function QuoteAutomationPage(): JSX.Element {
 
   const createTemplate = useMutation({
     mutationFn: async () => {
-      const isDocx = templateForm.contentType.includes('wordprocessingml');
+
       const res = await fetch('/api/finance/quote-templates', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -121,11 +124,15 @@ export default function QuoteAutomationPage(): JSX.Element {
           version: Number(templateForm.version),
           language: templateForm.language,
           isDefault: templateForm.isDefault,
-          status: isDocx ? 'DRAFT' : 'ACTIVE',
+          status: 'ACTIVE',
           contentType: templateForm.contentType,
-          body: isDocx ? null : templateForm.body,
-          contentBase64: templateForm.contentBase64 || undefined,
-          variables: ['quoteNumber', 'name', 'total', 'expiresAt'],
+          body: templateForm.body,
+
+          variables: [
+            ...['quoteNumber', 'name', 'total', 'expiresAt'].map(key => ({ key })),
+            { key: 'terms', value: templateForm.terms.trim() },
+            { key: 'paymentTerms', value: templateForm.paymentTerms },
+          ],
         }),
       });
       const json = await res.json();
@@ -134,8 +141,10 @@ export default function QuoteAutomationPage(): JSX.Element {
     },
     onSuccess: () => {
       notify.success('Template saved');
-      setTemplateForm((s) => ({ ...s, name: '', fileName: '', contentBase64: '', contentType: 'text/html' }));
+      setTemplateForm((s) => ({ ...s, name: '', fileName: '', isDefault: false }));
       qc.invalidateQueries({ queryKey: ['quote-templates-admin'] });
+      qc.invalidateQueries({ queryKey: ['quote-templates-picker'] });
+      qc.invalidateQueries({ queryKey: ['quotes', 'templates'] });
     },
     onError: (error) => notify.error('Template rejected', error.message),
   });
@@ -155,33 +164,18 @@ export default function QuoteAutomationPage(): JSX.Element {
   async function onTemplateFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
-    const isDocx = file.name.toLowerCase().endsWith('.docx');
-    const isHtml = file.name.toLowerCase().endsWith('.html') || file.name.toLowerCase().endsWith('.htm');
-    if (!isDocx && !isHtml) {
-      notify.error('Template rejected', 'Upload an HTML or DOCX template.');
+    event.currentTarget.value = '';
+    if (!/\.html?$/i.test(file.name) || !file.size || file.size > 128 * 1024) {
+      notify.error('Template rejected', 'Select a non-empty HTML file up to 128 KiB.');
       return;
     }
-    const buffer = await file.arrayBuffer();
-    if (buffer.byteLength === 0) {
-      notify.error('Template rejected', 'Uploaded template is empty.');
-      return;
+    try {
+      const body = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+      if (!body.includes('{{quoteNumber}}')) throw new Error('Missing quote number');
+      setTemplateForm(s => ({ ...s, fileName: file.name, body }));
+    } catch {
+      notify.error('Template rejected', 'Use UTF-8 HTML containing {{quoteNumber}}.');
     }
-    if (isDocx) {
-      const signature = Array.from(new Uint8Array(buffer.slice(0, 4))).map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-      if (signature !== '504B0304') {
-        notify.error('Template rejected', 'DOCX file failed package validation.');
-        return;
-      }
-      setTemplateForm((s) => ({
-        ...s,
-        fileName: file.name,
-        contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        contentBase64: btoa(String.fromCharCode(...new Uint8Array(buffer))),
-      }));
-      return;
-    }
-    const text = await file.text();
-    setTemplateForm((s) => ({ ...s, fileName: file.name, contentType: 'text/html', body: text, contentBase64: '' }));
   }
 
   function submitRule(event: FormEvent) {
@@ -198,7 +192,7 @@ export default function QuoteAutomationPage(): JSX.Element {
     <main className="space-y-6 p-6">
       <header>
         <h1 className="text-2xl font-semibold text-on-surface">Quote Automation & Templates</h1>
-        <p className="mt-1 text-sm text-on-surface-variant">Rules and templates now require complete data before they can enter the CPQ engine.</p>
+        <p className="mt-1 text-sm text-on-surface-variant">Set up repeatable sales actions and reusable customer documents.</p>
       </header>
 
       <section className="grid grid-cols-1 gap-6 xl:grid-cols-2">
@@ -245,10 +239,10 @@ export default function QuoteAutomationPage(): JSX.Element {
           </div>
         </form>
 
-        <form onSubmit={submitTemplate} className="rounded-xl border border-outline-variant bg-surface p-5 shadow-sm">
+        <form id="templates" onSubmit={submitTemplate} className="rounded-xl border border-outline-variant bg-surface p-5 shadow-sm">
           <div className="flex items-center gap-3">
             <UploadCloud className="h-5 w-5 text-primary" />
-            <h2 className="text-lg font-bold text-on-surface">Upload quote template</h2>
+            <h2 className="text-lg font-bold text-on-surface">Create quote template</h2>
           </div>
           <div className="mt-4 grid gap-3">
             <Field label="Template name">
@@ -259,11 +253,31 @@ export default function QuoteAutomationPage(): JSX.Element {
               <Field label="Language"><select value={templateForm.language} onChange={(e) => setTemplateForm((s) => ({ ...s, language: e.target.value }))} className="input"><option value="en">English</option><option value="ar">Arabic</option></select></Field>
               <label className="flex items-end gap-2 text-sm font-semibold text-on-surface"><input type="checkbox" checked={templateForm.isDefault} onChange={(e) => setTemplateForm((s) => ({ ...s, isDefault: e.target.checked }))} /> Default</label>
             </div>
-            <input type="file" accept=".html,.htm,.docx" onChange={onTemplateFile} className="rounded-lg border border-dashed border-outline-variant bg-surface-container-low p-3 text-sm" />
-            {templateForm.fileName ? <p className="text-xs font-semibold text-primary">Validated file: {templateForm.fileName}</p> : null}
-            <Field label="HTML body">
-              <textarea disabled={templateForm.contentType.includes('wordprocessingml')} rows={5} value={templateForm.body} onChange={(e) => setTemplateForm((s) => ({ ...s, body: e.target.value }))} className="input min-h-28" />
+            <Field label="Payment terms">
+              <select className="input" value={templateForm.paymentTerms} onChange={e => setTemplateForm(s => ({ ...s, paymentTerms: e.target.value }))}>
+                {['NET_30', 'NET_60', 'NET_0', 'PREPAID'].map(key => <option key={key}>{key}</option>)}
+              </select>
             </Field>
+            <Field label="Terms and conditions">
+              <textarea className="input min-h-24" maxLength={10000} value={templateForm.terms}
+                onChange={e => setTemplateForm(s => ({ ...s, terms: e.target.value }))} />
+            </Field>
+            <p className="text-sm text-on-surface-variant">
+              The standard layout includes the quote number, products, total, validity, payment terms, conditions and notes.
+              You can adjust the terms before saving each quote.
+            </p>
+            <details className="rounded-lg border border-outline-variant p-3 text-sm">
+              <summary className="cursor-pointer font-semibold">Advanced layout and HTML import</summary>
+              <p className="my-3">Custom layouts apply to HTML and PDF. DOCX exports use the standard layout.
+                Import up to 128 KiB of simple HTML with headings, paragraphs, tables or lists. Attributes, links and scripts are disabled.</p>
+              <input type="file" aria-label="Import HTML layout" accept=".html,.htm" onChange={onTemplateFile} className="max-w-full text-xs" />
+              {templateForm.fileName && <p className="my-2">Imported for review: {templateForm.fileName}</p>}
+              <Field label="HTML body">
+                <textarea rows={7} maxLength={131072} value={templateForm.body} onChange={(e) => setTemplateForm((s) => ({ ...s, body: e.target.value }))} className="input min-h-28 font-mono" />
+              </Field>
+              <p className="text-xs">Keep {'{{quoteNumber}}'}. Use {'{{lineItems}}'} for the product list and {'{{terms}}'} for the reviewed conditions.</p>
+            </details>
+            {createTemplate.isError && <p role="alert" className="text-sm text-error">{createTemplate.error.message}</p>}
             <Button type="submit" variant="secondary" isLoading={createTemplate.isPending}>Validate & save template</Button>
           </div>
         </form>
@@ -284,6 +298,8 @@ export default function QuoteAutomationPage(): JSX.Element {
           ))}
         </ListPanel>
         <ListPanel icon={FileText} title="Quote templates">
+          {templates.isError && <p role="alert">Could not load templates. <button className="underline" type="button" onClick={() => void templates.refetch()}>Retry</button></p>}
+          {templates.isSuccess && !templates.data.length && <p>No templates yet. Create one above to reuse your terms.</p>}
           {(templates.data ?? []).map((template) => (
             <div key={template.id} className="rounded-lg border border-outline-variant bg-surface-container-low p-3 text-sm">
               <div className="flex items-center justify-between gap-3">

@@ -1,14 +1,21 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { expect, it, vi } from 'vitest';
 import NewQuotePage from './page';
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({}), useSearchParams: () => new URLSearchParams() }));
-vi.mock('@/hooks/use-products', () => ({ useProducts: () => ({ isSuccess: true, data: { data: [] } }) }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }), useSearchParams: () => new URLSearchParams() }));
+const catalog = vi.hoisted(() => vi.fn().mockReturnValue({ isSuccess: true, data: { data: [] } }));
+const save = vi.hoisted(() => vi.fn().mockResolvedValue({ id: 'quote' }));
+const price = vi.hoisted(() => vi.fn().mockResolvedValue({}));
+vi.mock('@/components/finance/LiveMarginPreviewCard', () => ({ LiveMarginPreviewCard: () => null }));
+vi.mock('@/hooks/use-products', () => ({ useProducts: catalog }));
 vi.mock('@/hooks/use-deal-products', () => ({ useDealProducts: () => ({ isSuccess: true, data: [] }) }));
-vi.mock('@/hooks/use-quotes', () => ({ useCpqPrice: () => ({}), useCreateQuote: () => ({}) }));
+vi.mock('@/hooks/use-quotes', () => ({ useCpqPrice: () => ({
+  mutateAsync: price, variables: price.mock.calls.at(-1)?.[0],
+  data: { policy: { policyVersion: 1 }, totals: { subtotal: 10 }, total: 10 },
+}), useCreateQuote: () => ({ mutateAsync: save }) }));
 vi.mock('@/lib/api-client', () => ({ apiClients: {
-  finance: { get: async () => [{ id: 'template', name: 'Annual terms' }] },
+  finance: { get: async () => [{ id: 'template', name: 'Annual terms', variables: [{ key: 'terms', value: 'Annual renewal' }, { key: 'paymentTerms', value: 'NET_60' }] }] },
   crm: { get: async (path: string, { params }: { params: { search?: string; accountId?: string } }) => {
     if (path === '/deals') return { data: [{ id: 'deal', name: 'Renewal', currency: 'USD', accountId: 'account' }] };
     return { data: params.accountId === 'account' && params.search === 'Mona' ? [{ id: 'buyer', firstName: 'Mona' }] : [] };
@@ -27,4 +34,28 @@ it('uses unwrapped template rows and searches buyers within the deal account', a
   fireEvent.change(screen.getByLabelText(/Buyer receiving/), { target: { value: 'buyer' } });
   fireEvent.click(screen.getByText('Next step'));
   expect(await screen.findByText('Open the product catalog')).toHaveAttribute('href', '/products');
+});
+
+it('prices using template terms and sends the reviewed terms on creation', async () => {
+  catalog.mockReturnValue({ isSuccess: true, data: { data: [{ id: 'sku', name: 'Care plan', currency: 'USD', listPrice: '10' }] } });
+  render(<QueryClientProvider client={new QueryClient()}><NewQuotePage /></QueryClientProvider>);
+  await screen.findByText('Renewal');
+  fireEvent.change(screen.getByLabelText('Select deal'), { target: { value: 'deal' } });
+  await screen.findByText('Annual terms');
+  fireEvent.change(screen.getByLabelText(/Quote template/), { target: { value: 'template' } });
+  fireEvent.change(screen.getByLabelText('Search account contacts'), { target: { value: 'Mona' } });
+  await screen.findByText('Mona');
+  fireEvent.change(screen.getByLabelText(/Buyer receiving/), { target: { value: 'buyer' } });
+  fireEvent.click(screen.getByText('Next step'));
+  fireEvent.click(screen.getByRole('button', { name: /Care plan/ }));
+  fireEvent.click(screen.getByText('Next step'));
+  expect(screen.getByLabelText('Payment terms')).toHaveValue('NET_60');
+  fireEvent.click(screen.getByText('Run CPQ & continue'));
+  const terms = await screen.findByLabelText('Terms and conditions');
+  expect(terms).toHaveValue('Annual renewal');
+  fireEvent.change(terms, { target: { value: 'Renew by written consent' } });
+  fireEvent.click(screen.getByText('Create quote'));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    templateId: 'template', paymentTerms: 'NET_60', terms: 'Renew by written consent',
+  })));
 });

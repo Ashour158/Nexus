@@ -80,6 +80,7 @@ type Contact @key(fields: "id") {
 }
 
 type Account @key(fields: "id") {
+  code: String
   id: ID!
   tenantId: ID!
   ownerId: ID!
@@ -310,6 +311,7 @@ input UpdateContactInput {
 }
 
 input CreateAccountInput {
+  code: String
   tenantId: ID!
   ownerId: ID!
   parentAccountId: ID

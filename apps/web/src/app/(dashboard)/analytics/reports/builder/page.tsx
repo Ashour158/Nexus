@@ -1,6 +1,7 @@
 'use client';
 
-import { type ReactElement, useMemo, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { Suspense, type ReactElement, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   ArrowLeft,
@@ -68,17 +69,28 @@ const QUICK_CALC_OPTIONS: Array<{ value: '' | QuickCalc; label: string }> = [
 ];
 
 export default function ReportBuilderPage(): ReactElement {
-  const [name, setName] = useState('');
-  const [dataset, setDataset] = useState<Dataset>('deals');
-  const [perRecord, setPerRecord] = useState(false);
+  return <Suspense fallback={<p role="status">Loading report builder…</p>}><BuilderEntry /></Suspense>;
+}
+
+function BuilderEntry() {
+  const params = useSearchParams();
+  const template = STARTER_TEMPLATES.find(t => t.id === params.get('template'));
+  const dataset = template?.dataset ?? DATASETS.find(d => d.value === params.get('dataset'))?.value ?? 'deals';
+  return <Builder key={template?.id ?? dataset} initialDataset={dataset} template={template} />;
+}
+
+function Builder({ initialDataset, template }: { initialDataset: Dataset; template?: ReportTemplate }) {
+  const [name, setName] = useState(template?.name ?? '');
+  const [dataset, setDataset] = useState<Dataset>(initialDataset);
+  const [perRecord, setPerRecord] = useState(Boolean(template));
   const [joins, setJoins] = useState<JoinDraft[]>([]);
-  const [measures, setMeasures] = useState<MeasureDraft[]>([]);
-  const [dimensions, setDimensions] = useState<Array<{ field: string; timeGrain?: TimeGrain }>>([]);
-  const [filters, setFilters] = useState<Array<{ field: string; op: FilterOp; value: string }>>([]);
-  const [sortField, setSortField] = useState('');
+  const [measures, setMeasures] = useState<MeasureDraft[]>(template?.measures ?? []);
+  const [dimensions, setDimensions] = useState<Array<{ field: string; timeGrain?: TimeGrain }>>(template?.dimensions ?? []);
+  const [filters, setFilters] = useState<Array<{ field: string; op: FilterOp; value: string }>>(template?.filters ?? []);
+  const [sortField, setSortField] = useState(template?.dataset === 'invoices' ? 'occurred_at_month' : '');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [limit, setLimit] = useState<number>(200);
-  const [previewMode, setPreviewMode] = useState<PreviewMode>('table');
+  const [previewMode, setPreviewMode] = useState<PreviewMode>(template?.preview ?? 'table');
 
   const [result, setResult] = useState<QueryResult | null>(null);
   const [running, setRunning] = useState(false);

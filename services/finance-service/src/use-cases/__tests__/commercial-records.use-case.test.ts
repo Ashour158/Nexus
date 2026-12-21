@@ -695,6 +695,33 @@ describe('commercial records use case', () => {
     await expect(useCase.convertQuoteToOrder(ctx, 'quote_1')).rejects.toBeInstanceOf(BusinessRuleError);
   });
 
+  it.each([
+    '<h1 id="header">{{quoteNumber}}</h1>',
+    '{{quoteNumber}} {{customFields.internalNotes}}',
+    '{{quoteNumber}}' + 'a'.repeat(128 * 1024),
+  ])('refuses unsupported template markup or fields before changing defaults', async body => {
+    const { useCase, prisma } = makeUseCase();
+    await expect(useCase.createQuoteTemplate(ctx, { name: 'Untrusted', body, isDefault: true })).rejects.toBeInstanceOf(ValidationError);
+    expect(prisma.quoteTemplate.updateMany).not.toHaveBeenCalled();
+    expect(prisma.quoteTemplate.create).not.toHaveBeenCalled();
+  });
+
+  it('looks up the saved layout under the rendering tenant and escapes fields', async () => {
+    const quoteTemplate = { findFirst: vi.fn(async () => ({
+      id: 'tpl', body: '<h1>{{quoteNumber}}</h1><p>{{terms}}</p>',
+    })) };
+    const { useCase, prisma } = makeUseCase({ prisma: {
+      quoteTemplate, quote: { findFirst: async () => ({ ...makeQuote(), templateId: 'tpl', terms: '<approved>' }) },
+    } });
+    await useCase.renderQuoteDocument(ctx, 'quote_1', { format: 'HTML' });
+    expect(quoteTemplate.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'tpl', tenantId: 'tenant_1', status: 'ACTIVE', isActive: true, contentType: 'text/html' },
+    }));
+    expect(prisma.quoteDocument.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ templateId: 'tpl', renderedHtml: expect.stringContaining('&lt;approved&gt;') }),
+    }));
+  });
+
   it('validates uploaded DOCX templates before creation', async () => {
     const { useCase } = makeUseCase();
 

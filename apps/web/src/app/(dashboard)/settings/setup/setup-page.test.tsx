@@ -103,8 +103,16 @@ describe('guided setup screen', () => {
     expect(screen.queryByText('Services business')).not.toBeInTheDocument();
   });
 
-  it('shows an admin the templates and, once one is chosen, the apply control', async () => {
+  it('lets a settings administrator preview templates without creating pipelines', async () => {
     signIn(['ADMIN'], ['*']);
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole('radio', { name: /Services business/i }));
+    expect(screen.getByRole('button', { name: /Super administrator required/i })).toBeDisabled();
+  });
+
+  it('shows a super administrator the templates and, once one is chosen, the apply control', async () => {
+    signIn(['SUPER_ADMIN'], ['*']);
     const user = userEvent.setup();
     renderPage();
 
@@ -119,7 +127,7 @@ describe('guided setup screen', () => {
     // settings:update is present client-side, but the server refuses anyway
     // (a stale grant, a proxy, a route that has moved). The screen must not
     // claim anything was created.
-    signIn(['ADMIN'], ['settings:update']);
+    signIn(['SUPER_ADMIN'], ['settings:update']);
     const user = userEvent.setup();
     renderPage();
 

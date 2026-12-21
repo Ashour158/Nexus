@@ -1,5 +1,6 @@
 'use client';
 
+import { BuilderLinks } from '@/components/layout/builder-links';
 import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -83,13 +84,13 @@ export default function ReportsPage() {
         </select></label>
         <button disabled={query.isFetching} className="w-full rounded-md bg-primary py-2 font-semibold text-on-primary" type="submit">Generate Report</button>
         <button className="w-full text-primary" type="button" onClick={()=>{setDraft(empty);setFilters(empty);setSearch('');setPage(1)}}>Clear filters</button>
-        <Link className="block text-center text-primary underline" href="/analytics/reports/builder">Custom report builder</Link>
       </form>
     </CRMSidePanel>
   }>
     <CRMPageHeader icon={FileBarChart} title="Sales performance"
       description="Actual close dates for closed deals and expected close dates for open deals. Amounts stay in their original currencies."
       actions={<>
+        <BuilderLinks />
         <input type="search" aria-label="Search deals" placeholder="Search deals…" value={search} onChange={e=>{setSearch(e.target.value);setPage(1)}} className="max-w-full rounded-md border border-outline-variant bg-surface px-3 py-2"/>
         {canExport && <button className="inline-flex items-center gap-2 rounded-md border border-outline-variant px-3 py-2 disabled:opacity-50" disabled={dirty||!rows.length||query.isFetching} onClick={download}><Download size={16}/> Export</button>}
       </>}/>

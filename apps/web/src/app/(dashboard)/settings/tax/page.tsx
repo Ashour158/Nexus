@@ -1,5 +1,7 @@
 'use client';
 
+import { taxCountries } from '@/lib/profile-options';
+
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth.store';
@@ -92,12 +94,15 @@ export default function TaxSettingsPage(): JSX.Element {
             className="rounded border bg-surface px-3 py-2 text-sm dark:border-outline-variant dark:bg-surface "
             placeholder="KSA VAT"
           />
-          <input
+          <select
+            aria-label="VAT country"
             value={zoneForm.country}
-            onChange={(e) => setZoneForm((s) => ({ ...s, country: e.target.value.toUpperCase() }))}
-            className="rounded border bg-surface px-3 py-2 text-sm dark:border-outline-variant dark:bg-surface "
-            placeholder="SA"
-          />
+            onChange={(e) => setZoneForm((s) => ({ ...s, country: e.target.value }))}
+            className="rounded border border-outline-variant bg-surface px-3 py-2 text-sm"
+          >
+            <option value="">Select VAT country</option>
+            {taxCountries.map(({ value, label }) => <option key={value} value={value}>{label} ({value})</option>)}
+          </select>
           <Button onClick={() => createZone.mutate()}>Add Zone</Button>
         </div>
       </section>

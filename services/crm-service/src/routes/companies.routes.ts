@@ -1,3 +1,5 @@
+import { accountCode } from '../lib/account-code.js';
+import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
@@ -67,7 +69,7 @@ export async function registerCompaniesRoutes(
         '/companies',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.CREATE) },
         async (request, reply) => {
-          const parsed = CreateCompanySchema.safeParse(request.body);
+          const parsed = CreateCompanySchema.extend({ code: z.string().max(100).optional() }).safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
           const data = parsed.data;
@@ -79,6 +81,7 @@ export async function registerCompaniesRoutes(
             data: {
               tenantId: jwt.tenantId,
               ownerId: data.ownerId,
+              code: await accountCode(prisma, jwt.tenantId, data),
               name: data.name,
               website: data.website ?? null,
               phone: data.phone ?? null,

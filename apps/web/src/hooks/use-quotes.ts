@@ -54,6 +54,7 @@ export interface QuoteRevision {
 }
 
 export interface QuoteTemplate {
+  contentType?: string;
   id: string;
   name: string;
   description?: string | null;

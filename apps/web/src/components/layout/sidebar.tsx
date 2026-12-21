@@ -34,6 +34,10 @@ const sales: Destination[] = [
   ['/accounts', 'Companies', Building2],
   ['/quotes', 'Quotes', Files],
 ];
+const builders: Destination[] = [
+  ['/analytics/dashboards', 'Dashboard builder', LayoutGrid],
+  ['/analytics/reports/builder', 'Report builder', ChartNoAxesColumn],
+];
 const reports: Destination = ['/reports', 'Reports', ChartNoAxesColumn];
 const settings: Destination = ['/settings', 'Settings', Settings2];
 
@@ -48,6 +52,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const [mac, setMac] = useState(false);
   const closeButton = useRef<HTMLButtonElement>(null);
   const tenantId = useAuthStore(s => s.tenantId);
+  const canAnalyze = useAuthStore(s => s.hasPermission?.('analytics:read'));
   const userId = useAuthStore(s => s.userId);
   const [navigation, setNavigation] = useState<{ tenantId: string; userId: string; terms: Record<string, string>; flags: Record<string, boolean> }>();
   useEffect(() => {
@@ -88,7 +93,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       }).catch(() => { /* Keep the static directory usable when metadata is offline. */ });
     return () => controller.abort();
   }, [tenantId, userId]);
-  const active = [...primary, ...sales, ...custom, reports, settings].find(([href]) =>
+  const active = [...primary, ...sales, ...custom, reports, ...builders, settings].find(([href]) =>
     pathname === href || pathname.startsWith(href + '/')
   );
   const collapseLabel = label(collapsed ? 'Expand navigation' : 'Collapse navigation');
@@ -172,6 +177,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           {custom.map(destination)}
           <h2>{label('Workspace')}</h2>
           {destination(reports)}
+          {canAnalyze && builders.map(destination)}
           <button type="button" className="rail-link" title={label('All modules')}
             aria-label={label('All modules')} aria-haspopup="dialog" aria-expanded={modules}
             data-active={!active} onClick={() => setModules(true)}>

@@ -272,6 +272,7 @@ model AccountContactRelation {
 }
 
 model Account {
+  accountKind      String              @default("ORGANIZATION")
   id               String              @id @default(cuid())
   tenantId         String
   ownerId          String

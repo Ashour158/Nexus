@@ -204,7 +204,7 @@ export function QuickCreateDialog({ type, onClose }: { type: QuickAction; onClos
       } else if (type === 'account') {
         if (!name) return setError('Enter an account name.');
         await createAccount.mutateAsync({
-          ...common, name, type: 'PROSPECT', tier: 'SMB', status: 'ACTIVE', currency: read('currency').toUpperCase(), tags: [],
+          ...common, name, accountKind: read('accountKind') === 'INDIVIDUAL' ? 'INDIVIDUAL' : 'ORGANIZATION', type: 'PROSPECT', tier: 'SMB', status: 'ACTIVE', currency: read('currency').toUpperCase(), tags: [],
         });
         notify.success('Account created');
       } else if (type === 'deal') {
@@ -265,6 +265,12 @@ export function QuickCreateDialog({ type, onClose }: { type: QuickAction; onClos
             )}
             {type === 'account' && (
               <>
+                <label className="block text-sm font-medium">Customer kind
+                  <select className="block w-full rounded-md border border-outline-variant bg-surface p-2" name="accountKind">
+                    <option value="ORGANIZATION">Organization</option>
+                    <option value="INDIVIDUAL">Individual</option>
+                  </select>
+                </label>
                 <Field label="Account name" name="name" required />
                 <Field label="Currency" name="currency" required defaultValue="USD" pattern="[A-Za-z]{3}" maxLength={3} />
               </>

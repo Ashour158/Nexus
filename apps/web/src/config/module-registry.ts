@@ -845,7 +845,7 @@ export const CRM_MODULE_GROUPS: CrmModuleGroup[] = [
       {
         id: 'pipelines-settings',
         label: 'Pipeline Settings',
-        href: '/settings/pipelines',
+        href: '/settings/company/pipelines',
         icon: Layers,
         status: 'wired',
         service: 'crm-service',

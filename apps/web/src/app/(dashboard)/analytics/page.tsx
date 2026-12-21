@@ -1,5 +1,6 @@
 'use client';
 
+import { AnalyticsExplorer } from './analytics-explorer';
 import { useMemo, useState, type ReactElement } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -95,6 +96,18 @@ const avatarTones = [
 ];
 
 export default function AnalyticsPage(): ReactElement {
+  const canAnalyze = useAuthStore(s => s.hasPermission('analytics:read'));
+  const canReadDeals = useAuthStore(s => s.hasPermission('deals:read'));
+  if (!canAnalyze && !canReadDeals) return <p role="alert">Your role cannot view analytics.</p>;
+  return (
+    <div className="space-y-6">
+      {canAnalyze && <AnalyticsExplorer />}
+      {canReadDeals && <SalesPerformance />}
+    </div>
+  );
+}
+
+function SalesPerformance(): ReactElement {
   const [dateRange, setDateRange] = useState('all');
   const [user, setUser] = useState('all');
   const [status, setStatus] = useState('all');
@@ -182,8 +195,8 @@ export default function AnalyticsPage(): ReactElement {
   if (error || !data) {
     return (
       <CRMErrorState
-        title="Analytics data is not available."
-        description="Please check the reporting preview API."
+        title="Sales performance is not available."
+        description="Check your access to sales reporting or try again later."
       />
     );
   }

@@ -62,6 +62,7 @@ export default function NewQuotePage(): JSX.Element {
     const dt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
     return dt.toISOString().slice(0, 10);
   });
+  const [quoteTerms, setQuoteTerms] = useState('');
   const [quoteNotes, setQuoteNotes] = useState('');
   const [discountReasonCode, setDiscountReasonCode] = useState('COMPETITIVE_MATCH');
   const [discountReasonNotes, setDiscountReasonNotes] = useState('');
@@ -88,11 +89,27 @@ export default function NewQuotePage(): JSX.Element {
   });
 
   const productsQuery = useProducts({ search: productSearch, limit: 100, isActive: true });
-  const templatesQuery = useQuery<Array<{ id: string; name: string; isDefault?: boolean }>>({
+  const templatesQuery = useQuery<Array<{ id: string; name: string; isDefault?: boolean; isActive?: boolean; status?: string; contentType?: string; variables?: unknown }>>({
     queryKey: ['quote-templates-picker'],
     queryFn: () => apiClients.finance.get('/quote-templates', { params: { limit: 50 } }),
     staleTime: 60_000,
   });
+  const activeTemplates = (templatesQuery.data ?? []).filter(t => t.isActive !== false && (!t.contentType || t.contentType === 'text/html') && (!t.status || t.status === 'ACTIVE'));
+  function applyTemplate(id: string) {
+    const variables = activeTemplates.find(t => t.id === id)?.variables;
+    const read = (key: string) => {
+      const entry = Array.isArray(variables) ? variables.find(v => (v?.key ?? v?.name) === key) : null;
+      const value = entry?.value ?? entry?.default ?? entry?.defaultValue ??
+        (variables && typeof variables === 'object' ? (variables as Record<string, unknown>)[key] : undefined);
+      return typeof value === 'string' ? value : '';
+    };
+    if ((quoteTerms || quoteNotes || paymentTerms !== 'NET_30') &&
+      !window.confirm('Replace the terms, payment terms and notes with this selection?')) return;
+    setSelectedTemplateId(id);
+    setQuoteTerms(read('terms'));
+    setPaymentTerms(read('paymentTerms') || 'NET_30');
+    setQuoteNotes(read('notes'));
+  }
   const cpqPrice = useCpqPrice();
   const createQuote = useCreateQuote();
   const submitQuote = useMutation({
@@ -115,7 +132,8 @@ export default function NewQuotePage(): JSX.Element {
         },
         currency: selectedCurrency,
         validUntil: expiryDate ? new Date(expiryDate).toISOString() : undefined,
-        notes: quoteNotes || undefined,
+        terms: quoteTerms.trim(),
+        notes: quoteNotes,
         paymentTerms: paymentTerms || undefined,
         appliedPromos,
         discountRequest: pricingResult?.approvalRequired && pricingResult.discountTotal > 0
@@ -407,11 +425,11 @@ export default function NewQuotePage(): JSX.Element {
                   <select
                     id={id}
                     value={selectedTemplateId}
-                    onChange={(e) => setSelectedTemplateId(e.target.value)}
+                    onChange={(e) => applyTemplate(e.target.value)}
                     className="h-9 rounded-md border border-outline-variant bg-surface px-3 text-sm"
                   >
                     <option value="">— No template —</option>
-                    {(templatesQuery.data ?? []).map((t) => (
+                    {activeTemplates.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.name}{t.isDefault ? ' (default)' : ''}
                       </option>
@@ -604,6 +622,7 @@ export default function NewQuotePage(): JSX.Element {
                   onChange={(e) => setPaymentTerms(e.target.value)}
                   className="h-9 rounded-md border border-outline-variant bg-surface px-3 text-sm"
                 >
+                  {!['NET_30','NET_60','NET_0','PREPAID'].includes(paymentTerms) && <option value={paymentTerms}>{paymentTerms}</option>}
                   <option value="NET_30">NET_30</option>
                   <option value="NET_60">NET_60</option>
                   <option value="NET_0">NET_0</option>
@@ -755,11 +774,17 @@ export default function NewQuotePage(): JSX.Element {
                 )}
               </FormField>
             </div>
+            <p className="mt-3 text-sm">Payment terms · {paymentTerms}</p>
+            <FormField label="Terms and conditions" className="mt-3">
+              {({ id }) => <Textarea id={id} rows={5} maxLength={10000} value={quoteTerms}
+                onChange={e => setQuoteTerms(e.target.value)} />}
+            </FormField>
             <FormField label="Notes" className="mt-3">
               {({ id }) => (
                 <Textarea
                   id={id}
                   rows={3}
+                  maxLength={5000}
                   value={quoteNotes}
                   onChange={(e) => setQuoteNotes(e.target.value)}
                 />

@@ -1,5 +1,6 @@
 'use client';
 
+import { BuilderLinks } from '@/components/layout/builder-links';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { CalendarDays, Plus } from 'lucide-react';
@@ -69,6 +70,7 @@ export default function DashboardPage() {
     <div className="sales-dashboard bg-surface text-on-surface">
       <div className="dashhead">
         <h1>Dashboard</h1>
+        <BuilderLinks />
         <Link className="text-xs font-medium text-primary hover:underline" href="/dashboard/executive">Executive summary</Link>
         <div className="switcher" role="group" aria-label="Dashboard view">
           <button aria-pressed={!myDay} onClick={() => chooseView(false)}>Team overview</button>

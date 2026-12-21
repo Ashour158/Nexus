@@ -1,3 +1,4 @@
+import { accountCode } from '../lib/account-code.js';
 import { recordRevision, revisionFailure } from '../lib/record-revision.js';
 import type {
   AccountHealthInsight,
@@ -274,8 +275,9 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
         data: {
           tenantId,
           ownerId: data.ownerId,
+          accountKind: data.accountKind ?? 'ORGANIZATION',
           parentAccountId: data.parentAccountId ?? null,
-          code: data.code ?? null,
+          code: await accountCode(prisma, tenantId, data),
           name: data.name,
           legalName: data.legalName ?? null,
           tradeName: data.tradeName ?? null,
@@ -388,6 +390,7 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
       const update: Prisma.AccountUpdateInput = {};
       if (data.code !== undefined) { update.code = data.code; oldValues.code = existing.code; }
       if (data.name !== undefined) { update.name = data.name; oldValues.name = existing.name; }
+      if (data.accountKind !== undefined) { update.accountKind = data.accountKind; oldValues.accountKind = existing.accountKind; }
       if (data.ownerId !== undefined) { update.ownerId = data.ownerId; oldValues.ownerId = existing.ownerId; }
       if (data.parentAccountId !== undefined) {
         if (data.parentAccountId) {

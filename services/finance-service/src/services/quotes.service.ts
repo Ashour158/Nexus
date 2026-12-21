@@ -128,12 +128,12 @@ async function applyTemplateDefaults(
 ): Promise<{ terms?: string | null; paymentTerms?: string | null; notes?: string | null }> {
   if (!templateId) return data;
   const tpl = await prisma.quoteTemplate.findFirst({
-    where: { id: templateId, tenantId },
+    where: { id: templateId, tenantId, status: 'ACTIVE', isActive: true, contentType: 'text/html' },
   });
-  if (!tpl) return data;
+  if (!tpl) throw new BusinessRuleError('Choose an active quote template in this workspace.');
   const vars = normalizeTemplateVariables(tpl.variables);
   return {
-    terms: data.terms ?? (vars.terms ?? tpl.body ?? null),
+    terms: data.terms ?? (vars.terms ?? null),
     paymentTerms: data.paymentTerms ?? (vars.paymentTerms ?? null),
     notes: data.notes ?? (vars.notes ?? null),
   };

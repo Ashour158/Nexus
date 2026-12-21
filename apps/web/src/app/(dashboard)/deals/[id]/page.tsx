@@ -23,6 +23,7 @@ import { AiPredictionPanel } from '@/components/crm/AiPredictionPanel';
 import { timelineMeta } from '@/lib/timeline-icons';
 import {
   useDeal,
+  useDeleteDeal,
   useDealTimeline,
   useDealScoringInsights,
   useUpdateDeal,
@@ -97,6 +98,8 @@ function DealDetailPageContent() {
   const [tab, setTab] = useState<DealTab>('journey');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const queryClient = useQueryClient();
+  const canDelete = useAuthStore((s) => s.hasPermission('deals:delete'));
+  const removeDeal = useDeleteDeal();
   const canUpdate = useAuthStore((s) => s.hasPermission('deals:update'));
   const dealQuery = useDeal(dealId);
   const timelineQuery = useDealTimeline(dealId);
@@ -224,7 +227,12 @@ function DealDetailPageContent() {
             {canUpdate && !deal.isRenewal ? (
               <ConvertToRenewalButton dealId={dealId} />
             ) : null}
-            {canUpdate && <Button onClick={() => router.push(`/deals/${dealId}/edit`)}>Edit</Button>}
+            {canUpdate && <Button onClick={() => router.push(`/deals/${dealId}/edit`)}>Edit deal or change stage</Button>}
+            {canDelete && <Button variant="secondary" disabled={removeDeal.isPending} onClick={() => {
+              if (window.confirm('Move this deal to the recycle bin?')) {
+                removeDeal.mutate(dealId, { onSuccess: () => router.replace('/deals') });
+              }
+            }}>Delete deal</Button>}
           </div>
         </div>
         <dl className="grid grid-cols-2 gap-3 px-4 py-3 md:grid-cols-3 xl:grid-cols-5">

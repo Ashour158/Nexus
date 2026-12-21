@@ -1,0 +1,29 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import NewAccountPage from './page';
+
+const { save, push } = vi.hoisted(() => ({ save: vi.fn(), push: vi.fn() }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
+vi.mock('@/hooks/use-accounts', () => ({ useCreateAccount: () => ({ mutateAsync: save }) }));
+vi.mock('@/stores/auth.store', () => ({
+  useAuthStore: (select: (s: unknown) => unknown) => select({
+    userId: 'clg7f5w6d000008kzjd0d0nks', hasPermission: (p: string) => p === 'accounts:create',
+  }),
+}));
+
+it('saves an individual customer without company-only values and opens its record', async () => {
+  save.mockResolvedValue({ id: 'new-id' });
+  render(<NewAccountPage />);
+  fireEvent.change(screen.getByLabelText('Industry'), { target: { value: 'Healthcare' } });
+  fireEvent.click(screen.getByLabelText('Individual'));
+  expect(screen.queryByLabelText('Industry')).toBeNull();
+  fireEvent.change(screen.getByLabelText(/Full name/), { target: { value: 'Test Customer' } });
+  fireEvent.change(screen.getByLabelText(/Currency/), { target: { value: 'EGP' } });
+  fireEvent.change(screen.getByLabelText('Relationship'), { target: { value: 'CUSTOMER' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save account' }));
+  await waitFor(() => expect(push).toHaveBeenCalledWith('/accounts/new-id'));
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    name: 'Test Customer', accountKind: 'INDIVIDUAL', type: 'CUSTOMER', currency: 'EGP',
+  }));
+  expect(save.mock.calls[0][0]).not.toHaveProperty('industry');
+});

@@ -23,6 +23,9 @@ export interface Product {
   listPrice: string;
   currency: string;
   billingType?: string;
+  billingPeriod?: string | null;
+  taxable?: boolean;
+  taxCode?: string | null;
   isActive?: boolean;
   category?: string | null;
   type?: string;

@@ -1,3 +1,4 @@
+import { activityVisibility } from '../lib/private-coaching.js';
 import type { PaginatedResult } from '@nexus/shared-types';
 import {
   NexusError,
@@ -311,6 +312,10 @@ export function createActivitiesService(
         throw new NexusError('STALE_ACTIVITY', 'This activity changed. Refresh before editing.', 412);
       }
 
+      if (existing.entityType === 'COACHING' && (data.dealId || data.leadId || data.accountId || data.contactId ||
+          (data.type && data.type !== 'TASK') || data.customFields || data.attendees?.length)) {
+        throw new BusinessRuleError('Coaching tasks cannot be attached to a customer, reassigned or shared.');
+      }
       if (data.dealId) await assertDealExists(tenantId, data.dealId);
       if (data.contactId) await assertContactExists(tenantId, data.contactId);
       if (data.leadId) await assertLeadExists(tenantId, data.leadId);
@@ -386,9 +391,9 @@ export function createActivitiesService(
       });
     },
 
-    async restoreActivity(tenantId: string, id: string): Promise<Activity> {
+    async restoreActivity(tenantId: string, id: string, actorId?: string): Promise<Activity> {
       const result = await prisma.activity.updateMany({
-        where: { id, tenantId, deletedAt: { not: null } },
+        where: { id, tenantId, deletedAt: { not: null }, ...activityVisibility(actorId) },
         data: { deletedAt: null },
       });
       if (result.count === 0) throw new NotFoundError('Activity', id);
@@ -403,7 +408,18 @@ export function createActivitiesService(
     ): Promise<Activity> {
       const existing = await loadOrThrow(tenantId, id);
       const key = 'task-completion/' + id + '/' + followUp?.requestId;
-      if (followUp && await prisma.idempotencyKey.findFirst({ where: { tenantId, key } })) return existing;
+      const fingerprint = followUp ? createHash('sha256').update(JSON.stringify([
+        followUp.subject, new Date(followUp.dueDate).toISOString(), followUp.timeZone ?? null, outcome,
+      ])).digest('hex') : '';
+      function replay(saved: { response: Prisma.JsonValue } | null) {
+        if (!saved) return false;
+        const prior = saved.response as { fingerprint?: string } | null;
+        if (prior?.fingerprint !== fingerprint) {
+          throw new NexusError('FOLLOW_UP_CONFLICT', 'Check the existing follow-up in Tasks before changing the callback.', 409);
+        }
+        return true;
+      }
+      if (followUp && replay(await prisma.idempotencyKey.findFirst({ where: { tenantId, key } }))) return existing;
       if (existing.status === 'COMPLETED') {
         throw new BusinessRuleError('Activity is already completed');
       }
@@ -424,7 +440,7 @@ export function createActivitiesService(
             data: patch,
           });
           if (!change.count) {
-            if (await tx.idempotencyKey.findFirst({ where: { tenantId, key } })) return null;
+            if (replay(await tx.idempotencyKey.findFirst({ where: { tenantId, key } }))) return null;
             throw new BusinessRuleError('The source task changed. Refresh before completing.');
           }
           const next = await tx.activity.create({ data: {
@@ -435,7 +451,7 @@ export function createActivitiesService(
             customFields: { followUpOf: id, ...(followUp.timeZone ? { callbackZone: followUp.timeZone } : {}) },
           } });
           await tx.idempotencyKey.create({
-            data: { tenantId, key, statusCode: 200, response: { activityId: id, followUpId: next.id } },
+            data: { tenantId, key, statusCode: 200, response: { activityId: id, followUpId: next.id, fingerprint } },
           });
           const completed = await tx.activity.findFirstOrThrow({ where: { tenantId, id } });
           await recordActivityEvent(tx, completed, 'activity.completed');

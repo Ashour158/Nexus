@@ -71,9 +71,11 @@ function ManagerReport({ report, repId }: { report: Report; repId?: string }) {
   const money = (value: number | null, currency = baseCurrency) => value == null || !currency ? 'Unavailable' :
     new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(value);
   const date = (value: string | null) => value ? new Date(value).toLocaleString() : 'unavailable';
+  const scale = 10 ** (baseCurrency ? new Intl.NumberFormat('en', { style: 'currency', currency: baseCurrency })
+    .resolvedOptions().maximumFractionDigits ?? 2 : 2);
   const sum = (key: 'adjustment' | 'finalForecast' | 'commit' | 'best' | 'pipeline' | 'weighted' | 'actual' | 'quota') =>
     forecast.some(r => r[key] == null || (key === 'quota' && r.quotaCurrency !== baseCurrency)) ? null :
-      forecast.reduce((n,r) => n + Math.round(r[key]! * 100), 0) / 100;
+      forecast.reduce((n,r) => n + Math.round(r[key]! * scale), 0) / scale;
   return <>
     <section className="space-y-1 text-sm text-on-surface-variant">
       <p>{report.source} · {period} UTC · {report.coverage} · FX as of {date(report.fxAsOf)} · {report.excludedFx} deals excluded for missing rates</p>

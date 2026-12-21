@@ -1,7 +1,6 @@
 'use client';
 
 import Link from 'next/link';
-import { useUsers } from '@/hooks/use-users';
 import { useMutation } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 import { RecordPicker } from '@/components/crm/record-picker';
@@ -300,8 +299,7 @@ function StatementsView({
   const [period, setPeriod] = useState('');
 
   const canPay = useAuthStore(s => s.hasPermission('commission:pay'));
-  const users = useUsers();
-  const names = new Map(users.data?.data.map(u => [u.id, [u.firstName, u.lastName].filter(Boolean).join(' ') || u.email]));
+  const canDispute = useAuthStore(s => s.hasPermission('commission:dispute'));
   const review = useStatementReview();
   const [editing, setEditing] = useState<{ id: string; action: 'pay' | 'dispute' | 'resolve' }>();
   // The API also scopes individual readers to their own statements.
@@ -389,7 +387,7 @@ function StatementsView({
               {statements.map((s) => (
                 <tr key={s.id} className="border-b border-outline-variant last:border-0">
                   <td className="px-4 py-2 text-on-surface">{s.periodMonth}</td>
-                  {isAdmin ? <td className="px-4 py-2 text-on-surface-variant">{names.get(s.ownerId) || s.ownerId}</td> : null}
+                  {isAdmin ? <td className="px-4 py-2 text-on-surface-variant">{s.ownerName || s.ownerId}</td> : null}
                   <td className="px-4 py-2 text-on-surface-variant"><Link className="text-primary underline" href={'/deals/' + encodeURIComponent(s.dealId)}>{s.dealId}</Link></td>
                   <td className="px-4 py-2 text-on-surface">{formatCurrency(s.baseAmount, s.currency)}</td>
                   <td className="px-4 py-2 text-on-surface">{s.ratePercent}%</td>
@@ -403,16 +401,18 @@ function StatementsView({
                     {s.holdReason && <p className="text-xs">{s.holdReason}</p>}
                     {Number(s.adjustmentDue ?? 0) !== 0 && <p className="text-xs">Payroll adjustment due {s.currency} {s.adjustmentDue}</p>}
                     {s.approvedAt ? (
-                      <span className="ml-1 text-[10px] text-on-surface-variant">Approved by {names.get(s.approvedBy ?? '') || s.approvedBy} · {formatDate(s.approvedAt)}</span>
+                      <span className="ml-1 text-[10px] text-on-surface-variant">Approved by {s.approverName || s.approvedBy} · {formatDate(s.approvedAt)}</span>
                     ) : null}
-                    {s.paidAt && <p className="text-xs">Confirmed by {names.get(s.paidBy ?? '') || s.paidBy || 'Legacy record'} · {new Date(s.paidAt).toLocaleString()} · {s.paymentReference}</p>}
+                    {s.paidAt && <p className="text-xs">Confirmed by {s.confirmerName || s.paidBy || 'Legacy record'} · {new Date(s.paidAt).toLocaleString()} · {s.paymentReference}</p>}
                     {s.disputeHistory?.map((d, index) => <p className="text-xs" key={index}>
-                      {d.resolved ? 'Resolution' : 'Dispute'} · {names.get(d.actor) || d.actor} · {formatDate(d.at)} · {d.note}
+                      {d.resolved ? 'Resolution' : 'Dispute'} · {(d.actor === s.ownerId ? s.ownerName : d.actor === s.approvedBy ? s.approverName : null) || d.actor} · {formatDate(d.at)} · {d.note}
                     </p>)}
                   </td>
                   <td className="px-4 py-2 text-right">
                     {canApprove && (s.basis === 'CASH' || s.basis === 'MARGIN') && <Button size="sm" variant="outline" onClick={() => refresh.mutate(s.id)} disabled={refresh.isPending}>Reconcile</Button>}
-                    {canApprove && currentUserId !== s.ownerId && !s.disputed && !s.holdReason && s.status === 'PENDING' ? (
+                    {s.status === 'APPROVED' && (!s.approvedBy || s.ownerId === s.approvedBy) && <p>Independent approval required</p>}
+                    {canApprove && currentUserId !== s.ownerId && !s.disputed && !s.holdReason &&
+                      (s.status === 'PENDING' || (s.status === 'APPROVED' && (!s.approvedBy || s.ownerId === s.approvedBy))) ? (
                       <Button size="sm" variant="outline" onClick={() => approve.mutate(s.id)} disabled={approve.isPending}>
                         Approve
                       </Button>
@@ -420,7 +420,7 @@ function StatementsView({
                     {canPay && !s.disputed && !s.holdReason && s.status === 'APPROVED' &&
                       s.approvedBy && currentUserId !== s.ownerId && currentUserId !== s.approvedBy && s.approvedBy !== s.ownerId &&
                       <Button size="sm" onClick={() => setEditing({ id: s.id, action: 'pay' })}>Confirm payment</Button>}
-                    {currentUserId === s.ownerId && !s.disputed &&
+                    {canDispute && currentUserId === s.ownerId && !s.disputed &&
                       <Button size="sm" variant="outline" onClick={() => setEditing({ id: s.id, action: 'dispute' })}>Dispute</Button>}
                     {canApprove && s.disputed && currentUserId !== s.ownerId &&
                       <Button size="sm" variant="outline" onClick={() => setEditing({ id: s.id, action: 'resolve' })}>Resolve</Button>}

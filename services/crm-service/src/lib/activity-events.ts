@@ -12,6 +12,8 @@ export async function recordActivityEvent(
   row: Activity,
   eventType: 'activity.created' | 'activity.completed',
 ) {
+  // A private review must never be indexed, broadcast or forwarded to automations.
+  if (row.entityType === 'COACHING') return;
   const { tenantId, id, ownerId, type, status, contactId, leadId, dealId, entityId, entityType, outcome } = row;
   const occurredAt = eventType === 'activity.created' ? row.createdAt : row.completedAt;
   const cause = getCausation();

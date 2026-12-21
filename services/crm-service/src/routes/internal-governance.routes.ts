@@ -1,3 +1,4 @@
+import { activityVisibility } from '../lib/private-coaching.js';
 import type { FastifyInstance } from 'fastify';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -35,7 +36,9 @@ export async function transferRecords(prisma: CrmPrisma, request: Request) {
     const counts: Record<string, number> = {};
     for (const module of [...new Set(input.modules)].sort()) {
       const model = { contacts: tx.contact, leads: tx.lead, deals: tx.deal, activities: tx.activity, accounts: tx.account }[module];
-      const change = await (model as Pick<typeof tx.contact, 'updateMany'>).updateMany(args);
+      const change = module === 'activities'
+        ? await tx.activity.updateMany({ ...args, where: { ...args.where, ...activityVisibility() } })
+        : await (model as Pick<typeof tx.contact, 'updateMany'>).updateMany(args);
       counts[module] = change.count;
     }
     await tx.fieldChangeLog.create({ data: {

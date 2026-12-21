@@ -9,7 +9,8 @@ import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { useCreateLead } from '@/hooks/use-leads';
+import { useRouter } from 'next/navigation';
+import { leadHandoff, useCreateLead } from '@/hooks/use-leads';
 import { useCreateContact } from '@/hooks/use-contacts';
 import { useCreateAccount } from '@/hooks/use-accounts';
 import { useCreateDeal } from '@/hooks/use-deals';
@@ -146,6 +147,7 @@ export function QuickCreateDialog({ type, onClose }: { type: QuickAction; onClos
   const ownerId = useAuthStore((s) => s.userId);
   const qc = useQueryClient();
   const createLead = useCreateLead();
+  const router = useRouter();
   const createContact = useCreateContact();
   const createAccount = useCreateAccount();
   const createDeal = useCreateDeal();
@@ -189,11 +191,12 @@ export function QuickCreateDialog({ type, onClose }: { type: QuickAction; onClos
         const parsed = (type === 'lead' ? leadSchema : contactSchema).safeParse(person);
         if (!parsed.success) return setError(parsed.error.issues[0]?.message ?? 'Check the name and email.');
         if (type === 'lead') {
-          await createLead.mutateAsync({
+          const lead = await createLead.mutateAsync({
             assignmentMode: read('assignmentMode') === 'manual' ? 'manual' : 'auto',
             country: read('country') || undefined, city: read('city') || undefined,
             ...common, ...person, company: read('company') || undefined, source: 'MANUAL', rating: 'COLD', tags: [],
           });
+          if (leadHandoff(lead, ownerId, useAuthStore.getState().isAdmin())) router.push('/leads');
         } else {
           if (!accountId) return setError('Choose an account.');
           await createContact.mutateAsync({ ...common, ...person, accountId, tags: [] });

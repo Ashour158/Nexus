@@ -10,7 +10,9 @@ type Meeting = { id: string; subject: string; ownerId: string; tenantId?: string
 
 export async function loadVisits(api: ApiClient, scope: Scope, now = Date.now()) {
   const visits = new Map<string, Visit>();
-  const path = '/api/v1/activities?type=MEETING&status=PLANNED&limit=100&ownerId=' + encodeURIComponent(scope.userId);
+  const path = '/api/v1/activities?type=MEETING&status=PLANNED&limit=100&ownerId=' + encodeURIComponent(scope.userId) +
+    '&calendar=true&dueAfter=' + encodeURIComponent(new Date(now).toISOString()) +
+    '&dueBefore=' + encodeURIComponent(new Date(now + 86400000).toISOString());
   for (let page = 1; ; page++) {
     const result = await api.get<{ success: boolean; data: {
       data: Meeting[]; total?: number; hasNextPage?: boolean; totalPages?: number;

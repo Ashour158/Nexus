@@ -3,10 +3,11 @@ import { queueQuoteDelivery } from './quote-delivery.js';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
-it('fails without the approved buyer email, then queues only the bound EUR package once on retry', async () => {
+it.each([['EUR', '40.25'], ['KWD', '12.345'], ['JPY', '500']])(
+  'rejects a stale amount scale or missing email, then queues only the bound %s package once', async (currency, total) => {
   vi.stubEnv('APP_URL', 'https://crm.example.org');
   const pkg = { quoteNumber: 'Q1', documentId: 'doc', accountId: 'account', contactId: 'buyer', quoteVersion: 2,
-    currency: 'EUR', total: '40.25', signature: 'a'.repeat(43) };
+    currency, total, signature: 'a'.repeat(43) };
   let email = '';
   const fetch = vi.fn(async (url: string) => Response.json({ data: url.includes('quote-delivery') ? pkg : { id: 'buyer', accountId: 'account', email } }));
   vi.stubGlobal('fetch', fetch);
@@ -20,10 +21,15 @@ it('fails without the approved buyer email, then queues only the bound EUR packa
   await queueQuoteDelivery(deps, 'tenant', 'quote', false, pkg);
   expect(row.status).toBe('FAILED');
   email = 'procurement@example.org';
+  pkg.total = total + (currency === 'JPY' ? '.00' : '0');
+  await queueQuoteDelivery(deps, 'tenant', 'quote', true);
+  expect(row.status).toBe('FAILED');
+  expect(processQueue).not.toHaveBeenCalled();
+  pkg.total = total;
   await queueQuoteDelivery(deps, 'tenant', 'quote', true);
   await queueQuoteDelivery(deps, 'tenant', 'quote', true);
   expect(row.to).toBe(email);
-  expect(row.body).toContain('EUR 40.25');
+  expect(row.body).toContain(currency + ' ' + total);
   expect(row.body).toContain('https://crm.example.org/api/customer/package?');
   expect(fetch.mock.calls.every(([url]) => !url.includes('/deals/'))).toBe(true);
   expect(processQueue).toHaveBeenCalledTimes(1);

@@ -179,7 +179,9 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
       if (!finish) setNotice('Saved');
     } catch {
       setChanges((prev) => ({ ...prev, [active.id]: remaining }));
-      setError('Could not ' + failedAction + '. Check your changes and retry.');
+      setError('Could not ' + failedAction + (followUp
+        ? '. Check Tasks for an existing follow-up before changing the time. Retry with the original details.'
+        : '. Check your changes and retry.'));
     } finally {
       setSaving(false);
     }

@@ -465,7 +465,7 @@ export default function ForecastPage() {
                   <tbody>
                     {reps.map((rep) => (
                       <tr key={period + rep.repId} className="border-t border-outline-variant hover:bg-surface-container-low">
-                        <td className="px-4 py-3 font-medium text-on-surface">{rep.repName} · {rep.submitted ? 'Submitted' : 'Live'}</td>
+                        <td className="px-4 py-3 font-medium text-on-surface">{rep.repName} · {rep.repId} · {rep.submitted ? 'Submitted' : 'Live'}</td>
                         <td className="px-4 py-3 text-end text-on-surface"> {rep.submitted ? fmt(rep.repCommit, teamData.baseCurrency) : 'Not submitted'}</td>
                         <td className="px-4 py-3 text-end">{rep.override == null ? '—' :
                           (rep.adjustmentDelta > 0 ? '+' : '') + fmt(rep.adjustmentDelta, teamData.baseCurrency)}</td>

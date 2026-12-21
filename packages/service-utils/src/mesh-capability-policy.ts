@@ -55,6 +55,7 @@ export const MESH_CAPABILITY_POLICY: readonly MeshCapabilityEntry[] = [
   { service: 'approval-service', method: 'GET', path: '/internal/approval/requests', capability: 'approval-service.approval.requests.read', issuers: [] },
   { service: 'approval-service', method: 'POST', path: '/internal/approval/requests', capability: 'approval-service.approval.requests.write', issuers: [] },
   { service: 'audit-consumer', method: 'GET', path: '/api/v1/internal/audit/internal-operations', capability: 'audit-consumer.audit.internal-operations.read', issuers: [] },
+  { service: 'auth-service', method: 'POST', path: '/internal/statement-names', capability: 'auth-service.statement-names.write', issuers: [] },
   { service: 'auth-service', method: 'POST', path: '/internal/report-audience', capability: 'auth-service.report-audience.write', issuers: [] },
   { service: 'auth-service', method: 'PUT', path: '/internal/usage/plan', capability: 'auth-service.usage.plan.put', issuers: [] },
   { service: 'auth-service', method: 'GET', path: '/internal/usage', capability: 'auth-service.usage.read', issuers: [] },

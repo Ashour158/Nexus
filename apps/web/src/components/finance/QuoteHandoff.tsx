@@ -1,5 +1,5 @@
 'use client';
-import { OfferFollowUp, deliveryAction } from './offer-followup';
+import { OfferFollowUp, deliveryAction, deliveryException } from './offer-followup';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -54,14 +54,14 @@ export function QuoteHandoff({ quote, actions }: { quote: Quote; actions: Return
     onSuccess: () => qc.invalidateQueries({ queryKey: ['quotes'] }),
   });
   const email = receipt.isError ? undefined : receipt.data;
-  const failed = sent && email?.status === 'FAILED';
+  const failed = sent && deliveryException(email?.status);
   const owner = useQuery({
     queryKey: ['users', 'quote-owner', quote.tenantId, actor, quote.ownerId],
     enabled: failed && !!quote.ownerId && actor !== quote.ownerId && can('users:read'),
     queryFn: () => apiClients.auth.get<{ firstName: string; lastName: string }>('/users/' + encodeURIComponent(quote.ownerId)),
     retry: false,
   });
-  const assignee = actor === quote.ownerId ? 'You' : owner.data ? [owner.data.firstName, owner.data.lastName].join(' ') : quote.ownerId;
+  const assignee = actor && actor === quote.ownerId ? 'You' : owner.data ? [owner.data.firstName, owner.data.lastName].join(' ') : quote.ownerId || 'Unassigned';
   const next = sent ? (receipt.isLoading ? 'Checking delivery…' : deliveryAction(email?.status))
     : actions.signaturePending ? 'Complete or void the open signature request before conversion.'
     : quote.status === 'PENDING_APPROVAL' ? (quote.approvalStatus === 'REQUEST_FAILED' ? 'Approval routing failed. Retry submission.' : 'Waiting for a reviewer.')
@@ -87,6 +87,8 @@ export function QuoteHandoff({ quote, actions }: { quote: Quote; actions: Return
     {quote.status === 'PENDING_APPROVAL' && <Link className="block text-primary underline" href="/approvals">Open approvals</Link>}
     {track && <div role="status" className="space-y-2 text-sm">
       <p>{receipt.isError ? 'Delivery status unavailable.' : email?.status === 'FAILED' ? 'Email failed. ' + (email.errorMessage ?? '')
+        : email?.status === 'HELD' ? 'Eligibility check unavailable. No email sent.'
+        : email?.status === 'SUPPRESSED' ? 'Recipient not eligible. No email sent.'
         : email?.status === 'DELIVERED' ? 'Delivered to ' + email.to
         : email?.status === 'SENT' ? 'Accepted by outbound mail service for ' + email.to
         : email?.status === 'QUEUED' ? 'Email queued for ' + email.to

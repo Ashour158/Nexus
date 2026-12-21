@@ -1,9 +1,24 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { PERMISSIONS, requirePermission, requireAnyPermission, checkPermission } from '@nexus/service-utils';
+import { PERMISSIONS, requirePermission, requireAnyPermission, checkPermission, callInternalService } from '@nexus/service-utils';
 import { payrollReview, STATEMENT_LIMIT, type createCommissionService } from '../services/commission.service.js';
 
 type CommissionService = ReturnType<typeof createCommissionService>;
+
+async function statementNames(tenantId: string, rows: Awaited<ReturnType<CommissionService['listStatements']>>) {
+  const ids = Array.from(new Set(rows.flatMap(r => [r.ownerId, r.approvedBy, r.paidBy]).filter((id): id is string => !!id)));
+  const names = new Map<string, string>();
+  for (let start = 0; start < ids.length; start += 500) {
+    const response = await callInternalService<{ data: { id: string; firstName: string; lastName: string }[] }>({
+      service: 'auth-service', baseUrl: process.env.AUTH_SERVICE_URL ?? 'http://localhost:3000',
+      method: 'POST', path: '/api/v1/internal/statement-names', tenantId, body: { ids: ids.slice(start, start + 500) },
+    }).catch(() => null);
+    if (!response) break;
+    for (const name of response.data) names.set(name.id, [name.firstName, name.lastName].join(' ').trim());
+  }
+  return rows.map(row => ({ ...row, ownerName: names.get(row.ownerId), approverName: names.get(row.approvedBy ?? ''),
+    confirmerName: names.get(row.paidBy ?? '') }));
+}
 
 const ruleSchema = z.object({
   appliesToRole: z.string().min(1).optional(),
@@ -131,7 +146,7 @@ export async function registerCommissionRoutes(app: FastifyInstance, commission:
 
   app.get(
     '/api/v1/commission/statements',
-    { preHandler: requirePermission(PERMISSIONS.COMMISSION.READ) },
+    { preHandler: requireAnyPermission([PERMISSIONS.COMMISSION.READ, PERMISSIONS.COMMISSION.DISPUTE, PERMISSIONS.COMMISSION.PAY, PERMISSIONS.COMMISSION.APPROVE]) },
     async (request, reply) => {
       const q = z
         .object({
@@ -153,7 +168,7 @@ export async function registerCommissionRoutes(app: FastifyInstance, commission:
           success: false, error: 'More than 5000 statements match. Filter by owner, month or status before downloading.',
         });
       }
-      return reply.send({ success: true, data });
+      return reply.header('Cache-Control', 'no-store').send({ success: true, data: await statementNames(user.tenantId, data) });
     },
   );
 
@@ -187,7 +202,7 @@ export async function registerCommissionRoutes(app: FastifyInstance, commission:
   for (const action of ['dispute', 'resolve'] as const) {
     const resolve = action === 'resolve';
     app.post('/api/v1/commission/statements/:id/' + action, {
-      preHandler: requirePermission(resolve ? PERMISSIONS.COMMISSION.APPROVE : PERMISSIONS.COMMISSION.READ),
+      preHandler: requirePermission(resolve ? PERMISSIONS.COMMISSION.APPROVE : PERMISSIONS.COMMISSION.DISPUTE),
     }, async (request, reply) => {
       const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
       const body = z.object({ note: z.string().trim().min(4).max(1000) }).safeParse(request.body);

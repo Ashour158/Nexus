@@ -54,9 +54,11 @@ export function managerReport(input: unknown) {
     atRisk: eligible.filter(r => r.attainment! >= warning && r.attainment! < pace.expected).length,
     behind: eligible.filter(r => r.attainment! < warning).length,
   };
-  const cents = (amount: number) => Math.round(amount * 100);
-  const totalQuota = eligible.reduce((sum, r) => sum + cents(r.quota!), 0);
-  const totalActual = eligible.reduce((sum, r) => sum + cents(r.actual!), 0);
+  const scale = 10 ** (meta.baseCurrency ? new Intl.NumberFormat('en', { style: 'currency', currency: meta.baseCurrency })
+    .resolvedOptions().maximumFractionDigits ?? 2 : 2);
+  const minorUnits = (amount: number) => Math.round(amount * scale);
+  const totalQuota = eligible.reduce((sum, r) => sum + minorUnits(r.quota!), 0);
+  const totalActual = eligible.reduce((sum, r) => sum + minorUnits(r.actual!), 0);
   const excludedFx = [...forecast,...unassigned].reduce((sum, rep) => sum + rep.excludedFx.open + rep.excludedFx.won, 0);
   const missingWonFx = forecast.reduce((n,rep) => n + rep.excludedFx.won,0);
   const delayed = !meta.frozenAt && meta.asOf && Date.parse(meta.readAt) - Date.parse(meta.asOf) > 300_000;

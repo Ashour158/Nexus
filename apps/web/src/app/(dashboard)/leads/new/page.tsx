@@ -7,7 +7,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { ArrowLeft, CheckCircle2, FileText, ShieldCheck, Target, UserPlus } from 'lucide-react';
 import type { CreateLeadInput } from '@nexus/validation';
-import { useCreateLead } from '@/hooks/use-leads';
+import { leadHandoff, useCreateLead } from '@/hooks/use-leads';
 import { useUsers } from '@/hooks/use-users';
 import { useAuthStore } from '@/stores/auth.store';
 import { isAxiosError } from 'axios';
@@ -184,7 +184,8 @@ export default function NewLeadPage() {
     event.preventDefault();
     if (!validate()) return;
     createLead.mutate(buildPayload(), {
-      onSuccess: (lead) => router.push('/leads/' + encodeURIComponent(lead.id)),
+      onSuccess: (lead) => router.push(leadHandoff(lead, currentUserId, useAuthStore.getState().isAdmin())
+        ? '/leads' : '/leads/' + encodeURIComponent(lead.id)),
       onError: (error) => {
         if (!isAxiosError(error) || error.response?.status !== 409) return;
         const conflicts = error.response.data?.error?.details?.duplicates;

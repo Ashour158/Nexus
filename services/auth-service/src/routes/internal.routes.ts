@@ -76,6 +76,17 @@ export async function registerInternalRoutes(
         const id = request.headers['x-tenant-id'];
         return verifyServiceToken(request) && typeof id === 'string' && id.trim() ? id.trim() : null;
       };
+      r.post('/internal/statement-names', async (request, reply) => {
+        const tenantId = tenant(request);
+        if (!tenantId) return reply.code(403).send({ success: false });
+        const input = z.object({ ids: z.array(z.string().min(1).max(160)).min(1).max(500) }).safeParse(request.body);
+        if (!input.success) return reply.code(400).send({ success: false });
+        const data = await runInTenantScope({ tenantId }, () => prisma.user.findMany({
+          where: { tenantId, id: { in: input.data.ids } },
+          select: { id: true, firstName: true, lastName: true },
+        }));
+        return { success: true, data };
+      });
       // Resolve current principals, never a stored bearer or grants captured at scheduling time.
       r.post('/internal/report-audience', async (request, reply) => {
         const tenantId = tenant(request);

@@ -1,3 +1,4 @@
+import { activityVisibility } from '../lib/private-coaching.js';
 import { resolveRecordScope, NexusError } from '@nexus/service-utils';
 import { resolveTeamMemberIds } from '../lib/team-resolver.js';
 import { z } from 'zod';
@@ -113,7 +114,7 @@ export async function runReportQuery(
       : querySpec.entity === 'lead'
         ? await prisma.lead.findMany({ where, orderBy: { id: 'asc' } })
         : querySpec.entity === 'activity'
-          ? await prisma.activity.findMany({ where, orderBy: { id: 'asc' } })
+          ? await prisma.activity.findMany({ where: { ...where, ...activityVisibility() }, orderBy: { id: 'asc' } })
           : querySpec.entity === 'account'
             ? await prisma.account.findMany({ where, orderBy: { id: 'asc' } })
             : await prisma.contact.findMany({ where, orderBy: { id: 'asc' } });

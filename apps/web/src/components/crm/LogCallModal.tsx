@@ -97,7 +97,7 @@ export function LogCallModal({
       onSaved();
       onClose();
     } catch (err) {
-      setError(id ? (followUp ? 'Call saved. The follow-up was not confirmed. Retry to finish scheduling it.'
+      setError(id ? (followUp ? 'Call saved. The follow-up was not confirmed. Check Tasks before changing the time or retry with the original details.'
         : 'Call saved. Completion was not confirmed. Retry to finish logging it.')
         : err instanceof Error ? err.message : 'Unable to log call.');
     } finally {

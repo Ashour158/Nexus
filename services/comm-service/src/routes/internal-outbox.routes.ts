@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { runInTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
 import type { createOutboxService } from '../services/outbox.service.js';
@@ -26,8 +26,8 @@ export async function registerInternalOutboxRoutes(
 ): Promise<void> {
   await app.register(
     async (r) => {
-      for (const operation of ['cadence-receipts', 'cadence-outcome'] as const) {
-        r.post('/internal/outbox/' + operation, async (request, reply) => {
+      const handleCadence = (operation: 'cadence-receipts' | 'cadence-outcome') =>
+        async (request: FastifyRequest, reply: FastifyReply) => {
           if (!verifyInternalServiceToken(request.headers['x-service-token'])) {
             return reply.code(401).send({ success: false });
           }
@@ -45,8 +45,9 @@ export async function registerInternalOutboxRoutes(
             const { executionId, status, reference } = body.data;
             return { success: true, data: await outbox.cadenceOutcome(tenantId, executionId, status, reference) };
           });
-        });
-      }
+        };
+      r.post('/internal/outbox/cadence-receipts', handleCadence('cadence-receipts'));
+      r.post('/internal/outbox/cadence-outcome', handleCadence('cadence-outcome'));
 
       r.post('/internal/outbox/email-broadcast', async (request, reply) => {
         // The shared verifier, not a local comparison: it accepts the current token and

@@ -1,3 +1,4 @@
+import { activityVisibility } from '../lib/private-coaching.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { CrmPrisma } from '../prisma.js';
 import { verifyInternalServiceToken } from '@nexus/service-utils';
@@ -227,7 +228,7 @@ export async function registerInternalSearchSourceRoutes(
       // ── Activities ──────────────────────────────────────────────────────────
       source('/internal/search-source/activities', async (tenantId, limit, cursor) => {
         return prisma.activity.findMany({
-          where: { tenantId, deletedAt: null },
+          where: { tenantId, deletedAt: null, ...activityVisibility() },
           select: {
             id: true,
             tenantId: true,

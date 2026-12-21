@@ -209,7 +209,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       return {
         ...toPaginatedResult(page.map(row => ({ ...row, firstTouchComplete: touched.has(row.id) })),
           total, pagination.page, pagination.limit),
-        summary: { counts, averageScore: scored ? Math.round(score / scored) : null },
+        summary: { counts, deadlineConfigured: !!firstTouchDueAt(new Date()), averageScore: scored ? Math.round(score / scored) : null },
       };
     },
 

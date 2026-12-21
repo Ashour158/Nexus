@@ -91,7 +91,7 @@ export const PERMISSIONS = {
     CREDIT: 'billing:credit',
   },
   CONTRACTS: { READ: 'contracts:read', CREATE: 'contracts:create', UPDATE: 'contracts:update', DELETE: 'contracts:delete', SIGN: 'contracts:sign' },
-  COMMISSION: { READ: 'commission:read', MANAGE: 'commission:manage', APPROVE: 'commission:approve', PAY: 'commission:pay' },
+  COMMISSION: { READ: 'commission:read', MANAGE: 'commission:manage', APPROVE: 'commission:approve', PAY: 'commission:pay', DISPUTE: 'commission:dispute' },
   WORKFLOWS: {
     READ: 'workflows:read',
     CREATE: 'workflows:create',
@@ -214,6 +214,7 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'knowledge:read',
   ],
   SALES_REP: [
+    'commission:dispute',
     'blueprints:read',
     'blueprints:transition',
     // Notifications are per-user, not per-record: every role reads and marks its own.

@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import { expect, it, vi } from 'vitest';
 import { PrismaClient } from '../../../../../node_modules/.prisma/crm-client/index.js';
+import { registerTasksRoutes } from '../../routes/tasks.routes.js';
+import { registerMeetingsRoutes } from '../../routes/meetings.routes.js';
 import { registerActivitiesRoutes } from '../../routes/activities.routes.js';
 import { createActivitiesService } from '../activities.service.js';
 
@@ -24,10 +26,13 @@ it.skipIf(!url)('recovers a lost call response and counts only readable records 
   const producer = { publish: vi.fn().mockRejectedValue(new Error('offline')) };
   const service = createActivitiesService(db as never, producer as never);
   const grants = ['activities:create', 'activities:read:own'];
+  let actor = ownerId;
   app.addHook('preHandler', async req => { Object.assign(req, {
-    user: { tenantId, sub: ownerId, permissions: grants, roles: [] },
+    user: { tenantId, sub: actor, permissions: grants, roles: actor !== ownerId ? ['ADMIN'] : [] },
   }); });
   await registerActivitiesRoutes(app, db as never, producer as never);
+  await registerTasksRoutes(app, db as never, producer as never);
+  await registerMeetingsRoutes(app, db as never, producer as never);
   const path = '/api/v1/activities';
   try {
     const lead = await db.lead.create({ data: { tenantId, ownerId, firstName: 'L', lastName: 'A', company: 'QA', tags: [] } });
@@ -83,6 +88,30 @@ it.skipIf(!url)('recovers a lost call response and counts only readable records 
     const tasks = await list('ownerId=' + ownerId + '&type=TASK&q=Coaching');
     expect(tasks.json().data).toMatchObject({ total: 1, data: [{ ownerId, entityId: reps[1], dueDate: task.dueDate,
       customFields: { repId: reps[1], period: task.customFields.period, managerId: ownerId } }] });
+    const privateId = created.json().data.id;
+    expect(await db.outboxMessage.count({ where: { tenantId, aggregateId: privateId } })).toBe(0);
+    expect((await app.inject(path + '/' + privateId)).statusCode).toBe(200);
+    await db.activity.update({ where: { id: privateId }, data: { dueDate: new Date() } });
+    actor = reps[0]!;
+    grants.push('*');
+    // Even a tenant administrator and unrestricted activity reader is not the author.
+    const hidden = await list('q=Coaching');
+    expect(hidden.json().data).toMatchObject({ total: 0, data: [] });
+    for (const endpoint of ['tasks', 'tasks/overdue', 'tasks/due-today', 'calendar']) {
+      const rows = await app.inject('/api/v1/' + endpoint);
+      expect(rows.statusCode, rows.body).toBe(200);
+      expect(rows.body).not.toContain(privateId);
+    }
+    for (const endpoint of ['tasks', 'meetings', 'activities']) {
+      const url = '/api/v1/' + endpoint + '/' + privateId;
+      for (const method of ['GET', 'DELETE', 'PATCH'] as const) {
+        const result = await app.inject({ method, url, ...(method === 'PATCH' && { payload: { subject: 'Unauthorized' } }) });
+        expect([403,404], result.body).toContain(result.statusCode);
+      }
+    }
+    expect(await db.activity.findFirst({ where: { id: privateId, tenantId } })).toMatchObject({ deletedAt: null, subject: task.subject });
+    actor = ownerId;
+    expect((await app.inject(path + '/' + privateId)).statusCode).toBe(200);
   } finally {
     await app.close();
     for (const table of [db.outboxMessage, db.idempotencyKey, db.activity, db.deal, db.stage, db.account, db.pipeline, db.lead, db.user]) {

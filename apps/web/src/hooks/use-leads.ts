@@ -12,6 +12,7 @@ import type {
 import type { CreateLeadInput, UpdateLeadInput } from '@nexus/validation';
 import { api, apiClients } from '@/lib/api-client';
 import { notify } from '@/lib/toast';
+import { useAuthStore } from '@/stores/auth.store';
 import { userKeys, type UserRef } from './use-users';
 import type { AiPredictionInsights } from '@/hooks/use-deals';
 
@@ -53,7 +54,7 @@ export type DeskLead = Lead & {
   firstTouchComplete?: boolean;
 };
 type LeadListResponse = PaginatedResult<DeskLead> & {
-  summary?: { counts: Record<string, number>; averageScore: number | null };
+  summary?: { deadlineConfigured: boolean; counts: Record<string, number>; averageScore: number | null };
 };
 
 /**
@@ -109,6 +110,21 @@ export function useLead(id: string) {
   });
 }
 
+export function leadHandoff(lead: Pick<DeskLead,'ownerId'>, userId: string | null, admin: boolean) {
+  // Ownership, hierarchy and manual sharing all affect visibility. Don't
+  // navigate a seller to an assumed-readable record after a handoff.
+  return !!lead.ownerId && lead.ownerId !== userId && !admin;
+}
+
+export function useLeadReceipt() {
+  const tenantId = useAuthStore(s => s.tenantId);
+  const userId = useAuthStore(s => s.userId);
+  const key = ['lead-receipt', tenantId, userId];
+  const qc = useQueryClient();
+  const { data } = useQuery<string | null>({ queryKey: key, enabled: false, queryFn: () => null });
+  return { receipt: data, dismiss: () => qc.setQueryData(key, null) };
+}
+
 export function useCreateLead() {
   const qc = useQueryClient();
   return useMutation<DeskLead, Error, CreateLeadInput & { assignmentMode?: 'auto' | 'manual' }>({
@@ -119,8 +135,11 @@ export function useCreateLead() {
         .flatMap(([, result]) => result?.data ?? []).find(user => user.id === lead.ownerId);
       const name = owner ? [owner.firstName, owner.lastName].join(' ') : lead.ownerId;
       const assignee = lead.needsAssignment ? 'Unassigned' : name ? 'Owner · ' + name : undefined;
-      const due = lead.firstTouchDueAt ? 'First touch due ' + new Date(lead.firstTouchDueAt).toLocaleString() : undefined;
-      notify.success(['Lead created', assignee, lead.assignmentReason, due].filter(Boolean).join(' · '));
+      const due = lead.firstTouchDueAt ? 'First touch due ' + new Date(lead.firstTouchDueAt).toLocaleString() : 'First touch deadline not configured';
+      const receipt = ['Lead created', assignee, lead.assignmentReason, due].filter(Boolean).join(' · ');
+      const { userId, tenantId, isAdmin } = useAuthStore.getState();
+      qc.setQueryData(['lead-receipt', tenantId, userId], leadHandoff(lead, userId, isAdmin()) ? receipt : null);
+      notify.success(receipt);
     },
     onError: (err) => {
       notify.error('Failed to create lead', err.message);

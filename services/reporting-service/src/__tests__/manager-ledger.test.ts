@@ -17,6 +17,13 @@ const ledger = {
   unassigned: [{ ...row, repId: '', repName: 'Unassigned' }],
 };
 
+it('preserves three-decimal amounts when computing attainment', () => {
+  const data = managerReport({ ...ledger, baseCurrency: 'KWD', reps: [
+    { ...row, actual: 1.004, quota: 1, quotaCurrency: 'KWD', attainment: 100.4 },
+  ] });
+  expect(data.attainment).toBe(100.4);
+});
+
 it('reconciles distinct owners, excludes unassigned and unscored rows and exposes partial coverage', () => {
   const data = managerReport(ledger);
   expect(data.forecast[0]).toMatchObject({ pipeline: 125000, weighted: 75000, commit: 60000, adjustment: 10000, finalForecast: 70000 });

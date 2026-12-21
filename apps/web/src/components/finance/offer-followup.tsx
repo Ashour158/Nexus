@@ -10,8 +10,14 @@ import { useAuthStore } from '@/stores/auth.store';
 import type { Quote } from '@/hooks/use-quotes';
 import { Button } from '@/components/ui/button';
 
+export function deliveryException(status?: string) {
+  return status === 'FAILED' || status === 'HELD' || status === 'SUPPRESSED';
+}
+
 export function deliveryAction(status?: string) {
   if (status === 'FAILED') return 'Delivery failed. Check the buyer and retry.';
+  if (status === 'HELD') return 'Delivery on hold. Ask an administrator to recheck eligibility in the outbox.';
+  if (status === 'SUPPRESSED') return 'Delivery suppressed. Verify the buyer and consent before further outreach.';
   if (status === 'DELIVERED') return 'Delivered. Waiting for buyer acceptance.';
   if (status === 'SENT' || status === 'ACCEPTED') return 'Mail service accepted. Awaiting delivery confirmation.';
   if (['PENDING', 'QUEUED', 'PROCESSING'].includes(status ?? '')) return 'Awaiting email delivery.';
@@ -47,8 +53,12 @@ export function useOfferSummaries(rows: Quote[]) {
   return function OfferSummary(id: string) {
     if (!ids.includes(id)) return null;
     const info = query.data?.[id];
+    const owner = rows.find(row => row.id === id)?.ownerId;
     return <Link className="mt-1 block max-w-56 text-xs text-primary underline" href={'/quotes/' + id}>
       {query.isLoading ? 'Checking delivery…' : deliveryAction(info?.delivery)}
+      {deliveryException(info?.delivery) && <span className="block text-error">
+        Delivery owner · {owner && owner === actor ? 'You' : owner || 'Unassigned'}
+      </span>}
       {read && !query.isLoading && <span className="block">{info?.date === undefined ? 'Follow-up unavailable' :
         info.date ? 'Follow up ' + formatDateTime(info.date) : 'No follow-up date'}</span>}
     </Link>;

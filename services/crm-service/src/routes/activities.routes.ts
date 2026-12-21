@@ -342,7 +342,7 @@ export async function registerActivitiesRoutes(
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }
-          const activity = await activities.restoreActivity(jwt.tenantId, id);
+          const activity = await activities.restoreActivity(jwt.tenantId, id, jwt.sub);
           return reply.send({ success: true, data: activity });
         }
       );

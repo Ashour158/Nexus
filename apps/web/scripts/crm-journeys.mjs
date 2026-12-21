@@ -308,7 +308,7 @@ try {
   });
   await check('csv-rejection-and-partial', async () => {
     await go('/settings/migration');
-    await click(/Generic CSV/);
+    await click(/CSV or Excel/);
     await click(/Accounts/);
     await click(/Next: Upload File/);
     await page.locator('input[type=file]').setInputFiles({

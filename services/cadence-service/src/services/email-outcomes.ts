@@ -24,8 +24,8 @@ export function emailOutcomes(rows: Execution[], receipts: Map<string, string>) 
     else if (row.status === 'SKIPPED') {
       if (row.result === 'contact opted out of email') counts.suppressed++;
       else counts.skipped++;
-    } else if (row.status !== 'EXECUTED') counts.pending++;
-    else if (row.result?.startsWith('mailbox:')) counts.accepted++;
+    } else if (row.result?.startsWith('mailbox:')) counts.accepted++;
+    else if (row.status !== 'EXECUTED') counts.pending++;
     else if (row.result === 'Sent' || !row.result) counts.reported++;
     else {
       switch (receipts.get(row.id)) {

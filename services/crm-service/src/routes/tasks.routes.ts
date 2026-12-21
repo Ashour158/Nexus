@@ -1,3 +1,4 @@
+import { activityVisibility } from '../lib/private-coaching.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -46,13 +47,25 @@ export async function registerTasksRoutes(
 
   await app.register(
     async (r) => {
+      // This legacy surface has no private coaching workflow. In particular,
+      // never let a meeting sync send a coaching task to an external calendar.
+      r.addHook('preHandler', async (request, reply) => {
+        const { id } = request.params as { id?: string };
+        if (!id) return;
+        const jwt = request.user as JwtPayload;
+        const row = await prisma.activity.findFirst({
+          where: { tenantId: jwt.tenantId, id, type: 'TASK', deletedAt: null, ...activityVisibility() },
+          select: { id: true },
+        });
+        if (!row) return reply.code(404).send({ success: false, error: 'Record not found' });
+      });
       r.get(
         '/tasks',
         { preHandler: requirePermission(PERMISSIONS.ACTIVITIES.READ) },
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const q = PaginationSchema.parse(request.query);
-          const where = { tenantId: jwt.tenantId, type: 'TASK' as const };
+          const where = { tenantId: jwt.tenantId, deletedAt: null, ...activityVisibility(), type: 'TASK' as const };
           const [total, rows] = await Promise.all([
             prisma.activity.count({ where }),
             prisma.activity.findMany({ where, skip: (q.page - 1) * q.limit, take: q.limit, orderBy: { dueDate: 'asc' } }),
@@ -67,7 +80,7 @@ export async function registerTasksRoutes(
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const q = PaginationSchema.parse(request.query);
-          const where: any = { tenantId: jwt.tenantId, type: 'TASK', dueDate: { lt: new Date() }, status: { in: ['PLANNED', 'IN_PROGRESS'] } };
+          const where: any = { tenantId: jwt.tenantId, deletedAt: null, ...activityVisibility(), type: 'TASK', dueDate: { lt: new Date() }, status: { in: ['PLANNED', 'IN_PROGRESS'] } };
           const [total, rows] = await Promise.all([
             prisma.activity.count({ where }),
             prisma.activity.findMany({ where, skip: (q.page - 1) * q.limit, take: q.limit, orderBy: { dueDate: 'asc' } }),
@@ -85,9 +98,9 @@ export async function registerTasksRoutes(
           const start = new Date(); start.setUTCHours(0, 0, 0, 0);
           const end = new Date(start); end.setUTCHours(23, 59, 59, 999);
           const [total, rows] = await Promise.all([
-            prisma.activity.count({ where: { tenantId: jwt.tenantId, type: 'TASK', dueDate: { gte: start, lte: end } } }),
+            prisma.activity.count({ where: { tenantId: jwt.tenantId, deletedAt: null, ...activityVisibility(), type: 'TASK', dueDate: { gte: start, lte: end } } }),
             prisma.activity.findMany({
-              where: { tenantId: jwt.tenantId, type: 'TASK', dueDate: { gte: start, lte: end } },
+              where: { tenantId: jwt.tenantId, deletedAt: null, ...activityVisibility(), type: 'TASK', dueDate: { gte: start, lte: end } },
               orderBy: { dueDate: 'asc' },
               skip: (q.page - 1) * q.limit,
               take: q.limit,

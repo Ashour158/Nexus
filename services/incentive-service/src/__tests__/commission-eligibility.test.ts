@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { Decimal } from 'decimal.js';
-import { createCommissionService } from '../services/commission.service.js';
+import { createCommissionService, payrollReview } from '../services/commission.service.js';
 
 const finance = vi.hoisted(() => vi.fn());
 vi.mock('@nexus/service-utils', () => ({ callInternalService: finance }));
@@ -35,6 +35,16 @@ function fixture(basis: 'MARGIN' | 'REVENUE' | 'CASH') {
 }
 
 beforeEach(() => { finance.mockReset().mockResolvedValue(receipt('0')); });
+
+it('excludes self-approved legacy amounts until an independent reviewer signs', async () => {
+  const { service, row } = fixture('REVENUE');
+  await service.computeForWonDeal('tenant', win);
+  Object.assign(row(), { status: 'APPROVED', approvedBy: 'rep', updatedAt: new Date() });
+  expect(payrollReview([row()]).totals[0].approved).toBe('0.00');
+  await service.approveStatement('tenant', 's', 'mgr');
+  expect(payrollReview([row()]).totals[0].approved).toBe('1000.00');
+  expect(row().disputeHistory[0].note).toMatch(/rep/);
+});
 
 it('requires three identities, resolved disputes and matching payment evidence', async () => {
   const { service, row } = fixture('REVENUE');

@@ -54,7 +54,18 @@ const EMPTY_CREATE_DRAFT = {
   relatedToId: '',
 };
 
+function customerTime(task: TaskItem) {
+  const timeZone = task.customFields?.callbackZone;
+  if (!task.dueDate || !timeZone || typeof timeZone !== 'string') return null;
+  try {
+    return <small className="block">{new Date(task.dueDate).toLocaleString(undefined, {
+      dateStyle: 'medium', timeStyle: 'short', timeZone,
+    })} · {timeZone}</small>;
+  } catch { return null; }
+}
+
 interface TaskItem {
+  customFields?: { callbackZone?: string };
   id: string;
   type: string;
   subject: string;
@@ -390,7 +401,7 @@ export default function TasksPage(): ReactElement {
                           </CRMStatusBadge>
                         ) : null}
                       </td>
-                      <td className="p-4 text-on-surface-variant">{formatDate(task.dueDate)}</td>
+                      <td className="p-4 text-on-surface-variant">{formatDate(task.dueDate)}{customerTime(task)}</td>
                       <td className="p-4">
                         <CRMStatusBadge tone={PRIORITY_TONES[task.priority] ?? 'amber'} className="uppercase">
                           {task.priority}

@@ -4,6 +4,7 @@ import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommercialTab } from '../deals/commercial-tab';
 import { QuoteHandoff } from './QuoteHandoff';
+import { useOfferSummaries } from './offer-followup';
 import { RenewalReview, renewalAgenda } from './renewal-review';
 import type { Quote } from '@/hooks/use-quotes';
 
@@ -66,6 +67,20 @@ describe('Finance on a deal', () => {
 });
 
 describe('offer follow-up', () => {
+  it.each(['HELD', 'SUPPRESSED'])('flags %s on the register and detail page without offering a send retry', async status => {
+    client.comms.get.mockResolvedValue({ status });
+    function Register() {
+      const summary = useOfferSummaries([quote]);
+      return summary(quote.id);
+    }
+    mount(<><Register /><QuoteHandoff quote={quote} actions={actions} /></>);
+    const message = status === 'HELD' ? /Delivery on hold/ : /Delivery suppressed/;
+    expect(await screen.findByRole('link', { name: message })).toHaveAttribute('href', '/quotes/q');
+    await waitFor(() => expect(screen.getAllByText(/Delivery owner · You/)).toHaveLength(2));
+    expect(screen.getByRole('status')).toHaveTextContent(/No email sent/);
+    expect(screen.queryByText(/Waiting for the mail queue|Waiting for buyer acceptance/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry email' })).toBeNull();
+  });
   it.each(['FAILED', 'QUEUED', 'SENT', 'DELIVERED'])('shows the responsible party for %s', async status => {
     client.comms.get.mockResolvedValue({ status, to: 'buyer@example.invalid' });
     mount(<QuoteHandoff quote={quote} actions={actions} />);

@@ -39,6 +39,7 @@ import { useAuthStore } from '@/stores/auth.store';
 import { useUiStore } from '@/stores/ui.store';
 import {
   type DeskLead as Lead,
+  useLeadReceipt,
   useConvertLead,
   useLeads,
   useUpdateLead,
@@ -257,6 +258,7 @@ export default function LeadsPage(): ReactElement {
   const updateLead = useUpdateLead();
   const updateStatus = useUpdateLeadStatus();
   const convertLead = useConvertLead();
+  const { receipt, dismiss } = useLeadReceipt();
 
   const leadCols = useColumnVisibility('leads', [
     { key: 'name', label: 'Name' },
@@ -365,6 +367,10 @@ export default function LeadsPage(): ReactElement {
 
   return (
     <div className="space-y-6">
+      {receipt && <div role="status" className="flex items-center justify-between gap-3 rounded-lg bg-primary-container p-3 text-sm text-on-surface">
+        {receipt}
+        <button type="button" onClick={dismiss} className="font-semibold text-primary">Dismiss</button>
+      </div>}
       <CRMPageHeader
         eyebrow="Sales"
         icon={Target}
@@ -477,6 +483,9 @@ export default function LeadsPage(): ReactElement {
             </nav>
           </CRMToolbar>
 
+          {data?.summary && !data.summary.deadlineConfigured && (
+            <p role="status" className="text-sm text-on-surface-variant">First touch deadline not configured. Only existing deadlines can appear in the overdue queue.</p>
+          )}
           {isLoading || search !== query ? (
             <CRMTableShell>
               <TableSkeleton rows={8} cols={8} />

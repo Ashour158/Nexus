@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
+import { useAuthStore } from '@/stores/auth.store';
 import { notify } from '@/lib/toast';
 
 /**
@@ -61,6 +62,9 @@ export interface CommissionStatement {
   approvedAt: string | null;
   approvedBy: string | null;
   paidAt: string | null;
+  ownerName?: string;
+  approverName?: string;
+  confirmerName?: string;
   paidBy?: string | null;
   paymentReference?: string | null;
   disputed?: boolean;
@@ -174,8 +178,9 @@ export function useDeleteCommissionRule() {
 
 // ── Statements ───────────────────────────────────────────────────────────
 export function useCommissionStatements(filters: StatementFilters = {}) {
+  const { tenantId, userId, permissions } = useAuthStore();
   return useQuery<CommissionStatement[]>({
-    queryKey: commissionKeys.statements(filters),
+    queryKey: [...commissionKeys.statements(filters), tenantId, userId, permissions],
     queryFn: () =>
       apiClients.incentive.get<CommissionStatement[]>('/commission/statements', {
         params: {
@@ -185,7 +190,6 @@ export function useCommissionStatements(filters: StatementFilters = {}) {
         },
       }),
     staleTime: 30_000,
-    placeholderData: (prev) => prev,
   });
 }
 

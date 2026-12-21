@@ -13,6 +13,13 @@ describe('filing reference boundaries', () => {
       sourceCode: 'Q-7',
     });
   });
+  it('files the nested CPQ quote and rejects mismatched tenants', () => {
+    const payload = { success: true, data: { quote: success.data, pricing: { id: 'other' } } };
+    const read = () => createdReference('finance-service', '/api/v1/quotes', user, payload);
+    expect(read()).toMatchObject({ entityId: 'one', sourceCode: 'Q-7' });
+    payload.data.quote = { ...success.data, tenantId: 'another' };
+    expect(read()).toBeUndefined();
+  });
   it('covers each mapped collection and excludes actions, mismatched tenants and unsuccessful responses', () => {
     for (const [service, map] of recordSources)
       for (const [collection, [type]] of Object.entries(map)) {

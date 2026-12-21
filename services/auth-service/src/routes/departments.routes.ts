@@ -123,7 +123,7 @@ export async function registerDepartmentsRoutes(
             }
           }
 
-          const dept = await (prisma as any).department.create({ data: body });
+          const dept = await prisma.department.create({ data: { ...body, tenantId: jwt.tenantId } });
           await (prisma as any).auditLog.create({
             data: {
               tenantId: jwt.tenantId,

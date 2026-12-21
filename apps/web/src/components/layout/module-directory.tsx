@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Search } from 'lucide-react';
+import { roleGroups } from '@/config/navigation-visibility';
 import { CRM_MODULE_GROUPS, CRM_MODULES } from '@/config/module-registry';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { useAuthStore } from '@/stores/auth.store';
@@ -15,6 +16,7 @@ type DirectoryProps = { visible?: (href: string) => boolean; names?: Record<stri
 export function ModuleDirectory({ onOpenChange, names = {}, visible }: DirectoryProps) {
   const label = useNavLabel();
   const pathname = usePathname();
+  const roles = useAuthStore(s => s.roles);
   const admin = useAuthStore((s) => s.isAdmin());
   const setMobileOpen = useUiStore((s) => s.setSidebarOpenOnMobile);
   const input = useRef<HTMLInputElement>(null);
@@ -43,7 +45,7 @@ export function ModuleDirectory({ onOpenChange, names = {}, visible }: Directory
         </label>
         {!modules.length && <p role="status">{label('No matching modules')}</p>}
         <div className="rail-modules">
-          {CRM_MODULE_GROUPS.map((group) => {
+          {roleGroups(CRM_MODULE_GROUPS, roles).map((group) => {
             const entries = modules.filter((item) => item.groupId === group.id);
             if (!entries.length) return null;
             return (

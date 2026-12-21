@@ -188,6 +188,7 @@ const AccountTierEnum = z.enum([
 const AccountStatusEnum = z.enum(['ACTIVE', 'INACTIVE', 'AT_RISK', 'CHURNED']);
 
 export const CreateAccountSchema = z.object({
+  accountKind: z.enum(['ORGANIZATION', 'INDIVIDUAL']).optional(),
   name: z.string().min(1).max(200),
   ownerId: z.string().cuid(),
   parentAccountId: z.string().cuid().optional(),

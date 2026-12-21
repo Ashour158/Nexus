@@ -1,3 +1,5 @@
+import { accountCode } from '../lib/account-code.js';
+import { canConfigurePipelines } from '../lib/pipeline-admin.js';
 import { activityVisibility } from '../lib/private-coaching.js';
 import { GraphQLError, GraphQLScalarType, Kind } from 'graphql';
 import {
@@ -9,6 +11,15 @@ import {
 } from './sharing-guard.js';
 import { invalidateListCache } from '../lib/read-cache.js';
 import type { GraphQLContext } from './context.js';
+
+function pipelineAdminTenant(ctx: GraphQLContext, tenantId: string): string {
+  if (ctx.jwt?.tenantId !== tenantId || !canConfigurePipelines(ctx.jwt)) {
+    throw new GraphQLError('Only a workspace super administrator can configure pipelines and stages', {
+      extensions: { code: 'FORBIDDEN' },
+    });
+  }
+  return tenantId;
+}
 
 const DateTime = new GraphQLScalarType({
   name: 'DateTime',
@@ -150,7 +161,10 @@ export const resolvers = {
     },
     async createAccount(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
       const tenantId = await assertCreatable(ctx, input);
-      const record = await ctx.prisma.account.create({ data: { ...input, tenantId } });
+      if (input.code != null && (typeof input.code !== 'string' || input.code.length > 100)) {
+        throw new GraphQLError('Account code cannot exceed 100 characters', { extensions: { code: 'BAD_USER_INPUT' } });
+      }
+      const record = await ctx.prisma.account.create({ data: { ...input, tenantId, code: await accountCode(ctx.prisma, tenantId, input) } });
       return mapRecord(record);
     },
     async updateAccount(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
@@ -201,7 +215,7 @@ export const resolvers = {
       return true;
     },
     async createPipeline(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const tenantId = requireTenant(ctx);
+      const tenantId = pipelineAdminTenant(ctx, requireTenant(ctx));
       if (typeof input?.tenantId === 'string' && input.tenantId && input.tenantId !== tenantId) {
         throw new GraphQLError('A record cannot be created in another tenant', { extensions: { code: 'FORBIDDEN' } });
       }
@@ -209,19 +223,19 @@ export const resolvers = {
       return mapRecord(record);
     },
     async updatePipeline(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const tenantId = requireTenant(ctx);
+      const tenantId = pipelineAdminTenant(ctx, requireTenant(ctx));
       const { count } = await ctx.prisma.pipeline.updateMany({ where: { id, tenantId }, data: input });
       if (count === 0) throw new Error('NOT_FOUND');
       return mapRecord(await ctx.prisma.pipeline.findFirst({ where: { id, tenantId } }));
     },
     async deletePipeline(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const tenantId = requireTenant(ctx);
+      const tenantId = pipelineAdminTenant(ctx, requireTenant(ctx));
       const { count } = await ctx.prisma.pipeline.deleteMany({ where: { id, tenantId } });
       if (count === 0) throw new Error('NOT_FOUND');
       return true;
     },
     async createStage(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const tenantId = requireTenant(ctx);
+      const tenantId = pipelineAdminTenant(ctx, requireTenant(ctx));
       if (typeof input?.tenantId === 'string' && input.tenantId && input.tenantId !== tenantId) {
         throw new GraphQLError('A record cannot be created in another tenant', { extensions: { code: 'FORBIDDEN' } });
       }
@@ -229,14 +243,14 @@ export const resolvers = {
       return mapRecord(record);
     },
     async updateStage(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const tenantId = requireTenant(ctx);
+      const tenantId = pipelineAdminTenant(ctx, requireTenant(ctx));
       const { count } = await ctx.prisma.stage.updateMany({ where: { id, tenantId }, data: input });
       if (count === 0) throw new Error('NOT_FOUND');
       if (input.probability !== undefined) await invalidateListCache('deal', tenantId);
       return mapRecord(await ctx.prisma.stage.findFirst({ where: { id, tenantId } }));
     },
     async deleteStage(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const tenantId = requireTenant(ctx);
+      const tenantId = pipelineAdminTenant(ctx, requireTenant(ctx));
       const { count } = await ctx.prisma.stage.deleteMany({ where: { id, tenantId } });
       if (count === 0) throw new Error('NOT_FOUND');
       return true;

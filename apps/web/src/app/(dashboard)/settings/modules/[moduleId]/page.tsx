@@ -360,6 +360,8 @@ function FieldManager({ moduleId, fields, loading }: { moduleId: string; fields:
             <div className="rounded-lg border border-outline-variant bg-surface-container-low p-3">
               <label className="mb-1 block text-sm font-medium text-on-surface">Formula</label>
               <Textarea value={form.formula} onChange={(e) => setForm({ ...form, formula: e.target.value })} rows={2} placeholder="budget - spent" className="font-mono" />
+              <details className="mt-3">
+                <summary className="cursor-pointer text-sm font-medium">Advanced formula testing</summary>
               <div className="mt-3 grid grid-cols-[1fr_auto] items-end gap-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-on-surface-variant">Sample record (JSON)</label>
@@ -369,6 +371,7 @@ function FieldManager({ moduleId, fields, loading }: { moduleId: string; fields:
                   <FlaskConical className="h-4 w-4" /> Test
                 </Button>
               </div>
+              </details>
               {formulaPreview !== null && (
                 <p className="mt-2 text-sm">
                   Result: <span className="font-mono font-semibold text-brand-700">{formulaPreview}</span>

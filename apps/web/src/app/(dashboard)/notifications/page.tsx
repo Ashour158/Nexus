@@ -9,6 +9,7 @@ import {
   useMarkAllNotificationsRead,
   type NotificationItem,
 } from '@/hooks/use-notifications';
+import { NotificationAction, NotificationDetail } from '@/components/notifications/notification-action';
 import { cn } from '@/lib/cn';
 import { formatDate } from '@/lib/format';
 
@@ -24,6 +25,7 @@ function writeFailureMessage(error: unknown): string {
 }
 
 export default function NotificationsPage() {
+  const [detail, setDetail] = useState<NotificationItem | null>(null);
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const [writeError, setWriteError] = useState<string | null>(null);
   const limit = 50;
@@ -155,24 +157,29 @@ export default function NotificationsPage() {
             <NotificationRow
               key={n.id}
               notification={n}
+              onDetail={setDetail}
               onMarkRead={() => markOne(n.id)}
             />
           ))}
         </ul>
       )}
+      <NotificationDetail item={detail} close={() => setDetail(null)} />
     </div>
   );
 }
 
 function NotificationRow({
   notification: n,
+  onDetail,
   onMarkRead,
 }: {
   notification: NotificationItem;
+  onDetail: (item: NotificationItem) => void;
   onMarkRead: () => void;
 }) {
   return (
-    <li className={cn('flex items-start gap-3 p-4 transition hover:bg-surface-container-low', !n.isRead && 'bg-primary-container/40')}>
+    <li className={cn('flex items-start transition hover:bg-surface-container-low', !n.isRead && 'bg-primary-container/40')}>
+      <NotificationAction item={n} onRead={onMarkRead} onDetail={onDetail} className="flex min-w-0 flex-1 items-start gap-3 p-4 text-start focus-visible:ring-2">
       {!n.isRead && (
         <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-primary" aria-hidden="true" />
       )}
@@ -184,16 +191,9 @@ function NotificationRow({
         <p className="mt-0.5 line-clamp-2 text-sm text-on-surface-variant">{n.body}</p>
         <p className="mt-1 text-xs text-on-surface-variant">{formatDate(n.createdAt)}</p>
       </div>
-      <div className="flex shrink-0 items-center gap-1">
-        {n.actionUrl && (
-          <Link
-            href={n.actionUrl}
-            className="rounded p-1 text-on-surface-variant transition hover:text-primary"
-            title="View"
-          >
-            <ExternalLink className="h-4 w-4" />
-          </Link>
-        )}
+        {n.actionUrl && <ExternalLink aria-hidden className="h-4 w-4" />}
+      </NotificationAction>
+      <div className="flex shrink-0 items-center gap-1 p-3">
         {!n.isRead && (
           <button
             onClick={onMarkRead}

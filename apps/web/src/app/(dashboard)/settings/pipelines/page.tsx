@@ -1,5 +1,8 @@
 'use client';
 
+import Link from 'next/link';
+import { useAuthStore } from '@/stores/auth.store';
+import { currencies, withSaved } from '@/lib/profile-options';
 import { useMemo, useState } from 'react';
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors } from '@dnd-kit/core';
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
@@ -28,6 +31,7 @@ type DraftStage = {
 };
 
 export default function SettingsPipelinesPage(): JSX.Element {
+  const canManage = useAuthStore(s => Boolean(s.roles?.includes('SUPER_ADMIN') && s.hasPermission('settings:update')));
   const pipelinesQuery = usePipelines();
   const pipelines = pipelinesQuery.data ?? [];
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -79,9 +83,34 @@ export default function SettingsPipelinesPage(): JSX.Element {
     setDraftStages([]);
   }
 
+  if (!canManage) {
+    return (
+      <main className="space-y-4 p-6">
+        <h1 className="text-2xl font-semibold">Sales pipelines</h1>
+        <p>Only a workspace super administrator can change pipelines and stages.</p>
+        {pipelinesQuery.isLoading && <Skeleton className="h-36 rounded-md" />}
+        {pipelinesQuery.isError && <p role="alert">Unable to load pipelines.</p>}
+        {pipelines.map(pipeline => (
+          <section key={pipeline.id} className="rounded-lg border border-outline-variant p-4">
+            <button type="button" aria-expanded={selectedPipelineId === pipeline.id}
+              onClick={() => setExpandedId(pipeline.id)} className="font-semibold text-primary">
+              {pipeline.name} · {pipeline.currency}
+            </button>
+            {selectedPipelineId === pipeline.id && (
+              <ol className="mt-2 list-inside list-decimal">
+                {activeStages.map(stage => <li key={stage.id}>{stage.name} · {stage.probability}%</li>)}
+              </ol>
+            )}
+          </section>
+        ))}
+      </main>
+    );
+  }
+
   return (
     <main className="space-y-4 px-6 py-6">
       <header>
+        <Link href="/settings/company" className="text-sm text-primary underline">Company settings</Link>
         <h1 className="text-2xl font-semibold text-on-surface">Pipeline Settings</h1>
         <p className="text-sm text-on-surface-variant">Configure pipelines and stage progression.</p>
       </header>
@@ -94,12 +123,10 @@ export default function SettingsPipelinesPage(): JSX.Element {
             value={newPipelineName}
             onChange={(e) => setNewPipelineName(e.target.value)}
           />
-          <Input
-            placeholder="USD"
-            value={newPipelineCurrency}
-            onChange={(e) => setNewPipelineCurrency(e.target.value.toUpperCase())}
-            maxLength={3}
-          />
+          <select aria-label="Pipeline currency" className="rounded-md border border-outline-variant bg-surface px-2"
+            value={newPipelineCurrency} onChange={e => setNewPipelineCurrency(e.target.value)}>
+            {withSaved(currencies, newPipelineCurrency).map(({ value }) => <option key={value}>{value}</option>)}
+          </select>
           <Button
             type="button"
             onClick={async () => {
@@ -139,7 +166,7 @@ export default function SettingsPipelinesPage(): JSX.Element {
                   <Button
                     type="button"
                     variant="secondary"
-                    onClick={() => setExpandedId((v) => (v === pipeline.id ? null : pipeline.id))}
+                    onClick={() => { setDraftStages([]); setExpandedId((v) => (v === pipeline.id ? null : pipeline.id)); }}
                   >
                     {expandedId === pipeline.id ? 'Hide stages' : 'Edit stages'}
                   </Button>

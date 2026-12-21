@@ -18,7 +18,7 @@ interface ProbeDef {
 const PROBES: ProbeDef[] = [
   { id: 'users', label: 'Invite your first user', href: '/settings/users', endpoint: '/bff/auth/users' },
   { id: 'roles', label: 'Define a role', href: '/settings/roles', endpoint: '/bff/auth/roles' },
-  { id: 'pipeline', label: 'Set up a pipeline', href: '/settings/pipelines', endpoint: '/bff/crm/pipelines' },
+  { id: 'pipeline', label: 'Set up a pipeline', href: '/settings/company/pipelines', endpoint: '/bff/crm/pipelines' },
   // Custom fields are served by crm-service, and this is the proxy the settings
   // page itself reads. Pointing the probe at /bff/metadata/custom-fields made it
   // read metadata-service's own copy of the table, which nothing renders: the

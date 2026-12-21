@@ -6,7 +6,7 @@ import { usePathname } from 'next/navigation';
 import {
   BriefcaseBusiness, Building2, ChartNoAxesColumn, ChevronRight, Columns3,
   Files, Inbox, LayoutGrid, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
-  Search, Settings2, SquareCheckBig, Users, X, type LucideIcon,
+  Search, Settings2, SquareCheckBig, Target, Users, X, type LucideIcon,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth.store';
 import { NexusMark } from '@/components/ui/nexus-mark';
@@ -15,6 +15,7 @@ import { QuickCreateFab } from '@/components/quick-create-fab';
 import { useUiStore } from '@/stores/ui.store';
 import { useNavLabel } from './navigation-locale';
 import { ModuleDirectory } from './module-directory';
+import { navigationVisible } from '@/config/navigation-visibility';
 import { AccountMenu } from './account-menu';
 
 type Destination = [href: string, label: string, icon: LucideIcon];
@@ -26,11 +27,16 @@ const primary: Destination[] = [
   ['/tasks', 'My tasks', SquareCheckBig],
 ];
 const sales: Destination[] = [
+  ['/leads', 'Leads', Target],
   ['/deals', 'Deals', BriefcaseBusiness],
   ['/pipeline', 'Pipeline', Columns3],
   ['/contacts', 'Contacts', Users],
   ['/accounts', 'Companies', Building2],
   ['/quotes', 'Quotes', Files],
+];
+const builders: Destination[] = [
+  ['/analytics/dashboards', 'Dashboard builder', LayoutGrid],
+  ['/analytics/reports/builder', 'Report builder', ChartNoAxesColumn],
 ];
 const reports: Destination = ['/reports', 'Reports', ChartNoAxesColumn];
 const settings: Destination = ['/settings', 'Settings', Settings2];
@@ -46,6 +52,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const [mac, setMac] = useState(false);
   const closeButton = useRef<HTMLButtonElement>(null);
   const tenantId = useAuthStore(s => s.tenantId);
+  const canAnalyze = useAuthStore(s => s.hasPermission?.('analytics:read'));
   const userId = useAuthStore(s => s.userId);
   const [navigation, setNavigation] = useState<{ tenantId: string; userId: string; terms: Record<string, string>; flags: Record<string, boolean> }>();
   useEffect(() => {
@@ -70,13 +77,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     '/deals': terms.termDeals, '/quotes': terms.termQuotes, '/contacts': terms.termContacts,
     '/accounts': terms.termAccounts, '/leads': terms.termLeads, '/tickets': terms.termTickets,
   };
-  const switches: Record<string, string> = {
-    deals: 'SALES_PIPELINES', pipeline: 'SALES_PIPELINES', products: 'PRODUCT_CATALOG',
-    commissions: 'COMMISSION_TRACKER', reports: 'ADVANCED_REPORTING', analytics: 'ADVANCED_REPORTING',
-    workflows: 'VISUAL_WORKFLOWS', modules: 'CUSTOM_MODULES', forecast: 'RULE_FORECASTING',
-    sequences: 'EMAIL_SEQUENCES', whatsapp: 'WHATSAPP_INTEGRATION', calling: 'CALLING_MODULE',
-  };
-  const visible = (href: string) => current?.flags[switches[href.split('/')[1]]] !== false;
+  const visible = (href: string) => navigationVisible(href, current?.flags);
   const [custom, setCustom] = useState<Destination[]>([]);
   useEffect(() => {
     setCustom([]);
@@ -92,7 +93,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       }).catch(() => { /* Keep the static directory usable when metadata is offline. */ });
     return () => controller.abort();
   }, [tenantId, userId]);
-  const active = [...primary, ...sales, ...custom, reports, settings].find(([href]) =>
+  const active = [...primary, ...sales, ...custom, reports, ...builders, settings].find(([href]) =>
     pathname === href || pathname.startsWith(href + '/')
   );
   const collapseLabel = label(collapsed ? 'Expand navigation' : 'Collapse navigation');
@@ -176,6 +177,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           {custom.map(destination)}
           <h2>{label('Workspace')}</h2>
           {destination(reports)}
+          {canAnalyze && builders.map(destination)}
           <button type="button" className="rail-link" title={label('All modules')}
             aria-label={label('All modules')} aria-haspopup="dialog" aria-expanded={modules}
             data-active={!active} onClick={() => setModules(true)}>

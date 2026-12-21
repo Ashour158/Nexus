@@ -28,14 +28,42 @@ describe.skipIf(!url)('Portal decision history on disposable PostgreSQL', () => 
       const expired = await service.createToken(tenantId, 'QUOTE', 'q1', 'tester', -1);
       expect(await service.accept(expired.token)).toBeNull();
       await expect(service.accept(token, {}, 2)).rejects.toBeInstanceOf(PortalQuoteChangedError);
-      expect(await service.accept(token, {}, 3)).toEqual({ accepted: false, statusFlipped: false });
+      const signer = { signerName: 'Mona Adel', signerTitle: 'Procurement Lead', clientSignedAt: '2026-12-21T10:00:00.000Z' };
+      expect(await service.accept(token, {}, 3, signer)).toEqual({ accepted: false, statusFlipped: false });
       expect(await service.priorDecision(token)).toBe('accepted');
       await expect(service.reject(token)).rejects.toBeInstanceOf(IllegalPortalTransitionError);
       online = true;
-      expect(await service.accept(token, {}, 3)).toEqual({ accepted: true, statusFlipped: true });
+      expect(await service.accept(token, {}, 3, { ...signer, signerName: 'Different retry' })).toEqual({ accepted: true, statusFlipped: true });
+      const evidence = await prisma.portalAuditLog.findFirst({ where: { tenantId, action: 'accepted' } });
+      expect(evidence?.attestation).toEqual(signer);
       expect(await service.accept(token)).toEqual({ accepted: true, statusFlipped: true });
       expect(await prisma.portalAuditLog.count({ where: { tenantId, action: 'accepted' } })).toBe(1);
       expect(await prisma.portalAuditLog.count({ where: { tenantId, action: 'pending_accepted' } })).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+      await prisma.portalAuditLog.deleteMany({ where: { tenantId } });
+      await prisma.portalToken.deleteMany({ where: { tenantId } });
+      await prisma.$disconnect();
+    }
+  }, 15000);
+
+  it('keeps the reason a customer gives when rejecting a quote', async () => {
+    const prisma = new PrismaClient({ datasources: { db: { url: url! } } });
+    const tenantId = randomUUID();
+    const quote = { id: 'q2', version: 1, status: 'SENT', currency: 'EGP', total: 1000, subtotal: 1000,
+      lineItems: [{ name: 'Seat', quantity: 1, unitPrice: 1000 }] };
+    vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+      if (init.method !== 'POST') return Response.json({ success: true, data: quote });
+      quote.version++;
+      quote.status = 'REJECTED';
+      return Response.json({ success: true, data: { status: quote.status } });
+    }));
+    try {
+      const service = createPortalService(prisma, prisma);
+      const { token } = await service.createToken(tenantId, 'QUOTE', 'q2', 'tester', 1);
+      expect(await service.reject(token, 'Budget moved to next quarter', {}, 1)).toEqual({ rejected: true, statusFlipped: true });
+      const row = await prisma.portalAuditLog.findFirst({ where: { tenantId, action: 'rejected' } });
+      expect(row?.attestation).toEqual({ reason: 'Budget moved to next quarter' });
     } finally {
       vi.unstubAllGlobals();
       await prisma.portalAuditLog.deleteMany({ where: { tenantId } });

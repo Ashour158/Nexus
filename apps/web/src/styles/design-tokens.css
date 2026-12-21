@@ -1,9 +1,9 @@
 /* Nexus CRM. Space-separated RGB channels support Tailwind opacity modifiers. */
 :root {
   color-scheme: light;
-  --nav-bg: #1c312e;
-  --nav-active: #c4e897;
-  --selection: #edf6f1;
+  --nav-bg: #192c29;
+  --nav-active: #cbef8d;
+  --selection: #edf7f3;
   /* ---- Neutral surfaces (tonal elevation) ---- */
   --md-background: 247 249 246;
   --md-surface: 255 255 255;

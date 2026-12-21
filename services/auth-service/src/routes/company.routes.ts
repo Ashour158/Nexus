@@ -8,8 +8,7 @@ import type { AuthPrisma } from '../prisma.js';
  * Company profile routes (CRM system-control layer).
  *
  * One `Company` row per tenant. Reads guarded by SETTINGS.READ, the upsert by
- * SETTINGS.UPDATE. All queries are auto tenant-scoped by the tenant Prisma
- * extension (prisma.ts), so `tenantId` is injected on create/find/update.
+ * SETTINGS.UPDATE. Bind tenantId explicitly. Row-level security checks the tenant but does not populate it.
  */
 export async function registerCompanyRoutes(
   app: FastifyInstance,
@@ -43,7 +42,7 @@ export async function registerCompanyRoutes(
         { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
         async (req, reply) => {
           const jwt = req.user as JwtPayload;
-          const company = await (prisma as any).company.findFirst({
+          const company = await prisma.company.findFirst({
             where: { tenantId: jwt.tenantId },
           });
           return reply.send({ success: true, data: company ?? null });
@@ -56,33 +55,30 @@ export async function registerCompanyRoutes(
         { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
         async (req, reply) => {
           const jwt = req.user as JwtPayload;
-          const body = CompanyUpsertSchema.parse(req.body);
-          const existing = await (prisma as any).company.findFirst({
-            where: { tenantId: jwt.tenantId },
-            select: { id: true },
+          const parsed = CompanyUpsertSchema.safeParse(req.body);
+          if (!parsed.success) return reply.code(400).send({
+            success: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid company profile', details: parsed.error.flatten() },
           });
-
-          let company;
-          if (existing) {
-            company = await (prisma as any).company.update({
-              where: { id_tenantId: { id: existing.id, tenantId: jwt.tenantId } },
-              data: body,
+          const body = parsed.data;
+          const company = await prisma.$transaction(async tx => {
+            const where = { tenantId: jwt.tenantId };
+            const existing = await tx.company.findUnique({ where, select: { id: true } });
+            const saved = await tx.company.upsert({
+              where, create: { ...body, tenantId: jwt.tenantId }, update: body,
             });
-          } else {
-            company = await (prisma as any).company.create({ data: body });
-          }
-
-          await (prisma as any).auditLog.create({
-            data: {
-              tenantId: jwt.tenantId,
-              userId: jwt.sub,
-              action: existing ? 'UPDATE' : 'CREATE',
-              resource: 'Company',
-              resourceId: company.id,
-              newValue: body as object,
-              ipAddress: req.ip,
-              userAgent: req.headers['user-agent'],
-            },
+            await tx.auditLog.create({
+              data: {
+                tenantId: jwt.tenantId,
+                userId: jwt.sub,
+                action: existing ? 'UPDATE' : 'CREATE',
+                resource: 'Company',
+                resourceId: saved.id,
+                newValue: body,
+                ipAddress: req.ip,
+                userAgent: req.headers['user-agent'],
+              },
+            });
+            return saved;
           });
 
           return reply.send({ success: true, data: company });

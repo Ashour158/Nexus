@@ -180,4 +180,35 @@ describe('Shared quote', () => {
     expect(response.status).toBe(202);
     expect(await response.json()).toEqual({ confirmed: false });
   });
+
+  const decide = (body: Record<string, unknown>) => POST(new Request('http://localhost/api/portal/sample', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }), context);
+  const forwarded = (fetchMock: ReturnType<typeof vi.fn>) => JSON.parse(fetchMock.mock.calls[0]![1].body as string);
+
+  it('forwards the signer attestation with an acceptance', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ success: true, data: { statusFlipped: true } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const response = await decide({ action: 'accept', version: 2, signerName: ' Mona Adel ', signerTitle: 'Procurement Lead',
+      signedAt: '2026-12-21T10:00:00.000Z' });
+    expect(response.status).toBe(200);
+    expect(forwarded(fetchMock)).toEqual({ version: 2, signerName: 'Mona Adel', signerTitle: 'Procurement Lead',
+      signedAt: '2026-12-21T10:00:00.000Z' });
+  });
+
+  it('forwards the reason with a rejection', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ success: true, data: { statusFlipped: true } }));
+    vi.stubGlobal('fetch', fetchMock);
+    await decide({ action: 'reject', version: 2, reason: 'Budget moved' });
+    expect(forwarded(fetchMock)).toEqual({ version: 2, reason: 'Budget moved' });
+  });
+
+  it.each([{ signedAt: 'yesterday' }, { signerName: 'x'.repeat(201) }, { signerTitle: 42 }])(
+    'refuses malformed acceptance evidence %j instead of dropping it', async extra => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+      expect((await decide({ action: 'accept', version: 2, ...extra })).status).toBe(400);
+      expect(fetchMock).not.toHaveBeenCalled();
+    }
+  );
 });

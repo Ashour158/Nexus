@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type JSX } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
@@ -61,6 +62,7 @@ export default function NewQuotePage(): JSX.Element {
     const dt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
     return dt.toISOString().slice(0, 10);
   });
+  const [quoteTerms, setQuoteTerms] = useState('');
   const [quoteNotes, setQuoteNotes] = useState('');
   const [discountReasonCode, setDiscountReasonCode] = useState('COMPETITIVE_MATCH');
   const [discountReasonNotes, setDiscountReasonNotes] = useState('');
@@ -86,12 +88,28 @@ export default function NewQuotePage(): JSX.Element {
     staleTime: 30_000,
   });
 
-  const productsQuery = useProducts({ search: productSearch, limit: 100 });
-  const templatesQuery = useQuery<{ data: Array<{ id: string; name: string; isDefault?: boolean }> }>({
+  const productsQuery = useProducts({ search: productSearch, limit: 100, isActive: true });
+  const templatesQuery = useQuery<Array<{ id: string; name: string; isDefault?: boolean; isActive?: boolean; status?: string; contentType?: string; variables?: unknown }>>({
     queryKey: ['quote-templates-picker'],
     queryFn: () => apiClients.finance.get('/quote-templates', { params: { limit: 50 } }),
     staleTime: 60_000,
   });
+  const activeTemplates = (templatesQuery.data ?? []).filter(t => t.isActive !== false && (!t.contentType || t.contentType === 'text/html') && (!t.status || t.status === 'ACTIVE'));
+  function applyTemplate(id: string) {
+    const variables = activeTemplates.find(t => t.id === id)?.variables;
+    const read = (key: string) => {
+      const entry = Array.isArray(variables) ? variables.find(v => (v?.key ?? v?.name) === key) : null;
+      const value = entry?.value ?? entry?.default ?? entry?.defaultValue ??
+        (variables && typeof variables === 'object' ? (variables as Record<string, unknown>)[key] : undefined);
+      return typeof value === 'string' ? value : '';
+    };
+    if ((quoteTerms || quoteNotes || paymentTerms !== 'NET_30') &&
+      !window.confirm('Replace the terms, payment terms and notes with this selection?')) return;
+    setSelectedTemplateId(id);
+    setQuoteTerms(read('terms'));
+    setPaymentTerms(read('paymentTerms') || 'NET_30');
+    setQuoteNotes(read('notes'));
+  }
   const cpqPrice = useCpqPrice();
   const createQuote = useCreateQuote();
   const submitQuote = useMutation({
@@ -114,7 +132,8 @@ export default function NewQuotePage(): JSX.Element {
         },
         currency: selectedCurrency,
         validUntil: expiryDate ? new Date(expiryDate).toISOString() : undefined,
-        notes: quoteNotes || undefined,
+        terms: quoteTerms.trim(),
+        notes: quoteNotes,
         paymentTerms: paymentTerms || undefined,
         appliedPromos,
         discountRequest: pricingResult?.approvalRequired && pricingResult.discountTotal > 0
@@ -169,16 +188,18 @@ export default function NewQuotePage(): JSX.Element {
   const omissionKey = JSON.stringify([selectedDealId, currency, exceptions, dealLines]);
   const omissionsPending = stale.length > 0 || (exceptions.length > 0 && omissionReview !== omissionKey);
 
+  const [buyerSearch, setBuyerSearch] = useState('');
   const contactsForAccountQuery = useQuery<{ data: Array<{ id: string; firstName?: string; lastName?: string; email?: string }> }>({
-    queryKey: ['quote-builder-contacts', selectedDeal?.accountId],
+    queryKey: ['quote-builder-contacts', selectedDeal?.accountId, buyerSearch],
     queryFn: () =>
-      apiClients.crm.get('/contacts', { params: { accountId: selectedDeal?.accountId, limit: 50 } }),
+      apiClients.crm.get('/contacts', { params: { accountId: selectedDeal?.accountId, search: buyerSearch.trim() || undefined, limit: 50 } }),
     enabled: Boolean(selectedDeal?.accountId),
     staleTime: 30_000,
   });
 
   useEffect(() => {
     setSelectedContactId('');
+    setBuyerSearch('');
     if (selectedDeal?.currency) {
       setSelectedCurrency(selectedDeal.currency);
     }
@@ -352,9 +373,37 @@ export default function NewQuotePage(): JSX.Element {
               )}
             </FormField>
           </div>
+          {dealsQuery.isError && <p role="alert">Could not load deals. <button type="button" className="underline" onClick={() => void dealsQuery.refetch()}>Retry</button></p>}
+          {dealsQuery.isSuccess && !options.length && !selectedDealId && (
+            <p role="status" className="mt-3 text-sm">
+              {dealSearch ? 'No matching open deals. Try a different search.' : 'Choose an open deal to start a quote. '}
+              {!dealSearch && <Link href="/deals/new" className="underline">Create a deal</Link>}
+            </p>
+          )}
+          {selectedDeal && !selectedDeal.accountId && (
+            <p role="alert">Link the <Link className="underline" href={'/deals/' + selectedDeal.id}>deal</Link> to an account before choosing a buyer.</p>
+          )}
+          {selectedDeal?.accountId && (
+            <div className="mt-3 text-sm">
+              <FormField label="Search account contacts">
+                {({ id }) => <Input id={id} value={buyerSearch} onChange={e => {
+                  setSelectedContactId('');
+                  setBuyerSearch(e.target.value);
+                }} />}
+              </FormField>
+              {contactsForAccountQuery.isLoading && <p role="status">Loading buyers…</p>}
+              {contactsForAccountQuery.isError && <p role="alert">Could not load buyers. <button type="button" className="underline" onClick={() => void contactsForAccountQuery.refetch()}>Retry</button></p>}
+              {contactsForAccountQuery.isSuccess && !contactsForAccountQuery.data.data.length && (
+                <p role="status">{buyerSearch ? 'No matching buyers. Try a different search.' : (
+                  <>No buyers available. Link a <Link href="/contacts" className="underline">contact</Link> to this account, then <button type="button" className="underline" onClick={() => void contactsForAccountQuery.refetch()}>refresh buyers</button>.</>
+                )}</p>
+              )}
+              {templatesQuery.isError && <p role="alert">Could not load templates. <button type="button" className="underline" onClick={() => void templatesQuery.refetch()}>Retry</button> or continue without one.</p>}
+            </div>
+          )}
           {selectedDeal ? (
             <div className="mt-3 grid gap-3 md:grid-cols-2">
-              <FormField label="Buyer receiving this quote">
+              <FormField label="Buyer receiving this quote" required>
                 {({ id }) => (
                   <select
                     id={id}
@@ -376,11 +425,11 @@ export default function NewQuotePage(): JSX.Element {
                   <select
                     id={id}
                     value={selectedTemplateId}
-                    onChange={(e) => setSelectedTemplateId(e.target.value)}
+                    onChange={(e) => applyTemplate(e.target.value)}
                     className="h-9 rounded-md border border-outline-variant bg-surface px-3 text-sm"
                   >
                     <option value="">— No template —</option>
-                    {(templatesQuery.data?.data ?? []).map((t) => (
+                    {activeTemplates.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.name}{t.isDefault ? ' (default)' : ''}
                       </option>
@@ -433,6 +482,13 @@ export default function NewQuotePage(): JSX.Element {
             />
           </div>
           <div className="mt-3 flex flex-wrap gap-2">
+            {productsQuery.isLoading && <p role="status">Loading products…</p>}
+            {productsQuery.isError && <p role="alert">Could not load products. <button type="button" className="underline" onClick={() => void productsQuery.refetch()}>Retry</button></p>}
+            {productsQuery.isSuccess && !productsQuery.data.data.length && (
+              <p role="status">{productSearch ? 'No matching products. Try a different search.' : (
+                <>No active products. <Link href="/products" className="underline">Open the product catalog</Link></>
+              )}</p>
+            )}
             {(productsQuery.data?.data ?? []).slice(0, 12).map((p) => (
               <button
                 key={p.id}
@@ -566,6 +622,7 @@ export default function NewQuotePage(): JSX.Element {
                   onChange={(e) => setPaymentTerms(e.target.value)}
                   className="h-9 rounded-md border border-outline-variant bg-surface px-3 text-sm"
                 >
+                  {!['NET_30','NET_60','NET_0','PREPAID'].includes(paymentTerms) && <option value={paymentTerms}>{paymentTerms}</option>}
                   <option value="NET_30">NET_30</option>
                   <option value="NET_60">NET_60</option>
                   <option value="NET_0">NET_0</option>
@@ -717,11 +774,17 @@ export default function NewQuotePage(): JSX.Element {
                 )}
               </FormField>
             </div>
+            <p className="mt-3 text-sm">Payment terms · {paymentTerms}</p>
+            <FormField label="Terms and conditions" className="mt-3">
+              {({ id }) => <Textarea id={id} rows={5} maxLength={10000} value={quoteTerms}
+                onChange={e => setQuoteTerms(e.target.value)} />}
+            </FormField>
             <FormField label="Notes" className="mt-3">
               {({ id }) => (
                 <Textarea
                   id={id}
                   rows={3}
+                  maxLength={5000}
                   value={quoteNotes}
                   onChange={(e) => setQuoteNotes(e.target.value)}
                 />

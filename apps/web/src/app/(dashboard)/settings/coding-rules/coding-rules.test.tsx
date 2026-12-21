@@ -1,0 +1,46 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import Page from './page';
+
+const fixture = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), write: false }));
+vi.mock('@/lib/api-client', () => ({ apiClients: { customModules: fixture } }));
+vi.mock('@/stores/auth.store', () => ({
+  useAuthStore: (select: (state: object) => unknown) => select({
+    tenantId: 'tenant', hasPermission: (grant: string) => grant === 'settings:read' || fixture.write,
+  }),
+}));
+
+function page() {
+  render(<QueryClientProvider client={new QueryClient()}><Page /></QueryClientProvider>);
+}
+
+afterEach(() => { cleanup(); vi.resetAllMocks(); fixture.write = false; });
+
+it('previews legacy account patterns without granting write controls', async () => {
+  fixture.get.mockResolvedValue([{ id: 'rule', name: 'Legacy', pattern: 'X{SEQ:3}', prefix: 'X',
+    separator: '', sequenceScope: 'YEAR', resetPolicy: 'YEARLY', isActive: true }]);
+  fixture.post.mockResolvedValue({ previewCode: 'X001' });
+  page();
+  fireEvent.click(await screen.findByText('Preview saved rule'));
+  expect(await screen.findByText(/X001/)).toBeTruthy();
+  expect(screen.queryByText('Save changes')).toBeNull();
+  expect(fixture.post).toHaveBeenCalledWith('/coding-rules/rule/preview', { sampleInputs: {} });
+});
+
+it('creates only ACCOUNT rules without sending any tenant override', async () => {
+  fixture.get.mockResolvedValue([]);
+  fixture.write = true;
+  page();
+  const save = await screen.findByText('Create rule');
+  fireEvent.change(screen.getByLabelText('Rule name'), { target: { value: '  ' } });
+  expect(save).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Rule name'), { target: { value: 'References' } });
+  fireEvent.click(save);
+  await waitFor(() => expect(fixture.post).toHaveBeenCalledTimes(1));
+  expect(fixture.post.mock.calls[0][0]).toBe('/coding-rules');
+  expect(fixture.post.mock.calls[0][1]).toMatchObject({
+    name: 'References', entityType: 'ACCOUNT', pattern: '{PREFIX}{SEQ:6}', isManualOverrideAllowed: true,
+  });
+  expect(fixture.post.mock.calls[0][1]).not.toHaveProperty('tenantId');
+});

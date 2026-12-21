@@ -37,6 +37,7 @@ import { PrismaClient as ApprovalClient } from '../../../node_modules/.prisma/ap
 export const JWT_SECRET = 'test-secret-value-that-is-long-enough-32';
 export const INTERNAL_SERVICE_TOKEN = 'e2e-internal-service-token';
 export const TENANT_ID = 'tenant-core-loop';
+export const SETUP_ADMIN_ID = 'clh3q2x0b0002abcdefghijk3';
 export const OWNER_ID = 'clh3q2x0b0000abcdefghijk1';
 export const APPROVER_ID = 'clh3q2x0b0001abcdefghijk2';
 
@@ -85,7 +86,7 @@ export function tokenFor(app: FastifyInstance, sub: string = OWNER_ID): string {
     sub,
     tenantId: TENANT_ID,
     email: `${sub}@example.com`,
-    roles: ['ADMIN'],
+    roles: [sub === SETUP_ADMIN_ID ? 'SUPER_ADMIN' : 'ADMIN'],
     permissions: ['*'],
   });
 }

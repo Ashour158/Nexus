@@ -1,6 +1,6 @@
 /* One fixed rail on desktop. Logical edges keep the content flush in English and Arabic. */
 .crm-shell {
-  --rail: 184px;
+  --rail: 198px;
   --rail-text: #e5efeb;
   --rail-icon: #bdcfc8;
   --rail-highlight: color-mix(in srgb, var(--nav-active) 13%, transparent);
@@ -54,8 +54,8 @@
   letter-spacing: .085em;
   text-transform: uppercase;
   font-weight: 550;
-  color: #a6bdb5;
-  padding: 15px 10px 6px;
+  color: #b0c6bd;
+  padding: 13px 10px 5px;
 }
 [dir=rtl] .rail-list h2 { letter-spacing: normal; font-size: 12px; }
 .rail-link {
@@ -63,7 +63,7 @@
   justify-content: flex-start;
   gap: 10px;
   width: 100%;
-  min-height: 36px;
+  min-height: 34px;
   padding: 6px 10px;
   border-radius: 6px;
   color: var(--rail-text);
@@ -74,10 +74,24 @@
 .rail-link svg { flex-shrink: 0; stroke-width: 1.75; color: var(--rail-icon); }
 .crm-nav :is(.rail-link,.rail-toggle,.rail-profile):hover { background: #ffffff12; }
 .crm-nav .rail-link:is([aria-current=page],[data-active=true]) {
+  position: relative;
   background: var(--rail-highlight);
   color: var(--nav-active);
   font-weight: 600;
 }
+.crm-nav .rail-link:is([aria-current=page],[data-active=true])::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block: 7px;
+  inline-size: 3px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.rail-brand a { min-width: 0; }
+.rail-brand .rail-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-brand :is(.nexus-mark,.rail-toggle) { flex: none; }
+.rail-list .rail-label { min-width: 0; overflow-wrap: anywhere; }
 .rail-link:is([aria-current=page],[data-active=true]) svg { color: inherit; }
 .rail-search {
   gap: 6px;
@@ -99,7 +113,7 @@
   padding: 1px 4px;
   border-radius: 4px;
 }
-.rail-actions { padding-block: 7px; flex: none; gap: 2px; }
+.rail-actions { border-block-start: 1px solid #ffffff22; padding-block: 7px; flex: none; gap: 2px; }
 .rail-actions .rail-link { width: auto; flex: 1; padding-inline-end: 3px; }
 .rail-actions :is(.rail-notifications,.rail-quick) { color: var(--text-primary); }
 .rail-actions :is(.rail-notifications,.rail-quick) > div > button {
@@ -175,7 +189,7 @@
 .rail-modules small { color: var(--text-secondary); }
 .rail-mobile { display: none; }
 @media (min-width: 768px) and (max-width: 930px) {
-  .crm-shell { --rail: 162px; }
+  .crm-shell { --rail: 170px; }
   .crm-nav { padding-inline: 7px; }
   .rail-search kbd { display: none; }
   .rail-actions .rail-link { padding-inline-start: 6px; gap: 6px; font-size: 13px; }

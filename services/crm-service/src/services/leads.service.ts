@@ -1,3 +1,4 @@
+import { recordRevision, revisionFailure } from '../lib/record-revision.js';
 import { requireStageEvidence } from '../lib/stage-evidence.js';
 import { deriveForecastCategory, effectiveProbability } from '../lib/forecast-rollup.service.js';
 import { computeBlindIndex } from '@nexus/security';
@@ -342,13 +343,9 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       const imported = data.source === 'IMPORT';
       const assignment = imported ? null : await assignLeadToTerritory(prisma, tenantId, created);
       if (assignment) {
-        await prisma.lead.update({
-          where: { id: created.id },
-          data: {
-            ownerId: assignment.userId,
-            territoryId: assignment.territoryId,
-            assignedTo: assignment.salesRepId,
-          },
+        Object.assign(created, {
+          ownerId: assignment.userId, territoryId: assignment.territoryId,
+          assignedTo: assignment.salesRepId, updatedAt: assignment.updatedAt,
         });
         // Notify downstream (realtime + notification) that the lead now has an
         // owner. Fire-and-forget/guarded so a publish failure never breaks create.
@@ -460,9 +457,11 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       data: UpdateLeadInput,
       changedBy?: string,
       changedByName?: string,
-      roles?: string[]
+      roles?: string[],
+      ifMatch?: string
     ): Promise<Lead> {
       const existing = await loadOrThrow(tenantId, id);
+      const revision = recordRevision(existing.updatedAt, ifMatch);
       const oldValues: Record<string, unknown> = {};
       const update: Prisma.LeadUpdateInput = {};
       const scalarFields: (keyof UpdateLeadInput)[] = [
@@ -532,7 +531,9 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         mergeForValidation(existing as Record<string, unknown>, safeUpdate as Record<string, unknown>)
       );
 
-      const updated = await prisma.lead.update({ where: { id }, data: safeUpdate });
+      const updated = await prisma.lead.update({
+        where: { id, tenantId, ...revision }, data: safeUpdate,
+      }).catch(error => revisionFailure(error, ifMatch));
       if (changedBy) {
         await recordFieldChanges(prisma, tenantId, 'lead', id, oldValues, data as Record<string, unknown>, changedBy, changedByName);
       }

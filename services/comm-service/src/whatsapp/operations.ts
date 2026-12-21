@@ -6,6 +6,7 @@ import { createWhatsAppChannel } from '../channels/whatsapp.channel.js';
 import { normalizePhone, phoneCountry } from '../lib/phone.js';
 import type { CommPrisma } from '../prisma.js';
 import { canSend, day, routing, syncTemplates, windowState } from './business.js';
+import { authorizeWhatsApp } from './authorization.js';
 import { snapshotCommerceQuote } from './commerce.js';
 
 const recipient = z.object({ to: z.string().min(1).max(128) });
@@ -64,6 +65,9 @@ export function operations(app: FastifyInstance, db: CommPrisma) {
     const { quoteId } = req.params as { quoteId: string };
     const quote = await snapshotCommerceQuote(tenantId, quoteId);
     if (quote.recipientPhone !== to) return reply.code(403).send({ success: false, error: 'Recipient does not match the buyer' });
+    if (!await authorizeWhatsApp(db, business, to, sub, {
+      contactId: quote.contactId, type: templateName ? 'template' : 'interactive', templateName, templateLanguage,
+    })) return reply.code(409).send({ success: false, error: 'Buyer consent changed or unavailable' });
     const channel = createWhatsAppChannel(app.log, business);
     const row = await db.whatsAppQuoteApproval.create({ data: {
       tenantId, phoneNumberId: business.phoneNumberId, recipient: to, requestedBy: sub, provider, legalEntityId,

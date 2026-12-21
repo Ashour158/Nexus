@@ -35,7 +35,11 @@ const SendSmsSchema = z.object({
   entityId: z.string().optional(),
 });
 
-const SendSchema = z.discriminatedUnion('channel', [SendEmailSchema, SendSmsSchema]);
+const SendSchema = z.discriminatedUnion('channel', [SendEmailSchema, SendSmsSchema]).refine(
+  row => Boolean(row.entityType) === Boolean(row.entityId) &&
+    (!row.entityType || ['CONTACT', 'LEAD', 'DEAL', 'ACCOUNT'].includes(row.entityType.toUpperCase())),
+  'Specify both a supported CRM record type and ID, or neither.'
+);
 
 export async function registerOutboxRoutes(
   app: FastifyInstance,
@@ -45,12 +49,12 @@ export async function registerOutboxRoutes(
     async (r) => {
       r.post('/outbox/:id/retry', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
         const { id } = z.object({ id: z.string().min(1).max(150) }).parse(request.params);
-        const result = await outbox.retryHeld((request.user as JwtPayload).tenantId, id);
+        const result = await outbox.retryHeld((request.user as JwtPayload).tenantId, id, (request.user as JwtPayload).sub);
         return reply.code(result.count ? 202 : 409).send({ success: !!result.count });
       });
       r.post('/outbox/campaign/:id/retry', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
         const { id } = z.object({ id: z.string().regex(/^campaign-[a-f0-9]{64}$/) }).parse(request.params);
-        const result = await outbox.retryHeld((request.user as JwtPayload).tenantId, id);
+        const result = await outbox.retryHeld((request.user as JwtPayload).tenantId, id, (request.user as JwtPayload).sub);
         return reply.code(result.count ? 202 : 409).send({ success: !!result.count });
       });
 

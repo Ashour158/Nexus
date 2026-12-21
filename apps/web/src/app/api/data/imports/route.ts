@@ -69,6 +69,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: error || 'Invalid destination field.' }, { status: 400 });
     }
   }
+  let reviews: unknown;
+  const approved = formData.get('reviews');
+  if (wizard && !preview && typeof approved === 'string') {
+    try { reviews = JSON.parse(approved); } catch { return NextResponse.json({ error: 'Invalid review' }, { status: 400 }); }
+  }
   const buffer = Buffer.from(await file.arrayBuffer());
 
   if (wizard || !CRM_MODULES.has(targetModule)) {
@@ -83,7 +88,7 @@ export async function POST(req: NextRequest) {
       body: JSON.stringify({
         fileName: file.name,
         csvBase64: buffer.toString('base64'),
-        fieldMap: mapping,
+        fieldMap: mapping, reviews,
       }),
     });
     const data = await res.json().catch(() => null);

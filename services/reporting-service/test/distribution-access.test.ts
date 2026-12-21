@@ -10,9 +10,10 @@ it('rechecks recipient, field and owner visibility on a saved report across run,
   const tenantId = 'sandbox';
   const actor = { sub: 'owner', tenantId, roles: ['DELEGATE'], permissions: ['settings:read','analytics:*','deals:read:own'] };
   let revoked = false;
+  let recipientActive = true;
   const report = { id: 'r', name: 'Deal values', tenantId, ownerId: actor.sub, columns: ['id','value','name'],
     objectType: 'deals', isShared: true, filters: [], sortBy: 'name', sortDir: 'asc' };
-  const schedule = { id: 's', tenantId, report, recipients: ['active@example.org','departed@example.org'], cron: '0 0 * * *', format: 'csv' };
+  const schedule = { id: 's', isActive: true, lastRunAt: new Date(), tenantId, report, recipients: ['active@example.org','departed@example.org'], cron: '0 0 * * *', format: 'csv' };
   const crm = Fastify();
   const reporting = Fastify();
   const queued: { recipients: string[]; htmlBody: string }[] = [];
@@ -24,7 +25,7 @@ it('rechecks recipient, field and owner visibility on a saved report across run,
   const db = {
     $queryRaw: async () => [{ tenant_id: tenantId }],
     savedReport: { findFirst: async () => report }, reportAuditLog: { create: vi.fn().mockResolvedValue({}) },
-    reportSchedule: { findMany: async () => [schedule], update: async () => ({}) },
+    reportSchedule: { findMany: async () => [schedule], findFirst: async () => schedule, update: async ({data}: {data:{lastRunAt:Date}}) => Object.assign(schedule,data) },
     definitionReportSchedule: { findMany: async () => [] }, biReportSchedule: { findMany: async () => [] },
   };
   for (const api of [crm, reporting]) api.addHook('onRequest', async req => { Object.assign(req, { user: actor }); });
@@ -32,7 +33,7 @@ it('rechecks recipient, field and owner visibility on a saved report across run,
   await registerInternalReportingRoutes(crm, data as never);
   await registerSavedReportsRoutes(reporting, db as never);
   crm.post('/api/v1/internal/report-audience', async () => ({ success: true, data: [
-    { ...actor, email: 'active@example.org' },
+    { ...actor, email: recipientActive ? 'active@example.org' : null },
     { ...actor, sub: 'departed', permissions: [], email: 'departed@example.org' },
   ] }));
   crm.post('/api/v1/internal/outbox/email-broadcast', async req => {
@@ -57,7 +58,19 @@ it('rechecks recipient, field and owner visibility on a saved report across run,
     await runDueSchedules(db as never);
     expect(queued).toHaveLength(1);
     expect(queued[0]?.recipients).toEqual(['active@example.org']);
-    expect(queued[0]?.htmlBody).toContain('A,,Visible');
+    expect(queued[0]?.htmlBody).toContain('/reports/download');
+    expect(queued[0]?.htmlBody).not.toContain('Visible');
+    const url = '/api/v1/saved-reports/deliveries/s?model=saved&run=' + encodeURIComponent(schedule.lastRunAt.toISOString()) + '&format=';
+    const csvDelivery = await reporting.inject({ url:url+'csv', headers });
+    expect(csvDelivery.statusCode).toBe(200);
+    expect(csvDelivery.body).toBe(csv.body);
+    const file = await reporting.inject({ url:url+'xlsx', headers });
+    expect(file.statusCode).toBe(200);
+    const delivery = XLSX.read(file.rawPayload, { type:'buffer' });
+    expect(XLSX.utils.sheet_to_json(delivery.Sheets.Report!, { header: 1 })).toEqual([report.columns,['A','','Visible']]);
+    recipientActive = false;
+    expect((await reporting.inject({ url:url+'xlsx', headers })).statusCode).toBe(403);
+    expect((await reporting.inject({ url:url+'csv', headers })).statusCode).toBe(403);
     expect(queued[0]?.htmlBody).not.toMatch(/Denied|145/);
   } finally {
     await crm.close();

@@ -1,10 +1,10 @@
 import { queueQuoteDelivery } from '../services/quote-delivery.js';
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { ActivityCreatedEvent, DealWonEvent, QuoteSentEvent } from '@nexus/shared-types';
-import { fetchContactEmail, fetchDealPrimaryContactEmail } from '../lib/crm-client.js';
+import { fetchContactEmail, fetchDealPrimaryContact } from '../lib/crm-client.js';
 import { fetchUserEmail } from '../lib/auth-client.js';
 import { buildIcs } from '../lib/ics.js';
-import type { createOutboxService } from '../services/outbox.service.js';
+import { outreachAllowed, type createOutboxService } from '../services/outbox.service.js';
 import type { createTemplatesService } from '../services/templates.service.js';
 import type { EmailChannel } from '../channels/smtp.channel.js';
 import type { CommPrisma } from '../prisma.js';
@@ -77,15 +77,10 @@ export async function startTriggerConsumer(deps: TriggerConsumerDeps): Promise<N
     const payload = event.payload as ActivityCreatedEvent['payload'];
     if (payload.type !== 'MEETING') return;
     const { tenantId } = event;
-    let email: string | undefined;
-    if (payload.dealId) {
-      email = await fetchDealPrimaryContactEmail(tenantId, payload.dealId);
-    }
-    if (!email && payload.contactId) {
-      const c = await fetchContactEmail(tenantId, payload.contactId);
-      email = c?.email ?? undefined;
-    }
-    if (!email) return;
+    const recipient = payload.contactId ? await fetchContactEmail(tenantId, payload.contactId)
+      : payload.dealId ? await fetchDealPrimaryContact(tenantId, payload.dealId) : null;
+    if (!recipient?.email || !recipient.id) return;
+    const email = recipient.email;
 
     const startsAt = payload.dueDate ? new Date(payload.dueDate) : null;
     const subject = 'Meeting invitation';
@@ -114,7 +109,7 @@ export async function startTriggerConsumer(deps: TriggerConsumerDeps): Promise<N
 
     // With an ICS we must send directly (the outbox has no attachment column);
     // otherwise use the normal queued path.
-    if (ics && deps.smtp) {
+    if (ics && deps.smtp && await outreachAllowed(tenantId, 'CONTACT', recipient.id, 'EMAIL', email).catch(() => false)) {
       try {
         await deps.smtp.send({
           to: email,
@@ -134,8 +129,8 @@ export async function startTriggerConsumer(deps: TriggerConsumerDeps): Promise<N
       to: email,
       subject,
       htmlBody: html,
-      entityType: 'DEAL',
-      entityId: payload.dealId ?? undefined,
+      entityType: 'CONTACT',
+      entityId: recipient.id,
     });
     await deps.outbox.processQueue(tenantId);
   }));

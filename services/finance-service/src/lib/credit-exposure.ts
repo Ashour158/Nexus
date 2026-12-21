@@ -37,7 +37,7 @@ export function evaluateCreditExposure(
   }
 
   const billed = new Map<string, Decimal>();
-  let open = amount(0), overdue = amount(0);
+  let open = amount(0), overdue = amount(0), pendingCheques = amount(0);
   let maxOverdueDaysObserved = profile.oldestOpenInvoiceDate && amount(profile.overdueAmount).gt(0)
     ? Math.max(0, day(now) - day(profile.oldestOpenInvoiceDate)) : 0;
   for (const row of invoices) {
@@ -46,8 +46,12 @@ export function evaluateCreditExposure(
       billed.set(row.orderId, amount(billed.get(row.orderId)).plus(normalize(amount(row.total), row.currency)));
     }
     if (row.status === 'PAID' || row.status === 'UNCOLLECTIBLE') continue;
-    const remaining = positive(amount(row.total).minus(amount(row.withholdingAmount))
-      .minus(amount(row.paidAmount)).minus(amount(row.creditedAmount)).minus(amount(row.pendingChequeAmount)));
+    // Deposits suspend collection, but only cleared cash releases the buyer's credit.
+    const unpaid = positive(amount(row.total).minus(amount(row.withholdingAmount))
+      .minus(amount(row.paidAmount)).minus(amount(row.creditedAmount)));
+    const deposited = Money.min(unpaid, positive(amount(row.pendingChequeAmount)));
+    pendingCheques = pendingCheques.plus(normalize(deposited, row.currency));
+    const remaining = unpaid.minus(deposited);
     if (remaining.isZero()) continue;
     const due = normalize(remaining, row.currency);
     open = open.plus(due);
@@ -69,13 +73,15 @@ export function evaluateCreditExposure(
     pending = pending.plus(positive(unbilled.minus(replaced)));
   }
   const requested = normalize(amount(current.amount), current.currency);
-  const exposure = openAR.plus(pending).plus(requested);
+  const exposure = Money.max(openAR, open.plus(pendingCheques)).plus(pending).plus(requested);
+  const availableCredit = profile.creditLimit == null ? null : positive(amount(profile.creditLimit).minus(exposure)).toString();
   const breachReasons: string[] = [];
   if (profile.creditLimit != null && exposure.gt(amount(profile.creditLimit))) breachReasons.push('CREDIT_LIMIT');
   if (profile.maxOverdueDays != null && maxOverdueDaysObserved > profile.maxOverdueDays) breachReasons.push('AR_AGING');
   return {
     currency, lockedRates, projectedExposure: exposure.toString(), requestedAmount: requested.toString(),
     creditLimit: profile.creditLimit?.toString() ?? null, openArBalance: openAR.toString(),
+    availableCredit, pendingChequeBalance: pendingCheques.toString(),
     pendingOrdersBalance: pending.toString(), overdueAmount: overdueAR.toString(),
     maxOverdueDaysObserved, maxOverdueDays: profile.maxOverdueDays, breachReasons,
   };

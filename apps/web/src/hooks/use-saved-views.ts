@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuthStore } from '@/stores/auth.store';
 import { api } from '@/lib/api-client';
 
 /**
@@ -46,19 +47,13 @@ export const savedViewKeys = {
     [...savedViewKeys.all, entityType] as const,
 };
 
-/** Saved views for an entity type. Returns [] on 404 / error. */
 export function useSavedViews(entityType: SavedViewEntityType) {
+  const tenantId = useAuthStore(state => state.tenantId);
+  const userId = useAuthStore(state => state.userId);
   return useQuery<SavedView[]>({
-    queryKey: savedViewKeys.list(entityType),
-    queryFn: async () => {
-      try {
-        return await api.get<SavedView[]>('/saved-views', {
-          params: { entityType },
-        });
-      } catch {
-        return [];
-      }
-    },
+    queryKey: [...savedViewKeys.list(entityType), tenantId, userId],
+    enabled: Boolean(tenantId && userId),
+    queryFn: () => api.get<SavedView[]>('/saved-views', { params: { entityType } }),
     staleTime: 30_000,
   });
 }

@@ -74,7 +74,7 @@ export async function registerContactsRoutes(
       contact: {
         create: (tenantId, data) => contacts.createContact(tenantId, data as never),
         get: (tenantId, id) => contacts.getContactById(tenantId, id) as Promise<Record<string, unknown>>,
-        update: (tenantId, id, updates, userId, userName, roles) => contacts.updateContact(tenantId, id, updates as never, userId, userName, roles),
+        update: (tenantId, id, updates, userId, userName, roles, ifMatch) => contacts.updateContact(tenantId, id, updates as never, userId, userName, roles, ifMatch),
         archive: (tenantId, id, deletedBy, deletedByName) => contacts.deleteContact(tenantId, id, deletedBy, deletedByName),
         restore: (tenantId, id) => contacts.restoreContact(tenantId, id),
       },
@@ -515,6 +515,7 @@ export async function registerContactsRoutes(
             return reply.code(202).send({ success: true, pendingChangeId: review.pendingChangeId, requiresReview: true });
           }
           const contact = await customerRecords.update(engineContextFromJwt(request.id, jwt), {
+            ifMatch: request.headers['if-match'],
             entityType: 'contact',
             id,
             data: parsed.data as Record<string, unknown>,
@@ -532,6 +533,10 @@ export async function registerContactsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          for (const recordId of [parsed.data.primaryId, parsed.data.secondaryId]) {
+            const guard = await guardRecordWrite(prisma, jwt, 'contact', recordId, request.headers.authorization);
+            if (!guard.ok) return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
           const contact = await contacts.mergeContacts(
             jwt.tenantId,
             parsed.data.primaryId,

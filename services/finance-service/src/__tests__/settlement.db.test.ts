@@ -6,6 +6,7 @@ import type { FinancePrisma } from '../prisma.js';
 import { createInvoicesService } from '../services/invoices.service.js';
 import { createSettlementService } from '../services/settlement.service.js';
 import { createWithholdingService } from '../services/withholding.service.js';
+import { evaluateCreditExposure } from '../lib/credit-exposure.js';
 import { dispatchCreditHold } from '../use-cases/credit-approval.js';
 
 vi.mock('../use-cases/credit-approval.js', () => ({ dispatchCreditHold: vi.fn().mockResolvedValue('approval') }));
@@ -33,10 +34,17 @@ describe.skipIf(!url)('Settlement on isolated PostgreSQL', () => {
           lineItems: [{ description: 'Annual service', quantity: 2, unitPrice: 500, taxPercent: 14, discountPercent: 10 }],
         }, sales);
         const invoiceId = draft.id;
+        const reconcile = async (openArBalance: string, pendingChequeBalance: string, availableCredit: string) => {
+          const rows = await prisma.invoice.findMany({ where: { tenantId, accountId: 'buyer' } });
+          const snapshot = evaluateCreditExposure({ creditLimit: '1000', currency: 'EGP', maxOverdueDays: null },
+            { amount: '0', currency: 'EGP' }, rows, [], [], new Date());
+          expect(snapshot).toMatchObject({ openArBalance, pendingChequeBalance, availableCredit });
+        };
         expect(draft.withholdingRuleId).toBe(rule.id);
         expect(draft.total.toFixed(2)).toBe('1026.00');
         expect(draft.withholdingAmount.toFixed(2)).toBe('27.00');
         await ar.sendInvoice(tenantId, invoiceId, sales);
+        await reconcile('999', '0', '1');
         const submitter = { tenantId, actorId: sales, invoiceId };
         const reviewer = { ...submitter, actorId: finance };
         const proof = { amount: '300.00', currency: 'EGP', reference: 'bank-1',
@@ -53,6 +61,7 @@ describe.skipIf(!url)('Settlement on isolated PostgreSQL', () => {
           service.reviewProof(reviewer, pending.id, 'VERIFY')]);
         expect(results[0].paymentId).toBe(results[1].paymentId);
         expect(await ar.listPayments(tenantId, invoiceId)).toHaveLength(1);
+        await reconcile('699', '0', '301');
         const data = { amount: '699', currency: 'EGP', chequeNumber: '0001', bankName: 'QA Bank',
           drawerName: 'QA', issueDate: '2025-01-01', maturityDate: '2025-02-01' };
         const cheque = await service.receiveCheque(reviewer, data);
@@ -61,6 +70,7 @@ describe.skipIf(!url)('Settlement on isolated PostgreSQL', () => {
         expect(await service.detail(reviewer)).toMatchObject({ outstandingAmount: '0.00', pendingChequeAmount: '699.00' });
         expect((await ar.listInvoices(tenantId, {}, { page: 1, limit: 1, sortDir: 'desc' })).balances)
           .toEqual([{ currency: 'EGP', collected: '300.00', outstanding: '0.00' }]);
+        await reconcile('0', '699', '301');
         await expect(ar.markPaid(tenantId, invoiceId)).rejects.toThrow(/deposited/);
         await service.transition(reviewer, cheque.id, 'BOUNCED', 'Insufficient funds');
         await service.transition(reviewer, cheque.id, 'BOUNCED', 'Insufficient funds');
@@ -68,10 +78,12 @@ describe.skipIf(!url)('Settlement on isolated PostgreSQL', () => {
         expect(await prisma.creditHoldRecord.count({ where: { tenantId, reason: 'PDC_BOUNCED' } })).toBe(1);
         expect(dispatchCreditHold).toHaveBeenCalledTimes(1);
         expect(await prisma.outboxMessage.count({ where: { tenantId, correlationId: 'pdc.bounced:' + cheque.id } })).toBe(1);
+        await reconcile('699', '0', '301');
         const replacement = await service.receiveCheque(reviewer, { ...data, chequeNumber: '0002' });
         await service.transition(reviewer, replacement.id, 'DEPOSITED');
         await service.transition(reviewer, replacement.id, 'CLEARED');
         await service.transition(reviewer, replacement.id, 'CLEARED');
+        await reconcile('0', '0', '1000');
         const paid = await ar.getInvoiceById(tenantId, invoiceId);
         expect(paid?.status).toBe('PAID');
         expect(paid?.paidAmount?.toFixed(2)).toBe('999.00');

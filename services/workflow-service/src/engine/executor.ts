@@ -66,7 +66,7 @@ export class WorkflowExecutor {
   async run(executionId: string): Promise<void> {
     const execution = await this.prisma.workflowExecution.findUnique({
       where: { id: executionId },
-      include: { workflow: true },
+      include: { workflow: true, steps: { where: { status: 'COMPLETED' }, select: { nodeId: true } } },
     });
     if (!execution) return;
 
@@ -89,7 +89,9 @@ export class WorkflowExecutor {
       sla: createSlaService(this.prisma, this.producer),
     };
 
-    const visitedCount = new Map<string, number>();
+    // A WAIT or approval releases the worker. Resume must still respect
+    // completed nodes, even on a different process after a restart.
+    const visitedCount = new Map<string, number>((execution.steps ?? []).map(step => [step.nodeId, 1]));
     let runningStepId: string | undefined;
 
     await this.log(
@@ -246,11 +248,12 @@ export class WorkflowExecutor {
     });
     if (!execution || execution.status !== 'PAUSED') return;
     if (!execution.resumeAt || execution.resumeAt.getTime() > Date.now()) return;
-    await this.prisma.workflowExecution.update({
-      where: { id: executionId },
+    const claimed = await this.prisma.workflowExecution.updateMany({
+      where: { id: executionId, tenantId: execution.tenantId, status: 'PAUSED', resumeAt: execution.resumeAt,
+        currentNodeId: execution.currentNodeId },
       data: { status: 'RUNNING', resumeAt: null },
     });
-    await this.run(executionId);
+    if (claimed.count === 1) await this.run(executionId);
   }
 
   /**

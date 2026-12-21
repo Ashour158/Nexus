@@ -14,6 +14,7 @@ type Report = {
   period: string; source: string; coverage: string; asOf: string | null; fxAsOf: string | null; readAt: string;
   frozenAt: string | null; excludedFx: number; baseCurrency: string | null;
   degradedReasons: string[]; forecast: Row[]; unassigned: { repId: string; openPipeline: number | null; weighted: number | null }[];
+  attainmentBasis?: { reason:string | null; excludedFx:number; coverage:string };
   population: { owners: number; eligible: number; excluded: number };
   bands: { onTrack: number; atRisk: number; behind: number }; attainment: number | null;
   coaching: { rep: string; deviation: string }[]; pipelineRisk: { rep: string; detail: string }[];
@@ -75,7 +76,8 @@ function ManagerReport({ report }: { report: Report }) {
       ].map(([title, value]) => <article key={title} className="rounded-xl border border-outline-variant bg-surface p-4">
         <h2 className="text-sm font-medium">{title}</h2>
         <p className="my-2 text-2xl font-semibold tabular-nums">{population.eligible ? value : 'Unavailable'}</p>
-        <p className="text-xs text-on-surface-variant">{report.source} · {period} · {population.eligible}/{population.owners} owners · {date(report.asOf)} · {report.excludedFx} FX exclusions</p>
+        <p className="text-xs text-on-surface-variant">{report.source} · {period} · {population.eligible}/{population.owners} owners · {date(report.asOf)} · {report.attainmentBasis?.excludedFx ?? report.excludedFx} FX exclusions</p>
+        {report.attainmentBasis?.reason && <p className="mt-1 text-xs">{report.attainmentBasis.coverage} · {report.attainmentBasis.reason}</p>}
       </article>)}
     </section>
     <section className="overflow-x-auto rounded-xl border border-outline-variant bg-surface p-4">

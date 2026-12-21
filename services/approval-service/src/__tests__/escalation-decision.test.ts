@@ -89,7 +89,7 @@ describe('approval escalation recovery (no dead-end trap)', () => {
     expect(res).toBeTruthy();
     expect(prisma.approvalStep.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'step_2' },
+        where: expect.objectContaining({ id: 'step_2', requestId: 'req_1', status: 'PENDING', approverId: 'vp_1' }),
         data: expect.objectContaining({ status: 'APPROVED' }),
       })
     );

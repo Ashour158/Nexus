@@ -200,3 +200,22 @@ model CrmImportIdentity {
   @@unique([id, tenantId])
   @@index([tenantId, sourceJobId])
 }
+
+// Only modified cells are retained. Never expose undo values in job responses.
+model CrmImportChange {
+  id         String   @id @default(cuid())
+  tenantId   String
+  jobId      String
+  module     String
+  recordId   String
+  row        Int
+  actorId    String
+  before     Json
+  revision   String?
+  state      String   @default("PENDING")
+  createdAt  DateTime @default(now())
+  reversedAt DateTime?
+
+  @@unique([tenantId, jobId, recordId])
+  @@unique([id, tenantId])
+}

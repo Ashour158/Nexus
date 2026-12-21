@@ -33,6 +33,8 @@ it.skipIf(!url)('claims one midmonth renewal and settles a signed callback once'
     await db.invoice.update({ where: { id: invoice.id }, data: { stripeInvoiceId } });
     const secret = randomUUID();
     vi.stubEnv('NEXUS_EXTERNAL_PROVIDERS_ENABLED', 'true');
+    vi.stubEnv('NEXUS_STRIPE_ENABLED', 'true');
+    vi.stubEnv('NEXUS_STRIPE_EVIDENCE_REF', 'local-fixture');
     vi.stubEnv('STRIPE_WEBHOOK_SECRET', secret);
     vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_local');
     await registerWebhooksRoutes(app, db, {} as never, db);

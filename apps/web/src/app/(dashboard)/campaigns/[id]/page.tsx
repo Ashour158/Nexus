@@ -396,6 +396,10 @@ function MetricsTab({ campaignId }: { campaignId: string }) {
           <div>{Object.entries(metrics.attribution.revenue).map(([currency, total]) => currency + ' ' + total).join(' · ')}</div>
           {metrics.attribution.unpriced > 0 && <div>{metrics.attribution.unpriced} wins lack confirmed amounts</div>}
         </div>}
+        {metrics.audience && <p className="col-span-full text-sm">
+          {metrics.audience.added} added · {metrics.audience.removed} removed · {metrics.total} current members
+          {metrics.audience.frozen && <> · Audience frozen · {metrics.audience.excluded} excluded at launch</>}
+        </p>}
         {metrics.delivery && <p className="col-span-full text-sm text-on-surface-variant" role="status">
           {metrics.delivery.requested} requested · {metrics.delivery.accepted} accepted · {metrics.delivery.suppressed} suppressed · {metrics.delivery.failed} failed · {metrics.delivery.bounced} bounced
         </p>}

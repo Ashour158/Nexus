@@ -11,10 +11,11 @@ import { notify } from '@/lib/toast';
 
 type Person = {
   id: string; email?: string | null; city?: string; country?: string; ownerId?: string; tags?: string[];
+  customFields?: { language?: unknown; preferredLanguage?: unknown }; status?: string;
   doNotContact?: boolean; doNotEmail?: boolean; gdprConsent?: boolean; isActive?: boolean; convertedAt?: string;
 };
-type Segment = { ownerId: string; location: string; product: string; consent: boolean; entityType: MemberEntity };
-const initial: Segment = { ownerId: '', location: '', product: '', consent: true, entityType: 'CONTACT' };
+type Segment = { language?: string; ownerId: string; location: string; product: string; consent: boolean; entityType: MemberEntity };
+const initial: Segment = { language: '', ownerId: '', location: '', product: '', consent: true, entityType: 'CONTACT' };
 const field = 'mt-1 w-full rounded-lg border border-outline-variant bg-surface px-3 py-2 text-sm';
 const normalized = (value?: string | null) => value?.trim().toLowerCase() || '';
 
@@ -28,20 +29,24 @@ export function selectAudience(people: Person[], segment: Segment, existing: Cam
     const email = normalized(person.email);
     counts.set(email, (counts.get(email) || 0) + 1);
   }
-  let excluded = 0;
+  const reasons = { invalid: 0, ambiguous: 0, inactive: 0, consent: 0, existing: 0, missing: 0, suppressed: 0 };
   for (const person of people) {
     const email = normalized(person.email);
-    if ((requested.size && !requested.has(email)) || (segment.ownerId && segment.ownerId !== person.ownerId)
+    const language = person.customFields?.preferredLanguage ?? person.customFields?.language;
+    if ((segment.language && normalized(typeof language === 'string' ? language : '') !== normalized(segment.language))
+      || (requested.size && !requested.has(email)) || (segment.ownerId && segment.ownerId !== person.ownerId)
       || (segment.location && ![normalized(person.city), normalized(person.country)].includes(normalized(segment.location)))
       || (segment.product && !person.tags?.map(normalized).includes(normalized(segment.product)))) continue;
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || counts.get(email) !== 1 || identities.has(person.id)
-      || person.doNotEmail || person.doNotContact || person.convertedAt || person.isActive === false ||
-      (segment.consent && person.gdprConsent !== true) || seen.has(email)) { excluded++; continue; }
+    if (email.length > 254 || !/^[^@\s.]+(?:\.[^@\s.]+)*@[^@\s.]+(?:\.[^@\s.]+)+$/.test(email)) { reasons.invalid++; continue; }
+    if (counts.get(email) !== 1) { reasons.ambiguous++; continue; }
+    if (person.convertedAt || person.status === 'CONVERTED' || person.isActive === false) { reasons.inactive++; continue; }
+    if (person.doNotEmail || person.doNotContact || (segment.consent && person.gdprConsent !== true)) { reasons.consent++; continue; }
+    if (seen.has(email) || identities.has(person.id)) { reasons.existing++; continue; }
     members.push({ entityType: segment.entityType, entityId: person.id, email });
     seen.add(email);
   }
-  excluded += [...requested].filter(email => !counts.has(email)).length;
-  return { members, excluded };
+  reasons.missing = [...requested].filter(email => !counts.has(email)).length;
+  return { members, reasons, excluded: Object.values(reasons).reduce((n, v) => n + v, 0) };
 }
 
 export function AudienceBuilder({ campaignId, existing }: { campaignId: string; existing: CampaignMember[] }) {
@@ -83,7 +88,8 @@ export function AudienceBuilder({ campaignId, existing }: { campaignId: string; 
         excluded.forEach(email => blocked.add(email));
       }
       const members = selection.members.filter(m => !blocked.has(m.email));
-      setPreview({ members, excluded: selection.excluded + selection.members.length - members.length });
+      const suppressed = selection.members.length - members.length;
+      setPreview({ members, reasons: { ...selection.reasons, suppressed }, excluded: selection.excluded + suppressed });
     } catch { notify.error('Unable to verify this audience. Retry the preview.'); }
     finally { setLoading(false); }
   }
@@ -112,6 +118,10 @@ export function AudienceBuilder({ campaignId, existing }: { campaignId: string; 
         <div className="mt-3 space-y-3">
           <RecordPicker field="ownerId" value={segment.ownerId} onChange={ownerId => edit({ ownerId })} />
           <label className="block">City or country<input className={field} value={segment.location} onChange={e => edit({ location: e.target.value })} /></label>
+          <label className="block">Preferred language
+            <input className={field} value={segment.language ?? ''} placeholder="Exact CRM language code, for example ar"
+              onChange={e => edit({ language: e.target.value })} />
+          </label>
           <label className="block">Product tag<input className={field} value={segment.product} onChange={e => edit({ product: e.target.value })} /></label>
           <div className="flex gap-3">
             <button type="button" className="text-primary" onClick={() => {
@@ -129,7 +139,13 @@ export function AudienceBuilder({ campaignId, existing }: { campaignId: string; 
       {loading && <p role="status">Checking CRM records and exclusions…</p>}
       {preview && <div className="space-y-2 border-t border-outline-variant pt-3" aria-live="polite">
         <p>{preview.members.length} to add · {preview.excluded} excluded</p>
-        <p className="text-xs">Excludes opted-out, bounced, duplicate, missing and existing recipients. Delivery checks consent again.</p>
+        <ul className="grid grid-cols-2 gap-1 text-xs">
+          {Object.entries(preview.reasons).map(([reason, n]) => <li key={reason}>{n} {({
+            invalid: 'invalid addresses', ambiguous: 'ambiguous addresses', inactive: 'inactive or converted',
+            consent: 'consent exclusions', existing: 'already members', missing: 'addresses not found', suppressed: 'unsubscribed or bounced',
+          } as Record<string, string>)[reason]}</li>)}
+        </ul>
+        <p className="text-xs">Delivery checks consent again. Launch freezes the recipient list.</p>
         {preview.members.slice(0, 4).map(m => <p className="break-all" key={m.entityId}>{m.email}</p>)}
         {preview.members.length > 5000 ? <p>Narrow the segment to 5,000 or fewer recipients.</p> :
           <Button disabled={!preview.members.length} onClick={() => add.mutate(

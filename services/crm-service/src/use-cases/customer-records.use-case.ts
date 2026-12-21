@@ -7,7 +7,7 @@ export type CustomerEntityType = 'contact' | 'account';
 type CustomerModuleService = {
   create: (tenantId: string, data: Record<string, unknown>, userId?: string, userName?: string) => Promise<unknown>;
   get: (tenantId: string, id: string) => Promise<Record<string, unknown>>;
-  update: (tenantId: string, id: string, updates: Record<string, unknown>, userId?: string, userName?: string, roles?: string[]) => Promise<unknown>;
+  update: (tenantId: string, id: string, updates: Record<string, unknown>, userId?: string, userName?: string, roles?: string[], ifMatch?: string) => Promise<unknown>;
   archive: (tenantId: string, id: string, deletedBy?: string, deletedByName?: string) => Promise<unknown>;
   restore: (tenantId: string, id: string) => Promise<unknown>;
 };
@@ -104,7 +104,7 @@ export function createCustomerRecordsUseCase(deps: CustomerRecordsUseCaseDeps) {
     return deps.services[input.entityType].create(actor(ctx).tenantId, input.data, actor(ctx).userId, actor(ctx).email);
   }
 
-  async function update(ctx: EngineContext, input: { entityType: CustomerEntityType; id: string; data: Record<string, unknown> }): Promise<unknown> {
+  async function update(ctx: EngineContext, input: { ifMatch?: string; entityType: CustomerEntityType; id: string; data: Record<string, unknown> }): Promise<unknown> {
     if (input.entityType === 'account' && !canSetCredit(ctx)) {
       if (input.data.creditLimit !== undefined) refuseCreditEdit();
       if (input.data.currency !== undefined) {
@@ -115,7 +115,7 @@ export function createCustomerRecordsUseCase(deps: CustomerRecordsUseCaseDeps) {
         if (current?.creditLimit != null && input.data.currency !== current.currency) refuseCreditEdit();
       }
     }
-    return deps.services[input.entityType].update(actor(ctx).tenantId, input.id, input.data, actor(ctx).userId, actor(ctx).email, actor(ctx).roles ?? []);
+    return deps.services[input.entityType].update(actor(ctx).tenantId, input.id, input.data, actor(ctx).userId, actor(ctx).email, actor(ctx).roles ?? [], ...(input.ifMatch === undefined ? [] : [input.ifMatch] as [string]));
   }
 
   async function get(ctx: EngineContext, input: { entityType: CustomerEntityType; id: string }): Promise<Record<string, unknown>> {

@@ -1,3 +1,4 @@
+import { precision } from '../lib/settlement-engine.js';
 import { Decimal } from 'decimal.js';
 import type {
   CpqLineItem,
@@ -5,7 +6,7 @@ import type {
   CpqPricingResult,
 } from '@nexus/shared-types';
 import { NotFoundError } from '@nexus/service-utils';
-import { roundMoney } from '../lib/money.js';
+import { roundMoney as round } from '../lib/money.js';
 import {
   createFlatRateTaxProvider,
   type TaxMode,
@@ -289,6 +290,7 @@ export class CpqPricingEngine {
    *                         for the given tenant.
    */
   async calculate(req: CpqPricingRequestEx): Promise<CpqPricingResultEx> {
+    const roundMoney = (input: Decimal | number) => round(input, req.currency);
     // ── Load products + tiers in one query ─────────────────────────────────
     const productIds = req.items.map((i) => i.productId);
     const rawProducts = await this.prisma.product.findMany({
@@ -460,7 +462,7 @@ export class CpqPricingEngine {
       const floorPrice = this.getFloorPrice(product, accountCtx.tier);
       if (floorPrice && workingPrice.lt(floorPrice)) {
         floorWarnings.push(
-          `${product.name}: price floored at ${req.currency} ${floorPrice.toFixed(2)}`
+          `${product.name}: price floored at ${req.currency} ${floorPrice.toFixed(precision(req.currency))}`
         );
         workingPrice = floorPrice;
         discountPercent = listPrice
@@ -488,7 +490,7 @@ export class CpqPricingEngine {
             `Non-standard price override on ${product.name}`
           );
           appliedRules.push(
-            `Manual override on ${product.name}: ${req.currency} ${overridePrice.toFixed(2)}`
+            `Manual override on ${product.name}: ${req.currency} ${overridePrice.toFixed(precision(req.currency))}`
           );
         }
       }
@@ -515,7 +517,7 @@ export class CpqPricingEngine {
       // override already carried this line below the floor under approval).
       if (floorPrice && !manualOverrideApplied && workingPrice.lt(floorPrice)) {
         floorWarnings.push(
-          `${product.name}: price re-floored at ${req.currency} ${floorPrice.toFixed(2)} after payment-term discount`
+          `${product.name}: price re-floored at ${req.currency} ${floorPrice.toFixed(precision(req.currency))} after payment-term discount`
         );
         workingPrice = floorPrice;
         discountPercent = listPrice
@@ -524,6 +526,7 @@ export class CpqPricingEngine {
           .times(100);
       }
 
+      if (precision(req.currency) !== 2) workingPrice = roundMoney(workingPrice);
       const discountAmount = listPrice.minus(workingPrice);
       const total = workingPrice.times(qty);
 

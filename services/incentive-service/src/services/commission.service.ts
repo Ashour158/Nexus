@@ -105,6 +105,39 @@ const REVIEW = 'Payroll review required. The new award differs from the paid pla
 export const STATEMENT_LIMIT = 5000;
 type Tx = Prisma.TransactionClient;
 
+// A reconciliation extract never authorizes payment. Changes to paid awards
+// stay separate from new approvals, including when a new award switches currency.
+export function payrollReview(rows: Statement[]) {
+  const groups = new Map<string, { paid: Decimal; approved: Decimal; adjustment: Decimal }>();
+  const statements = rows.map(row => {
+    const totals = groups.get(row.currency) ?? { paid: new Decimal(0), approved: new Decimal(0), adjustment: new Decimal(0) };
+    const amount = new Decimal(row.commissionAmount.toString());
+    const adjustment = new Decimal(row.adjustmentDue.toString());
+    if (row.status === 'PAID') {
+      totals.paid = totals.paid.plus(amount);
+      totals.adjustment = totals.adjustment.plus(adjustment);
+    } else if (row.status === 'APPROVED' && !row.holdReason && adjustment.isZero()) {
+      totals.approved = totals.approved.plus(amount);
+    }
+    groups.set(row.currency, totals);
+    const evidence = row.evidence as Prisma.JsonObject | null;
+    const proposed = evidence?.proposedAward as Prisma.JsonObject | undefined;
+    return {
+      statementId: row.id, dealId: row.dealId, ownerId: row.ownerId, updatedAt: row.updatedAt,
+      status: row.status, approvedBy: row.approvedBy, paidAt: row.paidAt, periodMonth: row.periodMonth,
+      currency: row.currency, amount: amount.toFixed(2), adjustmentDue: adjustment.toFixed(2),
+      holdReason: row.holdReason, dealVersion: statementVersion(row),
+      proposedCurrency: proposed?.currency ?? null, proposedAmount: proposed?.commissionAmount ?? null,
+      proposedPeriod: proposed?.periodMonth ?? null, basis: row.basis,
+      verifiedCash: (evidence?.settled as Prisma.JsonObject | undefined)?.[row.currency] ?? null,
+      quoteId: evidence?.quoteId ?? null,
+    };
+  });
+  return { purpose: 'RECONCILIATION_ONLY', statements, totals: [...groups].sort(([a], [b]) => a.localeCompare(b))
+    .map(([currency, row]) => ({ currency, paid: row.paid.toFixed(2), approved: row.approved.toFixed(2),
+      adjustmentDue: row.adjustment.toFixed(2) })) };
+}
+
 // One decision per tenant/deal, including closures without an eligible plan
 // and reversals arriving before the first award. The lock covers first insert.
 async function claimOutcome(tx: Tx, tenantId: string, dealId: string, version: number | undefined, won: boolean) {
@@ -460,6 +493,12 @@ export function createCommissionService(prisma: IncentivePrisma) {
       const existing = await this.refreshStatement(tenantId, id);
       if (!existing) return null;
       if (existing.holdReason) throw new Error(existing.holdReason);
+      if (existing.adjustmentDue && !new Decimal(existing.adjustmentDue.toString()).isZero()) {
+        throw new Error('Reconcile outstanding payroll adjustments before payment');
+      }
+      if (['KWD', 'BHD', 'OMR', 'JPY', 'KRW'].includes(existing.currency)) {
+        throw new Error('This currency is not enabled for payroll settlement');
+      }
       if (existing.status !== 'APPROVED') {
         throw new Error(`Cannot pay a statement in status ${existing.status}; approve it first`);
       }

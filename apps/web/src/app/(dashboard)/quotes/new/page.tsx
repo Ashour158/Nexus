@@ -4,14 +4,15 @@ import { useEffect, useRef, useState, type JSX } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
-import { CurrencySelect } from '@/components/ui/currency-select';
+import { SUPPORTED_CURRENCIES } from '@/lib/currency';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { apiClients } from '@/lib/api-client';
 import { formatCurrency, parseDecimal } from '@/lib/format';
 import { LiveMarginPreviewCard } from '@/components/finance/LiveMarginPreviewCard';
-import { dealLineExceptions, dealQuoteLines, pricingItems, type QuoteDraftLine } from '@/components/finance/deal-quote-lines';
+import { currencyDigits } from '@/lib/currency';
+import { staleDealLines, dealLineExceptions, dealQuoteLines, pricingItems, type QuoteDraftLine } from '@/components/finance/deal-quote-lines';
 import { useDealProducts } from '@/hooks/use-deal-products';
 import { useProducts } from '@/hooks/use-products';
 import { useCpqPrice, useCreateQuote } from '@/hooks/use-quotes';
@@ -147,7 +148,9 @@ export default function NewQuotePage(): JSX.Element {
   const seed = useRef<string | null>(null);
   const [omissionReview, setOmissionReview] = useState('');
   const [acceptedPrice, setAcceptedPrice] = useState('');
-  const supported = ['USD', 'EUR', 'GBP', 'EGP', 'AED', 'SAR', 'QAR'].includes(selectedCurrency);
+  const supported = ['USD', 'EUR', 'GBP', 'EGP', 'AED', 'SAR', 'QAR'].includes(selectedCurrency)
+    || (currencyDigits(selectedCurrency) !== 2 && (process.env.NEXT_PUBLIC_NEXUS_FINANCE_LEDGER_CURRENCIES ?? '')
+      .split(',').map(code => code.trim()).includes(selectedCurrency));
   const products = useDealProducts(selectedDealId);
   useEffect(() => {
     if (!products.data || !selectedDeal || selectedDeal.id !== selectedDealId) return;
@@ -161,9 +164,10 @@ export default function NewQuotePage(): JSX.Element {
   const dealLines = (products.data ?? []).map(line => ({
     ...line, currency: line.currency || selectedDeal?.currency || '',
   }));
+  const stale = staleDealLines(dealLines, currency, lineItems);
   const exceptions = dealLineExceptions(dealLines, currency, lineItems);
-  const omissionKey = JSON.stringify([selectedDealId, currency, exceptions]);
-  const omissionsPending = exceptions.length > 0 && omissionReview !== omissionKey;
+  const omissionKey = JSON.stringify([selectedDealId, currency, exceptions, dealLines]);
+  const omissionsPending = stale.length > 0 || (exceptions.length > 0 && omissionReview !== omissionKey);
 
   const contactsForAccountQuery = useQuery<{ data: Array<{ id: string; firstName?: string; lastName?: string; email?: string }> }>({
     queryKey: ['quote-builder-contacts', selectedDeal?.accountId],
@@ -389,9 +393,11 @@ export default function NewQuotePage(): JSX.Element {
           <div className="mt-3 max-w-xs">
             <FormField label="Quote currency">
               {() => (
-                <CurrencySelect
+                <select aria-label="Quote currency"
+                  className="rounded-md border border-outline-variant bg-surface px-3 py-2 text-sm"
                   value={selectedCurrency}
-                  onChange={(value) => {
+                  onChange={(event) => {
+                    const value = event.target.value;
                     if (lineItems.length && value !== selectedCurrency) {
                       if (!window.confirm('Changing currency clears existing prices. Add the products in the new currency?')) return;
                       setLineItems([]);
@@ -402,7 +408,13 @@ export default function NewQuotePage(): JSX.Element {
                     }
                     setSelectedCurrency(value);
                   }}
-                />
+                >
+                  {Array.from(new Set([
+                    ...SUPPORTED_CURRENCIES.map(item => item.code), 'QAR', selectedCurrency,
+                    ...(process.env.NEXT_PUBLIC_NEXUS_FINANCE_LEDGER_CURRENCIES ?? '').split(',')
+                      .map(code => code.trim()).filter(code => currencyDigits(code) !== 2),
+                  ])).map(code => <option key={code} value={code}>{code}</option>)}
+                </select>
               )}
             </FormField>
           </div>
@@ -480,7 +492,7 @@ export default function NewQuotePage(): JSX.Element {
                       <Input
                         type="number"
                         min={0}
-                        step="0.01"
+                        step={10 ** -currencyDigits(currency)}
                         value={line.unitPrice}
                         onChange={(e) =>
                           setLineItems((prev) =>
@@ -732,7 +744,16 @@ export default function NewQuotePage(): JSX.Element {
       {linked.isError && !listed && <p role="alert">Could not open this deal. Select another deal or retry.</p>}
       {selectedDealId && products.isError && <p role="alert">Could not load deal products. Please <button type="button" onClick={() => void products.refetch()}>retry</button>.</p>}
       {!supported && <p role="alert">Commercial documents do not support {currency}. Choose another currency to continue.</p>}
-      {exceptions.length > 0 && <section className="rounded-md border border-warning p-3 text-sm">
+      {stale.length > 0 && <section role="alert" className="rounded-md border border-warning p-3 text-sm">
+        <p>Deal terms changed for {stale.map(line => line.productName).join(', ')}. Refresh deal lines to continue.</p>
+        <button type="button" className="underline" onClick={() => {
+          setLineItems(current => [...dealQuoteLines(dealLines, currency), ...current.filter(line => !line.fromDeal)]);
+          setAcceptedPrice('');
+          setOmissionReview('');
+          setStep(1);
+        }}>Reload deal prices and quantities, keeping manually added products</button>
+      </section>}
+      {exceptions.length > 0 && !stale.length && <section className="rounded-md border border-warning p-3 text-sm">
         <h3 className="font-semibold">Deal lines excluded from this quote</h3>
         <ul className="mb-2 list-disc ps-5">{exceptions.map(line =>
           <li key={line.id}>{line.name} · {line.reason}</li>)}</ul>

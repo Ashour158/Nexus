@@ -1,3 +1,4 @@
+import { recordRevision, revisionFailure } from '../lib/record-revision.js';
 import type {
   AccountHealthInsight,
   PaginatedResult,
@@ -378,9 +379,11 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
       data: UpdateAccountInput,
       changedBy?: string,
       changedByName?: string,
-      roles?: string[]
+      roles?: string[],
+      ifMatch?: string
     ): Promise<Account> {
       const existing = await loadOrThrow(tenantId, id);
+      const revision = recordRevision(existing.updatedAt, ifMatch);
       const oldValues: Record<string, unknown> = {};
       const update: Prisma.AccountUpdateInput = {};
       if (data.code !== undefined) { update.code = data.code; oldValues.code = existing.code; }
@@ -482,7 +485,9 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
         await validateCustomFields(prisma, tenantId, 'account', data.customFields);
       }
 
-      const updated = await prisma.account.update({ where: { id }, data: safeUpdate });
+      const updated = await prisma.account.update({
+        where: { id, tenantId, ...revision }, data: safeUpdate,
+      }).catch(error => revisionFailure(error, ifMatch));
       if (changedBy) {
         await recordFieldChanges(prisma, tenantId, 'account', id, oldValues, data as Record<string, unknown>, changedBy, changedByName);
       }

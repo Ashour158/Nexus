@@ -70,6 +70,22 @@ export async function pullCalendar(
       },
     });
 
+    if (existing && existing.userId !== conn.userId) continue;
+    if (existing?.externalUpdatedAt && evt.updatedAt && evt.updatedAt < existing.externalUpdatedAt) continue;
+    // Deleted instances may contain only an id. Preserve the original event's
+    // time, attendees and CRM links and ignore stale or unversioned resurrections.
+    if (evt.status === 'CANCELLED') {
+      if (existing) {
+        await prisma.calendarEvent.update({
+          where: { id: existing.id, tenantId: conn.tenantId, userId: conn.userId, externalUpdatedAt: existing.externalUpdatedAt },
+          data: { status: 'CANCELLED', externalUpdatedAt: evt.updatedAt ?? existing.externalUpdatedAt ?? new Date() },
+        });
+        result.updated += 1;
+      }
+      continue;
+    }
+    if (existing?.status === 'CANCELLED' && (!evt.updatedAt || evt.updatedAt <= existing.externalUpdatedAt)) continue;
+
     const base = {
       iCalUid: evt.iCalUid,
       subject: evt.subject,
@@ -104,7 +120,7 @@ export async function pullCalendar(
         });
         if (activityId) result.linkedToActivity += 1;
       }
-      await prisma.calendarEvent.update({ where: { id: existing.id }, data: { ...base, ...(activityId ? { activityId } : {}) } });
+      await prisma.calendarEvent.update({ where: { id: existing.id, tenantId: conn.tenantId, userId: conn.userId, externalUpdatedAt: existing.externalUpdatedAt }, data: { ...base, ...(activityId ? { activityId } : {}) } });
       result.updated += 1;
       continue;
     }
@@ -218,7 +234,7 @@ export async function pushEventUpdate(
   conn: CalendarConn,
   input: { id: string; patch: Partial<EventWriteInput> & { dealId?: string | null; contactId?: string | null; status?: string } }
 ) {
-  const row = await prisma.calendarEvent.findFirst({ where: { tenantId: conn.tenantId, id: input.id } });
+  const row = await prisma.calendarEvent.findFirst({ where: { tenantId: conn.tenantId, userId: conn.userId, provider: conn.provider, calendarId: conn.calendarId, id: input.id } });
   if (!row) return null;
   const { dealId, contactId, status, ...providerPatch } = input.patch;
   const updated = await provider.updateEvent(row.externalId, providerPatch);
@@ -240,7 +256,7 @@ export async function pushEventUpdate(
 }
 
 export async function pushEventDelete(prisma: Db, provider: CalendarProvider, conn: CalendarConn, id: string) {
-  const row = await prisma.calendarEvent.findFirst({ where: { tenantId: conn.tenantId, id } });
+  const row = await prisma.calendarEvent.findFirst({ where: { tenantId: conn.tenantId, userId: conn.userId, provider: conn.provider, calendarId: conn.calendarId, id } });
   if (!row) return false;
   await provider.deleteEvent(row.externalId);
   await prisma.calendarEvent.deleteMany({ where: { id: row.id } });

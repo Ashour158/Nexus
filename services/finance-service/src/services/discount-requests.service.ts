@@ -1,3 +1,4 @@
+import { precision } from '../lib/settlement-engine.js';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
 import { BusinessRuleError, NotFoundError, callInternalService } from '@nexus/service-utils';
 import { toPaginatedResult, type PaginatedResult } from '@nexus/shared-types';
@@ -162,7 +163,7 @@ export function createDiscountRequestsService(
       })) throw new BusinessRuleError('Discount request must reference the current quote revision.');
       const requestedDiscountAmount = quote.subtotal
         .times(data.requestedDiscountPercent)
-        .div(100).toDecimalPlaces(2);
+        .div(100).toDecimalPlaces(precision(quote.currency));
       const currentPercent = currentDiscountPercent(
         quote.subtotal,
         quote.discountAmount

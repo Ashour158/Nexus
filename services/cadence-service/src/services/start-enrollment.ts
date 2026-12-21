@@ -19,7 +19,8 @@ export async function startEnrollment(db: CadencePrisma, identity: Identity, fir
       return { ...row, outcome: 'enrolled' as const };
     } catch (error) {
       if ((error as { code?: string }).code !== 'P2002') throw error;
-      return { outcome: 'already' as const };
+      const winner = await db.cadenceEnrollment.findFirst({ where: { ...identity, status: 'ACTIVE' } });
+      return winner ? { outcome: 'already' as const } : { outcome: 'blocked' as const };
     }
   }
   if (previous.ownerId !== ownerId || previous.objectType !== objectType || previous.status === 'PAUSED') {

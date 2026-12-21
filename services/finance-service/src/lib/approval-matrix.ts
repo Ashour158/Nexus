@@ -113,7 +113,7 @@ export function computeQuoteMetrics(quote: {
   return {
     discountPct,
     marginPct,
-    amount: total.toDecimalPlaces(2).toNumber(),
+    amount: total.toNumber(),
     currency: String(quote.currency ?? 'USD'),
   };
 }

@@ -69,7 +69,7 @@ async function pickSalesRep(
   if (territory.assignmentMode === 'round_robin') {
     // Find last assigned rep for this territory via routing events
     const lastEvent = await prisma.leadRoutingEvent.findFirst({
-      where: { territoryId: territory.id },
+      where: { territoryId: territory.id, tenantId: territory.tenantId, deletedAt: null },
       orderBy: { createdAt: 'desc' },
     });
 
@@ -93,6 +93,7 @@ export interface TerritoryAssignmentResult {
   salesRepId: string;
   userId: string;
   reason: string;
+  updatedAt: Date;
 }
 
 /**
@@ -104,48 +105,58 @@ export async function assignLeadToTerritory(
   tenantId: string,
   lead: Lead
 ): Promise<TerritoryAssignmentResult | null> {
-  const territories = await prisma.territory.findMany({
-    where: { tenantId, isActive: true },
-    include: { salesReps: { where: { isActive: true } } },
-    orderBy: { createdAt: 'asc' },
-  });
+  const matches = (await prisma.territory.findMany({
+    where: { tenantId, isActive: true, deletedAt: null },
+    include: { salesReps: {
+      where: { tenantId, isActive: true, deletedAt: null, user: { tenantId, isActive: true } },
+      orderBy: { id: 'asc' },
+    } },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  })).filter(t => t.assignmentMode !== 'manual' && territoryMatches(t, lead));
 
-  for (const territory of territories) {
-    if (!territoryMatches(territory, lead)) continue;
-    if (territory.assignmentMode === 'manual') continue;
-
-    const rep = await pickSalesRep(prisma, territory);
-    if (!rep) continue;
-
-    // Create routing event for audit trail
-    await prisma.leadRoutingEvent.create({
-      data: {
-        tenantId,
-        leadId: lead.id,
-        territoryId: territory.id,
-        salesRepId: rep.id,
-        priority: lead.priority ?? 'medium',
-        reason: `Auto-assigned via territory "${territory.name}" (${territory.assignmentMode})`,
-        confidence: 1.0,
-      },
-    });
-
-    // Update sales rep metrics
-    await prisma.salesRep.update({
-      where: { id: rep.id },
-      data: {
-        totalLeads: { increment: 1 },
-        activeLeads: { increment: 1 },
-      },
-    });
-
-    return {
-      territoryId: territory.id,
-      salesRepId: rep.id,
-      userId: rep.userId,
-      reason: `Auto-assigned via territory "${territory.name}"`,
-    };
+  const skipped: string[] = [];
+  for (const territory of matches) {
+    // A competing request can take the last slot between selection and write.
+    // Retry the next eligible rep without incrementing the losing counter.
+    while (territory.salesReps.length) {
+      const rep = await pickSalesRep(prisma, territory);
+      if (!rep) break;
+      const fallback = skipped.length ? ' Skipped ' + skipped.join(', ') + ' (no available capacity).' : '';
+      const reason = 'Assigned by ' + territory.name + ' (' + territory.assignmentMode + ').' + fallback;
+      const result = await prisma.$transaction(async tx => {
+        const reserved = await tx.salesRep.updateMany({
+          where: {
+            id: rep.id, tenantId, territoryId: territory.id, deletedAt: null, isActive: true,
+            user: { tenantId, isActive: true }, territory: { tenantId, isActive: true, deletedAt: null },
+            capacity: rep.capacity, activeLeads: { lt: rep.capacity },
+          },
+          data: { totalLeads: { increment: 1 }, activeLeads: { increment: 1 } },
+        });
+        if (reserved.count !== 1) return null;
+        const updated = await tx.lead.update({
+          where: { id: lead.id, tenantId, updatedAt: lead.updatedAt },
+          data: { ownerId: rep.userId, territoryId: territory.id, assignedTo: rep.id },
+          select: { updatedAt: true },
+        });
+        const minutes = Number(process.env.CRM_FIRST_TOUCH_MINUTES);
+        const dueAt = Number.isInteger(minutes) && minutes > 0 && minutes <= 525600
+          ? new Date(lead.createdAt.getTime() + minutes * 60000).toISOString() : null;
+        await tx.leadRoutingEvent.create({
+          data: {
+            tenantId, leadId: lead.id, territoryId: territory.id, salesRepId: rep.id,
+            priority: lead.priority ?? 'medium', reason, confidence: 1,
+            alternativeRoutes: {
+              dueAt,
+              nextMatch: matches.find(t => t.id !== territory.id && !skipped.includes(t.name))?.name ?? null,
+            },
+          },
+        });
+        return { territoryId: territory.id, salesRepId: rep.id, userId: rep.userId, reason, updatedAt: updated.updatedAt };
+      });
+      if (result) return result;
+      territory.salesReps = territory.salesReps.filter(r => r.id !== rep.id);
+    }
+    skipped.push(territory.name);
   }
-
   return null;
 }

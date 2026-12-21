@@ -31,13 +31,28 @@ export function managerReport(input: unknown) {
   const totalQuota = eligible.reduce((sum, r) => sum + cents(r.quota!), 0);
   const totalActual = eligible.reduce((sum, r) => sum + cents(r.actual!), 0);
   const excludedFx = [...forecast,...unassigned].reduce((sum, rep) => sum + rep.excludedFx.open + rep.excludedFx.won, 0);
+  const missingWonFx = forecast.reduce((n,rep) => n + rep.excludedFx.won,0);
+  const delayed = !meta.frozenAt && meta.asOf && Date.parse(meta.readAt) - Date.parse(meta.asOf) > 300_000;
+  const reason = !meta.crmAvailable ? 'CRM unavailable'
+    : !meta.asOf ? 'CRM timestamp unavailable'
+    : delayed ? 'CRM snapshot more than five minutes behind planning'
+    : !meta.baseCurrency ? 'Base currency unavailable'
+    : missingWonFx ? 'Missing won-deal exchange rates'
+    : eligible.length !== forecast.length ? 'Some owners have no comparable target'
+    : !eligible.length ? 'No eligible owners' : null;
+  const attainmentBasis = {
+    period:meta.period, asOf:meta.asOf, fxAsOf:meta.fxAsOf, targetReadAt:meta.readAt,
+    source:meta.frozenAt ? 'Frozen forecast' : 'CRM and planning',
+    excludedFx:missingWonFx, included:eligible.length, total:forecast.length, reason,
+    coverage:!eligible.length ? 'unavailable' : reason ? 'partial' : 'complete',
+  };
   const pipelineRisk = forecast.flatMap(r => r.pipeline != null && r.pipeline > 0 && r.weighted != null && r.weighted / r.pipeline < 0.25 ?
     [{ rep: r.rep, detail: 'Weighted pipeline is below 25% of open value' }] : []);
   const coaching = eligible.filter(r => r.attainment! < 25).map(r => ({
     rep: r.rep, metric: 'Quota attainment', deviation: r.attainment + '% of target',
   }));
   return {
-    ...meta, forecast, unassigned, bands, pipelineRisk, coaching, excludedFx,
+    ...meta, attainmentBasis, forecast, unassigned, bands, pipelineRisk, coaching, excludedFx,
     population: { owners: seen.size, eligible: eligible.length, excluded: seen.size - eligible.length },
     attainment: totalQuota ? Math.round(totalActual / totalQuota * 10000) / 100 : null,
     source: meta.frozenAt ? 'Frozen forecast' : 'CRM and planning',

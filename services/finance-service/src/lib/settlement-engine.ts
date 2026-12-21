@@ -17,31 +17,39 @@ export const scheduleBody = z.object({
   }).strict()).min(1).max(100),
 }).strict();
 
-// The AR ledger currently stores two decimal places and publishes numeric
-// totals. Restrict issuance to the same scale and exact cent range as billing.
+// Extended currencies are opt-in per code for the internal receivables ledger.
+// Provider billing and contracts stay on the separately verified two-place set.
+export function ledgerCurrencyEnabled(currency: string) {
+  return precision(currency) !== 2 && (process.env.NEXUS_FINANCE_LEDGER_CURRENCIES ?? '')
+    .split(',').map(code => code.trim()).includes(currency);
+}
 export function checkDocumentCurrency(currency: string) {
-  check(['USD', 'EUR', 'GBP', 'EGP', 'AED', 'SAR', 'QAR'].includes(currency),
+  check(['USD', 'EUR', 'GBP', 'EGP', 'AED', 'SAR', 'QAR'].includes(currency) || ledgerCurrencyEnabled(currency),
     'This currency is not supported for commercial documents.');
+}
+export function checkBillingCurrency(currency: string) {
+  checkDocumentCurrency(currency);
+  check(precision(currency) === 2, 'This currency is not enabled for contract or external billing.');
 }
 
 export function checkOrderAmounts(order: {
-  subtotal: unknown; discountAmount: unknown; taxAmount: unknown; total: unknown;
+  currency?: string; subtotal: unknown; discountAmount: unknown; taxAmount: unknown; total: unknown;
 }) {
   const values = [order.subtotal, order.discountAmount, order.taxAmount, order.total].map(v => new Money(String(v)));
-  check(values.every(v => v.isFinite() && v.gte(0) && v.dp() <= 2 && v.lt('10000000000000')),
-    'Order amounts must be nonnegative and precise to two decimal places.');
+  check(values.every(v => v.isFinite() && v.gte(0) && v.dp() <= precision(order.currency) && v.lt(precision(order.currency) === 3 ? '1000000000000' : '10000000000000')),
+    'Order amounts must be nonnegative and precise to the currency’s decimal places.');
   check(values[0]!.gte(values[1]!) && values[0]!.minus(values[1]!).plus(values[2]!).eq(values[3]!),
     'Order total must equal subtotal less discounts plus tax.');
 }
 
-export function precision(currency: string) {
+export function precision(currency = 'USD') {
   return ['KWD', 'BHD', 'OMR'].includes(currency) ? 3 : ['JPY', 'KRW'].includes(currency) ? 0 : 2;
 }
 
 export function storable(amount: Decimal, currency: string) {
-  check(amount.isFinite() && amount.gte(0) && amount.dp() <= Math.min(precision(currency), 2),
+  check(amount.isFinite() && amount.gte(0) && amount.dp() <= precision(currency) && (precision(currency) === 2 || ledgerCurrencyEnabled(currency)),
     'Amount cannot be represented exactly on the invoice or quote.');
-  return amount.toFixed(2);
+  return amount.toFixed(precision(currency));
 }
 
 // Round cumulative allocations. Subtracting the prior target carries rounding

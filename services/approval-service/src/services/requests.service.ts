@@ -157,7 +157,7 @@ function levelQuorum(steps: LevelStep[]): { mode: QuorumMode; size: number } {
 function evaluateLevel(steps: LevelStep[]): LevelOutcome {
   if (steps.length === 0) return 'SATISFIED';
   if (steps.every((s) => s.status === 'SKIPPED')) return 'SATISFIED';
-  const { size } = levelQuorum(steps);
+  const { size } = levelQuorum(steps.filter(s => s.status !== 'DELEGATED'));
   const approved = steps.filter((s) => s.status === 'APPROVED').length;
   const pending = steps.filter((s) => s.status === 'PENDING').length;
   if (approved >= size) return 'SATISFIED';
@@ -194,6 +194,12 @@ async function resolveStepApprover(
     /* fall through to default */
   }
   return step.approverId ?? requestedBy;
+}
+
+type Vote = { approverId: string; delegatedUntil: Date | null; delegatedFrom: string | null };
+
+function voter(step: Vote, now = new Date()) {
+  return step.delegatedUntil && step.delegatedUntil <= now ? step.delegatedFrom : step.approverId;
 }
 
 function getRequestInternal(prisma: ApprovalPrisma, tenantId: string, id: string) {
@@ -363,10 +369,14 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
       page: number,
       limit: number
     ) {
+      const now = new Date();
       const where = {
         tenantId,
         status: { in: ['PENDING' as const, 'ESCALATED' as const] },
-        steps: { some: { approverId, status: 'PENDING' as const } },
+        steps: { some: { status: 'PENDING' as const, OR: [
+          { approverId, delegatedUntil: null }, { approverId, delegatedUntil: { gt: now } },
+          { delegatedFrom: approverId, delegatedUntil: { lte: now } },
+        ] } },
       };
       const [data, total] = await Promise.all([
         prisma.approvalRequest.findMany({
@@ -378,7 +388,8 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
         }),
         prisma.approvalRequest.count({ where }),
       ]);
-      return { data, total, page, limit };
+      return { data: data.map(request => ({ ...request, steps: request.steps.map(step =>
+        step.status === 'PENDING' ? { ...step, approverId: voter(step, now) ?? step.approverId } : step) })), total, page, limit };
     },
 
     async approve(
@@ -403,7 +414,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
         );
       }
       const pendingStep = req.steps.find(
-        (s) => s.status === 'PENDING' && s.approverId === approverId
+        (s) => s.status === 'PENDING' && voter(s) === approverId
       );
       if (!pendingStep) return null;
       if ((req.module === 'quote' || req.module === 'quote.discount_request') &&
@@ -418,9 +429,13 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
         (s) => s.order < pendingStep.order && s.status === 'PENDING'
       );
       if (hasEarlierPending) return null;
+      const decided = new Date();
+      if (voter(pendingStep, decided) !== approverId) return null;
       await prisma.approvalStep.update({
-        where: { id: pendingStep.id },
-        data: { status: 'APPROVED', comment, actionedAt: new Date() },
+        where: { id: pendingStep.id, requestId, status: 'PENDING', approverId: pendingStep.approverId,
+          request: { tenantId, status: { in: ['PENDING', 'ESCALATED'] } } },
+        data: { status: 'APPROVED', approverId, comment, actionedAt: decided,
+          ...(pendingStep.delegatedFrom === approverId && { delegatedFrom: null, delegatedUntil: null }) },
       });
       const allSteps = await prisma.approvalStep.findMany({
         where: { requestId },
@@ -528,16 +543,20 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
         );
       }
       const pendingStep = req.steps.find(
-        (s) => s.status === 'PENDING' && s.approverId === approverId
+        (s) => s.status === 'PENDING' && voter(s) === approverId
       );
       if (!pendingStep) return null;
       // Record this reject, then re-evaluate the level's quorum. Under a quorum
       // level (ANY / N_OF_M) a single reject does NOT necessarily kill the
       // request — it only fails once the remaining approvals can no longer meet
       // quorum. Legacy single-approver ALL levels fail immediately, as before.
+      const decided = new Date();
+      if (voter(pendingStep, decided) !== approverId || req.steps.some(s => s.order < pendingStep.order && s.status === 'PENDING')) return null;
       await prisma.approvalStep.update({
-        where: { id: pendingStep.id },
-        data: { status: 'REJECTED', comment, actionedAt: new Date() },
+        where: { id: pendingStep.id, requestId, status: 'PENDING', approverId: pendingStep.approverId,
+          request: { tenantId, status: { in: ['PENDING', 'ESCALATED'] } } },
+        data: { status: 'REJECTED', approverId, comment, actionedAt: decided,
+          ...(pendingStep.delegatedFrom === approverId && { delegatedFrom: null, delegatedUntil: null }) },
       });
       const allSteps = await prisma.approvalStep.findMany({
         where: { requestId },
@@ -588,8 +607,8 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
     /**
      * Delegate the current pending step to another approver. Honors the
      * PolicyStep.canDelegate flag for the matching step order — rejects when the
-     * step is not delegable. Sets the step status to DELEGATED and re-points its
-     * approverId to `delegateTo`. Returns { error } discriminants so the route
+     * step is not delegable. Marks the original vote DELEGATED and assigns a temporary
+     * vote to `delegateTo`. Returns { error } discriminants so the route
      * can map to the right HTTP status.
      */
     async delegate(
@@ -597,21 +616,29 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
       requestId: string,
       approverId: string,
       delegateTo: string,
-      comment?: string
+      comment?: string,
+      until?: Date
     ): Promise<
       | { error: 'NOT_FOUND' | 'NOT_APPROVER' | 'NOT_DELEGABLE' | 'INVALID_TARGET' }
       | { request: Awaited<ReturnType<typeof getRequestInternal>>; error?: undefined }
     > {
-      if (!delegateTo || delegateTo === approverId) return { error: 'INVALID_TARGET' };
+      const delegatedUntil = until ?? new Date(Date.now() + 86400000);
+      if (!delegateTo || delegateTo === approverId || !(delegatedUntil.getTime() > Date.now())) return { error: 'INVALID_TARGET' };
       const req = await prisma.approvalRequest.findFirst({
         where: { tenantId, id: requestId },
         include: { steps: { orderBy: { order: 'asc' } }, policy: true },
       });
       if (!req || (req.status !== 'PENDING' && req.status !== 'ESCALATED')) return { error: 'NOT_FOUND' };
       const pendingStep = req.steps.find(
-        (s) => s.status === 'PENDING' && s.approverId === approverId
+        (s) => s.status === 'PENDING' && voter(s) === approverId
       );
       if (!pendingStep) return { error: 'NOT_APPROVER' };
+      if (pendingStep.delegatedFrom || req.steps.some(s => s.status === 'PENDING' && s.order < pendingStep.order)) {
+        return { error: 'NOT_DELEGABLE' };
+      }
+      if (delegateTo === req.requestedBy || req.steps.some(s => s.approverId === delegateTo)) {
+        return { error: 'INVALID_TARGET' };
+      }
       if (req.module === 'quote' || req.module === 'quote.discount_request') {
         const data = req.data as Record<string, unknown>;
         if (delegateTo === req.requestedBy || delegateTo === data?.ownerId ||
@@ -622,22 +649,17 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
       const policySteps = ((req.policy?.steps as unknown[]) ?? []) as PolicyStep[];
       const policyStep = policySteps.find((s) => (s.order ?? 0) === pendingStep.order);
       if (!policyStep?.canDelegate) return { error: 'NOT_DELEGABLE' };
-      await prisma.approvalStep.update({
-        where: { id: pendingStep.id },
-        data: { status: 'DELEGATED', approverId: delegateTo, comment: comment ?? null },
-      });
-      // Create a fresh PENDING step for the delegate at the same order so the
-      // request can still be actioned by the delegate. Carry the level's quorum
-      // config forward so the level model still evaluates correctly.
-      await prisma.approvalStep.create({
-        data: {
-          requestId,
-          order: pendingStep.order,
-          approverId: delegateTo,
-          status: 'PENDING',
-          quorumMode: pendingStep.quorumMode,
-          quorumSize: pendingStep.quorumSize,
-        },
+      await prisma.$transaction(async tx => {
+        await tx.approvalStep.update({
+          where: { id: pendingStep.id, requestId, approverId, status: 'PENDING',
+            request: { tenantId, status: { in: ['PENDING', 'ESCALATED'] } } },
+          data: { status: 'DELEGATED', actionedAt: new Date(), comment: comment ?? null },
+        });
+        await tx.approvalStep.create({ data: {
+          requestId, order: pendingStep.order, approverId: delegateTo,
+          delegatedFrom: approverId, delegatedUntil, status: 'PENDING',
+          quorumMode: pendingStep.quorumMode, quorumSize: pendingStep.quorumSize,
+        } });
       });
       await producer.publish(TOPICS.WORKFLOWS, {
         type: 'approval.step.delegated',
@@ -648,7 +670,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
           recordId: req.recordId,
           order: pendingStep.order,
           from: approverId,
-          to: delegateTo,
+          to: delegateTo, until: delegatedUntil.toISOString(),
         },
       });
       return { request: await getRequestInternal(prisma, tenantId, requestId) };

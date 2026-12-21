@@ -2,7 +2,7 @@ import { Money as Decimal, precision, storable } from '../lib/settlement-engine.
 import { BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
 import { Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
 import type { FinancePrisma } from '../prisma.js';
-import { roundMoney } from '../lib/money.js';
+import { roundMoney as round } from '../lib/money.js';
 
 type Money = { toString(): string } | string | number;
 interface Scope { legalEntityId?: string | null; taxClassification?: string | null; category?: string | null }
@@ -61,7 +61,8 @@ export async function calculateWithholding(
 
 // Redistribute the rounded document tax on cumulative line totals. This avoids
 // both rounding drift and a negative last line when many small lines round up.
-export function allocateWithholding(raw: unknown, amount: Money, ratePercent?: string): Prisma.InputJsonValue {
+export function allocateWithholding(raw: unknown, amount: Money, ratePercent?: string, currency = 'USD'): Prisma.InputJsonValue {
+  const roundMoney = (value: InstanceType<typeof Decimal>) => round(value, currency);
   if (!Array.isArray(raw)) throw new BusinessRuleError('Invoice lines must be an array');
   const rows = raw as Record<string, unknown>[];
   const withheld = decimal(amount);
@@ -86,11 +87,12 @@ export function allocateWithholding(raw: unknown, amount: Money, ratePercent?: s
     const target = roundMoney(withheld.times(cumulative).div(net));
     const part = target.minus(applied);
     applied = target;
-    return { ...row, whtAmount: part.toFixed(2), whtRate: (ratePercent ? decimal(ratePercent).div(100) : withheld.div(net)).toFixed(8) };
+    return { ...row, whtAmount: part.toFixed(precision(currency)), whtRate: (ratePercent ? decimal(ratePercent).div(100) : withheld.div(net)).toFixed(8) };
   }) as Prisma.InputJsonArray;
 }
 
 interface Totals {
+  currency?: string;
   total: Money; creditedAmount?: Money; taxAmount?: Money; withholdingAmount?: Money; pendingChequeAmount?: Money;
   paidAmount?: Money | null; status?: string;
 }
@@ -104,9 +106,9 @@ export function balances(invoice: Totals) {
   const due = ['VOID', 'PAID'].includes(invoice.status ?? '') ? new Decimal(0) :
     Decimal.max(0, net.minus(pending).minus(paid));
   return {
-    grossTotal: gross.toFixed(2), vatAmount: decimal(invoice.taxAmount).toFixed(2),
-    withholdingAmount: withheld.toFixed(2), netPayableAmount: net.toFixed(2),
-    pendingChequeAmount: pending.toFixed(2), outstandingAmount: due.toFixed(2),
+    grossTotal: gross.toFixed(precision(invoice.currency)), vatAmount: decimal(invoice.taxAmount).toFixed(precision(invoice.currency)),
+    withholdingAmount: withheld.toFixed(precision(invoice.currency)), netPayableAmount: net.toFixed(precision(invoice.currency)),
+    pendingChequeAmount: pending.toFixed(precision(invoice.currency)), outstandingAmount: due.toFixed(precision(invoice.currency)),
   };
 }
 

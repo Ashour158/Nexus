@@ -1,4 +1,4 @@
-import { externalProvidersEnabled } from '../lib/external-providers.js';
+import { externalProvidersEnabled, jurisdictionEnabled, providerEnabled } from '../lib/external-providers.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { EngineContext } from '@nexus/domain-core';
@@ -105,9 +105,13 @@ export async function commerceStep(
     });
     check(entity && entity.complianceDriver !== 'NONE' && (!input.legalEntityId || entity.id === input.legalEntityId),
       'Choose an active legal entity with statutory clearance enabled.');
+    const provider = input.provider ?? (entity.countryCode === 'SA' ? 'MOYASAR' : 'TAP');
+    if (!jurisdictionEnabled(entity.complianceDriver, entity.countryCode) || !providerEnabled(provider)) {
+      throw new NexusError('PROVIDER_DISABLED', 'Tax or payment provider is disabled.', 503);
+    }
     const receipt: Receipt = {
       evidence: input, documentUuid: randomUUID(), legalEntityId: entity.id,
-      provider: input.provider ?? (entity.countryCode === 'SA' ? 'MOYASAR' : 'TAP'),
+      provider,
     };
     // Persist the audit evidence before any commercial transition. The unique
     // CPQ key collapses concurrent redeliveries across processes.

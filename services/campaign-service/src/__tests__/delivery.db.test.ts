@@ -71,3 +71,37 @@ it.skipIf(!url)('queues one intent through a broker outage and credits only the 
     await db.$disconnect();
   }
 }, 30000);
+
+it.skipIf(!url)('reconciles a large audience, frozen eligibility and one scheduled intent per unique address', async () => {
+  const db = new PrismaClient({ datasources: { db: { url } } });
+  const tenantId = randomUUID();
+  const producer = { publish: vi.fn().mockResolvedValue(undefined) };
+  const members = createMembersService(db, producer as never);
+  const service = createCampaignsService(db, producer as never);
+  const metrics = createMetricsService(db);
+  try {
+    const { id } = await db.campaign.create({ data: { tenantId, ownerId: 'rep', name: 'Regional',
+      status: 'SCHEDULED', scheduledAt: new Date(0), subject: 'Offer', contentHtml: 'Body', tags: [] } });
+    const input = Array.from({ length: 1101 }, (_, i) => ({
+      entityType: 'CONTACT' as const, entityId: 'person' + i, email: 'p' + i + '@example.test',
+    }));
+    const repeated = { ...input[0]!, entityId: 'another', email: 'P0@example.test' };
+    expect(await members.add(tenantId, id, [...input, repeated])).toMatchObject({ added: 1101 });
+    expect(await members.add(tenantId, id, input)).toMatchObject({ added: 0 });
+    const [remove, unsubscribe, live] = (await members.list(tenantId, id, undefined, 1, 3)).items;
+    expect(await members.remove(tenantId, id, remove!.id)).toMatchObject({ deleted: true });
+    expect(await members.eligibility(tenantId, live!.id)).toBeNull();
+    const sends = await Promise.all([service.send(tenantId, id, new Date()), service.send(tenantId, id, new Date())]);
+    expect(sends.filter(row => row.requested === 1100)).toHaveLength(1);
+    await members.disposition(tenantId, id, unsubscribe!.id, 'UNSUBSCRIBED');
+    expect(await members.eligibility(tenantId, unsubscribe!.id)).toBeNull();
+    expect(await members.eligibility(tenantId, live!.id)).toMatchObject({ deliveryId: expect.any(String), contentDigest: expect.any(String) });
+    expect(await members.eligibility('other', live!.id)).toBeNull();
+    expect(await metrics.metrics(tenantId, id)).toMatchObject({ total: 1100, delivery: { requested: 1100 },
+      audience: { added: 1101, removed: 1, frozen: true } });
+  } finally {
+    await db.outboxMessage.deleteMany({ where: { tenantId } });
+    await db.campaign.deleteMany({ where: { tenantId } });
+    await db.$disconnect();
+  }
+}, 30000);

@@ -1,4 +1,4 @@
-import { checkDocumentCurrency } from '../lib/settlement-engine.js';
+import { checkBillingCurrency } from '../lib/settlement-engine.js';
 import { visibleQuoteData } from '../services/quote-visibility.js';
 import { GraphQLScalarType, Kind } from 'graphql';
 import { assertRateFraction } from '../lib/tax-rate.js';
@@ -261,13 +261,13 @@ export const resolvers = {
     async deleteInvoice() { throw new Error('Use the finance void command'); },
     async createContract(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
       const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
-      checkDocumentCurrency(data.currency ?? 'USD');
+      checkBillingCurrency(data.currency ?? 'USD');
       const record = await ctx.prisma.contract.create({ data });
       return mapRecord(record);
     },
     async updateContract(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
       const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      if (input.currency !== undefined) checkDocumentCurrency(input.currency);
+      if (input.currency !== undefined) checkBillingCurrency(input.currency);
       const { count } = await ctx.prisma.contract.updateMany({ where, data: input });
       if (count === 0) throw new Error('NOT_FOUND');
       return mapRecord(await ctx.prisma.contract.findUnique({ where: { id } }));
@@ -280,13 +280,13 @@ export const resolvers = {
     },
     async createSubscription(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
       const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
-      checkDocumentCurrency(data.currency ?? 'USD');
+      checkBillingCurrency(data.currency ?? 'USD');
       const record = await ctx.prisma.subscription.create({ data });
       return mapRecord(record);
     },
     async updateSubscription(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
       const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      if (input.currency !== undefined) checkDocumentCurrency(input.currency);
+      if (input.currency !== undefined) checkBillingCurrency(input.currency);
       const { count } = await ctx.prisma.subscription.updateMany({ where, data: input });
       if (count === 0) throw new Error('NOT_FOUND');
       return mapRecord(await ctx.prisma.subscription.findUnique({ where: { id } }));

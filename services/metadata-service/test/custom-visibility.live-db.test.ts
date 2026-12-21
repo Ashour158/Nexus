@@ -3,7 +3,9 @@ import { it, expect, vi } from 'vitest';
 import Fastify from 'fastify';
 import { PrismaClient } from '../../../node_modules/.prisma/metadata-client/index.js';
 import { registerCustomModulesRoutes } from '../src/routes/custom-modules.routes.js';
+import { registerCustomButtonsRoutes } from '../src/routes/custom-buttons.routes.js';
 import { registerSearchRoutes } from '../../search-service/src/routes/search.routes.js';
+import { registerSavedReportsRoutes } from '../../reporting-service/src/routes/saved-reports.routes.js';
 import { executeReport } from '../../reporting-service/src/lib/report-engine.js';
 
 const suite = process.env.NEXUS_TEST_METADATA_DATABASE_URL;
@@ -132,3 +134,90 @@ it.skipIf(!url)('rebuilds both parents from live links after repeated moves, cur
     await prisma.$disconnect();
   }
 }, 30000);
+
+it.skipIf(!url)('limits custom corrections, grouped reports, workflow data and search to active visible records across concurrent changes', async () => {
+  const target = new URL(url!);
+  if (target.hostname !== '127.0.0.1' || target.pathname !== fixturePath || target.search) throw Error('Use the isolated metadata suite');
+  const prisma = new PrismaClient({ datasources: { db: { url } } });
+  const tenantId = randomUUID();
+  const metadata = Fastify();
+  const reporting = Fastify();
+  const jwt = { tenantId, sub:'rep', permissions:['data:read:own','data:update:own','analytics:read'], roles:['TEAM'] };
+  reporting.addHook('onRequest',async req=>{ Object.assign(req,{user:jwt}); });
+  await registerSavedReportsRoutes(reporting,{reportAuditLog:{create:vi.fn().mockResolvedValue({})}} as never);
+  metadata.addHook('onRequest', async req => { Object.assign(req,{ user:jwt }); });
+  const publish = vi.fn();
+  try {
+    await registerCustomModulesRoutes(metadata, prisma as never);
+    await registerCustomButtonsRoutes(metadata, prisma as never, {publish} as never);
+    vi.stubEnv('METADATA_SERVICE_URL', await metadata.listen({port:0,host:'127.0.0.1'}));
+    const mod = await prisma.customModule.create({data:{tenantId, apiName:'Repairs', label:'Repair', pluralLabel:'Repairs'}});
+    const moduleId = mod.id;
+    await prisma.customModuleField.createMany({ data:[
+      {tenantId,moduleId,apiName:'zone',label:'Zone',type:'TEXT'},
+      {tenantId,moduleId,apiName:'total',label:'Total',type:'FORMULA',formula:'1+1'},
+    ]});
+    await prisma.fieldPermission.create({data:{tenantId,objectType:'Repairs',fieldName:'zone',allowedRoles:['TEAM']}});
+    const workflow = await prisma.customButton.create({ data:{
+      tenantId,module:'custom:'+moduleId,label:'Escalate',actionType:'RUN_WORKFLOW',placement:'RECORD',
+      config:{workflowId:'test-workflow'},visibilityRoles:['TEAM'],
+    }});
+    const make = (ownerId:string) => prisma.customRecord.create({data:{tenantId,moduleId,ownerId,data:{zone:'South'}}});
+    const [a,b,c] = await Promise.all([make('rep'),make('rep'),make('other')]);
+    const base = '/api/v1/custom-modules/'+moduleId+'/records';
+    const revisions = [a,b,c].map(row => ({id:row.id,updatedAt:row.updatedAt.toISOString()}));
+    const correct = (preview:boolean,rows=revisions,field='zone') => metadata.inject({
+      url:base+'/correct',method:'POST',payload:{preview,rows,field,value:'North'},
+    });
+    const execute = () => metadata.inject({url:'/api/v1/custom-buttons/'+workflow.id+'/execute', method:'POST',
+      payload:{recordId:a.id,recordData:{zone:'Forged'}}});
+    expect((await correct(true)).json().data.map((row: {status:string})=>row.status)).toEqual(['ready','ready','unavailable']);
+    expect((await correct(true,revisions,'total')).statusCode).toBeGreaterThanOrEqual(400);
+    await prisma.customRecord.update({where:{id:b.id},data:{data:{zone:'Manual'},updatedAt:new Date(b.updatedAt.getTime()+10)}});
+    const applied = (await correct(false)).json().data;
+    expect(applied.map((row: {status:string})=>row.status)).toEqual(['saved','conflict','unavailable']);
+    expect(applied[1].before).toBe('Manual');
+    const retry = [{id:b.id,updatedAt:applied[1].updatedAt}];
+    expect((await correct(true,retry)).json().data[0].status).toBe('ready');
+    expect((await correct(false,retry)).json().data[0].status).toBe('saved');
+    const grouped = () => executeReport({} as never,tenantId,{objectType:'custom:'+moduleId,columns:['zone','count'],groupBy:'zone',filters:[]},{authorization:'Bearer local'});
+    expect((await grouped()).rows).toEqual([{zone:'North',count:2}]);
+    const groupedFile = (format:string) => reporting.inject({
+      url:'/api/v1/saved-reports/custom-groups/' + moduleId + '?field=zone&format=' + format,
+      headers:{authorization:'Bearer local'},
+    });
+    expect((await groupedFile('json')).json().data.rows).toEqual([{zone:'North',count:2}]);
+    expect((await groupedFile('csv')).statusCode).toBe(403);
+    jwt.permissions.push('analytics:export');
+    expect((await groupedFile('csv')).body).toContain('"North","2"');
+    expect((await execute()).statusCode).toBe(200);
+    expect(publish.mock.calls[0][1].payload.record.zone).toBe('North');
+    jwt.roles=['OTHER'];
+    expect((await correct(false)).statusCode).toBe(404);
+    await expect(grouped()).rejects.toThrow();
+    expect((await groupedFile('csv')).statusCode).toBeGreaterThanOrEqual(400);
+    expect((await execute()).statusCode).toBeGreaterThanOrEqual(400);
+    expect(publish).toHaveBeenCalledTimes(1);
+    jwt.roles=['TEAM'];
+    const search = async (q:string) => (await metadata.inject('/api/v1/custom-modules/search?q='+q)).json().data;
+    for (let i=1;i<=25;i++) {
+      await metadata.inject({method:'PATCH',url:base+'/'+a.id,payload:{values:{zone:'Changed'+i+'x'}}});
+      expect((await search('Changed'+i+'x')).total).toBe(1);
+      expect((await search('Changed'+(i-1)+'x')).total).toBe(0);
+    }
+    await metadata.inject({method:'DELETE',url:base+'/'+a.id});
+    expect((await search('Changed')).total).toBe(0);
+    expect((await grouped()).rows).toEqual([{zone:'North',count:1}]);
+  } finally {
+    vi.unstubAllEnvs();
+    await reporting.close();
+    await metadata.close();
+    const where={tenantId};
+    await prisma.customButton.deleteMany({where});
+    await prisma.customRecord.deleteMany({where});
+    await prisma.fieldPermission.deleteMany({where});
+    await prisma.customModuleField.deleteMany({where});
+    await prisma.customModule.deleteMany({where});
+    await prisma.$disconnect();
+  }
+},30000);

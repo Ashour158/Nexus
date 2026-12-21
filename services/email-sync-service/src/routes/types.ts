@@ -6,6 +6,8 @@ import type { CalendarActivityResolver } from '../services/calendar.service.js';
 import type { Db } from '../services/threading.service.js';
 
 export interface MailConn {
+  id?: string;
+  createdAt?: Date;
   tenantId: string;
   userId: string;
   provider: string;

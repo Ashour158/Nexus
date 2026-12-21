@@ -1,3 +1,6 @@
+import type { JwtPayload } from '@nexus/shared-types';
+import { readLedger, freezeLedger } from '../services/forecast-ledger.js';
+import { buildHierarchy } from '../services/forecast-hierarchy.service.js';
 import { ratesService } from '../lib/currency.js';
 import { normalizeDealEvent, createForecastRollupService } from '../services/forecast-rollup.service.js';
 import { randomUUID } from 'node:crypto';
@@ -106,3 +109,73 @@ it.skipIf(!url)('audits a monthly target, scopes delegated reads and freezes sou
     await db.$disconnect();
   }
 }, 30000);
+
+it.skipIf(!url)('preserves three monthly books under a multi-level transfer and reconciles owner detail during projection failures',async () => {
+  const target = new URL(url!);
+  if (target.hostname !== '127.0.0.1' || target.pathname !== fixturePath || target.search) throw Error('Use isolated planning');
+  const db = new PrismaClient({datasources:{db:{url}}});
+  const tenantId=randomUUID();
+  const admin = { tenantId, sub:'vp', permissions:['*'],roles:['ADMIN'] } as JwtPayload;
+  const manager = (sub:string) => ({...admin,sub,permissions:['reports:read:team','deals:read:team']});
+  const periods = ['2025-10','2025-11','2025-12'];
+  let revision=0;
+  let outage='';
+  const fetcher=vi.fn(async (url:string) => {
+    const org=url.includes('org-chart');
+    if ((outage==='org' && org) || (outage==='crm' && !org)) return new Response(null,{status:503});
+    if (org) return Response.json({ data:[{ userId:'vp',directReports:[
+      {userId:'east', directReports:revision===0 ? [{userId:'seller'}] : []},
+      {userId:'west', directReports:revision===0 ? [{userId:'peer'}] : [{userId:'peer'},{userId:'seller'}]},
+    ]}] });
+    const row = { closed:145+revision, pipelineTotal:200, weighted:90, commitTotal:80, bestCaseTotal:100, aiWeighted:50 };
+    return Response.json({
+      asOf:new Date(Date.now()-(outage==='delay'?600000:0)).toISOString(),
+      fxAsOf:outage==='fx'?null:new Date().toISOString(),baseCurrency:outage==='fx'?null:'EGP',
+      fxRates:{EUR:String(51+revision)},data:[{...row,ownerId:'seller'},{...row,ownerId:'peer'}],
+    });
+  });
+  vi.stubGlobal('fetch',fetcher);
+  const live = (key:string) => readLedger(db,admin,key,'Bearer scoped',true);
+  try {
+    for (const period of periods) {
+      await db.forecastSubmission.create({ data:{tenantId,period,ownerId:'seller',commitAmount:600+revision,bestCaseAmount:700,pipelineAmount:900} });
+      await db.forecastOverride.create({ data:{tenantId,periodKey:period,repId:'seller',managerId:revision?'west':'east',originalValue:600+revision,overrideValue:710+revision} });
+      await freezeLedger(db,admin,period,'Bearer scoped');
+      revision++;
+    }
+    outage='crm';
+    fetcher.mockClear();
+    for (const [index,period] of periods.entries()) {
+      const ledger=await live(period);
+      const root=buildHierarchy(ledger).tree[0]!;
+      expect(ledger.fxRates).toEqual({EUR:String(51+index)});
+      expect(ledger.reps[0]).toMatchObject({repId:'seller',repCommit:600+index,finalForecast:710+index,adjustmentDelta:110,actual:145+index});
+      expect(Number(root.rolledUp.commit)).toBe(ledger.reps.reduce((sum,row)=>sum+row.finalForecast!,0));
+      expect(Number(root.rolledUp.actual)).toBe(ledger.reps.reduce((sum,row)=>sum+row.actual!,0));
+      expect(root.directReports.find(node=>node.directReports.some(rep=>rep.userId==='seller'))?.userId).toBe(index?'west':'east');
+    }
+    expect(fetcher).not.toHaveBeenCalled();
+    expect((await readLedger(db,manager('east'),'2025-10','token')).reps).toHaveLength(0);
+    expect((await readLedger(db,manager('west'),'2025-10','token')).reps.map(row=>row.repId)).toEqual(['peer']);
+    expect((await readLedger(db,manager('west'),'2025-11','token')).reps).toHaveLength(2);
+    expect((await live('2026-01')).degradedReasons).toContain('CRM unavailable');
+    outage='org';
+    await expect(readLedger(db,manager('west'),'2026-01','token')).rejects.toMatchObject({statusCode:503});
+    outage='fx';
+    expect((await live('2026-01')).reps[0]!.actual).toBeNull();
+    outage='delay';
+    expect((await live('2026-01')).degradedReasons.join()).toContain('delayed');
+    await expect(freezeLedger(db,admin,'2026-01','token')).rejects.toMatchObject({statusCode:409});
+    outage='';
+    const current=await live('2026-01');
+    expect(current.totals.managerTotal).toBe(Number(buildHierarchy(current).grandTotal.commit));
+    expect(buildHierarchy(current).grandTotal.actual).toBe('296.00');
+  } finally {
+    vi.unstubAllGlobals();
+    const where={tenantId};
+    await db.forecastFreeze.deleteMany({where});
+    await db.forecastOverride.deleteMany({where});
+    await db.forecastSubmission.deleteMany({where});
+    await db.$disconnect();
+  }
+},30000);

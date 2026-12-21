@@ -50,3 +50,15 @@ it('requires both team grants and forwards the caller without using general sett
     }));
   } finally { await app.close(); }
 });
+
+it('reports delayed projections, frozen cutoffs and excluded FX separately for attainment', () => {
+  const input = { ...ledger, asOf:'2027-02-22T00:00:00Z',reps:[row] };
+  expect(managerReport(input).attainmentBasis).toMatchObject({coverage:'partial',reason:expect.stringContaining('five minutes')});
+  const locked = managerReport({...input,frozenAt:'2027-02-23T00:00:00Z'});
+  expect(locked.attainmentBasis).toMatchObject({coverage:'complete',source:'Frozen forecast',included:1,total:1});
+  expect(locked.attainment).toBe(145);
+  const missing = managerReport({...ledger,reps:[{...row,actual:null,attainment:null,excludedFx:{open:2,won:1}}]});
+  expect(missing.attainmentBasis).toMatchObject({coverage:'unavailable',excludedFx:1,included:0});
+  expect(missing.excludedFx).toBe(3);
+  expect(missing.attainment).toBeNull();
+});

@@ -1,4 +1,4 @@
-import { checkDocumentCurrency } from '../lib/settlement-engine.js';
+import { checkDocumentCurrency, precision } from '../lib/settlement-engine.js';
 /**
  * payment.received -> a Payment in finance, attached to the invoice it paid.
  *
@@ -81,7 +81,7 @@ export async function handlePaymentReceived(
 
   checkDocumentCurrency(event.currency ?? 'USD');
   const amount = new Decimal(event.amount ?? 0);
-  if (!amount.isFinite() || amount.lte(0) || amount.dp() > 2) throw new BusinessRuleError('Invalid received payment amount');
+  if (!amount.isFinite() || amount.lte(0) || amount.dp() > precision(event.currency)) throw new BusinessRuleError('Invalid received payment amount');
   function verifyReplay(prior: { amount: { toString(): string }; currency: string; invoiceId: string | null }) {
     if (!amount.eq(prior.amount.toString()) || (event.currency && event.currency !== prior.currency) ||
         (prior.invoiceId && event.financeInvoiceId && event.financeInvoiceId !== prior.invoiceId)) {
@@ -191,7 +191,7 @@ export async function handlePaymentReceived(
     if (settled && invoice.status !== 'PAID') {
       await tx.invoice.update({
         where: { tenantId, id: invoice.id },
-        data: { status: 'PAID', paidAt, paidAmount: String(paid.toFixed(2)) },
+        data: { status: 'PAID', paidAt, paidAmount: String(paid.toFixed(precision(locked.currency))) },
       });
       await outbox.schedule(tx as never, {
         topic: TOPICS.PAYMENTS,
@@ -214,7 +214,7 @@ export async function handlePaymentReceived(
       // needs and the one this used to overwrite with a full PAID.
       await tx.invoice.update({
         where: { tenantId, id: invoice.id },
-        data: { status: 'PARTIAL', paidAmount: String(paid.toFixed(2)) },
+        data: { status: 'PARTIAL', paidAmount: String(paid.toFixed(precision(locked.currency))) },
       });
     }
 

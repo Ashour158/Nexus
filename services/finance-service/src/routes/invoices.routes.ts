@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { Decimal } from 'decimal.js';
 import { creditCommand } from '../services/invoice-credits.js';
 import { balances } from '../services/withholding.service.js';
-import { roundMoney } from '../lib/money.js';
+import { roundMoney as round } from '../lib/money.js';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
@@ -135,6 +135,7 @@ export async function registerInvoicesRoutes(
           const lineItemsRaw = Array.isArray(invoice.lineItems)
             ? (invoice.lineItems as unknown[])
             : [];
+          const roundMoney = (value: Decimal) => round(value, invoice.currency);
           const lineItems = lineItemsRaw.map((item) => {
             const it = item as Record<string, unknown>;
             const qty = new Decimal(String(it.quantity ?? it.qty ?? 1));

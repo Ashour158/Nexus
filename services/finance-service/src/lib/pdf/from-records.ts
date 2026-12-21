@@ -183,7 +183,7 @@ export function invoiceDocumentModel(
     amountPaid: paid,
     withholdingAmount: withheld.gt(0) ? withheld.toNumber() : undefined,
     amountDue: invoice.status === 'VOID' ? 0 : paid === undefined && withheld.isZero() && credited.isZero() ? undefined
-      : due.isNegative() ? 0 : due.toDecimalPlaces(2).toNumber(),
+      : due.isNegative() ? 0 : due.toNumber(),
     notes: invoice.notes ?? undefined,
     notice: invoiceNotice(invoice),
     issuedBy: parties.issuedBy,

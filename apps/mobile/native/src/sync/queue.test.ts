@@ -330,3 +330,26 @@ describe('assigned books and offline deal changes', () => {
     }))).synced).toBe(1);
   });
 });
+
+it('scopes offline pins to assigned records, preserves expiry and keeps unsent work on logout', async () => {
+  const { queue, reopen, advance } = await setup();
+  const other = { ...scope, userId: 'other' };
+  const rows = [{ id: 'a', name: 'First' }, { id: 'b', name: 'Second' }];
+  await queue.remember(scope, rows, 'deal');
+  await queue.remember(other, rows, 'deal');
+  await queue.pin(scope, 'deal', 'b', true);
+  expect((await (await reopen()).book(scope, 'deal'))[0]).toMatchObject({ id: 'b', pinned: true });
+  expect((await queue.book(other, 'deal'))[0].id).toBe('a');
+  await queue.remember(scope, [rows[0]], 'deal');
+  await expect(queue.pin(scope, 'deal', 'b', true)).rejects.toThrow('Refresh');
+  await queue.remember(scope, rows, 'deal');
+  expect((await queue.book(scope, 'deal'))[0].id).toBe('a');
+  await queue.enqueue(scope, note);
+  await queue.clearAssignments(scope);
+  expect(await queue.book(scope, 'deal')).toHaveLength(0);
+  expect(await queue.listQueue(scope)).toHaveLength(1);
+  expect(await queue.book(other, 'deal')).toHaveLength(2);
+  await queue.pin(other, 'deal', 'b', true);
+  advance(86400001);
+  expect(await queue.book(other, 'deal')).toHaveLength(0);
+});

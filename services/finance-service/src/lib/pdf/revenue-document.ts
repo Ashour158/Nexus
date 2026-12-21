@@ -112,7 +112,7 @@ const TITLES: Record<RevenueDocumentKind, string> = {
 };
 
 function money(value: number, currency: string): string {
-  return formatMoney(value, { symbol: currency });
+  return formatMoney(value, { symbol: currency, currency });
 }
 
 function percent(value: number | undefined): string {
@@ -360,16 +360,16 @@ export function renderRevenueDocumentPdf(model: RevenueDocumentModel): Buffer {
 /** Convenience: totals that must agree with the document body. */
 export function assertDocumentBalances(model: RevenueDocumentModel): void {
   const expected = roundMoney(
-    toDecimal(model.subtotal).minus(toDecimal(model.discountTotal ?? 0)).plus(toDecimal(model.taxTotal))
+    toDecimal(model.subtotal).minus(toDecimal(model.discountTotal ?? 0)).plus(toDecimal(model.taxTotal)), model.currency
   );
-  if (!expected.eq(roundMoney(model.total))) {
+  if (!expected.eq(roundMoney(model.total, model.currency))) {
     throw new Error(
       'Document ' +
         model.number +
         ' does not balance: subtotal - discount + tax = ' +
-        expected.toFixed(2) +
+        expected.toString() +
         ' but total is ' +
-        roundMoney(model.total).toFixed(2)
+        roundMoney(model.total, model.currency).toString()
     );
   }
 }

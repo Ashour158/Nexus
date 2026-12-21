@@ -18,6 +18,10 @@ const ctx = { audit: { actor: { tenantId } } };
 beforeEach(() => {
   vi.resetAllMocks();
   vi.stubEnv('NEXUS_EXTERNAL_PROVIDERS_ENABLED', 'true');
+  for (const code of ['MOYASAR', 'ZATCA_SA_V2']) {
+    vi.stubEnv('NEXUS_' + code + '_ENABLED', 'true');
+    vi.stubEnv('NEXUS_' + code + '_EVIDENCE_REF', 'fixture-only');
+  }
   mocks.crm.mockImplementation(({ path }) => ({
     data: path.endsWith('/contacts/contact')
       ? { id: 'contact', accountId: 'buyer', mobileE164: phone }

@@ -1,5 +1,5 @@
 import { Decimal } from 'decimal.js';
-import { roundMoney, toDecimal, type MoneyInput } from '../lib/money.js';
+import { roundMoney as round, toDecimal, type MoneyInput } from '../lib/money.js';
 
 /**
  * Tax engine integration point — blueprint task "add a tax engine integration
@@ -263,6 +263,7 @@ export function computeTaxes(
   resolve: Resolver,
   meta: { provider: string }
 ): TaxComputation {
+  const roundMoney = (input: MoneyInput) => round(input, request.currency);
   const mode: TaxMode = request.mode ?? 'EXCLUSIVE';
   const at = request.at ?? new Date();
   const warnings: string[] = [];

@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
-import { createTenantScopedClient, runInTenantScope, startService } from '@nexus/service-utils';
+import { externalProvidersEnabled, createTenantScopedClient, runInTenantScope, startService } from '@nexus/service-utils';
 import { google } from 'googleapis';
 import { PrismaClient } from '../../../node_modules/.prisma/email-sync-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
@@ -72,6 +72,7 @@ function decToken(v: string | null | undefined): string | null | undefined {
 }
 
 function buildOauth2Client(conn: { accessToken?: string | null; refreshToken?: string | null; tokenExpiry?: Date | null }) {
+  if (!externalProvidersEnabled()) throw new Error("Google providers are disabled.");
   const client = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, process.env.GOOGLE_REDIRECT_URI);
   client.setCredentials({
     access_token: decToken(conn.accessToken) ?? undefined,
@@ -95,17 +96,21 @@ const deps: ServiceDeps = {
   mailProviderFor: (conn) => {
     if (process.env.MAIL_PROVIDER === 'stub' || conn.provider === 'stub') return stubMail;
     if (conn.provider !== 'outlook') return new GmailProvider(buildOauth2Client(conn), conn.email);
+    let previousToken = conn.refreshToken;
     return new OutlookProvider({
       ...conn, accessToken: decToken(conn.accessToken), refreshToken: decToken(conn.refreshToken),
     }, async tokens => {
+      const refreshToken = fieldCrypto?.encrypt(tokens.refreshToken) ?? tokens.refreshToken;
       await scopedPrisma.emailConnection.update({
-        where: { userId: conn.userId, tenantId: conn.tenantId, provider: conn.provider, email: conn.email },
+        where: { id: conn.id, userId: conn.userId, tenantId: conn.tenantId, provider: conn.provider, email: conn.email,
+          createdAt: conn.createdAt, refreshToken: previousToken, syncEnabled: true },
         data: {
           accessToken: fieldCrypto?.encrypt(tokens.accessToken) ?? tokens.accessToken,
-          refreshToken: fieldCrypto?.encrypt(tokens.refreshToken) ?? tokens.refreshToken,
+          refreshToken,
           tokenExpiry: tokens.tokenExpiry,
         },
       });
+      previousToken = refreshToken;
     });
   },
   calendarProviderFor: (conn) =>

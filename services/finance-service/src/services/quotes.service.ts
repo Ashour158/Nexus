@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { deliveredPackage } from './quote-package.js';
 import { verifyQuoteRelease } from './quote-release.js';
-import { checkDocumentCurrency } from '../lib/settlement-engine.js';
+import { checkDocumentCurrency, check, precision } from '../lib/settlement-engine.js';
 import type { CpqPricingResult, PaginatedResult } from '@nexus/shared-types';
 import type { CpqPricingResultEx } from '../cpq/pricing-engine.js';
 import {
@@ -181,7 +181,7 @@ function toDecimal(value: unknown): Prisma.Decimal {
  * price and tax to every line through repriceDiscount before persistence.
  */
 export function computeQuoteTotals(
-  rawItems: unknown
+  rawItems: unknown, currency = 'USD'
 ): { subtotal: number; discountAmount: number; taxAmount: number; total: number } {
   const items = Array.isArray(rawItems)
     ? (rawItems as Array<Record<string, unknown>>)
@@ -193,24 +193,30 @@ export function computeQuoteTotals(
     const qty = toDecimal(item.quantity);
     const listPrice = toDecimal(item.listPrice);
     const unitPrice = toDecimal(item.unitPrice);
+    if (precision(currency) !== 2) {
+      check([listPrice, unitPrice, toDecimal(item.taxAmount)].every(n => n.isFinite() && n.gte(0) && n.dp() <= precision(currency)),
+        'Quote prices exceed the allowed currency precision.');
+    }
     gross = gross.plus(listPrice.times(qty));
     lineDiscount = lineDiscount.plus(listPrice.minus(unitPrice).times(qty));
     tax = tax.plus(toDecimal(item.taxAmount));
   }
   const discount = lineDiscount;
   const total = gross.minus(discount).plus(tax);
+  if (precision(currency) !== 2) check(total.gte(0) && gross.lt('1000000000000') && total.lt('1000000000000'),
+    'Quote exceeds the safe range for exact minor units.');
   return {
-    subtotal: Number(gross.toFixed(2)),
-    discountAmount: Number(discount.toFixed(2)),
-    taxAmount: Number(tax.toFixed(2)),
-    total: Number(total.toFixed(2)),
+    subtotal: Number(gross.toFixed(precision(currency))),
+    discountAmount: Number(discount.toFixed(precision(currency))),
+    taxAmount: Number(tax.toFixed(precision(currency))),
+    total: Number(total.toFixed(precision(currency))),
   };
 }
 
 export async function evaluateQuotePricing(db: FinancePrisma, tenantId: string, currency: string,
   pricing: CpqPricingResultEx, items: Array<{ productId: string; quantity: number; manualOverridePrice?: number | string }>) {
   checkDocumentCurrency(currency);
-  const totals = computeQuoteTotals(pricing.items);
+  const totals = computeQuoteTotals(pricing.items, currency);
   const policy = await approvalPolicy(db, tenantId, {
     ...totals, currency, marginTotal: pricing.marginTotal,
   }, pricing.marginApproverRole);
@@ -489,7 +495,7 @@ export function createQuotesService(
               priceBookId: pricingResult.priceBookId ?? data.priceBookId ?? null,
               marginTotal:
                 pricingResult.marginTotal !== undefined
-                  ? toPrismaDecimal(pricingResult.marginTotal)
+                  ? toPrismaDecimal(Number(new Prisma.Decimal(pricingResult.marginTotal).toFixed(precision(data.currency))))
                   : null,
               baseCurrency: pricingResult.baseCurrency ?? null,
               exchangeRate:

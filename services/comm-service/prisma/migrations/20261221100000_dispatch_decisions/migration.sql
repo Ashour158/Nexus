@@ -1,0 +1,1 @@
+ALTER TABLE "CommOutbox" ADD COLUMN "decisions" TEXT[] DEFAULT ARRAY[]::TEXT[];

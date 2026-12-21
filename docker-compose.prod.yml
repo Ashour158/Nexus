@@ -618,7 +618,9 @@ services:
         condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-reporting-service:${IMAGE_TAG:-release-tag-required}
     restart: always
-    environment: *release-metadata
+    environment:
+      <<: *release-metadata
+      WEB_APP_URL: ${WEB_APP_URL:-https://${DOMAIN:-}}
     deploy:
       resources:
         limits: { cpus: '0.5', memory: 512M }

@@ -275,6 +275,7 @@ services:
       - '127.0.0.1:3001:3001'
     environment:
       <<: *proxy-trust
+      CRM_FIRST_TOUCH_MINUTES: ${CRM_FIRST_TOUCH_MINUTES:-}
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       NEXUS_TENANT_ENFORCEMENT: ${NEXUS_TENANT_ENFORCEMENT:-on}
@@ -1061,6 +1062,7 @@ services:
       <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       PORT: '3021'
+      WEB_APP_URL: ${WEB_APP_URL:-http://localhost:3100}
       METADATA_SERVICE_URL: http://metadata-service:3004
       AUTH_SERVICE_URL: http://auth-service:3000
       REPORTING_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_reporting

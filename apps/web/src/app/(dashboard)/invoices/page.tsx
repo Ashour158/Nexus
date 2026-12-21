@@ -1,5 +1,7 @@
 'use client';
 
+import { currencyDigits } from '@/lib/currency';
+
 import Link from 'next/link';
 import { useEffect, useState, type JSX } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -118,7 +120,7 @@ export default function InvoicesPage(): JSX.Element {
   function metric(field: 'outstanding' | 'collected') {
     if (!balances?.length) return total ? 'Unavailable' : '—';
     return balances.map((b) => b.currency + ' ' + Number(b[field]).toLocaleString('en-US', {
-      minimumFractionDigits: 2, maximumFractionDigits: 2,
+      minimumFractionDigits: currencyDigits(b.currency), maximumFractionDigits: currencyDigits(b.currency),
     })).join(' · ');
   }
 

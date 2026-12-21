@@ -1,6 +1,7 @@
 import type { NexusProducer } from '@nexus/kafka';
 import type { DataPrisma } from '../prisma.js';
-import { reserveIdentity } from './import-identity.js';
+import { applyReviewedChange, type Review } from './import-changes.js';
+import { externalKey, reserveIdentity } from './import-identity.js';
 import { createCrmRow, initialStage } from './import-crm.js';
 import { parseCsv } from '../lib/csv.js';
 import { CRM_IMPORT_MODULES, applyTransform, getModuleConfig, validateRow } from '../lib/import-modules.js';
@@ -48,7 +49,7 @@ export function createImportService(prisma: DataPrisma, producer?: NexusProducer
      * it never fails the whole job. Any unexpected error marks the job FAILED
      * but is caught so the request/service never crashes.
      */
-    async processJob(jobId: string, csvBuffer: Buffer, transforms?: TransformMap, authorization?: string) {
+    async processJob(jobId: string, csvBuffer: Buffer, transforms?: TransformMap, authorization?: string, reviews: Review[] = []) {
       try {
         const job = await prisma.importJob.findUnique({ where: { id: jobId } });
         if (!job) return null;
@@ -99,6 +100,7 @@ export function createImportService(prisma: DataPrisma, producer?: NexusProducer
         let stage: ReturnType<typeof initialStage> | undefined;
         const defaultStage = () => stage ??= initialStage(job, authorization);
         const seen = new Set<string>();
+        const reviewed = new Map(reviews.map(item => [item.keyHash, item]));
         const chunkSize = crm ? 5 : CHUNK_SIZE;
         const deadline = Date.now() + 15 * 60_000;
         for (let start = 0; start < parsed.rows.length; start += chunkSize) {
@@ -147,7 +149,10 @@ export function createImportService(prisma: DataPrisma, producer?: NexusProducer
                 }
 
                 if (crm) {
-                  await createCrmRow(job, result.value, authorization, seen, defaultStage,
+                  const review = identity !== undefined ? reviewed.get(externalKey(job.tenantId, job.module, identity).keyHash) : undefined;
+                  if (review && identity !== undefined) {
+                    await applyReviewedChange(prisma, job, authorization, result.value, identity, review, rowNumber);
+                  } else await createCrmRow(job, result.value, authorization, seen, defaultStage,
                     identity === undefined ? undefined : () => reserveIdentity(prisma, job, identity));
                 } else if (producer) {
                   await producer

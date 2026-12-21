@@ -1,3 +1,7 @@
+import Fastify from 'fastify';
+import { registerContactsRoutes } from '../../crm-service/src/routes/contacts.routes.js';
+import { previewCrm } from '../src/services/import-preview.js';
+import { importReceipt } from '../src/services/import-changes.js';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { PrismaClient as DataClient } from '../../../node_modules/.prisma/data-client/index.js';
@@ -7,6 +11,10 @@ import { createContactsService } from '../../crm-service/src/services/contacts.s
 import { createDealsService } from '../../crm-service/src/services/deals.service.js';
 import { createImportService } from '../src/services/import.service.js';
 
+// The authenticated fixture owns exactly its own contacts. No auth service is running.
+vi.mock('../../crm-service/src/lib/team-resolver.js', () => ({
+  resolveTeamMemberIds: async (userId:string) => [userId],
+}));
 vi.mock('../../crm-service/src/lib/enrichment.engine.js', () => ({
   enrichAccount: vi.fn().mockResolvedValue(undefined), enrichContact: vi.fn().mockResolvedValue(undefined),
 }));
@@ -16,6 +24,7 @@ vi.mock('../../crm-service/src/lib/data-quality.js', () => ({
 }));
 vi.mock('../../crm-service/src/lib/field-history.js', () => ({
   recordCreateSnapshot: vi.fn().mockResolvedValue(undefined),
+  recordFieldChanges: vi.fn().mockResolvedValue(undefined),
 }));
 
 function localQa(raw: string, database: string) {
@@ -112,3 +121,61 @@ describe.skipIf(!QA_CRM_DATABASE_URL || !QA_DATA_DATABASE_URL)('CRM migration on
     }
   }, 30000);
 });
+
+const partner = process.env.QA_PARTNER_CRM_DATABASE_URL;
+it.skipIf(!partner && (!QA_CRM_DATABASE_URL || !QA_DATA_DATABASE_URL))('checks ten imported contact updates and undo through the CRM HTTP routes',async () => {
+  const crmUrl=partner ?? localQa(QA_CRM_DATABASE_URL!,'qa_crm');
+  const dataUrl=partner ? process.env.NEXUS_TEST_DATA_DATABASE_URL! : localQa(QA_DATA_DATABASE_URL!,'qa_data');
+  if (partner && (new URL(crmUrl).host!=='127.0.0.1:43819' || new URL(crmUrl).pathname!=='/qa_partner_crm' ||
+      new URL(dataUrl).host!=='127.0.0.1:43819' || new URL(dataUrl).pathname!=='/nexus_suite_data_service')) throw Error('Use the isolated partner test pair.');
+  const crm = new CrmClient({datasources:{db:{url:crmUrl}}});
+  const db = new DataClient({datasources:{db:{url:dataUrl}}});
+  const tenantId = randomUUID(), createdBy='c'+randomUUID().replaceAll('-','').slice(0,24);
+  const api=Fastify();
+  const module='contacts';
+  const service=createImportService(db);
+  const auth='Bearer qa-contact-import';
+  try {
+    api.addHook('onRequest',async req => {
+      expect(req.headers.authorization).toBe(auth);
+      Object.assign(req,{user:{sub:createdBy,tenantId,roles:['ADMIN'],permissions:['*']}});
+    });
+    await registerContactsRoutes(api,crm as never,{publish:vi.fn().mockResolvedValue(undefined)} as never);
+    vi.stubEnv('CRM_SERVICE_URL',await api.listen({host:'127.0.0.1',port:0}));
+    const company=await crm.account.create({data:{tenantId,name:'Import client',ownerId:createdBy}});
+    const map={Key:'externalId',First:'firstName',Last:'lastName',Email:'email',Company:'accountId'};
+    const source=(changed:boolean)=>Buffer.from(['Key,First,Last,Email,Company',
+      ...Array.from({length:12},(_,i)=>['legacy-'+i,'Ada',(changed && i<10 ? 'After':'Before')+i,
+        'qa-'+i+'@example.org',company.id].join(',')),
+      'invalid,Bad,Email,not-an-email,'+company.id].join('\n'));
+    async function submit(changed:boolean) {
+      const plan=await previewCrm({tenantId,createdBy,module},auth,source(changed),map,undefined,db);
+      expect(plan.invalid).toMatchObject([{row:14,error:expect.stringContaining('email')}]);
+      const job=await service.createJob(tenantId,module,'crm.csv',createdBy,map);
+      const result=await service.processJob(job.id,source(changed),undefined,auth,plan.changes?.map(item=>item.review!));
+      expect(result?.imported,JSON.stringify(result?.errors)).toBe(12);
+      expect(await crm.contact.count({where:{tenantId}})).toBe(12);
+      return job.id;
+    }
+    await submit(false);
+    const repeat=await submit(false);
+    expect(await importReceipt(db,tenantId,createdBy,repeat)).toEqual([]);
+    const revised=await submit(true);
+    expect(await crm.contact.count({where:{tenantId,accountId:company.id,lastName:{startsWith:'After'}}})).toBe(10);
+    const receipt=await importReceipt(db,tenantId,createdBy,revised,auth);
+    expect(receipt.filter(r=>r.state==='REVERSED')).toHaveLength(10);
+    expect(await crm.contact.count({where:{tenantId,accountId:company.id,lastName:{startsWith:'Before'}}})).toBe(12);
+  } finally {
+    vi.unstubAllEnvs();
+    await api.close();
+    const where={tenantId};
+    try {
+      await db.crmImportChange.deleteMany({where});
+      await db.crmImportIdentity.deleteMany({where});
+      await db.fieldAuditLog.deleteMany({where});
+      await db.importJob.deleteMany({where});
+      await crm.contact.deleteMany({where});
+      await crm.account.deleteMany({where});
+    } finally { await Promise.all([db.$disconnect(),crm.$disconnect()]); }
+  }
+},60000);

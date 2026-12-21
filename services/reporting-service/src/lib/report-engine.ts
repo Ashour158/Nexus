@@ -121,7 +121,6 @@ export async function executeReport(
     if (!opts.authorization || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
       throw new NexusError('FORBIDDEN', 'An active user session is required for a custom report', 403);
     }
-    if (query.groupBy) throw new NexusError('VALIDATION_ERROR', 'Custom reports support detail rows only', 422);
     const base = (process.env.METADATA_SERVICE_URL ?? 'http://localhost:3004').replace(/(?:\/api\/v1)?\/?$/, '');
     const records = new Map<string, Record<string, unknown>>();
     for (let page = 1; ; page++) {
@@ -145,7 +144,21 @@ export async function executeReport(
         break;
       }
     }
-    const filtered = applyFiltersInMemory([...records.values()], query.filters, query.objectType);
+    let filtered = applyFiltersInMemory([...records.values()], query.filters, query.objectType);
+    if (query.groupBy) {
+      const key = query.groupBy;
+      if (key === 'count' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(key) || !query.columns.includes(key) ||
+          query.columns.some(column => column !== key && column !== 'count')) {
+        throw new NexusError('VALIDATION_ERROR','Choose the group field and count for this report.',422);
+      }
+      const counts = new Map<unknown,number>();
+      for (const row of filtered) {
+        const value = Object.hasOwn(row,key) ? row[key] ?? null : null;
+        if (value !== null && typeof value === 'object') throw new NexusError('VALIDATION_ERROR','Choose a scalar field.',422);
+        counts.set(value, (counts.get(value) ?? 0) + 1);
+      }
+      filtered = [...counts].map(([value,count]) => ({ [key]:value, count }));
+    }
     const sort = query.sortBy;
     if (sort) filtered.sort((a,b) => String(a[sort] ?? '').localeCompare(String(b[sort] ?? ''), 'en', { numeric: true }) * (query.sortDir === 'desc' ? -1 : 1));
     return { rows: projectColumns(filtered.slice(offset, offset + limit), query), total: filtered.length };

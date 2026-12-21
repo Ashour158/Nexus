@@ -170,6 +170,47 @@ export function createCustomRecordsService(prisma: MetadataPrisma) {
       return { ...rec, data: stored };
     },
 
+    // Validate one uniform scalar edit. Preview and apply share the same
+    // field policy, viewer scope and revision check. No arbitrary JSON writes.
+    async correctRecords(tenantId: string, moduleId: string, ownerId: string | undefined,
+        change: { field: string; value: string | number | boolean; preview: boolean; rows: {id:string; updatedAt:string}[] }) {
+      const fields = await getFields(tenantId, moduleId);
+      const field = fields.find(f => f.apiName === change.field);
+      if (!field || field.unique || !['TEXT','NUMBER','BOOLEAN','DATE','DATETIME','PICKLIST'].includes(field.type) ||
+          /^(?:currency|currencyCode|ownerId|status|consent|emailOptOut|doNotContact)$/i.test(field.apiName)) {
+        throw new ValidationError('Choose an editable non-unique field.');
+      }
+      const result = validateCustomRecord(fields.map(toFieldDef), { [field.apiName]: change.value }, {partial:true});
+      if (!result.valid || !Object.hasOwn(result.coerced, field.apiName)) {
+        throw new ValidationError('Invalid correction', { issues:result.issues });
+      }
+      const outcomes = [];
+      for (const item of change.rows) {
+        const where = { tenantId, moduleId, ownerId, id:item.id, archivedAt:null };
+        try {
+          const existing = await prisma.customRecord.findFirst({ where });
+          if (!existing) { outcomes.push({ id:item.id, status:'unavailable' }); continue; }
+          const updatedAt = existing.updatedAt.toISOString();
+          const current = existing.data as Record<string,unknown>;
+          const before = current[field.apiName] ?? null;
+          const after = result.coerced[field.apiName];
+          const detail = { id:item.id, updatedAt, before, after };
+          if (updatedAt !== item.updatedAt) { outcomes.push({ ...detail, status:'conflict' }); continue; }
+          if (before === after) { outcomes.push({ ...detail, status:'unchanged' }); continue; }
+          if (change.preview) { outcomes.push({ ...detail, status:'ready' }); continue; }
+          const stored = withFormulas({ ...current, ...result.coerced }, fields);
+          const write = await prisma.customRecord.updateMany({
+            where: { tenantId, moduleId, ownerId, id: item.id, archivedAt: null, updatedAt: existing.updatedAt },
+            data:{ data:stored as Prisma.InputJsonValue },
+          });
+          outcomes.push({ ...detail, status:write.count === 1 ? 'saved' : 'conflict' });
+        } catch {
+          outcomes.push({ id:item.id, status:'unconfirmed' });
+        }
+      }
+      return outcomes;
+    },
+
     async deleteRecord(tenantId: string, moduleId: string, id: string, ownerId?: string): Promise<void> {
       await loadModuleOrThrow(tenantId, moduleId);
       await loadRecordOrThrow(tenantId, moduleId, id, ownerId);

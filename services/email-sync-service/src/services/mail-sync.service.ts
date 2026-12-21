@@ -39,9 +39,17 @@ export interface MailSyncResult {
  */
 export async function syncMailbox(
   deps: MailSyncDeps,
-  conn: { tenantId: string; userId: string; provider: string; email: string; createdAt?: Date; lastSyncAt?: Date | null }
+  conn: { id?: string; tenantId: string; userId: string; provider: string; email: string; createdAt?: Date; lastSyncAt?: Date | null }
 ): Promise<MailSyncResult> {
   const { prisma, provider, log, resolveRecord, producer } = deps;
+  const generation = {
+    tenantId: conn.tenantId, userId: conn.userId,
+    ...(conn.id && provider.name !== 'stub' && { id: conn.id, createdAt: conn.createdAt, lastSyncAt: conn.lastSyncAt,
+      provider: conn.provider, email: conn.email, syncEnabled: true }),
+  };
+  const current = async () => !conn.id || provider.name === 'stub' ||
+    Boolean(await prisma.emailConnection.findFirst({ where: generation, select: { id: true } }));
+  const started = new Date();
   const ids = await provider.listMessageIds({ since: conn.lastSyncAt ?? null, max: 50 });
   const result: MailSyncResult = { fetched: ids.length, stored: 0, correlated: 0, threads: 0, failures: 0, resolveFailures: 0 };
   const touchedThreads = new Set<string>();
@@ -56,6 +64,7 @@ export async function syncMailbox(
       if (existing) {
         if (provider.deltaCursor && existing.userId === conn.userId && existing.tenantId === conn.tenantId) {
           const { isRead } = await provider.getMessage(id);
+          if (!await current()) throw new Error("Mailbox reconnected during sync");
           if (isRead !== existing.isRead) {
             await prisma.emailMessage.update({ where: { messageId: id }, data: { isRead } });
             await upsertThread(prisma, {
@@ -111,6 +120,7 @@ export async function syncMailbox(
         }
       }
 
+      if (!await current()) throw new Error("Mailbox reconnected during sync");
       const created = await prisma.emailMessage.create({
         data: {
           tenantId: conn.tenantId,
@@ -180,10 +190,10 @@ export async function syncMailbox(
   }
 
   result.threads = touchedThreads.size;
-  if (!provider.deltaCursor || !result.failures) {
+  if (!result.failures) {
     await prisma.emailConnection.update({
-      where: { userId: conn.userId, tenantId: conn.tenantId, ...(provider.deltaCursor && { provider: conn.provider, email: conn.email }) },
-      data: { lastSyncAt: new Date(), deltaCursor: provider.deltaCursor?.() },
+      where: generation,
+      data: { lastSyncAt: started, deltaCursor: provider.deltaCursor?.() },
     });
   }
   return result;

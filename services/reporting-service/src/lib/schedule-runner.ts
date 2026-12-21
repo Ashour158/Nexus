@@ -2,8 +2,8 @@ import { resolveAudience, type Actor } from './report-audience.js';
 import cronParser from 'cron-parser';
 import { activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
 import type { ReportingPrisma } from '../prisma.js';
-import { executeReport, exportToCsv, type ReportObjectType } from './report-engine.js';
-import { toCsv } from './bi-export.js';
+import { executeReport, type ReportObjectType } from './report-engine.js';
+import type { ExportColumn } from './bi-export.js';
 import { executeReport as executeDefinitionReport, type QuerySpec } from '../services/executor.service.js';
 
 const CHECK_INTERVAL_MS = 60 * 1000;
@@ -95,11 +95,59 @@ function escapeHtml(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function buildHtmlBody(reportName: string, format: string, csv: string, now: Date, rowCount: number): string {
-  return `
-          <p>Your scheduled report <strong>${escapeHtml(reportName)}</strong> (${escapeHtml(format)}).</p>
-          <pre style="white-space:pre-wrap;font-size:11px">${escapeHtml(csv)}</pre>
-          <p><small>Generated: ${now.toISOString()} — ${rowCount} row(s)</small></p>`;
+type Model = 'saved' | 'definition' | 'bi';
+
+function buildHtmlBody(model: Model, schedule: { id: string; format: string }, now: Date) {
+  const origin = process.env.WEB_APP_URL ?? 'http://localhost:3100';
+  const url = new URL('/reports/download', origin);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname))) {
+    throw Error('Configure a secure dashboard origin.');
+  }
+  url.search = new URLSearchParams({ model, id: schedule.id, run: now.toISOString() }).toString();
+  return '<p>A scheduled report is ready.</p><p><a href="' + escapeHtml(url.toString()) +
+    '">Sign in to download</a></p><p>Current records and access are checked when you download. ' +
+    'This link expires after seven days or at the next run, whichever comes first.</p>';
+}
+
+// Every download requires a live signed-in recipient. Re-run the same query
+// used at scheduling time so a revoked field never survives in a cached file.
+export async function loadScheduledDownload(
+  prisma: ReportingPrisma, tenantId: string, actorId: string, model: Model, id: string, run: string,
+) {
+  const time = Date.parse(run);
+  const svc = process.env.INTERNAL_SERVICE_TOKEN;
+  if (!svc || !Number.isFinite(time) || time > Date.now() || Date.now() - time > 7 * 86400000) return null;
+  const selection = { where: { tenantId, id, isActive: true, lastRunAt: new Date(time) }, include: { report: true } } as const;
+  const schedule = model === 'saved' ? await prisma.reportSchedule.findFirst(selection)
+    : model === 'definition' ? await prisma.definitionReportSchedule.findFirst(selection)
+    : model === 'bi' ? await prisma.biReportSchedule.findFirst(selection) : null;
+  if (!schedule || schedule.tenantId !== tenantId || schedule.lastRunAt?.getTime() !== time || !schedule.isActive ||
+      schedule.report.updatedAt > new Date(time) || ('lastError' in schedule && schedule.lastError)) return null;
+  const { report } = schedule;
+  const resolved = await resolveAudience(schedule, 'spec' in report ? report.spec : undefined);
+  if (!resolved.recipientIds.includes(actorId)) return null;
+  const { audience } = resolved;
+  let columns: ExportColumn[], rows: Record<string,unknown>[];
+  if ('spec' in report) {
+    ({ rows, columns } = await runSpecInternally(tenantId, report.spec, svc, audience));
+  } else if ('querySpec' in report) {
+    const spec = (report.querySpec ?? {}) as QuerySpec;
+    const result = await executeDefinitionReport(tenantId, report.datasource, spec, {}, audience);
+    columns = (spec.columns?.length ? spec.columns : result.columns).map(key => ({ key, label: key }));
+    rows = result.rows;
+  } else {
+    const names = report.columns as string[];
+    columns = names.map(key => ({key, label:key}));
+    const result = await executeReport(prisma, tenantId, {
+      objectType: report.objectType as ReportObjectType, columns: names, filters: (report.filters as never) ?? [],
+      groupBy: report.groupBy ?? undefined, sortBy: report.sortBy ?? undefined,
+      sortDir: (report.sortDir ?? 'desc') as 'desc', limit: 2000, offset: 0,
+    }, { serviceToken: svc, audience });
+    if (result.total !== result.rows.length) throw Error('Cannot deliver a partial report.');
+    rows = result.rows;
+  }
+  if (rows.length > 2000) throw Error('Narrow the filter before downloading.');
+  return { columns, rows, reportId: report.id, reportName: report.name };
 }
 
 /**
@@ -210,14 +258,13 @@ async function processSavedReportSchedules(prisma: ReportingPrisma, ctx: TickCon
       );
 
       if (result.total > result.rows.length) throw new Error('Report exceeds delivery limit. Narrow the filter.');
-      const csv = await exportToCsv(result.rows, columns);
       await deliverReportEmail(
         ctx.comm,
         ctx.svc,
         schedule.tenantId,
         recipients,
         schedule.subject ?? `Scheduled Report: ${schedule.report.name}`,
-        buildHtmlBody(schedule.report.name, 'CSV preview', csv, ctx.now, result.rows.length)
+        buildHtmlBody('saved', schedule, ctx.now)
       );
     },
     async (schedule) => {
@@ -247,15 +294,14 @@ async function processDefinitionSchedules(prisma: ReportingPrisma, ctx: TickCont
       const { recipients, audience } = await resolveAudience(schedule);
       const spec = (schedule.report.querySpec ?? {}) as QuerySpec;
       const result = await executeDefinitionReport(schedule.tenantId, schedule.report.datasource, spec, {}, audience);
-      const columns = spec.columns && spec.columns.length > 0 ? spec.columns : result.columns;
-      const csv = await exportToCsv(result.rows, columns);
+      if (result.rows.length > 2000) throw Error('Report exceeds delivery limit.');
       await deliverReportEmail(
         ctx.comm,
         ctx.svc,
         schedule.tenantId,
         recipients,
         `Scheduled Report: ${schedule.report.name}`,
-        buildHtmlBody(schedule.report.name, 'CSV preview', csv, ctx.now, result.rows.length)
+        buildHtmlBody('definition', schedule, ctx.now)
       );
     },
     async (schedule) => {
@@ -288,17 +334,14 @@ async function processBiReportSchedules(prisma: ReportingPrisma, ctx: TickContex
     async (schedule) => {
       const { recipients, audience } = await resolveAudience(schedule, schedule.report.spec);
       const result = await runSpecInternally(schedule.tenantId, schedule.report.spec, ctx.svc, audience);
-      // Column order/labels come from the compiler, so the CSV matches the
-      // on-screen report. toCsv (not exportToCsv) because it also neutralises
-      // formula-injection - this CSV is emailed straight to people who open it.
-      const csv = toCsv(result.columns, result.rows);
+      if (result.rows.length > 2000) throw Error('Report exceeds delivery limit.');
       await deliverReportEmail(
         ctx.comm,
         ctx.svc,
         schedule.tenantId,
         recipients,
         schedule.subject ?? `Scheduled Report: ${schedule.report.name}`,
-        buildHtmlBody(schedule.report.name, 'CSV preview', csv, ctx.now, result.rows.length)
+        buildHtmlBody('bi', schedule, ctx.now)
       );
     },
     async (schedule, failure) => {

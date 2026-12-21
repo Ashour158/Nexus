@@ -50,7 +50,19 @@ export async function outreachAllowed(tenantId: string, entityType: string, enti
   return data.doNotCall === false && data.doNotSms === false && data.phone?.trim() === to.trim();
 }
 
+function decision(actor: string, status: string, reason: string) {
+  return JSON.stringify({ actor, status, reason, occurredAt: new Date().toISOString() });
+}
+
 async function linkedEligibility(tenantId: string, row: CommOutbox): Promise<boolean | null> {
+  if (row.entityType === 'QUOTE') {
+    const pkg = await callInternalService<{ data: { contactId: string; signature: string } }>({
+      tenantId, service: 'finance-service', baseUrl: process.env.FINANCE_SERVICE_URL ?? 'http://finance-service:3002',
+      path: '/api/v1/internal/quote-delivery/' + encodeURIComponent(row.entityId),
+    }).catch(error => { if (error?.status === 404) return null; throw error; });
+    if (!pkg?.data?.contactId || !pkg.data.signature || !row.body.includes('grant=' + pkg.data.signature)) return false;
+    return outreachAllowed(tenantId, 'CONTACT', pkg.data.contactId, 'EMAIL', row.to);
+  }
   if (row.id.startsWith('cadence-')) {
     const execution = await callInternalService<{ data: boolean | null }>({
       tenantId, service: 'cadence-service', baseUrl: process.env.CADENCE_SERVICE_URL ?? 'http://cadence-service:3018',
@@ -167,17 +179,22 @@ export function createOutboxService(
             // second concurrent poller already claimed it, count!==1 and we bail
             // out without sending — this prevents the double-send race.
             const claim = await (prisma as any).commOutbox.updateMany({
-              where: { id: row.id, status: 'QUEUED' },
+              where: { id: row.id, tenantId, status: 'QUEUED' },
               data: { status: 'PROCESSING' },
             });
             if (claim.count !== 1) return 'skipped';
+            // Resolve account credentials before the final authorization check.
+            const channel = row.channel === 'EMAIL' && row.mailAccountId && resolveAccountChannel
+              ? await resolveAccountChannel(tenantId, row.mailAccountId) : email;
             const campaign = row.entityType === 'CAMPAIGN_MEMBER';
-            if (campaign || ['LEAD', 'CONTACT'].includes(row.entityType?.toUpperCase())) {
-              const allowed = await (campaign ? canDeliver(tenantId, row.entityId!, row.to) : linkedEligibility(tenantId, row)).catch(() => null);
+            if (campaign || ['LEAD', 'CONTACT', 'QUOTE'].includes(row.entityType?.toUpperCase())) {
+              const allowed = await (campaign ? canDeliver(tenantId, row.entityId!, row.to, row.id, row.subject, row.body) : linkedEligibility(tenantId, row)).catch(() => null);
               if (allowed !== true) {
                 await prisma.$transaction(async tx => {
                   await tx.commOutbox.update({ where: { id: row.id, tenantId }, data: {
                     status: allowed === null ? 'HELD' : 'SUPPRESSED',
+                    decisions: { push: decision('comm-service', allowed === null ? 'HELD' : 'SUPPRESSED',
+                      allowed === null ? 'Eligibility unavailable' : 'Identity, consent or delivery authorization changed') },
                     errorMessage: (allowed === null ? 'Eligibility check unavailable' : 'Recipient no longer eligible or opted out')
                       + ' · comm-service · ' + new Date().toISOString(),
                   } });
@@ -187,14 +204,6 @@ export function createOutboxService(
               }
             }
             if (row.channel === 'EMAIL') {
-              // Send through the user's own MailAccount when one is attached;
-              // otherwise use the global/system SMTP transport. A bad user
-              // account throws here → caught by allSettled → row marked FAILED
-              // with a clear message; the worker never crashes.
-              const channel =
-                row.mailAccountId && resolveAccountChannel
-                  ? await resolveAccountChannel(tenantId, row.mailAccountId)
-                  : email;
               const thread = buildEmailThreadHeaders({
                 messageKey: row.id,
                 entityType: row.entityType,
@@ -213,14 +222,14 @@ export function createOutboxService(
             }
             if (row.entityType === 'CAMPAIGN_MEMBER') {
               await prisma.$transaction(async tx => {
-                await tx.commOutbox.update({ where: { tenantId, id: row.id }, data: { status: 'SENT', sentAt: new Date(), errorMessage: null } });
+                await tx.commOutbox.update({ where: { tenantId, id: row.id }, data: { status: 'SENT', sentAt: new Date(), errorMessage: null, decisions: { push: decision('comm-service', 'SENT', 'Transport accepted') } } });
                 await campaignReceipt(tx, tenantId, row.id, row.entityId, 'SENT');
               });
               return 'sent';
             }
             await (prisma as any).commOutbox.update({
               where: { id: row.id },
-              data: { status: 'SENT', sentAt: new Date(), errorMessage: null },
+              data: { status: 'SENT', sentAt: new Date(), errorMessage: null, decisions: { push: decision('comm-service', 'SENT', 'Transport accepted') } },
             });
             // Nervous system: emit email.sent so crm's engagement-timeline
             // consumer logs an Activity on the linked contact/account/deal. Only
@@ -264,7 +273,7 @@ export function createOutboxService(
               const row = chunk[r];
               await prisma.$transaction(async tx => {
                 const updated = await tx.commOutbox.updateMany({ where: { tenantId, id: row.id, status: 'PROCESSING' },
-                  data: { status: 'FAILED', errorMessage: msg } });
+                  data: { status: 'FAILED', errorMessage: msg, decisions: { push: decision('comm-service', 'FAILED', 'Delivery unconfirmed. Reconcile before replay.') } } });
                 if (updated.count) await campaignReceipt(tx, tenantId, row.id, row.entityId, 'FAILED');
               });
               failed++;
@@ -272,7 +281,7 @@ export function createOutboxService(
             }
             await (prisma as any).commOutbox.update({
               where: { id: chunk[r].id },
-              data: { status: 'FAILED', errorMessage: msg },
+              data: { status: 'FAILED', errorMessage: msg, decisions: { push: decision('comm-service', 'FAILED', 'Delivery unconfirmed. Reconcile before replay.') } },
             });
             failed += 1;
           }
@@ -304,10 +313,10 @@ export function createOutboxService(
       if (result.count) await publishTracking(client, messageId, false);
     },
 
-    async retryHeld(tenantId: string, id: string) {
+    async retryHeld(tenantId: string, id: string, actor = 'comm-service') {
       return prisma.commOutbox.updateMany({
-        where: { tenantId, id, entityType: { in: ['CAMPAIGN_MEMBER', 'CONTACT', 'LEAD', 'contact', 'lead'] }, status: 'HELD', sentAt: null },
-        data: { status: 'QUEUED', errorMessage: null },
+        where: { tenantId, id, entityType: { in: ['CAMPAIGN_MEMBER', 'CONTACT', 'LEAD', 'contact', 'lead', 'QUOTE'] }, status: 'HELD', sentAt: null },
+        data: { status: 'QUEUED', errorMessage: null, decisions: { push: decision(actor, 'QUEUED', 'Recheck held delivery') } },
       });
     },
 

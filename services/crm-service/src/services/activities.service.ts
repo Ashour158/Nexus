@@ -22,6 +22,7 @@ import { toPaginatedResult } from '@nexus/shared-types';
 export interface ActivityListFilters {
   dealId?: string;
   dealIds?: string[];
+  nextPerDeal?: '1';
   contactId?: string;
   leadId?: string;
   accountId?: string;
@@ -183,6 +184,25 @@ export function createActivitiesService(
         [sortField]: pagination.sortDir,
       };
       const { page, limit } = pagination;
+      if (filters.nextPerDeal && filters.dealIds?.length) {
+        // Rank *after* sharing checks so a hidden task never masks a visible one.
+        const next = new Map<string, Activity>();
+        const needed = new Set(filters.dealIds);
+        for (let skip = 0; next.size < needed.size; skip += 500) {
+          const batch = await prisma.activity.findMany({
+            where: buildActivityWhere(tenantId, { ...filters, status: 'OPEN' }),
+            skip, take: 500, orderBy: [{ dueDate: { sort: 'asc', nulls: 'last' } }, { id: 'asc' }],
+          });
+          for (const item of readable ? await readable(batch) : batch) {
+            if (item.dealId && item.subject && needed.has(item.dealId) && !next.has(item.dealId)) {
+              next.set(item.dealId, item);
+            }
+          }
+          if (batch.length < 500) break;
+        }
+        const start = (page - 1) * limit;
+        return toPaginatedResult([...next.values()].slice(start, start + limit), next.size, page, limit);
+      }
       // Sharing rules can depend on manual shares per record. Count readable
       // matches and fill the requested page in bounded batches, in stable order.
       if (readable) {

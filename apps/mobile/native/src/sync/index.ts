@@ -42,6 +42,14 @@ function queue() {
 export async function assigned(scope: Scope, kind: BookKind = 'contact') {
   return (await queue()).book(scope, kind);
 }
+export async function clearAssignments(scope: Scope) {
+  await (await queue()).clearAssignments(scope);
+}
+
+export async function pinAssigned(scope: Scope, kind: BookKind, id: string, enabled: boolean) {
+  return (await queue()).pin(scope, kind, id, enabled);
+}
+
 export async function cacheAssigned(scope: Scope, api: ApiClient, current: () => boolean) {
   // Independent refreshes preserve the last working book when one service is unavailable.
   return Promise.allSettled((['contact', 'account', 'deal'] as const).map(async kind => {

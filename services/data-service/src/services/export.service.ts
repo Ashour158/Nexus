@@ -69,7 +69,7 @@ const MODULE_ROUTES: Record<string, ModuleRoute> = {
 // intact and exclude nested records, internal metadata and custom fields.
 const EXPORT_COLUMNS: Record<string, string[]> = {
   subscriptions: ['id', 'accountId', 'contractId', 'planName', 'status', 'quantity', 'currency', 'unitPrice', 'billingPeriod', 'nextBillingDate', 'startDate', 'endDate', 'mrr', 'arr'],
-  commissions: ['id', 'ownerId', 'dealId', 'periodMonth', 'basis', 'baseAmount', 'ratePercent', 'currency', 'commissionAmount', 'status', 'approvedAt', 'paidAt'],
+  commissions: ['id', 'ownerId', 'dealId', 'periodMonth', 'basis', 'baseAmount', 'ratePercent', 'currency', 'commissionAmount', 'status', 'approvedAt', 'paidAt', 'adjustmentDue', 'holdReason', 'updatedAt'],
   quotes: ['id', 'quoteNumber', 'name', 'status', 'accountId', 'dealId', 'ownerId', 'currency', 'subtotal', 'taxAmount', 'total', 'validUntil', 'sentAt', 'acceptedAt'],
   orders: ['id', 'orderNumber', 'name', 'status', 'accountId', 'quoteId', 'ownerId', 'currency', 'total', 'orderedAt', 'expectedFulfillmentAt', 'fulfilledAt', 'cancelledAt'],
   invoices: ['id', 'invoiceNumber', 'status', 'accountId', 'orderId', 'currency', 'subtotal', 'taxAmount', 'total', 'paidAmount', 'issuedAt', 'dueDate', 'sentAt', 'paidAt', 'clearedAt', 'voidedAt'],

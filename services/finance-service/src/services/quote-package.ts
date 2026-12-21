@@ -1,3 +1,4 @@
+import { precision } from '../lib/settlement-engine.js';
 import { createHash } from 'node:crypto';
 import { callInternalService } from '@nexus/service-utils';
 import type { Quote, QuoteDocument } from '../../../../node_modules/.prisma/finance-client/index.js';
@@ -8,12 +9,12 @@ import { fields } from './quote-pricing.js';
 export function packageEvidence(quote: Quote, document: QuoteDocument, version: number) {
   const rendered = fields(document.renderData);
   check(quote.contactId && rendered.contactId === quote.contactId && rendered.quoteVersion === version &&
-    rendered.amount === quote.total.toFixed(2) && rendered.currency === quote.currency &&
+    rendered.amount === quote.total.toFixed(precision(quote.currency)) && rendered.currency === quote.currency &&
     document.contentBase64 && document.checksum === rendered.checksum &&
     createHash('sha256').update(Buffer.from(document.contentBase64, 'base64')).digest('hex') === document.checksum,
     'Render the current quote for the selected buyer before release.');
   return { documentId: document.id, checksum: document.checksum, quoteVersion: version,
-    contactId: quote.contactId, amount: quote.total.toFixed(2), currency: quote.currency };
+    contactId: quote.contactId, amount: quote.total.toFixed(precision(quote.currency)), currency: quote.currency };
 }
 
 export async function deliveredPackage(db: FinancePrisma, tenantId: string, quote: Quote) {

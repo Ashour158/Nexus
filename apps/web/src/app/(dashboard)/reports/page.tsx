@@ -12,10 +12,10 @@ import { type SalesRow, reportCsv, summarizeSales } from '@/lib/sales-report';
 
 const empty = { dateFrom: '', dateTo: '', user: '', stage: '', currency: '' };
 const field = 'mt-1 block h-10 w-full min-w-0 rounded-md border border-outline-variant bg-surface px-2 text-sm';
-type Report = { performance: SalesRow[]; owners?: string[]; currencies?: string[] };
+type Report = { asOf?: string; period?: string; source?: string; performance: SalesRow[]; owners?: string[]; currencies?: string[] };
 
 export default function ReportsPage() {
-  const { userId, tenantId, accessToken, hasPermission } = useAuthStore();
+  const { userId, tenantId, accessToken, hasPermission, permissions } = useAuthStore();
   const users = useUsers({ limit: 100 });
   const people = new Map((users.data?.data ?? []).map(u => [u.id, [u.firstName, u.lastName].join(' ').trim() || u.email]));
   const [draft, setDraft] = useState(empty);
@@ -23,7 +23,7 @@ export default function ReportsPage() {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const query = useQuery<Report>({
-    queryKey: ['reports', 'performance', tenantId, userId, filters],
+    queryKey: ['reports', 'performance', tenantId, userId, permissions, filters],
     queryFn: async ({ signal }) => {
       const params = new URLSearchParams(Object.entries(filters).filter(([,value]) => !!value));
       const res = await fetch('/api/reports/performance?' + params, {
@@ -100,6 +100,10 @@ export default function ReportsPage() {
     <>
       <div className="my-4 grid gap-3 xl:grid-cols-2">
         {summary.map(s=><CRMCard key={s.currency} title={s.currency+' · '+s.count+(s.count===1?' deal':' deals')}>
+          <p className="text-xs text-on-surface-variant">
+            {query.data?.source ?? 'Sales'} · {query.data?.period ?? 'All dates'} · {query.data?.asOf ? new Date(query.data.asOf).toLocaleString() : 'Time unavailable'}
+            {' '}· {s.count}/{rows.length} rows in {s.currency} · Native amounts, 0 FX exclusions
+          </p>
           <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
             <div>Won revenue<strong className="block text-lg tabular-nums">{formatCurrency(s.won,s.currency)}</strong></div>
             <div>Open pipeline<strong className="block text-lg tabular-nums">{formatCurrency(s.open,s.currency)}</strong></div>

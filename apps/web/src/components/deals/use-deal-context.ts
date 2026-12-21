@@ -26,7 +26,7 @@ export async function nextActivities(dealIds: string[], signal: AbortSignal) {
     const batch = dealIds.slice(i, i + 100);
     const rows = await collectPages<Activity>(page =>
       apiClients.activities.get<PaginatedResult<Activity>>('/activities', {
-        params: { dealIds: batch.join(','), status: 'OPEN', page, limit: 100 }, signal,
+        params: { dealIds: batch.join(','), nextPerDeal: '1', status: 'OPEN', page, limit: 100 }, signal,
       }), signal);
     if (rows.data.some(row => !row.dealId || !batch.includes(row.dealId))) {
       throw new Error('Activity selection changed. Refresh the register.');

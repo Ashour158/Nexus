@@ -22,6 +22,10 @@ it('only acknowledges the same receipt as a duplicate, even after settlement', a
     vi.stubEnv('NEXUS_EXTERNAL_PROVIDERS_ENABLED', undefined);
     expect((await send()).statusCode).toBe(503);
     vi.stubEnv('NEXUS_EXTERNAL_PROVIDERS_ENABLED', 'true');
+    vi.stubEnv('NEXUS_TAP_ENABLED', 'true');
+    vi.stubEnv('NEXUS_TAP_EVIDENCE_REF', '');
+    expect((await send()).statusCode).toBe(503);
+    vi.stubEnv('NEXUS_TAP_EVIDENCE_REF', 'local-fixture');
     findFirst.mockResolvedValueOnce(existing);
     const retry = await send();
     expect(retry.json().data).toMatchObject({ duplicate: true, paymentId: 'p1' });

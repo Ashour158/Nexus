@@ -1,5 +1,6 @@
 'use client';
 
+import { Decimal } from 'decimal.js';
 import { useMemo, useState, type JSX } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
@@ -164,10 +165,12 @@ export default function ContractsPage(): JSX.Element {
   const contracts = useMemo(() => query.data?.data ?? [], [query.data]);
   const names = useContractNames(contracts);
   const activeContracts = contracts.filter((c) => c.status === 'ACTIVE');
-  const totalValue = activeContracts.reduce(
-    (sum, contract) => sum + Number(contract.totalValue),
-    0
-  );
+  const values = new Map<string, Decimal>();
+  for (const contract of activeContracts) {
+    values.set(contract.currency, (values.get(contract.currency) ?? new Decimal(0)).plus(contract.totalValue));
+  }
+  const totalValue = Array.from(values, ([currency, amount]) =>
+    formatCurrency(amount.toString(), currency)).join(' · ') || '—';
   const expiringSoon = activeContracts.filter((contract) => {
     if (!contract.endDate) return false;
     const days = (new Date(contract.endDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24);
@@ -184,7 +187,7 @@ export default function ContractsPage(): JSX.Element {
         metrics={
           <CRMMetricGrid>
             <CRMMetricCard icon={FileSignature} label="Active Contracts" value={activeContracts.length} tone="blue" />
-            <CRMMetricCard icon={CircleDollarSign} label="Total Value" value={formatCurrency(totalValue)} tone="emerald" />
+            <CRMMetricCard icon={CircleDollarSign} label="Total Value" value={totalValue} tone="emerald" />
             <CRMMetricCard icon={Clock3} label="Expiring Soon" value={expiringSoon} tone="amber" />
           </CRMMetricGrid>
         }
@@ -240,9 +243,16 @@ export default function ContractsPage(): JSX.Element {
                   <td>{names.account(contract.accountId)}</td>
                   <td>{names.owner(contract.ownerId)}</td>
                   <td><CRMStatusBadge tone={statusTones[contract.status]}>{contract.status}</CRMStatusBadge></td>
-                  <td>{contract.currency} {formatCurrency(Number(contract.totalValue))}</td>
+                  <td>{formatCurrency(contract.totalValue, contract.currency)}</td>
                   <td>{contract.startDate ? formatDate(contract.startDate) : '—'}</td>
-                  <td>{contract.endDate ? formatDate(contract.endDate) : '—'}</td>
+                  <td>{contract.endDate ? formatDate(contract.endDate) : '—'}
+                    {contract.status === 'ACTIVE' && contract.endDate && (
+                      <p className="text-xs text-on-surface-variant">
+                        {contract.renewalDealId ? 'Review renewal deal' : contract.autoRenew ? 'Confirm automatic renewal' : 'Prepare renewal'}
+                        {' by '}{formatDate(new Date(Date.parse(contract.endDate) - (contract.renewalNoticeDays ?? 30) * 86_400_000))}
+                      </p>
+                    )}
+                  </td>
                   <td className="space-y-2 pe-3 text-end">
                     {contract.status === 'DRAFT' ? <Button variant="secondary" onClick={() => sign.mutate(contract.id)} disabled={sign.isPending}>Sign</Button> : null}
                     {contract.status === 'ACTIVE' && <ContractSettlementDialog contract={contract} />}

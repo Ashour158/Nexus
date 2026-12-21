@@ -77,10 +77,11 @@ function InboxContent() {
   const qc = useQueryClient();
   const outlook = useSearchParams()?.get('outlook');
 
-  const { data: connection } = useQuery({
+  const { data: connection, isLoading: connecting, isError: lookupFailed, refetch: checkConnection } = useQuery({
     queryKey: ['email-connection', userId],
     queryFn: async () => {
       const res = await fetch('/api/email/connection', { headers });
+      if (!res.ok) throw new Error('Mailbox lookup unavailable');
       return res.json();
     },
     enabled: Boolean(userId),
@@ -151,6 +152,13 @@ function InboxContent() {
     setComposeBody(template.htmlBody);
   };
 
+  if (connecting) return <p className="p-6" role="status">Checking mailbox…</p>;
+  if (lookupFailed) return (
+    <div className="p-6" role="alert">
+      Could not check your mailbox.{' '}
+      <button type="button" className="underline" onClick={() => void checkConnection()}>Retry</button>
+    </div>
+  );
   if (!connection?.connected) {
     return (
       <CRMModuleShell>

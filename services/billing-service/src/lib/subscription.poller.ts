@@ -1,4 +1,5 @@
 import { runInTenantScope } from '@nexus/service-utils';
+import { advancePeriod } from './billing-period.js';
 import { Decimal } from 'decimal.js';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
 import type { BillingPrisma } from '../prisma.js';
@@ -58,28 +59,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // Dunning retry schedule: days after entering PAST_DUE at which retries fire.
 // After the last attempt elapses, the subscription is expired.
 const DUNNING_RETRY_DAYS = [1, 3, 5, 7];
-
-function advancePeriod(start: Date, interval: string): Date {
-  const end = new Date(start);
-  switch (interval.trim().toUpperCase()) {
-    case 'ANNUAL':
-    case 'YEARLY':
-      end.setUTCFullYear(end.getUTCFullYear() + 1);
-      break;
-    case 'QUARTERLY':
-      end.setUTCMonth(end.getUTCMonth() + 3);
-      break;
-    case 'WEEKLY':
-      end.setUTCDate(end.getUTCDate() + 7);
-      break;
-    case 'DAILY':
-      end.setUTCDate(end.getUTCDate() + 1);
-      break;
-    default:
-      end.setUTCMonth(end.getUTCMonth() + 1);
-  }
-  return end;
-}
 
 function periodStamp(d: Date): string {
   return d.toISOString().slice(0, 10).replace(/-/g, '');
@@ -282,12 +261,18 @@ export async function billDue(prisma: BillingPrisma, log: LoggerLike, now: Date,
       const committed = await prisma.$transaction(async tx => {
         const start = sub.currentPeriodStart, end = sub.currentPeriodEnd;
         const paidFrom = trial ? sub.trialEnd! : end;
-        const next = advancePeriod(paidFrom, sub.plan.interval);
+        const metadata = sub.metadata && typeof sub.metadata === 'object' && !Array.isArray(sub.metadata)
+          ? sub.metadata : {};
+        const day = Number(metadata.billingAnchorDay);
+        const billingAnchorDay = !trial && Number.isInteger(day) && day >= 1 && day <= 31
+          ? day : paidFrom.getUTCDate();
+        const next = advancePeriod(paidFrom, sub.plan.interval, billingAnchorDay);
         const claim = await tx.subscription.updateMany({
           where: { tenantId, id: sub.id, updatedAt: sub.updatedAt, deletedAt: null,
             stripeSubId: null, status: sub.status, currentPeriodEnd: end, cancelAtPeriodEnd: false,
             ...(!trial && { autoRenew: true }) },
-          data: { status: 'ACTIVE', currentPeriodStart: paidFrom, currentPeriodEnd: next },
+          data: { status: 'ACTIVE', currentPeriodStart: paidFrom, currentPeriodEnd: next,
+            metadata: { ...metadata, billingAnchorDay } },
         });
         if (claim.count !== 1) return false;
         // Bill the upcoming term and collect the previous term's metered usage.

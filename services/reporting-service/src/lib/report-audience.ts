@@ -33,9 +33,10 @@ export function selectAudience(schedule: Schedule, members: Member[], spec?: unk
   }
   if (!selected.size) throw new Error('No eligible report recipients');
   const recipients = [...selected.values()].map(user => user.email!);
+  const recipientIds = [...selected.keys()];
   selected.set(owner.sub, owner);
   const audience = [...selected.values()].map(({ sub, permissions, roles }) => ({ sub, permissions, roles }));
-  return { recipients, audience };
+  return { recipients, audience, recipientIds };
 }
 
 export async function resolveAudience(schedule: Schedule, spec?: unknown) {

@@ -10,10 +10,10 @@ const steps = [
   { position: 7, type: 'LINKEDIN_TASK' },
 ];
 const cadence = { name: 'Trial', steps };
-const enrollment = { ...owner, cadence, id: 'enroll', objectId: 'lead', objectType: 'LEAD' };
+const enrollment = { ...owner, cadence, enrolledAt: new Date(0), id: 'enroll', objectId: 'lead', objectType: 'LEAD' };
 const input = { cadenceId: 'cad', objectType: 'LEAD' as const, objectId: 'lead', startStep: 2 };
 function fixture(position = 0) {
-  const row = { id: 'step', scheduledAt: new Date(), stepPosition: position, stepType: 'EMAIL', enrollment };
+  const row = { id: 'step', scheduledAt: new Date(), stepPosition: position, stepType: steps.find(s => s.position === position)?.type, createdAt: new Date(), enrollment };
   const db = {
     cadenceTemplate: { findFirst: vi.fn().mockResolvedValue(cadence) },
     cadenceEnrollment: { findFirst: vi.fn(), create: vi.fn(), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
@@ -58,7 +58,8 @@ describe('rep-owned cadence steps', () => {
     const { db, steps } = fixture(3);
     expect(await steps.dispose(owner, 'step', 'Connected')).toBe(true);
     expect(db.cadenceEnrollment.updateMany).toHaveBeenCalledWith({
-      where: { ...owner, id: 'enroll', status: 'ACTIVE', currentStep: 3 }, data: { currentStep: 7 },
+      where: { ...owner, id: 'enroll', status: 'ACTIVE', currentStep: 3, enrolledAt: enrollment.enrolledAt,
+        cadence: { tenantId: owner.tenantId, isActive: true } }, data: { currentStep: 7 },
     });
     expect(db.stepExecution.create.mock.calls[0]![0].data).toMatchObject({ status: 'AWAITING_REP', stepPosition: 7 });
     db.cadenceEnrollment.updateMany.mockResolvedValueOnce({ count: 0 });

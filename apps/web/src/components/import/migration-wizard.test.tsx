@@ -54,3 +54,26 @@ it('blocks malformed quoted CSV before any API call', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('closing quote');
   expect(network).not.toHaveBeenCalled();
 });
+
+it('opts into changed external IDs, forwards their preview revision and reviews the restore receipt',async () => {
+  const review={keyHash:'a'.repeat(64),updatedAt:'2026-12-01T00:00:00.000Z',fields:['name']};
+  const network=vi.fn()
+    .mockResolvedValueOnce(Response.json({data:{totalRows:1,duplicates:[{row:2,reason:'Changed'}],changes:[{row:2,review}]}}))
+    .mockResolvedValueOnce(Response.json({jobId:'job'}))
+    .mockResolvedValueOnce(Response.json({data:{status:'COMPLETED',imported:1,failed:0,totalRows:1,errors:[]}}))
+    .mockResolvedValueOnce(Response.json({data:[{row:2,fields:['name'],state:'APPLIED'}]}))
+    .mockResolvedValueOnce(Response.json({data:[{row:2,fields:['name'],state:'REVERSED'}]}));
+  vi.stubGlobal('fetch',network);
+  vi.stubGlobal('confirm',()=>true);
+  await upload('Opportunity Name,accountId,amount,currency,externalId\r\nRenamed,c1,10,USD,old-1');
+  await click('Preview Import');
+  expect(screen.getByRole('button',{name:'Start Import'})).toBeDisabled();
+  fireEvent.click(screen.getByRole('checkbox',{name:'Apply 1 external ID updates'}));
+  await click('Start Import');
+  expect(JSON.parse(network.mock.calls[1][1].body.get('reviews'))).toEqual([review]);
+  await click('View update receipt');
+  expect(await screen.findByText(/APPLIED/)).toBeInTheDocument();
+  await click('Undo updates');
+  expect(await screen.findByText(/REVERSED/)).toBeInTheDocument();
+  expect(network.mock.calls[4][1].method).toBe('POST');
+});

@@ -263,7 +263,7 @@ export async function registerPublicApiRoutes(app: FastifyInstance, deps: Public
           .object({ id: z.string().min(1), deliveryId: z.string().min(1) })
           .safeParse(request.params);
         if (!params.success) throw new ValidationError('Invalid params', params.error.flatten());
-        const replayed = await deps.webhooks.replayDelivery(params.data.deliveryId);
+        const replayed = await deps.webhooks.replayDelivery(params.data.deliveryId, params.data.id);
         if (!replayed) throw new NotFoundError('WebhookDelivery', params.data.deliveryId);
         return reply.code(202).send({ success: true, data: { replayed: true } });
       }

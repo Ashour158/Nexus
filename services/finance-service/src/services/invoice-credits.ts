@@ -3,7 +3,7 @@ import { TOPICS } from '@nexus/kafka';
 import type { OutboxWriter } from '@nexus/outbox';
 import { ConflictError } from '@nexus/service-utils';
 import type { Invoice, Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
-import { check, checkDocumentCurrency, Money } from '../lib/settlement-engine.js';
+import { check, checkDocumentCurrency, precision, Money } from '../lib/settlement-engine.js';
 import { balances } from './withholding.service.js';
 
 const reason = z.string().trim().min(3).max(500);
@@ -21,13 +21,13 @@ export function creditLines(invoice: Invoice) {
   const lines = invoice.lineItems.map(value => {
     check(value && typeof value === 'object' && !Array.isArray(value), 'Invalid invoice line.');
     const unit = new Money(String(value.unitPrice ?? -1));
-    const gross = unit.times(String(value.quantity ?? -1)).toDP(2);
+    const gross = unit.times(String(value.quantity ?? -1)).toDP(precision(invoice.currency));
     const cpq = value.listPrice != null;
     const net = cpq ? new Money(String(value.lineTotal ?? value.total ?? gross)) :
-      gross.minus(gross.times(String(value.discountPercent ?? 0)).div(100).toDP(2));
+      gross.minus(gross.times(String(value.discountPercent ?? 0)).div(100).toDP(precision(invoice.currency)));
     const tax = cpq && value.taxAmount != null ? new Money(String(value.taxAmount)) :
-      net.times(String(value.taxPercent ?? 0)).div(100).toDP(2);
-    check(unit.gte(0) && gross.gte(0) && net.gte(0) && tax.gte(0) && net.dp() <= 2 && tax.dp() <= 2,
+      net.times(String(value.taxPercent ?? 0)).div(100).toDP(precision(invoice.currency));
+    check(unit.gte(0) && gross.gte(0) && net.gte(0) && tax.gte(0) && net.dp() <= precision(invoice.currency) && tax.dp() <= precision(invoice.currency),
       'Invoice contains unsupported line amounts.');
     return { net, tax };
   });
@@ -79,18 +79,18 @@ export async function postLockedCredit(tx: Prisma.TransactionClient, outbox: Out
   check(credited.gte(0) && remaining.gte(0), 'This line exceeds open AR. A separate refund is required.');
   const entry = await tx.invoiceCredit.create({ data: {
     tenantId, invoiceId, actorId, currency, lineIndex, reversalOf, reference: input.reference, reason: input.reason,
-    netAmount: net.toFixed(2), taxAmount: tax.toFixed(2), amount: amount.toFixed(2),
+    netAmount: net.toFixed(precision(currency)), taxAmount: tax.toFixed(precision(currency)), amount: amount.toFixed(precision(currency)),
   } });
   const now = new Date();
   const status = remaining.isZero() ? 'PAID' : paid.gt(0) ? 'PARTIAL' :
     invoice.dueDate && invoice.dueDate < now ? 'OVERDUE' : 'SENT';
   const updated = await tx.invoice.update({ where: { id: invoiceId, tenantId },
-    data: { creditedAmount: credited.toFixed(2), status, paidAt: remaining.isZero() ? now : null } });
+    data: { creditedAmount: credited.toFixed(precision(currency)), status, paidAt: remaining.isZero() ? now : null } });
   await outbox.schedule(tx as never, {
     topic: TOPICS.INVOICES, tenantId, aggregateId: invoiceId, correlationId: 'invoice.credit:' + entry.id,
     headers: { eventType: previous ? 'invoice.credit.reversed' : 'invoice.credited', source: 'finance-service', tenantId },
     payload: { invoiceId, accountId: invoice.accountId, creditId: entry.id, reversalOf, lineIndex, actorId,
-      currency, net: net.toFixed(2), tax: tax.toFixed(2), amount: amount.toFixed(2), outstanding: remaining.toFixed(2) },
+      currency, net: net.toFixed(precision(currency)), tax: tax.toFixed(precision(currency)), amount: amount.toFixed(precision(currency)), outstanding: remaining.toFixed(precision(currency)) },
   });
   return { entry, replayed: false, ...balances(updated) };
 }

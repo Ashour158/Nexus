@@ -30,3 +30,16 @@ This is a review candidate. Keep NEXUS_EXTERNAL_PROVIDERS_ENABLED=false and use 
 - Mobile retains up to 500 assigned contacts, 500 accounts and 500 open deals per workspace and user for 24 hours. Refresh before departure. Test conflicting edits and sign-out on devices.
 - Custom rollups respect viewer visibility. Mixed currencies are unavailable without conversion. Test large child sets separately. Custom report detail and scheduled report distribution have separate limits.
 - No production approval follows from a prior main build, a draft PR or a passing synthetic test.
+
+## Recover delayed events
+
+1. Monitor the relay per source database. A pending age over five minutes for one minute warns. A pending age over thirty minutes for one minute escalates. A missing scrape is a monitoring incident. Check worker logs, failed messages and consumer group lag as well as the age of pending rows.
+2. Keep external delivery disabled. Record the affected tenants, source IDs, event IDs, current offsets and last known delivery receipts. Restore broker connectivity first. Let the relay drain pending work before retrying any failed message.
+3. Compare each source event with the destination receipt. A sent outbox row only confirms handoff to Kafka. Inspect the failure reason before replaying a dead letter. Never reset the generic notification group to the beginning. The separate reminder-state group replays only versioned schedule updates and preserves cancellation tombstones.
+4. Reconcile record versions, check that each expected internal effect occurred once, and verify that quiet hours, revocations and opt-outs still hold. Escalate any unknown financial or delivery outcome for manual reconciliation. Retain the evidence and only then resume permitted traffic.
+
+## Operating limits
+
+- Set CRM_FIRST_TOUCH_MINUTES to an integer from 1 through 525600 for a first-contact deadline measured from lead creation. Unset leaves the deadline unconfigured. Native assignment reserves available capacity in the same transaction as the owner and decision history.
+- Set WEB_APP_URL to the externally reachable authenticated dashboard origin for scheduled downloads. Production Compose derives it from DOMAIN when available. Permission checks still apply at download.
+- The tenant-binding register names functional engineering owners. Confirm the individual on-call contacts for analytics, audit, messaging and realtime before rollout. The exceptions remain visible until their distinct isolation models are verified.

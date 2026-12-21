@@ -62,14 +62,21 @@ it.skipIf(!url)('scopes booking, reply, rep queue and restart by tenant, type, r
     expect(await exitOnBooking(db, tenantId, booking)).toBe(0);
     const active = await db.cadenceEnrollment.findMany({ where: { tenantId, status: 'ACTIVE' } });
     expect(active.map(e => e.id).sort()).toEqual([second.id, fourth.id].sort());
+    const staleStep = await db.stepExecution.findFirstOrThrow({ where: { enrollmentId: first.id, status: 'AWAITING_REP' } });
     const restart = await enroll(a);
     expect(restart.outcome).toBe('restart');
     const race = await Promise.all([enroll(a, restart.restartFrom), enroll(a, restart.restartFrom)]);
     expect(race.map(row => row.outcome).sort()).toEqual(['already', 'restarted']);
     expect(await exitOnReply(db, tenantId, reply)).toBe(0);
+    expect(await rep.dispose(owner, staleStep.id, 'Sent')).toBe(false);
+    expect((await rep.enroll({ ...owner, ownerId: 'different rep' }, {
+      objectType: 'LEAD', objectId, cadenceId: a.id, startStep: 1,
+    }))?.outcome).toBe('blocked');
     const due = await rep.list(owner);
     const step = due.find(row => row.sequence === a.name)!;
-    expect(await rep.dispose(owner, step.id, 'Sent')).toBe(true);
+    expect(await rep.dispose(owner, step.id, 'Connected')).toBe(false);
+    const devices = await Promise.all([rep.dispose(owner, step.id, 'Sent'), rep.dispose(owner, step.id, 'Sent')]);
+    expect(devices.sort()).toEqual([false, true]);
     expect((await enroll(a)).outcome).toBe('restart');
     await db.stepExecution.createMany({ data: Array.from({ length: 99 }, () => ({
       enrollmentId: second.id, stepType: 'EMAIL' as const, status: 'AWAITING_REP' as const,
@@ -80,6 +87,11 @@ it.skipIf(!url)('scopes booking, reply, rep queue and restart by tenant, type, r
     expect(one).toHaveLength(100);
     expect(two).toHaveLength(1);
     expect(new Set([...one, ...two].map(row => row.id)).size).toBe(101);
+    const anchor = one[99];
+    await db.stepExecution.update({ where: { id: one[0].id }, data: { status: 'SKIPPED' } });
+    const cursor = new URLSearchParams({ afterAt: anchor.scheduledAt, afterId: anchor.id });
+    const next = await app.inject({ method: 'GET', url: '/api/v1/rep-steps?' + cursor });
+    expect(next.json().data.map((row: { id: string }) => row.id)).toEqual([two[0].id]);
     const outbound = { cadenceExecutionId: due.find(row => row.sequence === d.name)!.id, ownerId: owner.ownerId,
       contactId: objectId, direction: 'OUTBOUND', rfcMessageId: 'provider@example.test', to: sender, occurredAt };
     await bindMailboxMessage(db, tenantId, outbound);

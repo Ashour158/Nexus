@@ -11,6 +11,10 @@ it('requires an explicit production opt-in and honors a global disable', () => {
   vi.stubEnv('NEXUS_EXTERNAL_PROVIDERS_ENABLED', undefined);
   expect(externalProvidersEnabled()).toBe(false);
   vi.stubEnv('NEXUS_EXTERNAL_PROVIDERS_ENABLED', 'true');
+  vi.stubEnv('NEXUS_STRIPE_ENABLED', 'true');
+  vi.stubEnv('NEXUS_STRIPE_EVIDENCE_REF', '');
+  expect(externalProvidersEnabled()).toBe(false);
+  vi.stubEnv('NEXUS_STRIPE_EVIDENCE_REF', 'local-fixture');
   expect(externalProvidersEnabled()).toBe(true);
   vi.stubEnv('NODE_ENV', 'development');
   vi.stubEnv('NEXUS_EXTERNAL_PROVIDERS_ENABLED', 'false');

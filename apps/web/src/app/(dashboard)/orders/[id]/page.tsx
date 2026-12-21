@@ -42,7 +42,9 @@ function OrderActions({ order }: { order: SalesOrder }) {
   const disabled = command.isPending;
   const canDeliver = ['CONFIRMED', 'FULFILLING'].includes(order.status);
   const canConfirm = ['DRAFT', 'PENDING_APPROVAL'].includes(order.status);
-  const canCancel = canConfirm || (canDeliver && progress.data?.percentDelivered === 0 && progress.data.percentBilled === 0);
+  const remainderOnly = order.status === 'FULFILLING' && progress.data?.percentBilled === 0 &&
+    progress.data.percentDelivered > 0 && progress.data.percentDelivered < 100;
+  const canCancel = remainderOnly || canConfirm || (canDeliver && progress.data?.percentDelivered === 0 && progress.data.percentBilled === 0);
   const lines = order.lineItems.map((line, index) => {
     const key = String(line.id ?? line.lineId ?? line.productId ?? line.sku ?? ('line-' + index));
     const delivered = progress.data?.fulfillments.reduce((sum, item) =>
@@ -60,7 +62,7 @@ function OrderActions({ order }: { order: SalesOrder }) {
           {canDeliver && progress.isSuccess && lines.length > 0 &&
             <Button disabled={disabled} onClick={() => setMode('deliver')}>Record delivery</Button>}
           {order.status === 'FULFILLED' && <Button disabled={disabled} onClick={() => command.mutate({ action: 'close' })}>Close order</Button>}
-          {canCancel && <Button variant="secondary" disabled={disabled} onClick={() => setMode('cancel')}>Cancel order</Button>}
+          {canCancel && <Button variant="secondary" disabled={disabled} onClick={() => setMode('cancel')}>{remainderOnly ? 'Cancel remaining quantities' : 'Cancel order'}</Button>}
         </div>}
       </div>
       {canChange && mode && <form className="space-y-3" onSubmit={event => {
@@ -68,13 +70,17 @@ function OrderActions({ order }: { order: SalesOrder }) {
         const values = new FormData(event.currentTarget);
         const reset = () => setMode(null);
         if (mode === 'cancel') {
-          command.mutate({ action: 'cancel', reason: String(values.get('reason')).trim() }, { onSuccess: reset });
+          command.mutate({ action: 'cancel', remainderOnly, reason: String(values.get('reason')).trim() }, { onSuccess: reset });
         } else {
           const deliveredQtyByLine = Object.fromEntries(lines.map(({ key }, i) => [key, Number(values.get('qty' + i))] as const)
             .filter(([, value]) => value > 0));
           command.mutate({ action: 'deliver', deliveredQtyByLine }, { onSuccess: reset });
         }
       }}>
+        {mode === 'cancel' && remainderOnly && <div>
+          <p>Keep delivered quantities and invoice only those items. This closes delivery for the order.</p>
+          {lines.map(line => <p key={line.key}>{line.name} · Cancel {line.left}</p>)}
+        </div>}
         {mode === 'cancel' ? <label className="block">Reason for cancellation
           <input required name="reason" pattern=".*\S.*" className="mt-1 block w-full rounded border border-outline-variant bg-surface p-2" />
         </label> : lines.map((line, i) => <label key={line.key} className="flex max-w-xl items-center justify-between gap-3">

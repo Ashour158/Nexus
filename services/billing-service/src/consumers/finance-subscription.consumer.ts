@@ -1,3 +1,4 @@
+import { advancePeriod } from '../lib/billing-period.js';
 import { billingCurrencies, preciseAmount, toDecimal } from '../lib/billing-math.js';
 import { runInTenantScope } from '@nexus/service-utils';
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
@@ -69,26 +70,6 @@ function planInterval(period: string): string {
   const p = period.trim().toUpperCase();
   if (p === 'ANNUAL' || p === 'YEARLY' || p === 'QUARTERLY' || p === 'WEEKLY') return p;
   return 'MONTHLY';
-}
-
-// Advances a date by one billing period, used to derive currentPeriodEnd.
-function periodEnd(start: Date, period: string): Date {
-  const end = new Date(start);
-  switch (period.trim().toUpperCase()) {
-    case 'ANNUAL':
-    case 'YEARLY':
-      end.setUTCFullYear(end.getUTCFullYear() + 1);
-      break;
-    case 'QUARTERLY':
-      end.setUTCMonth(end.getUTCMonth() + 3);
-      break;
-    case 'WEEKLY':
-      end.setUTCDate(end.getUTCDate() + 7);
-      break;
-    default:
-      end.setUTCMonth(end.getUTCMonth() + 1);
-  }
-  return end;
 }
 
 interface StripeMirrorResult {
@@ -226,7 +207,7 @@ export async function handleFinanceSubscriptionCreated(
   const planName = toStr(payload.planName) || `Finance plan ${toStr(payload.productId) || financeSubscriptionId}`;
 
   const start = toDate(payload.startDate, new Date());
-  const end = toDate(payload.nextBillingDate, periodEnd(start, billingPeriod));
+  const end = toDate(payload.nextBillingDate, advancePeriod(start, billingPeriod));
 
   const plan = await ensurePlan(prisma, tenantId, {
     name: planName,
@@ -263,6 +244,7 @@ export async function handleFinanceSubscriptionCreated(
         currentPeriodEnd: end,
         stripeSubId: stripe.stripeSubId,
         metadata: {
+          billingAnchorDay: start.getUTCDate(),
           financeSubscriptionId,
           financeProductId: toStr(payload.productId) || null,
           financeOrderId: toStr(payload.sourceOrderId) || null,

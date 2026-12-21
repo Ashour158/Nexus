@@ -33,6 +33,7 @@ const ListQuery = ActivityListQuerySchema.extend({
   status: z.enum(['PLANNED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'DEFERRED', 'OPEN']).optional(),
   q: z.string().trim().max(200).optional(),
   dealIds: z.string().transform(value => value.split(',')).pipe(z.array(z.string().cuid()).min(1).max(100)).optional(),
+  nextPerDeal: z.literal('1').optional(),
   calendar: flag,
   overdue: flag,
   sortBy: z.enum(['createdAt', 'updatedAt', 'dueDate']).optional(),

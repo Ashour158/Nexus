@@ -1,3 +1,4 @@
+import { precision } from './settlement-engine.js';
 import { Decimal } from 'decimal.js';
 
 /**
@@ -5,7 +6,7 @@ import { Decimal } from 'decimal.js';
  *
  * Every monetary amount that reaches a document, an invoice row or a payment
  * ledger is rounded here and nowhere else, with one rounding mode
- * (`ROUND_HALF_UP`) at one scale (2 decimal places). Mixed rounding rules are
+ * (`ROUND_HALF_UP`) at the document currency’s scale. Mixed rounding rules are
  * how a line-item total stops agreeing with its own subtotal.
  */
 export const MONEY_SCALE = 2;
@@ -20,8 +21,8 @@ export function toDecimal(value: MoneyInput): Decimal {
 }
 
 /** Round to the currency scale using half-up (what a customer expects on a bill). */
-export function roundMoney(value: MoneyInput): Decimal {
-  return toDecimal(value).toDecimalPlaces(MONEY_SCALE, Decimal.ROUND_HALF_UP);
+export function roundMoney(value: MoneyInput, currency = 'USD'): Decimal {
+  return toDecimal(value).toDecimalPlaces(precision(currency), Decimal.ROUND_HALF_UP);
 }
 
 /** Rounded numeric value — the shape stored in Prisma `Decimal(18,2)` columns. */
@@ -30,15 +31,15 @@ export function moneyNumber(value: MoneyInput): number {
 }
 
 /** `1234.5 -> "1,234.50"`; used by document renderers and API responses. */
-export function formatMoney(value: MoneyInput, opts: { symbol?: string } = {}): string {
-  const rounded = roundMoney(value);
+export function formatMoney(value: MoneyInput, opts: { symbol?: string; currency?: string } = {}): string {
+  const rounded = roundMoney(value, opts.currency);
   const negative = rounded.isNegative();
-  const abs = rounded.abs().toFixed(MONEY_SCALE);
+  const abs = rounded.abs().toFixed(precision(opts.currency));
   const parts = abs.split('.');
   const whole = parts[0] ?? '0';
   const cents = parts[1] ?? '00';
   const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  const body = grouped + '.' + cents;
+  const body = precision(opts.currency) ? grouped + '.' + cents : grouped;
   const withSymbol = opts.symbol ? opts.symbol + ' ' + body : body;
   return negative ? '-' + withSymbol : withSymbol;
 }

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { NotFoundError } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
-import { checkDocumentCurrency, check, dayNumber, Money, numeric, recurringCharge, storable, uplift } from '../lib/settlement-engine.js';
+import { checkBillingCurrency, check, dayNumber, Money, numeric, recurringCharge, storable, uplift } from '../lib/settlement-engine.js';
 import { recordSettlement, type SettlementTx } from '../lib/settlement-events.js';
 import { allocateDocumentNumber } from '../lib/document-sequence.js';
 
@@ -21,7 +21,7 @@ async function contractForUpdate(tx: SettlementTx, tenantId: string, id: string)
   await tx.$queryRaw`SELECT id FROM "Contract" WHERE "tenantId"=${tenantId} AND id=${id} FOR UPDATE`;
   const row = await tx.contract.findFirst({ where: { tenantId, id, deletedAt: null } });
   if (!row) throw new NotFoundError('Contract', id);
-  checkDocumentCurrency(row.currency);
+  checkBillingCurrency(row.currency);
   return row;
 }
 

@@ -96,7 +96,7 @@ export async function registerLeadsRoutes(
     leads: {
       create: (tenantId, data, force) => leads.createLead(tenantId, data as never, force),
       get: (tenantId, id) => leads.getLeadById(tenantId, id) as Promise<Record<string, unknown>>,
-      update: (tenantId, id, data, userId, userName, roles) => leads.updateLead(tenantId, id, data as never, userId, userName, roles),
+      update: (tenantId, id, data, userId, userName, roles, ifMatch) => leads.updateLead(tenantId, id, data as never, userId, userName, roles, ifMatch),
       archive: (tenantId, id, deletedBy, deletedByName) => leads.deleteLead(tenantId, id, deletedBy, deletedByName),
       restore: (tenantId, id) => leads.restoreLead(tenantId, id),
       convert: (tenantId, id, data) => leads.convertLead(tenantId, id, data as never),
@@ -550,6 +550,20 @@ export async function registerLeadsRoutes(
               return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'You do not have read access to this record', requestId: request.id } });
             }
           }
+          if (lead.territoryId && lead.assignedTo) {
+            const assignment = await prisma.leadRoutingEvent.findFirst({
+              where: { tenantId: jwt.tenantId, leadId: id, territoryId: lead.territoryId, salesRepId: lead.assignedTo, deletedAt: null },
+              select: { createdAt: true, reason: true, alternativeRoutes: true, territory: { select: { name: true } } },
+              orderBy: { createdAt: 'desc' },
+            });
+            if (assignment) {
+              const details = assignment.alternativeRoutes as { nextMatch?: string; dueAt?: string } | null;
+              Object.assign(lead, { assignment: {
+                territory: assignment.territory.name, reason: assignment.reason, assignedAt: assignment.createdAt,
+                nextMatch: details?.nextMatch, dueAt: details?.dueAt,
+              } });
+            }
+          }
           return reply.send({ success: true, data: lead });
         }
       );
@@ -565,6 +579,7 @@ export async function registerLeadsRoutes(
           }
           const jwt = request.user as JwtPayload;
           const lead = await salesRecords.update(engineContextFromJwt(request.id, jwt), {
+            ifMatch: request.headers['if-match'],
             entityType: 'lead',
             id,
             data: parsed.data as Record<string, unknown>,

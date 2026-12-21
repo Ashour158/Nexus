@@ -48,7 +48,7 @@ export async function GET(req: NextRequest) {
 
   const url = new URL('/api/v1/activities', CRM_SERVICE_URL);
   for (const key of ['ownerId', 'accountId', 'contactId', 'dealId', 'leadId', 'type', 'status', 'overdue',
-    'dealIds', 'q', 'priority', 'calendar', 'dueBefore', 'dueAfter', 'page', 'limit', 'entityId', 'entityType', 'sortBy', 'sortDir']) {
+    'dealIds', 'nextPerDeal', 'q', 'priority', 'calendar', 'dueBefore', 'dueAfter', 'page', 'limit', 'entityId', 'entityType', 'sortBy', 'sortDir']) {
     const value = req.nextUrl.searchParams.get(key);
     if (value && value !== 'all') url.searchParams.set(key, value);
   }

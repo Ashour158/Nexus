@@ -87,7 +87,7 @@ export async function registerWorkflowsRoutes(
         await requirePermission(PERMISSIONS.WORKFLOWS.READ)(request, reply);
         if (reply.sent) return;
         const result = await previewGraph(jwt.tenantId, actorFromJwt(jwt), graph, payload);
-        const impact = await previewImpact(prisma, jwt.tenantId, actorFromJwt(jwt), graph, payload);
+        const impact = await previewImpact(prisma, jwt.tenantId, actorFromJwt(jwt), graph, payload, request.headers.authorization);
         return reply.send({ success: true, data: { ...result, impact } });
       });
 

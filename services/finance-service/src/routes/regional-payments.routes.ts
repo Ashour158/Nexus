@@ -1,5 +1,5 @@
-import { checkDocumentCurrency } from '../lib/settlement-engine.js';
-import { externalProvidersEnabled } from '../lib/external-providers.js';
+import { checkBillingCurrency } from '../lib/settlement-engine.js';
+import { externalProvidersEnabled, providerEnabled } from '../lib/external-providers.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { Decimal } from 'decimal.js';
 import { z } from 'zod';
@@ -74,7 +74,7 @@ export async function registerRegionalPaymentsRoutes(
     request: FastifyRequest,
     reply: FastifyReply
   ) {
-    if (!externalProvidersEnabled()) return reply.code(503).send({ success: false, error: 'Payment gateways are disabled' });
+    if (!providerEnabled(provider)) return reply.code(503).send({ success: false, error: 'Payment gateways are disabled' });
     const adapter = getRegionalPaymentGateway(provider);
     const rawBody = readRawBody(request);
 
@@ -198,6 +198,7 @@ export async function registerRegionalPaymentsRoutes(
           if (!parsed.success) {
             throw new ValidationError('Invalid payment link request', parsed.error.flatten());
           }
+          if (!providerEnabled(parsed.data.provider)) return reply.code(503).send({ success: false, error: 'Payment provider is disabled' });
           const jwt = request.user as JwtPayload;
           const tenantId = jwt.tenantId;
 
@@ -213,7 +214,7 @@ export async function registerRegionalPaymentsRoutes(
             );
           }
 
-          checkDocumentCurrency(invoice.currency);
+          checkBillingCurrency(invoice.currency);
           const remaining = new Decimal(balances(invoice).outstandingAmount);
           if (remaining.lte(0)) {
             throw new BusinessRuleError('Invoice has no remaining balance due');

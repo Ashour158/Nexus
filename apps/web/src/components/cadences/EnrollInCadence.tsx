@@ -69,7 +69,8 @@ export function EnrollmentForm({ selection, onClose }: { selection?: Selection; 
         if (result.outcome === 'already') already++;
         else if (result.outcome === 'blocked') blocked++;
         else if (result.outcome === 'restart' && result.restartFrom) { restart[objectId] = result.restartFrom; failed.push(item); }
-        else enrolled++;
+        else if (result.outcome === 'enrolled' || result.outcome === 'restarted') enrolled++;
+        else failed.push(item);
       } catch { failed.push(item); }
     }
     setSaving(false);
@@ -80,7 +81,7 @@ export function EnrollmentForm({ selection, onClose }: { selection?: Selection; 
       + restartCount + ' awaiting restart, ' + (failed.length - restartCount) + ' failed.';
     if (failed.length || blocked) {
       setMessage(summary + (restartCount ? ' Confirm to restart ended enrollments.' : ' Check the selection before retrying.'));
-      if (selection) setRemaining(failed);
+      if (selection) setRemaining(failed.length ? failed : undefined);
       else setEmails(failed.join('\n'));
       return;
     }
@@ -103,11 +104,11 @@ export function EnrollmentForm({ selection, onClose }: { selection?: Selection; 
           </select>
         </label>}
       {!selection && <label className="block">Email addresses
-        <textarea required rows={4} value={emails} onChange={e => setEmails(e.target.value)}
+        <textarea required rows={4} value={emails} onChange={e => { setEmails(e.target.value); setRestarts({}); }}
           placeholder="Separate addresses with commas or new lines" className="mt-1 w-full rounded-lg border bg-surface p-2" />
       </label>}
       {chosen && <label className="block">Start at step
-        <select className="mt-1 w-full rounded-lg border bg-surface p-2" value={startStep} onChange={e => setStartStep(Number(e.target.value))}>
+        <select className="mt-1 w-full rounded-lg border bg-surface p-2" value={startStep} onChange={e => { setStartStep(Number(e.target.value)); setRestarts({}); }}>
           {chosen.steps.map((step, i) => <option key={i} value={i + 1}
             disabled={!chosen.steps.slice(i).some(s => s.type !== 'WAIT')}>Step {i + 1} · {step.type.replaceAll('_', ' ')}</option>)}
         </select>

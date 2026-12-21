@@ -1,4 +1,4 @@
-import { cacheAssigned } from './src/sync';
+import { cacheAssigned, clearAssignments } from './src/sync';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -123,6 +123,7 @@ function Field({ session, onLogout }: { session: Session; onLogout: (email: stri
   async function leave(switching: boolean) {
     try {
       generation.current++;
+      await clearAssignments(scope);
       await auth.logout();
       await schedule(false).catch(() => undefined);
       onLogout(switching ? session.email : '');

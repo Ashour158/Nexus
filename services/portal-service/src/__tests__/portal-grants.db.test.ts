@@ -30,6 +30,12 @@ it.skipIf(!url)('blocks support-only commerce and keeps restrictions after revok
     const support = await signup('support');
     const fetch = vi.fn(async () => Response.json({ data: [{ id: 'i1' }, { id: 'i2' }] }));
     vi.stubGlobal('fetch', fetch);
+    // Existing accounts retain their default until a grant is created.
+    expect(await account.listInvoices(buyer)).toEqual([{ id: 'i1' }, { id: 'i2' }]);
+    expect(await account.listInvoices({ ...buyer, exp: 1 })).toEqual([]);
+    expect(await account.listTickets({ ...support, acc: 'other' })).toEqual([]);
+    expect(await account.listTickets(support)).toHaveLength(2);
+    fetch.mockClear();
     const grant = await self.grantShare(tenantId, 'admin', { accountId: 'a', recordId: 'i1', recordType: 'invoice', permission: 'VIEW' });
     expect(await account.listInvoices(buyer)).toEqual([{ id: 'i1' }]);
     expect(await account.listInvoices(support)).toEqual([]);
@@ -41,6 +47,16 @@ it.skipIf(!url)('blocks support-only commerce and keeps restrictions after revok
     await self.revokeShare(tenantId, grant.id);
     expect(await account.listInvoices(buyer)).toEqual([]);
     expect(await self.sharesForSession(buyer)).toEqual([]);
+    const expired = await account.inviteUser(tenantId, 'admin', { email: 'expired@example.test', accountId: 'a' });
+    await db.portalUser.update({ where: { id: expired.id }, data: { inviteExpiresAt: new Date(0) } });
+    expect(await account.acceptInvite(expired.inviteToken, 'A-safe-test-credential!')).toMatchObject({ ok: false, code: 'EXPIRED' });
+    await account.disableUser(tenantId, support.sub);
+    expect(await account.listTickets(support)).toEqual([]);
+    const renewed = await account.inviteUser(tenantId, 'admin', { email: 'support@example.test', accountId: 'a', portalRole: 'support' });
+    expect(renewed.id).toBe(support.sub);
+    expect((await account.acceptInvite(renewed.inviteToken, 'A-safe-test-credential!')).ok).toBe(true);
+    expect((await account.acceptInvite(renewed.inviteToken, 'A-safe-test-credential!')).ok).toBe(false);
+    expect(await account.listTickets(support)).toEqual([]);
   } finally {
     vi.unstubAllGlobals();
     await raw.portalShare.deleteMany({ where: { tenantId } });

@@ -36,7 +36,12 @@ export function useDayAgenda(userId: string, tasks: Activity[], now: Date) {
   const headers = { 'x-user-id': userId, ...(token ? { authorization: 'Bearer ' + token } : {}) };
   const connection = useQuery({
     queryKey: ['email-connection', userId],
-    queryFn: async () => (await fetch('/api/email/connection', { headers })).json() as Promise<{ connected: boolean }>,
+    queryFn: async () => {
+      const res = await fetch('/api/email/connection', { headers });
+      if (!res.ok) throw new Error('Mailbox lookup unavailable');
+      return res.json() as Promise<{ connected: boolean }>;
+    },
+    retry: 1,
   });
   const inbox = useQuery({
     queryKey: ['inbox', userId, ''],
@@ -76,7 +81,7 @@ export function useDayAgenda(userId: string, tasks: Activity[], now: Date) {
       loading: calendar.isLoading || crm.isLoading, error: calendar.isError || crm.isError, empty: 'No meetings scheduled.' },
     { name: 'Due cadence steps', refreshed: due.query.dataUpdatedAt, retry: () => void due.query.refetch(), items: steps, loading: due.query.isLoading, error: due.query.isError, empty: 'No steps due.' },
     { name: 'Unread inbox replies', refreshed: inbox.dataUpdatedAt || connection.dataUpdatedAt,
-      retry: () => connection.data?.connected ? void inbox.refetch() : void connection.refetch(), items: replies, loading: connection.isLoading || inbox.isLoading, error: connection.isError || inbox.isError,
+      retry: () => !connection.isError && connection.data?.connected ? void inbox.refetch() : void connection.refetch(), items: replies, loading: connection.isLoading || inbox.isLoading, error: connection.isError || inbox.isError,
       empty: connection.data?.connected ? 'No unread replies.' : 'Inbox disconnected.' },
   ];
 }

@@ -93,6 +93,11 @@ async function liveLedger(prisma: LedgerDb, jwt: JwtPayload, period: string, roo
   const degradedReasons: string[] = [];
   if (!roots.length) degradedReasons.push('Org chart unavailable');
   if (!crm) degradedReasons.push('CRM unavailable');
+  // A live CRM response should have been assembled during this read. Show
+  // delayed projections explicitly and keep them out of a new frozen ledger.
+  if (crm && (!Number.isFinite(Date.parse(crm.asOf)) || Date.now() - Date.parse(crm.asOf) > 300_000)) {
+    degradedReasons.push('CRM snapshot delayed or missing a source timestamp');
+  }
   // CRM resolves deal visibility separately. Never manufacture zeroes for owners
   // that dropped out of that read (org outage or transfer between requests).
   const crmOwners = crm?.scopedOwners ? new Set(crm.scopedOwners) : null;

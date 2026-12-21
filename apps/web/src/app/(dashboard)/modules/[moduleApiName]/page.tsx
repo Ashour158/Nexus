@@ -1,5 +1,7 @@
 'use client';
 
+import { GroupReport } from './group-report';
+import { RecordCorrections } from './record-corrections';
 import { useMemo, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
@@ -36,6 +38,7 @@ export default function ModuleRecordsPage() {
   const moduleId = mod?.id;
 
   const [search, setSearch] = useState('');
+  const [selected,setSelected] = useState<CustomRecord[]>([]);
   const [archived, setArchived] = useState(false);
   const archive = useArchiveRecord(moduleId ?? '');
   const [page, setPage] = useState(1);
@@ -138,15 +141,18 @@ export default function ModuleRecordsPage() {
       </div>
 
       <div className="mb-4 flex items-center gap-2">
-        <Button variant="secondary" onClick={() => { setArchived(!archived); setPage(1); }}>
+        <Button variant="secondary" onClick={() => { setSelected([]); setArchived(!archived); setPage(1); }}>
           {archived ? 'Active records' : 'Archived records'}
         </Button>
         <div className="relative max-w-xs flex-1">
           <Search className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
-          <Input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} aria-label="Search records" placeholder="Search records…" className="ps-8" />
+          <Input value={search} onChange={(e) => { setSelected([]); setSearch(e.target.value); setPage(1); }} aria-label="Search records" placeholder="Search records…" className="ps-8" />
         </div>
       </div>
 
+      {!archived && <GroupReport moduleId={mod.id} fields={fields ?? []} />}
+      {!archived && selected.length > 0 && <RecordCorrections key={selected.map(row => row.id).join(',')}
+        moduleId={mod.id} rows={selected} fields={fields ?? []} clear={() => setSelected([])} />}
       {recordsLoading ? (
         <TableSkeleton rows={5} cols={Math.max(2, columns.length)} />
       ) : rows.length === 0 ? (
@@ -156,6 +162,9 @@ export default function ModuleRecordsPage() {
           <table className="w-full text-sm">
             <thead className="border-b border-outline-variant bg-surface-container-low text-left text-xs uppercase tracking-wide text-on-surface-variant">
               <tr>
+                {!archived && <th className="px-3"><input aria-label="Select this page" type="checkbox"
+                  checked={rows.every(row => selected.some(item => item.id === row.id))}
+                  onChange={e => setSelected(e.target.checked ? rows : [])} /></th>}
                 {columns.map((f) => (
                   <th key={f.id} className="px-4 py-3">{f.label}</th>
                 ))}
@@ -165,6 +174,9 @@ export default function ModuleRecordsPage() {
             <tbody className="divide-y divide-outline-variant">
               {rows.map((record) => (
                 <tr key={record.id} className="hover:bg-surface-container-low">
+                  {!archived && <td className="px-3"><input type="checkbox" aria-label={'Select ' + record.id}
+                    checked={selected.some(item => item.id === record.id)}
+                    onChange={e => setSelected(e.target.checked ? [...selected,record] : selected.filter(item => item.id !== record.id))} /></td>}
                   {columns.map((f, idx) => (
                     <td key={f.id} className="px-4 py-3 text-on-surface">
                       {idx === 0 && !archived ? (
@@ -205,9 +217,9 @@ export default function ModuleRecordsPage() {
             <div className="flex items-center justify-between border-t border-outline-variant px-4 py-3 text-sm">
               <span className="text-on-surface-variant">{total} records</span>
               <div className="flex items-center gap-2">
-                <Button variant="secondary" size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Previous</Button>
+                <Button variant="secondary" size="sm" disabled={page <= 1} onClick={() => { setSelected([]); setPage((p) => p - 1); }}>Previous</Button>
                 <span className="text-on-surface-variant">Page {page} / {totalPages}</span>
-                <Button variant="secondary" size="sm" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>Next</Button>
+                <Button variant="secondary" size="sm" disabled={page >= totalPages} onClick={() => { setSelected([]); setPage((p) => p + 1); }}>Next</Button>
               </div>
             </div>
           )}

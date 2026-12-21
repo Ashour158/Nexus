@@ -89,7 +89,7 @@ async function issue(
   const fields = order.customFields && typeof order.customFields === 'object' && !Array.isArray(order.customFields)
     ? order.customFields : {};
   const { ratePercent, ...wht } = await calculateWithholding(tx, tenantId, fields, money.subtotal, money.discountAmount, order.currency);
-  const payable = new Money(money.total).minus(wht.withholdingAmount.toString()).toFixed(2);
+  const payable = new Money(money.total).minus(wht.withholdingAmount.toString()).toString();
   check(!expectedNet || payable === expectedNet, 'Withholding changed. Retry the milestone.');
   const line = {
     description: part.label, quantity: 1, unitPrice: net, taxAmount: money.taxAmount, lineTotal: money.total,
@@ -101,7 +101,7 @@ async function issue(
     invoiceNumber: await generateInvoiceNumber(tx, tenantId), currency: order.currency,
     paymentMilestoneId: part.id, dueDate, status: 'DRAFT', ...money, ...wht,
     customFields: { ...fields, sourceOrderId: order.id, sourceOrderNumber: order.orderNumber },
-    lineItems: allocateWithholding([line], wht.withholdingAmount, ratePercent),
+    lineItems: allocateWithholding([line], wht.withholdingAmount, ratePercent, order.currency),
   } });
   await tx.paymentMilestone.update({ where: { id_tenantId: { tenantId, id: part.id } }, data: { invoiceId: invoice.id } });
   const detail = {
@@ -157,7 +157,7 @@ export async function runDueMilestones(db: FinancePrisma, tenantId: string, orde
     if (!part.dueAt || part.dueAt > now || part.invoiceId) continue;
     const split = totals(order, offset, part.amount.toString());
     const wht = await calculateWithholding(db, tenantId, order.customFields, split.subtotal, split.discountAmount, order.currency);
-    const amount = new Money(split.total).minus(wht.withholdingAmount.toString()).toFixed(2);
+    const amount = new Money(split.total).minus(wht.withholdingAmount.toString()).toString();
     await withCreditGate(db, {
       tenantId, accountId: order.accountId, actorId, entityType: 'INVOICE', orderId,
       currency: order.currency, amount, orderAmount: split.total,

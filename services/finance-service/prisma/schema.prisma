@@ -34,8 +34,8 @@ model Product {
   type          ProductType @default(SERVICE)
   category      String?
   currency      String      @default("USD")
-  listPrice     Decimal     @db.Decimal(18, 2)
-  cost          Decimal?    @db.Decimal(18, 2)
+  listPrice     Decimal     @db.Decimal(19, 3)
+  cost          Decimal?    @db.Decimal(19, 3)
   billingType   BillingType @default(ONE_TIME)
   billingPeriod String?
   taxable       Boolean     @default(true)
@@ -77,7 +77,7 @@ model PriceTier {
   name      String
   minQty    Int      @default(1)
   maxQty    Int?
-  unitPrice Decimal  @db.Decimal(18, 2)
+  unitPrice Decimal  @db.Decimal(19, 3)
   createdAt DateTime @default(now())
 
   @@index([tenantId, productId])
@@ -144,10 +144,10 @@ model Quote {
   name             String
   status           QuoteStatus     @default(DRAFT)
   currency         String          @default("USD")
-  subtotal         Decimal         @default(0) @db.Decimal(18, 2)
-  discountAmount   Decimal         @default(0) @db.Decimal(18, 2)
-  taxAmount        Decimal         @default(0) @db.Decimal(18, 2)
-  total            Decimal         @default(0) @db.Decimal(18, 2)
+  subtotal         Decimal         @default(0) @db.Decimal(19, 3)
+  discountAmount   Decimal         @default(0) @db.Decimal(19, 3)
+  taxAmount        Decimal         @default(0) @db.Decimal(19, 3)
+  total            Decimal         @default(0) @db.Decimal(19, 3)
   validUntil       DateTime?
   expiresAt        DateTime?
   approvalRequired Boolean         @default(false)
@@ -173,14 +173,14 @@ model Quote {
   /// currency: the base total is unknown, not 1:1. Any aggregate over this column
   /// must count the nulls and report them as excluded rather than summing the rest
   /// silently, which is the same wrong number with better manners.
-  baseTotal        Decimal?        @db.Decimal(18, 2)
+  baseTotal        Decimal?        @db.Decimal(19, 3)
   exchangeRate     Decimal?        @db.Decimal(18, 6)
   taxZoneId        String?
   taxBreakdown     Json            @default("[]")
   templateId       String?
   rfqId            String?
   acceptanceToken  String?         @unique
-  marginTotal      Decimal?        @db.Decimal(18, 2)
+  marginTotal      Decimal?        @db.Decimal(19, 3)
   priceBookId      String?
   vendorTaxReg     String?
   buyerTaxReg      String?
@@ -258,7 +258,7 @@ model QuoteApprovalTier {
   tenantId           String
   name               String
   level              Int
-  minAmount          Decimal? @db.Decimal(18, 2)
+  minAmount          Decimal? @db.Decimal(19, 3)
   minDiscountPercent Decimal? @db.Decimal(9, 4)
   approverRole       String?
   isActive           Boolean  @default(true)
@@ -324,13 +324,13 @@ model QuoteLine {
   productName     String?
   description     String?
   quantity        Decimal  @db.Decimal(18, 6)
-  listPrice       Decimal? @db.Decimal(18, 2)
-  unitPrice       Decimal  @db.Decimal(18, 2)
+  listPrice       Decimal? @db.Decimal(19, 3)
+  unitPrice       Decimal  @db.Decimal(19, 3)
   discountPercent Decimal  @default(0) @db.Decimal(9, 4)
-  discountAmount  Decimal  @default(0) @db.Decimal(18, 2)
+  discountAmount  Decimal  @default(0) @db.Decimal(19, 3)
   taxPercent      Decimal  @default(0) @db.Decimal(9, 4)
-  taxAmount       Decimal  @default(0) @db.Decimal(18, 2)
-  lineTotal       Decimal  @db.Decimal(18, 2)
+  taxAmount       Decimal  @default(0) @db.Decimal(19, 3)
+  lineTotal       Decimal  @db.Decimal(19, 3)
   sortOrder       Int      @default(0)
   source          String   @default("CPQ")
   customFields    Json     @default("{}")
@@ -372,7 +372,7 @@ model DiscountRequest {
   reasonNotes                  String?
   currentDiscountPercent       Decimal               @default(0) @db.Decimal(9, 4)
   requestedDiscountPercent     Decimal               @db.Decimal(9, 4)
-  requestedDiscountAmount      Decimal               @db.Decimal(18, 2)
+  requestedDiscountAmount      Decimal               @db.Decimal(19, 3)
   winningProbabilityIfApproved Int
   businessImpact               String?
   competitorName               String?
@@ -426,10 +426,10 @@ model SalesOrder {
   name                  String
   status                SalesOrderStatus @default(DRAFT)
   currency              String           @default("USD")
-  subtotal              Decimal          @default(0) @db.Decimal(18, 2)
-  taxAmount             Decimal          @default(0) @db.Decimal(18, 2)
-  discountAmount        Decimal          @default(0) @db.Decimal(18, 2)
-  total                 Decimal          @default(0) @db.Decimal(18, 2)
+  subtotal              Decimal          @default(0) @db.Decimal(19, 3)
+  taxAmount             Decimal          @default(0) @db.Decimal(19, 3)
+  discountAmount        Decimal          @default(0) @db.Decimal(19, 3)
+  total                 Decimal          @default(0) @db.Decimal(19, 3)
   orderedAt             DateTime?
   expectedFulfillmentAt DateTime?
   fulfilledAt           DateTime?
@@ -513,7 +513,7 @@ model Contract {
   autoRenew       Boolean        @default(false)
   renewalTermDays Int            @default(30)
   currency        String         @default("USD")
-  totalValue      Decimal        @db.Decimal(18, 2)
+  totalValue      Decimal        @db.Decimal(19, 3)
   signedAt        DateTime?
   signedById      String?
   signatureData   Json?
@@ -555,7 +555,7 @@ model Subscription {
   planName        String
   status          SubscriptionStatus @default(ACTIVE)
   quantity        Int                @default(1)
-  unitPrice       Decimal            @db.Decimal(18, 2)
+  unitPrice       Decimal            @db.Decimal(19, 3)
   currency        String             @default("USD")
   billingPeriod   String             @default("MONTHLY")
   billingDay      Int                @default(1)
@@ -564,8 +564,8 @@ model Subscription {
   trialEndDate    DateTime?
   cancelledAt     DateTime?
   cancelReason    String?
-  mrr             Decimal            @db.Decimal(18, 2)
-  arr             Decimal            @db.Decimal(18, 2)
+  mrr             Decimal            @db.Decimal(19, 3)
+  arr             Decimal            @db.Decimal(19, 3)
   nextBillingDate DateTime?
   customFields    Json               @default("{}")
   createdAt       DateTime           @default(now())
@@ -597,8 +597,8 @@ model Invoice {
   submissionRef  String?
   submissionState String?
   @@index([tenantId, status, dueDate])
-  withholdingAmount Decimal @default(0) @db.Decimal(18,2)
-  pendingChequeAmount Decimal @default(0) @db.Decimal(18,2)
+  withholdingAmount Decimal @default(0) @db.Decimal(19, 3)
+  pendingChequeAmount Decimal @default(0) @db.Decimal(19, 3)
   withholdingRuleId String?
   withholdingRule WithholdingTaxRule? @relation(fields:[withholdingRuleId,tenantId], references:[id,tenantId],onDelete:Restrict)
   paymentMilestoneId String?
@@ -628,20 +628,20 @@ model Invoice {
   externalInvoiceId String?
   status         InvoiceStatus @default(DRAFT)
   currency       String        @default("USD")
-  subtotal       Decimal       @db.Decimal(18, 2)
-  taxAmount      Decimal       @default(0) @db.Decimal(18, 2)
-  discountAmount Decimal       @default(0) @db.Decimal(18, 2)
-  total          Decimal       @db.Decimal(18, 2)
+  subtotal       Decimal       @db.Decimal(19, 3)
+  taxAmount      Decimal       @default(0) @db.Decimal(19, 3)
+  discountAmount Decimal       @default(0) @db.Decimal(19, 3)
+  total          Decimal       @db.Decimal(19, 3)
   dueDate        DateTime?
   paidAt         DateTime?
-  paidAmount     Decimal?      @db.Decimal(18, 2)
+  paidAmount     Decimal?      @db.Decimal(19, 3)
   lineItems      Json          @default("[]")
   notes          String?
   customFields   Json          @default("{}")
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
   payments       Payment[]
-  creditedAmount Decimal @default(0) @db.Decimal(18,2)
+  creditedAmount Decimal @default(0) @db.Decimal(19, 3)
   credits        InvoiceCredit[]
 
   @@unique([tenantId, invoiceNumber])
@@ -668,9 +668,9 @@ model InvoiceCredit {
   reversal    InvoiceCredit? @relation("CreditReversal")
   lineIndex   Int
   currency    String
-  netAmount   Decimal  @db.Decimal(18,2)
-  taxAmount   Decimal  @db.Decimal(18,2)
-  amount      Decimal  @db.Decimal(18,2)
+  netAmount   Decimal  @db.Decimal(19, 3)
+  taxAmount   Decimal  @db.Decimal(19, 3)
+  amount      Decimal  @db.Decimal(19, 3)
   reason      String
   actorId     String
   createdAt   DateTime @default(now())
@@ -728,7 +728,7 @@ model Payment {
   // while it is unapplied.
   invoiceId     String?
   invoice       Invoice?      @relation(fields: [invoiceId], references: [id])
-  amount        Decimal       @db.Decimal(18, 2)
+  amount        Decimal       @db.Decimal(19, 3)
   currency      String        @default("USD")
   method        PaymentMethod
   status        PaymentStatus @default(PENDING)
@@ -976,7 +976,7 @@ model VendorProduct {
   vendor       Vendor   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
   productId    String
   vendorSku    String?
-  costPrice    Decimal  @db.Decimal(18, 2)
+  costPrice    Decimal  @db.Decimal(19, 3)
   currency     String   @default("USD")
   leadTimeDays Int      @default(0)
   minOrderQty  Int      @default(1)
@@ -999,7 +999,7 @@ model ProductKit {
   sku               String?
   description       String?
   currency          String           @default("USD")
-  listPrice         Decimal          @db.Decimal(18, 2)
+  listPrice         Decimal          @db.Decimal(19, 3)
   isActive          Boolean          @default(true)
   allowItemOverride Boolean          @default(true)
   deletedAt         DateTime?
@@ -1018,7 +1018,7 @@ model ProductKitItem {
   kit        ProductKit @relation(fields: [kitId], references: [id], onDelete: Cascade)
   productId  String
   quantity   Int        @default(1)
-  unitPrice  Decimal?   @db.Decimal(18, 2)
+  unitPrice  Decimal?   @db.Decimal(19, 3)
   isOptional Boolean    @default(false)
   sortOrder  Int        @default(0)
 
@@ -1054,7 +1054,7 @@ model PriceBookEntry {
   priceBookId String
   priceBook   PriceBook @relation(fields: [priceBookId], references: [id], onDelete: Cascade)
   productId   String
-  unitPrice   Decimal   @db.Decimal(18, 2)
+  unitPrice   Decimal   @db.Decimal(19, 3)
   minQty      Int       @default(1)
   discountPct Float     @default(0)
   createdAt   DateTime  @default(now())
@@ -1394,7 +1394,7 @@ model ProductOption {
   name          String
   sku           String?
   /// Price added (or subtracted) to the base product when this option is chosen.
-  priceDelta    Decimal     @default(0) @db.Decimal(18, 2)
+  priceDelta    Decimal     @default(0) @db.Decimal(19, 3)
   isDefault     Boolean     @default(false)
   sortOrder     Int         @default(0)
   createdAt     DateTime    @default(now())
@@ -1423,7 +1423,7 @@ model ConfigRule {
   /// The target option (REQUIRES / EXCLUDES / AUTO_ADD). Null for PRICE_ADJUST.
   thenOptionId          String?
   /// Price delta applied when `type = PRICE_ADJUST` and whenOption is selected.
-  adjustment            Decimal?            @db.Decimal(18, 2)
+  adjustment            Decimal?            @db.Decimal(19, 3)
   isActive              Boolean             @default(true)
   createdAt             DateTime            @default(now())
   updatedAt             DateTime            @updatedAt
@@ -1659,7 +1659,7 @@ model PaymentProof {
   updatedAt DateTime @updatedAt
   invoiceId String
   invoice Invoice @relation(fields:[invoiceId,tenantId],references:[id,tenantId],onDelete:Restrict)
-  amount Decimal @db.Decimal(18,2)
+  amount Decimal @db.Decimal(19, 3)
   currency String
   reference String
   attachment Json
@@ -1681,7 +1681,7 @@ model PdcInstrument {
   updatedAt DateTime @updatedAt
   invoiceId String
   invoice Invoice @relation(fields:[invoiceId,tenantId],references:[id,tenantId],onDelete:Restrict)
-  amount Decimal @db.Decimal(18,2)
+  amount Decimal @db.Decimal(19, 3)
   currency String
   chequeNumber String
   bankName String

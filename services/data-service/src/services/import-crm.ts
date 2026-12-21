@@ -30,7 +30,7 @@ export async function initialStage(job: CrmImport, token?: string): Promise<{ pi
   return { pipelineId: pipeline.id, stageId: stage.id };
 }
 
-function prepareDeal(value: Record<string, unknown>) {
+export function prepareDeal(value: Record<string, unknown>) {
   const amount = String(value.amount ?? '').trim();
   if (!/^\d{1,16}(?:\.\d{1,2})?$/.test(amount)) throw new Error('Use a non-negative deal amount with up to two decimal places.');
   const exact = new Prisma.Decimal(amount);

@@ -77,6 +77,8 @@ export function SavedViewsControl({
 
   return (
     <div ref={wrapRef} className="relative flex max-w-full flex-wrap items-center gap-2">
+      {viewsQuery.isError && <button type="button" className="text-sm text-error" onClick={() => void viewsQuery.refetch()}>Retry loading views</button>}
+      {(createView.isError || deleteView.isError) && <span role="alert" className="text-sm text-error">View change failed. Try again.</span>}
       {views.slice(0, 3).map((view) => (
         <button key={view.id} type="button" title={view.name}
           className="hidden max-w-32 truncate border-b-2 border-transparent px-1 py-2 text-sm font-medium text-primary hover:border-primary xl:block"

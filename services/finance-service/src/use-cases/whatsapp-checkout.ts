@@ -1,5 +1,6 @@
 import { Decimal } from 'decimal.js';
-import { checkDocumentCurrency } from '../lib/settlement-engine.js';
+import { providerEnabled } from '../lib/external-providers.js';
+import { checkBillingCurrency } from '../lib/settlement-engine.js';
 import { submitInvoice } from './clearance.js';
 import { callInternalService, NexusError } from '@nexus/service-utils';
 import type { Invoice, Quote, Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
@@ -57,7 +58,8 @@ export async function checkoutLink(
   prisma: FinancePrisma, where: LedgerKey, receipt: CheckoutReceipt, invoice: Invoice, claim: Claim,
 ) {
   const { tenantId } = where;
-  checkDocumentCurrency(invoice.currency);
+  checkBillingCurrency(invoice.currency);
+  if (!providerEnabled(receipt.provider)) throw new NexusError('PROVIDER_DISABLED', 'Checkout provider is disabled.', 503);
   const other = invoice as Invoice & { withholdingAmount?: unknown; pendingChequeAmount?: unknown };
   const due = amount(invoice.total).minus(amount(invoice.creditedAmount)).minus(amount(invoice.paidAmount)).minus(amount(other.withholdingAmount))
     .minus(amount(other.pendingChequeAmount));

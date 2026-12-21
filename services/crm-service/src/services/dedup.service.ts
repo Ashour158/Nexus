@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { retainRestrictions } from '../lib/contact-preferences.js';
 import { indexPhonePatch, normalizePhone, phoneCountry, type PhoneFields } from '../lib/phone.js';
 ﻿import type { CrmPrisma } from '../prisma.js';
@@ -462,16 +463,31 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
     const requested = [...new Set(mergeIds)].filter((id) => id && id !== masterId);
     if (requested.length === 0) throw new Error('No contacts to merge');
 
-    const involved = await p.contact.findMany({ where: { tenantId, id: { in: [masterId, ...requested] } }, select: { id: true, country: true, phone: true, mobile: true, doNotEmail: true, doNotCall: true, consents: { where: { tenantId } } } });
-    indexPhonePatch(tenantId, involved.find((row: { id: string }) => row.id === masterId) ?? {}, mergedData, true);
-    const involvedIds = new Set(involved.map((c: { id: string }) => c.id));
-    if (!involvedIds.has(masterId)) throw new Error('Master contact not found');
-    const duplicateIds = requested.filter((id) => involvedIds.has(id));
-    if (duplicateIds.length === 0) throw new Error('No valid contacts to merge');
-
-    // Atomic merge (DI-09): all reparenting + soft-delete happen in one transaction,
-    // so a mid-way failure leaves the graph untouched rather than half-merged.
-    await p.$transaction(async (tx: CrmPrisma) => {
+    const duplicateIds = [...requested].sort();
+    const key = 'merge:contact:' + createHash('sha256').update(JSON.stringify([userId, masterId, duplicateIds])).digest('hex');
+    const committed = await p.$transaction(async (tx: CrmPrisma) => {
+      // Serialize overlapping merges in stable order. An exact retry can only
+      // return the original survivor, never apply new overrides to it.
+      const ids = [masterId, ...duplicateIds].sort();
+      const locked = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "Contact" WHERE "tenantId" = ${tenantId} AND id = ANY(${ids}::text[])
+        ORDER BY id FOR UPDATE`;
+      if (locked.length !== ids.length) throw new Error('Contact selection is unavailable');
+      const involved = await tx.contact.findMany({
+        where: { tenantId, id: { in: ids }, isActive: true, deletedAt: null },
+        select: { id: true, country: true, phone: true, mobile: true, doNotEmail: true, doNotCall: true, consents: { where: { tenantId } } },
+      });
+      const master = involved.find(contact => contact.id === masterId);
+      if (!master) throw new Error('Master contact not found');
+      if (involved.length === 1 && await tx.idempotencyKey.findFirst({ where: { tenantId, key } })) return false;
+      if (involved.length !== ids.length) throw new Error('Contact selection changed. Refresh the review.');
+      for (const field of Object.keys(mergedData)) {
+        if (!MODULE_CONFIG.contact.fields.includes(field)) throw new Error('Unsupported contact merge field');
+      }
+      if (mergedData.accountId && !await tx.account.findFirst({
+        where: { tenantId, id: String(mergedData.accountId), deletedAt: null }, select: { id: true },
+      })) throw new Error('Account is unavailable');
+      indexPhonePatch(tenantId, master, mergedData, true);
       await retainRestrictions(tx, tenantId, masterId, involved, mergedData, userId);
       if (Object.keys(mergedData).length > 0) await tx.contact.update({ where: { id: masterId }, data: mergedData });
 
@@ -511,14 +527,24 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
 
       // Consistent soft-delete: mark duplicates inactive AND stamp deletedAt so they
       // drop out of every list that filters on either flag.
-      await tx.contact.updateMany({ where: { id: { in: duplicateIds } }, data: { isActive: false, deletedAt: new Date() } });
+      await tx.contact.updateMany({ where: { tenantId, id: { in: duplicateIds } }, data: { isActive: false, deletedAt: new Date() } });
+      await tx.fieldChangeLog.create({ data: {
+        tenantId, objectType: 'contact', objectId: masterId, fieldName: 'mergedFrom',
+        oldValue: null, newValue: JSON.stringify(duplicateIds), changedBy: userId,
+      } });
+      await tx.idempotencyKey.upsert({
+        where: { tenantId_key: { tenantId, key } }, update: {},
+        create: { tenantId, key, statusCode: 200, response: { masterId } },
+      });
       if (groupId) {
         await tx.duplicateGroup.update({
           where: { id: groupId },
           data: { status: 'merged', masterRecordId: masterId, resolvedAt: new Date(), resolvedBy: userId },
         });
       }
+      return true;
     });
+    if (!committed) return { merged: 0, masterId };
 
     // Nervous system: announce each collapsed duplicate so downstream consumers reconcile.
     if (producer) {
@@ -549,6 +575,8 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
     for (const [field, selection] of Object.entries(fieldSelections)) mergedData[field] = selection.value;
 
     const group = await p.duplicateGroup.findUnique({ where: { id: groupId }, include: { records: true } });
+    if (group?.tenantId === tenantId && group.entityType === 'contact' && group.status === 'merged' &&
+        group.masterRecordId === masterId && group.resolvedBy === userId) return { merged: 0, masterId };
     if (!group || group.tenantId !== tenantId || group.entityType !== 'contact' || group.status !== 'pending') {
       throw new Error('Pending contact group not found');
     }

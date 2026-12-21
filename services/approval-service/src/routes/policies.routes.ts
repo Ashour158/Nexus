@@ -28,6 +28,12 @@ export async function registerPoliciesRoutes(app: FastifyInstance, prisma: Appro
     }
   );
 
+  app.post('/api/v1/approval/policies/preview', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
+    const input = z.object({ module: z.string().min(1), payload: z.record(z.string(), z.unknown()) }).parse(request.body);
+    const user = (request as any).user as { tenantId: string };
+    return reply.send({ success: true, data: await service.previewPolicies(user.tenantId, input.module, input.payload) });
+  });
+
   app.post(
     '/api/v1/approval/policies',
     { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },

@@ -1,7 +1,7 @@
-import { outreachAllowed } from '../services/outbox.service.js';
+import { authorizeWhatsApp } from '../whatsapp/authorization.js';
 import { createWhatsAppChannel } from '../channels/whatsapp.channel.js';
 import { operations, destination } from '../whatsapp/operations.js';
-import { routing, canSend } from '../whatsapp/business.js';
+import { routing } from '../whatsapp/business.js';
 import { inbound, receive } from '../whatsapp/inbound.js';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -61,6 +61,7 @@ export async function registerWhatsAppOutboundRoutes(
         imageUrl?: string;
         caption?: string;
         contactId?: string;
+        leadId?: string;
         dealId?: string;
         accountId?: string;
       };
@@ -70,11 +71,8 @@ export async function registerWhatsAppOutboundRoutes(
       if (!to || !['text', 'template', 'document', 'image'].includes(body.type)) {
         return reply.code(422).send({ success: false, error: 'Invalid WhatsApp destination or message' });
       }
-      if (!await canSend(prisma, business, to, body.type, body.templateName, body.templateLanguage)) {
-        return reply.code(409).send({ success: false, error: 'Check consent, session or template approval' });
-      }
-      if (body.contactId && !await outreachAllowed(tenantId, 'CONTACT', body.contactId, 'WHATSAPP', to)) {
-        return reply.code(409).send({ success: false, error: 'CRM recipient or WhatsApp consent changed' });
+      if (!await authorizeWhatsApp(prisma, business, to, userId, body)) {
+        return reply.code(409).send({ success: false, error: 'Check recipient, consent, session or template approval' });
       }
       const result = await createWhatsAppChannel(app.log, business).sendMessage({
         to,

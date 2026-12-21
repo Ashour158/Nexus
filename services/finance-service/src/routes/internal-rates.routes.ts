@@ -1,3 +1,4 @@
+import { Money, precision } from '../lib/settlement-engine.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { FinancePrisma } from '../prisma.js';
 import { enterTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
@@ -93,7 +94,7 @@ export async function registerInternalRatesRoutes(
         ]);
         return reply.send({ success: true, data: {
           dealId,
-          settled: Object.fromEntries(receipts.map(r => [r.currency, r.amount])),
+          settled: Object.fromEntries(receipts.map(r => [r.currency, new Money(r.amount).toFixed(precision(r.currency))])),
           quote: quotes.length === 1 ? quotes[0] : null,
         } });
       });

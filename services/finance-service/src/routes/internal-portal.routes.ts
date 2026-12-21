@@ -1,3 +1,5 @@
+import { packageEvidence, verifyRecipient } from '../services/quote-package.js';
+import { precision } from '../lib/settlement-engine.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { commerceSnapshot, commerceStep, approvalBody } from '../use-cases/whatsapp-commerce.js';
 import { createInvoicesService } from '../services/invoices.service.js';
@@ -303,14 +305,18 @@ export async function registerInternalPortalRoutes(
         if (!quote?.sentAt || !quote.contactId || !binding?.documentId || !Number.isInteger(binding.quoteVersion)) {
           return notFound(reply, req.id, 'Sent package');
         }
-        const expiry = quote.expiresAt ?? quote.validUntil ?? new Date(quote.sentAt.getTime() + 14 * 86400000);
+        const expiry = new Date(Math.min(quote.expiresAt?.getTime() ?? Infinity, quote.validUntil?.getTime() ?? Infinity,
+          quote.sentAt.getTime() + 14 * 86400000));
         if (expiry.getTime() <= Date.now()) return notFound(reply, req.id, 'Sent package');
         const document = await prisma.quoteDocument.findFirst({ where: {
           id: binding.documentId, tenantId, quoteId: id, status: 'RENDERED',
         } });
-        if (!document?.contentBase64 || (document.renderData as { quoteVersion?: number } | null)?.quoteVersion !== binding.quoteVersion) {
-          return notFound(reply, req.id, 'Sent package');
-        }
+        const offset = quote.version - binding.quoteVersion;
+        const validRevision = quote.status === 'SENT' ? offset === 1 : quote.status === 'VIEWED' ? offset === 2 :
+          quote.status === 'ACCEPTED' && (offset === 2 || offset === 3);
+        if (!document?.contentBase64 || !validRevision) return notFound(reply, req.id, 'Sent package');
+        try { packageEvidence(quote, document, binding.quoteVersion); }
+        catch { return notFound(reply, req.id, 'Sent package'); }
         let secret: string;
         try { secret = currentInternalServiceToken(); } catch { return unauthorized(reply, req.id); }
         const signature = createHmac('sha256', secret).update(JSON.stringify([
@@ -326,7 +332,7 @@ export async function registerInternalPortalRoutes(
             .send(Buffer.from(document.contentBase64, 'base64'));
         }
         return { success: true, data: { quoteNumber: quote.quoteNumber, contactId: quote.contactId, accountId: quote.accountId,
-          currency: quote.currency, total: quote.total.toFixed(2), signature, ...binding } };
+          currency: quote.currency, total: quote.total.toFixed(precision(quote.currency)), signature, ...binding } };
       });
 
       r.get('/internal/whatsapp/quotes/:id', async (req, reply) => {
@@ -476,26 +482,48 @@ export async function registerInternalPortalRoutes(
         const { id } = req.params as { id: string };
         if (!id) return badRequest(reply, req.id, 'quote id is required');
 
+        const buyer = z.object({
+          accountId: z.string().min(1), contactId: z.string().min(1), email: z.string().email(),
+          version: z.number().int().positive(), acceptedBy: z.string().regex(/^portal-user:.+$/),
+        }).safeParse(req.body);
+        if (!buyer.success) return unauthorized(reply, req.id);
         const existing = await prisma.quote.findFirst({
-          where: { id, tenantId },
-          select: { id: true, status: true },
+          where: { id, tenantId, archivedAt: null, supersededById: null,
+            accountId: buyer.data.accountId, contactId: buyer.data.contactId },
         });
         if (!existing) return notFound(reply, req.id, 'Quote');
+        if (existing.version !== buyer.data.version) return reply.code(409).send({ success: false, error: 'Quote changed' });
+        await verifyRecipient(tenantId, existing, buyer.data.email);
 
         const correlationId =
           (typeof req.headers['x-correlation-id'] === 'string' && req.headers['x-correlation-id']) || req.id;
         const ctx = systemContext(req, tenantId, correlationId);
 
         let status = String(existing.status);
+        if (!['SENT', 'VIEWED', 'ACCEPTED', 'CONVERTED'].includes(status)) {
+          return reply.code(409).send({ success: false, error: 'Quote is not available for acceptance' });
+        }
+        // Both acceptance paths record exactly one new revision. Pin conversion
+        // to that revision even if another request changes the quote meanwhile.
+        const acceptedVersion = existing.version + (status === 'SENT' || status === 'VIEWED' ? 1 : 0);
         // 1) e-sign accept (SENT/VIEWED → ACCEPTED)
         if (status === 'SENT' || status === 'VIEWED') {
-          const accepted = await commercial.acceptQuote(ctx, id);
-          status = String((accepted as { status?: unknown }).status ?? 'ACCEPTED');
+          const pending = await prisma.quoteESignEnvelope.findMany({
+            where: { tenantId, quoteId: id, status: { in: ['SENT', 'VIEWED'] } }, take: 2,
+          });
+          if (pending.length > 1) return reply.code(409).send({ success: false, error: 'Reconcile duplicate envelopes' });
+          if (pending[0]) {
+            await commercial.updateQuoteSignature(ctx, pending[0].id, { status: 'SIGNED' }, {}, buyer.data);
+            status = 'ACCEPTED';
+          } else {
+            const accepted = await commercial.acceptQuote(ctx, id, { expectedQuoteVersion: buyer.data.version });
+            status = String((accepted as { status?: unknown }).status ?? 'ACCEPTED');
+          }
         }
         // 2) convert-to-order (ACCEPTED → CONVERTED)
         let order: { id?: unknown; orderNumber?: unknown } | null = null;
         if (status === 'ACCEPTED') {
-          order = (await commercial.convertQuoteToOrder(ctx, id)) as { id?: unknown; orderNumber?: unknown };
+          order = (await commercial.convertQuoteToOrder(ctx, id, { expectedQuoteVersion: acceptedVersion })) as { id?: unknown; orderNumber?: unknown };
           status = 'CONVERTED';
         }
 

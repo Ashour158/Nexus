@@ -214,6 +214,19 @@ export async function registerCustomModulesRoutes(app: FastifyInstance, prisma: 
         } });
         return reply.send({ success: true, ...result });
       });
+      r.post('/custom-modules/:moduleId/records/correct', DATA_WRITE, async (request, reply) => {
+        const { moduleId } = ModuleParam.parse(request.params);
+        const jwt = request.user as JwtPayload;
+        const input = z.object({
+          field:z.string().min(1).max(60), value:z.union([z.string().trim().min(1).max(2000), z.number().finite(), z.boolean()]),
+          preview:z.boolean().default(true),
+          rows:z.array(z.object({ id:z.string().min(1).max(100), updatedAt:z.string().datetime() })).min(1).max(100)
+            .refine(rows => new Set(rows.map(row => row.id)).size === rows.length),
+        }).strict().safeParse(request.body);
+        if (!input.success) throw new ValidationError('Invalid correction', input.error.flatten());
+        const data = await records.correctRecords(jwt.tenantId,moduleId,customOwner(jwt,true),input.data);
+        return reply.send({ success:true, data });
+      });
       r.post('/custom-modules/:moduleId/records', DATA_WRITE, async (request, reply) => {
         const { moduleId } = ModuleParam.parse(request.params);
         const parsed = RecordBody.safeParse(request.body);

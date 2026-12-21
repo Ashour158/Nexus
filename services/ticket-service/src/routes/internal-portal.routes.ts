@@ -65,9 +65,6 @@ const TICKET_SAFE_SELECT = {
   type: true,
   channel: true,
   accountId: true,
-  requesterContactId: true,
-  requesterEmail: true,
-  tags: true,
   firstRespondedAt: true,
   resolvedAt: true,
   closedAt: true,
@@ -77,7 +74,7 @@ const TICKET_SAFE_SELECT = {
   comments: {
     where: { isInternal: false },
     orderBy: { createdAt: 'asc' },
-    select: { id: true, body: true, authorId: true, createdAt: true },
+    select: { id: true, body: true, createdAt: true },
   },
 } as const;
 
@@ -153,7 +150,9 @@ export async function registerInternalPortalRoutes(
 
         const rows = await prisma.ticket.findMany({
           where: { tenantId, accountId, deletedAt: null },
-          select: TICKET_SAFE_SELECT,
+          select: { ...TICKET_SAFE_SELECT, comments: {
+            ...TICKET_SAFE_SELECT.comments, where: { tenantId, isInternal: false },
+          } },
           orderBy: { createdAt: 'desc' },
           take: q.data.limit,
           skip: q.data.offset,

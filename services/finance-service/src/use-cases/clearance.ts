@@ -1,5 +1,5 @@
-import { checkDocumentCurrency } from '../lib/settlement-engine.js';
-import { externalProvidersEnabled } from '../lib/external-providers.js';
+import { checkBillingCurrency } from '../lib/settlement-engine.js';
+import { externalProvidersEnabled, jurisdictionEnabled } from '../lib/external-providers.js';
 import { taxScope } from '../services/withholding.service.js';
 import { Decimal } from 'decimal.js';
 import { TOPICS } from '@nexus/kafka';
@@ -54,13 +54,17 @@ export async function submitInvoice(prisma: FinancePrisma, invoice: Invoice, opt
   const { tenantId, legalEntityId, checkout } = options;
   const invoiceId = invoice.id;
   if (!externalProvidersEnabled()) throw new NexusError('PROVIDER_DISABLED', 'External tax submission is disabled.', 503);
-  checkDocumentCurrency(invoice.currency);
+  checkBillingCurrency(invoice.currency);
   const issuer = taxScope(invoice.customFields).legalEntityId;
   if (invoice.tenantId !== tenantId || (issuer && issuer !== legalEntityId)) {
     throw new NexusError('ISSUER_MISMATCH', 'The invoice belongs to a different issuer.', 409);
   }
   if (invoice.status === 'VOID' || (!invoice.issuedAt && invoice.status !== 'DRAFT' && !invoice.submissionState)) {
     throw new NexusError('ISSUE_TIME_REQUIRED', 'Verify the original issue time before submission.', 409);
+  }
+  const seller = await prisma.legalEntity.findFirst({ where: { tenantId, id: legalEntityId, isActive: true } });
+  if (!seller || !jurisdictionEnabled(seller.complianceDriver, seller.countryCode)) {
+    throw new NexusError('PROVIDER_DISABLED', 'This issuer’s clearance provider is disabled.', 503);
   }
   const issued = invoice.issuedAt ?? new Date();
   const issuedAt = issued.toISOString();
@@ -101,6 +105,7 @@ export async function submitInvoice(prisma: FinancePrisma, invoice: Invoice, opt
       const driver = options.driver ?? entity.complianceDriver;
       if (checkout && driver === 'NONE') throw new NexusError('CLEARANCE_REQUIRED', 'No tax driver configured.', 422);
       if (driver !== entity.complianceDriver) throw new NexusError('DRIVER_MISMATCH', 'Use the configured issuer tax driver.', 422);
+      if (!jurisdictionEnabled(driver, entity.countryCode)) throw new NexusError('PROVIDER_DISABLED', 'Tax provider is disabled.', 503);
       const adapter = getTaxComplianceAdapter(driver);
       const icv = driver === 'ZATCA_SA_V2'
         ? await allocateLegalEntitySequence(tx, tenantId, legalEntityId, 'ZATCA_ICV') : undefined;

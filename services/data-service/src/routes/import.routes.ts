@@ -1,4 +1,5 @@
 import { CRM_IMPORT_MODULES } from '../lib/import-modules.js';
+import { importReceipt } from '../services/import-changes.js';
 import { previewCrm } from '../services/import-preview.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -27,6 +28,10 @@ const CreateBody = z.object({
   csvBase64: z.string().min(1).max(6_666_668).refine(value => Buffer.byteLength(value, 'base64') <= 5_000_000),
   fieldMap: z.record(z.string(), z.string()).optional(),
   templateId: z.string().cuid().optional(),
+  reviews: z.array(z.object({
+    keyHash: z.string().regex(/^[a-f0-9]{64}$/), updatedAt: z.string().datetime(),
+    fields: z.array(z.string().min(1).max(64)).max(20),
+  })).max(5000).optional(),
 });
 
 export async function registerImportRoutes(
@@ -90,7 +95,8 @@ export async function registerImportRoutes(
 
     const job = await service.createJob(user.tenantId, module, body.fileName, createdBy, fieldMap);
     const buffer = Buffer.from(body.csvBase64, 'base64');
-    void service.processJob(job.id, buffer, transforms, request.headers.authorization);
+    if (crm && body.reviews) void service.processJob(job.id, buffer, transforms, request.headers.authorization, body.reviews);
+    else void service.processJob(job.id, buffer, transforms, request.headers.authorization);
     return reply.code(202).send({ success: true, data: job });
   }
 
@@ -104,10 +110,7 @@ export async function registerImportRoutes(
       try {
         const result = await previewCrm({ module, tenantId: user.tenantId, createdBy: user.sub },
           request.headers.authorization, Buffer.from(body.csvBase64, 'base64'), body.fieldMap ?? {},
-          async (family, keyHashes) => (await prisma.crmImportIdentity.findMany({
-            where: { tenantId: user.tenantId, module: family, keyHash: { in: keyHashes } },
-            select: { keyHash: true },
-          })).map(row => row.keyHash));
+          undefined, prisma);
         return { success: true, data: result };
       } catch (err) {
         return reply.code(422).send({ success: false, error: {
@@ -118,6 +121,22 @@ export async function registerImportRoutes(
   app.post('/api/v1/import/crm/:module', { bodyLimit: 8_000_000, preHandler: requirePermission(PERMISSIONS.DATA.IMPORT) },
     (request, reply) => submit(request, reply, true));
 
+  for (const method of ['GET','POST'] as const) {
+    app.route({ method, url: '/api/v1/import/jobs/:id/changes', preHandler: requirePermission(PERMISSIONS.DATA.IMPORT),
+      handler: async (request, reply) => {
+        const { id } = JobParams.parse(request.params);
+        const { user } = request as FastifyRequest & { user: { tenantId: string; sub: string } };
+        const job = await service.getJob(user.tenantId, id);
+        if (!job || job.createdBy !== user.sub) return reply.code(404).send({ success: false });
+        if (method === 'POST' && (!request.headers.authorization || job.status !== 'COMPLETED' ||
+            !z.object({ reverseUpdates: z.literal(true) }).safeParse(request.body).success)) {
+          return reply.code(409).send({ success: false });
+        }
+        return { success: true, data: await importReceipt(prisma, user.tenantId, user.sub, id,
+          method === 'POST' ? request.headers.authorization : undefined) };
+      },
+    });
+  }
   app.get('/api/v1/import/jobs/:id', { preHandler: requirePermission(PERMISSIONS.DATA.IMPORT) }, async (request, reply) => {
     const { id } = JobParams.parse(request.params);
     const user = (request as any).user as { tenantId: string };

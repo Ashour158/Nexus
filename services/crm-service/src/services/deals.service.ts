@@ -1,3 +1,4 @@
+import { recordRevision, revisionFailure } from '../lib/record-revision.js';
 import { requireStageEvidence } from '../lib/stage-evidence.js';
 import { effectiveProbability, deriveForecastCategory, forecastOpenWhere } from '../lib/forecast-rollup.service.js';
 import type { PaginatedResult, TimelineEvent } from '@nexus/shared-types';
@@ -722,9 +723,11 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       id: string,
       data: UpdateDealInput,
       actor?: { userId: string; userEmail?: string },
-      roles?: string[]
+      roles?: string[],
+      ifMatch?: string
     ): Promise<Deal> {
       const existing = await loadDealOrThrow(tenantId, id);
+      const revision = recordRevision(existing.updatedAt, ifMatch);
 
       if (data.accountId && data.accountId !== existing.accountId) {
         const account = await prisma.account.findFirst({
@@ -913,10 +916,11 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       let updated: Awaited<ReturnType<typeof prisma.deal.update>>;
       try {
         updated = await prisma.deal.update({
-          where: { id, tenantId, version: expectedVersion },
+          where: { id, tenantId, version: expectedVersion, ...revision },
           data: safeUpdateData,
         });
       } catch (error) {
+        if (ifMatch !== undefined) revisionFailure(error, ifMatch);
         if ((error as { code?: string })?.code !== 'P2025') throw error;
         const still = await prisma.deal.findFirst({ where: { id, tenantId }, select: { id: true } });
         if (!still) throw new NotFoundError('Deal', id);

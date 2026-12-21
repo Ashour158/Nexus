@@ -13,12 +13,13 @@ const request = z.object({
   subject: z.string().min(1), contentHtml: z.string().min(1),
 });
 
-export async function canDeliver(tenantId: string, memberId: string, email: string) {
-  const { data } = await callInternalService<{ data: { entityType: string; entityId: string; email: string } | null }>({
+export async function canDeliver(tenantId: string, memberId: string, email: string, id: string, subject: string, body: string) {
+  const { data } = await callInternalService<{ data: { entityType: string; entityId: string; email: string; deliveryId: string; contentDigest: string } | null }>({
     tenantId, service: 'campaign-service', baseUrl: process.env.CAMPAIGN_SERVICE_URL ?? 'http://campaign-service:3025',
     path: '/api/v1/internal/campaigns/eligibility/' + encodeURIComponent(memberId),
   });
-  if (!data || data.email.trim().toLowerCase() !== email.toLowerCase()) return false;
+  if (!data || data.email.trim().toLowerCase() !== email.toLowerCase() || 'campaign-' + data.deliveryId !== id
+    || data.contentDigest !== createHash('sha256').update(JSON.stringify([subject, body])).digest('hex')) return false;
   const recipient = await callInternalService<{ data: { email?: string; doNotEmail?: boolean } }>({
     tenantId, service: 'crm-service', baseUrl: process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001',
     path: '/api/v1/internal/reporting/recipient/' + data.entityType + '/' + encodeURIComponent(data.entityId),
@@ -34,7 +35,12 @@ export async function acceptCampaign(prisma: CommPrisma, tenantId: string, paylo
   if (expected !== p.deliveryId) throw new Error('Delivery does not match campaign and recipient');
   const id = 'campaign-' + p.deliveryId;
   const existing = await prisma.commOutbox.findFirst({ where: { tenantId, id } });
-  if (existing) return;
+  if (existing) {
+    if (existing.entityId !== p.memberId || existing.to !== p.email || existing.subject !== p.subject || existing.body !== p.contentHtml) {
+      throw new Error('Delivery replay conflicts with the frozen recipient or content');
+    }
+    return;
+  }
   await prisma.$transaction(async tx => {
     await tx.commOutbox.createMany({ skipDuplicates: true, data: [{
       tenantId, id, channel: 'EMAIL', subject: p.subject, body: p.contentHtml, to: p.email,

@@ -1,9 +1,11 @@
+import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
-import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
+import { PERMISSIONS, requirePermission, checkPermission } from '@nexus/service-utils';
 import type { JwtPayload } from '@nexus/shared-types';
 import { Prisma } from '../../../../node_modules/.prisma/reporting-client/index.js';
 import type { ReportingPrisma } from '../prisma.js';
 import { toCsv, toXlsx } from '../lib/bi-export.js';
+import { loadScheduledDownload } from '../lib/schedule-runner.js';
 import { executeReport } from '../lib/report-engine.js';
 import { createReportAuditLogger } from '../lib/audit-logger.js';
 
@@ -14,6 +16,26 @@ const WRITE = { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) };
 
 export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: ReportingPrisma): Promise<void> {
   const audit = createReportAuditLogger(prisma);
+  app.get('/api/v1/saved-reports/deliveries/:id', {
+    preHandler: [requirePermission(PERMISSIONS.ANALYTICS.READ), requirePermission(PERMISSIONS.ANALYTICS.EXPORT)],
+  }, async (req, reply) => {
+    const jwt = (req as unknown as {user:JwtPayload}).user;
+    const { id } = req.params as { id:string };
+    const { model, run, format } = req.query as { model:'saved'|'bi'|'definition'; run:string; format:string };
+    reply.header('Cache-Control', 'private, no-store');
+    if (format !== 'csv' && format !== 'xlsx') return reply.code(400).send({ success:false });
+    const result = await loadScheduledDownload(prisma, jwt.tenantId, jwt.sub, model, id, run)
+      .catch(() => null);
+    if (!result) return reply.code(403).send({ success:false, error:'Report unavailable or link expired' });
+    const file = format === 'csv' ? toCsv(result.columns, result.rows) : toXlsx(result.columns, result.rows);
+    await audit.log({ tenantId: jwt.tenantId, userId: jwt.sub, action: 'report_exported',
+      reportId: result.reportId, reportName: result.reportName, format,
+      metadata: { scheduleId:id, run, rowCount:result.rows.length } });
+    reply.header('Content-Type', format === 'csv' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    reply.header('Content-Disposition', 'attachment; filename="scheduled-report.' + format + '"');
+    return reply.send(file);
+  });
+
   app.get('/api/v1/saved-reports', READ, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
     const { folderId, isShared } = req.query as { folderId?: string; isShared?: string };
@@ -169,6 +191,31 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
     reply.header('Content-Type', format === 'csv' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     reply.header('Content-Disposition', 'attachment; filename="report-' + encodeURIComponent(id) + '.' + format + '"');
     return reply.send(file);
+  });
+
+  app.get('/api/v1/saved-reports/custom-groups/:moduleId', {
+    preHandler:[requirePermission(PERMISSIONS.DATA.READ),requirePermission(PERMISSIONS.ANALYTICS.READ)],
+  }, async (request,reply) => {
+    const jwt = (request as unknown as {user:JwtPayload}).user;
+    const params = z.object({moduleId:z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)}).parse(request.params);
+    const { field, format } = z.object({
+      field:z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,59}$/).refine(value => value !== 'count'),
+      format:z.enum(['json','csv']).default('json'),
+    }).strict().parse(request.query);
+    if (format === 'csv' && !checkPermission(jwt.permissions ?? [], PERMISSIONS.ANALYTICS.EXPORT)) {
+      return reply.code(403).send({ success:false });
+    }
+    const columns = [field,'count'];
+    const result = await executeReport(prisma,jwt.tenantId,{
+      objectType:'custom:' + params.moduleId as `custom:${string}`,columns,groupBy:field,filters:[],sortBy:field,sortDir:'asc',limit:2000,
+    },{authorization:request.headers.authorization});
+    reply.header('Cache-Control','private, no-store');
+    if (result.total !== result.rows.length) return reply.code(422).send({ success:false, error:'More than 2,000 groups.' });
+    if (format==='json') return reply.send({success:true,data:{ ...result, asOf:new Date().toISOString() }});
+    await audit.log({tenantId:jwt.tenantId,userId:jwt.sub,action:'report_exported',
+      reportId:params.moduleId,reportName:'Custom module groups',format,metadata:{field,rowCount:result.rows.length}});
+    reply.header('Content-Type','text/csv').header('Content-Disposition','attachment; filename="groups.csv"');
+    return reply.send(toCsv(columns.map(key=>({key,label:key})),result.rows));
   });
 
   app.post('/api/v1/saved-reports/run', READ, async (req, reply) => {

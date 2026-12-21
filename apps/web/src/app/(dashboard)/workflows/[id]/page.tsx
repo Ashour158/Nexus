@@ -291,7 +291,7 @@ export default function WorkflowCanvasPage(): JSX.Element {
   const [triggerConditions, setTriggerConditions] = useState<Record<string, unknown>>({});
   const [sample, setSample] = useState('{"amount": 120000}');
   const [summary, setSummary] = useState('');
-  type Impact = { entries: { name: string; group: string; matched: boolean; writes: string[]; warnings: string[] }[]; conflicts: string[] };
+  type Impact = { changedFields: string[]; coverage: string[]; entries: { name: string; group: string; matched: boolean; writes: string[]; warnings: string[] }[]; conflicts: string[] };
   const [impact, setImpact] = useState<Impact>();
   const [previewing, setPreviewing] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -658,6 +658,8 @@ export default function WorkflowCanvasPage(): JSX.Element {
         {impact && <div className="max-h-48 space-y-1 overflow-auto">
           <h3 className="font-semibold">Automation for {trigger}</h3>
           <p className="text-xs">Active rules and workflows run independently in creation order within each group. Fields include possible writes on conditional paths.</p>
+          {!!impact.changedFields?.length && <p>Changed fields · {impact.changedFields.join(', ')}</p>}
+          {impact.coverage?.map(line => <p key={line} className="text-xs">{line}</p>)}
           {impact.conflicts.length > 0 && <p role="alert" className="text-error">Multiple actions could change {impact.conflicts.join(', ')}.</p>}
           <ol className="list-inside list-decimal">{impact.entries.map((entry, i) =>
             <li key={i}>{entry.group} · {entry.name} · {entry.matched ? 'Matches' : 'Skipped'}

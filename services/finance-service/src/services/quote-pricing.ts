@@ -15,7 +15,7 @@ type Basis = Parameters<typeof computeQuoteMetrics>[0];
 export async function approvalPolicy(db: FinancePrisma, tenantId: string, basis: Basis, marginRole?: string | null) {
   // Match the scale persisted by Quote.marginTotal before evaluating thresholds.
   const metrics = computeQuoteMetrics({ ...basis,
-    marginTotal: basis.marginTotal == null ? null : new Money(String(basis.marginTotal)).toFixed(2),
+    marginTotal: basis.marginTotal == null ? null : new Money(String(basis.marginTotal)).toFixed(precision(String(basis.currency))),
   });
   const tiers = await db.quoteApprovalTier.findMany({ where: { tenantId, isActive: true }, orderBy: { level: 'asc' } });
   tiers.sort((a,b) => a.level - b.level || a.id.localeCompare(b.id));
@@ -110,7 +110,7 @@ export async function repriceDiscount(db: FinancePrisma, tenantId: string, quote
   const approvalRequired = quote.approvalRequired || policy.level > 0 || margin.floorBreached;
   return {
     ...money, lineItems: lines, marginTotal: margin.marginTotal ?? null,
-    baseTotal: quote.exchangeRate ? quote.exchangeRate.times(money.total).toFixed(2) : null,
+    baseTotal: quote.exchangeRate ? quote.exchangeRate.times(money.total).toFixed(precision(quote.baseCurrency ?? 'USD')) : null,
     approvalRequired, requiredApprovalLevel: Math.max(policy.level, quote.requiredApprovalLevel ?? 0, approvalRequired ? 1 : 0),
     approvalLevel: 0, approvalStatus: null, approvedAt: null, approvedById: null,
     pricingBreakdown: { ...fields(quote.pricingBreakdown), approvalRequestId: null, approvalVersion: null,

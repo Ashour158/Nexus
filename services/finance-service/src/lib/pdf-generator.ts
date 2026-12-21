@@ -75,7 +75,7 @@ export function buildInvoiceHTML(invoice: {
   const paid = invoice.paidAmount ?? (invoice.status === 'PAID' ? net : 0);
   const pending = invoice.pendingChequeAmount ?? 0;
   const balance = invoice.status === 'VOID' || invoice.status === 'PAID' ? 0 : Decimal.max(0, net.minus(paid).minus(pending));
-  const fmt = (n: number | string | Decimal) => formatMoney(n);
+  const fmt = (n: number | string | Decimal) => formatMoney(n, { currency: invoice.currency });
 
   const lineItemRows = invoice.lineItems
     .map(

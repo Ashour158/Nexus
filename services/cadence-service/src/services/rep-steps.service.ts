@@ -50,9 +50,11 @@ export function createRepStepsService(prisma: CadencePrisma) {
       return startEnrollment(prisma, { ...owner, cadenceId, objectId, objectType }, first, input.restartFrom);
     },
 
-    async list(owner: Owner, page = 1) {
+    async list(owner: Owner, page = 1, after?: { scheduledAt: Date; id: string }) {
       const rows = await prisma.stepExecution.findMany({
-        where: due(owner, new Date()), orderBy: [{ scheduledAt: 'asc' }, { id: 'asc' }],
+        where: { ...due(owner, new Date()), ...(after && {
+          OR: [{ scheduledAt: { gt: after.scheduledAt } }, { scheduledAt: after.scheduledAt, id: { gt: after.id } }],
+        }) }, orderBy: [{ scheduledAt: 'asc' }, { id: 'asc' }],
         skip: (page - 1) * 100, take: 100,
         include: { enrollment: { include: { cadence: template } } },
       });
@@ -74,21 +76,25 @@ export function createRepStepsService(prisma: CadencePrisma) {
         const { enrollment, stepPosition } = row;
         const steps = enrollment.cadence.steps;
         const index = steps.findIndex(s => s.position === stepPosition);
-        if (index < 0) return false;
+        if (index < 0 || row.createdAt < enrollment.enrolledAt) return false;
+        const valid = row.stepType === 'CALL_TASK' ? ['Connected', 'No answer', 'Voicemail', 'Busy']
+          : ['EMAIL', 'SMS'].includes(row.stepType) ? ['Sent'] : ['Completed'];
+        if (disposition !== 'Skipped' && !valid.includes(disposition)) return false;
         const next = nextAction(steps, index + 1, now);
         // Compare-and-set the active enrollment before advancing. A concurrent
         // reply, pause or second submit must never create two successors.
         const change = await tx.cadenceEnrollment.updateMany({
           where: {
             tenantId: owner.tenantId, ownerId: owner.ownerId,
-            id: enrollment.id, status: 'ACTIVE', currentStep: stepPosition,
+            id: enrollment.id, status: 'ACTIVE', currentStep: stepPosition, enrolledAt: enrollment.enrolledAt,
+            cadence: { tenantId: owner.tenantId, isActive: true },
           },
           data: next ? { currentStep: next.stepPosition } : { status: 'COMPLETED' },
         });
         if (!change.count) return false;
-        await tx.stepExecution.update({ where: { id }, data: {
+        await tx.stepExecution.update({ where: { id, status: 'AWAITING_REP', enrollmentId: enrollment.id }, data: {
           status: disposition === 'Skipped' ? 'SKIPPED' : 'EXECUTED', executedAt: now,
-          ...(disposition === 'Sent' && row.result?.startsWith('mailbox:') ? {} : { result: disposition }),
+          ...(disposition === 'Sent' ? {} : { result: disposition }),
         } });
         if (next) await tx.stepExecution.create({ data: { ...next, enrollmentId: enrollment.id } });
         return true;

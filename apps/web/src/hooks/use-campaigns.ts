@@ -76,6 +76,7 @@ export interface CampaignMember {
 
 export interface CampaignMetrics {
   attribution?: { sourced: number; influenced: number; unpriced: number; revenue: Record<string, string> };
+  audience?: { added: number; removed: number; frozen: boolean; excluded: number };
   delivery?: { requested: number; accepted: number; failed: number; suppressed: number; bounced: number };
   campaignId: string;
   status: CampaignStatus;
@@ -283,7 +284,7 @@ export function useAddCampaignMembers() {
       qc.invalidateQueries({ queryKey: campaignKeys.membersList(id) });
       qc.invalidateQueries({ queryKey: campaignKeys.metrics(id) });
       qc.invalidateQueries({ queryKey: campaignKeys.detail(id) });
-      notify.success(`${res.added} member(s) added`);
+      notify.success(`${res.added} added · ${res.requested - res.added} unchanged`);
     },
     onError: (err) => notify.error('Failed to add members', err.message),
   });

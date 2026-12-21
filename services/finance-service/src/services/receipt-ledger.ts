@@ -1,4 +1,4 @@
-import { Money as Decimal, storable, checkDocumentCurrency } from '../lib/settlement-engine.js';
+import { Money as Decimal, storable, precision, checkDocumentCurrency } from '../lib/settlement-engine.js';
 import { TOPICS } from '@nexus/kafka';
 import { BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
 import type { OutboxWriter } from '@nexus/outbox';
@@ -60,8 +60,8 @@ export async function applyLockedReceipt(
     throw new BusinessRuleError('Resolve deposited cheques before marking this invoice paid.');
   }
   const amount = input ? new Decimal(input.amount) : remaining;
-  if (!amount.isFinite() || amount.lte(0) || amount.decimalPlaces() > 2) {
-    throw new BusinessRuleError('Enter a positive payment with at most two decimal places.');
+  if (!amount.isFinite() || amount.lte(0) || amount.decimalPlaces() > precision(invoice.currency)) {
+    throw new BusinessRuleError('Enter a positive payment with the currency’s allowed decimal places.');
   }
   if (amount.gt(remaining)) throw new BusinessRuleError('Payment exceeds the outstanding balance.');
   const paidAt = input?.paidAt ? new Date(input.paidAt) : new Date();
@@ -78,7 +78,7 @@ export async function applyLockedReceipt(
     where: { id: invoiceId, tenantId },
     data: {
       status: settled ? 'PAID' : 'PARTIAL',
-      paidAmount: new Prisma.Decimal(paid.plus(amount).toFixed(2)),
+      paidAmount: new Prisma.Decimal(paid.plus(amount).toFixed(precision(invoice.currency))),
       paidAt: settled ? paidAt : null,
     },
   });

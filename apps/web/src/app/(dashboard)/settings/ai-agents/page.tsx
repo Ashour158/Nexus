@@ -1,5 +1,6 @@
 'use client';
 
+import { useActivities } from '@/hooks/use-activities';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -90,6 +91,7 @@ export default function SovereignAiAgentsPage() {
     enabled: Boolean(token),
     queryFn: () =>
       agentsFetch<{
+        taskPriorityEnabled: boolean;
         globalVpcOnlyAi: boolean;
         vpcLlmConfigured: boolean;
         agents: AgentCatalogEntry[];
@@ -170,9 +172,27 @@ export default function SovereignAiAgentsPage() {
     onError: (err) => notify.error('Agent run failed', err.message),
   });
 
+  const canUpdateTasks = useAuthStore(s => s.hasPermission('activities:read') && s.hasPermission('activities:update'));
+  const priorityEnabled = catalogQuery.data?.taskPriorityEnabled && canUpdateTasks && canReview;
+  const [taskId, setTaskId] = useState('');
+  const candidates = useActivities({ ownerId: userId ?? undefined, type: 'TASK', overdue: true, status: 'OPEN', limit: 100 },
+    { enabled: Boolean(priorityEnabled && userId), allPages: true });
+  const priority = useMutation({
+    mutationFn: ({ id, verb }: { id: string; verb: 'execute' | 'undo' | 'propose' }) =>
+      agentsFetch<AgentAction>(verb === 'propose' ? '/priority-proposals' : '/actions/' + encodeURIComponent(id) + '/' + verb,
+        token, { method: 'POST', body: JSON.stringify(verb === 'propose' ? { taskId: id } : {}) }),
+    onSuccess: result => {
+      setTaskId('');
+      notify.success(result.status === 'PROPOSED' ? 'Awaiting independent review' :
+        result.status === 'UNDONE' ? 'Previous priority restored' : 'Task priority updated');
+    },
+    onError: err => notify.error('Priority action unavailable', err.message),
+    onSettled: () => { invalidate(); void qc.invalidateQueries({ queryKey: ['activities'] }); },
+  });
+
   const approveAction = useMutation({
     mutationFn: (id: string) =>
-      agentsFetch(`/actions/${encodeURIComponent(id)}/approve`, token, { method: 'POST' }),
+      agentsFetch(`/actions/${encodeURIComponent(id)}/approve`, token, { method: 'POST', body: '{}' }),
     onSuccess: () => {
       notify.success('Proposal approved. CRM records remain unchanged.');
       invalidate();
@@ -182,7 +202,7 @@ export default function SovereignAiAgentsPage() {
 
   const rejectAction = useMutation({
     mutationFn: (id: string) =>
-      agentsFetch(`/actions/${encodeURIComponent(id)}/reject`, token, { method: 'POST' }),
+      agentsFetch(`/actions/${encodeURIComponent(id)}/reject`, token, { method: 'POST', body: '{}' }),
     onSuccess: () => {
       notify.success('Proposal rejected');
       invalidate();
@@ -209,7 +229,7 @@ export default function SovereignAiAgentsPage() {
             <h1 className="text-2xl font-bold text-on-surface">Sovereign Grounded AI Agents</h1>
           </div>
           <p className="mt-1 text-sm text-on-surface-variant">
-            Agents draft suggestions. Approval records a review decision only. Apply changes in the relevant CRM record.
+            Agents draft suggestions. Approval records a review decision. A reviewer must separately confirm any eligible task change.
           </p>
         </div>
 
@@ -340,12 +360,26 @@ export default function SovereignAiAgentsPage() {
         )}
       </section>
 
+      {priorityEnabled && <section className="rounded-xl border border-outline-variant bg-surface p-5 space-y-3">
+        <h2 className="font-semibold">Review an overdue task</h2>
+        <p className="text-sm">The follow-up agent can propose raising one of your tasks to high priority. An independent reviewer can apply or undo this change while its version matches.</p>
+        <label className="block">Your overdue task
+          <select className="mt-1 block w-full rounded border bg-surface p-2" value={taskId} onChange={e => setTaskId(e.target.value)}>
+            <option value="">Choose a low or normal priority task</option>
+            {candidates.data?.data.filter(t => ['LOW','NORMAL'].includes(t.priority)).map(t =>
+              <option key={t.id} value={t.id}>{t.subject} · {t.priority}</option>)}
+          </select>
+        </label>
+        {candidates.isError && <button onClick={() => void candidates.refetch()}>Retry loading tasks</button>}
+        <Button disabled={!taskId || priority.isPending} onClick={() => priority.mutate({ id: taskId, verb: 'propose' })}>Propose high priority</Button>
+      </section>}
+
       {/* Proposal decisions */}
       <section className="rounded-xl border border-outline-variant bg-surface p-5">
         <h2 className="mb-4 text-sm font-semibold text-on-surface">
           Proposal history
         </h2>
-        <p className="mb-3 text-sm text-on-surface-variant">Approval records a review decision. Automated CRM changes and undo are disabled.</p>
+        <p className="mb-3 text-sm text-on-surface-variant">Approval alone leaves CRM records unchanged. Only reviewed overdue task priority changes can be applied or undone when enabled.</p>
         {actionsQuery.isError ? <button className="text-error" onClick={() => void actionsQuery.refetch()}>Retry loading proposal history</button> : actionsQuery.isLoading ? (
           <p className="text-sm text-on-surface-variant">Loading agent action log...</p>
         ) : (actionsQuery.data ?? []).length === 0 ? (
@@ -366,7 +400,8 @@ export default function SovereignAiAgentsPage() {
                         {act.agentId}
                       </span>
                       <span className="rounded bg-primary-container px-2 py-0.5 text-xs font-semibold uppercase text-on-primary-container">
-                        {['EXECUTED','UNDONE'].includes(act.status) ? 'Legacy entry · unverified' :
+                        {act.actionType === 'OVERDUE_TASK_PRIORITY' ? (act.status === 'FAILED' ? 'Unconfirmed · reconcile task history' : act.status) :
+                          ['EXECUTED','UNDONE'].includes(act.status) ? 'Legacy entry · unverified' :
                           act.status === 'APPROVED' ? 'Approved · execution disabled' :
                           act.status === 'PROPOSED' ? 'Proposal · awaiting review' : act.status}
                       </span>
@@ -382,6 +417,9 @@ export default function SovereignAiAgentsPage() {
                       ) : null}
                     </div>
                     <p className="mt-1.5 text-sm font-medium text-on-surface">{act.summary}</p>
+                    {act.actionType === 'OVERDUE_TASK_PRIORITY' && act.afterSnapshot?.updatedAt != null && (
+                      <p className="text-xs">Verified task version {String(act.beforeSnapshot?.updatedAt)} → {String(act.afterSnapshot.updatedAt)}</p>
+                    )}
                     {act.reasoning && !['EXECUTED','UNDONE'].includes(act.status) ? (
                       <p className="mt-1 text-xs text-on-surface-variant">{act.reasoning}</p>
                     ) : null}
@@ -391,6 +429,11 @@ export default function SovereignAiAgentsPage() {
                   </div>
 
                   <div className="flex flex-wrap gap-2">
+                    {priorityEnabled && act.actionType === 'OVERDUE_TASK_PRIORITY' && act.approvedBy === userId &&
+                      ['EXECUTED','APPROVED'].includes(act.status) && <Button disabled={priority.isPending}
+                        onClick={() => priority.mutate({ id: act.id, verb: act.status === 'EXECUTED' ? 'undo' : 'execute' })}>
+                        {act.status === 'EXECUTED' ? 'Restore previous priority' : 'Apply high priority'}
+                      </Button>}
                     {act.status === 'PROPOSED' && canReview && userId !== act.requestedBy ? (
                       <>
                         <Button

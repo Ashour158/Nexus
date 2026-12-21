@@ -22,6 +22,7 @@ import { usePipelines, useStages } from '@/hooks/use-pipelines';
 import { api } from '@/lib/api-client';
 import { formatDate } from '@/lib/format';
 import { cn } from '@/lib/cn';
+import { useUsers } from '@/hooks/use-users';
 import { useAuthStore } from '@/stores/auth.store';
 
 type LeadTab = 'activities' | 'notes' | 'ai' | 'score' | 'documents' | 'duplicates' | 'governance' | 'conversion';
@@ -68,6 +69,8 @@ function LeadDetailPageContent() {
   const canConvert = isDevPreview || hasPermission('leads:convert') || hasPermission('leads:*');
   const canUpdate = isDevPreview || hasPermission('leads:update') || hasPermission('leads:*');
   const leadQuery = useLead(leadId);
+  const { data: assignees } = useUsers({ limit: 100 });
+  const me = useAuthStore(s => s.userId);
   const notesQuery = useLeadNotes(leadId);
   const activitiesQuery = useActivities({ leadId, limit: 50 });
 
@@ -155,6 +158,10 @@ function LeadDetailPageContent() {
     { id: 'conversion', label: 'Conversion' },
   ];
   const leadRecord = lead as unknown as AnyRecord;
+  const owner = assignees?.data?.find(record => record.id === lead.ownerId);
+  const ownerLabel = owner ? [owner.firstName, owner.lastName].filter(Boolean).join(' ') || owner.email
+    : lead.ownerId === me ? 'You' : lead.ownerId ? 'Assigned teammate' : 'Unassigned';
+  const route = leadRecord.assignment as { territory: string; reason: string; assignedAt: string; nextMatch?: string; dueAt?: string } | undefined;
   const alreadyConverted = Boolean(lead.convertedAt);
   const readiness = {
     identity: Boolean(lead.email || lead.phone),
@@ -223,9 +230,14 @@ function LeadDetailPageContent() {
                   <DetailItem label="Company" value={lead.company ?? '-'} />
                   <DetailItem label="Industry" value={String(leadRecord.industry ?? '-')} />
                   <DetailItem label="Website" value={String(leadRecord.website ?? '-')} />
-                  <DetailItem label="Owner" value={lead.ownerId ?? '-'} />
-                  <DetailItem label="Territory" value={String(leadRecord.territoryId ?? '-')} />
-                  <DetailItem label="Assigned To" value={String(leadRecord.assignedTo ?? '-')} />
+                  <DetailItem label="Owner" value={ownerLabel} />
+                  {route ? <>
+                    <DetailItem label="Territory" value={route.territory} />
+                    <DetailItem label="Assignment reason" value={route.reason} />
+                    <DetailItem label="Next matching territory" value={route.nextMatch ?? 'None'} />
+                    <DetailItem label="Assigned" value={new Date(route.assignedAt).toLocaleString()} />
+                    <DetailItem label="First touch due" value={route.dueAt ? new Date(route.dueAt).toLocaleString() : 'No deadline configured'} />
+                  </> : <DetailItem label="Routing" value="No automatic territory assignment recorded" />}
                   <DetailItem label="Converted" value={lead.convertedAt ? formatDate(lead.convertedAt) : '-'} />
                   <DetailItem label="Created" value={formatDate(lead.createdAt)} />
                 </dl>

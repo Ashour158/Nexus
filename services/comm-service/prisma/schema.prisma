@@ -93,6 +93,7 @@ model SequenceEnrollment {
 }
 
 model CommOutbox {
+  decisions    String[]  @default([])
   id           String    @id @default(cuid())
   tenantId     String
   channel      String

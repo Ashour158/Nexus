@@ -464,6 +464,26 @@ describe('retry policy', () => {
   });
 });
 
+it('keeps later deliveries behind retries and preserves the event key across replicas', async () => {
+  const db = makeDb([sub()]);
+  const workers = [serviceWith(db),serviceWith(db,'worker-b')];
+  await workers[0]!.enqueueFromDomainEvent(event('old'));
+  await workers[0]!.enqueueFromDomainEvent(event('new'));
+  const sent: string[] = [];
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    sent.push(new Headers(init.headers).get('X-Nexus-Idempotency-Key')!);
+    return new Response('ok',{status:sent.length===1 ? 503 : 200});
+  });
+  const drain = () => Promise.all(workers.map(worker => worker.processDeliveryQueue(10,TENANT)));
+  await drain();
+  await drain();
+  expect(sent).toHaveLength(1);
+  clock = new Date(clock.getTime()+1001);
+  await drain();
+  await drain();
+  expect(sent).toEqual([db.deliveries[0]!.idempotencyKey,db.deliveries[0]!.idempotencyKey,db.deliveries[1]!.idempotencyKey]);
+});
+
 describe('replay', () => {
   it('resets a DEAD delivery and clears its lease so it can be sent again', async () => {
     const db = makeDb([sub()]);

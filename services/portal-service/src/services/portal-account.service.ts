@@ -84,6 +84,7 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
       },
       select: { recordId: true, revokedAt: true },
     });
+    if (!['customer', 'partner'].includes((await service.me(session))?.portalRole)) return [];
     if (grants.length === 0) return rows;
     const allowed = new Set(grants.filter(g => !g.revokedAt).map((g) => g.recordId));
     return rows.filter((r) => {
@@ -270,6 +271,7 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
     },
 
     async me(session: PortalSession) {
+      if (session.exp <= Math.floor(Date.now() / 1000)) return null;
       const user = await users.findFirst({
         where: { id: session.sub, tenantId: session.tid, accountId: session.acc, status: 'ACTIVE', isActive: true, acceptedAt: session.activation ? new Date(session.activation) : null },
         select: { id: true, email: true, name: true, accountId: true, contactId: true, portalRole: true, status: true, tenantId: true },
@@ -293,7 +295,9 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
       return narrowBySharesIfAny(session, 'invoice', rows);
     },
     async listTickets(session: PortalSession) {
-      return proxyList(`${ticketBase()}/api/v1/internal/accounts/${session.acc}/tickets`, session.tid);
+      if (!await service.me(session)) return [];
+      const rows = await proxyList(`${ticketBase()}/api/v1/internal/accounts/${session.acc}/tickets`, session.tid);
+      return await service.me(session) ? rows : [];
     },
 
     /**
@@ -307,12 +311,13 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
       session: PortalSession,
       quoteId: string
     ): Promise<{ ok: true; data: unknown } | { ok: false; code: 'FORBIDDEN' | 'UPSTREAM'; message: string }> {
-      if (!['customer', 'partner'].includes((await service.me(session))?.portalRole)
+      const buyer = await service.me(session);
+      if (!buyer?.contactId || !buyer.email || !['customer', 'partner'].includes(buyer.portalRole)
         || !(await narrowBySharesIfAny(session, 'quote', [{ id: quoteId }])).length) {
         return { ok: false, code: 'FORBIDDEN', message: 'Quote not found for this account' };
       }
       // 1) ownership check
-      let quote: { accountId?: string } | null = null;
+      let quote: { accountId?: string; contactId?: string; version?: number } | null = null;
       try {
         const res = await fetch(`${financeBase()}/api/v1/internal/quotes/${quoteId}`, {
           headers: serviceHeaders(session.tid),
@@ -324,7 +329,8 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
       } catch {
         quote = null;
       }
-      if (!quote || quote.accountId !== session.acc) {
+      if (!quote || quote.accountId !== session.acc || quote.contactId !== buyer.contactId ||
+          !Number.isSafeInteger(quote.version)) {
         return { ok: false, code: 'FORBIDDEN', message: 'Quote not found for this account' };
       }
       // 2) forward accept (finance performs e-sign accept + convert-to-order)
@@ -332,7 +338,8 @@ export function createPortalAccountService(prisma: PortalPrisma, pinPrisma: Port
         const res = await fetch(`${financeBase()}/api/v1/internal/quotes/${quoteId}/accept`, {
           method: 'POST',
           headers: serviceHeaders(session.tid),
-          body: JSON.stringify({ acceptedBy: `portal-user:${session.sub}` }),
+          body: JSON.stringify({ acceptedBy: `portal-user:${session.sub}`, accountId: session.acc,
+            contactId: buyer.contactId, email: buyer.email, version: quote.version }),
         });
         if (!res.ok) {
           const text = await res.text().catch(() => '');

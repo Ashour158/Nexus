@@ -182,10 +182,16 @@ export function createSequencesService(
         });
         const allowed = await outreachAllowed(tenantId, 'CONTACT', en.contactId, 'EMAIL', emailTo).catch(() => null);
         if (allowed !== true) {
-          await prisma.sequenceEnrollment.updateMany({
-            where: { tenantId, id: en.id, status: 'ACTIVE' },
+          const suppressed = await prisma.sequenceEnrollment.updateMany({
+            where: { tenantId, id: en.id, status: 'ACTIVE', currentStep: en.currentStep },
             data: allowed === false ? { status: 'UNSUBSCRIBED', nextSendAt: null } : { nextSendAt: addDays(now, 1) },
           });
+          if (allowed === false && suppressed.count) await prisma.commOutbox.create({ data: {
+            tenantId, channel: 'EMAIL', entityType: 'CONTACT', entityId: en.contactId, to: emailTo, body: '',
+            status: 'SUPPRESSED', errorMessage: 'Sequence recipient ineligible',
+            decisions: [JSON.stringify({ status: 'SUPPRESSED', actor: 'comm-service', occurredAt: now.toISOString(),
+              reason: 'Recipient or consent changed', sequenceId: en.sequenceId })],
+          } });
           continue;
         }
         await smtp.send({

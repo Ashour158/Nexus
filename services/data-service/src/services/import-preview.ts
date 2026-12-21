@@ -1,3 +1,5 @@
+import type { DataPrisma } from '../prisma.js';
+import { reviewExternalRows } from './import-changes.js';
 import { externalKey } from './import-identity.js';
 import { CreateContactSchema, CreateLeadSchema } from '@nexus/validation';
 import { getModuleConfig, validateRow } from '../lib/import-modules.js';
@@ -36,6 +38,7 @@ function identity(module: string, row: Row) {
 export async function previewCrm(
   job: CrmImport, authorization: string | undefined, buffer: Buffer, mapping: Record<string, string>,
   known?: (module: string, hashes: string[]) => Promise<string[]>,
+  db?: DataPrisma,
 ) {
   const { rows, headers } = parseCsv(new TextDecoder('utf-8', { fatal: true }).decode(buffer));
   if (rows.length > 5000) throw new Error('Upload up to 5,000 rows at a time.');
@@ -74,6 +77,13 @@ export async function previewCrm(
         return;
       }
     }
+    if (job.module === 'accounts' || (job.module === 'deals' && ('amount' in row || 'currency' in row))) {
+      const checked = validateRow(getModuleConfig(job.module), row as Record<string,string>);
+      if (!checked.ok) {
+        invalid.push({ row: i+2, error: checked.error });
+        return;
+      }
+    }
     if ((job.module === 'contacts' || job.module === 'leads')) {
       // Invalid rows cannot shadow valid rows with the same identifier.
       const result = validateRow(getModuleConfig(job.module), row as Record<string, string>);
@@ -97,7 +107,12 @@ export async function previewCrm(
       pending.set(id.key, { row: i + 2, reason: id.reason });
     }
   });
-  if (identities.size && known) {
+  const changes = identities.size && db ? await reviewExternalRows(db, job, authorization, rows, mapping, identities) : [];
+  for (const change of changes) {
+    if (change.error && !invalid.some(item => item.row === change.row)) invalid.push({ row: change.row, error: change.error });
+    duplicates.push({ row: change.row, reason: change.error || (change.review?.fields.length ? 'External ID with changes' : 'Already up to date') });
+  }
+  if (identities.size && known && !db) {
     const previous = await known(job.module === 'tasks' ? 'activities' : job.module, [...identities.keys()]);
     for (const hash of previous) {
       const row = identities.get(hash);
@@ -123,6 +138,6 @@ export async function previewCrm(
     }
     if (page >= result.totalPages) break;
   }
-  return { totalRows: rows.length, ...(invalid.length || ['contacts', 'leads', 'tasks', 'activities'].includes(job.module) ? { invalid } : {}),
+  return { totalRows: rows.length, ...(changes.length ? { changes } : {}), ...(invalid.length || ['contacts', 'leads', 'tasks', 'activities'].includes(job.module) ? { invalid } : {}),
     duplicates: [...new Map(duplicates.map(entry => [entry.row, entry])).values()].sort((a, b) => a.row - b.row) };
 }

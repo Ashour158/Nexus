@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { NexusError } from '@nexus/service-utils';
 import type { CampaignPrisma } from '../prisma.js';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
@@ -41,14 +42,28 @@ export function createMembersService(prisma: CampaignPrisma, producer: NexusProd
     async add(tenantId: string, campaignId: string, members: MemberInput[]) {
       const result = await prisma.$transaction(async tx => {
         if (!await editable(tx, tenantId, campaignId)) return null;
+        const current = await tx.campaignMember.findMany({ where: { tenantId, campaignId }, select: { email: true, entityType: true, entityId: true } });
+        const emails = new Set(current.map(m => m.email.trim().toLowerCase()));
+        const identities = new Set(current.map(m => m.entityType + '/' + m.entityId));
+        const additions = members.filter(m => {
+          const email = m.email.trim().toLowerCase();
+          const key = m.entityType + '/' + m.entityId;
+          if (emails.has(email) || identities.has(key)) return false;
+          emails.add(email);
+          identities.add(key);
+          return true;
+        });
+        if (current.length + additions.length > 10000) {
+          throw new NexusError('AUDIENCE_TOO_LARGE', 'A campaign can contain up to 10,000 members.', 422);
+        }
         const result = await tx.campaignMember.createMany({
-          data: members.map(m => ({
+          data: additions.map(m => ({
             tenantId, campaignId, entityType: m.entityType, entityId: m.entityId, email: m.email.trim().toLowerCase(),
           })),
           skipDuplicates: true,
         });
         if (result.count) await tx.campaignEvent.create({
-          data: { tenantId, campaignId, type: 'audience.added', data: { added: result.count, requested: members.length } },
+          data: { tenantId, campaignId, type: 'audience.added', data: { added: result.count, requested: members.length, totalAfter: current.length + result.count } },
         });
         return result;
       });
@@ -76,15 +91,25 @@ export function createMembersService(prisma: CampaignPrisma, producer: NexusProd
 
     async eligibility(tenantId: string, id: string) {
       const member = await prisma.campaignMember.findFirst({
-        where: { tenantId, id, sentAt: null, campaign: { status: 'RUNNING', deletedAt: null } },
-        select: { email: true, entityId: true, entityType: true },
+        where: { tenantId, id, status: 'PENDING', sentAt: null, campaign: { tenantId, status: 'RUNNING', deletedAt: null } },
+        select: { campaignId: true, email: true, entityId: true, entityType: true },
       });
       if (!member) return null;
       const suppressed = await prisma.campaignMember.findFirst({ where: {
         tenantId, email: { equals: member.email, mode: 'insensitive' },
         OR: [{ unsubscribedAt: { not: null } }, { bouncedAt: { not: null } }],
       }, select: { id: true } });
-      return suppressed ? null : member;
+      if (suppressed) return null;
+      const email = member.email.trim().toLowerCase();
+      const deliveryId = createHash('sha256').update(JSON.stringify([tenantId, member.campaignId, email])).digest('hex');
+      const intent = await prisma.outboxMessage.findFirst({
+        where: { tenantId, id: deliveryId, aggregateId: member.campaignId, eventType: 'campaign.send.requested' },
+        select: { payload: true },
+      });
+      const data = intent?.payload as { memberId?: string; subject?: string; contentHtml?: string } | undefined;
+      if (!data || data.memberId !== id || !data.subject || !data.contentHtml) return null;
+      const contentDigest = createHash('sha256').update(JSON.stringify([data.subject, data.contentHtml])).digest('hex');
+      return { ...member, deliveryId, contentDigest };
     },
 
     async disposition(tenantId: string, campaignId: string, id: string, type: 'BOUNCED' | 'UNSUBSCRIBED') {

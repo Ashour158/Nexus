@@ -785,9 +785,11 @@ describe('commercial records use case', () => {
   ])('rejects an unreleasable quote before accepting a signature %o', async state => {
     const { useCase, prisma } = makeUseCase({ prisma: {
       quote: { findFirst: vi.fn(async () => makeQuote({ status: 'SENT', ...state })) },
-      quoteESignEnvelope: { findFirst: vi.fn(async () => ({ id: 'env_1', quoteId: 'quote_1', status: 'SENT' })) },
+      quoteESignEnvelope: { findFirst: vi.fn(async () => ({ id: 'env_1', quoteId: 'quote_1', status: 'SENT', recipientEmail: 'salma@example.com' })) },
     } });
-    await expect(useCase.updateQuoteSignature(ctx, 'env_1', { status: 'SIGNED' })).rejects.toThrow(/approval|Expired/);
+    await expect(useCase.updateQuoteSignature({ ...ctx, audit: { ...ctx.audit, source: 'system' } }, 'env_1', { status: 'SIGNED' }, {}, {
+      acceptedBy: 'portal-user:buyer', email: 'salma@example.com', accountId: 'acct_1', contactId: 'contact_1', version: 1,
+    })).rejects.toThrow(/approval|Expired/);
     expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(prisma.outboxMessage.create).not.toHaveBeenCalled();
   });
@@ -801,7 +803,7 @@ describe('commercial records use case', () => {
             status: 'SENT',
             tenantId: 'tenant_1',
             quoteId: 'quote_1',
-            documentId: 'doc_1', recipientEmail: 'salma@example.com',
+            documentId: 'doc_1', recipientEmail: 'salma@example.com', provider: 'INTERNAL', expiresAt: new Date(ctx.now.getTime() + 60000),
             auditTrail: [{ ...evidence, action: 'SENT', recipientEmail: 'salma@example.com' }],
             viewedAt: null,
             signedAt: null,
@@ -819,7 +821,11 @@ describe('commercial records use case', () => {
       },
     });
 
-    await useCase.updateQuoteSignature(ctx, 'env_1', { status: 'SIGNED' });
+    await expect(useCase.updateQuoteSignature(ctx, 'env_1', { status: 'SIGNED' })).rejects.toThrow(/Buyer portal/);
+    expect(prisma.quote.update).not.toHaveBeenCalled();
+    await useCase.updateQuoteSignature({ ...ctx, audit: { ...ctx.audit, source: 'system' } }, 'env_1', { status: 'SIGNED' }, {}, {
+      acceptedBy: 'portal-user:buyer', email: 'salma@example.com', accountId: 'acct_1', contactId: 'contact_1', version: 1,
+    });
 
     expect(prisma.quote.update).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ id: 'quote_1', tenantId: 'tenant_1', version: 1, status: 'SENT' }),

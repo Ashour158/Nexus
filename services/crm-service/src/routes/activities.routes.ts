@@ -22,8 +22,6 @@ import {
 } from '@nexus/validation';
 import type { CrmPrisma } from '../prisma.js';
 
-/** The shared update shape plus an owner change, which only this route authorizes. */
-const UpdateActivityWithOwnerSchema = UpdateActivitySchema.extend({ ownerId: z.string().cuid().optional() });
 import { createActivitiesService } from '../services/activities.service.js';
 import { canAccessRecord, filterReadableRecords, loadRecordForAccess } from '../lib/sharing.js';
 import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
@@ -32,6 +30,7 @@ import { guardRecordWrite } from '../lib/record-write-guard.js';
 
 const flag = z.enum(['true', 'false']).transform(v => v === 'true').optional();
 const activityOwner = z.union([z.string().cuid(), z.string().uuid()]);
+const UpdateActivityWithOwnerSchema = UpdateActivitySchema.extend({ ownerId: activityOwner.optional() });
 const ListQuery = ActivityListQuerySchema.extend({
   ownerId: activityOwner.optional(),
   priority: z.enum(['LOW', 'NORMAL', 'HIGH', 'URGENT']).optional(),
@@ -333,23 +332,46 @@ export async function registerActivitiesRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          // Pin the record before sharing and team checks, including clients without If-Match.
+          const target = parsed.data.ownerId;
+          const snapshot = target === undefined ? null : await prisma.activity.findFirst({
+            where: { id, tenantId: jwt.tenantId, deletedAt: null }, select: { ownerId: true, updatedAt: true },
+          });
           // Record-level sharing + lock (fail-closed): record lock (423) → sharing (403).
           const guard = await guardRecordWrite(prisma, jwt, 'activity', id, request.headers.authorization);
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }
-          if (parsed.data.ownerId !== undefined) {
-            const current = await prisma.activity.findFirst({
-              where: { id, tenantId: jwt.tenantId, deletedAt: null }, select: { ownerId: true },
-            });
-            if (current && current.ownerId !== parsed.data.ownerId &&
-                !await mayReassign(jwt, current.ownerId, parsed.data.ownerId, request.headers.authorization)) {
-              return reply.code(403).send({ success: false, error: {
-                code: 'REASSIGN_FORBIDDEN', message: 'You can only assign tasks within your team.', requestId: request.id,
-              } });
+          let version = request.headers['if-match'];
+          if (target !== undefined) {
+            if (!snapshot) return reply.code(404).send({ success: false, error: {
+              code: 'NOT_FOUND', message: 'Activity not found.', requestId: request.id,
+            } });
+            const observed = '"' + snapshot.updatedAt.toISOString() + '"';
+            if (version !== undefined && version !== observed) return reply.code(412).send({ success: false, error: {
+              code: 'STALE_ACTIVITY', message: 'This activity changed. Refresh before editing.', requestId: request.id,
+            } });
+            version = observed;
+            if (snapshot.ownerId !== target) {
+              const token = request.headers.authorization;
+              if (!token || !await mayReassign(jwt, snapshot.ownerId, target, token)) {
+                return reply.code(403).send({ success: false, error: {
+                  code: 'REASSIGN_FORBIDDEN', message: 'You can only assign tasks within your team.', requestId: request.id,
+                } });
+              }
+              // CRM has no user FK. Validate even tenant-wide assignments through Auth.
+              const owner = await authClient.get<{
+                success: boolean; data?: { id: string; tenantId: string; isActive: boolean };
+              }>('/api/v1/users/' + encodeURIComponent(target), { authorization: token }).catch(() => null);
+              if (!owner?.success || owner.data?.id !== target || owner.data.tenantId !== jwt.tenantId ||
+                  owner.data.isActive !== true) {
+                return reply.code(403).send({ success: false, error: {
+                  code: 'REASSIGN_FORBIDDEN', message: 'Could not verify an active owner for this workspace.', requestId: request.id,
+                } });
+              }
             }
           }
-          const row = await activities.updateActivity(jwt.tenantId, id, parsed.data, request.headers['if-match']);
+          const row = await activities.updateActivity(jwt.tenantId, id, parsed.data, version);
           return reply.send({ success: true, data: row });
         }
       );

@@ -1,3 +1,4 @@
+import { readableDuplicates } from '../lib/readable-duplicates.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -338,8 +339,9 @@ export async function registerAccountsRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          const data = await customerRecords.checkAccountDuplicates(engineContextFromJwt(request.id, jwt), { accountId: id });
-          return reply.send({ success: true, data });
+          const matches = await customerRecords.checkAccountDuplicates(engineContextFromJwt(request.id, jwt), { accountId: id });
+          const data = await readableDuplicates(prisma, jwt, 'account', matches, request.headers.authorization);
+          return reply.header('Cache-Control', 'no-store').send({ success: true, data });
         }
       );
 

@@ -33,7 +33,7 @@ describe.skipIf(!url)('Portal decision history on disposable PostgreSQL', () => 
       expect(await service.priorDecision(token)).toBe('accepted');
       await expect(service.reject(token)).rejects.toBeInstanceOf(IllegalPortalTransitionError);
       online = true;
-            expect(await service.accept(token, {}, 3, { ...signer, signerName: "Different retry" })).toEqual({ accepted: true, statusFlipped: true });
+      expect(await service.accept(token, {}, 3, { ...signer, signerName: 'Different retry' })).toEqual({ accepted: true, statusFlipped: true });
       const evidence = await prisma.portalAuditLog.findFirst({ where: { tenantId, action: 'accepted' } });
       expect(evidence?.attestation).toEqual(signer);
       expect(await service.accept(token)).toEqual({ accepted: true, statusFlipped: true });

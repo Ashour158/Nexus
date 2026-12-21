@@ -161,6 +161,27 @@ describe('escalation approver and event (P1 regressions)', () => {
     vi.unstubAllEnvs();
   });
 
+  it.each([
+    [[{ id: 'vp', eligible: true }], 'vp'],
+    [[], 'mgr'],
+    [[{ id: 'foreign', eligible: true }], 'mgr'],
+    [[{ id: 'vp', eligible: false }], 'mgr'],
+  ] as const)('checks tenant eligibility before assigning an environment fallback %j', async (data, expected) => {
+    vi.stubEnv('APPROVAL_ESCALATION_FALLBACK_APPROVER', 'vp');
+    vi.stubEnv('INTERNAL_SERVICE_TOKEN', 'fixture-only');
+    const lookup = vi.fn(async () => Response.json({ success: true, data }));
+    vi.stubGlobal('fetch', lookup);
+    try {
+      const { client, producer, create } = sweepFor([{ id: 's1', order: 1, approverId: 'mgr', status: 'PENDING' }]);
+      await escalatePendingRequests(client as never, producer as never, new Date());
+      expect(lookup).toHaveBeenCalledWith(expect.stringContaining('/internal/statement-names'), expect.objectContaining({
+        headers: expect.objectContaining({ 'x-tenant-id': 'tenant_1' }),
+        body: JSON.stringify({ ids: ['vp'], approvalOwnersOnly: true }),
+      }));
+      expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({ approverId: expected }) });
+    } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
+  });
+
   it('publishes the step the request was escalated to, not the one it left', async () => {
     const { client, producer } = sweepFor([{ id: 's1', order: 1, approverId: 'mgr_1', status: 'PENDING' }]);
     await escalatePendingRequests(client as never, producer as never, new Date());

@@ -1,3 +1,4 @@
+import { readableDuplicates } from '../lib/readable-duplicates.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -169,11 +170,14 @@ export async function registerContactsRoutes(
           type = 'contact',
         } = request.query as Record<string, string>;
 
-        const results = type === 'contact' || type === 'lead'
-          ? await customerRecords.checkPersonDuplicates(engineContextFromJwt(request.id, jwt), { type, email, phone, country, firstName, lastName })
-          : [];
-
-        return reply.send({ success: true, data: { duplicates: results } });
+        if (type !== 'contact' && type !== 'lead') throw new ValidationError('Invalid duplicate type');
+        await requirePermission(type === 'lead' ? PERMISSIONS.LEADS.READ : PERMISSIONS.CONTACTS.READ)(request, reply);
+        if (reply.sent) return;
+        const results = await customerRecords.checkPersonDuplicates(
+          engineContextFromJwt(request.id, jwt), { type, email, phone, country, firstName, lastName }
+        );
+        const duplicates = await readableDuplicates(prisma, jwt, type, results, request.headers.authorization);
+        return reply.header('Cache-Control', 'no-store').send({ success: true, data: { duplicates } });
       });
 
       r.post(

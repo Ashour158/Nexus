@@ -1,5 +1,5 @@
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
-import { BusinessRuleError, NexusError } from '@nexus/service-utils';
+import { BusinessRuleError, NexusError, callInternalService } from '@nexus/service-utils';
 import type { ApprovalPrisma } from '../prisma.js';
 import type { Prisma } from '../../../../node_modules/.prisma/approval-client/index.js';
 import { resolveManager, resolveRoleApprover } from './approver-resolver.js';
@@ -53,7 +53,7 @@ export interface EscalationLogger {
 export function escalationApprover(
   req: { requestedBy: string; steps: Array<{ order: number; approverId: string }> },
   ownerId: unknown,
-  configured = process.env.APPROVAL_ESCALATION_FALLBACK_APPROVER?.trim()
+  configured?: string
 ): string | null {
   const independent = (id: string | undefined): id is string =>
     Boolean(id) && id !== req.requestedBy && id !== ownerId;
@@ -68,6 +68,8 @@ export async function escalatePendingRequests(
   olderThan: Date,
   log?: EscalationLogger
 ): Promise<number> {
+  const configured = process.env.APPROVAL_ESCALATION_FALLBACK_APPROVER?.trim();
+  const eligibility = new Map<string, boolean>();
   let escalated = 0;
   let lastId: string | undefined;
   for (;;) {
@@ -78,15 +80,31 @@ export async function escalatePendingRequests(
     for (const req of stale) {
       let escalatedStep = req.currentStep;
       try {
+        const data = req.data as Record<string, unknown> | null;
+        const preserveVotes = ['quote', 'quote.discount_request'].includes(req.module) && data?.quoteVersion != null;
+        // The environment is process-wide. Verify once per tenant per sweep, before opening a transaction.
+        if (!preserveVotes && configured && !eligibility.has(req.tenantId)) {
+          eligibility.set(req.tenantId, false);
+          try {
+            const result = await callInternalService<{ data: Array<{ id: string; eligible: boolean }> }>({
+              service: 'auth-service', baseUrl: process.env.AUTH_SERVICE_URL ?? 'http://auth-service:3000',
+              method: 'POST', path: '/api/v1/internal/statement-names', tenantId: req.tenantId,
+              body: { ids: [configured], approvalOwnersOnly: true },
+            });
+            eligibility.set(req.tenantId, result.data.some(user => user.id === configured && user.eligible === true));
+          } catch {
+            log?.warn({ tenantId: req.tenantId }, 'Could not verify configured approval escalation fallback');
+          }
+        }
+        const verified = eligibility.get(req.tenantId) ? configured : undefined;
         // The callback form, not the array form: on the tenant-scoped client each
         // delegate call would open its own transaction and commit before the batch
         // it was passed to, which is not one transaction at all. The callback gets
         // the bound transaction and both statements commit with it or neither does.
         await client.$transaction(async (tx) => {
-          const data = req.data as Record<string, unknown> | null;
           // Escalation flags a bound commercial request for intervention.
           // Keep every independent vote and quorum in place.
-          if (['quote', 'quote.discount_request'].includes(req.module) && data?.quoteVersion != null) {
+          if (preserveVotes) {
             await tx.approvalRequest.update({
               where: { id: req.id, tenantId: req.tenantId, status: 'PENDING', currentStep: req.currentStep },
               data: { status: 'ESCALATED' },
@@ -94,7 +112,10 @@ export async function escalatePendingRequests(
             return;
           }
           const nextOrder = req.steps.reduce((max, s) => Math.max(max, s.order), 0) + 1;
-          const fallbackApproverId = escalationApprover(req, data?.ownerId);
+          const fallbackApproverId = escalationApprover({
+            requestedBy: req.requestedBy,
+            steps: req.steps.filter(step => step.approverId !== configured),
+          }, data?.ownerId, verified);
           if (!fallbackApproverId) {
             throw new BusinessRuleError('Escalation requires an independent approver.');
           }

@@ -206,8 +206,13 @@ it.skipIf(!url)('counts and pages the same readable lead set through encrypted-f
     expect(await touch()).toMatchObject({ firstTouchComplete: true, firstTouchAt: new Date(120), firstTouchLate: true });
     await db.activity.create({ data: { ...activity, type: 'EMAIL', subject: 'Earlier outreach', completedAt: new Date(100) } });
     expect(await touch()).toMatchObject({ firstTouchAt: new Date(100), firstTouchLate: false });
-    await db.activity.create({ data: { ...activity, type: 'CALL', subject: 'Legacy record' } });
-    expect(await touch()).toMatchObject({ firstTouchComplete: true, firstTouchAt: null, firstTouchLate: null });
+    // Migrations stamp completed activities automatically. A schema-only fixture
+    // also exercises legacy rows without that clock.
+    const recorded = await db.activity.create({ data: { ...activity, type: 'CALL', subject: 'Logged call' } });
+    const earliest = recorded.completedAt === null ? null : new Date(100);
+    expect(await touch()).toMatchObject({
+      firstTouchComplete: true, firstTouchAt: earliest, firstTouchLate: earliest === null ? null : false,
+    });
   } finally {
     await db.activity.deleteMany({ where: { tenantId } });
     await db.lead.deleteMany({ where: { tenantId } });

@@ -869,7 +869,7 @@ export function createQuotesService(
           where,
           skip: (page - 1) * limit,
           take: limit,
-          orderBy: { archivedAt: sortDir },
+          orderBy: [{ createdAt: sortDir }, { id: 'asc' }],
         }),
       ]);
       return toPaginatedResult(rows, total, page, limit);

@@ -2729,7 +2729,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           where,
           skip: (q.page - 1) * q.limit,
           take: q.limit,
-          orderBy: { createdAt: q.sortDir },
+          orderBy: [{ createdAt: q.sortDir }, { id: 'asc' }],
         }),
       ]);
       return toPaginatedResult(rows, total, q.page, q.limit);

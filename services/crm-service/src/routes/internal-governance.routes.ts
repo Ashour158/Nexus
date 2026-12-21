@@ -37,7 +37,10 @@ export async function transferRecords(prisma: CrmPrisma, request: Request) {
     for (const module of [...new Set(input.modules)].sort()) {
       const model = { contacts: tx.contact, leads: tx.lead, deals: tx.deal, activities: tx.activity, accounts: tx.account }[module];
       const change = module === 'activities'
-        ? await tx.activity.updateMany({ ...args, where: { ...args.where, ...activityVisibility() } })
+        ? await tx.activity.updateMany({
+            where: { tenantId, ownerId: input.fromUserId, ...activityVisibility() },
+            data: { ownerId: input.toUserId },
+          })
         : await (model as Pick<typeof tx.contact, 'updateMany'>).updateMany(args);
       counts[module] = change.count;
     }

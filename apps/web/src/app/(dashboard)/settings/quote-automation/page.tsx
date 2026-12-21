@@ -1,5 +1,7 @@
 'use client';
 
+import { LayoutDesigner } from './layout-designer';
+import { importWord } from './quote-layout';
 import { useState, type ChangeEvent, type FormEvent } from 'react';
 import type { ComponentType, ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -24,7 +26,9 @@ type Template = {
   status: string;
   contentType: string;
   isDefault: boolean;
-  sourceFormat?: string;
+  body?: string;
+  language?: string;
+  variables?: Array<{ key: string; value: string }>;
 };
 
 const triggerOptions = [
@@ -165,19 +169,20 @@ export default function QuoteAutomationPage(): JSX.Element {
     const file = event.target.files?.[0];
     if (!file) return;
     event.currentTarget.value = '';
-    if (!/\.html?$/i.test(file.name) || !file.size || file.size > 128 * 1024) {
-      notify.error('Template rejected', 'Select a non-empty HTML file up to 128 KiB.');
+    const word = /\.docx$/i.test(file.name);
+    if ((!word && !/\.html?$/i.test(file.name)) || !file.size || file.size > (word ? 5_000_000 : 131072)) {
+      notify.error('Template rejected', 'Select a DOCX up to 5 MB or HTML up to 128 KiB.');
       return;
     }
     try {
-      const body = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
-      if (!body.includes('{{quoteNumber}}')) throw new Error('Missing quote number');
+      const buffer = await file.arrayBuffer();
+      const body = word ? await importWord(buffer) : new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+      if (!body.includes('{{quoteNumber}}')) throw new Error('Include {{quoteNumber}}.');
       setTemplateForm(s => ({ ...s, fileName: file.name, body }));
-    } catch {
-      notify.error('Template rejected', 'Use UTF-8 HTML containing {{quoteNumber}}.');
+    } catch (error) {
+      notify.error('Template rejected', error instanceof Error ? error.message : 'Check the file format.');
     }
   }
-
   function submitRule(event: FormEvent) {
     event.preventDefault();
     createRule.mutate();
@@ -266,12 +271,17 @@ export default function QuoteAutomationPage(): JSX.Element {
               The standard layout includes the quote number, products, total, validity, payment terms, conditions and notes.
               You can adjust the terms before saving each quote.
             </p>
+            <label className="block text-sm font-semibold">Import Word or HTML layout
+              <input type="file" accept=".docx,.html,.htm" onChange={onTemplateFile} className="mt-2 block max-w-full text-xs" />
+            </label>
+            <p className="text-xs text-on-surface-variant">Import DOCX up to 5 MB or HTML up to 128 KiB. Word imports headings and text from the body.
+              Tables become paragraphs. Images, headers and footers are omitted. Use {'{{lineItems}}'} on its own line for products.
+              Review the layout before saving.</p>
+            {templateForm.fileName && <p role="status" className="text-sm">Imported for review: {templateForm.fileName}</p>}
+            <LayoutDesigner body={templateForm.body} language={templateForm.language} change={body => setTemplateForm(s => ({ ...s, body }))} />
             <details className="rounded-lg border border-outline-variant p-3 text-sm">
-              <summary className="cursor-pointer font-semibold">Advanced layout and HTML import</summary>
-              <p className="my-3">Custom layouts apply to HTML and PDF. DOCX exports use the standard layout.
-                Import up to 128 KiB of simple HTML with headings, paragraphs, tables or lists. Attributes, links and scripts are disabled.</p>
-              <input type="file" aria-label="Import HTML layout" accept=".html,.htm" onChange={onTemplateFile} className="max-w-full text-xs" />
-              {templateForm.fileName && <p className="my-2">Imported for review: {templateForm.fileName}</p>}
+              <summary className="cursor-pointer font-semibold">Advanced HTML layout</summary>
+              <p className="my-3">Use simple headings, paragraphs, tables or lists without attributes. Word exports simplify lists and tables into paragraphs.</p>
               <Field label="HTML body">
                 <textarea rows={7} maxLength={131072} value={templateForm.body} onChange={(e) => setTemplateForm((s) => ({ ...s, body: e.target.value }))} className="input min-h-28 font-mono" />
               </Field>
@@ -307,6 +317,17 @@ export default function QuoteAutomationPage(): JSX.Element {
                   <p className="font-bold text-on-surface">{template.name} v{template.version}</p>
                   <p className="text-xs text-on-surface-variant">{template.contentType} · {template.status}</p>
                 </div>
+                {template.body && <button type="button" className="text-primary underline" onClick={() => {
+                  const field = (key: string) => Array.isArray(template.variables)
+                    ? template.variables.find(v => v?.key === key)?.value : undefined;
+                  const latest = (templates.data ?? []).reduce((version, item) =>
+                    item.name === template.name && item.language === template.language ? Math.max(version, item.version) : version,
+                  template.version);
+                  setTemplateForm(s => ({ ...s, name: template.name, version: String(latest + 1),
+                    language: template.language ?? 'en', body: template.body!, fileName: '', isDefault: false,
+                    terms: field('terms') ?? '', paymentTerms: field('paymentTerms') ?? 'NET_30' }));
+                  document.getElementById('templates')?.scrollIntoView();
+                }}>Edit as new version</button>}
                 {template.isDefault ? <span className="rounded bg-primary-container px-2 py-1 text-xs font-bold text-primary">Default</span> : null}
               </div>
             </div>

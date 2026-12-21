@@ -12,7 +12,7 @@ function validateTemplate(body: Record<string, unknown>) {
 
   if (name.length < 3) errors.name = 'Template name must be at least 3 characters.';
   if (contentType !== 'text/html' || body.contentBase64 !== undefined) {
-    errors.contentType = 'Upload an HTML template. DOCX is available only as a standard export.';
+    errors.contentType = 'Import Word documents in the template designer before saving the layout.';
   }
   if (!htmlBody.includes('{{quoteNumber}}') || Buffer.byteLength(htmlBody) > 128 * 1024) {
     errors.body = 'Include {{quoteNumber}} and keep the HTML template under 128 KiB.';

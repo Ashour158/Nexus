@@ -722,6 +722,19 @@ describe('commercial records use case', () => {
     }));
   });
 
+  it('uses the selected layout in Word and escapes customer text as XML', async () => {
+    const { useCase, prisma } = makeUseCase({ prisma: {
+      quoteTemplate: { findFirst: async () => ({ id: 'tpl', body: '<h1>Offer {{quoteNumber}}</h1><p>{{terms}}</p>' }) },
+      quote: { findFirst: async () => ({ ...makeQuote(), terms: '<w:object> & friends' }) },
+    } });
+    await useCase.renderQuoteDocument(ctx, 'quote_1', { format: 'DOCX', templateId: 'tpl' });
+    const create = vi.mocked(prisma.quoteDocument.create);
+    const { data } = create.mock.calls[0]![0];
+    const file = Buffer.from(String(data.contentBase64), 'base64').toString('utf8');
+    expect(file).toContain('Offer ');
+    expect(file).toContain('&lt;w:object&gt; &amp; friends');
+    expect(file).not.toContain('<w:object>');
+  });
   it('validates uploaded DOCX templates before creation', async () => {
     const { useCase } = makeUseCase();
 

@@ -238,7 +238,7 @@ function assertTemplateContent(value: QuoteTemplateInput) {
     fieldErrors: { body: [message] }, formErrors: [],
   });
   if ((value.contentType ?? 'text/html') !== 'text/html' || value.contentBase64 !== undefined) {
-    throw invalid('Upload an HTML template. DOCX is available only as a standard export.');
+    throw invalid('Import Word documents in the template designer before saving the layout.');
   }
   const body = value.body ?? '';
   if (!body.includes('{{quoteNumber}}') || Buffer.byteLength(body) > 128 * 1024) {
@@ -664,9 +664,9 @@ function replaceTemplateVariables(template: string, quote: Record<string, unknow
   });
 }
 
-async function buildQuoteDocumentContent(format: 'HTML' | 'PDF' | 'DOCX', renderedHtml: string, quote: Record<string, unknown>) {
+async function buildQuoteDocumentContent(format: 'HTML' | 'PDF' | 'DOCX', renderedHtml: string, quote: Record<string, unknown>, custom: boolean) {
   if (format === 'HTML') return Buffer.from(renderedHtml, 'utf8');
-  if (format === 'DOCX') return buildQuoteDocxBuffer(quote);
+  if (format === 'DOCX') return buildQuoteDocxBuffer(quote, custom ? renderedHtml : undefined);
   return generatePDF(renderedHtml);
 }
 
@@ -3211,17 +3211,14 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       }
 
       const templateId = input.templateId ?? quote.templateId;
-      if (input.format === 'DOCX' && input.templateId) {
-        throw new BusinessRuleError('DOCX uses the standard quote layout. Choose HTML or PDF for custom templates.');
-      }
-      const template = input.format === 'DOCX' ? null : await prisma.quoteTemplate.findFirst({
+      const template = await prisma.quoteTemplate.findFirst({
         where: {
           tenantId, isActive: true, status: 'ACTIVE', contentType: 'text/html',
           ...(templateId ? { id: templateId } : { isDefault: true }),
         },
         orderBy: { version: 'desc' },
       });
-      if (templateId && input.format !== 'DOCX' && !template?.body) {
+      if (templateId && !template?.body) {
         throw new BusinessRuleError('The selected template is unavailable. Choose another active template.');
       }
       const quotePayload = quote as unknown as Record<string, unknown>;
@@ -3229,7 +3226,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         ? replaceTemplateVariables(template.body, quotePayload)
         : renderDefaultQuoteHtml(quotePayload);
       checkDocumentCurrency(quote.currency);
-      const content = await buildQuoteDocumentContent(input.format, renderedHtml, quotePayload);
+      const content = await buildQuoteDocumentContent(input.format, renderedHtml, quotePayload, Boolean(template?.body));
       const contentChecksum = checksum(content);
       const document = await prisma.quoteDocument.create({
         data: {

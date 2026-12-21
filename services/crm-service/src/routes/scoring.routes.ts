@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { syncCapacity } from '../lib/lead-capacity.js';
+import { guardRecordWrite } from '../lib/record-write-guard.js';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
 import type { CrmPrisma } from '../prisma.js';
@@ -199,7 +201,7 @@ export async function registerScoringRoutes(app: FastifyInstance, prisma: CrmPri
       return reply.send({ success: true, data: territories });
     });
 
-    r.post('/routing/manual/:leadId', async (req, reply) => {
+    r.post('/routing/manual/:leadId', { preHandler: requirePermission(PERMISSIONS.LEADS.UPDATE) }, async (req, reply) => {
       const tenantId = resolveTenantId(req);
       if (!tenantId) return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
       const { leadId } = req.params as { leadId: string };
@@ -209,6 +211,12 @@ export async function registerScoringRoutes(app: FastifyInstance, prisma: CrmPri
       }
       const { territoryId, salesRepId, reason } = parsed.data;
 
+      const jwt = req.user as JwtPayload;
+      if (!jwt.roles?.some(role => ['manager', 'admin', 'sales_manager', 'super_admin'].includes(role.toLowerCase()))) {
+        return reply.code(403).send({ success: false, error: 'Manager permission required.' });
+      }
+      const guard = await guardRecordWrite(prisma, jwt, 'lead', leadId, req.headers.authorization);
+      if (!guard.ok) return reply.code(guard.status).send({ success: false, error: guard.message });
       // Validate territory and sales rep exist
       const territory = await prisma.territory.findFirst({
         where: { id: territoryId, tenantId, isActive: true }
@@ -216,33 +224,28 @@ export async function registerScoringRoutes(app: FastifyInstance, prisma: CrmPri
       if (!territory) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Territory not found', requestId: req.id } });
 
       const salesRep = await prisma.salesRep.findFirst({
-        where: { id: salesRepId, tenantId, isActive: true }
+        where: { id: salesRepId, tenantId, territoryId, isActive: true, user: { tenantId, isActive: true } }
       });
       if (!salesRep) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Sales rep not found', requestId: req.id } });
 
-      // Create manual routing event
-      const routingEvent = await prisma.leadRoutingEvent.create({
-        data: {
-          tenantId,
-          leadId,
-          territoryId,
-          salesRepId,
-          priority: 'medium',
-          reason: reason || 'Manual routing',
-          confidence: 1.0,
-          alternativeRoutes: [],
-          createdAt: new Date(),
-        }
-      });
-
-      // Update lead assignment
-      await prisma.lead.update({
-        where: { id: leadId, tenantId },
-        data: {
-          assignedTo: salesRepId,
-          territoryId,
-          priority: 'medium',
-        }
+      const routingEvent = await prisma.$transaction(async tx => {
+        const lead = await tx.lead.findFirstOrThrow({ where: { id: leadId, tenantId, deletedAt: null } });
+        const assignmentReason = reason || 'Manual routing';
+        await tx.lead.update({
+          where: { id: leadId, tenantId, updatedAt: lead.updatedAt },
+          data: {
+            assignedTo: salesRepId, ownerId: salesRep.userId, territoryId,
+            assignmentReason, needsAssignment: false, priority: 'medium',
+          },
+        });
+        await syncCapacity(tx, tenantId, lead.assignedTo, salesRepId);
+        return tx.leadRoutingEvent.create({
+          data: {
+            tenantId, leadId, territoryId, salesRepId, priority: 'medium',
+            reason: assignmentReason, confidence: 1.0,
+            alternativeRoutes: { dueAt: lead.firstTouchDueAt?.toISOString() ?? null },
+          },
+        });
       });
 
       return reply.send({ success: true, data: routingEvent });

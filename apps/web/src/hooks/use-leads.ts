@@ -12,6 +12,7 @@ import type {
 import type { CreateLeadInput, UpdateLeadInput } from '@nexus/validation';
 import { api, apiClients } from '@/lib/api-client';
 import { notify } from '@/lib/toast';
+import { userKeys, type UserRef } from './use-users';
 import type { AiPredictionInsights } from '@/hooks/use-deals';
 
 /**
@@ -28,6 +29,7 @@ export interface LeadListFilters {
   page?: number;
   limit?: number;
   search?: string;
+  queue?: 'unassigned' | 'overdue';
   status?: LeadStatusLiteral;
   ownerId?: string;
   source?: string;
@@ -44,7 +46,15 @@ export const leadKeys = {
   aiPrediction: (id: string) => [...leadKeys.detail(id), 'ai-prediction'] as const,
 };
 
-type LeadListResponse = PaginatedResult<Lead>;
+export type DeskLead = Lead & {
+  needsAssignment?: boolean;
+  assignmentReason?: string;
+  firstTouchDueAt?: string;
+  firstTouchComplete?: boolean;
+};
+type LeadListResponse = PaginatedResult<DeskLead> & {
+  summary?: { counts: Record<string, number>; averageScore: number | null };
+};
 
 /**
  * Explainable AI lead prediction returned by `GET /leads/:id/ai-prediction`.
@@ -76,6 +86,7 @@ export function useLeads(filters: LeadListFilters = {}) {
     limit: filters.limit ?? 25,
     search: filters.search?.trim() || undefined,
     status: filters.status,
+    queue: filters.queue,
     ownerId: filters.ownerId,
     source: filters.source,
     sortBy: filters.sortBy,
@@ -85,8 +96,8 @@ export function useLeads(filters: LeadListFilters = {}) {
     queryKey: leadKeys.list(normalized),
     queryFn: () =>
       apiClients.leads.get<LeadListResponse>('/leads', { params: normalized }),
-    staleTime: 30_000,
-    placeholderData: (prev) => prev,
+    staleTime: filters.queue ? 0 : 30_000,
+    refetchInterval: filters.queue === 'overdue' ? 60_000 : false,
   });
 }
 
@@ -100,11 +111,16 @@ export function useLead(id: string) {
 
 export function useCreateLead() {
   const qc = useQueryClient();
-  return useMutation<Lead, Error, CreateLeadInput>({
-    mutationFn: (data) => apiClients.leads.post<Lead>('/leads', data),
-    onSuccess: () => {
+  return useMutation<DeskLead, Error, CreateLeadInput & { assignmentMode?: 'auto' | 'manual' }>({
+    mutationFn: (data) => apiClients.leads.post<DeskLead>('/leads', data),
+    onSuccess: (lead) => {
       qc.invalidateQueries({ queryKey: leadKeys.lists() });
-      notify.success('Lead created');
+      const owner = qc.getQueriesData<PaginatedResult<UserRef>>({ queryKey: userKeys.lists() })
+        .flatMap(([, result]) => result?.data ?? []).find(user => user.id === lead.ownerId);
+      const name = owner ? [owner.firstName, owner.lastName].join(' ') : lead.ownerId;
+      const assignee = lead.needsAssignment ? 'Unassigned' : name ? 'Owner · ' + name : undefined;
+      const due = lead.firstTouchDueAt ? 'First touch due ' + new Date(lead.firstTouchDueAt).toLocaleString() : undefined;
+      notify.success(['Lead created', assignee, lead.assignmentReason, due].filter(Boolean).join(' · '));
     },
     onError: (err) => {
       notify.error('Failed to create lead', err.message);

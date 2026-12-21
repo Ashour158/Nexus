@@ -87,7 +87,7 @@ describe('outreach', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(api.complete.mock.calls[0]).toEqual(api.complete.mock.calls[1]);
     expect(api.complete).toHaveBeenCalledWith('/activities/call/complete', expect.objectContaining({
-      followUp: { requestId: expect.any(String), subject: 'Send terms', dueDate: new Date('2027-02-23T10:00:00').toISOString() },
+      followUp: { requestId: expect.any(String), subject: 'Send terms', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, dueDate: new Date('2027-02-23T10:00:00').toISOString() },
     }));
   });
 

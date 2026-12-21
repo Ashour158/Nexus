@@ -23,8 +23,9 @@ it.skipIf(!url)('recovers a lost call response and counts only readable records 
   const ownerId = 'c000000000000000000000001';
   const producer = { publish: vi.fn().mockRejectedValue(new Error('offline')) };
   const service = createActivitiesService(db as never, producer as never);
+  const grants = ['activities:create', 'activities:read:own'];
   app.addHook('preHandler', async req => { Object.assign(req, {
-    user: { tenantId, sub: ownerId, permissions: ['activities:create', 'activities:read:own'], roles: [] },
+    user: { tenantId, sub: ownerId, permissions: grants, roles: [] },
   }); });
   await registerActivitiesRoutes(app, db as never, producer as never);
   const path = '/api/v1/activities';
@@ -61,9 +62,30 @@ it.skipIf(!url)('recovers a lost call response and counts only readable records 
     const page = await list('dealIds=' + dealId + '&status=OPEN&overdue=false&priority=NORMAL&limit=75&page=2');
     expect(page.statusCode, page.body).toBe(200);
     expect(page.json().data).toMatchObject({ total: 76, data: [{ ownerId, dealId }] });
+    const reps = [randomUUID(), randomUUID()];
+    await db.user.createMany({ data: reps.map(id => ({
+      id, tenantId, email: id + '@example.test', firstName: 'Noor', lastName: 'Ali',
+    })) });
+    expect((await list('ownerId=' + reps[0])).statusCode).toBe(403);
+    const task = {
+      ownerId, type: 'TASK', priority: 'HIGH', entityType: 'COACHING', entityId: reps[1],
+      subject: 'Coaching with Noor Ali', description: 'Review dated steps', dueDate: '2027-02-24T12:00:00.000Z',
+      customFields: { period: '2027-02', requestId: randomUUID() },
+    };
+    const coach = (payload: object) => app.inject({ method: 'POST', url: path, payload });
+    expect((await coach(task)).statusCode).toBe(403);
+    grants.push('reports:read:all', 'deals:read:all');
+    expect((await coach({ ...task, ownerId: reps[0] })).statusCode).toBe(403);
+    expect((await coach({ ...task, entityId: randomUUID() })).statusCode).toBe(403);
+    const created = await coach(task);
+    expect(created.statusCode, created.body).toBe(201);
+    expect((await coach(task)).json().data.id).toBe(created.json().data.id);
+    const tasks = await list('ownerId=' + ownerId + '&type=TASK&q=Coaching');
+    expect(tasks.json().data).toMatchObject({ total: 1, data: [{ ownerId, entityId: reps[1], dueDate: task.dueDate,
+      customFields: { repId: reps[1], period: task.customFields.period, managerId: ownerId } }] });
   } finally {
     await app.close();
-    for (const table of [db.outboxMessage, db.idempotencyKey, db.activity, db.deal, db.stage, db.account, db.pipeline, db.lead]) {
+    for (const table of [db.outboxMessage, db.idempotencyKey, db.activity, db.deal, db.stage, db.account, db.pipeline, db.lead, db.user]) {
       await (table as typeof db.activity).deleteMany({ where: { tenantId } });
     }
     await db.$disconnect();

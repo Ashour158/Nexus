@@ -2,6 +2,8 @@
 
 import { useState } from 'react';
 import type { Stage } from '@nexus/shared-types';
+import Link from 'next/link';
+import { requirements, evidenceLabel } from './stage-requirements';
 import { Modal } from '@/components/ui/modal';
 
 type Loss = { reason: string; detail?: string };
@@ -10,7 +12,12 @@ type PendingLoss = { count: number; submit: (loss: Loss) => void };
 export function useLossReason() {
   const [pending, setPending] = useState<PendingLoss>();
   const [reopen, setReopen] = useState<{ stage: string; submit: () => void }>();
-  function request(stage: Stage, count: number, submit: (loss?: Loss) => void, status?: string) {
+  const [review, setReview] = useState<{ stage: Stage; id?: string; submit: () => void }>();
+  function request(stage: Stage, count: number, submit: (loss?: Loss) => void, status?: string, id?: string, reviewed = false) {
+    if (!reviewed && (id || count > 1) && requirements(stage).length) {
+      setReview({ stage, id, submit: () => request(stage, count, submit, status, id, true) });
+      return;
+    }
     if (!stage.isWon && !stage.isLost && (status === 'WON' || status === 'LOST')) {
       setReopen({ stage: stage.name, submit });
       return;
@@ -18,7 +25,15 @@ export function useLossReason() {
     if (stage.isLost) setPending({ count, submit });
     else submit();
   }
-  const dialog = reopen ? <Modal open title="Reopen deal?" onClose={() => setReopen(undefined)}>
+  const dialog = review ? <Modal open title={'Before moving to ' + review.stage.name} onClose={() => setReview(undefined)}>
+    <p className="text-sm">Each deal must include these fields. Only a pipeline administrator can change the entry rules.</p>
+    <ul className="my-3 list-inside list-disc">{requirements(review.stage).map(key => <li key={key}>{evidenceLabel(key)}</li>)}</ul>
+    <div className="flex flex-wrap justify-end gap-4">
+      <button type="button" onClick={() => setReview(undefined)}>Cancel</button>
+      {review.id && <Link className="text-primary underline" href={'/deals/' + review.id + '/edit?stageId=' + encodeURIComponent(review.stage.id)}>Review and edit fields</Link>}
+      <button type="button" className="rounded-md bg-primary px-4 py-2 text-on-primary" onClick={() => { setReview(undefined); review.submit(); }}>Continue</button>
+    </div>
+  </Modal> : reopen ? <Modal open title="Reopen deal?" onClose={() => setReopen(undefined)}>
     <p className="text-sm">Moving to {reopen.stage} returns this deal to the open forecast. Any prior win and related commission will be reconciled.</p>
     <div className="mt-4 flex justify-end gap-4">
       <button type="button" onClick={() => setReopen(undefined)}>Cancel</button>

@@ -19,17 +19,20 @@ interface ReviewInput {
 export function createForecastsService(prisma: PlanningPrisma, producer: NexusProducer) {
   return {
     async submitForecast(tenantId: string, ownerId: string, period: string, input: ForecastInput) {
-      if (!writablePeriod(period) || await prisma.forecastFreeze.findFirst({ where: { tenantId, period } })) throw new Error('Forecast period is closed or undated');
-      const submission = await prisma.forecastSubmission.create({
-        data: {
-          tenantId,
-          ownerId,
-          period,
-          commitAmount: new Decimal(input.commitAmount).toFixed(2),
-          bestCaseAmount: new Decimal(input.bestCaseAmount).toFixed(2),
-          pipelineAmount: new Decimal(input.pipelineAmount).toFixed(2),
-          commentary: input.commentary ?? null,
-        },
+      const submission = await prisma.$transaction(async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${period}))`;
+        if (!writablePeriod(period) || await tx.forecastFreeze.findFirst({ where: { tenantId, period } })) throw new Error('Forecast period is closed or undated');
+        return tx.forecastSubmission.create({
+          data: {
+            tenantId,
+            ownerId,
+            period,
+            commitAmount: new Decimal(input.commitAmount).toFixed(2),
+            bestCaseAmount: new Decimal(input.bestCaseAmount).toFixed(2),
+            pipelineAmount: new Decimal(input.pipelineAmount).toFixed(2),
+            commentary: input.commentary ?? null,
+          },
+        });
       });
       await producer.publish(TOPICS.ANALYTICS, {
         type: 'forecast.submitted',

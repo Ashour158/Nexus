@@ -94,6 +94,7 @@ function buildProducerMock() {
 
 function makeService() {
   const prisma = buildPrismaMock();
+  prisma.$transaction.mockImplementation(async run => run(prisma));
   const producer = buildProducerMock();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const service = createLeadsService(prisma as any, producer as any);

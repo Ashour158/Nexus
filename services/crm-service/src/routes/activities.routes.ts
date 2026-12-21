@@ -28,7 +28,9 @@ import { resolveSubordinateIds } from '../lib/access-context.js';
 import { guardRecordWrite } from '../lib/record-write-guard.js';
 
 const flag = z.enum(['true', 'false']).transform(v => v === 'true').optional();
+const activityOwner = z.union([z.string().cuid(), z.string().uuid()]);
 const ListQuery = ActivityListQuerySchema.extend({
+  ownerId: activityOwner.optional(),
   priority: z.enum(['LOW', 'NORMAL', 'HIGH', 'URGENT']).optional(),
   status: z.enum(['PLANNED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'DEFERRED', 'OPEN']).optional(),
   q: z.string().trim().max(200).optional(),
@@ -38,6 +40,14 @@ const ListQuery = ActivityListQuerySchema.extend({
   overdue: flag,
   sortBy: z.enum(['createdAt', 'updatedAt', 'dueDate']).optional(),
 });
+const CoachingTask = z.object({
+  type: z.literal('TASK'), subject: z.string().trim().min(1).max(200),
+  description: z.string().trim().min(1).max(5000), dueDate: z.string().datetime(),
+  priority: z.enum(['LOW', 'NORMAL', 'HIGH', 'URGENT']), ownerId: activityOwner,
+  entityType: z.literal('COACHING'), entityId: activityOwner,
+  customFields: z.object({ period: z.string().regex(/^20\d{2}-(?:0[1-9]|1[0-2])$/), requestId: z.string().uuid() }),
+}).strict();
+
 const CallBody = z.object({
   requestId: z.string().uuid().optional(),
   contactId: z.string().cuid().optional(), leadId: z.string().cuid().optional(),
@@ -78,9 +88,13 @@ export async function registerActivitiesRoutes(
   producer: NexusProducer
 ): Promise<void> {
   const activities = createActivitiesService(prisma, producer);
-  async function visibleTo(jwt: JwtPayload, token?: string) {
+  async function visibleTo(jwt: JwtPayload, token?: string, ownerId?: string) {
     const team = await resolveSubordinateIds(jwt, token);
     const scope = resolveRecordScope(jwt.permissions ?? [], PERMISSIONS.ACTIVITIES.READ);
+    // An unavailable subtree must not look like zero activity on an appraisal.
+    if (ownerId && ownerId !== jwt.sub && scope !== 'all' && (scope !== 'team' || !team.has(ownerId))) {
+      throw Object.assign(new Error('Activity owner unavailable'), { statusCode: 403 });
+    }
     return (rows: Awaited<ReturnType<typeof activities.getActivityById>>[]) => filterReadableRecords(
       prisma, jwt.tenantId, jwt, 'activity',
       rows.filter(row => scope === 'all' || (scope === 'team' && team.has(row.ownerId)) ||
@@ -142,7 +156,7 @@ export async function registerActivitiesRoutes(
               return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'One or more deals are unavailable.' } });
             }
           }
-          const listed = await activities.listActivities(jwt.tenantId, q, q, await visibleTo(jwt, request.headers.authorization));
+          const listed = await activities.listActivities(jwt.tenantId, q, q, await visibleTo(jwt, request.headers.authorization, q.ownerId));
           return reply.send({ success: true, data: listed });
         }
       );
@@ -183,6 +197,22 @@ export async function registerActivitiesRoutes(
         '/activities',
         { preHandler: requirePermission(PERMISSIONS.ACTIVITIES.CREATE) },
         async (request, reply) => {
+          if ((request.body as { entityType?: string })?.entityType === 'COACHING') {
+            const input = CoachingTask.safeParse(request.body);
+            if (!input.success) throw new ValidationError('Invalid coaching task', input.error.flatten());
+            const jwt = request.user as JwtPayload;
+            const { entityId, ownerId, customFields } = input.data;
+            const grants = ['reports:read', 'deals:read'].map(key => resolveRecordScope(jwt.permissions ?? [], key));
+            const allowed = ownerId === jwt.sub && grants.every(scope => scope === 'all' || scope === 'team') &&
+              ((grants.every(scope => scope === 'all') && await prisma.user.findFirst({
+                where: { id: entityId, tenantId: jwt.tenantId, isActive: true }, select: { id: true },
+              })) || (await resolveSubordinateIds(jwt, request.headers.authorization)).has(entityId));
+            if (!allowed) return reply.code(403).send({ success: false, error: 'Seller outside your team' });
+            const activity = await activities.createActivity(jwt.tenantId, {
+              ...input.data, customFields: { period: customFields.period, managerId: jwt.sub, repId: entityId },
+            }, customFields.requestId);
+            return reply.code(201).send({ success: true, data: activity });
+          }
           const parsed = CreateActivitySchema.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
@@ -328,6 +358,9 @@ export async function registerActivitiesRoutes(
               requestId: z.string().uuid(),
               subject: z.string().trim().min(1).max(200),
               dueDate: z.string().datetime(),
+              timeZone: z.string().max(80).refine(zone => {
+                try { new Intl.DateTimeFormat('en', { timeZone: zone }); return true; } catch { return false; }
+              }).optional(),
             }).optional(),
           }).safeParse(request.body);
           if (!parsed.success) {

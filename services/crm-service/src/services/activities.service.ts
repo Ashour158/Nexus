@@ -237,7 +237,9 @@ export function createActivitiesService(
 
     async createActivity(
       tenantId: string,
-      data: CreateActivityInput,
+      data: CreateActivityInput | (Omit<CreateActivityInput, 'entityType'> & {
+        entityType: 'COACHING'; entityId: string; type: 'TASK';
+      }),
       requestId?: string
     ): Promise<Activity> {
       // Validate that any referenced parent belongs to the tenant.
@@ -397,7 +399,7 @@ export function createActivitiesService(
       tenantId: string,
       id: string,
       outcome: string,
-      followUp?: { requestId: string; subject: string; dueDate: string }
+      followUp?: { requestId: string; subject: string; dueDate: string; timeZone?: string }
     ): Promise<Activity> {
       const existing = await loadOrThrow(tenantId, id);
       const key = 'task-completion/' + id + '/' + followUp?.requestId;
@@ -430,7 +432,7 @@ export function createActivitiesService(
             priority: existing.priority, dueDate: new Date(followUp.dueDate),
             leadId: existing.leadId, accountId: existing.accountId, contactId: existing.contactId,
             dealId: existing.dealId, entityType: existing.entityType, entityId: existing.entityId,
-            customFields: { followUpOf: id },
+            customFields: { followUpOf: id, ...(followUp.timeZone ? { callbackZone: followUp.timeZone } : {}) },
           } });
           await tx.idempotencyKey.create({
             data: { tenantId, key, statusCode: 200, response: { activityId: id, followUpId: next.id } },

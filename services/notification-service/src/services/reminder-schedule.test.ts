@@ -48,6 +48,17 @@ it.skipIf(!url)('delivers once across concurrent scans, respects cancellations a
       const rows = await db.notification.findMany({ where: { tenantId } });
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ userId, type: 'REMINDER_TASK_DUE', title: expect.stringContaining('Review the order') });
+      const callback = { ...msg, sourceId: 'callback', variables: { ...msg.variables, callback: true } };
+      await acceptSchedule(db, tenantId, callback);
+      const revised = { ...callback, version: '2', dueAt: new Date(now.getTime() + 50 * 60_000).toISOString() };
+      await acceptSchedule(db, tenantId, revised);
+      await acceptSchedule(db, tenantId, callback);
+      await scanTenant(deps, tenantId, new Date(callback.dueAt));
+      expect(await db.notification.count({ where: { tenantId } })).toBe(1);
+      const at = new Date(revised.dueAt);
+      await Promise.all([scanTenant(deps, tenantId, at), scanTenant(deps, tenantId, at)]);
+      await scanTenant(deps, tenantId, at);
+      expect(await db.notification.count({ where: { tenantId } })).toBe(2);
     });
     await runInTenantScope({ tenantId: randomUUID() }, async () => {
       expect(await db.notification.count({ where: { tenantId } })).toBe(0);

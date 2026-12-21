@@ -273,7 +273,7 @@ function DealsWorkspace({ params }: { params: URLSearchParams }) {
                   d.name.toLowerCase().includes(search.trim().toLowerCase()))}
                 onMove={(id, stageId) => {
                   const target = stages.find(stage => stage.id === stageId);
-                  if (target) lossPrompt.request(target, 1, loss => move.mutate({ id, stageId, loss }), board.data?.data.find(row => row.id === id)?.status);
+                  if (target) lossPrompt.request(target, 1, loss => move.mutate({ id, stageId, loss }), board.data?.data.find(row => row.id === id)?.status, id);
                 }} />
             ) : (
               <PipelineBoard pipelineId={pipelineId} stages={stages} search={search} stageId={stageId} ownerId={ownerId}

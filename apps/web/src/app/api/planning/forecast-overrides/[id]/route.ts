@@ -9,9 +9,10 @@ export async function DELETE(req: NextRequest, { params: pendingParams }: { para
   if (!auth) {
     return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
   }
-  const res = await fetch(`${PLANNING_SERVICE}/api/v1/forecast-overrides/${params.id}`, {
-    method: 'DELETE',
+  const res = await fetch(`${PLANNING_SERVICE}/api/v1/forecast-overrides/${encodeURIComponent(params.id)}`, {
+    method: 'DELETE', body: await req.text(),
     headers: {
+      'Content-Type': 'application/json',
       Authorization: auth,
       'x-tenant-id': tenantId,
     },

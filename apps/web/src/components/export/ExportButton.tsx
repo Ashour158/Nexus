@@ -20,8 +20,9 @@ export function ExportButton({ module, filters, visible, selectedIds }: ExportBu
     !['limit', 'page', 'moduleId'].includes(key) && value != null && value !== '' && value !== 'ALL');
   const current = selectedIds?.length ? selectedIds : visible?.map(row => row.id);
   const mode = scope === 'current' && !current ? (hasFilter ? 'filtered' : 'all') : scope;
+  const filterLabel = module === 'leads' ? 'All matching leads' : 'Server filters only';
   const label = mode === 'current' ? selectedIds?.length ? 'Selected rows' : 'Displayed rows'
-    : mode === 'filtered' ? 'Server filters only' : 'All permitted records';
+    : mode === 'filtered' ? filterLabel : 'All permitted records';
 
   async function onExport(format: 'csv' | 'xlsx') {
     setLoading(true);
@@ -41,7 +42,7 @@ export function ExportButton({ module, filters, visible, selectedIds }: ExportBu
       const count = Number(res.headers.get('x-export-rows'));
       if (!Number.isSafeInteger(count) || count < 1) throw new Error('No confirmed rows to download.');
       if (mode === 'current' && current?.length !== count) throw new Error('The selection changed. Refresh and try again.');
-      const warning = mode === 'current' ? '' : ' Local search, tabs and selection do not narrow this file.';
+      const warning = mode === 'current' || (module === 'leads' && mode === 'filtered') ? '' : ' Local search, tabs and selection do not narrow this file.';
       if (!window.confirm(label + ' · ' + count.toLocaleString() + ' ' + module + ' · ' + format.toUpperCase() + '.' + warning + ' Download?')) return;
       let blob: Blob;
       if (format === 'xlsx') {
@@ -78,7 +79,7 @@ export function ExportButton({ module, filters, visible, selectedIds }: ExportBu
       <select aria-label="Export scope" className="max-w-44 rounded-md border border-outline-variant bg-surface px-2 py-1.5 text-sm"
         value={mode} disabled={loading} onChange={event => setScope(event.target.value as typeof scope)}>
         {current && <option value="current">{selectedIds?.length ? 'Selected' : 'Displayed'} ({current.length})</option>}
-        {(hasFilter || mode === 'filtered') && <option value="filtered">Server filters only</option>}
+        {(hasFilter || mode === 'filtered') && <option value="filtered">{filterLabel}</option>}
         <option value="all">All permitted</option>
       </select>
       <select aria-label="Export format" className="rounded-md border border-outline-variant bg-surface px-2 py-1.5 text-sm"

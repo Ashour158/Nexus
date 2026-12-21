@@ -3,6 +3,8 @@ import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
   PERMISSIONS,
+  requireAnyPermission,
+  checkPermission,
   requirePermission,
   ValidationError,
 } from '@nexus/service-utils';
@@ -26,14 +28,32 @@ export async function registerPipelinesRoutes(
   prisma: CrmPrisma
 ): Promise<void> {
   const pipelines = createPipelinesService(prisma);
+  // Reps need a destination picker, not settings access, unscoped deal counts
+  // or administrative configuration. Keep the projected read tenant-bound.
+  const picker = requireAnyPermission([PERMISSIONS.SETTINGS.READ, PERMISSIONS.DEALS.READ]);
+  const stageFields = {
+    id: true, pipelineId: true, name: true, order: true, probability: true, color: true,
+    isWon: true, isLost: true, rottenDays: true, requiredFields: true,
+  } as const;
 
   await app.register(
     async (r) => {
       r.get(
         '/pipelines',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
+        { preHandler: picker },
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
+          if (!checkPermission(jwt.permissions ?? [], PERMISSIONS.SETTINGS.READ)) {
+            const rows = await prisma.pipeline.findMany({
+              where: { tenantId: jwt.tenantId, isActive: true, deletedAt: null },
+              select: {
+                id: true, name: true, type: true, currency: true, isDefault: true, isActive: true,
+                stages: { where: { tenantId: jwt.tenantId, deletedAt: null }, select: stageFields, orderBy: { order: 'asc' } },
+              },
+              orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+            });
+            return reply.send({ success: true, data: rows });
+          }
           const result = await pipelines.listPipelines(jwt.tenantId);
           return reply.send({ success: true, data: result });
         }
@@ -99,10 +119,19 @@ export async function registerPipelinesRoutes(
 
       r.get(
         '/pipelines/:id/stages',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
+        { preHandler: picker },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          if (!checkPermission(jwt.permissions ?? [], PERMISSIONS.SETTINGS.READ)) {
+            const rows = await prisma.stage.findMany({
+              where: { tenantId: jwt.tenantId, pipelineId: id, deletedAt: null,
+                pipeline: { tenantId: jwt.tenantId, isActive: true, deletedAt: null } },
+              select: stageFields,
+              orderBy: { order: 'asc' },
+            });
+            return reply.send({ success: true, data: rows });
+          }
           const result = await pipelines.listStages(jwt.tenantId, id);
           return reply.send({ success: true, data: result });
         }

@@ -10,6 +10,9 @@ it('preserves submitted categories through a manager override and reports unavai
   const submissions = [{ ownerId: 'a', commitAmount: '300', ...categories }, { ownerId: 'b', commitAmount: '100', ...categories }];
   let override: any;
   await registerForecastOverrideRoutes({ get: route, put: route, delete: route, post: route } as never, {
+    $transaction(fn: (tx: unknown) => unknown) { return fn(this); },
+    $executeRaw: vi.fn(),
+    forecastReview: { create: vi.fn() },
     forecastFreeze: { findFirst: async () => null },
     quota: { findMany: async () => [] },
     forecastSubmission: { findFirst: async () => submissions[0], findMany: async () => submissions },
@@ -22,7 +25,7 @@ it('preserves submitted categories through a manager override and reports unavai
   } as never);
   const query = { periodKey: '2099-Q1' };
   const request = { user: { tenantId: 'tenant', sub: 'mgr', roles: ['ADMIN'], permissions: ['*'] }, headers: {}, query,
-    body: { ...query, repId: 'a', managerOverride: 450, adjustedBy: 'fake', originalValue: 9 } };
+    body: { ...query, repId: 'a', managerOverride: 450, note: 'Renewal confirmed', adjustedBy: 'fake', originalValue: 9 } };
   const reply = { send: (v: any) => v.data };
   await handlers.get('/api/v1/forecast-overrides')(request, reply);
   expect(override.managerId).toBe('mgr');

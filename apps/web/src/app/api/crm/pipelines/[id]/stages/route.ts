@@ -33,7 +33,7 @@ export async function GET(req: NextRequest, { params: pendingParams }: { params:
     });
     return NextResponse.json(await res.json(), { status: res.status });
   } catch {
-    return NextResponse.json(apiSuccess([]));
+    return NextResponse.json({ success: false, error: 'Pipeline options unavailable. Please retry.' }, { status: 503 });
   }
 }
 

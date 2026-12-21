@@ -1,3 +1,6 @@
+import Fastify from 'fastify';
+import { registerOrdersRoutes } from '../routes/orders.routes.js';
+import { registerQuotesRoutes } from '../routes/quotes.routes.js';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { PrismaClient } from '../../../../node_modules/.prisma/finance-client/index.js';
@@ -41,6 +44,58 @@ async function cleanup(raw: PrismaClient, tenantId: string) {
 }
 
 describe.skipIf(!url)('Schedules and renewals on isolated PostgreSQL', () => {
+  it('pages the authorized deal ledger with stable ties, exact currency and tenant separation', async () => {
+    const raw = isolatedDb(), db = raw as unknown as FinancePrisma;
+    const tenantId = randomUUID(), otherTenant = randomUUID();
+    const app = Fastify();
+    const dealId = 'c' + randomUUID().replaceAll('-', '');
+    const linked = Array.from({ length: 51 }, (_, i) => ({
+      id: randomUUID(), accountId: 'account', ownerId: 'rep', tenantId, dealId, name: 'Line ' + i,
+      createdAt: new Date('2026-06-22T00:00:00Z'), total: '12.345', currency: 'KWD',
+    }));
+    const batch = [...linked,
+      { ...linked[0], id: randomUUID(), tenantId: otherTenant },
+      { ...linked[0], id: randomUUID(), dealId: 'different' },
+    ];
+    try {
+      await raw.quote.createMany({ data: batch.map(row => ({ ...row, quoteNumber: 'Q' + row.id, version: 3 })) });
+      await raw.salesOrder.createMany({ data: batch.map(row => ({ ...row, orderNumber: 'SO' + row.id })) });
+      app.addHook('preHandler', async req => {
+        Object.assign(req, { user: { tenantId, sub: 'rep', roles: [],
+          permissions: req.headers['x-test-denied'] ? [] : ['quotes:read'] } });
+      });
+      const producer = { publish: vi.fn() } as never;
+      await registerOrdersRoutes(app, db, producer);
+      await registerQuotesRoutes(app, db, producer);
+      for (const kind of ['orders', 'quotes']) {
+        const path = '/api/v1/' + kind;
+        const list = path + '?dealId=' + dealId + '&limit=50&page=';
+        const ids = [];
+        for (const page of [1, 2]) {
+          const response = await app.inject({ method: 'GET', url: list + page });
+          expect(response.statusCode).toBe(200);
+          const result = response.json().data;
+          expect(result.total).toBe(51);
+          expect(result.data).toHaveLength(page === 1 ? 50 : 1);
+          for (const row of result.data) {
+            expect(row).toMatchObject({ dealId, tenantId, currency: 'KWD', total: '12.345' });
+            if (kind === 'quotes') expect(row.version).toBe(3);
+            ids.push(row.id);
+          }
+        }
+        expect(ids).toEqual(linked.map(row => row.id).sort());
+        const last = await app.inject({ method: 'GET', url: path + '/' + ids.at(-1) });
+        expect(last.json().data.id).toBe(ids.at(-1));
+        const denied = await app.inject({ method: 'GET', url: list + 1, headers: { 'x-test-denied': '1' } });
+        expect(denied.statusCode).toBe(403);
+      }
+    } finally {
+      await app.close();
+      await cleanup(raw, tenantId);
+      await cleanup(raw, otherTenant);
+    }
+  });
+
   it('binds a quote to a confirmed order, bills only due parts and replays concurrent ticks once', async () => {
     const raw = isolatedDb(), db = raw as unknown as FinancePrisma;
     const tenantId = randomUUID(), accountId = randomUUID(), ownerId = randomUUID();

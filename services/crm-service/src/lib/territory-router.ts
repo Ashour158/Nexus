@@ -4,6 +4,7 @@
  * assigned owner.
  */
 
+import { capacityDrift, firstTouchDueAt, syncCapacity } from './lead-capacity.js';
 import type { CrmPrisma } from '../prisma.js';
 import type { Lead, Territory, SalesRep } from '../../../../node_modules/.prisma/crm-client/index.js';
 
@@ -114,6 +115,18 @@ export async function assignLeadToTerritory(
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
   })).filter(t => t.assignmentMode !== 'manual' && territoryMatches(t, lead));
 
+  const reps = matches.flatMap(t => t.salesReps);
+  const drift = await capacityDrift(prisma, tenantId, reps);
+  if (drift.length) {
+    const refreshed = await prisma.$transaction(async tx => {
+      const ids = drift.map(row => row.id);
+      await syncCapacity(tx, tenantId, ...ids);
+      return tx.salesRep.findMany({ where: { tenantId, id: { in: ids } } });
+    });
+    console.warn('[lead-routing] Reconciled capacity discrepancies', { tenantId, drift });
+    const counts = new Map(refreshed.map(rep => [rep.id, rep.activeLeads]));
+    for (const rep of reps) rep.activeLeads = counts.get(rep.id) ?? rep.activeLeads;
+  }
   const skipped: string[] = [];
   for (const territory of matches) {
     // A competing request can take the last slot between selection and write.
@@ -134,13 +147,11 @@ export async function assignLeadToTerritory(
         });
         if (reserved.count !== 1) return null;
         const updated = await tx.lead.update({
-          where: { id: lead.id, tenantId, updatedAt: lead.updatedAt },
-          data: { ownerId: rep.userId, territoryId: territory.id, assignedTo: rep.id },
+          where: { id: lead.id, tenantId, updatedAt: lead.updatedAt, assignedTo: null, deletedAt: null, convertedAt: null, status: { notIn: ['CONVERTED','UNQUALIFIED'] } },
+          data: { ownerId: rep.userId, territoryId: territory.id, assignedTo: rep.id, needsAssignment: false, assignmentReason: reason, firstTouchDueAt: firstTouchDueAt(lead.createdAt) },
           select: { updatedAt: true },
         });
-        const minutes = Number(process.env.CRM_FIRST_TOUCH_MINUTES);
-        const dueAt = Number.isInteger(minutes) && minutes > 0 && minutes <= 525600
-          ? new Date(lead.createdAt.getTime() + minutes * 60000).toISOString() : null;
+        const dueAt = firstTouchDueAt(lead.createdAt)?.toISOString() ?? null;
         await tx.leadRoutingEvent.create({
           data: {
             tenantId, leadId: lead.id, territoryId: territory.id, salesRepId: rep.id,

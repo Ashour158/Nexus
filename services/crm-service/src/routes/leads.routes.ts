@@ -23,7 +23,7 @@ import { getFieldHistory } from '../lib/field-history.js';
 import { uploadToStorage } from '../lib/storage.js';
 import { createSalesRecordsUseCase } from '../use-cases/sales-records.use-case.js';
 import { buildReadAccessContext, resolveSubordinateIds } from '../lib/access-context.js';
-import { canAccessRecord, filterReadableRecords } from '../lib/sharing.js';
+import { canAccessRecord } from '../lib/sharing.js';
 import { guardRecordWrite } from '../lib/record-write-guard.js';
 import { resolveAssignee } from '../lib/assignment.js';
 import { withIdempotency } from '../lib/idempotency.js';
@@ -148,7 +148,7 @@ export async function registerLeadsRoutes(
         '/leads',
         { preHandler: requirePermission(PERMISSIONS.LEADS.READ) },
         async (request, reply) => {
-          const parsed = LeadListQuerySchema.safeParse(request.query);
+          const parsed = LeadListQuerySchema.extend({ queue: z.enum(['unassigned','overdue']).optional() }).safeParse(request.query);
           if (!parsed.success) {
             throw new ValidationError('Invalid query', parsed.error.flatten());
           }
@@ -162,23 +162,12 @@ export async function registerLeadsRoutes(
               status: q.status,
               source: q.source,
               rating: q.rating,
-              search: q.search,
+              search: q.search, queue: q.queue,
             },
             { page: q.page, limit: q.limit, sortBy: q.sortBy, sortDir: q.sortDir },
-            access
+            access, jwt, await resolveSubordinateIds(jwt, request.headers.authorization)
           );
-          // Record-level sharing (fail-closed): a lead OWD of PRIVATE restricts
-          // reads, not only writes. Writes were already guarded; reads were not,
-          // so an admin who tightened leads saw the setting do nothing.
-          const filtered = await filterReadableRecords(
-            prisma,
-            jwt.tenantId,
-            jwt,
-            'lead',
-            result.data as unknown as Record<string, unknown>[],
-            await resolveSubordinateIds(jwt, request.headers.authorization)
-          );
-          return reply.send({ success: true, data: { ...result, data: filtered } });
+          return reply.send({ success: true, data: result });
         }
       );
 
@@ -186,20 +175,27 @@ export async function registerLeadsRoutes(
         '/leads',
         { preHandler: requirePermission(PERMISSIONS.LEADS.CREATE) },
         async (request, reply) => {
-          const parsed = CreateLeadSchema.safeParse(request.body);
+          const jwt = request.user as JwtPayload;
+          const input = request.body as Record<string,unknown> | undefined;
+          const parsed = CreateLeadSchema.extend({
+            assignmentMode: z.enum(['auto','manual']).optional(),
+          }).safeParse(input?.assignmentMode === 'auto' ? { ...input, ownerId: jwt.sub } : input);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
-          const jwt = request.user as JwtPayload;
           const force = (request.query as Record<string, string>)?.force === 'true';
-          // Assignment Rules (opt-in): when the caller did NOT explicitly supply
-          // an ownerId and an active rule assigns one, auto-assign. An explicitly
-          // supplied ownerId is never overridden.
           const createData = parsed.data as Record<string, unknown>;
-          const explicitOwner = Boolean((request.body as Record<string, unknown> | undefined)?.ownerId);
-          if (!explicitOwner) {
+          if (parsed.data.assignmentMode === 'auto') {
             const assignee = await resolveAssignee(prisma, jwt.tenantId, 'lead', createData);
-            if (assignee) createData.ownerId = assignee;
+            if (assignee) {
+              createData.ruleOwnerId = assignee;
+            }
+          } else if (parsed.data.assignmentMode === 'manual' && parsed.data.ownerId !== jwt.sub) {
+            const target = await prisma.user.findFirst({
+              where: { tenantId: jwt.tenantId, id: parsed.data.ownerId, isActive: true },
+              select: { id: true },
+            });
+            if (!target) throw new ValidationError('Choose an active owner from this workspace.');
           }
           try {
             // ConflictError (duplicate) propagates OUT of withIdempotency and is
@@ -455,6 +451,10 @@ export async function registerLeadsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          const guard = await guardRecordWrite(prisma, jwt, 'lead', id, request.headers.authorization);
+          if (!guard.ok) {
+            return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
           const result = await salesRecords.convertLead(engineContextFromJwt(request.id, jwt), {
             leadId: id,
             data: parsed.data as Record<string, unknown>,
@@ -481,6 +481,10 @@ export async function registerLeadsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          const guard = await guardRecordWrite(prisma, jwt, 'lead', id, request.headers.authorization);
+          if (!guard.ok) {
+            return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
           const lead = await leads.transitionLeadStatus(
             jwt.tenantId,
             id,
@@ -500,6 +504,10 @@ export async function registerLeadsRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          const guard = await guardRecordWrite(prisma, jwt, 'lead', id, request.headers.authorization);
+          if (!guard.ok) {
+            return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
           const lead = await leads.transitionLeadStatus(
             jwt.tenantId,
             id,
@@ -519,6 +527,10 @@ export async function registerLeadsRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          const guard = await guardRecordWrite(prisma, jwt, 'lead', id, request.headers.authorization);
+          if (!guard.ok) {
+            return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
           const lead = await leads.transitionLeadStatus(
             jwt.tenantId,
             id,
@@ -578,6 +590,10 @@ export async function registerLeadsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          const guard = await guardRecordWrite(prisma, jwt, 'lead', id, request.headers.authorization);
+          if (!guard.ok) {
+            return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
           const lead = await salesRecords.update(engineContextFromJwt(request.id, jwt), {
             ifMatch: request.headers['if-match'],
             entityType: 'lead',

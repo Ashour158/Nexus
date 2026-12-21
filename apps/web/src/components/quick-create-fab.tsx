@@ -190,6 +190,8 @@ export function QuickCreateDialog({ type, onClose }: { type: QuickAction; onClos
         if (!parsed.success) return setError(parsed.error.issues[0]?.message ?? 'Check the name and email.');
         if (type === 'lead') {
           await createLead.mutateAsync({
+            assignmentMode: read('assignmentMode') === 'manual' ? 'manual' : 'auto',
+            country: read('country') || undefined, city: read('city') || undefined,
             ...common, ...person, company: read('company') || undefined, source: 'MANUAL', rating: 'COLD', tags: [],
           });
         } else {
@@ -243,7 +245,19 @@ export function QuickCreateDialog({ type, onClose }: { type: QuickAction; onClos
                 </div>
                 <Field label="Email (optional)" type="email" name="email" />
                 <Field label="Phone (optional)" type="tel" name="phone" maxLength={30} />
-                {type === 'lead' && <Field label="Company (optional)" name="company" />}
+                {type === 'lead' && <>
+                  <Field label="Company (optional)" name="company" />
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="Country" name="country" maxLength={100} />
+                    <Field label="City" name="city" maxLength={100} />
+                  </div>
+                  <label className="block text-sm">Assignment
+                    <select name="assignmentMode" className="mt-1 block w-full rounded-md border border-outline-variant bg-surface p-2">
+                      <option value="auto">Auto-route</option>
+                      <option value="manual">Assign to me</option>
+                    </select>
+                  </label>
+                </>}
               </>
             )}
             {type === 'account' && (

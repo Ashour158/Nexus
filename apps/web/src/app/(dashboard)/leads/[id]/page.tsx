@@ -166,7 +166,7 @@ function LeadDetailPageContent() {
   const readiness = {
     identity: Boolean(lead.email || lead.phone),
     companyFit: Boolean(lead.company && leadRecord.industry),
-    routing: Boolean(lead.ownerId),
+    routing: Boolean(lead.ownerId && !leadRecord.needsAssignment),
     consent: !leadRecord.doNotContact,
   };
   const isReady = readiness.identity && readiness.routing && readiness.consent;
@@ -230,14 +230,17 @@ function LeadDetailPageContent() {
                   <DetailItem label="Company" value={lead.company ?? '-'} />
                   <DetailItem label="Industry" value={String(leadRecord.industry ?? '-')} />
                   <DetailItem label="Website" value={String(leadRecord.website ?? '-')} />
-                  <DetailItem label="Owner" value={ownerLabel} />
+                  <DetailItem label={leadRecord.needsAssignment ? 'Custodian' : 'Owner'} value={ownerLabel} />
                   {route ? <>
                     <DetailItem label="Territory" value={route.territory} />
                     <DetailItem label="Assignment reason" value={route.reason} />
                     <DetailItem label="Next matching territory" value={route.nextMatch ?? 'None'} />
                     <DetailItem label="Assigned" value={new Date(route.assignedAt).toLocaleString()} />
                     <DetailItem label="First touch due" value={route.dueAt ? new Date(route.dueAt).toLocaleString() : 'No deadline configured'} />
-                  </> : <DetailItem label="Routing" value="No automatic territory assignment recorded" />}
+                  </> : <>
+                    <DetailItem label="Routing" value={String(leadRecord.assignmentReason ?? 'No automatic territory assignment recorded')} />
+                    <DetailItem label="First touch due" value={leadRecord.firstTouchDueAt ? new Date(String(leadRecord.firstTouchDueAt)).toLocaleString() : 'No deadline configured'} />
+                  </>}
                   <DetailItem label="Converted" value={lead.convertedAt ? formatDate(lead.convertedAt) : '-'} />
                   <DetailItem label="Created" value={formatDate(lead.createdAt)} />
                 </dl>

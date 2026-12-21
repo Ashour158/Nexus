@@ -38,10 +38,10 @@ function createMockPrisma() {
   return prisma;
 }
 
-function createTestApp(prisma: ReturnType<typeof createMockPrisma>) {
+function createTestApp(prisma: ReturnType<typeof createMockPrisma>, permissions = ['*']) {
   const app = Fastify();
   app.addHook('preHandler', async (request) => {
-    (request as any).user = { tenantId: 'ten_test', sub: 'usr_test', email: 'test@example.com', roles: ['ADMIN'], permissions: ['*'] };
+    (request as any).user = { tenantId: 'ten_test', sub: 'usr_test', email: 'test@example.com', roles: [], permissions };
   });
   registerPipelinesRoutes(app, prisma as any);
   return app;
@@ -52,6 +52,27 @@ describe('pipelines routes', () => {
 
   beforeEach(() => {
     prisma = createMockPrisma();
+  });
+
+  it('shows only an active stage picker to sellers and preserves the settings write gate', async () => {
+    const app = createTestApp(prisma, ['deals:read:own']);
+    prisma.pipeline.findMany.mockResolvedValue([{ id: PIPELINE_ID }]);
+    prisma.stage.findMany.mockResolvedValue([{ requiredFields: ['customFields.buyer'] }]);
+    const path = '/api/v1/pipelines/' + PIPELINE_ID + '/stages';
+    expect((await app.inject({ method: 'GET', url: '/api/v1/pipelines' })).statusCode).toBe(200);
+    const options = prisma.pipeline.findMany.mock.calls[0][0];
+    expect(options.where).toEqual({ tenantId: 'ten_test', isActive: true, deletedAt: null });
+    expect(options.select).not.toHaveProperty('_count');
+    expect(options.select.stages.select).not.toHaveProperty('entryConditions');
+    expect((await app.inject({ method: 'GET', url: path })).json().data[0].requiredFields).toEqual(['customFields.buyer']);
+    expect(prisma.stage.findMany.mock.calls[0][0]).toMatchObject({
+      where: { tenantId: 'ten_test', pipelineId: PIPELINE_ID, pipeline: { isActive: true } },
+      select: { requiredFields: true },
+    });
+    expect((await app.inject({ method: 'POST', url: path, payload: {} })).statusCode).toBe(403);
+    const denied = createTestApp(prisma, []);
+    expect((await denied.inject({ method: 'GET', url: path })).statusCode).toBe(403);
+    expect((await denied.inject({ method: 'GET', url: '/api/v1/pipelines' })).statusCode).toBe(403);
   });
 
   it('GET /api/v1/pipelines returns pipelines', async () => {

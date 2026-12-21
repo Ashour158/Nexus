@@ -68,8 +68,8 @@ const fixture = createServer(async (req, res) => {
     if (target.pathname === '/api/v1/forecast-overrides' && req.method === 'PUT') {
       let body = '';
       for await (const chunk of req) body += chunk;
-      const { periodKey, managerOverride, repId } = JSON.parse(body);
-      if (repId !== 'rep-2') { res.writeHead(400); return res.end('{}'); }
+      const { periodKey, managerOverride, repId, note } = JSON.parse(body);
+      if (repId !== 'rep-2' || !note) { res.writeHead(400); return res.end('{}'); }
       counters.override = periodKey;
       counters.value = managerOverride;
       return send({});
@@ -77,8 +77,11 @@ const fixture = createServer(async (req, res) => {
     if (target.pathname === '/api/v1/forecast-overrides/team-summary') {
       counters.period = target.searchParams.get('periodKey');
       const override = counters.period === counters.override ? counters.value : null;
-      return send({ reps:[{ repId:'rep-2', repName:'Salma', submitted:true, weightedCommit:400, override, attainment:null }],
-        totals:{repTotal:400,managerTotal:override ?? 400} });
+      return send({ baseCurrency:'EGP', coverageCheck:{ expected:1, missing:[] },
+        reps:[{ repId:'rep-2', repName:'Salma', submitted:true, repCommit:600, override,
+          adjustmentDelta:override == null ? 0 : override - 600, finalForecast:override ?? 600,
+          overrideNote:'Confirmed expansion', adjustedBy:override == null ? null : 'manager-1', adjustedAt:'2026-12-01T10:00:00Z', attainment:null }],
+        totals:{repTotal:600,managerTotal:override ?? 600} });
     }
   }
   res.writeHead(404);
@@ -156,7 +159,33 @@ try {
       counters.followUp = req.postDataJSON().followUp;
       return ok({ id:'task-qa', subject:'Call the buyer', type:'TASK', status:'COMPLETED' });
     }
+    if (p === '/api/reports/manager') {
+      if (counters.ledgerDown) return reject();
+      const period = url.searchParams.get('period');
+      const seller = { rep:'Noor', pipeline:5100, weighted:900, best:900, quota:100, quotaCurrency:'EGP',
+        commit:600, adjustment:110, finalForecast:710, actual:145, attainment:145, gap:0 };
+      return ok({ period, asOf:today, readAt:today, source:'CRM and planning', coverage:'complete', fxAsOf:today,
+        baseCurrency:'EGP', excludedFx:counters.fxDown ? 1 : 0,
+        degradedReasons:counters.fxDown ? ['Missing exchange rates'] : [], unassigned:[], forecast:[
+          { ...seller, repId:'seller-a', actual:20, attainment:20, gap:80 }, { ...seller, repId:'seller-b',
+            ...(counters.fxDown ? { actual:null, attainment:null, reason:'Missing FX for won deals' } : {}) }],
+        pace:{ start:period+'-01T00:00:00.000Z', end:period+'-28T23:59:59.999Z', expected:90, total:20, elapsed:18 },
+        population:{owners:2,eligible:2,excluded:0}, bands:{onTrack:1,atRisk:0,behind:1}, attainment:82.5,
+        coaching:[{ repId:'seller-a',rep:'Noor', deviation:'20% achieved against 90% expected' }], pipelineRisk:[] });
+    }
+    if (p === '/api/forecast/deals') {
+      return route.fulfill({ status:200, headers:{ 'X-Has-Next-Page':'false' },
+        json:Array.from({ length:51 }, (_,i) => ({ id:'op'+i, name:'Opportunity '+(i+1), amount:100, currency:'EGP' })) });
+    }
     if (p.endsWith('/activities')) {
+      if (method === 'POST') {
+        const task = { ...req.postDataJSON(), id:'coaching', status:'PLANNED', createdAt:today };
+        counters.coaching = task;
+        return ok(task);
+      }
+      if (url.searchParams.get('ownerId') === 'seller-b') return ok({ ...paged([]), total:101 });
+      if (url.searchParams.has('dealIds')) return ok(paged([]));
+      if (counters.coaching && url.searchParams.get('type') === 'TASK') return ok(paged([counters.coaching]));
       const next = counters.followUp;
       const task = { type:'TASK', ownerId:'user', status:'PLANNED', createdAt:today, updatedAt:today };
       const original = { ...task, id:'task-qa', subject:'Call the buyer', dueDate:today };
@@ -345,13 +374,15 @@ try {
     await click('My day');
     await click('Schedule a follow-up');
     await page.getByLabel('Follow-up task').fill('Confirm the meeting');
-    const day = await page.getByLabel(/Due date · 10 am/).inputValue();
+    const day = await page.getByLabel('Due date', { exact:true }).inputValue();
+    await page.getByLabel('Callback time').fill('15:00');
+    await page.getByLabel('Customer time zone').fill('Asia/Riyadh');
     await click('Complete and schedule');
     await see(/Follow-up scheduled/);
     await page.getByRole('heading', { name:'Tomorrow' }).waitFor();
     await page.getByRole('button', { name:/Confirm the meeting/ }).waitFor();
     assert.equal(counters.followUp.subject, 'Confirm the meeting');
-    assert.ok(counters.followUp.dueDate.startsWith(day));
+    assert.equal(counters.followUp.dueDate, day + 'T12:00:00.000Z');
     assert.ok(counters.followUp.requestId);
     const undo = page.getByRole('button', { name:'Undo', exact:true });
     await undo.waitFor();
@@ -377,14 +408,57 @@ try {
     await go('/forecast');
     await see(/EGP.*12,200/);
     const field = page.getByLabel('Override for Salma');
-    await field.fill('950');
+    await field.fill('710');
     await field.blur();
+    assert.notEqual(counters.value, 710);
+    await page.getByLabel('Reason for Salma').fill('Confirmed expansion');
+    await click('Save override');
     await see('Override saved');
     assert.match(counters.override, /^\d{4}-Q[1-4]$/);
     assert.equal(counters.override, counters.period);
     await page.reload();
     await field.waitFor();
-    assert.equal(await field.inputValue(), '950');
+    assert.equal(await field.inputValue(), '710');
+    await see(/manager-1.*Confirmed expansion/);
+    await see(/\+EGP.*110/);
+  });
+  await check('seller-ledger-coaching', async () => {
+    await go('/reports/manager?period=2027-02');
+    await see('145%');
+    await page.locator('a[href*="/reports/rep/seller-b?period=2027-02"]').first().click();
+    await see('Noor · seller-b');
+    await see(/Visible activities.*101/);
+    await see(/Visible open deals.*51/);
+    await see('145%');
+    await see(/EGP.*5,100/);
+    await page.getByLabel(/Only deals without/).check();
+    await see('Opportunity 51');
+    await page.getByRole('link', { name:'Back to Manager Dashboard' }).click();
+    await page.getByRole('link', { name:'Schedule coaching' }).click();
+    await see(/Seller seller-a.*Manager user/);
+    await page.getByRole('dialog').getByRole('button', { name:'Create task' }).click();
+    await page.getByRole('cell', { name:/Coaching with Noor/ }).waitFor();
+    assert.equal(counters.coaching.entityId, 'seller-a');
+    assert.equal(counters.coaching.ownerId, 'user');
+    assert.equal(counters.coaching.customFields.period, '2027-02');
+    assert.equal(counters.coaching.description.includes('20% achieved'), true);
+    await page.reload();
+    await page.getByRole('cell', { name:/Coaching with Noor/ }).waitFor();
+    assert.equal(await page.getByRole('dialog').count(), 0);
+  });
+  await check('seller-coverage-errors', async () => {
+    counters.fxDown = true;
+    await go('/reports/rep/seller-b?period=2027-02');
+    await see('Missing FX for won deals');
+    await see('Missing exchange rates');
+    await see('Unavailable');
+    assert.equal(await page.getByText('145%').count(), 0);
+    counters.fxDown = false;
+    counters.ledgerDown = true;
+    await click('Refresh');
+    await see('Manager report unavailable.');
+    assert.equal(await page.getByText('0%').count(), 0);
+    counters.ledgerDown = false;
   });
   await check('restored-reports', async () => {
     await go('/reports');

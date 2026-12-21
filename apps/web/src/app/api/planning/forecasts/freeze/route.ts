@@ -5,9 +5,9 @@ export async function POST(req: NextRequest) {
   const headers = forecastHeaders(req);
   if (!headers) return failure(401, '');
   try {
-    const { period } = await req.json();
+    const { period, exceptions } = await req.json();
     const res = await fetch(planningUrl() + '/freeze', {
-      method: 'POST', body: JSON.stringify({ period }), headers: { ...headers, 'Content-Type': 'application/json' },
+      method: 'POST', body: JSON.stringify({ period, exceptions }), headers: { ...headers, 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(20000), redirect: 'error', cache: 'no-store',
     });
     return NextResponse.json(await res.json(), { status: res.status });

@@ -14,16 +14,15 @@ import type {
   CreateDiscountRequestInput,
   UpdateQuoteInput,
 } from '@nexus/validation';
-import { api, apiClients } from '@/lib/api-client';
+import { useDealFinance } from './use-deal-finance';
+import { apiClients } from '@/lib/api-client';
 import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
 
 /**
  * React Query hooks for the Finance/Quotes domain.
  *
- * Targets the finance service (port 3002) via `apiClients.finance` because the
- * default `api` client is CRM-scoped. Deal-scoped quote lists are served by
- * the CRM service at `/deals/:id/quotes` — they share the same `Quote` shape.
+ * Targets the finance service (port 3002) via `apiClients.finance`.
  */
 
 // ─── Public quote shape (matches finance Prisma `Quote` model) ──────────────
@@ -232,15 +231,8 @@ export function useQuote(id: string) {
   });
 }
 
-/** Deal-scoped quote list. Served by the CRM service's `/deals/:id/quotes`. */
 export function useDealQuotes(dealId: string) {
-  return useQuery<QuoteListResponse>({
-    queryKey: [...quoteKeys.forDeal(dealId)] as QueryKey,
-    queryFn: () =>
-      api.get<QuoteListResponse>(`/deals/${dealId}/quotes`),
-    enabled: Boolean(dealId),
-    staleTime: 15_000,
-  });
+  return useDealFinance<Quote>('quotes', dealId);
 }
 
 // ─── Mutations ──────────────────────────────────────────────────────────────

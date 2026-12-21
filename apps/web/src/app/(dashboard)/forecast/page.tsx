@@ -59,7 +59,12 @@ interface ForecastSummary {
 type TeamRepRow = {
   repId: string;
   repName: string;
-  weightedCommit: number;
+  repCommit: number | null;
+  adjustmentDelta: number;
+  finalForecast: number | null;
+  overrideNote: string | null;
+  adjustedBy: string | null;
+  adjustedAt: string | null;
   override: number | null;
   attainment: number | null;
   submitted: boolean;
@@ -69,6 +74,9 @@ type TeamSummaryPayload = {
   baseCurrency: string | null;
   frozenAt?: string | null;
   reps: TeamRepRow[];
+  degradedReasons?: string[];
+  coverageCheck: { expected: number; missing: { repId: string; repName: string; gaps: string[]; key: string }[] };
+  freezeExceptions?: { key: string; reason: string; actorId: string }[];
   totals: { repTotal: number; managerTotal: number };
 };
 
@@ -208,10 +216,14 @@ export default function ForecastPage() {
   const reps: TeamRepRow[] = Array.isArray(teamData?.reps) ? teamData!.reps : [];
   const teamTotals = teamData?.totals ?? { repTotal: 0, managerTotal: 0 };
 
+  const [exceptions, setExceptions] = useState<Record<string, string>>({});
+  const gaps = teamData?.coverageCheck?.missing ?? [];
+  const needsReview = !teamData?.coverageCheck?.expected || gaps.some(item => !exceptions[item.key]?.trim()) ||
+    Boolean(teamData?.degradedReasons?.length);
   const freezeMutation = useMutation({
     mutationFn: async (key: string) => {
       const response = await fetch('/api/planning/forecasts/freeze', {
-        method: 'POST', body: JSON.stringify({ period: key }), headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        method: 'POST', body: JSON.stringify({ period: key, exceptions: gaps.map(({ key }) => ({ key, reason: exceptions[key] })) }), headers: { ...authHeaders, 'Content-Type': 'application/json' },
       });
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(typeof result.error === 'string' ? result.error : 'Could not freeze forecast.');
@@ -222,11 +234,11 @@ export default function ForecastPage() {
   });
 
   const overrideMutation = useMutation({
-    mutationFn: async ({ repId, value }: { repId: string; value: number | null }) => {
+    mutationFn: async ({ repId, value, note }: { repId: string; value: number | null; note: string }) => {
       const res = await fetch('/api/planning/forecast-overrides', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({ repId, periodKey: period, managerOverride: value, adjustedBy: userId }),
+        body: JSON.stringify({ repId, periodKey: period, managerOverride: value, note }),
       });
       if (!res.ok) throw new Error('Failed to save override');
     },
@@ -308,8 +320,8 @@ export default function ForecastPage() {
         actions={<select
           aria-label="Forecast period"
           value={period}
-          disabled={submitMutation.isPending || overrideMutation.isPending}
-          onChange={(e) => setPeriod(e.target.value)}
+          disabled={submitMutation.isPending || overrideMutation.isPending || freezeMutation.isPending}
+          onChange={(e) => { setExceptions({}); setPeriod(e.target.value); }}
           className="rounded-lg border border-outline-variant px-3 py-2 text-sm"
         >
           {periods.map(key => <option key={key} value={key}>{key}</option>)}
@@ -403,8 +415,25 @@ export default function ForecastPage() {
             <p className="mt-4 text-sm text-warning">{teamError}</p>
           ) : teamData ? (
             <>
+              <section className="mt-4 space-y-2 text-sm" aria-label="Forecast coverage">
+                <h3 className="font-medium">Submission and quota check</h3>
+                {teamData.coverageCheck ? <p>{teamData.coverageCheck.expected} expected · {gaps.length} with missing data · Includes all individual contributors and owners with sales figures.</p>
+                  : <p role="alert">Coverage unavailable. Refresh before freezing.</p>}
+                {teamData.degradedReasons?.length ? <p role="alert">{teamData.degradedReasons.join(' · ')}</p> : null}
+                {gaps.map(item => {
+                  const saved = teamData.freezeExceptions?.find(entry => entry.key === item.key);
+                  return <div key={item.key} className="flex flex-wrap items-center gap-2">
+                    <span>{item.repName} · {item.repId} · Missing {item.gaps.join(' and ')}</span>
+                    {saved && <span>Exception by {saved.actorId} · {saved.reason}</span>}
+                    {canFreeze && !teamData.frozenAt && <input aria-label={'Exception for ' + item.repName + ' ' + item.repId}
+                      placeholder="Reason for exception" className="rounded border border-outline-variant px-2 py-1"
+                      maxLength={500} required value={exceptions[item.key] ?? ''} disabled={freezeMutation.isPending}
+                      onChange={e => setExceptions({ ...exceptions, [item.key]: e.target.value })} />}
+                  </div>;
+                })}
+              </section>
               {canFreeze && !teamData.frozenAt && <button type="button" className="mt-2 text-sm text-primary"
-                disabled={freezeMutation.isPending || overrideMutation.isPending || submitMutation.isPending || !teamData.baseCurrency}
+                disabled={needsReview || freezeMutation.isPending || overrideMutation.isPending || submitMutation.isPending || !teamData.baseCurrency}
                 onClick={async () => {
                   if (await confirm({ title: 'Freeze ' + period + '?', confirmLabel: 'Freeze period',
                     message: 'This permanently locks submissions, overrides and targets for everyone in this period. Reports will use the captured hierarchy, rates and amounts.' })) freezeMutation.mutate(period);
@@ -412,7 +441,7 @@ export default function ForecastPage() {
               {teamData.frozenAt && <p>Team forecast frozen {new Date(teamData.frozenAt).toLocaleString()}. The CRM overview shows current deals.</p>}
               <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="rounded-lg border border-outline-variant bg-surface-container-low p-4">
-                  <p className="text-xs text-on-surface-variant">Sum (rep commits)</p>
+                  <p className="text-xs text-on-surface-variant">Seller submissions and live estimates</p>
                   <p className="text-lg font-semibold text-on-surface">{fmt(teamTotals.repTotal, teamData.baseCurrency)}</p>
                 </div>
                 <div className="rounded-lg border border-primary/40 bg-primary-container p-4">
@@ -426,8 +455,10 @@ export default function ForecastPage() {
                   <thead className="border-b border-outline-variant bg-surface-container-low">
                     <tr>
                       <th className="px-4 py-3 text-start font-medium text-on-surface-variant">Rep</th>
-                      <th className="px-4 py-3 text-end font-medium text-on-surface-variant">Commit</th>
-                      <th className="px-4 py-3 text-end font-medium text-on-surface-variant">Override</th>
+                      <th className="px-4 py-3 text-end font-medium text-on-surface-variant">Seller commit</th>
+                      <th className="px-4 py-3 text-end font-medium text-on-surface-variant">Adjustment</th>
+                      <th className="px-4 py-3 text-end font-medium text-on-surface-variant">Final forecast</th>
+                      <th className="px-4 py-3 text-end font-medium text-on-surface-variant">Manager override</th>
                       <th className="px-4 py-3 text-end font-medium text-on-surface-variant">% Attainment</th>
                     </tr>
                   </thead>
@@ -435,30 +466,35 @@ export default function ForecastPage() {
                     {reps.map((rep) => (
                       <tr key={period + rep.repId} className="border-t border-outline-variant hover:bg-surface-container-low">
                         <td className="px-4 py-3 font-medium text-on-surface">{rep.repName} · {rep.submitted ? 'Submitted' : 'Live'}</td>
-                        <td className="px-4 py-3 text-end text-on-surface">{fmt(rep.weightedCommit, teamData.baseCurrency)}</td>
+                        <td className="px-4 py-3 text-end text-on-surface"> {rep.submitted ? fmt(rep.repCommit, teamData.baseCurrency) : 'Not submitted'}</td>
+                        <td className="px-4 py-3 text-end">{rep.override == null ? '—' :
+                          (rep.adjustmentDelta > 0 ? '+' : '') + fmt(rep.adjustmentDelta, teamData.baseCurrency)}</td>
+                        <td className="px-4 py-3 text-end">{fmt(rep.finalForecast, teamData.baseCurrency)}
+                          {!rep.submitted && <p className="text-xs">Live estimate</p>}</td>
                         <td className="px-4 py-3 text-end">
-                          <input
-                            type="number"
+                          {rep.adjustedBy && <p className="max-w-64 break-words text-xs">{rep.adjustedBy} · {rep.adjustedAt ? new Date(rep.adjustedAt).toLocaleString() : 'Time unavailable'} · {rep.overrideNote}</p>}
+                          {canManage && !locked && rep.submitted && rep.repId !== userId && <form
                             key={period + ':' + rep.repId + ':' + rep.override}
-                            aria-label={'Override for ' + rep.repName}
-                            min={0}
-                            step="0.01"
-                            disabled={!canManage || locked || !rep.submitted || rep.repId === userId || !data?.baseCurrency || missing.length > 0 || overrideMutation.isPending}
-                            defaultValue={rep.override ?? ''}
-                            onBlur={e => {
-                              const input = e.currentTarget;
-                              const reset = () => { input.value = String(rep.override ?? ''); };
-                              if (!input.validity.valid) {
-                                reset();
-                                notify.error('Provide a nonnegative amount with up to two decimal places.');
-                                return;
-                              }
-                              const value = input.value ? Number(input.value) : null;
-                              if (value !== rep.override) overrideMutation.mutate({ repId: rep.repId, value }, { onError: reset });
-                            }}
-                            placeholder="—"
-                            className="w-28 rounded border border-outline-variant px-2 py-1 text-end text-sm"
-                          />
+                            className="mt-1 flex flex-wrap justify-end gap-2"
+                            onSubmit={e => {
+                              e.preventDefault();
+                              const fields = new FormData(e.currentTarget);
+                              const note = String(fields.get('note') ?? '').trim();
+                              const raw = String(fields.get('amount') ?? '');
+                              const value = raw === '' ? null : Number(raw);
+                              if (!note) return notify.error('Give a reason for the adjustment.');
+                              if (value === null && rep.override == null) return notify.error('Enter the final forecast amount.');
+                              overrideMutation.mutate({ repId: rep.repId, value, note });
+                            }}>
+                            <input type="number" name="amount" aria-label={'Override for ' + rep.repName}
+                              min={0} step="0.01" defaultValue={rep.override ?? ''} required={rep.override == null}
+                              placeholder="Final amount" className="w-32 rounded border border-outline-variant px-2 py-1 text-end" />
+                            <input name="note" aria-label={'Reason for ' + rep.repName} placeholder="Reason" required maxLength={500}
+                              className="w-40 rounded border border-outline-variant px-2 py-1" />
+                            <button type="submit" className="text-primary disabled:opacity-50"
+                              disabled={!teamData.baseCurrency || missing.length > 0 || overrideMutation.isPending || freezeMutation.isPending}>Save override</button>
+                            {rep.override != null && <p className="text-xs">Clear the amount and save with a reason to reset.</p>}
+                          </form>}
                         </td>
                         <td className={`px-4 py-3 text-end font-medium ${rep.attainment == null ? 'text-on-surface-variant' : rep.attainment >= 100 ? 'text-success' : rep.attainment >= 70 ? 'text-warning' : 'text-error'}`}>
                           {rep.attainment != null && Number.isFinite(Number(rep.attainment))

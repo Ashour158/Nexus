@@ -1,0 +1,44 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import DealEditPage from '@/app/(dashboard)/deals/[id]/edit/page';
+
+const source = vi.hoisted(() => ({
+  deal: { name: 'Renewal', version: 4, id: 'deal', status: 'OPEN', stageId: 'start', ownerId: 'rep', pipelineId: 'pipeline',
+    amount: '12.345', forecastCategory: 'PIPELINE', currency: 'KWD', customFields: { keep: 'existing' },
+    meddicicData: { economicBuyer: { identified: false, notes: 'Account owner' } } },
+  mutate: vi.fn(),
+}));
+vi.mock('next/navigation', () => ({ useParams: () => ({ id: 'deal' }), useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('@/hooks/use-users', () => ({ useUsers: () => ({ data: { data: [{ id: 'rep', firstName: 'Ivy' }] } }) }));
+vi.mock('@/hooks/use-pipelines', () => ({
+  usePipelines: () => ({ data: [{ id: 'pipeline', name: 'Commercial' }] }),
+  useStages: () => ({ data: [
+    { id: 'start', name: 'Start' },
+    { id: 'target', name: 'Proposal', requiredFields: ['meddicicData.economicBuyer.name', 'customFields.decisionProcess'] },
+  ] }),
+}));
+vi.mock('@/hooks/use-deals', () => ({
+  useDeal: () => ({ data: { ...source.deal } }), useUpdateDeal: () => ({ mutate: source.mutate }),
+}));
+vi.mock('@/stores/auth.store', () => ({ useAuthStore: () => () => true }));
+
+afterEach(cleanup);
+
+it('previews required evidence, preserves unsaved changes and sends the original revision', async () => {
+  const { rerender } = render(<DealEditPage />);
+  fireEvent.change(await screen.findByLabelText('Stage'), { target: { value: 'target' } });
+  expect(screen.getByRole('link', { name: 'Economic Buyer name' })).toHaveAttribute('href', '#evidence-meddicicData.economicBuyer.name');
+  expect(screen.getByText(/Only a pipeline administrator/)).toBeVisible();
+  fireEvent.change(screen.getByDisplayValue('Renewal'), { target: { value: 'Updated renewal' } });
+  fireEvent.change(screen.getByLabelText('Economic Buyer name'), { target: { value: 'Amina' } });
+  source.deal.version++;
+  rerender(<DealEditPage />);
+  expect(screen.getByLabelText('Economic Buyer name')).toHaveValue('Amina');
+  fireEvent.change(screen.getByLabelText('Decision Process'), { target: { value: 'Procurement meeting' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+  expect(source.mutate).toHaveBeenCalledWith({ id: 'deal', data: expect.objectContaining({
+    stageId: 'target', name: 'Updated renewal', version: 4, amount: 12.345,
+    customFields: { keep: 'existing', decisionProcess: 'Procurement meeting' },
+    meddicicData: { economicBuyer: { name: 'Amina', identified: true, notes: 'Account owner' } },
+  }) }, expect.any(Object));
+});

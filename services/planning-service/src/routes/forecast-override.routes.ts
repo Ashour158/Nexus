@@ -66,67 +66,86 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
 
     const scopePipelineId =
       body.pipelineId === undefined || body.pipelineId === null ? '' : body.pipelineId;
-    if (!writablePeriod(body.periodKey) || await prisma.forecastFreeze.findFirst({ where: { tenantId: jwt.tenantId, period: body.periodKey } })) return reply.code(409).send({ success: false, error: 'Period closed or undated' });
+    if (!writablePeriod(body.periodKey)) return reply.code(409).send({ success: false, error: 'Period closed or undated' });
     const managerId = jwt.sub;
     const visible = await visibleOwners(jwt, request.headers.authorization);
     if (body.repId === managerId || (visible && !visible.includes(body.repId))) {
       return reply.code(403).send({ success: false, error: 'Choose a direct or indirect report' });
     }
-    const submission = await prisma.forecastSubmission.findFirst({
-      where: { tenantId: jwt.tenantId, period: body.periodKey, ownerId: body.repId },
-    });
-    if (!submission) return reply.code(409).send({ success: false, error: 'Wait for the rep to submit' });
-    // Field-name reconciliation: the web sends `managerOverride`, the original
-    // API sends `overrideValue`. A null/omitted value means "clear the override".
-    const rawOverride = body.managerOverride ?? body.overrideValue ?? null;
+    return handleLedger(reply, () => prisma.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${jwt.tenantId}), hashtext(${body.periodKey}))`;
+      if (await tx.forecastFreeze.findFirst({ where: { tenantId: jwt.tenantId, period: body.periodKey } })) {
+        throw new LedgerError(409, 'Period closed');
+      }
+      const submission = await tx.forecastSubmission.findFirst({
+        where: { tenantId: jwt.tenantId, period: body.periodKey, ownerId: body.repId },
+      });
+      if (!submission) throw new LedgerError(409, 'Wait for the rep to submit');
+      if (typeof body.note !== 'string' || !body.note.trim() || body.note.length > 500 ||
+          (body.managerOverride === undefined && body.overrideValue === undefined)) {
+        throw new LedgerError(400, 'An explicit amount or reset and a reason (up to 500 characters) are required.');
+      }
+      const note = body.note.trim();
+      // Field-name reconciliation: the web sends `managerOverride`, the original
+      // API sends `overrideValue`. A null value means "clear the override".
+      const rawOverride = body.managerOverride ?? body.overrideValue ?? null;
 
-    const existing = await prisma.forecastOverride.findFirst({
-      where: {
-        tenantId: jwt.tenantId,
-        periodKey: body.periodKey,
-        repId: body.repId,
-        scopePipelineId,
-      },
-    });
-
-    // Clearing the override: delete the row (revert to the rep commit).
-    if (rawOverride === null || rawOverride === undefined) {
-      if (existing) await prisma.forecastOverride.delete({ where: { id: existing.id } });
-      return reply.send({ success: true, data: null });
-    }
-
-    if (typeof rawOverride !== 'number' || !Number.isFinite(rawOverride) || rawOverride < 0) {
-      return reply.code(400).send({ success: false, error: 'Invalid override amount' });
-    }
-    const overrideValue = new Prisma.Decimal(rawOverride);
-    const originalValue = new Prisma.Decimal(submission.commitAmount);
-    const ov = await prisma.forecastOverride.upsert({
-      where: {
-        tenantId_periodKey_repId_scopePipelineId: {
+      const existing = await tx.forecastOverride.findFirst({
+        where: {
           tenantId: jwt.tenantId,
           periodKey: body.periodKey,
           repId: body.repId,
           scopePipelineId,
         },
-      },
-      create: {
-        tenantId: jwt.tenantId,
-        periodKey: body.periodKey,
-        repId: body.repId,
-        scopePipelineId,
-        managerId,
-        overrideValue,
-        originalValue,
-        note: body.note,
-      },
-      update: {
-        overrideValue,
-        note: body.note ?? null,
-        managerId,
-        originalValue,
-      },
-    });
-    return reply.send({ success: true, data: ov });
+      });
+
+      const recordDecision = (amount: Prisma.Decimal | null) => tx.forecastReview.create({
+        data: { submissionId: submission.id, reviewerId: managerId, status: 'ADJUSTED',
+          adjustedCommit: amount, note: amount === null ? 'Override reset · ' + note : note },
+      });
+      // Clearing the override: delete the row (revert to the rep commit).
+      if (rawOverride === null || rawOverride === undefined) {
+        if (existing) {
+          await tx.forecastOverride.delete({ where: { id: existing.id, tenantId: jwt.tenantId } });
+          await recordDecision(null);
+        }
+        return null;
+      }
+
+      if (typeof rawOverride !== 'number' || !Number.isFinite(rawOverride) || rawOverride < 0 || rawOverride >= 1e16 || new Prisma.Decimal(rawOverride).decimalPlaces() > 2) {
+        throw new LedgerError(400, 'Invalid override amount');
+      }
+      const overrideValue = new Prisma.Decimal(rawOverride);
+      const originalValue = new Prisma.Decimal(submission.commitAmount);
+      const ov = await tx.forecastOverride.upsert({
+        where: {
+          tenantId_periodKey_repId_scopePipelineId: {
+            tenantId: jwt.tenantId,
+            periodKey: body.periodKey,
+            repId: body.repId,
+            scopePipelineId,
+          },
+        },
+        create: {
+          tenantId: jwt.tenantId,
+          periodKey: body.periodKey,
+          repId: body.repId,
+          scopePipelineId,
+          managerId,
+          overrideValue,
+          originalValue,
+          note,
+        },
+        update: {
+          overrideValue,
+          note,
+          managerId,
+          originalValue,
+        },
+      });
+      await recordDecision(overrideValue);
+      return ov;
+    }));
   });
 
   app.delete('/api/v1/forecast-overrides/:id', { preHandler: requirePermission(PERMISSIONS.DEALS.ASSIGN) }, async (request, reply) => {
@@ -139,8 +158,18 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
     if (!writablePeriod(existing.periodKey) || await prisma.forecastFreeze.findFirst({ where: { tenantId: jwt.tenantId, period: existing.periodKey } })) return reply.code(409).send({ success: false, error: 'Period closed' });
     const visible = await visibleOwners(jwt, request.headers.authorization);
     if (visible && !visible.includes(existing.repId)) return reply.code(403).send({ success: false });
-    await prisma.forecastOverride.delete({ where: { id, tenantId: jwt.tenantId } });
-    return reply.send({ success: true });
+    const note = (request.body as { note?: unknown } | undefined)?.note;
+    if (typeof note !== 'string' || !note.trim() || note.length > 500) return reply.code(400).send({ success: false, error: 'A reset reason is required.' });
+    return handleLedger(reply, () => prisma.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${jwt.tenantId}), hashtext(${existing.periodKey}))`;
+      const submission = await tx.forecastSubmission.findFirst({ where: { tenantId: jwt.tenantId, ownerId: existing.repId, period: existing.periodKey } });
+      if (existing.repId === jwt.sub || !submission || await tx.forecastFreeze.findFirst({ where: { tenantId: jwt.tenantId, period: existing.periodKey } })) {
+        throw new LedgerError(409, 'Override unavailable');
+      }
+      await tx.forecastOverride.delete({ where: { id, tenantId: jwt.tenantId } });
+      await tx.forecastReview.create({ data: { submissionId: submission.id, reviewerId: jwt.sub, status: 'ADJUSTED', note: 'Override reset · ' + note.trim() } });
+      return null;
+    }));
   });
 
 
@@ -154,8 +183,8 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
   });
 
   app.post('/api/v1/forecasts/freeze', { preHandler: [requirePermission(PERMISSIONS.SETTINGS.UPDATE), requirePermission(PERMISSIONS.USERS.READ)] }, async (request, reply) => {
-    const { period } = (request.body ?? {}) as { period?: string };
+    const { period, exceptions } = (request.body ?? {}) as { period?: string; exceptions?: unknown };
     if (!period) return reply.code(400).send({ success: false, error: 'period required' });
-    return handleLedger(reply, () => freezeLedger(prisma, (request as unknown as { user: JwtPayload }).user, period, request.headers.authorization ?? ''));
+    return handleLedger(reply, () => freezeLedger(prisma, (request as unknown as { user: JwtPayload }).user, period, request.headers.authorization ?? '', exceptions));
   });
 }

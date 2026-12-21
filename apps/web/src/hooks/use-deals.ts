@@ -130,7 +130,7 @@ export interface DealListFilters {
   sortDir?: 'asc' | 'desc';
 }
 
-function transitionMessage(error: Error): string {
+export function transitionMessage(error: Error): string {
   const message = isAxiosError(error) ? error.response?.data?.error?.message : null;
   return typeof message === 'string' ? message : error.message;
 }

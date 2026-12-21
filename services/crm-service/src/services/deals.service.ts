@@ -760,39 +760,6 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         transition: 'won' | 'lost' | 'reopen' | null;
       } | null = null;
 
-      // Blueprint validation when stage actually changes
-      if (data.stageId && data.stageId !== existing.stageId) {
-        const [contacts, activities, targetStage] = await Promise.all([
-          prisma.dealContact.findMany({ where: { dealId: id }, include: { contact: true } }),
-          prisma.activity.findMany({ where: { dealId: id, tenantId } }),
-          prisma.stage.findFirst({
-            where: { id: data.stageId, tenantId },
-            select: { isWon: true, isLost: true, probability: true, requiredFields: true },
-          }),
-        ]);
-        const safeContacts = contacts ?? [];
-        const safeActivities = activities ?? [];
-        requireStageEvidence(targetStage?.requiredFields, {
-          ...existing, ...data, contactIds: safeContacts.map(c => c.contactId),
-        });
-        await assertValidStageTransition(tenantId, targetPipelineId, existing.stageId, data.stageId, {
-          amount: Number(existing.amount),
-          name: existing.name,
-          expectedCloseDate: existing.expectedCloseDate?.toISOString(),
-          probability: existing.probability,
-          contactId: safeContacts.find(c => c.isPrimary)?.contactId,
-          linkedContacts: safeContacts.map(c => ({ id: c.contactId })),
-          completedActivityTypes: safeActivities.filter(a => a.status === 'COMPLETED').map(a => a.type),
-          activities: safeActivities.map(a => ({ type: a.type, completed: a.status === 'COMPLETED' })),
-        }, { toStageIsTerminal: Boolean(targetStage?.isWon || targetStage?.isLost) });
-
-        if (!targetStage) throw new NotFoundError('Stage', data.stageId);
-        stageOutcome = deriveStageOutcomeReconciliation(targetStage, {
-          status: existing.status,
-          lostReason: existing.lostReason,
-        }, data.lostReason ?? data.closeReason);
-      }
-
       // Terminal-state guard (BL-13): a generic update must not silently change
       // the lifecycle status of a closed deal, nor jump a deal to a terminal state
       // (that must go through winDeal/loseDeal, which stamp the close date + emit
@@ -817,7 +784,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       if (data.name !== undefined) updateData.name = data.name;
       if (data.amount !== undefined) updateData.amount = new Prisma.Decimal(data.amount);
       if (data.currency !== undefined) updateData.currency = data.currency;
-      if (data.probability !== undefined && !stageOutcome) {
+      if (data.probability !== undefined && (!data.stageId || data.stageId === existing.stageId)) {
         const stage = await prisma.stage.findFirst({ where: { tenantId, id: targetStageId } });
         if (!stage) throw new NotFoundError('Stage', targetStageId);
         updateData.probability = existing.status === 'WON' ? 100 : existing.status === 'LOST' ? 0
@@ -885,6 +852,47 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       );
       const safeUpdateData = permResult.update as Prisma.DealUpdateInput;
 
+      // Validation rules run against the post-write record. Build the candidate
+      // from the raw scalar patch merged onto the existing row, dropping any
+      // fields the FieldPermission guard stripped.
+      const patchForValidation: Record<string, unknown> = { ...(data as Record<string, unknown>) };
+      for (const stripped of permResult.stripped) delete patchForValidation[stripped];
+      const candidate = mergeForValidation(existing as Record<string, unknown>, patchForValidation);
+
+      // Only evidence that survives field permissions can satisfy a transition.
+      if (data.stageId && data.stageId !== existing.stageId) {
+        const [contacts, activities, targetStage] = await Promise.all([
+          prisma.dealContact.findMany({ where: { dealId: id }, include: { contact: true } }),
+          prisma.activity.findMany({ where: { dealId: id, tenantId } }),
+          prisma.stage.findFirst({
+            where: { id: data.stageId, tenantId },
+            select: { isWon: true, isLost: true, probability: true, requiredFields: true },
+          }),
+        ]);
+        const safeContacts = contacts ?? [];
+        const safeActivities = activities ?? [];
+        requireStageEvidence(targetStage?.requiredFields, {
+          ...candidate, contactIds: safeContacts.map(c => c.contactId),
+        });
+        await assertValidStageTransition(tenantId, targetPipelineId, existing.stageId, data.stageId, {
+          amount: Number(candidate.amount),
+          name: candidate.name,
+          expectedCloseDate: candidate.expectedCloseDate instanceof Date
+            ? candidate.expectedCloseDate.toISOString() : candidate.expectedCloseDate ?? undefined,
+          probability: existing.probability,
+          contactId: safeContacts.find(c => c.isPrimary)?.contactId,
+          linkedContacts: safeContacts.map(c => ({ id: c.contactId })),
+          completedActivityTypes: safeActivities.filter(a => a.status === 'COMPLETED').map(a => a.type),
+          activities: safeActivities.map(a => ({ type: a.type, completed: a.status === 'COMPLETED' })),
+        }, { toStageIsTerminal: Boolean(targetStage?.isWon || targetStage?.isLost) });
+
+        if (!targetStage) throw new NotFoundError('Stage', data.stageId);
+        stageOutcome = deriveStageOutcomeReconciliation(targetStage, {
+          status: existing.status,
+          lostReason: existing.lostReason,
+        }, data.lostReason ?? data.closeReason);
+      }
+
       // Apply the stage→outcome reconciliation AFTER the FieldPermission pass.
       // These fields are a SYSTEM invariant derived from the destination stage,
       // not a caller-supplied write, so they must not be stripped: a rep who
@@ -898,16 +906,11 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         throw new BusinessRuleError('Only a won deal can have the CLOSED forecast category.');
       }
 
-      // Validation rules run against the post-write record. Build the candidate
-      // from the raw scalar patch merged onto the existing row, dropping any
-      // fields the FieldPermission guard stripped.
-      const patchForValidation: Record<string, unknown> = { ...(data as Record<string, unknown>) };
-      for (const stripped of permResult.stripped) delete patchForValidation[stripped];
       await enforceValidationRules(
         prisma,
         tenantId,
         'deal',
-        mergeForValidation(existing as Record<string, unknown>, patchForValidation)
+        candidate
       );
 
       // Compare and update in one statement. Losing a race must not increment

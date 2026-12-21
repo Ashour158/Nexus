@@ -52,8 +52,9 @@ async function apiFetchJson<T extends { success?: boolean; data?: unknown; error
 
 export function usePipelines() {
   const h = useHeaders();
+  const actor = useAuthStore(s => s.userId);
   return useQuery<Pipeline[]>({
-    queryKey: pipelineKeys.list(),
+    queryKey: [...pipelineKeys.list(), h['x-tenant-id'], actor],
     queryFn: async () => {
       const r = await apiFetchJson<{ success: boolean; data: Pipeline[] }>('/api/crm/pipelines', { method: 'GET' }, h);
       return r.data ?? [];
@@ -64,8 +65,9 @@ export function usePipelines() {
 
 export function useStages(pipelineId: string | null | undefined) {
   const h = useHeaders();
+  const actor = useAuthStore(s => s.userId);
   return useQuery<Stage[]>({
-    queryKey: pipelineKeys.stages(pipelineId ?? ''),
+    queryKey: [...pipelineKeys.stages(pipelineId ?? ''), h['x-tenant-id'], actor],
     queryFn: async () => {
       const r = await apiFetchJson<{ success: boolean; data: Stage[] }>(
         `/api/crm/pipelines/${pipelineId as string}/stages`,

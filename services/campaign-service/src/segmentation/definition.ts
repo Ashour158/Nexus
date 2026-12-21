@@ -151,7 +151,10 @@ function asDate(value: unknown): number | null {
  * was absent.
  */
 export function matchesCondition(record: Record<string, unknown>, condition: SegmentCondition): boolean {
-  const actual = record[condition.field];
+  const custom = record.customFields;
+  const actual = Object.hasOwn(record, condition.field) ? record[condition.field]
+    : custom && typeof custom === 'object' && Object.hasOwn(custom, condition.field)
+      ? (custom as Record<string, unknown>)[condition.field] : undefined;
   const expected = condition.value;
 
   if (condition.operator === 'exists') {

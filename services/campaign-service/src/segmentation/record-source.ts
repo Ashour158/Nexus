@@ -39,17 +39,16 @@ const MODULE_PATH: Record<SegmentModule, string> = {
   deal: '/api/v1/deals',
 };
 
-function extractRows(body: unknown): { rows: Array<Record<string, unknown>>; total: number } {
-  if (Array.isArray(body)) return { rows: body as Array<Record<string, unknown>>, total: body.length };
-  if (body && typeof body === 'object') {
-    const obj = body as Record<string, any>;
-    if (Array.isArray(obj.data)) return { rows: obj.data, total: Number(obj.pagination?.total ?? obj.data.length) };
-    if (obj.data && Array.isArray(obj.data.items)) {
-      return { rows: obj.data.items, total: Number(obj.data.pagination?.total ?? obj.data.items.length) };
-    }
-    if (Array.isArray(obj.items)) return { rows: obj.items, total: Number(obj.pagination?.total ?? obj.items.length) };
-  }
-  return { rows: [], total: 0 };
+function extractRows(body: unknown, page: number): { rows: Array<Record<string, unknown>>; more: boolean } {
+  const outer = body as Record<string, any> | null;
+  const payload = outer?.data ?? outer;
+  const rows = Array.isArray(payload) ? payload : payload?.data ?? payload?.items;
+  if (!Array.isArray(rows)) throw new Error('Unexpected CRM list response');
+  const meta = Array.isArray(payload) ? outer?.pagination ?? outer : payload.pagination ?? payload;
+  // Sharing rules can hide every row on an intermediate page.
+  const more = typeof meta?.hasNextPage === 'boolean' ? meta.hasNextPage
+    : page < Number(meta?.totalPages ?? Math.ceil(Number(meta?.total ?? 0) / PAGE_SIZE));
+  return { rows, more };
 }
 
 export function createHttpRecordSource(): SegmentRecordSource {
@@ -61,7 +60,7 @@ export function createHttpRecordSource(): SegmentRecordSource {
       }
       const path = MODULE_PATH[module];
       const rows: Array<Record<string, unknown>> = [];
-      for (let page = 1; rows.length < MAX_CANDIDATES_PER_MODULE; page += 1) {
+      for (let page = 1; page <= Math.ceil(MAX_CANDIDATES_PER_MODULE / PAGE_SIZE); page += 1) {
         const url = `${base.replace(/\/$/, '')}${path}?page=${page}&limit=${PAGE_SIZE}`;
         const response = await fetch(url, {
           signal: AbortSignal.timeout(10000), headers: {
@@ -72,9 +71,9 @@ export function createHttpRecordSource(): SegmentRecordSource {
         if (!response.ok) {
           throw new Error(`${module} record source returned ${response.status} for ${path}`);
         }
-        const { rows: pageRows, total } = extractRows(await response.json());
+        const { rows: pageRows, more } = extractRows(await response.json(), page);
         rows.push(...pageRows);
-        if (pageRows.length === 0 || rows.length >= total) break;
+        if (!more || rows.length >= MAX_CANDIDATES_PER_MODULE) break;
       }
       return rows.slice(0, MAX_CANDIDATES_PER_MODULE);
     },
@@ -88,7 +87,7 @@ export function createMetadataFieldCatalog(): SegmentFieldCatalog {
       if (!base) return [];
       try {
         const response = await fetch(
-          `${base.replace(/\/$/, '')}/api/v1/metadata/custom-fields?module=${module}`,
+          `${base.replace(/\/$/, '')}/api/v1/custom-fields?entityType=${module}`,
           {
             signal: AbortSignal.timeout(10000), headers: {
               authorization: authorization(),
@@ -100,7 +99,7 @@ export function createMetadataFieldCatalog(): SegmentFieldCatalog {
         const body: any = await response.json();
         const rows: any[] = Array.isArray(body) ? body : body?.data ?? body?.data?.items ?? [];
         return rows
-          .map((r) => r?.name ?? r?.fieldName ?? r?.key ?? r?.apiName)
+          .map((r) => r?.apiKey)
           .filter((n): n is string => typeof n === 'string' && n.length > 0);
       } catch {
         // A metadata outage must not silently widen what a segment may reference.

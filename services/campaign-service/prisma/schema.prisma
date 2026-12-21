@@ -22,7 +22,7 @@ model Campaign {
   scheduledAt  DateTime?
   startedAt    DateTime?
   completedAt  DateTime?
-  budget       Decimal?         @db.Decimal(20, 6)
+  budget       Decimal?         @db.Decimal(14, 2)
   ownerId      String
   tags         String[]
   customFields Json             @default("{}")
@@ -199,7 +199,7 @@ model CampaignAttribution {
   campaignId   String
   dealId       String
   contactId    String?
-  amount       Decimal  @db.Decimal(14, 2)
+  amount       Decimal  @db.Decimal(20, 6)
   currency     String   @default("USD")
   model        String   @default("LAST_TOUCH")
   source       String   @default("deal.won")

@@ -1,3 +1,4 @@
+import { guardQuoteChild, guardOrderRecord } from '../lib/order-access.js';
 import { visibleQuoteData } from '../services/quote-visibility.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -68,6 +69,7 @@ export async function registerQuoteDocumentRoutes(
       r.get('/quotes/:id/actions', { preHandler: requirePermission(PERMISSIONS.QUOTES.READ) }, async (request, reply) => {
         const { id } = QuoteIdParamsSchema.parse(request.params);
         const { sub: actorId, tenantId } = request.user as JwtPayload;
+        await guardOrderRecord(prisma, request.user as JwtPayload, id, PERMISSIONS.QUOTES.READ, 'quote');
         const quote = await prisma.quote.findFirstOrThrow({ where: { id, tenantId } });
         const envelope = await prisma.quoteESignEnvelope.findFirst({
           where: { tenantId, quoteId: id, status: { in: ['SENT','VIEWED'] } }, select: { id: true },
@@ -97,6 +99,7 @@ export async function registerQuoteDocumentRoutes(
         async (request, reply) => {
           const { id } = QuoteIdParamsSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.READ, 'quote');
           const rows = await commercial.listQuoteRevisions(engineContextFromJwt(request.id, jwt), id);
           return reply.send({ success: true, data: visibleQuoteData(jwt, rows) });
         }
@@ -108,6 +111,7 @@ export async function registerQuoteDocumentRoutes(
         async (request, reply) => {
           const { id } = QuoteIdParamsSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.READ, 'quote');
           const rows = await commercial.listQuoteDocuments(engineContextFromJwt(request.id, jwt), id);
           return reply.send({ success: true, data: rows });
         }
@@ -121,6 +125,7 @@ export async function registerQuoteDocumentRoutes(
           const parsed = RenderQuoteDocumentSchema.safeParse(request.body ?? {});
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE, 'quote');
           const document = await commercial.renderQuoteDocument(engineContextFromJwt(request.id, jwt), id, parsed.data);
           return reply.code(201).send({ success: true, data: document });
         }
@@ -132,6 +137,7 @@ export async function registerQuoteDocumentRoutes(
         async (request, reply) => {
           const { documentId } = z.object({ documentId: z.string().min(1) }).parse(request.params);
           const jwt = request.user as JwtPayload;
+          await guardQuoteChild(prisma, jwt, documentId, PERMISSIONS.QUOTES.READ, 'document');
           const result = await commercial.downloadQuoteDocument(engineContextFromJwt(request.id, jwt), documentId);
           if (result.kind === 'binary') {
             return reply
@@ -156,6 +162,7 @@ export async function registerQuoteDocumentRoutes(
         async (request, reply) => {
           const { id } = QuoteIdParamsSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.READ, 'quote');
           const rows = await commercial.listQuoteESignEnvelopes(engineContextFromJwt(request.id, jwt), id);
           return reply.send({ success: true, data: rows });
         }
@@ -169,6 +176,7 @@ export async function registerQuoteDocumentRoutes(
           const parsed = SendSignatureSchema.safeParse(request.body ?? {});
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.SEND, 'quote');
           const envelope = await commercial.sendQuoteForSignature(engineContextFromJwt(request.id, jwt), id, parsed.data);
           return reply.code(201).send({ success: true, data: envelope });
         }
@@ -182,6 +190,7 @@ export async function registerQuoteDocumentRoutes(
           const parsed = UpdateSignatureSchema.safeParse(request.body ?? {});
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
+          await guardQuoteChild(prisma, jwt, envelopeId, PERMISSIONS.QUOTES.UPDATE, 'signature');
           const updated = await commercial.updateQuoteSignature(engineContextFromJwt(request.id, jwt), envelopeId, parsed.data);
           return reply.send({ success: true, data: updated });
         }

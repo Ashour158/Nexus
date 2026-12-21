@@ -119,8 +119,12 @@ function RoutingNote({ lead, owner }: { lead: DeskRow; owner?: boolean }) {
       {due && <p className={due.getTime() < Date.now() ? 'font-semibold text-error' : ''}>
         {due.getTime() < Date.now() ? 'First touch overdue' : 'First touch due'} · {due.toLocaleString()}
       </p>}
+      {lead.firstTouchComplete && lead.responseRecorded != null && <p>
+        {lead.responseRecorded ? 'Response logged' + (lead.firstResponseAt ? ' · ' + new Date(lead.firstResponseAt).toLocaleString() : '')
+          : 'Outreach logged · No response recorded'}
+      </p>}
       {lead.firstTouchComplete && <p className={lead.firstTouchLate ? 'text-warning' : ''}>
-        First touch complete{lead.firstTouchLate == null ? ' · Timing unknown' : lead.firstTouchLate ? ' · Late' : ' · On time'}
+        First touch complete{!lead.firstTouchDueAt ? '' : lead.firstTouchLate == null ? ' · Timing unknown' : lead.firstTouchLate ? ' · Late' : ' · On time'}
         {lead.firstTouchAt && ' · ' + new Date(lead.firstTouchAt).toLocaleString()}
       </p>}
     </div>
@@ -250,7 +254,9 @@ export default function LeadsPage(): ReactElement {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [massOwnerId, setMassOwnerId] = useState('');
 
+  const [showSla, setShowSla] = useState(false);
   const { data, isLoading, isError, error, refetch } = useLeads({
+    sla: showSla,
     page, limit: 75, search: query,
     status: statusFilter === 'ALL' ? undefined : statusFilter,
     queue: queue || undefined,
@@ -284,6 +290,8 @@ export default function LeadsPage(): ReactElement {
       ownerName: names.get(lead.ownerId ?? '') || (lead.ownerId === rep ? 'You' : lead.ownerId || 'Unassigned'),
     }));
   }, [data?.data, users.data, rep]);
+  const sla = data?.summary?.sla;
+  const measured = sla ? sla.onTime + sla.late + sla.overdue : 0;
   const counts = data?.summary?.counts ?? {};
   const stats = {
     total: data?.total ?? 0, qualified: counts.QUALIFIED ?? 0, working: counts.WORKING ?? 0,
@@ -486,6 +494,14 @@ export default function LeadsPage(): ReactElement {
             </nav>
           </CRMToolbar>
 
+          <button type="button" aria-expanded={showSla} className="text-sm font-medium text-primary"
+            onClick={() => setShowSla(value => !value)}>{showSla ? 'Hide' : 'Show'} first-touch SLA</button>
+          {showSla && sla && <section aria-label="First-touch SLA" className="space-y-1 rounded-lg border border-outline-variant p-3 text-sm">
+            <h3 className="font-semibold">All matching leads · {measured ? Math.round(100 * sla.onTime / measured) + '% on time' : 'No measured deadlines'}</h3>
+            <p>{sla.onTime} on time · {sla.late} late · {sla.overdue} overdue without outreach</p>
+            <p>{sla.contacted} with outreach{sla.responded !== null && ' · ' + sla.responded + ' with a logged connection or reply'}</p>
+            <p className="text-on-surface-variant">Excluded from rate · {sla.pending} pending · {sla.noDeadline} without deadline · {sla.unknown} unknown timing · {sla.closedUntouched} closed without outreach</p>
+          </section>}
           {data?.summary && !data.summary.deadlineConfigured && (
             <p role="status" className="text-sm text-on-surface-variant">First touch deadline not configured. Only existing deadlines can appear in the overdue queue.</p>
           )}

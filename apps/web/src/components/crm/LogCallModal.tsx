@@ -18,14 +18,14 @@ interface LogCallModalProps {
   onSaved: () => void;
 }
 
-const OUTCOMES = ['CONNECTED', 'NO_ANSWER', 'VOICEMAIL', 'BUSY', 'WRONG_NUMBER'];
+const OUTCOMES = ['UNCONFIRMED', 'CONNECTED', 'NO_ANSWER', 'VOICEMAIL', 'BUSY', 'WRONG_NUMBER'];
 const field = 'mt-1 block w-full rounded-lg border border-outline-variant bg-surface px-3 py-2 text-sm';
 
 export function LogCallModal({
   contactId, leadId, accountId, dealId, children, disabled, onClose, onSaved,
 }: LogCallModalProps) {
   const [direction, setDirection] = useState('OUTBOUND');
-  const [outcome, setOutcome] = useState('CONNECTED');
+  const [outcome, setOutcome] = useState('UNCONFIRMED');
   const [duration, setDuration] = useState('');
   const [started, setStarted] = useState<number>();
   const [notes, setNotes] = useState('');

@@ -4,7 +4,7 @@ import { deriveForecastCategory, effectiveProbability } from '../lib/forecast-ro
 import { computeBlindIndex } from '@nexus/security';
 import { canonicalFields, indexPhonePatch } from '../lib/phone.js';
 import type { JwtPayload } from '@nexus/shared-types';
-import { BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
+import { checkPermission, PERMISSIONS, BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
 import type {
   ConvertLeadInput,
   CreateLeadInput,
@@ -22,7 +22,7 @@ import type {
 } from '../../../../node_modules/.prisma/crm-client/index.js';
 import type { CrmPrisma } from '../prisma.js';
 import { toPaginatedResult } from '@nexus/shared-types';
-import { firstTouchDueAt, syncCapacity } from '../lib/lead-capacity.js';
+import { firstTouchDueAt, firstTouchMinutes, syncCapacity } from '../lib/lead-capacity.js';
 import { filterReadableRecords } from '../lib/sharing.js';
 import { assignLeadToTerritory } from '../lib/territory-router.js';
 import { assignTerritory, isTerritoryRoutingEnabled } from '../lib/territory-client.js';
@@ -44,7 +44,7 @@ import type { ReadAccessContext } from './deals.service.js';
 type LeadListFilters = Omit<
   LeadListQuery,
   'page' | 'limit' | 'sortBy' | 'sortDir' | 'cursor'
-> & { queue?: 'unassigned' | 'overdue' };
+> & { sla?: boolean; queue?: 'unassigned' | 'overdue' };
 
 interface ListPagination {
   page: number;
@@ -162,7 +162,47 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       let total = 0, score = 0, scored = 0;
       let page: Lead[] = [];
       const admin = jwt.roles?.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN');
-      if (!needle && sort !== 'lastName' && admin) {
+      const asOf = new Date();
+      const canReadOutcomes = checkPermission(jwt.permissions ?? [], PERMISSIONS.ACTIVITIES.READ);
+      const sla = { onTime: 0, late: 0, overdue: 0, pending: 0, unknown: 0, noDeadline: 0, closedUntouched: 0,
+        contacted: 0, responded: canReadOutcomes ? 0 : null };
+      async function outreach(rows: Lead[], summarize: boolean) {
+        const ids = rows.map(row => row.id);
+        const where = { ...firstTouch(tenantId), leadId: { in: ids } };
+        const touched = new Map<string, Date | null>();
+        const responses = new Map<string, Date | null>();
+        if (ids.length) {
+          const groups = await prisma.activity.groupBy({
+            by: ['leadId'], where, _min: { completedAt: true }, _count: { _all: true, completedAt: true },
+          });
+          for (const group of groups) {
+            // A missing timestamp prevents a reliable earliest date.
+            if (group.leadId) touched.set(group.leadId,
+              group._count.completedAt === group._count._all ? group._min.completedAt : null);
+          }
+          if (canReadOutcomes && touched.size) {
+            const replies = await prisma.activity.groupBy({
+              by: ['leadId'], where: { ...where, OR: [
+                { type: 'CALL', outcome: 'CONNECTED' },
+                { outcome: { in: ['REPLIED', 'CUSTOMER_RESPONDED'] } },
+              ] }, _min: { completedAt: true },
+            });
+            for (const reply of replies) if (reply.leadId) responses.set(reply.leadId, reply._min.completedAt);
+          }
+        }
+        if (summarize) for (const lead of rows) {
+          const at = touched.get(lead.id);
+          if (at !== undefined) sla.contacted++;
+          if (sla.responded !== null && responses.has(lead.id)) sla.responded++;
+          if (!lead.firstTouchDueAt) sla.noDeadline++;
+          else if (at === null) sla.unknown++;
+          else if (at) sla[at <= lead.firstTouchDueAt ? 'onTime' : 'late']++;
+          else if (lead.convertedAt || ['CONVERTED', 'UNQUALIFIED'].includes(lead.status)) sla.closedUntouched++;
+          else sla[lead.firstTouchDueAt < asOf ? 'overdue' : 'pending']++;
+        }
+        return { touched, responses };
+      }
+      if (!filters.sla && !needle && sort !== 'lastName' && admin) {
         const [summary, rows] = await Promise.all([
           prisma.lead.groupBy({ by: ['status'], where, _count: true, _sum: { score: true } }),
           prisma.lead.findMany({ where, orderBy, skip: offset, take: pagination.limit }),
@@ -185,13 +225,16 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
           });
           const visible = await filterReadableRecords(prisma, tenantId, jwt, 'lead', rows, subordinates);
           const masked = await maskFieldPermissions(prisma, tenantId, 'lead', visible, access.roles) as Lead[];
+          const matches: Lead[] = [];
           for (const lead of masked) {
             if (needle && !leadMatchesQuery(lead, needle)) continue;
+            if (filters.sla) matches.push(lead);
             if (sort === 'lastName' || (total >= offset && page.length < pagination.limit)) page.push(lead);
             total++;
             if (lead.status) counts[lead.status] = (counts[lead.status] ?? 0) + 1;
             if (typeof lead.score === 'number') { score += lead.score; scored++; }
           }
+          if (filters.sla) await outreach(matches, true);
           if (rows.length < 500) break;
           cursor = rows[rows.length - 1].id;
         }
@@ -201,23 +244,19 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
             .slice(offset, offset + pagination.limit);
         }
       }
-      const due = page.filter(row => row.firstTouchDueAt).map(row => row.id);
-      // A legacy completion without a timestamp proves activity, but cannot prove timeliness.
-      const touched = new Map(due.length ? (await prisma.activity.findMany({
-        where: { ...firstTouch(tenantId), leadId: { in: due } },
-        select: { leadId: true, completedAt: true }, distinct: ['leadId'],
-        orderBy: { completedAt: { sort: 'asc', nulls: 'first' } },
-      })).map(row => [row.leadId, row.completedAt] as const) : []);
+      const { touched, responses } = await outreach(page, false);
       return {
         ...toPaginatedResult(page.map(row => {
           const firstTouchAt = touched.get(row.id) ?? null;
           return {
             ...row, firstTouchComplete: touched.has(row.id), firstTouchAt,
+            responseRecorded: canReadOutcomes ? responses.has(row.id) : null,
+            firstResponseAt: responses.get(row.id) ?? null,
             firstTouchLate: firstTouchAt && row.firstTouchDueAt ? firstTouchAt > row.firstTouchDueAt : null,
           };
         }),
           total, pagination.page, pagination.limit),
-        summary: { counts, deadlineConfigured: !!firstTouchDueAt(new Date()), averageScore: scored ? Math.round(score / scored) : null },
+        summary: { counts, sla: filters.sla ? sla : undefined, deadlineConfigured: firstTouchMinutes() !== null, averageScore: scored ? Math.round(score / scored) : null },
       };
     },
 
@@ -302,7 +341,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       const manual = imported || data.assignmentMode === 'manual';
       const createdAt = new Date();
       const initial: Prisma.LeadUncheckedCreateInput = {
-          createdAt, firstTouchDueAt: firstTouchDueAt(createdAt),
+          createdAt, firstTouchDueAt: firstTouchDueAt(createdAt, tenantId),
           needsAssignment: !manual,
           assignmentReason: imported ? 'Imported owner' : manual ? 'Assigned explicitly' : 'No eligible route yet. Check location and team capacity.',
           tenantId,

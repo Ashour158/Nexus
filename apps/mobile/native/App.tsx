@@ -105,7 +105,7 @@ function Field({ session, onLogout }: { session: Session; onLogout: (email: stri
     const results = await cacheAssigned(scope, api, current);
     if (!current()) return;
     const summary = results.map((r, index) => r.status === 'fulfilled' ? r.value :
-      ['contacts', 'accounts', 'deals', 'visit check'][index] + ' unavailable').join(' · ');
+      ['contacts', 'accounts', 'deals', 'leads', 'visit check'][index] + ' unavailable').join(' · ');
     setOffline('Offline refresh at ' + new Date().toLocaleTimeString() + ' · ' + summary);
   }, [api, scope]);
   const sync = useCallback(async (manual = false) => {

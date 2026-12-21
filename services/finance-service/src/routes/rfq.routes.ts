@@ -1,3 +1,4 @@
+import { guardOrderRecord } from '../lib/order-access.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -172,6 +173,7 @@ export async function registerRFQRoutes(
       r.post('/rfqs/:id/convert', { preHandler: requirePermission(PERMISSIONS.QUOTES.CREATE) }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
         const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
+        await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.CREATE, 'rfq');
         const result = await commercial.convertRfq(engineContextFromJwt(request.id, jwt), id, transitionMeta(request));
         return reply.send({ success: true, data: result });
       });

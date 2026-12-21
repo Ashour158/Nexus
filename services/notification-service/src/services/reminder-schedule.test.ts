@@ -6,7 +6,7 @@ import type { NotificationPrisma } from '../prisma.js';
 import { createInAppChannel } from '../channels/in-app.channel.js';
 import { createPreferencesService } from './preferences.service.js';
 import { createRemindersService } from './reminders.service.js';
-import { acceptSchedule, scanTenant } from './reminder-schedule.js';
+import { acceptSchedule, scanTenant, callbackDelivery } from './reminder-schedule.js';
 
 const url = process.env.NEXUS_TEST_NOTIFICATION_APP_DATABASE_URL;
 if (url) {
@@ -68,11 +68,21 @@ it.skipIf(!url)('delivers once across concurrent scans, respects cancellations a
       const outage = { ...deps, policies: { ...deps.policies, dispatchReminder: async () => ({ delivered: [] }) } };
       await scanTenant(outage, tenantId, at);
       expect(await db.notification.count({ where: { tenantId } })).toBe(2);
+      expect((await callbackDelivery(db, tenantId, userId, at)).items).toContainEqual(
+        expect.objectContaining({ id: 'retry', status: 'pending' }));
       const recovered = new Date(at.getTime() + 2 * 60_000);
       await Promise.all([scanTenant(deps, tenantId, recovered), scanTenant(deps, tenantId, recovered)]);
       await scanTenant(deps, tenantId, new Date(at.getTime() + 15 * 60_000));
       expect(await db.notification.count({ where: { tenantId, entityId: 'retry' } })).toBe(1);
       expect(await db.notification.count({ where: { tenantId, entityId: 'expired' } })).toBe(0);
+      const evidence = await callbackDelivery(db, tenantId, userId, recovered);
+      expect(evidence.items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'retry', status: 'sent', sentAt: recovered }),
+        expect.objectContaining({ id: 'expired', status: 'missed', sentAt: null }),
+      ]));
+      expect((await callbackDelivery(db, tenantId, randomUUID(), recovered)).items).toHaveLength(0);
+      await acceptSchedule(db, tenantId, { ...pending, sourceId: 'expired', version: '3', dueAt: null });
+      expect((await callbackDelivery(db, tenantId, userId, recovered)).items.some(item => item.id === 'expired')).toBe(false);
     });
     await runInTenantScope({ tenantId: randomUUID() }, async () => {
       expect(await db.notification.count({ where: { tenantId } })).toBe(0);

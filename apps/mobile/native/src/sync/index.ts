@@ -54,12 +54,14 @@ export async function pinAssigned(scope: Scope, kind: BookKind, id: string, enab
 export async function cacheAssigned(scope: Scope, api: ApiClient, current: () => boolean) {
   // Independent refreshes preserve the last working book when one service is unavailable.
   const visits = await loadVisits(api, scope).catch(() => null);
-  const results = await Promise.allSettled((['contact', 'account', 'deal'] as const).map(async kind => {
+  const results = await Promise.allSettled((['contact', 'account', 'deal', 'lead'] as const).map(async kind => {
     const ids = (visits ?? []).flatMap(v => v.kind === kind && v.target ? [v.target] : []);
-    const rows = await loadAssigned(api, scope, kind, ids);
+    if (kind === 'lead' && !visits) throw Error('Missing lead visit list');
+    const rows = kind === 'lead' && !ids.length ? [] : await loadAssigned(api, scope, kind, ids);
+    const cached = kind === 'lead' ? rows.filter(row => ids.includes(row.id)) : rows;
     const store = await queue();
-    if (current()) await store.remember(scope, rows, kind);
-    return kind + 's ' + rows.length + (rows.length === 500 ? ' (limit reached)' : '');
+    if (current()) await store.remember(scope, cached, kind);
+    return kind + 's ' + cached.length + (cached.length === 500 ? ' (limit reached)' : '');
   }));
   // Only certify a manifest after every source has refreshed. An older
   // snapshot remains available offline, with its original age and expiry.

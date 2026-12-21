@@ -1781,14 +1781,16 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       });
     },
 
-    async listQuotes(ctx: EngineContext, query: QuoteListQuery) {
+    async listQuotes(ctx: EngineContext, query: QuoteListQuery, owners?: string[]) {
       const tenantId = actor(ctx).tenantId;
       return quotes.listQuotes(
         tenantId,
         {
           dealId: query.dealId,
           accountId: query.accountId,
+          contactId: query.contactId,
           ownerId: query.ownerId,
+          owners,
           status: query.status,
         },
         { page: query.page, limit: query.limit, sortDir: query.sortDir }
@@ -1905,14 +1907,16 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       return quotes.getQuoteById(actor(ctx).tenantId, id);
     },
 
-    async listArchivedQuotes(ctx: EngineContext, query: QuoteListQuery) {
+    async listArchivedQuotes(ctx: EngineContext, query: QuoteListQuery, owners?: string[]) {
       const tenantId = actor(ctx).tenantId;
       return quotes.listArchivedQuotes(
         tenantId,
         {
           dealId: query.dealId,
           accountId: query.accountId,
+          contactId: query.contactId,
           ownerId: query.ownerId,
+          owners,
           status: query.status,
         },
         { page: query.page, limit: query.limit, sortDir: query.sortDir }
@@ -2375,19 +2379,19 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       });
     },
 
-    async listDealQuotes(ctx: EngineContext, dealId: string, pagination: { page: number; limit: number; sortDir: 'asc' | 'desc' }) {
-      return quotes.listQuotes(actor(ctx).tenantId, { dealId }, pagination);
+    async listDealQuotes(ctx: EngineContext, dealId: string, pagination: { page: number; limit: number; sortDir: 'asc' | 'desc' }, owners?: string[]) {
+      return quotes.listQuotes(actor(ctx).tenantId, { dealId, owners }, pagination);
     },
 
     reasonOptions() {
       return discountRequests.reasonOptions();
     },
 
-    async listDiscountRequests(ctx: EngineContext, query: DiscountRequestListQuery) {
+    async listDiscountRequests(ctx: EngineContext, query: DiscountRequestListQuery, owners?: string[]) {
       const q = query;
       return discountRequests.listDiscountRequests(
         actor(ctx).tenantId,
-        { quoteId: q.quoteId, requestedById: q.requestedById, status: q.status },
+        { owners, quoteId: q.quoteId, requestedById: q.requestedById, status: q.status },
         { page: q.page, limit: q.limit, sortDir: q.sortDir }
       );
     },

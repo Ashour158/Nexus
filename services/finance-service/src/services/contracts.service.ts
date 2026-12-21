@@ -1,6 +1,6 @@
 import { checkBillingCurrency } from '../lib/settlement-engine.js';
 import type { PaginatedResult } from '@nexus/shared-types';
-import { BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
+import { NexusError, callInternalService, BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
 import type {
   ContractListQuery,
   CreateContractInput,
@@ -128,7 +128,7 @@ export function createContractsService(prisma: FinancePrisma) {
     async updateContract(
       tenantId: string,
       id: string,
-      data: UpdateContractInput
+      data: UpdateContractInput & { expectedVersion?: number }
     ): Promise<Contract> {
       const existing = await loadOrThrow(tenantId, id);
       checkBillingCurrency(data.currency ?? existing.currency);
@@ -143,7 +143,22 @@ export function createContractsService(prisma: FinancePrisma) {
         update.accountId = data.accountId;
         if (data.accountId !== existing.accountId) update.renewalDealId = null;
       }
-      if (data.ownerId !== undefined) update.ownerId = data.ownerId;
+      if (data.expectedVersion !== undefined && data.expectedVersion !== existing.version) {
+        throw new NexusError('CONFLICT', 'Contract changed. Refresh before handing off the renewal.', 409);
+      }
+      if (data.ownerId !== undefined && data.ownerId !== existing.ownerId) {
+        if (existing.status === 'ACTIVE') {
+          const eligible = await callInternalService<{ data: { id: string; eligible: boolean }[] }>({
+            service: 'auth-service', baseUrl: process.env.AUTH_SERVICE_URL ?? 'http://auth-service:3000',
+            method: 'POST', path: '/api/v1/internal/statement-names', tenantId,
+            body: { ids: [data.ownerId], renewalOwnersOnly: true },
+          });
+          if (!eligible.data.some(user => user.id === data.ownerId && user.eligible === true)) {
+            throw new BusinessRuleError('Choose an active workspace member with contract read access.');
+          }
+        }
+        update.ownerId = data.ownerId;
+      }
       if (data.name !== undefined) update.name = data.name;
       if (data.status !== undefined) update.status = data.status;
       if (data.startDate !== undefined) {
@@ -167,7 +182,16 @@ export function createContractsService(prisma: FinancePrisma) {
       if (data.customFields !== undefined) {
         update.customFields = data.customFields as Prisma.InputJsonValue;
       }
-      return prisma.contract.update({ where: { id }, data: update });
+      try {
+        return await prisma.contract.update({
+          where: { id, tenantId, deletedAt: null, version: existing.version }, data: update,
+        });
+      } catch (error) {
+        if ((error as { code?: string }).code === 'P2025') {
+          throw new NexusError('CONFLICT', 'Contract changed. Refresh before retrying.', 409);
+        }
+        throw error;
+      }
     },
 
     async signContract(

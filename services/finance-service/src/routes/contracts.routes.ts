@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
@@ -14,6 +15,8 @@ import {
 } from '@nexus/validation';
 import type { FinancePrisma } from '../prisma.js';
 import { createContractsService } from '../services/contracts.service.js';
+
+const IdVersion = z.number().int().positive();
 
 export async function registerContractsRoutes(
   app: FastifyInstance,
@@ -72,7 +75,9 @@ export async function registerContractsRoutes(
         { preHandler: requirePermission(PERMISSIONS.CONTRACTS.UPDATE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
-          const parsed = UpdateContractSchema.safeParse(request.body);
+          const parsed = UpdateContractSchema.extend({
+            expectedVersion: IdVersion.optional(),
+          }).safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }

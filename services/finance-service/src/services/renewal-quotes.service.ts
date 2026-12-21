@@ -102,13 +102,15 @@ export async function coTermSubscription(
 }
 
 export async function generateRenewal(
-  db: FinancePrisma, tenantId: string, actorId: string, id: string, now = new Date()
+  db: FinancePrisma, tenantId: string, actorId: string, id: string, now = new Date(), owners?: string[]
 ) {
   return db.$transaction(async tx => {
     const contract = await contractForUpdate(tx, tenantId, id);
+    if (owners && !owners.includes(contract.ownerId)) throw new NotFoundError('Contract', id);
     const end = contract.endDate;
     check(contract.status === 'ACTIVE' && end, 'An active contract and expiry date are required.');
     const existing = await tx.quote.findFirst({ where: { tenantId, renewalContractId: id, renewalFor: end } });
+    if (existing && owners && !owners.includes(existing.ownerId)) throw new NotFoundError('Contract', id);
     if (existing) return existing;
     const days = dayNumber(end) - dayNumber(now);
     check(days >= 0 && days <= contract.renewalNoticeDays, 'Outside the renewal notice window.');

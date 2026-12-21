@@ -54,7 +54,7 @@ const CallBody = z.object({
   dealId: z.string().cuid().optional(), accountId: z.string().cuid().optional(),
   direction: z.enum(['INBOUND', 'OUTBOUND']),
   durationSeconds: z.number().int().min(0).optional(),
-  outcome: z.string().max(200).default('CONNECTED'),
+  outcome: z.string().max(200).default('UNCONFIRMED'),
   recordingUrl: z.string().url().max(2000).optional(), notes: z.string().max(5000).optional(),
 });
 

@@ -183,7 +183,7 @@ export interface QuoteListFilters {
   dateTo?: string;
 }
 
-type QuoteListResponse = PaginatedResult<Quote>;
+type QuoteListResponse = PaginatedResult<Quote> & { hierarchyUnavailable?: boolean };
 
 export const quoteKeys = {
   all: ['quotes'] as const,

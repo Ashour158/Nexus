@@ -28,7 +28,7 @@ export default function NotificationsPage() {
   const [writeError, setWriteError] = useState<string | null>(null);
   const limit = 50;
 
-  const { state, message, rows, refetch, isFetching } = useNotificationsList(limit);
+  const { state, message, rows, callbacks, refetch, isFetching } = useNotificationsList(limit);
   const markRead = useMarkNotificationRead();
   const markAllRead = useMarkAllNotificationsRead();
 
@@ -84,6 +84,22 @@ export default function NotificationsPage() {
           )}
         </div>
       </div>
+
+      {callbacks && callbacks.items.length > 0 && <section aria-label="Callback alerts" className="mb-5 rounded-lg border border-outline-variant p-4">
+        <h2 className="font-semibold">Callback alerts · Past 7 days</h2>
+        <p className="text-sm text-on-surface-variant">Open tasks only. Alert delivery does not confirm a call.</p>
+        <ul className="my-2 divide-y divide-outline-variant">
+          {callbacks.items.map(item => <li key={item.id} className="flex flex-wrap justify-between gap-2 py-2 text-sm">
+            <span>{item.title} · {new Date(item.dueAt).toLocaleString()}</span>
+            <span className={item.status === 'missed' ? 'font-semibold text-error' : ''}>
+              {item.status === 'missed' ? 'Alert missed' : item.status === 'pending' ? 'Awaiting delivery'
+                : 'Alert sent ' + new Date(item.sentAt!).toLocaleTimeString()}
+            </span>
+          </li>)}
+        </ul>
+        {callbacks.more && <p className="text-sm">Showing 20 alerts with unsent alerts first.</p>}
+        <Link href="/tasks" className="text-primary underline">Review follow-up tasks</Link>
+      </section>}
 
       {writeError ? (
         <div role="alert" className="mb-4 rounded-lg border border-error/30 bg-error/5 p-3 text-sm text-error">

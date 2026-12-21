@@ -1,3 +1,4 @@
+import { guardOrderRecord, orderOwners } from '../lib/order-access.js';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import type { EngineContext } from '@nexus/domain-core';
@@ -73,7 +74,7 @@ export async function registerDiscountRequestRoutes(
             throw new ValidationError('Invalid query', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
-          const rows = await commercial.listDiscountRequests(engineContextFromJwt(request.id, jwt), parsed.data);
+          const rows = await commercial.listDiscountRequests(engineContextFromJwt(request.id, jwt), parsed.data, await orderOwners(jwt, PERMISSIONS.QUOTES.READ));
           return reply.send({ success: true, data: rows });
         }
       );
@@ -87,6 +88,7 @@ export async function registerDiscountRequestRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, parsed.data.quoteId, PERMISSIONS.QUOTES.UPDATE, 'quote');
           const created = await commercial.createDiscountRequest(engineContextFromJwt(request.id, jwt), parsed.data);
           return reply.code(201).send({ success: true, data: created });
         }

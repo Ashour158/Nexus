@@ -83,6 +83,7 @@ describe('order authorization', () => {
         ownerId: { in: ['seller', 'another'] },
       }) });
       vi.stubEnv('INTERNAL_SERVICE_TOKEN', '');
+      expect((await app.inject({ url: '/api/v1/orders' })).json().data).toMatchObject({ total: 1, hierarchyUnavailable: true });
       expect((await app.inject({ url: '/api/v1/orders/theirs' })).statusCode).toBe(404);
     } finally { await app.close(); }
   });

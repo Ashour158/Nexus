@@ -1,4 +1,4 @@
-import { guardOrderRecord, orderOwners, requireCancellationGrant } from '../lib/order-access.js';
+import { commercialScope, guardOrderRecord, orderOwners, requireCancellationGrant } from '../lib/order-access.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -129,7 +129,9 @@ export async function registerOrdersRoutes(
           const parsed = OrderListQuerySchema.safeParse(request.query);
           if (!parsed.success) throw new ValidationError('Invalid query', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
-          const result = await commercial.listOrders(engineContextFromJwt(request.id, jwt), parsed.data, await orderOwners(jwt, PERMISSIONS.QUOTES.READ));
+          const { owners, hierarchyUnavailable } = await commercialScope(jwt, PERMISSIONS.QUOTES.READ);
+          const result = await commercial.listOrders(engineContextFromJwt(request.id, jwt), parsed.data, owners);
+          if (hierarchyUnavailable) return reply.send({ success: true, data: { ...result, hierarchyUnavailable } });
           return reply.send({ success: true, data: result });
         }
       );
@@ -155,6 +157,7 @@ export async function registerOrdersRoutes(
           const jwt = request.user as JwtPayload;
           const owners = await orderOwners(jwt, PERMISSIONS.QUOTES.CREATE);
           if (owners && !owners.includes(parsed.data.ownerId)) throw new ForbiddenError();
+          if (parsed.data.quoteId !== undefined) await guardOrderRecord(prisma, jwt, parsed.data.quoteId, PERMISSIONS.QUOTES.CREATE, 'quote');
           const order = await commercial.createOrder(engineContextFromJwt(request.id, jwt), parsed.data);
           return reply.code(201).send({ success: true, data: order });
         }

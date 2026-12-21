@@ -1,5 +1,7 @@
 'use client';
 
+import { HierarchyWarning } from '@/components/finance/hierarchy-warning';
+
 import { useState, type JSX } from 'react';
 import Link from 'next/link';
 import { ChevronLeft, ChevronRight, PackageCheck } from 'lucide-react';
@@ -54,6 +56,7 @@ export default function OrdersPage(): JSX.Element {
       />
 
       {/* Filters */}
+      {ordersQuery.data?.hierarchyUnavailable && <HierarchyWarning retry={() => void ordersQuery.refetch()} />}
       <CRMToolbar>
         <CRMFilterPills
           value={statusFilter}

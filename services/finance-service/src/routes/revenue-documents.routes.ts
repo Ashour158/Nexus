@@ -1,3 +1,5 @@
+import type { JwtPayload } from '@nexus/shared-types';
+import { guardOrderRecord } from '../lib/order-access.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, NotFoundError, requirePermission } from '@nexus/service-utils';
@@ -185,6 +187,7 @@ export async function registerRevenueDocumentRoutes(
         const params = IdParamsSchema.safeParse(request.params);
         if (!params.success) throw new NotFoundError('Quote', 'invalid id');
 
+        await guardOrderRecord(prisma, request.user as JwtPayload, params.data.id, PERMISSIONS.QUOTES.READ, 'quote');
         const quote = await prisma.quote.findFirst({
           where: { id: params.data.id, tenantId: jwt.tenantId },
         });

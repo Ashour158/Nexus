@@ -51,6 +51,29 @@ type Deps = {
 };
 const after = new Set(['FOLLOWUP_OVERDUE','INVOICE_OVERDUE','APPROVAL_PENDING','LEAD_UNASSIGNED','DEAL_STAGNANT']);
 const minute = 60_000;
+const callbackWindow = 15 * minute;
+
+// This is delivery evidence, not a second alert channel. A declined or unavailable
+// channel never bypasses user preferences. A cancellation clears dueAt immediately.
+export async function callbackDelivery(db: NotificationPrisma, tenantId: string, userId: string, now: Date) {
+  const rows = await db.reminderSchedule.findMany({
+    where: { tenantId, userId, source: 'Activity', reminderKey: 'TASK_DUE',
+      dueAt: { gte: new Date(now.getTime() - 7 * 86400000), lte: now },
+      variables: { path: ['callback'], equals: true } },
+    select: { sourceId: true, dueAt: true, lastSentAt: true, variables: true },
+    orderBy: [{ lastSentAt: { sort: 'desc', nulls: 'first' } }, { dueAt: 'desc' }, { sourceId: 'asc' }],
+    take: 21,
+  });
+  return {
+    more: rows.length > 20,
+    items: rows.slice(0, 20).map(row => {
+      const title = (row.variables as Record<string, unknown>)['task.title'];
+      return { id: row.sourceId, title: typeof title === 'string' ? title : 'Callback',
+        dueAt: row.dueAt, sentAt: row.lastSentAt,
+        status: row.lastSentAt ? 'sent' : now.getTime() >= row.dueAt!.getTime() + callbackWindow ? 'missed' : 'pending' };
+    }),
+  };
+}
 
 export async function scanTenant(deps: Deps, tenantId: string, now: Date) {
   const { db, policies, prefs, dispatcher } = deps;
@@ -70,7 +93,7 @@ export async function scanTenant(deps: Deps, tenantId: string, now: Date) {
     // one polling/retry window, without sending a stale callback hours later.
     const callback = source === 'Activity' && reminderKey === 'TASK_DUE' &&
       (row.variables as Record<string, unknown> | null)?.callback === true;
-    if (!policy || !userId || !dueAt || (callback ? now.getTime() >= dueAt.getTime() + 15 * minute
+    if (!policy || !userId || !dueAt || (callback ? now.getTime() >= dueAt.getTime() + callbackWindow
       : !after.has(reminderKey) && dueAt <= now)) {
       await update(null);
       continue;

@@ -148,7 +148,7 @@ export async function registerLeadsRoutes(
         '/leads',
         { preHandler: requirePermission(PERMISSIONS.LEADS.READ) },
         async (request, reply) => {
-          const parsed = LeadListQuerySchema.extend({ queue: z.enum(['unassigned','overdue']).optional() }).safeParse(request.query);
+          const parsed = LeadListQuerySchema.extend({ sla: z.enum(['true','false']).optional(), queue: z.enum(['unassigned','overdue']).optional() }).safeParse(request.query);
           if (!parsed.success) {
             throw new ValidationError('Invalid query', parsed.error.flatten());
           }
@@ -162,7 +162,7 @@ export async function registerLeadsRoutes(
               status: q.status,
               source: q.source,
               rating: q.rating,
-              search: q.search, queue: q.queue,
+              search: q.search, queue: q.queue, sla: q.sla === 'true',
             },
             { page: q.page, limit: q.limit, sortBy: q.sortBy, sortDir: q.sortDir },
             access, jwt, await resolveSubordinateIds(jwt, request.headers.authorization)

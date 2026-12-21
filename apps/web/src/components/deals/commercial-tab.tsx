@@ -1,5 +1,6 @@
 'use client';
 
+import { HierarchyWarning } from '@/components/finance/hierarchy-warning';
 import Link from 'next/link';
 import { isAxiosError } from 'axios';
 import { useDealFinance } from '@/hooks/use-deal-finance';
@@ -24,9 +25,11 @@ export function CommercialTab({ kind, dealId }: { kind: 'quotes' | 'orders'; dea
   }
   if (!query.data) return <Skeleton className="h-32" />;
   const rows = query.data.data;
+  if (!rows.length && query.data.hierarchyUnavailable) return <HierarchyWarning retry={() => void query.refetch()} />;
   if (rows.length === 0) return <EmptyState icon="table" title={`No ${title.toLowerCase()}`} description={`${title} linked to this deal will appear here.`} />;
   return (
     <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface">
+      {query.data.hierarchyUnavailable && <HierarchyWarning retry={() => void query.refetch()} />}
       <div className="border-b border-outline-variant p-4">
         <h3 className="text-sm font-semibold text-on-surface">{title} ({rows.length})</h3>
       </div>

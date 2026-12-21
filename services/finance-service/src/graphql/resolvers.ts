@@ -1,3 +1,5 @@
+import { commercialScope } from '../lib/order-access.js';
+import { checkPermission, ForbiddenError, PERMISSIONS } from '@nexus/service-utils';
 import { checkBillingCurrency } from '../lib/settlement-engine.js';
 import { visibleQuoteData } from '../services/quote-visibility.js';
 import { GraphQLScalarType, Kind } from 'graphql';
@@ -37,6 +39,13 @@ function mapRecord(record: any): any {
     }
   }
   return mapped;
+}
+
+async function readableQuotes(ctx: GraphQLContext) {
+  const permissions = ctx.quoteViewer?.permissions ?? [];
+  if (!ctx.tenantId || !ctx.userId || !checkPermission(permissions, PERMISSIONS.QUOTES.READ)) throw new ForbiddenError();
+  const { owners } = await commercialScope({ tenantId: ctx.tenantId, sub: ctx.userId, permissions }, PERMISSIONS.QUOTES.READ);
+  return { tenantId: ctx.tenantId, ...(owners && { ownerId: { in: owners } }) };
 }
 
 function cpqMutationDisabled(): never {
@@ -99,13 +108,12 @@ export const resolvers = {
       return record ? mapRecord(record) : null;
     },
     async quotes(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { tenantId: ctx.tenantId } : {};
+      const where = await readableQuotes(ctx);
       const records = await ctx.prisma.quote.findMany({ where, take: Math.min(limit, 100), skip: offset });
       return visibleQuoteData(ctx.quoteViewer ?? { permissions: [], roles: [] }, records.map(mapRecord));
     },
     async quote(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where: any = { id };
-      if (ctx.tenantId) where.tenantId = ctx.tenantId;
+      const where = { id, ...await readableQuotes(ctx) };
       const record = await ctx.prisma.quote.findFirst({ where });
       return record ? visibleQuoteData(ctx.quoteViewer ?? { permissions: [], roles: [] }, mapRecord(record)) : null;
     },
@@ -389,8 +397,7 @@ export const resolvers = {
   },
   Quote: {
     async __resolveReference(reference: { id: string }, ctx: GraphQLContext) {
-      const where: any = { id: reference.id };
-      if (ctx.tenantId) where.tenantId = ctx.tenantId;
+      const where = { id: reference.id, ...await readableQuotes(ctx) };
       const record = await ctx.prisma.quote.findFirst({ where });
       return record ? visibleQuoteData(ctx.quoteViewer ?? { permissions: [], roles: [] }, mapRecord(record)) : null;
     },

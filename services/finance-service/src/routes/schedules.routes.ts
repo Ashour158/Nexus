@@ -1,4 +1,4 @@
-import { guardOrderRecord } from '../lib/order-access.js';
+import { guardOrderRecord, orderOwners } from '../lib/order-access.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
@@ -24,12 +24,12 @@ export async function registerScheduleRoutes(app: FastifyInstance, db: FinancePr
   await app.register(async r => {
     const get = (source: 'quote' | 'order') => async (req: FastifyRequest) => {
       const { tenantId, id } = caller(req);
-      if (source === 'order') await guardOrderRecord(db, req.user as JwtPayload, id, PERMISSIONS.QUOTES.READ);
+      await guardOrderRecord(db, req.user as JwtPayload, id, PERMISSIONS.QUOTES.READ, source);
       return { success: true, data: await readSchedule(db, tenantId, source, id) };
     };
     const create = (source: 'quote' | 'order') => async (req: FastifyRequest) => {
       const { tenantId, id, actorId } = caller(req);
-      if (source === 'order') await guardOrderRecord(db, req.user as JwtPayload, id, PERMISSIONS.QUOTES.UPDATE);
+      await guardOrderRecord(db, req.user as JwtPayload, id, PERMISSIONS.QUOTES.UPDATE, source);
       return { success: true, data: await createSchedule(db, tenantId, actorId, source, id, parse(scheduleBody, req.body)) };
     };
     const read = { preHandler: requirePermission(PERMISSIONS.QUOTES.READ) };
@@ -57,7 +57,8 @@ export async function registerScheduleRoutes(app: FastifyInstance, db: FinancePr
       preHandler: [requirePermission(PERMISSIONS.CONTRACTS.UPDATE), requirePermission(PERMISSIONS.QUOTES.CREATE)],
     }, async req => {
       const { tenantId, id, actorId } = caller(req);
-      return { success: true, data: await generateRenewal(db, tenantId, actorId, id) };
+      return { success: true, data: await generateRenewal(db, tenantId, actorId, id, new Date(),
+        await orderOwners(req.user as JwtPayload, PERMISSIONS.QUOTES.CREATE)) };
     });
   }, { prefix: '/api/v1' });
 }

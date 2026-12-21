@@ -171,6 +171,10 @@ export function crmSender(
     if (!isRecord(entity) || entity.id !== item.entityId || (entity.tenantId && entity.tenantId !== scope.tenantId)) {
       throw new SyncError('Could not verify the destination record.', 'failed');
     }
+    if (item.entity === 'lead' && item.baseUpdatedAt && (entity.ownerId !== scope.userId ||
+        entity.status === 'CONVERTED' || entity.status === 'UNQUALIFIED')) {
+      throw new SyncError('Lead reassigned or closed. Review capture before syncing.', 'conflict');
+    }
     if (entity.deletedAt) throw new SyncError('The record is no longer available.', 'conflict');
     const version = typeof entity.updatedAt === 'string' ? entity.updatedAt : undefined;
     if (item.kind === 'deal-edit') {

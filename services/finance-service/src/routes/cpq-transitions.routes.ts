@@ -1,4 +1,4 @@
-import { guardOrderRecord } from '../lib/order-access.js';
+import { guardOrderRecord, guardQuoteChild } from '../lib/order-access.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { EngineContext } from '@nexus/domain-core';
@@ -6,6 +6,7 @@ import type { NexusProducer } from '@nexus/kafka';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
   BusinessRuleError,
+  checkPermission, ForbiddenError,
   NexusError,
   PERMISSIONS,
   requirePermission,
@@ -163,8 +164,18 @@ export async function registerCpqTransitionRoutes(
         const ctx = engineContextFromJwt(request.id, correlationId, jwt);
 
         try {
-          if (command.entity === 'quote' && command.action === 'CONVERT_TO_ORDER') {
-            await guardOrderRecord(prisma, jwt, command.entityId, PERMISSIONS.QUOTES.UPDATE, 'quote');
+          if (command.entity === 'quote') {
+            const permissions: string[] = [PERMISSIONS.QUOTES.UPDATE];
+            if (['SEND_TO_CUSTOMER', 'REQUEST_SIGNATURE'].includes(command.action)) {
+              if (!checkPermission(jwt.permissions ?? [], PERMISSIONS.QUOTES.SEND)) throw new ForbiddenError();
+              permissions.push(PERMISSIONS.QUOTES.SEND);
+            }
+            await guardOrderRecord(prisma, jwt, command.entityId, permissions, 'quote');
+          } else if (command.entity === 'rfq' && command.action === 'CONVERT_TO_QUOTE') {
+            if (!checkPermission(jwt.permissions ?? [], PERMISSIONS.QUOTES.CREATE)) throw new ForbiddenError();
+            await guardOrderRecord(prisma, jwt, command.entityId, PERMISSIONS.QUOTES.CREATE, 'rfq');
+          } else if (command.entity === 'drq') {
+            await guardQuoteChild(prisma, jwt, command.entityId, PERMISSIONS.QUOTES.UPDATE, 'discount');
           }
           const previousStatus = await currentStatus(prisma, jwt.tenantId, command.entity, command.entityId);
           const transitionMeta = {
@@ -421,26 +432,9 @@ export async function registerCpqTransitionRoutes(
           if (command.entity === 'quote' && command.action === 'MARK_SIGNED') {
             const envelopeId = String(command.payload.envelopeId ?? '');
             if (!envelopeId) throw new BusinessRuleError('MARK_SIGNED requires envelopeId');
-            const envelope = await commercial.updateQuoteSignature(ctx, envelopeId, { status: 'SIGNED' }, transitionMeta);
-            return reply.send({
-              success: true,
-              data: {
-                entity: command.entity,
-                entityId: command.entityId,
-                action: command.action,
-                previousStatus,
-                nextStatus: 'ACCEPTED',
-                allowedNextActions: allowedNextActions(command.entity, 'ACCEPTED'),
-                correlationId,
-                idempotencyKey: command.idempotencyKey,
-                transitionLedgerId: transitionLedgerIdOf(envelope),
-                entitySnapshot: {
-                  quoteId: command.entityId,
-                  envelopeId: envelope.id,
-                  status: envelope.status,
-                },
-              },
-            });
+            // Only the buyer portal may sign. Never inspect an arbitrary envelope
+            // ID supplied by a seller, even when the selected quote is theirs.
+            throw new BusinessRuleError('Buyer portal approval is required to record a signature.');
           }
 
           if (command.entity === 'drq' && command.action === 'SUBMIT_FOR_APPROVAL') {

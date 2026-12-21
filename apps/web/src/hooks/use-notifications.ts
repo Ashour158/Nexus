@@ -21,6 +21,8 @@ export interface NotificationItem {
 }
 
 interface PaginatedNotifications {
+  callbacks?: { more: boolean; items: { id: string; title: string; dueAt: string; sentAt: string | null;
+    status: 'sent' | 'missed' | 'pending' }[] };
   data: NotificationItem[];
   total: number;
   page: number;
@@ -34,13 +36,14 @@ export const notificationKeys = {
   unread: () => [...notificationKeys.all, 'unread'] as const,
 };
 
-export function useNotifications(limit = 5) {
+export function useNotifications(limit = 5, callbacks = false) {
   return useQuery<PaginatedNotifications>({
-    queryKey: [...notificationKeys.list(), limit],
+    queryKey: [...notificationKeys.list(), limit, callbacks],
     queryFn: () =>
       apiClients.notification.get<PaginatedNotifications>('/notifications', {
-        params: { page: 1, limit },
+        params: { page: 1, limit, ...(callbacks && { callbacks: 'true' }) },
       }),
+    refetchInterval: callbacks ? 60_000 : false,
     staleTime: 15_000,
   });
 }
@@ -54,7 +57,7 @@ export function useNotifications(limit = 5) {
  * notifications yet". They are three different facts and this reports which one.
  */
 export function useNotificationsList(limit = 50) {
-  const query = useNotifications(limit);
+  const query = useNotifications(limit, true);
   const status = (query.error as AxiosError | null)?.response?.status;
   const rows = query.data?.data ?? [];
 
@@ -74,7 +77,7 @@ export function useNotificationsList(limit = 50) {
     state = rows.length === 0 ? 'empty' : 'ready';
   }
 
-  return { state, message, rows, refetch: query.refetch, isFetching: query.isFetching };
+  return { state, message, rows, callbacks: query.isError ? undefined : query.data?.callbacks, refetch: query.refetch, isFetching: query.isFetching };
 }
 
 export function useUnreadNotificationsCount() {

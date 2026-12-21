@@ -103,8 +103,8 @@ export async function registerMoneyTimelineRoutes(
             const { id } = IdParam.parse(request.params);
             const q = TimelineQuery.parse(request.query);
             const auth = authOf(request);
-            if (cfg.entityType === 'ORDER') await guardOrderRecord(prisma, request.user as JwtPayload, id,
-              request.method === 'GET' ? cfg.readPermission : cfg.writePermission);
+            if (cfg.entityType === 'ORDER' || cfg.entityType === 'QUOTE') await guardOrderRecord(prisma, request.user as JwtPayload, id,
+              request.method === 'GET' ? cfg.readPermission : cfg.writePermission, cfg.entityType === 'ORDER' ? 'order' : 'quote');
             if (!(await cfg.exists(prisma, auth.tenantId, id))) {
               throw new NotFoundError(cfg.entityType, id);
             }
@@ -121,8 +121,8 @@ export async function registerMoneyTimelineRoutes(
             const { id } = IdParam.parse(request.params);
             const q = TimelineQuery.parse(request.query);
             const auth = authOf(request);
-            if (cfg.entityType === 'ORDER') await guardOrderRecord(prisma, request.user as JwtPayload, id,
-              request.method === 'GET' ? cfg.readPermission : cfg.writePermission);
+            if (cfg.entityType === 'ORDER' || cfg.entityType === 'QUOTE') await guardOrderRecord(prisma, request.user as JwtPayload, id,
+              request.method === 'GET' ? cfg.readPermission : cfg.writePermission, cfg.entityType === 'ORDER' ? 'order' : 'quote');
             if (!(await cfg.exists(prisma, auth.tenantId, id))) {
               throw new NotFoundError(cfg.entityType, id);
             }
@@ -139,8 +139,8 @@ export async function registerMoneyTimelineRoutes(
             const { id } = IdParam.parse(request.params);
             const body = NoteBody.parse(request.body);
             const auth = authOf(request);
-            if (cfg.entityType === 'ORDER') await guardOrderRecord(prisma, request.user as JwtPayload, id,
-              request.method === 'GET' ? cfg.readPermission : cfg.writePermission);
+            if (cfg.entityType === 'ORDER' || cfg.entityType === 'QUOTE') await guardOrderRecord(prisma, request.user as JwtPayload, id,
+              request.method === 'GET' ? cfg.readPermission : cfg.writePermission, cfg.entityType === 'ORDER' ? 'order' : 'quote');
             if (!(await cfg.exists(prisma, auth.tenantId, id))) {
               throw new NotFoundError(cfg.entityType, id);
             }
@@ -157,8 +157,8 @@ export async function registerMoneyTimelineRoutes(
             const { id } = IdParam.parse(request.params);
             const body = ActivityBody.parse(request.body);
             const auth = authOf(request);
-            if (cfg.entityType === 'ORDER') await guardOrderRecord(prisma, request.user as JwtPayload, id,
-              request.method === 'GET' ? cfg.readPermission : cfg.writePermission);
+            if (cfg.entityType === 'ORDER' || cfg.entityType === 'QUOTE') await guardOrderRecord(prisma, request.user as JwtPayload, id,
+              request.method === 'GET' ? cfg.readPermission : cfg.writePermission, cfg.entityType === 'ORDER' ? 'order' : 'quote');
             if (!(await cfg.exists(prisma, auth.tenantId, id))) {
               throw new NotFoundError(cfg.entityType, id);
             }

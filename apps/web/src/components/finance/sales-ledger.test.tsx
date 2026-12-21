@@ -37,6 +37,15 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Finance on a deal', () => {
+  it.each(['quotes', 'orders'] as const)('warns about incomplete %s and retries the hierarchy', async kind => {
+    const page = { data: [], total: 0, page: 1, totalPages: 0 };
+    client.finance.get.mockResolvedValueOnce({ ...page, hierarchyUnavailable: true }).mockResolvedValueOnce(page);
+    mount(<CommercialTab dealId="d" kind={kind} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Team totals are incomplete');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry team lookup' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(client.finance.get).toHaveBeenCalledTimes(2);
+  });
   it.each(['orders', 'quotes'] as const)('reads every page and links the last %s record without rounding', async kind => {
     client.finance.get.mockImplementation(async (path, { params }) => {
       expect(path).toBe('/' + kind);

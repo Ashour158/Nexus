@@ -54,6 +54,18 @@ function listReturns(status: number, items: unknown[] = []) {
 }
 
 describe('notifications screen', () => {
+  it('shows missed callback alerts even when the inbox is empty', async () => {
+    server.use(http.get('*/notifications', ({ request }) => {
+      expect(new URL(request.url).searchParams.get('callbacks')).toBe('true');
+      return HttpResponse.json({ success: true, data: { data: [], callbacks: { more: false, items: [
+        { id: 't', title: 'Follow up with Hana', dueAt: new Date().toISOString(), sentAt: null, status: 'missed' },
+      ] } } });
+    }));
+    renderPage();
+    expect(await screen.findByText('Alert missed')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Review follow-up tasks' })).toHaveAttribute('href', '/tasks');
+  });
+
   it('says the service is unreachable instead of showing an empty inbox', async () => {
     listReturns(500);
     renderPage();

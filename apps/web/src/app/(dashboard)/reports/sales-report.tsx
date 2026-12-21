@@ -21,7 +21,7 @@ type Report = {
   attainmentBasis?: { reason:string | null; excludedFx:number; coverage:string };
   population: { owners: number; eligible: number; excluded: number };
   bands: { onTrack: number; atRisk: number; behind: number }; attainment: number | null;
-  pace: { start: string; end: string; elapsed: number; total: number; expected: number };
+  pace: { timeZone?: string; workingDays?: number[]; start: string; end: string; elapsed: number; total: number; expected: number };
   coaching: { repId: string; rep: string; deviation: string }[]; pipelineRisk: { repId: string; rep: string; detail: string }[];
 };
 
@@ -82,7 +82,7 @@ function ManagerReport({ report, repId }: { report: Report; repId?: string }) {
       <p>Targets read {date(report.readAt)} · {population.owners} owners · {population.eligible} with comparable targets · {population.excluded} outside attainment bands</p>
       {report.degradedReasons.length > 0 && <p role="alert" className="text-warning">{report.degradedReasons.join(' · ')}</p>}
     </section>
-    <p className="text-sm">Pace · {report.pace.elapsed} of {report.pace.total} weekdays elapsed (Mon–Fri UTC) · {report.pace.expected}% expected</p>
+    <p className="text-sm">Pace · {report.pace.elapsed} of {report.pace.total} working days elapsed ({(report.pace.workingDays ?? [1,2,3,4,5]).map(d => ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d]).join(', ')} · {report.pace.timeZone ?? 'UTC'}) · {report.pace.expected}% expected</p>
     {repId ? !row ? <p role="alert">Seller unavailable for this period or outside your reporting scope.</p> : <>
       <section className="space-y-3">
         <h2 className="font-semibold">{row.rep} · {row.repId}</h2>

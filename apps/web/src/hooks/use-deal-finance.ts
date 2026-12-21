@@ -11,15 +11,23 @@ export function useDealFinance<T extends { id: string; dealId: string }>(kind: '
     queryKey: [kind, 'deal', dealId, tenant, actor],
     enabled: !!dealId,
     retry: false,
-    queryFn: ({ signal }) => collectPages<T>(async page => {
-      const result = await apiClients.finance.get<PaginatedResult<T>>('/' + kind, {
-        params: { dealId, page, limit: 50 }, signal,
-      });
-      if (result.page !== page || !Number.isSafeInteger(result.total) || result.total < 0 ||
-          !Array.isArray(result.data) || result.data.some(row => !row.id || row.dealId !== dealId)) {
-        throw new Error('Invalid deal ledger. Refresh to try again.');
-      }
-      return result;
-    }, signal),
+    queryFn: async ({ signal }) => {
+      let hierarchyUnavailable = false;
+      const ledger = await collectPages<T>(async page => {
+        const result = await apiClients.finance.get<PaginatedResult<T> & { hierarchyUnavailable?: boolean }>('/' + kind, {
+          params: { dealId, page, limit: 50 }, signal,
+        });
+        if (result.page !== page || !Number.isSafeInteger(result.total) || result.total < 0 ||
+            !Array.isArray(result.data) || result.data.some(row => !row.id || row.dealId !== dealId)) {
+          throw new Error('Invalid deal ledger. Refresh to try again.');
+        }
+        if (page > 1 && hierarchyUnavailable !== Boolean(result.hierarchyUnavailable)) {
+          throw new Error('Team coverage changed during loading. Retry the ledger.');
+        }
+        hierarchyUnavailable = Boolean(result.hierarchyUnavailable);
+        return result;
+      }, signal);
+      return { ...ledger, hierarchyUnavailable };
+    },
   });
 }

@@ -3,6 +3,17 @@ import type { ApiClient } from '../api';
 import { loadVisits } from './visits';
 import { loadAssigned } from './assigned';
 
+it('caches only the assigned active lead for a lead-only meeting', async () => {
+  const scope = { tenantId: 'a', userId: 'rep' };
+  const visit = { id: 'm', subject: 'Intro', type: 'MEETING', ownerId: 'rep', status: 'PLANNED',
+    leadId: 'l1', startDate: new Date(60_000).toISOString() };
+  const row = { id: 'l1', firstName: 'Amina', ownerId: 'rep' };
+  const api = { get: async (path: string) => ({ success: true, data: { data: path.includes('activities') ? [visit]
+    : [row, { ...row, id: 'l2', status: 'CONVERTED' }, { ...row, ownerId: 'peer' }] } }) } as unknown as ApiClient;
+  expect(await loadVisits(api, scope, 0)).toMatchObject([{ kind: 'lead', target: 'l1' }]);
+  expect(await loadAssigned(api, scope, 'lead', ['l1'])).toMatchObject([{ id: 'l1', name: 'Amina' }]);
+});
+
 it('brings the next visit into the offline set even when it falls on page six', async () => {
   const scope = { tenantId: 'a', userId: 'rep' };
   const records = Array.from({ length: 501 }, (_, i) => ({ id: String(i), ownerId: 'rep', firstName: 'Customer' }));

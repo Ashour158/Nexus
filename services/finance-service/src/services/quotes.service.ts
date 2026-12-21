@@ -30,7 +30,7 @@ import { toPaginatedResult } from '@nexus/shared-types';
 type QuoteListFilters = Omit<
   QuoteListQuery,
   'page' | 'limit' | 'sortBy' | 'sortDir' | 'cursor'
-> & { contactId?: string };
+> & { contactId?: string; owners?: string[] };
 
 type ContactLinkedCreateQuoteInput = Omit<CreateQuoteInput, 'priceBookId'> & {
   contactId?: string;
@@ -150,6 +150,7 @@ function buildWhere(
   if (f.accountId) where.accountId = f.accountId;
   if (f.contactId) where.contactId = f.contactId;
   if (f.ownerId) where.ownerId = f.ownerId;
+  if (f.owners) where.AND = { ownerId: { in: f.owners } };
   if (f.status) where.status = f.status;
   return where;
 }
@@ -861,6 +862,7 @@ export function createQuotesService(
       if (filters.accountId) where.accountId = filters.accountId;
       if (filters.contactId) where.contactId = filters.contactId;
       if (filters.ownerId) where.ownerId = filters.ownerId;
+      if (filters.owners) where.AND = { ownerId: { in: filters.owners } };
       if (filters.status) where.status = filters.status;
       const { page, limit, sortDir } = pagination;
       const [total, rows] = await Promise.all([

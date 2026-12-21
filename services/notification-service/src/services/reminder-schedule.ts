@@ -79,9 +79,12 @@ export async function scanTenant(deps: Deps, tenantId: string, now: Date) {
     const repeat = callback ? 0 : (policy.repeatMinutes ?? 0) * minute;
     if (lastSentAt && !repeat) { await update(null); continue; }
     const planned = lastSentAt ? lastSentAt.getTime() + repeat : first;
+    // Check callbacks every two minutes so a recovered channel or re-enabled
+    // policy can deliver before the 15-minute grace period expires.
+    const retryDelay = (callback ? 2 : 15) * minute;
     if (planned > now.getTime() || !policy.enabled) {
       // Re-evaluate changed policies even for deadlines several months away.
-      await update(new Date(now.getTime() + Math.min(15 * minute, policy.enabled ? planned - now.getTime() : 15 * minute)));
+      await update(new Date(now.getTime() + (planned > now.getTime() ? Math.min(15 * minute, planned - now.getTime()) : retryDelay)));
       continue;
     }
     const claim = new Date(now.getTime() + 5 * minute);
@@ -100,7 +103,7 @@ export async function scanTenant(deps: Deps, tenantId: string, now: Date) {
     await db.reminderSchedule.updateMany({
       where: { ...where, nextCheck: claim },
       data: {
-        nextCheck: sent ? (repeat ? new Date(now.getTime() + repeat) : null) : new Date(now.getTime() + 15 * minute),
+        nextCheck: sent ? (repeat ? new Date(now.getTime() + repeat) : null) : new Date(now.getTime() + retryDelay),
         ...(sent && { lastSentAt: now }),
       },
     });

@@ -1,3 +1,4 @@
+import { guardOrderRecord } from '../lib/order-access.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { EngineContext } from '@nexus/domain-core';
@@ -162,6 +163,9 @@ export async function registerCpqTransitionRoutes(
         const ctx = engineContextFromJwt(request.id, correlationId, jwt);
 
         try {
+          if (command.entity === 'quote' && command.action === 'CONVERT_TO_ORDER') {
+            await guardOrderRecord(prisma, jwt, command.entityId, PERMISSIONS.QUOTES.UPDATE, 'quote');
+          }
           const previousStatus = await currentStatus(prisma, jwt.tenantId, command.entity, command.entityId);
           const transitionMeta = {
             idempotencyKey: command.idempotencyKey,

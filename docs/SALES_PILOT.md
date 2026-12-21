@@ -31,6 +31,15 @@ Use synthetic workspaces and a test payroll reference. Keep outbound delivery di
 | 13 | Coach one of two same-name sellers | The task is tied to the correct seller and visible to the manager. A peer cannot read the private assessment. |
 | 14 | Plan a meeting against record 501 | Refresh Visits before departure. Verify its linked record is cached, go offline, capture a note, change ownership on the server and reconnect twice. Inspect conflicts and ensure the note is never lost or duplicated. |
 
+## Pilot access and recovery checks
+
+Use synthetic records for the first rehearsal. Assign a renewals owner with `contracts:read` and a reporting owner. Check the seller roster against the organization chart before comparing coverage. Document any difference between regional working days and the Monday–Friday pace calculation.
+
+- Give two sellers different orders in the same workspace. Check lists, direct links, order edits, payment schedules, deliveries and invoice creation. Each seller should see only their own orders. A manager with team scope should see only their team, falling back to their own orders when the reporting hierarchy is unavailable.
+- Confirm a seller with `quotes:update` alone cannot cancel an order or its remaining quantities. A desk reviewer needs both `quotes:update` and `quotes:approve` within their scope. Confirm that the cancellation reason is saved.
+- Simulate an unavailable callback channel at the scheduled time. Restore it within the 15-minute window and check for one alert. Cancel a second callback during the outage and keep a third unavailable through expiry. Neither should alert after recovery.
+- Rehearse a rescheduled field visit and a lead-only meeting. Verify details online before departure when a mobile record is missing. Record offline gaps separately from successful follow-ups.
+
 ## Pilot exit
 
 Run the visit scenario on a physical handset. The device uses a 24-hour snapshot of planned meetings and a bounded cache of 500 records per kind. Treat missing details or an incomplete refresh as a reason to check the meeting online before departure.

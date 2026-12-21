@@ -1,3 +1,4 @@
+import { guardOrderRecord } from '../lib/order-access.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
@@ -23,10 +24,12 @@ export async function registerScheduleRoutes(app: FastifyInstance, db: FinancePr
   await app.register(async r => {
     const get = (source: 'quote' | 'order') => async (req: FastifyRequest) => {
       const { tenantId, id } = caller(req);
+      if (source === 'order') await guardOrderRecord(db, req.user as JwtPayload, id, PERMISSIONS.QUOTES.READ);
       return { success: true, data: await readSchedule(db, tenantId, source, id) };
     };
     const create = (source: 'quote' | 'order') => async (req: FastifyRequest) => {
       const { tenantId, id, actorId } = caller(req);
+      if (source === 'order') await guardOrderRecord(db, req.user as JwtPayload, id, PERMISSIONS.QUOTES.UPDATE);
       return { success: true, data: await createSchedule(db, tenantId, actorId, source, id, parse(scheduleBody, req.body)) };
     };
     const read = { preHandler: requirePermission(PERMISSIONS.QUOTES.READ) };
@@ -37,6 +40,7 @@ export async function registerScheduleRoutes(app: FastifyInstance, db: FinancePr
     r.post('/orders/:id/payment-schedule', write, create('order'));
     r.post('/orders/:id/payment-schedule/run', { preHandler: requirePermission(PERMISSIONS.INVOICES.CREATE) }, async req => {
       const { tenantId, id, actorId } = caller(req);
+      await guardOrderRecord(db, req.user as JwtPayload, id, PERMISSIONS.INVOICES.CREATE);
       return { success: true, data: await runDueMilestones(db, tenantId, id, actorId) };
     });
 

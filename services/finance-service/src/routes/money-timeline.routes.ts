@@ -1,3 +1,4 @@
+import { guardOrderRecord } from '../lib/order-access.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -102,6 +103,8 @@ export async function registerMoneyTimelineRoutes(
             const { id } = IdParam.parse(request.params);
             const q = TimelineQuery.parse(request.query);
             const auth = authOf(request);
+            if (cfg.entityType === 'ORDER') await guardOrderRecord(prisma, request.user as JwtPayload, id,
+              request.method === 'GET' ? cfg.readPermission : cfg.writePermission);
             if (!(await cfg.exists(prisma, auth.tenantId, id))) {
               throw new NotFoundError(cfg.entityType, id);
             }
@@ -118,6 +121,8 @@ export async function registerMoneyTimelineRoutes(
             const { id } = IdParam.parse(request.params);
             const q = TimelineQuery.parse(request.query);
             const auth = authOf(request);
+            if (cfg.entityType === 'ORDER') await guardOrderRecord(prisma, request.user as JwtPayload, id,
+              request.method === 'GET' ? cfg.readPermission : cfg.writePermission);
             if (!(await cfg.exists(prisma, auth.tenantId, id))) {
               throw new NotFoundError(cfg.entityType, id);
             }
@@ -134,6 +139,8 @@ export async function registerMoneyTimelineRoutes(
             const { id } = IdParam.parse(request.params);
             const body = NoteBody.parse(request.body);
             const auth = authOf(request);
+            if (cfg.entityType === 'ORDER') await guardOrderRecord(prisma, request.user as JwtPayload, id,
+              request.method === 'GET' ? cfg.readPermission : cfg.writePermission);
             if (!(await cfg.exists(prisma, auth.tenantId, id))) {
               throw new NotFoundError(cfg.entityType, id);
             }
@@ -150,6 +157,8 @@ export async function registerMoneyTimelineRoutes(
             const { id } = IdParam.parse(request.params);
             const body = ActivityBody.parse(request.body);
             const auth = authOf(request);
+            if (cfg.entityType === 'ORDER') await guardOrderRecord(prisma, request.user as JwtPayload, id,
+              request.method === 'GET' ? cfg.readPermission : cfg.writePermission);
             if (!(await cfg.exists(prisma, auth.tenantId, id))) {
               throw new NotFoundError(cfg.entityType, id);
             }

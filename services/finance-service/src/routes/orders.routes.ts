@@ -1,8 +1,9 @@
+import { guardOrderRecord, orderOwners, requireCancellationGrant } from '../lib/order-access.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import type { EngineContext } from '@nexus/domain-core';
-import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { PERMISSIONS, requirePermission, ForbiddenError, ValidationError } from '@nexus/service-utils';
 import type { NexusProducer } from '@nexus/kafka';
 import type { FinancePrisma } from '../prisma.js';
 import { createQuotesService } from '../services/quotes.service.js';
@@ -128,7 +129,7 @@ export async function registerOrdersRoutes(
           const parsed = OrderListQuerySchema.safeParse(request.query);
           if (!parsed.success) throw new ValidationError('Invalid query', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
-          const result = await commercial.listOrders(engineContextFromJwt(request.id, jwt), parsed.data);
+          const result = await commercial.listOrders(engineContextFromJwt(request.id, jwt), parsed.data, await orderOwners(jwt, PERMISSIONS.QUOTES.READ));
           return reply.send({ success: true, data: result });
         }
       );
@@ -139,6 +140,7 @@ export async function registerOrdersRoutes(
         async (request, reply) => {
           const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.READ);
           const order = await commercial.getOrder(engineContextFromJwt(request.id, jwt), id);
           return reply.send({ success: true, data: order });
         }
@@ -151,6 +153,8 @@ export async function registerOrdersRoutes(
           const parsed = CreateOrderSchema.safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
+          const owners = await orderOwners(jwt, PERMISSIONS.QUOTES.CREATE);
+          if (owners && !owners.includes(parsed.data.ownerId)) throw new ForbiddenError();
           const order = await commercial.createOrder(engineContextFromJwt(request.id, jwt), parsed.data);
           return reply.code(201).send({ success: true, data: order });
         }
@@ -164,6 +168,7 @@ export async function registerOrdersRoutes(
           const parsed = UpdateOrderSchema.safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE);
           const order = await commercial.updateOrder(engineContextFromJwt(request.id, jwt), id, parsed.data);
           return reply.send({ success: true, data: order });
         }
@@ -177,6 +182,8 @@ export async function registerOrdersRoutes(
           const parsed = CancelOrderSchema.safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
+          requireCancellationGrant(jwt);
+          await guardOrderRecord(prisma, jwt, id, [PERMISSIONS.QUOTES.UPDATE, PERMISSIONS.QUOTES.APPROVE]);
           const order = await commercial.cancelOrder(engineContextFromJwt(request.id, jwt), id, parsed.data.reason, parsed.data.remainderOnly);
           return reply.send({ success: true, data: order });
         }
@@ -189,6 +196,7 @@ export async function registerOrdersRoutes(
           const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
           const jwt = request.user as JwtPayload;
           const idempotencyKey = z.string().trim().min(1).max(255).optional().parse(request.headers['idempotency-key']);
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE, 'quote');
           const order = await commercial.convertQuoteToOrder(engineContextFromJwt(request.id, jwt), id, { idempotencyKey });
           return reply.code(201).send({ success: true, data: order });
         }
@@ -201,6 +209,7 @@ export async function registerOrdersRoutes(
         async (request, reply) => {
           const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.READ);
           const result = await fulfillment.listFulfillments(engineContextFromJwt(request.id, jwt), id);
           return reply.send({ success: true, data: result });
         }
@@ -214,6 +223,7 @@ export async function registerOrdersRoutes(
           const parsed = CreateFulfillmentSchema.safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE);
           const result = await fulfillment.createFulfillment(engineContextFromJwt(request.id, jwt), id, parsed.data);
           return reply.code(201).send({ success: true, data: result });
         }
@@ -227,6 +237,7 @@ export async function registerOrdersRoutes(
           const parsed = UpdateFulfillmentSchema.safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE, 'fulfillment');
           const result = await fulfillment.updateFulfillment(engineContextFromJwt(request.id, jwt), id, parsed.data);
           return reply.send({ success: true, data: result });
         }

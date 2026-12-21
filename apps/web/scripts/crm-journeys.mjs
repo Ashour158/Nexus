@@ -332,9 +332,9 @@ try {
     await row.getByPlaceholder('Search owner…').click();
     await page.getByRole('option', { name: /Hana Mina/ }).click();
     await click('Confirm transfer');
-    await row.getByText('Hana Mina', { exact: true }).waitFor();
+    await row.getByRole('cell', { name: /Hana Mina.*Transfer renewal/ }).waitFor();
     await page.reload();
-    await row.getByText('Hana Mina', { exact: true }).waitFor();
+    await row.getByRole('cell', { name: /Hana Mina.*Transfer renewal/ }).waitFor();
     await page.getByLabel('Assigned to me').check();
     await row.waitFor({ state: 'hidden' });
     assert.equal(contractOwner, 'new-owner');

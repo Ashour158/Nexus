@@ -127,6 +127,10 @@ try {
     const proof=page.getByLabel('Transfer reference');await proof.fill('TRX-4');
     await page.getByLabel('Amount (EGP)').first().fill('12.90');
     await page.getByLabel('Stored document key').fill('docs/4');await page.getByLabel('File name').fill('proof.pdf');await click('Submit proof');
-    await page.getByRole('alert').first().waitFor();assert.equal(counters.proof.amount,'12.90');assert.equal(await proof.inputValue(),'TRX-4');
+    // The shared Next route announcer also has role=alert. Only this mutation's
+    // failure proves the request finished and its form values were retained.
+    await page.getByRole('alert').filter({ hasText: 'Fixture failure' }).waitFor();
+    assert.equal(counters.proof.amount,'12.90');
+    assert.equal(await proof.inputValue(),'TRX-4');
   });
 } finally {await browser?.close();server.close();await app.close();process.exit(process.exitCode||0)}

@@ -248,7 +248,7 @@ export function createTicketsService(
       const [rows, total] = await Promise.all([
         prisma.ticket.findMany({
           where,
-          orderBy: [{ createdAt: 'desc' }],
+          orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
           skip: (f.page - 1) * f.limit,
           take: f.limit,
         }),

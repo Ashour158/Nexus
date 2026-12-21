@@ -78,7 +78,7 @@ export function createContractsService(prisma: FinancePrisma) {
           where,
           skip: (pagination.page - 1) * pagination.limit,
           take: pagination.limit,
-          orderBy: { createdAt: pagination.sortDir },
+          orderBy: [{ createdAt: pagination.sortDir ?? 'desc' }, { id: 'asc' }],
         }),
       ]);
       return toPaginatedResult(rows, total, pagination.page, pagination.limit);

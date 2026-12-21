@@ -1,6 +1,5 @@
 'use client';
 
-import { collectPages } from '@/lib/collect-pages';
 
 import { RecordTab } from '@/components/layout/record-tabs';
 import { useParams, useRouter } from 'next/navigation';
@@ -45,6 +44,7 @@ import { FieldHistory } from '@/components/crm/FieldHistory';
 import { DynamicRecordLayout } from '@/components/crm/DynamicRecordLayout';
 import { BuyingCommittee } from '@/components/crm/BuyingCommittee';
 import { api } from '@/lib/api-client';
+import { AccountRelations, loadAccountRelations } from './account-relations';
 import { formatCurrency, formatDate, formatDateTime } from '@/lib/format';
 import { cn } from '@/lib/cn';
 import { useAuthStore } from '@/stores/auth.store';
@@ -161,20 +161,14 @@ function AccountDetailPageContent() {
     queryFn: () => api.get<Record<string, unknown>[]>(`/accounts/${accountId}/duplicates`),
     enabled: Boolean(accountId) && tab === 'duplicates',
   });
-  const contractsQuery = useQuery<PaginatedResult<Record<string, unknown>>>({
+  const contractsQuery = useQuery({
     queryKey: ['accounts', accountId, 'contracts'],
-    queryFn: ({ signal }) => collectPages(page =>
-      api.get<PaginatedResult<Record<string, unknown> & { id: string }>>(
-        `/contracts?accountId=${encodeURIComponent(accountId)}&page=${page}&limit=50`, { signal }
-      ), signal),
+    queryFn: ({ signal }) => loadAccountRelations(accountId, 'contracts', signal),
     enabled: Boolean(accountId) && tab === 'contracts',
   });
-  const ticketsQuery = useQuery<PaginatedResult<Record<string, unknown>>>({
+  const ticketsQuery = useQuery({
     queryKey: ['accounts', accountId, 'tickets'],
-    queryFn: ({ signal }) => collectPages(page =>
-      api.get<PaginatedResult<Record<string, unknown> & { id: string }>>(
-        `/tickets?accountId=${encodeURIComponent(accountId)}&page=${page}&limit=50`, { signal }
-      ), signal),
+    queryFn: ({ signal }) => loadAccountRelations(accountId, 'tickets', signal),
     enabled: Boolean(accountId) && tab === 'tickets',
   });
   const uploadDocument = useMutation({
@@ -214,8 +208,8 @@ function AccountDetailPageContent() {
 
   const ownerFromList = (usersQuery.data?.data ?? []).find((u) => u.id === account.ownerId);
   const ownerName = ownerFromList
-    ? `${ownerFromList.firstName ?? ''} ${ownerFromList.lastName ?? ''}`.trim() || ownerFromList.email || account.ownerId
-    : account.ownerId;
+    ? `${ownerFromList.firstName ?? ''} ${ownerFromList.lastName ?? ''}`.trim() || ownerFromList.email || 'Owner unavailable'
+    : 'Owner unavailable';
 
   const tabs: { id: AccountTab; label: string }[] = [
     { id: 'overview', label: 'Overview' },
@@ -437,8 +431,8 @@ function AccountDetailPageContent() {
           )}
           {tab === 'quotes' && <CommercialTab icon="quote" rows={quotesQuery.data?.data ?? []} isLoading={quotesQuery.isLoading} empty="No quotes linked to this account." />}
           {tab === 'orders' && <CommercialTab icon="order" rows={ordersQuery.data?.data ?? []} isLoading={ordersQuery.isLoading} empty="No orders linked to this account." />}
-          {tab === 'contracts' && (contractsQuery.isError ? <button className="p-4 underline" onClick={() => void contractsQuery.refetch()}>Could not load contracts. Retry</button> : <RecordsTab rows={contractsQuery.data?.data ?? []} isLoading={contractsQuery.isLoading} title="No contracts linked to this account" icon="CTR" />)}
-          {tab === 'tickets' && (ticketsQuery.isError ? <button className="p-4 underline" onClick={() => void ticketsQuery.refetch()}>Could not load tickets. Retry</button> : <RecordsTab rows={ticketsQuery.data?.data ?? []} isLoading={ticketsQuery.isLoading} title="No support tickets linked to this account" icon="TKT" />)}
+          {tab === 'contracts' && <AccountRelations kind="contracts" query={contractsQuery} users={usersQuery.data?.data ?? []} />}
+          {tab === 'tickets' && <AccountRelations kind="tickets" query={ticketsQuery} users={usersQuery.data?.data ?? []} />}
           {tab === 'documents' && (
             <DocumentsTab
               rows={documentsQuery.data ?? []}

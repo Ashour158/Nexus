@@ -109,7 +109,6 @@ const KNOWN_UNMAPPED: ReadonlyArray<[string, string]> = [
   ['me', 'the caller’s own profile'],
   ['merge', 'crm merge helper, permission-gated in-handler'],
   ['messages', 'chatbot message surface'],
-  ['oauth', 'integration oauth handshake'],
   ['oauth.v2.access', 'integration oauth handshake'],
   ['orders', 'finance order documents, permission-gated in-handler'],
   ['outbox', 'internal outbox relay surface'],

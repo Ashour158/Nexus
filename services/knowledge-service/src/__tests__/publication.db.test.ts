@@ -6,8 +6,14 @@ import { createKnowledgeService } from '../services/knowledge.service.js';
 import { registerKnowledgeRoutes } from '../routes/knowledge.routes.js';
 
 const url = process.env.NEXUS_TEST_KNOWLEDGE_DATABASE_URL;
-if (url && (!['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname)
-  || !/^\/(?:qa_[a-z0-9_]+|nexus_suite_knowledge_service)$/.test(new URL(url).pathname))) throw new Error('Use a local test database');
+if (url) {
+  const { hostname, pathname } = new URL(url);
+  const sharedCI = process.env.GITHUB_ACTIONS === 'true' && pathname === '/nexus_knowledge';
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(hostname) ||
+      !(sharedCI || /^\/(?:qa_[a-z0-9_]+|nexus_suite_knowledge_service)$/.test(pathname))) {
+    throw new Error('Use a local test database');
+  }
+}
 
 it.skipIf(!url)('withholds attachments and unpublished articles from portal personas and ordinary readers', async () => {
   const raw = new PrismaClient({ datasources: { db: { url } } });

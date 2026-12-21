@@ -237,6 +237,19 @@ async function unwrap<T>(promise: Promise<{ data: ApiEnvelope<T> }>): Promise<T>
 /** Creates a typed facade around an axios client for a specific service. */
 function makeTypedClient(instance: AxiosInstance) {
   return {
+    // Ticket lists put pagination beside data. Preserve the envelope for all-page readers.
+    async getListPage<T>(url: string, options?: RequestOptions) {
+      const { data: body } = await instance.get<{
+        success: boolean; data: T[]; total: number; limit: number; page: number;
+      }>(url, options);
+      const { data, total, limit, page } = body;
+      if (!body.success || !Array.isArray(data) || !Number.isSafeInteger(total) || total < 0 ||
+          !Number.isSafeInteger(limit) || limit <= 0 || !Number.isSafeInteger(page) || page < 1) {
+        throw new Error('Incomplete list response');
+      }
+      const totalPages = Math.ceil(total / limit);
+      return { data, total, limit, page, totalPages, hasNextPage: page < totalPages, hasPrevPage: page > 1 };
+    },
     get<T>(url: string, options?: RequestOptions): Promise<T> {
       return unwrap<T>(instance.get<ApiEnvelope<T>>(url, options));
     },

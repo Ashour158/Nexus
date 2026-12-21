@@ -5,8 +5,14 @@ import { PrismaClient } from '../../../../node_modules/.prisma/ticket-client/ind
 import { registerInternalPortalRoutes } from './internal-portal.routes.js';
 
 const url = process.env.NEXUS_TEST_TICKET_DATABASE_URL;
-if (url && (!['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname)
-  || !/^\/(?:qa_[a-z0-9_]+|nexus_suite_ticket_service)$/.test(new URL(url).pathname))) throw new Error('Use a local test database');
+if (url) {
+  const { hostname, pathname } = new URL(url);
+  const sharedCI = process.env.GITHUB_ACTIONS === 'true' && pathname === '/nexus_ticket';
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(hostname) ||
+      !(sharedCI || /^\/(?:qa_[a-z0-9_]+|nexus_suite_ticket_service)$/.test(pathname))) {
+    throw new Error('Use a local test database');
+  }
+}
 
 it.skipIf(!url)('returns only account-scoped, customer-visible comments and omits private fields', async () => {
   const raw = new PrismaClient({ datasources: { db: { url } } });

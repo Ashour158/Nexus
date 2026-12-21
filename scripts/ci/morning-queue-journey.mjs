@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 // Local fault injection only. Use a disposable signed-in rep with a due task.
 export async function exerciseMorningQueue(page, origin) {
-  const tab = await page.context().newPage();
+  const tab = page;
   let release;
   const stalled = new Promise(resolve => { release = resolve; });
   let waiting = false;
@@ -17,7 +17,7 @@ export async function exerciseMorningQueue(page, origin) {
       failures++;
       await route.fulfill({ status: 503, json: { error: 'Test outage' } });
     });
-    await tab.goto(origin + '/');
+    await tab.goto(origin + '/dashboard');
     await tab.getByRole('button', { name: 'My day', exact: true }).click();
     await tab.getByText('Could not load all items.', { exact: false }).first().waitFor();
     assert.ok(waiting && failures > 0, 'Mailbox stall and calendar outage must overlap');
@@ -29,6 +29,7 @@ export async function exerciseMorningQueue(page, origin) {
     await tab.getByText('Inbox disconnected.').waitFor();
   } finally {
     release();
-    await tab.close();
+    await tab.unroute('**/api/email/connection');
+    await tab.unroute('**/integrations/calendar/events**');
   }
 }

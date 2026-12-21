@@ -68,7 +68,10 @@ export function StepPane({ step, onDone }: { step: DueStep; onDone?: () => void 
   const record = useMutation({
     mutationFn: async () => {
       if (step.activity) await complete.mutateAsync({ id: step.id, outcome: disposition });
-      else await apiClients.cadence.post('/rep-steps/' + step.id + '/disposition', { disposition });
+      else {
+        const receipt = await apiClients.cadence.post<{ id: string }>('/rep-steps/' + step.id + '/disposition', { disposition });
+        if (receipt?.id !== step.id) throw new Error('Missing or mismatched step receipt');
+      }
     },
     onError: () => qc.invalidateQueries({ queryKey: ['cadences', 'due'] }),
     onSuccess: async () => {

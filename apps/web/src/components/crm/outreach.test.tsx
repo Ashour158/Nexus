@@ -94,7 +94,7 @@ describe('outreach', () => {
   it('uses real template length, matches only exact email recipients and reports partial enrollment', async () => {
     api.get.mockResolvedValue([{ id: 'cad', objectType: 'LEAD', name: 'Trial', steps: Array(8).fill({ type: 'EMAIL' }) }]);
     api.search.mockResolvedValue({ data: [{ id: 'lead', email: 'sue@example.org' }] });
-    api.post.mockResolvedValue({});
+    api.post.mockResolvedValueOnce({ outcome: 'enrolled' });
     show(<EnrollmentForm />);
     fireEvent.change(await screen.findByLabelText(/Start at step/), { target: { value: '8' } });
     fireEvent.change(screen.getByLabelText('Email addresses'), { target: { value: 'sue@example.org,u@example.org' } });
@@ -106,12 +106,52 @@ describe('outreach', () => {
     expect(screen.getByLabelText('Email addresses')).toHaveValue('u@example.org');
   });
 
+  it('keeps unknown results for retry and sends the prior enrollment version only after confirmation', async () => {
+    const done = vi.fn();
+    const restartFrom = '2026-12-01T10:00:00.000Z';
+    api.get.mockResolvedValue([{ id: 'cad', objectType: 'LEAD', name: 'Trial', steps: [{ type: 'EMAIL' }] }]);
+    api.post.mockResolvedValueOnce({ outcome: 'already' }).mockResolvedValueOnce({ outcome: 'blocked' })
+      .mockResolvedValueOnce({ outcome: 'restart', restartFrom }).mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ outcome: 'restarted' }).mockResolvedValueOnce({ outcome: 'enrolled' });
+    show(<EnrollmentForm selection={{ objectType: 'LEAD', ids: ['live','blocked','old','unknown'], onDone: done }} />);
+    await screen.findByLabelText(/Start at step/);
+    fireEvent.click(screen.getByText('Enroll 4 selected'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('0 of 4 enrolled. 1 already enrolled, 1 blocked, 1 awaiting restart, 1 failed.');
+    expect(done).not.toHaveBeenCalled();
+    expect(api.post.mock.calls[2]![1]).not.toHaveProperty('restartFrom');
+    fireEvent.click(screen.getByText('Confirm restart and retry'));
+    await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+    expect(api.post.mock.calls.map(call => call[1].objectId)).toEqual(['live','blocked','old','unknown','old','unknown']);
+    expect(api.post.mock.calls[4]![1]).toMatchObject({ objectId: 'old', restartFrom });
+    expect(api.post.mock.calls[5]![1]).not.toHaveProperty('restartFrom');
+  });
+
+  it('reconciles an invalid disposition receipt and a subsequent conflict with another device', async () => {
+    api.activity.mockResolvedValue({ data: [] });
+    const first = { id: 'old', scheduledAt: '2026-12-15', subject: 'Trial', type: 'CALL_TASK', objectType: 'LEAD', objectId: 'lead' };
+    const replacement = { ...first, id: 'new', subject: 'Restarted' };
+    api.get.mockResolvedValueOnce([first]).mockResolvedValueOnce([first]).mockResolvedValue([replacement]);
+    api.post.mockResolvedValueOnce({ id: 'different' }).mockRejectedValueOnce(Object.assign(new Error('No longer due'), { status: 409 }));
+    show(<DueStepsQueue />);
+    await screen.findByRole('heading', { name: /Call · Trial/ });
+    fireEvent.change(screen.getByLabelText(/Disposition/), { target: { value: 'Skipped' } });
+    fireEvent.click(screen.getByText('Save and next'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Unable to confirm');
+    expect(screen.getByLabelText(/Disposition/)).toHaveValue('Skipped');
+    fireEvent.click(screen.getByText('Save and next'));
+    expect(await screen.findByRole('heading', { name: /Call · Restarted/ })).toBeInTheDocument();
+    expect(screen.getByLabelText(/Disposition/)).toHaveValue('');
+    expect(api.post.mock.calls.map(call => call[0])).toEqual(['/rep-steps/old/disposition','/rep-steps/old/disposition']);
+  });
+
   it('advances the due queue only after recording the disposition and respects opt-outs', async () => {
     api.activity.mockResolvedValue({ data: [] });
     const first = { id: 'first', scheduledAt: '2026-12-15', subject: 'Trial', type: 'CALL_TASK', objectType: 'LEAD', objectId: 'lead' };
     const second = { ...first, id: 'second', scheduledAt: '2026-12-16', subject: 'Renewal', type: 'EMAIL' };
-    api.get.mockResolvedValueOnce([second, first]).mockResolvedValue([second]);
-    api.post.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({});
+    // A failed write triggers reconciliation. The server still lists both
+    // steps until the successful retry records the call.
+    api.get.mockResolvedValueOnce([second, first]).mockResolvedValueOnce([first, second]).mockResolvedValue([second]);
+    api.post.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ id: first.id });
     show(<DueStepsQueue />);
     expect(await screen.findByRole('heading', { name: /Call · Trial/ })).toBeInTheDocument();
     await screen.findByText('Sue Miles');
@@ -119,9 +159,13 @@ describe('outreach', () => {
     fireEvent.change(screen.getByLabelText(/Disposition/), { target: { value: 'No answer' } });
     fireEvent.click(screen.getByText('Save and next'));
     expect(await screen.findByRole('alert')).toHaveTextContent('Unable to confirm');
+    expect(api.get).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText(/Disposition/)).toHaveValue('No answer');
     expect(screen.getByRole('heading', { name: /Call · Trial/ })).toBeInTheDocument();
     fireEvent.click(screen.getByText('Save and next'));
     expect(await screen.findByRole('heading', { name: /Email · Renewal/ })).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledTimes(2);
     expect(api.post).toHaveBeenCalledWith('/rep-steps/first/disposition', { disposition: 'No answer' });
+    expect(screen.getByLabelText(/Disposition/)).toHaveValue('');
   });
 });

@@ -1,0 +1,27 @@
+import { describe, expect, it } from 'vitest';
+import { createdReference, recordSources } from '../record-reference.js';
+
+const user = { tenantId: 'org', sub: 'owner' };
+const success = { success: true, data: { id: 'one', tenantId: 'org', quoteNumber: 'Q-7', name: 'private' } };
+describe('filing reference boundaries', () => {
+  it('sends the source number without private record attributes', () => {
+    expect(createdReference('finance-service', '/api/v1/quotes', user, success)).toEqual({
+      tenantId: 'org',
+      actorId: 'owner',
+      entityType: 'QUOTE',
+      entityId: 'one',
+      sourceCode: 'Q-7',
+    });
+  });
+  it('covers each mapped collection and excludes actions, mismatched tenants and unsuccessful responses', () => {
+    for (const [service, map] of recordSources)
+      for (const [collection, [type]] of Object.entries(map)) {
+        const path = '/api/v1/' + collection;
+        expect(createdReference(service, path, user, success)?.entityType).toBe(type);
+        expect(createdReference(service, path + '/one/approve', user, success)).toBeUndefined();
+        expect(createdReference(service, path, { ...user, tenantId: 'elsewhere' }, success)).toBeUndefined();
+        expect(createdReference(service, path, user, { ...success, success: false })).toBeUndefined();
+        expect(createdReference(service, path, undefined, success)).toBeUndefined();
+      }
+  });
+});

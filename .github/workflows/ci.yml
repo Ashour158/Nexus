@@ -556,10 +556,11 @@ jobs:
           if [ "${SINGLE_FORK:-}" = "1" ]; then
             echo "single fork: file parallelism disabled for this run"
             # Pass the flag directly to Vitest so it applies to every project.
-            pnpm exec vitest run --no-file-parallelism
+            pnpm exec vitest run --no-file-parallelism --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/root.json"
           else
-            pnpm test
+            pnpm test --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/root.json"
           fi
+          node scripts/ci/root-skips.mjs "$RUNNER_TEMP/root.json" "$RUNNER_TEMP/root-skips.json"
         env:
           NEXUS_SHARED_CI_DATABASES: '1'
           SINGLE_FORK: ${{ inputs.single_fork && '1' || '' }}
@@ -590,6 +591,13 @@ jobs:
           FINANCE_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_finance
           OUTBOX_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_crm
           CRM_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/nexus_crm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: root-skips
+          path: ${{ runner.temp }}/root-skips.json
+          if-no-files-found: error
+          retention-days: 14
+
       # The core loop, walked end to end: lead -> deal -> quote -> discount
       # approval -> order -> invoice -> payment, against three real services on
       # three real databases.

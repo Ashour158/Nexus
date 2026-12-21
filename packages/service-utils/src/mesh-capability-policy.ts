@@ -155,6 +155,7 @@ export const MESH_CAPABILITY_POLICY: readonly MeshCapabilityEntry[] = [
   { service: 'knowledge-service', method: 'GET', path: '/internal/search-source/articles', capability: 'knowledge-service.search-source.articles.read', issuers: [] },
   { service: 'metadata-service', method: 'GET', path: '/internal/public/objects/custom-objects/:apiName/:id', capability: 'metadata-service.public.objects.custom-objects.apiName.id.read', issuers: [] },
   { service: 'metadata-service', method: 'GET', path: '/internal/public/objects/custom-objects/:apiName', capability: 'metadata-service.public.objects.custom-objects.apiName.read', issuers: [] },
+  { service: 'metadata-service', method: 'POST', path: '/internal/codes/:entityType/register', capability: 'metadata-service.codes.entityType.register.write', issuers: ['crm-service', 'finance-service', 'ticket-service', 'campaign-service', 'billing-service', 'workflow-service'] },
   { service: 'metadata-service', method: 'POST', path: '/internal/codes/:entityType/allocate', capability: 'metadata-service.codes.entityType.allocate.write', issuers: ['crm-service'] },
   { service: 'storage-service', method: 'POST', path: '/internal/files/upload', capability: 'storage-service.files.upload.write', issuers: [] },
   { service: 'territory-service', method: 'POST', path: '/internal/territories/assign-lead', capability: 'territory-service.territories.assign-lead.write', issuers: [] },

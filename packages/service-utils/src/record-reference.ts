@@ -1,0 +1,73 @@
+import { callInternalService } from './internal-client.js';
+
+type Mapping = Record<string, [string, string?]>;
+export const recordSources = new Map<string, Mapping>([
+  [
+    'crm-service',
+    {
+      accounts: ['ACCOUNT', 'code'],
+      contacts: ['CONTACT'],
+      leads: ['LEAD'],
+      deals: ['DEAL'],
+      activities: ['ACTIVITY'],
+      tasks: ['TASK'],
+    },
+  ],
+  [
+    'finance-service',
+    {
+      products: ['PRODUCT', 'sku'],
+      quotes: ['QUOTE', 'quoteNumber'],
+      orders: ['ORDER', 'orderNumber'],
+      invoices: ['INVOICE', 'invoiceNumber'],
+      contracts: ['CONTRACT', 'contractNumber'],
+    },
+  ],
+  ['billing-service', { subscriptions: ['SUBSCRIPTION'] }],
+  ['ticket-service', { tickets: ['TICKET', 'ticketNumber'] }],
+  ['campaign-service', { campaigns: ['CAMPAIGN'] }],
+  ['workflow-service', { workflows: ['WORKFLOW'] }],
+]);
+
+export function createdReference(
+  service: string,
+  path: string,
+  user: { tenantId?: string; sub?: string } | undefined,
+  payload: unknown,
+) {
+  const route = /^\/api\/v1\/([a-z]+)\/?$/.exec(path)?.[1];
+  const map = recordSources.get(service);
+  if (!user?.tenantId || !user.sub || !route || !map || !Object.hasOwn(map, route)) return;
+  const [entityType, field] = map[route]!;
+  const result = payload as { success?: boolean; data?: Record<string, unknown> } | undefined;
+  const row = result?.data;
+  if (!result?.success || !row || typeof row.id !== 'string' || !row.id) return;
+  if (row.tenantId !== undefined && row.tenantId !== user.tenantId) return;
+  const source = field && row[field];
+  return {
+    tenantId: user.tenantId,
+    actorId: user.sub,
+    entityId: row.id,
+    entityType,
+    sourceCode: typeof source === 'string' && source.trim() ? source : undefined,
+  };
+}
+
+export async function registerReference(
+  baseUrl: string,
+  entry: NonNullable<ReturnType<typeof createdReference>>,
+) {
+  const { entityType, ...body } = entry;
+  const send = () =>
+    callInternalService({
+      baseUrl,
+      service: 'metadata-service',
+      method: 'POST',
+      tenantId: entry.tenantId,
+      path: '/api/v1/internal/codes/' + entityType + '/register',
+      body,
+      timeoutMs: 1200,
+    });
+  // Registration is idempotent on (tenant, type, id), including after a lost response.
+  await send().catch(send);
+}

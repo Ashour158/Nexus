@@ -4,7 +4,7 @@
   "services": {
     "analytics-service": {
       "class": "D",
-      "owner": "unassigned",
+      "owner": "analytics engineering",
       "added": "2026-12-11",
       "added_in": "16cab94e",
       "reason": "No Prisma client at all: the analytics read model lives in ClickHouse, which has no row level security, so there is no session setting to bind and the accessor does not apply.",
@@ -12,7 +12,7 @@
     },
     "audit-consumer": {
       "class": "E",
-      "owner": "unassigned",
+      "owner": "audit platform",
       "added": "2026-12-11",
       "added_in": "16cab94e",
       "reason": "Cross-tenant by design: it reads the audit log of every tenant as one process with no tenant in scope, so a tenant binding would make it read nothing.",
@@ -20,7 +20,7 @@
     },
     "outbox-relay": {
       "class": "E",
-      "owner": "unassigned",
+      "owner": "messaging platform",
       "added": "2026-12-11",
       "added_in": "16cab94e",
       "reason": "Already the sanctioned cross-tenant reader: it runs as nexus_relay with a permissive policy per outbox table, which is the pattern the other cross-tenant readers should copy rather than a service to convert.",
@@ -28,7 +28,7 @@
     },
     "realtime-service": {
       "class": "D",
-      "owner": "unassigned",
+      "owner": "realtime platform",
       "added": "2026-12-11",
       "added_in": "16cab94e",
       "reason": "No Prisma client: its state is Redis and its tenancy is the socket room name, so there is no database session to bind and the accessor does not reach it.",

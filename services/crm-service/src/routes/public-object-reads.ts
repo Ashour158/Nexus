@@ -54,10 +54,28 @@ export async function registerPublicObjectReads(app: FastifyInstance, prisma: Cr
     const tenantId = req.headers['x-tenant-id'];
     if (typeof tenantId !== 'string' || !tenantId.trim()) throw new NexusError('BAD_REQUEST', 'Tenant required', 400);
     const { limit, afterId } = query.parse(req.query);
-    const rows = await runInTenantScope({ tenantId }, async (): Promise<unknown[]> => resources[resource]({
+    const rows = await runInTenantScope({ tenantId }, async () => {
+      // Service tokens carry no CRM role. An explicit field denial in this
+      // workspace therefore takes priority over a token's object read scope.
+      const denials = await prisma.fieldPermission.findMany({
+        where:{tenantId,deletedAt:null,canRead:false,module:{
+          in:[resource, resource === 'activities' ? 'activity' : resource.slice(0,-1)], mode:'insensitive',
+        }}, select:{ field:true },
+      });
+      const hidden = new Set(denials.map(item => item.field.toLowerCase()));
+      if (hidden.has('*') || hidden.has('id')) throw new NexusError('FORBIDDEN','Object unavailable',403);
+      const result = await resources[resource]({
       where: { tenantId, ...(id ? { id } : afterId ? { id: { gt: afterId } } : {}) },
       take: id ? 1 : limit, orderBy: { id: 'asc' },
-    }));
+      });
+      return result.map(row => Object.fromEntries(Object.entries(row).filter(([key]) => {
+        if (hidden.has(key.toLowerCase())) return false;
+        if (resource !== 'contacts') return true;
+        if (key === 'email') return 'doNotEmail' in row && row.doNotEmail === false;
+        if (key === 'phone' || key === 'mobile') return 'doNotCall' in row && row.doNotCall === false;
+        return true;
+      })));
+    });
     if (id && !rows.length) throw new NexusError('NOT_FOUND', 'Record not found', 404);
     return { success: true, data: id ? rows[0] : rows };
   };

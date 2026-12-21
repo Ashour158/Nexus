@@ -14,7 +14,7 @@ export interface Database {
 const RECEIPT_TTL = 7 * 86_400_000;
 const BOOK_TTL = 86_400_000;
 export type Stage = { id: string; name: string };
-export type BookEntry = { id: string; name: string; version?: string;
+export type BookEntry = { id: string; pinned?: boolean; name: string; version?: string;
   stageId?: string; expectedCloseDate?: string | null; pipelineId?: string; stages?: Stage[] };
 export type BookKind = 'account' | 'deal' | 'contact';
 const LEASE = 120_000;
@@ -54,6 +54,10 @@ export async function openQueue(
       tenantId TEXT NOT NULL, userId TEXT NOT NULL, kind TEXT NOT NULL, expires INTEGER NOT NULL, entries TEXT NOT NULL,
       PRIMARY KEY (tenantId, userId, kind)
     );
+    CREATE TABLE IF NOT EXISTS field_pins (
+      tenantId TEXT NOT NULL, userId TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL,
+      PRIMARY KEY (tenantId,userId,kind,id)
+    );
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS field_queue (
       tenantId TEXT NOT NULL, userId TEXT NOT NULL, id TEXT NOT NULL,
@@ -67,18 +71,21 @@ export async function openQueue(
   `);
 
   async function remember(scope: Scope, entries: BookEntry[], kind: BookKind = 'contact') {
+    // New authoritative assignment lists invalidate pins on reassigned rows.
+    await db.runAsync('DELETE FROM field_pins WHERE ' + MATCH + ' AND kind=? AND id NOT IN (SELECT value FROM json_each(?))',
+      ...principal(scope), kind, JSON.stringify(entries.slice(0, 500).map(item => item.id)));
     if (kind !== 'contact') {
-      const slim = JSON.stringify(entries.slice(0, 100), ['id', 'name', 'version', 'stageId', 'expectedCloseDate', 'pipelineId', 'stages']);
+      const slim = JSON.stringify(entries.slice(0, 500), ['id', 'name', 'version', 'stageId', 'expectedCloseDate', 'pipelineId', 'stages']);
       await db.runAsync('INSERT OR REPLACE INTO assigned_records (tenantId,userId,kind,expires,entries) VALUES (?,?,?,?,?)',
         ...principal(scope), kind, now() + BOOK_TTL, slim);
       return;
     }
-    const slim = entries.slice(0, 12).map(({ id, name, version }) => ({ id, name, version }));
+    const slim = entries.slice(0, 500).map(({ id, name, version }) => ({ id, name, version }));
     await db.runAsync('INSERT OR REPLACE INTO assigned_contacts (tenantId,userId,expires,entries) VALUES (?,?,?,?)',
       ...principal(scope), now() + BOOK_TTL, JSON.stringify(slim));
   }
 
-  async function book(scope: Scope, kind: BookKind = 'contact'): Promise<BookEntry[]> {
+  async function cached(scope: Scope, kind: BookKind): Promise<BookEntry[]> {
     await db.runAsync('DELETE FROM assigned_records WHERE expires <= ?', now());
     if (kind !== 'contact') {
       const row = await db.getFirstAsync<{ entries: string }>('SELECT entries FROM assigned_records WHERE ' + MATCH + ' AND kind=?', ...principal(scope), kind);
@@ -87,6 +94,30 @@ export async function openQueue(
     await db.runAsync('DELETE FROM assigned_contacts WHERE expires <= ?', now());
     const row = await db.getFirstAsync<{ entries: string }>('SELECT entries FROM assigned_contacts WHERE ' + MATCH, ...principal(scope));
     return row ? JSON.parse(row.entries) : [];
+  }
+
+  async function book(scope: Scope, kind: BookKind = 'contact'): Promise<BookEntry[]> {
+    const records = await cached(scope, kind);
+    const pins = await db.getAllAsync<{ id: string }>('SELECT id FROM field_pins WHERE ' + MATCH + ' AND kind=?', ...principal(scope), kind);
+    const pinned = new Set(pins.map(row => row.id));
+    return records.map(row => pinned.has(row.id) ? { ...row, pinned: true } : row)
+      .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
+  }
+
+  async function pin(scope: Scope, kind: BookKind, id: string, enabled: boolean) {
+    if (enabled) {
+      if (!(await cached(scope, kind)).some(entry => entry.id === id)) throw Error('Refresh assigned records before pinning.');
+      await db.runAsync('INSERT OR IGNORE INTO field_pins (tenantId,userId,kind,id) VALUES (?,?,?,?)', ...principal(scope), kind, id);
+    } else {
+      await db.runAsync('DELETE FROM field_pins WHERE ' + MATCH + ' AND kind=? AND id=?', ...principal(scope), kind, id);
+    }
+    return book(scope, kind);
+  }
+
+  async function clearAssignments(scope: Scope) {
+    for (const table of ['assigned_records', 'assigned_contacts', 'field_pins']) {
+      await db.runAsync('DELETE FROM ' + table + ' WHERE ' + MATCH, ...principal(scope));
+    }
   }
 
   async function enqueue(scope: Scope, capture: Capture) {
@@ -220,5 +251,5 @@ export async function openQueue(
     return result;
   }
 
-  return { remember, book, enqueue, listQueue, resolveConflict, retry, sync };
+  return { remember, book, pin, clearAssignments, enqueue, listQueue, resolveConflict, retry, sync };
 }

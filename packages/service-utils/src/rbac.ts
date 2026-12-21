@@ -99,6 +99,7 @@ export const PERMISSIONS = {
     DELETE: 'workflows:delete',
     EXECUTE: 'workflows:execute',
   },
+  REPORTS: { READ: 'reports:read' },
   ANALYTICS: { READ: 'analytics:read', EXPORT: 'analytics:export' },
   USERS: {
     READ: 'users:read',
@@ -159,6 +160,7 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'commission:*',
     'workflows:*',
     'analytics:*',
+    'reports:read:all',
     'blueprints:*',
     'documents:*',
     'data:*',
@@ -192,6 +194,7 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'accounts:update',
     'accounts:delete',
     'deals:read:team',
+    'reports:read:team',
     'deals:create',
     'deals:update',
     'deals:delete',

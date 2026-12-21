@@ -186,3 +186,36 @@ model OutboxMessage {
   @@index([aggregateId])
   @@index([tenantId])
 }
+/// A reserved key without a recordId is an ambiguous write. Reconcile it before retrying.
+model CrmImportIdentity {
+  id           String   @id @default(cuid())
+  tenantId     String
+  module       String
+  keyHash      String
+  sourceJobId  String
+  recordId     String?
+  createdAt    DateTime @default(now())
+
+  @@unique([tenantId, module, keyHash])
+  @@unique([id, tenantId])
+  @@index([tenantId, sourceJobId])
+}
+
+// Only modified cells are retained. Never expose undo values in job responses.
+model CrmImportChange {
+  id         String   @id @default(cuid())
+  tenantId   String
+  jobId      String
+  module     String
+  recordId   String
+  row        Int
+  actorId    String
+  before     Json
+  revision   String?
+  state      String   @default("PENDING")
+  createdAt  DateTime @default(now())
+  reversedAt DateTime?
+
+  @@unique([tenantId, jobId, recordId])
+  @@unique([id, tenantId])
+}

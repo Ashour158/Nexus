@@ -1,5 +1,6 @@
 'use client';
 
+import { AudienceBuilder } from '@/components/campaigns/AudienceBuilder';
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -8,18 +9,14 @@ import {
   BarChart3,
   FileText,
   Megaphone,
-  Plus,
   Send,
   Trash2,
-  Upload,
   Users,
 } from 'lucide-react';
-import { notify } from '@/lib/toast';
 import { sanitizeHtml } from '@/lib/sanitize-html';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import {
-  useAddCampaignMembers,
   useCampaign,
   useCampaignMembers,
   useCampaignMetrics,
@@ -28,8 +25,6 @@ import {
   useRemoveCampaignMember,
   useSendCampaign,
   type CampaignStatus,
-  type MemberEntity,
-  type MemberInput,
   type MemberStatus,
 } from '@/hooks/use-campaigns';
 import {
@@ -53,9 +48,6 @@ import {
 } from '@/components/ui/crm';
 
 type Tab = 'overview' | 'members' | 'metrics';
-
-const inputClass =
-  'h-11 w-full rounded-lg border border-outline-variant bg-surface-container-low px-3 text-sm text-on-surface outline-none focus:border-primary focus:bg-surface focus:ring-2 focus:ring-primary/30';
 
 export default function CampaignDetailPage() {
   const params = useParams<{ id: string }>();
@@ -192,7 +184,7 @@ export default function CampaignDetailPage() {
       />
 
       {tab === 'overview' ? <OverviewTab campaign={campaign} /> : null}
-      {tab === 'members' ? <MembersTab campaignId={id} /> : null}
+      {tab === 'members' ? <MembersTab campaignId={id} frozen={!!campaign.startedAt || !['DRAFT', 'SCHEDULED'].includes(campaign.status)} /> : null}
       {tab === 'metrics' ? <MetricsTab campaignId={id} /> : null}
       {ConfirmDialog}
     </CRMModuleShell>
@@ -268,52 +260,9 @@ function OverviewTab({
 
 // ─── Members ──────────────────────────────────────────────────────────────
 
-function MembersTab({ campaignId }: { campaignId: string }) {
+function MembersTab({ campaignId, frozen }: { campaignId: string; frozen: boolean }) {
   const { data: members, isLoading, isError, refetch } = useCampaignMembers(campaignId);
-  const add = useAddCampaignMembers();
   const removeMember = useRemoveCampaignMember();
-
-  // single add
-  const [entityType, setEntityType] = useState<MemberEntity>('CONTACT');
-  const [entityId, setEntityId] = useState('');
-  const [email, setEmail] = useState('');
-
-  // bulk import
-  const [bulkType, setBulkType] = useState<MemberEntity>('CONTACT');
-  const [bulkText, setBulkText] = useState('');
-
-  function handleAddOne() {
-    if (!entityId.trim() || !email.trim()) {
-      notify.error('Both an entity id and email are required');
-      return;
-    }
-    add.mutate(
-      { id: campaignId, members: [{ entityType, entityId: entityId.trim(), email: email.trim() }] },
-      {
-        onSuccess: () => {
-          setEntityId('');
-          setEmail('');
-        },
-      }
-    );
-  }
-
-  function handleBulkImport() {
-    const payload: MemberInput[] = [];
-    for (const line of bulkText.trim().split(/\r?\n/)) {
-      const [record, address, extra] = line.split(',').map(value => value.trim());
-      if (!record || !address || extra !== undefined || !/^[^@\s]+@[^@\s]+$/.test(address)) {
-        notify.error('Each line needs a CRM record ID and email separated by a comma.');
-        return;
-      }
-      payload.push({ entityType: bulkType, entityId: record, email: address });
-    }
-    add.mutate(
-      { id: campaignId, members: payload, bulk: true },
-      { onSuccess: () => setBulkText('') }
-    );
-  }
-
   const rows = members ?? [];
 
   return (
@@ -362,7 +311,7 @@ function MembersTab({ campaignId }: { campaignId: string }) {
                     <td className="px-5 py-3 text-right">
                       <button
                         type="button"
-                        disabled={removeMember.isPending}
+                        disabled={frozen || removeMember.isPending || m.status !== 'PENDING'}
                         onClick={() =>
                           removeMember.mutate({ id: campaignId, memberId: m.id })
                         }
@@ -391,71 +340,8 @@ function MembersTab({ campaignId }: { campaignId: string }) {
         )}
       </CRMCard>
 
-      <div className="space-y-6">
-        <CRMCard title="Add member">
-          <div className="space-y-3">
-            <select
-              value={entityType}
-              onChange={(e) => setEntityType(e.target.value as MemberEntity)}
-              className={inputClass}
-            >
-              <option value="CONTACT">Contact</option>
-              <option value="LEAD">Lead</option>
-            </select>
-            <input
-              value={entityId}
-              onChange={(e) => setEntityId(e.target.value)}
-              placeholder={`${entityType === 'LEAD' ? 'Lead' : 'Contact'} id`}
-              className={inputClass}
-            />
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="email@company.com"
-              className={inputClass}
-            />
-            <button
-              type="button"
-              disabled={add.isPending || !entityId.trim() || !email.trim()}
-              onClick={handleAddOne}
-              className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#4f46e5] px-4 text-sm font-bold text-white hover:bg-[#4f46e5] disabled:opacity-50"
-            >
-              <Plus className="h-4 w-4" />
-              Add member
-            </button>
-          </div>
-        </CRMCard>
-
-        <CRMCard title="Bulk import" description="One CRM record ID and email per line. We verify the recipient before sending.">
-          <div className="space-y-3">
-            <select
-              value={bulkType}
-              onChange={(e) => setBulkType(e.target.value as MemberEntity)}
-              className={inputClass}
-            >
-              <option value="CONTACT">As contacts</option>
-              <option value="LEAD">As leads</option>
-            </select>
-            <textarea
-              value={bulkText}
-              onChange={(e) => setBulkText(e.target.value)}
-              rows={5}
-              placeholder="contact-id, buyer@example.com"
-              className="w-full rounded-lg border border-outline-variant bg-surface-container-low px-3 py-2 text-sm text-on-surface outline-none focus:border-primary focus:bg-surface focus:ring-2 focus:ring-primary/30"
-            />
-            <button
-              type="button"
-              disabled={add.isPending || !bulkText.trim()}
-              onClick={handleBulkImport}
-              className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface hover:bg-surface-container-low disabled:opacity-50"
-            >
-              <Upload className="h-4 w-4" />
-              Import members
-            </button>
-          </div>
-        </CRMCard>
-      </div>
+      {frozen ? <CRMCard title="Audience locked">Membership is frozen after launch. Opt-outs still apply.</CRMCard> :
+        members && !isError ? <AudienceBuilder campaignId={campaignId} existing={members} /> : null}
     </div>
   );
 }
@@ -510,6 +396,10 @@ function MetricsTab({ campaignId }: { campaignId: string }) {
           <div>{Object.entries(metrics.attribution.revenue).map(([currency, total]) => currency + ' ' + total).join(' · ')}</div>
           {metrics.attribution.unpriced > 0 && <div>{metrics.attribution.unpriced} wins lack confirmed amounts</div>}
         </div>}
+        {metrics.audience && <p className="col-span-full text-sm">
+          {metrics.audience.added} added · {metrics.audience.removed} removed · {metrics.total} current members
+          {metrics.audience.frozen && <> · Audience frozen · {metrics.audience.excluded} excluded at launch</>}
+        </p>}
         {metrics.delivery && <p className="col-span-full text-sm text-on-surface-variant" role="status">
           {metrics.delivery.requested} requested · {metrics.delivery.accepted} accepted · {metrics.delivery.suppressed} suppressed · {metrics.delivery.failed} failed · {metrics.delivery.bounced} bounced
         </p>}

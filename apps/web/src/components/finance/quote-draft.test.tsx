@@ -2,7 +2,8 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { QuoteRevision } from '@/hooks/use-quotes';
-import { dealQuoteLines, pricingItems } from './deal-quote-lines';
+import { formatCurrency } from '@/lib/currency';
+import { staleDealLines, dealQuoteLines, dealLineExceptions, pricingItems } from './deal-quote-lines';
 import { RevisionComparison } from './revision-comparison';
 import { LiveMarginPreviewCard } from './LiveMarginPreviewCard';
 
@@ -15,6 +16,28 @@ it('preserves negotiated prices and separate lines without silently converting c
   const lines = dealQuoteLines([line, { ...line, id: 'y', discountPercent: 0 }, { ...line, currency: 'EGP' }, { ...line, productId: null }], 'USD');
   expect(lines.map(row => row.key)).toEqual(['deal:x', 'deal:y']);
   expect(pricingItems(lines).map(row => row.manualOverridePrice)).toEqual([88, 100]);
+});
+
+it('blocks a late change or removal of a seeded product while preserving intentional draft edits', () => {
+  const line = { id: 'a', productId: 'p', name: 'Plan', unitPrice: 12.345, quantity: 1, discountPercent: 0, lineTotal: 12.345, currency: 'KWD' };
+  const lines = dealQuoteLines([line], 'KWD').map(row => ({ ...row, quantity: 3 }));
+  expect(staleDealLines([line], 'KWD', lines)).toEqual([]);
+  expect(staleDealLines([{ ...line, discountPercent: 1 }], 'KWD', lines)).toEqual(lines);
+  expect(staleDealLines([], 'KWD', lines)).toEqual(lines);
+  expect(formatCurrency(line.unitPrice, 'KWD')).toContain('12.345');
+  expect(formatCurrency(12, 'JPY')).not.toContain('.');
+});
+
+it('reports incompatible, invalid, manually removed and unlinked lines separately on a currency switch', () => {
+  const line = { id: 'a', productId: 'p', name: 'Plan', unitPrice: 100, quantity: 1, discountPercent: 0, lineTotal: 100, currency: 'USD' };
+  const products = [line, { ...line, id: 'b', currency: 'EGP' }, { ...line, id: 'c', productId: null },
+    { ...line, id: 'd', quantity: 0 }];
+  expect(dealLineExceptions(products, 'USD', []).map(x => x.reason)).toEqual([
+    'Removed from quote', 'Currency is EGP', 'No catalog link', 'Invalid quantity, price or discount',
+  ]);
+  const selected = dealQuoteLines(products, 'EGP');
+  expect(selected.map(x => x.key)).toEqual(['deal:b']);
+  expect(dealLineExceptions(products, 'EGP', selected).map(x => x.id)).toEqual(['a', 'c', 'd']);
 });
 
 it('requests comparisons on demand, restricts the field list and switches version pairs', async () => {

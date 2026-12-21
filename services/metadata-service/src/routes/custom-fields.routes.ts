@@ -65,8 +65,8 @@ export async function registerCustomFieldsRoutes(
       // POST /api/v1/custom-fields/:id/rollup/recompute
       // Aggregates a ROLLUP_SUMMARY field over supplied child rows (or numeric
       // values) using the field's stored rollup config. Returns the computed
-      // { function, field, value, count }. The event-driven recompute that keeps
-      // the stored value fresh lives in crm-service; this is the shared math.
+      // { function, field, value, count } for previews. Custom records resolve
+      // their own authorized children on each register or detail read.
       r.post(
         '/custom-fields/:id/rollup/recompute',
         { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },

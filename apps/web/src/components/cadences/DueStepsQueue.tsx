@@ -27,9 +27,20 @@ const labels = { CALL_TASK: 'Call', LINKEDIN_TASK: 'LinkedIn task', EMAIL: 'Emai
 export const stepTitle = (step: DueStep) => labels[step.type] + (step.subject ? ' · ' + step.subject : '');
 
 export function useDueSteps(userId: string, tasks: Activity[], now: Date) {
+  const tenant = useAuthStore(s => s.tenantId);
   const query = useQuery({
-    queryKey: ['cadences', 'due', userId],
-    queryFn: () => apiClients.cadence.get<DueStep[]>('/rep-steps'),
+    queryKey: ['cadences', 'due', userId, tenant],
+    queryFn: async () => {
+      const all: DueStep[] = [];
+      for (;;) {
+        const last = all[all.length - 1];
+        const cursor = last ? '?' + new URLSearchParams({ afterAt: last.scheduledAt, afterId: last.id }) : '';
+        const batch: DueStep[] = await apiClients.cadence.get<DueStep[]>('/rep-steps' + cursor);
+        if (last && batch.some(row => row.id === last.id)) throw new Error('Stale queue cursor');
+        all.push(...batch);
+        if (batch.length < 100) return [...new Map(all.map(step => [step.id, step])).values()];
+      }
+    },
     enabled: Boolean(userId), refetchInterval: 60_000, retry: 1,
   });
   // Existing automated sequences already create CRM tasks. Finish the task
@@ -44,7 +55,7 @@ export function useDueSteps(userId: string, tasks: Activity[], now: Date) {
       type: task.customFields.stepType === 'CALL_TASK' || /\bcall\b/i.test(task.subject) ? 'CALL_TASK' : 'TASK',
     });
   }
-  items.sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
+  items.sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt) || a.id.localeCompare(b.id));
   return { query, items };
 }
 
@@ -57,8 +68,12 @@ export function StepPane({ step, onDone }: { step: DueStep; onDone?: () => void 
   const record = useMutation({
     mutationFn: async () => {
       if (step.activity) await complete.mutateAsync({ id: step.id, outcome: disposition });
-      else await apiClients.cadence.post('/rep-steps/' + step.id + '/disposition', { disposition });
+      else {
+        const receipt = await apiClients.cadence.post<{ id: string }>('/rep-steps/' + step.id + '/disposition', { disposition });
+        if (receipt?.id !== step.id) throw new Error('Missing or mismatched step receipt');
+      }
     },
+    onError: () => qc.invalidateQueries({ queryKey: ['cadences', 'due'] }),
     onSuccess: async () => {
       qc.setQueriesData<DueStep[]>({ queryKey: ['cadences', 'due'] }, current => current?.filter(s => s.id !== step.id));
       await qc.invalidateQueries({ queryKey: ['cadences', 'due'] });
@@ -76,6 +91,7 @@ export function StepPane({ step, onDone }: { step: DueStep; onDone?: () => void 
       <OutreachActions target={{
         leadId: step.objectType === 'LEAD' ? step.objectId : undefined,
         contactId: step.objectType === 'CONTACT' ? step.objectId : undefined,
+        cadenceExecutionId: step.type === 'EMAIL' && !step.activity ? step.id : undefined,
         emailSubject: step.type === 'EMAIL' ? step.subject : undefined,
         emailBody: step.type === 'EMAIL' ? step.body : undefined,
       }} />
@@ -96,7 +112,7 @@ export function StepPane({ step, onDone }: { step: DueStep; onDone?: () => void 
 
 export function DueStepsQueue() {
   const userId = useAuthStore(s => s.userId) || '';
-  const tasks = useActivities({ ownerId: userId, type: 'TASK', limit: 100 }, { enabled: !!userId });
+  const tasks = useActivities({ ownerId: userId, type: 'TASK', limit: 100 }, { enabled: !!userId, allPages: true });
   const { query, items } = useDueSteps(userId, tasks.data?.data ?? [], new Date());
   const current = items[0];
   return (

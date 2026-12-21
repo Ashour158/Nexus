@@ -1,3 +1,4 @@
+import { Money, precision } from '../lib/settlement-engine.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { FinancePrisma } from '../prisma.js';
 import { enterTenantScope, verifyInternalServiceToken } from '@nexus/service-utils';
@@ -80,7 +81,7 @@ export async function registerInternalRatesRoutes(
                 AND o.status IN ('CONFIRMED', 'FULFILLING', 'FULFILLED', 'CLOSED')
                 AND o.currency = i.currency AND o."accountId" = i."accountId"
                 AND i.status = 'PAID' AND p.status = 'COMPLETED'
-                AND i."paidAmount" = i.total - i."withholdingAmount" AND i."pendingChequeAmount" = 0
+                AND i."paidAmount" = i.total - i."withholdingAmount" - i."creditedAmount" AND i."pendingChequeAmount" = 0
               GROUP BY i.id
               HAVING BOOL_AND(p.currency = i.currency AND p.amount > 0) AND SUM(p.amount) = i."paidAmount"
             ) cleared
@@ -93,7 +94,7 @@ export async function registerInternalRatesRoutes(
         ]);
         return reply.send({ success: true, data: {
           dealId,
-          settled: Object.fromEntries(receipts.map(r => [r.currency, r.amount])),
+          settled: Object.fromEntries(receipts.map(r => [r.currency, new Money(r.amount).toFixed(precision(r.currency))])),
           quote: quotes.length === 1 ? quotes[0] : null,
         } });
       });

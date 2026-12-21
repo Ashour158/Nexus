@@ -1,7 +1,7 @@
 import { campaignReceipt, canDeliver } from '../consumers/campaign.consumer.js';
 import { buildEmailThreadHeaders } from '../lib/thread-headers.js';
 import type { PaginatedResult } from '@nexus/shared-types';
-import { NotFoundError } from '@nexus/service-utils';
+import { NotFoundError, callInternalService } from '@nexus/service-utils';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
 type CommOutbox = any;
 import type { CommPrisma } from '../prisma.js';
@@ -36,6 +36,43 @@ export type ResolveAccountChannel = (
   mailAccountId: string
 ) => Promise<EmailChannel>;
 
+export async function outreachAllowed(tenantId: string, entityType: string, entityId: string, channel: string, to: string) {
+  const recipient = await callInternalService<{ data: {
+    email?: string; phone?: string; doNotEmail: boolean; doNotCall: boolean; doNotSms?: boolean; doNotWhatsApp?: boolean;
+  } }>({
+    tenantId, service: 'crm-service', baseUrl: process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001',
+    path: '/api/v1/internal/reporting/recipient/' + entityType + '/' + encodeURIComponent(entityId),
+  }).catch(error => { if (error?.status === 404) return null; throw error; });
+  const data = recipient?.data;
+  if (!data) return false;
+  if (channel === 'EMAIL') return data.doNotEmail === false && data.email?.trim().toLowerCase() === to.trim().toLowerCase();
+  if (channel === 'WHATSAPP') return data.doNotWhatsApp === false && !!data.phone && data.phone.replace(/\D/g, '') === to.replace(/\D/g, '');
+  return data.doNotCall === false && data.doNotSms === false && data.phone?.trim() === to.trim();
+}
+
+function decision(actor: string, status: string, reason: string) {
+  return JSON.stringify({ actor, status, reason, occurredAt: new Date().toISOString() });
+}
+
+async function linkedEligibility(tenantId: string, row: CommOutbox): Promise<boolean | null> {
+  if (row.entityType === 'QUOTE') {
+    const pkg = await callInternalService<{ data: { contactId: string; signature: string } }>({
+      tenantId, service: 'finance-service', baseUrl: process.env.FINANCE_SERVICE_URL ?? 'http://finance-service:3002',
+      path: '/api/v1/internal/quote-delivery/' + encodeURIComponent(row.entityId),
+    }).catch(error => { if (error?.status === 404) return null; throw error; });
+    if (!pkg?.data?.contactId || !pkg.data.signature || !row.body.includes('grant=' + pkg.data.signature)) return false;
+    return outreachAllowed(tenantId, 'CONTACT', pkg.data.contactId, 'EMAIL', row.to);
+  }
+  if (row.id.startsWith('cadence-')) {
+    const execution = await callInternalService<{ data: boolean | null }>({
+      tenantId, service: 'cadence-service', baseUrl: process.env.CADENCE_SERVICE_URL ?? 'http://cadence-service:3018',
+      path: '/api/v1/internal/cadence/executions/' + encodeURIComponent(row.id.slice(8)) + '/eligible',
+    });
+    if (execution.data !== true) return execution.data;
+  }
+  return outreachAllowed(tenantId, row.entityType.toUpperCase(), row.entityId, row.channel, row.to);
+}
+
 export function createOutboxService(
   prisma: CommPrisma,
   email: EmailChannel,
@@ -43,6 +80,18 @@ export function createOutboxService(
   producer?: NexusProducer,
   resolveAccountChannel?: ResolveAccountChannel
 ) {
+  async function enqueue(data: import('../../../../node_modules/.prisma/comm-client/index.js').Prisma.CommOutboxCreateInput, executionId?: string) {
+    if (!executionId) return prisma.commOutbox.create({ data });
+    const id = 'cadence-' + executionId;
+    const tenantId = data.tenantId;
+    await prisma.commOutbox.createMany({ data: [{ ...data, id }], skipDuplicates: true });
+    const row = await prisma.commOutbox.findFirstOrThrow({ where: { tenantId, id } });
+    if (row.entityType !== data.entityType || row.entityId !== data.entityId || row.to !== data.to || row.channel !== data.channel) {
+      throw new Error('Cadence execution already queued for a different recipient');
+    }
+    return row;
+  }
+
   async function publishTracking(client: CommPrisma, messageId: string, opened: boolean) {
     if (!producer) return;
     const row = await client.commOutbox.findFirst({ where: { id: messageId } });
@@ -67,14 +116,14 @@ export function createOutboxService(
         htmlBody: string;
         textBody?: string;
         templateId?: string;
+        executionId?: string;
         entityType?: string;
         entityId?: string;
         /** Optional user MailAccount to send from; null → system SMTP. */
         mailAccountId?: string;
       }
     ): Promise<CommOutbox> {
-      return (prisma as any).commOutbox.create({
-        data: {
+      return enqueue({
           tenantId,
           channel: 'EMAIL',
           to: args.to,
@@ -85,8 +134,7 @@ export function createOutboxService(
           entityType: args.entityType ?? null,
           entityId: args.entityId ?? null,
           status: 'QUEUED',
-        },
-      });
+      }, args.executionId);
     },
 
     async queueSms(
@@ -95,12 +143,12 @@ export function createOutboxService(
         to: string;
         body: string;
         templateId?: string;
+        executionId?: string;
         entityType?: string;
         entityId?: string;
       }
     ): Promise<CommOutbox> {
-      return (prisma as any).commOutbox.create({
-        data: {
+      return enqueue({
           tenantId,
           channel: 'SMS',
           to: args.to,
@@ -110,8 +158,7 @@ export function createOutboxService(
           entityType: args.entityType ?? null,
           entityId: args.entityId ?? null,
           status: 'QUEUED',
-        },
-      });
+      }, args.executionId);
     },
 
     async processQueue(tenantId: string): Promise<{ sent: number; failed: number }> {
@@ -132,32 +179,31 @@ export function createOutboxService(
             // second concurrent poller already claimed it, count!==1 and we bail
             // out without sending — this prevents the double-send race.
             const claim = await (prisma as any).commOutbox.updateMany({
-              where: { id: row.id, status: 'QUEUED' },
+              where: { id: row.id, tenantId, status: 'QUEUED' },
               data: { status: 'PROCESSING' },
             });
             if (claim.count !== 1) return 'skipped';
-            if (row.entityType === 'CAMPAIGN_MEMBER') {
-              const allowed = await canDeliver(tenantId, row.entityId!, row.to).catch(() => null);
+            // Resolve account credentials before the final authorization check.
+            const channel = row.channel === 'EMAIL' && row.mailAccountId && resolveAccountChannel
+              ? await resolveAccountChannel(tenantId, row.mailAccountId) : email;
+            const campaign = row.entityType === 'CAMPAIGN_MEMBER';
+            if (campaign || ['LEAD', 'CONTACT', 'QUOTE'].includes(row.entityType?.toUpperCase())) {
+              const allowed = await (campaign ? canDeliver(tenantId, row.entityId!, row.to, row.id, row.subject, row.body) : linkedEligibility(tenantId, row)).catch(() => null);
               if (allowed !== true) {
                 await prisma.$transaction(async tx => {
                   await tx.commOutbox.update({ where: { id: row.id, tenantId }, data: {
                     status: allowed === null ? 'HELD' : 'SUPPRESSED',
-                    errorMessage: allowed === null ? 'Eligibility check unavailable' : null,
+                    decisions: { push: decision('comm-service', allowed === null ? 'HELD' : 'SUPPRESSED',
+                      allowed === null ? 'Eligibility unavailable' : 'Identity, consent or delivery authorization changed') },
+                    errorMessage: (allowed === null ? 'Eligibility check unavailable' : 'Recipient no longer eligible or opted out')
+                      + ' · comm-service · ' + new Date().toISOString(),
                   } });
-                  if (allowed === false) await campaignReceipt(tx, tenantId, row.id, row.entityId!, 'SUPPRESSED');
+                  if (campaign && allowed === false) await campaignReceipt(tx, tenantId, row.id, row.entityId!, 'SUPPRESSED');
                 });
                 return 'skipped';
               }
             }
             if (row.channel === 'EMAIL') {
-              // Send through the user's own MailAccount when one is attached;
-              // otherwise use the global/system SMTP transport. A bad user
-              // account throws here → caught by allSettled → row marked FAILED
-              // with a clear message; the worker never crashes.
-              const channel =
-                row.mailAccountId && resolveAccountChannel
-                  ? await resolveAccountChannel(tenantId, row.mailAccountId)
-                  : email;
               const thread = buildEmailThreadHeaders({
                 messageKey: row.id,
                 entityType: row.entityType,
@@ -176,14 +222,14 @@ export function createOutboxService(
             }
             if (row.entityType === 'CAMPAIGN_MEMBER') {
               await prisma.$transaction(async tx => {
-                await tx.commOutbox.update({ where: { tenantId, id: row.id }, data: { status: 'SENT', sentAt: new Date(), errorMessage: null } });
+                await tx.commOutbox.update({ where: { tenantId, id: row.id }, data: { status: 'SENT', sentAt: new Date(), errorMessage: null, decisions: { push: decision('comm-service', 'SENT', 'Transport accepted') } } });
                 await campaignReceipt(tx, tenantId, row.id, row.entityId, 'SENT');
               });
               return 'sent';
             }
             await (prisma as any).commOutbox.update({
               where: { id: row.id },
-              data: { status: 'SENT', sentAt: new Date(), errorMessage: null },
+              data: { status: 'SENT', sentAt: new Date(), errorMessage: null, decisions: { push: decision('comm-service', 'SENT', 'Transport accepted') } },
             });
             // Nervous system: emit email.sent so crm's engagement-timeline
             // consumer logs an Activity on the linked contact/account/deal. Only
@@ -192,6 +238,7 @@ export function createOutboxService(
               const et = String(row.entityType ?? '').toUpperCase();
               const link: Record<string, string> = {};
               if (et === 'CONTACT') link.contactId = row.entityId;
+              else if (et === 'LEAD') link.leadId = row.entityId;
               else if (et === 'ACCOUNT') link.accountId = row.entityId;
               else if (et === 'DEAL') link.dealId = row.entityId;
               void producer
@@ -226,7 +273,7 @@ export function createOutboxService(
               const row = chunk[r];
               await prisma.$transaction(async tx => {
                 const updated = await tx.commOutbox.updateMany({ where: { tenantId, id: row.id, status: 'PROCESSING' },
-                  data: { status: 'FAILED', errorMessage: msg } });
+                  data: { status: 'FAILED', errorMessage: msg, decisions: { push: decision('comm-service', 'FAILED', 'Delivery unconfirmed. Reconcile before replay.') } } });
                 if (updated.count) await campaignReceipt(tx, tenantId, row.id, row.entityId, 'FAILED');
               });
               failed++;
@@ -234,7 +281,7 @@ export function createOutboxService(
             }
             await (prisma as any).commOutbox.update({
               where: { id: chunk[r].id },
-              data: { status: 'FAILED', errorMessage: msg },
+              data: { status: 'FAILED', errorMessage: msg, decisions: { push: decision('comm-service', 'FAILED', 'Delivery unconfirmed. Reconcile before replay.') } },
             });
             failed += 1;
           }
@@ -266,10 +313,10 @@ export function createOutboxService(
       if (result.count) await publishTracking(client, messageId, false);
     },
 
-    async retryHeld(tenantId: string, id: string) {
+    async retryHeld(tenantId: string, id: string, actor = 'comm-service') {
       return prisma.commOutbox.updateMany({
-        where: { tenantId, id, entityType: 'CAMPAIGN_MEMBER', status: 'HELD', sentAt: null },
-        data: { status: 'QUEUED', errorMessage: null },
+        where: { tenantId, id, entityType: { in: ['CAMPAIGN_MEMBER', 'CONTACT', 'LEAD', 'contact', 'lead', 'QUOTE'] }, status: 'HELD', sentAt: null },
+        data: { status: 'QUEUED', errorMessage: null, decisions: { push: decision(actor, 'QUEUED', 'Recheck held delivery') } },
       });
     },
 

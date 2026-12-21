@@ -76,7 +76,7 @@ export async function registerAccountsRoutes(
       account: {
         create: (tenantId, data) => accounts.createAccount(tenantId, data as never),
         get: (tenantId, id) => accounts.getAccountById(tenantId, id) as Promise<Record<string, unknown>>,
-        update: (tenantId, id, updates, userId, userName, roles) => accounts.updateAccount(tenantId, id, updates as never, userId, userName, roles),
+        update: (tenantId, id, updates, userId, userName, roles, ifMatch) => accounts.updateAccount(tenantId, id, updates as never, userId, userName, roles, ifMatch),
         archive: (tenantId, id, deletedBy, deletedByName) => accounts.deleteAccount(tenantId, id, deletedBy, deletedByName),
         restore: (tenantId, id) => accounts.restoreAccount(tenantId, id),
       },
@@ -439,6 +439,7 @@ export async function registerAccountsRoutes(
             return reply.code(202).send({ success: true, pendingChangeId: review.pendingChangeId, requiresReview: true });
           }
           const account = await customerRecords.update(engineContextFromJwt(request.id, jwt), {
+            ifMatch: request.headers['if-match'],
             entityType: 'account',
             id,
             data: parsed.data as Record<string, unknown>,

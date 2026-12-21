@@ -50,7 +50,7 @@ export function registerOutlookRoutes(app: FastifyInstance, deps: ServiceDeps, e
         refreshToken: enc?.encrypt(tokens.refreshToken) ?? tokens.refreshToken,
       };
       await deps.prisma.emailConnection.upsert({
-        where: { userId, tenantId }, create: { tenantId, userId, ...data }, update: data,
+        where: { userId, tenantId }, create: { tenantId, userId, ...data }, update: { ...data, createdAt: new Date() },
       });
       return { success: true };
     } catch {

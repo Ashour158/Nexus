@@ -1,6 +1,6 @@
 import type { NexusKafkaEvent } from '@nexus/shared-types';
 import { NotFoundError, ValidationError } from '@nexus/service-utils';
-import type { PrismaClient } from '../../../../node_modules/.prisma/integration-client/index.js';
+import type { PrismaClient, Prisma } from '../../../../node_modules/.prisma/integration-client/index.js';
 import type { IntegrationPrisma } from '../prisma.js';
 import type { createFieldCrypto } from '../lib/crypto.js';
 import { signWebhookBody } from '../lib/crypto.js';
@@ -75,7 +75,7 @@ export function createWebhooksService(deps: {
   const { prisma, raw, crypto } = deps;
   const clock = deps.now ?? (() => new Date());
   const random = deps.random ?? Math.random;
-  const workerId = deps.workerId ?? 'worker-' + process.pid;
+  const workerId = deps.workerId ?? 'worker-' + randomBytes(16).toString('hex');
 
   function newSigningSecret(): string {
     return randomBytes(32).toString('hex');
@@ -125,7 +125,7 @@ export function createWebhooksService(deps: {
    */
   async function finishDelivery(id: string, data: Record<string, unknown>): Promise<void> {
     await prisma.webhookDelivery.update({
-      where: { id },
+      where: { id, lockedBy:workerId },
       data: { ...data, lockedAt: null, lockedUntil: null, lockedBy: null },
     });
   }
@@ -195,7 +195,7 @@ export function createWebhooksService(deps: {
           'X-Nexus-Attempt': String(attempt),
           'X-Nexus-Signature': `sha256=${sig}`,
         },
-        body,
+        body, redirect:'error',
         signal: AbortSignal.timeout(15_000),
       });
       const text = await res.text().catch(() => '');
@@ -399,14 +399,15 @@ export function createWebhooksService(deps: {
       return { id: subscriptionId, signingSecret: plain };
     },
 
-    async replayDelivery(deliveryId: string): Promise<boolean> {
-      const row = await raw.webhookDelivery.findFirst({
-        where: { id: deliveryId },
+    async replayDelivery(deliveryId: string, subscriptionId?: string): Promise<boolean> {
+      const where: Prisma.WebhookDeliveryWhereInput = { id: deliveryId, ...(subscriptionId ? {subscriptionId} : {}), status: { in: ['DEAD','FAILED'] } };
+      const row = await prisma.webhookDelivery.findFirst({
+        where,
         include: { subscription: true },
       });
       if (!row || !row.subscription?.isActive) return false;
-      await raw.webhookDelivery.update({
-        where: { id: deliveryId },
+      const reset = await prisma.webhookDelivery.updateMany({
+        where: { ...where, tenantId: row.tenantId, subscriptionId: row.subscriptionId },
         data: {
           status: 'PENDING',
           attemptCount: 0,
@@ -418,7 +419,7 @@ export function createWebhooksService(deps: {
           lockedBy: null,
         },
       });
-      return true;
+      return reset.count === 1;
     },
 
     /**
@@ -457,8 +458,9 @@ export function createWebhooksService(deps: {
           ],
         },
         take: batch,
-        orderBy: { createdAt: 'asc' },
-        select: { id: true },
+        distinct: ['subscriptionId'],
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, subscriptionId: true },
       });
 
       // Bounded concurrency: claim one row at a time, then deliver. A row that
@@ -469,9 +471,13 @@ export function createWebhooksService(deps: {
         const chunk = candidates.slice(i, i + CONCURRENCY);
         const results = await Promise.allSettled(
           chunk.map(async (candidate) => {
-            // Claiming stays on the raw client on purpose: the claim is a conditional
-            // UPDATE that must not be re-scoped by a tenant predicate the caller did not
-            // ask for, and a delivery id is already tenant-checked by the read above.
+            // A retry waiting for its deadline or an active lease still heads
+            // its subscription. Other subscriptions drain independently.
+            const first = await prisma.webhookDelivery.findFirst({
+              where:{ tenantId, subscriptionId:candidate.subscriptionId, status:{ in:['PENDING','RETRYING'] } },
+              orderBy:[{createdAt:'asc'},{id:'asc'}], select:{id:true},
+            });
+            if (first?.id !== candidate.id) return 0;
             const claimed = await claimDelivery(candidate.id);
             if (!claimed) return 0;
             await deliverOne(claimed);

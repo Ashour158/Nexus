@@ -291,6 +291,8 @@ export default function WorkflowCanvasPage(): JSX.Element {
   const [triggerConditions, setTriggerConditions] = useState<Record<string, unknown>>({});
   const [sample, setSample] = useState('{"amount": 120000}');
   const [summary, setSummary] = useState('');
+  type Impact = { changedFields: string[]; coverage: string[]; entries: { name: string; group: string; matched: boolean; writes: string[]; warnings: string[] }[]; conflicts: string[] };
+  const [impact, setImpact] = useState<Impact>();
   const [previewing, setPreviewing] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -319,6 +321,7 @@ export default function WorkflowCanvasPage(): JSX.Element {
   const previewRevision = useRef(0);
   useEffect(() => {
     previewRevision.current++;
+    setImpact(undefined);
     setSimTrace([]);
     setSummary('');
   }, [nodes, edges, sample, triggerConditions, trigger]);
@@ -435,15 +438,17 @@ export default function WorkflowCanvasPage(): JSX.Element {
 
   const runDrySimulation = async () => {
     setPreviewing(true);
+    setImpact(undefined);
     setSummary('');
     setSimTrace([]);
     const revision = previewRevision.current;
     try {
-      const result = await apiClients.workflow.post<{ steps: Trace; reason: string }>('/workflows/preview', {
-        name, description, trigger, triggerConditions, nodes, edges, payload: JSON.parse(sample),
+      const result = await apiClients.workflow.post<{ steps: Trace; reason: string; impact: Impact }>('/workflows/preview', {
+        id: workflowQuery.data?.id, name, description, trigger, triggerConditions, nodes, edges, payload: JSON.parse(sample),
       });
       if (previewRevision.current === revision) {
         setSimTrace(result.steps);
+        setImpact(result.impact);
         setSummary(result.reason);
       }
     } catch (error) {
@@ -650,6 +655,16 @@ export default function WorkflowCanvasPage(): JSX.Element {
           <Button size="sm" onClick={runDrySimulation} disabled={previewing}>Preview path</Button>
           <span role="status">{summary || 'Checks conditions and supported actions. No records or messages are created.'}</span>
         </div>
+        {impact && <div className="max-h-48 space-y-1 overflow-auto">
+          <h3 className="font-semibold">Automation for {trigger}</h3>
+          <p className="text-xs">Active rules and workflows run independently in creation order within each group. Fields include possible writes on conditional paths.</p>
+          {!!impact.changedFields?.length && <p>Changed fields · {impact.changedFields.join(', ')}</p>}
+          {impact.coverage?.map(line => <p key={line} className="text-xs">{line}</p>)}
+          {impact.conflicts.length > 0 && <p role="alert" className="text-error">Multiple actions could change {impact.conflicts.join(', ')}.</p>}
+          <ol className="list-inside list-decimal">{impact.entries.map((entry, i) =>
+            <li key={i}>{entry.group} · {entry.name} · {entry.matched ? 'Matches' : 'Skipped'}
+              {entry.writes.length > 0 && ' · ' + entry.writes.join(', ')} {entry.warnings.join(' ')}</li>)}</ol>
+        </div>}
       </section>}
 
       {/* Main 3-Pane Studio */}

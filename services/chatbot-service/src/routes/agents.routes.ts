@@ -1,3 +1,4 @@
+import { applyPriority, priorityEnabled, proposePriority } from '../services/task-priority.js';
 import { usageGuard } from '@nexus/service-utils';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
@@ -77,6 +78,7 @@ export async function registerAgentsRoutes(
           return reply.send({
             success: true,
             data: {
+              taskPriorityEnabled: priorityEnabled(),
               globalVpcOnlyAi: process.env.VPC_ONLY_AI === 'true',
               vpcLlmConfigured: Boolean(process.env.VPC_LLM_BASE_URL),
               agents: AGENT_CATALOG.map(a => ({ ...a, description: a.description.replace(' with reversible snapshots', '') })),
@@ -266,6 +268,10 @@ export async function registerAgentsRoutes(
             );
           }
           const policy = await resolvePolicy(prisma, jwt.tenantId, AgentIdSchema.parse(action.agentId));
+          if (action.actionType === 'OVERDUE_TASK_PRIORITY' &&
+            (policy.autonomyLevel !== 'PROPOSE_APPROVE' || (policy.reviewerId && policy.reviewerId !== jwt.sub))) {
+            throw new BusinessRuleError('Priority changes require the manual review policy and its designated reviewer.');
+          }
           if (policy.autonomyLevel === 'DRAFT_ONLY') throw new BusinessRuleError('Draft-only policies do not support approval.');
           if (action.requestedBy === jwt.sub ||
               (policy.autonomyLevel === 'AUTO_BOUNDED' && (policy.reviewerId !== jwt.sub ||
@@ -317,14 +323,25 @@ export async function registerAgentsRoutes(
         }
       );
 
-      // Old EXECUTED rows are log entries without a domain version receipt.
-      r.post(
-        '/ai/agents/actions/:id/undo',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
-        async () => {
-          throw new BusinessRuleError('No verified record version exists to restore. CRM data is unchanged.');
-        }
-      );
+      const priorityPermissions = [
+        requirePermission(PERMISSIONS.SETTINGS.UPDATE), requirePermission(PERMISSIONS.ACTIVITIES.READ),
+        requirePermission(PERMISSIONS.ACTIVITIES.UPDATE),
+      ];
+      r.post('/ai/agents/priority-proposals', { preHandler: priorityPermissions }, async (request, reply) => {
+        const { taskId } = z.object({ taskId: z.string().cuid() }).strict().parse(request.body);
+        const data = await proposePriority(prisma, request.user as JwtPayload, request.headers.authorization, taskId);
+        return reply.code(201).send({ success: true, data });
+      });
+      r.post('/ai/agents/actions/:id/execute', { preHandler: priorityPermissions }, async (request, reply) => {
+        const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
+        const data = await applyPriority(prisma, request.user as JwtPayload, request.headers.authorization, id, false);
+        return reply.send({ success: true, data });
+      });
+      r.post('/ai/agents/actions/:id/undo', { preHandler: priorityPermissions }, async (request, reply) => {
+        const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
+        const data = await applyPriority(prisma, request.user as JwtPayload, request.headers.authorization, id, true);
+        return reply.send({ success: true, data });
+      });
 
       r.post(
         '/ai/agents/pii/preview',

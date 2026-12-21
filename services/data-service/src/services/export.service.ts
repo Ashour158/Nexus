@@ -69,7 +69,7 @@ const MODULE_ROUTES: Record<string, ModuleRoute> = {
 // intact and exclude nested records, internal metadata and custom fields.
 const EXPORT_COLUMNS: Record<string, string[]> = {
   subscriptions: ['id', 'accountId', 'contractId', 'planName', 'status', 'quantity', 'currency', 'unitPrice', 'billingPeriod', 'nextBillingDate', 'startDate', 'endDate', 'mrr', 'arr'],
-  commissions: ['id', 'ownerId', 'dealId', 'periodMonth', 'basis', 'baseAmount', 'ratePercent', 'currency', 'commissionAmount', 'status', 'approvedAt', 'paidAt'],
+  commissions: ['id', 'ownerId', 'dealId', 'periodMonth', 'basis', 'baseAmount', 'ratePercent', 'currency', 'commissionAmount', 'status', 'approvedAt', 'paidAt', 'adjustmentDue', 'holdReason', 'updatedAt'],
   quotes: ['id', 'quoteNumber', 'name', 'status', 'accountId', 'dealId', 'ownerId', 'currency', 'subtotal', 'taxAmount', 'total', 'validUntil', 'sentAt', 'acceptedAt'],
   orders: ['id', 'orderNumber', 'name', 'status', 'accountId', 'quoteId', 'ownerId', 'currency', 'total', 'orderedAt', 'expectedFulfillmentAt', 'fulfilledAt', 'cancelledAt'],
   invoices: ['id', 'invoiceNumber', 'status', 'accountId', 'orderId', 'currency', 'subtotal', 'taxAmount', 'total', 'paidAmount', 'issuedAt', 'dueDate', 'sentAt', 'paidAt', 'clearedAt', 'voidedAt'],
@@ -336,7 +336,8 @@ export function createExportService(_prisma: DataPrisma) {
       columns: string[] | undefined,
       format: ExportFormat,
       authToken?: string,
-      actor?: { sub: string; roles?: string[] }
+      actor?: { sub: string; roles?: string[] },
+      requestedIds?: string[],
     ): Promise<ExportResult> {
       // The statement list accepts ownerId as a filter. Only admins may
       // export for other owners, even when a caller forges that filter.
@@ -350,12 +351,24 @@ export function createExportService(_prisma: DataPrisma) {
         if (columns?.some(column => !allowed.includes(column))) throw new Error('Unsupported export field.');
         if (!columns?.length) columns = allowed;
       }
-      const rows = custom?.rows ?? await fetchAllRows(module, filters, authToken);
+      let rows = custom?.rows ?? await fetchAllRows(module, filters, authToken);
       if (module === 'commissions' && (rows.length >= 500 || (filters?.ownerId && rows.some(row => row.ownerId !== filters?.ownerId)))) {
         throw new Error('Cannot confirm the complete statement selection. Narrow the filters.');
       }
       if (rows.some(row => row.tenantId != null && row.tenantId !== tenantId)) {
         throw new Error('Workspace mismatch during export.');
+      }
+
+      // Resolve the exact selection only against the actor's authorized list.
+      // A disappeared row or ambiguous ID must never broaden the download.
+      if (requestedIds !== undefined) {
+        const wanted = new Set(requestedIds);
+        const selected = rows.filter(row => typeof row.id === 'string' && wanted.has(row.id));
+        if (!wanted.size || wanted.size !== requestedIds.length || selected.length !== wanted.size ||
+            new Set(selected.map(row => row.id)).size !== wanted.size) {
+          throw new Error('Selection changed or inaccessible. Refresh before exporting.');
+        }
+        rows = selected;
       }
 
       if (format === 'json') {

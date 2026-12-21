@@ -1,3 +1,5 @@
+import { LedgerError } from '../services/forecast-ledger.js';
+import type { JwtPayload } from '@nexus/shared-types';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
@@ -15,15 +17,17 @@ export async function registerForecastHierarchyRoutes(
 ): Promise<void> {
   app.get(
     '/api/v1/forecasts/hierarchy',
-    { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
+    { preHandler: requirePermission(PERMISSIONS.REPORTS.READ) },
     async (request, reply) => {
-      const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
+      const jwt = (request as unknown as { user: JwtPayload }).user;
       const query = z.object({ period: z.string().min(1) }).parse(request.query);
       const bearer = request.headers.authorization;
-      return reply.send({
-        success: true,
-        data: await hierarchy.getHierarchyRollup(tenantId, query.period, bearer),
-      });
+      try {
+        return reply.send({ success: true, data: await hierarchy.getHierarchyRollup(jwt, query.period, bearer) });
+      } catch (error) {
+        if (error instanceof LedgerError) return reply.code(error.statusCode).send({ success: false, error: error.message });
+        throw error;
+      }
     }
   );
 }

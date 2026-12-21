@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { createRepStepsService } from '../services/rep-steps.service.js';
 
 const enroll = z.object({
+  restartFrom: z.string().datetime().optional(),
   cadenceId: z.string().cuid(), objectId: z.string().cuid(),
   objectType: z.enum(['CONTACT', 'LEAD']), startStep: z.number().int().positive().default(1),
 });
@@ -22,9 +23,14 @@ export async function registerRepStepsRoutes(app: FastifyInstance, steps: Return
   app.get('/api/v1/rep-steps/templates', read, async req => ({
     success: true, data: await steps.templates(owner(req).tenantId),
   }));
-  app.get('/api/v1/rep-steps', read, async req => ({
-    success: true, data: await steps.list(owner(req)),
-  }));
+  app.get('/api/v1/rep-steps', read, async req => {
+    const query = z.object({
+      page: z.coerce.number().int().positive().max(100000).optional(),
+      afterAt: z.string().datetime().optional(), afterId: z.string().cuid().optional(),
+    }).refine(q => Boolean(q.afterId) === Boolean(q.afterAt) && !(q.afterId && q.page)).parse(req.query);
+    const cursor = query.afterId && query.afterAt ? { id: query.afterId, scheduledAt: new Date(query.afterAt) } : undefined;
+    return { success: true, data: await steps.list(owner(req), query.page, cursor) };
+  });
   app.post('/api/v1/rep-steps/enroll', { preHandler: requirePermission(PERMISSIONS.ACTIVITIES.CREATE) }, async (req, reply) => {
     const input = enroll.parse(req.body);
     await requirePermission(input.objectType === 'CONTACT' ? PERMISSIONS.CONTACTS.READ : PERMISSIONS.LEADS.READ)(req, reply);

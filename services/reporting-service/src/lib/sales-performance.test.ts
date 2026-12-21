@@ -27,3 +27,15 @@ it('propagates caller scope and refuses partial, denied or unavailable data', as
   expect(send.mock.calls[0][1].headers).toEqual({ authorization: 'Bearer test', 'x-tenant-id': 't' });
   expect(send).toHaveBeenCalledTimes(2);
 });
+
+it('reports native currency coverage and incomplete weighted inputs per tile', () => {
+  const data=salesPerformance([
+    { id:'a',status:'OPEN',amount:100,currency:'USD',expectedCloseDate:'2026-12-03' },
+    { id:'b',status:'WON',amount:null,currency:'USD',actualCloseDate:'2026-12-05' },
+  ],{dateFrom:'2026-12-01',dateTo:'2026-12-31'});
+  expect(data.tiles.won).toMatchObject({excludedFx:0,included:0,total:1,coverage:'unavailable',reason:'Missing amount or currency'});
+  expect(data.tiles.weighted).toMatchObject({included:0,reason:'Probability unavailable',period:'2026-12-01 – 2026-12-31'});
+  expect(data.tiles.pipeline).toMatchObject({included:1,total:1,coverage:'complete'});
+  expect(data.totals[0]?.weightedPipeline).toBeNull();
+  expect(data.tiles.winRate.included).toBe(1);
+});

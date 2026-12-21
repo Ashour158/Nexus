@@ -1,3 +1,5 @@
+import { visibleModules, customOwner } from '../services/custom-visibility.js';
+import { createCustomRecordsService } from '../services/custom-records.service.js';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
@@ -58,8 +60,10 @@ function parseConfigFor(actionType: string, config: unknown): Record<string, unk
   return result.data as Record<string, unknown>;
 }
 
+const ButtonModuleSchema = z.union([z.enum(BUTTON_MODULES), z.string().regex(/^custom:[a-zA-Z0-9_-]{1,100}$/)
+  .transform(value => value as `custom:${string}`)]);
 const CreateButtonBody = z.object({
-  module: z.enum(BUTTON_MODULES),
+  module: ButtonModuleSchema,
   label: z.string().min(1).max(120),
   icon: z.string().max(120).optional(),
   placement: z.enum(BUTTON_PLACEMENTS).default('RECORD'),
@@ -84,7 +88,7 @@ const UpdateButtonBody = z.object({
 });
 
 const ResolveQuery = z.object({
-  module: z.enum(BUTTON_MODULES),
+  module: ButtonModuleSchema,
   placement: z.enum(['RECORD', 'LIST']).default('RECORD'),
 });
 
@@ -192,14 +196,31 @@ export async function registerCustomButtonsRoutes(
         const button = await service.getById(jwt.tenantId, id);
         if (!button.isActive) throw new ValidationError('Button is not active');
 
-        const requiredPerm = MODULE_EXECUTE_PERMISSION[button.module];
+        if (button.visibilityRoles.length && !button.visibilityRoles.some(role => jwt.roles?.includes(role))) {
+          throw new ForbiddenError('Button restricted');
+        }
+        const custom = button.module.startsWith('custom:');
+        const requiredPerm = custom ? PERMISSIONS.DATA.UPDATE : MODULE_EXECUTE_PERMISSION[button.module];
         if (!requiredPerm || !checkPermission(jwt.permissions ?? [], requiredPerm)) {
           throw new ForbiddenError(requiredPerm ?? `execute:${button.module}`);
         }
 
+        let recordData = parsed.data.recordData;
+        if (custom) {
+          if (button.actionType !== 'RUN_WORKFLOW' || !checkPermission(jwt.permissions ?? [],PERMISSIONS.DATA.READ)) {
+            throw new ForbiddenError('Custom workflow unavailable');
+          }
+          const moduleId = button.module.slice(7);
+          const [module] = await visibleModules(prisma,jwt,moduleId);
+          if (!module) throw new ForbiddenError('Custom module unavailable');
+          const row = await createCustomRecordsService(prisma).getRecord(jwt.tenantId,moduleId,parsed.data.recordId,jwt);
+          const ownerId = customOwner(jwt,true);
+          if (ownerId && row.ownerId !== ownerId) throw new ForbiddenError('Record unavailable');
+          recordData = row.data;
+        }
         const result = await service.execute(jwt.tenantId, button, {
           recordId: parsed.data.recordId,
-          recordData: parsed.data.recordData,
+          recordData,
           actorId: jwt.sub,
         });
         return reply.send({ success: true, data: result });

@@ -287,6 +287,7 @@ model CustomRecord {
   id        String   @id @default(cuid())
   tenantId  String
   moduleId  String
+  archivedAt DateTime?
   // fieldApiName -> value
   data      Json     @default("{}")
   ownerId   String?

@@ -1,9 +1,10 @@
 import { runInTenantScope } from '@nexus/service-utils';
+import { advancePeriod } from './billing-period.js';
 import { Decimal } from 'decimal.js';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
 import type { BillingPrisma } from '../prisma.js';
 import {
-  aggregateUnbilledUsage,
+  billingCurrencies, aggregateUnbilledUsage,
   computeInvoiceBalance,
   computeTax,
   money,
@@ -58,28 +59,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // Dunning retry schedule: days after entering PAST_DUE at which retries fire.
 // After the last attempt elapses, the subscription is expired.
 const DUNNING_RETRY_DAYS = [1, 3, 5, 7];
-
-function advancePeriod(start: Date, interval: string): Date {
-  const end = new Date(start);
-  switch (interval.trim().toUpperCase()) {
-    case 'ANNUAL':
-    case 'YEARLY':
-      end.setUTCFullYear(end.getUTCFullYear() + 1);
-      break;
-    case 'QUARTERLY':
-      end.setUTCMonth(end.getUTCMonth() + 3);
-      break;
-    case 'WEEKLY':
-      end.setUTCDate(end.getUTCDate() + 7);
-      break;
-    case 'DAILY':
-      end.setUTCDate(end.getUTCDate() + 1);
-      break;
-    default:
-      end.setUTCMonth(end.getUTCMonth() + 1);
-  }
-  return end;
-}
 
 function periodStamp(d: Date): string {
   return d.toISOString().slice(0, 10).replace(/-/g, '');
@@ -194,8 +173,7 @@ interface IssuedInvoice {
  * invoice; the `billedInvoiceId: null` guard keeps that idempotent.
  */
 async function issueSubscriptionInvoice(
-  prisma: BillingPrisma,
-  log: LoggerLike,
+  prisma: Pick<BillingPrisma, 'invoice' | 'usageRecord'>,
   args: {
     sub: SubscriptionForInvoice;
     number: string;
@@ -208,7 +186,10 @@ async function issueSubscriptionInvoice(
   }
 ): Promise<IssuedInvoice> {
   const { sub, number, labelStart, labelEnd, usageFrom, usageTo, dueDate, now } = args;
-  const currency = sub.plan?.currency ?? 'USD';
+  const currency = sub.plan?.currency;
+  if (!currency || !(billingCurrencies as readonly string[]).includes(currency)) {
+    throw new Error('Unsupported subscription currency.');
+  }
 
   // Base recurring charge + metered usage for the billed window.
   const base = money(toDecimal(sub.plan?.amount ?? 0));
@@ -247,36 +228,10 @@ async function issueSubscriptionInvoice(
       : []),
   ];
 
-  let invoiceId: string | null = null;
-  try {
-    const invoice = await prisma.invoice.create({
-      data: {
-        tenantId: sub.tenantId,
-        subscriptionId: sub.id,
-        customerId: sub.customerId,
-        number,
-        amount: total.toFixed(2),
-        currency,
-        status: 'OPEN',
-        dueDate,
-        lineItems,
-      },
-    });
-    invoiceId = invoice.id;
-  } catch (err) {
-    // Unique [tenantId, number] → this period was already invoiced. Resolve the
-    // existing id so the caller can still emit correctly. Idempotent.
-    if ((err as { code?: string }).code === 'P2002') {
-      log.info({ subscriptionId: sub.id, number }, 'Subscription invoice already exists; reusing');
-      const existing = await prisma.invoice.findFirst({
-        where: { tenantId: sub.tenantId, number },
-        select: { id: true },
-      });
-      invoiceId = existing?.id ?? null;
-    } else {
-      throw err;
-    }
-  }
+  const { id: invoiceId } = await prisma.invoice.create({ data: {
+    tenantId: sub.tenantId, subscriptionId: sub.id, customerId: sub.customerId, number,
+    amount: total.toFixed(2), currency, status: 'OPEN', dueDate, lineItems,
+  } });
 
   // Mark the metered usage records as billed against the new invoice.
   if (invoiceId && usage.recordIds.length > 0) {
@@ -289,231 +244,99 @@ async function issueSubscriptionInvoice(
   return { invoiceId, amount: total.toFixed(2), currency, taxAmount: tax.toFixed(2) };
 }
 
-// ─── Pass 2: convert expired trials ──────────────────────────────────────────────
-// TRIALING subscriptions whose trialEnd has elapsed are transitioned to ACTIVE
-// and issued their first (taxed) invoice for the current period. Without this,
-// trials store trialEnd but no pass ever consults it, so they never convert or
-// bill. Idempotent (deterministic invoice number) + reentrancy-guarded (only the
-// tick that wins the TRIALING→ACTIVE claim emits).
-async function convertTrials(
-  prisma: BillingPrisma,
-  producer: NexusProducer,
-  log: LoggerLike,
-  now: Date,
-  tenantId: string
-): Promise<number> {
+// A term, its invoice, usage allocation and both notifications commit together.
+// Stripe-owned subscriptions are billed by the provider, never by this poller.
+export async function billDue(prisma: BillingPrisma, log: LoggerLike, now: Date, tenantId: string, trial: boolean) {
   const due = await prisma.subscription.findMany({
     where: {
-      tenantId,
-      status: 'TRIALING',
-      trialEnd: { not: null, lte: now },
-      deletedAt: null,
+      tenantId, deletedAt: null, stripeSubId: null, cancelAtPeriodEnd: false,
+      ...(trial ? { status: 'TRIALING', trialEnd: { not: null, lte: now } } :
+        { status: 'ACTIVE', autoRenew: true, currentPeriodEnd: { lte: now } }),
     },
-    include: { plan: true },
-    take: MAX_PER_TICK,
-    orderBy: { trialEnd: 'asc' },
+    include: { plan: true }, take: MAX_PER_TICK, orderBy: { currentPeriodEnd: 'asc' },
   });
-
   let count = 0;
   for (const sub of due) {
     try {
-      // Distinct from renewal numbers (which key off period END) so a trial's
-      // first invoice never collides with a later renewal for the same period.
-      const number = `SUB-${sub.id}-INIT-${periodStamp(sub.currentPeriodStart)}`;
-      const issued = await issueSubscriptionInvoice(prisma, log, {
-        sub,
-        number,
-        labelStart: sub.currentPeriodStart,
-        labelEnd: sub.currentPeriodEnd,
-        usageFrom: sub.currentPeriodStart,
-        usageTo: now,
-        dueDate: now,
-        now,
-      });
-
-      // Claim the conversion: only the tick that flips TRIALING→ACTIVE emits, so
-      // concurrent ticks / restarts never double-emit. The invoice above is
-      // already idempotent on its own.
-      const claim = await prisma.subscription.updateMany({
-        where: { id: sub.id, status: 'TRIALING' },
-        data: { status: 'ACTIVE' },
-      });
-      if (claim.count === 0) continue; // another tick already converted it
-      count += 1;
-
-      await producer.publish(TOPICS.PAYMENTS, {
-        type: 'subscription.activated',
-        tenantId: sub.tenantId,
-        payload: {
-          subscriptionId: sub.id,
-          planId: sub.planId,
-          reason: 'trial_converted',
-          invoiceId: issued.invoiceId,
-          invoiceNumber: number,
-          amount: issued.amount,
-          taxAmount: issued.taxAmount,
-          currency: issued.currency,
-        },
-      });
-      if (issued.invoiceId) {
-        await producer.publish(TOPICS.INVOICES, {
-          type: 'invoice.created',
-          tenantId: sub.tenantId,
-          payload: {
-            invoiceId: issued.invoiceId,
-            number,
-            subscriptionId: sub.id,
-            customerId: sub.customerId,
-            amount: issued.amount,
-            currency: issued.currency,
-            // finance's own subscription id (the mirror's metadata), so finance can
-            // issue the AR invoice from its own record instead of guessing by account.
-            financeSubscriptionId: financeSubscriptionIdOf(sub),
-            source: 'subscription.trial_conversion',
-          },
+      const committed = await prisma.$transaction(async tx => {
+        const start = sub.currentPeriodStart, end = sub.currentPeriodEnd;
+        const paidFrom = trial ? sub.trialEnd! : end;
+        const metadata = sub.metadata && typeof sub.metadata === 'object' && !Array.isArray(sub.metadata)
+          ? sub.metadata : {};
+        const day = Number(metadata.billingAnchorDay);
+        const billingAnchorDay = !trial && Number.isInteger(day) && day >= 1 && day <= 31
+          ? day : paidFrom.getUTCDate();
+        const next = advancePeriod(paidFrom, sub.plan.interval, billingAnchorDay);
+        const claim = await tx.subscription.updateMany({
+          where: { tenantId, id: sub.id, updatedAt: sub.updatedAt, deletedAt: null,
+            stripeSubId: null, status: sub.status, currentPeriodEnd: end, cancelAtPeriodEnd: false,
+            ...(!trial && { autoRenew: true }) },
+          data: { status: 'ACTIVE', currentPeriodStart: paidFrom, currentPeriodEnd: next,
+            metadata: { ...metadata, billingAnchorDay } },
         });
-      }
+        if (claim.count !== 1) return false;
+        // Bill the upcoming term and collect the previous term's metered usage.
+        const number = 'SUB-' + sub.id + '-' + periodStamp(paidFrom);
+        const issued = await issueSubscriptionInvoice(tx, {
+          sub, number, labelStart: paidFrom, labelEnd: next, usageFrom: start, usageTo: paidFrom,
+          dueDate: trial ? now : end, now,
+        });
+        const common = { tenantId, invoiceId: issued.invoiceId, subscriptionId: sub.id,
+          amount: issued.amount, currency: issued.currency };
+        const type = trial ? 'subscription.activated' : 'subscription.renewed';
+        await tx.outboxMessage.create({ data: {
+          tenantId, topic: TOPICS.PAYMENTS, aggregateId: sub.id, key: sub.id, eventType: type,
+          headers: { tenantId, eventType: type, source: 'billing-service' },
+          payload: { ...common, invoiceNumber: number, planId: sub.planId, taxAmount: issued.taxAmount,
+            currentPeriodStart: paidFrom.toISOString(), currentPeriodEnd: next.toISOString(),
+            ...(trial ? { reason: 'trial_converted' } : {}) },
+        } });
+        await tx.outboxMessage.create({ data: {
+          tenantId, topic: TOPICS.INVOICES, aggregateId: issued.invoiceId, key: issued.invoiceId, eventType: 'invoice.created',
+          headers: { tenantId, eventType: 'invoice.created', source: 'billing-service' },
+          payload: { ...common, customerId: sub.customerId, number, financeSubscriptionId: financeSubscriptionIdOf(sub) ?? null,
+            source: trial ? 'subscription.trial_conversion' : 'subscription.renewal' },
+        } });
+        return true;
+      });
+      if (committed) count++;
     } catch (err) {
-      log.warn({ err, subscriptionId: sub.id }, 'convertTrials: skipping subscription');
+      log.warn({ err, subscriptionId: sub.id }, 'Subscription billing rolled back. Review before the next sweep.');
     }
   }
   return count;
 }
 
-// ─── Pass 3: renewals ───────────────────────────────────────────────────────────
-async function renewDue(
-  prisma: BillingPrisma,
-  producer: NexusProducer,
-  log: LoggerLike,
-  now: Date,
-  tenantId: string
-): Promise<number> {
-  const due = await prisma.subscription.findMany({
-    where: {
-      tenantId,
-      status: { in: ['ACTIVE', 'TRIALING'] },
-      autoRenew: true,
-      cancelAtPeriodEnd: false,
-      deletedAt: null,
-      currentPeriodEnd: { lte: now },
-    },
-    include: { plan: true },
-    take: MAX_PER_TICK,
-    orderBy: { currentPeriodEnd: 'asc' },
+export async function cancelSubscription(prisma: BillingPrisma, tenantId: string, id: string,
+  reason: 'manual' | 'provider' | 'cancel_at_period_end', now: Date) {
+  return prisma.$transaction(async tx => {
+    const claim = await tx.subscription.updateMany({
+      where: { tenantId, id, deletedAt: null, status: { notIn: ['CANCELLED','EXPIRED'] },
+        ...(reason === 'cancel_at_period_end' && { cancelAtPeriodEnd: true, currentPeriodEnd: { lte: now } }) },
+      data: { status: 'CANCELLED', autoRenew: false, cancelledAt: now, cancelAtPeriodEnd: false },
+    });
+    if (!claim.count) return false;
+    const eventType = 'subscription.cancelled';
+    await tx.outboxMessage.create({ data: {
+      tenantId, topic: TOPICS.PAYMENTS, aggregateId: id, key: id, eventType: 'subscription.cancelled',
+      headers: { tenantId, eventType, source: 'billing-service' }, payload: { tenantId, subscriptionId: id, reason },
+    } });
+    return true;
   });
-
-  let count = 0;
-  for (const sub of due) {
-    try {
-      const oldEnd = sub.currentPeriodEnd;
-      const oldStart = sub.currentPeriodStart;
-      const newStart = oldEnd;
-      const newEnd = advancePeriod(oldEnd, sub.plan?.interval ?? 'MONTHLY');
-
-      // Claim the renewal: advance ONLY if the period boundary is unchanged.
-      const claim = await prisma.subscription.updateMany({
-        where: {
-          id: sub.id,
-          currentPeriodEnd: oldEnd,
-          status: { in: ['ACTIVE', 'TRIALING'] },
-        },
-        data: {
-          currentPeriodStart: newStart,
-          currentPeriodEnd: newEnd,
-          status: 'ACTIVE',
-        },
-      });
-      if (claim.count === 0) continue; // another tick already renewed it
-
-      // Base + usage + tenant tax for the period just ended (shared taxed path).
-      const number = `SUB-${sub.id}-${periodStamp(oldEnd)}`;
-      const issued = await issueSubscriptionInvoice(prisma, log, {
-        sub,
-        number,
-        labelStart: oldStart,
-        labelEnd: oldEnd,
-        usageFrom: oldStart,
-        usageTo: oldEnd,
-        dueDate: newStart,
-        now,
-      });
-
-      count += 1;
-      await producer.publish(TOPICS.PAYMENTS, {
-        type: 'subscription.renewed',
-        tenantId: sub.tenantId,
-        payload: {
-          subscriptionId: sub.id,
-          planId: sub.planId,
-          invoiceId: issued.invoiceId,
-          invoiceNumber: number,
-          currentPeriodStart: newStart.toISOString(),
-          currentPeriodEnd: newEnd.toISOString(),
-          amount: issued.amount,
-          taxAmount: issued.taxAmount,
-          currency: issued.currency,
-        },
-      });
-      if (issued.invoiceId) {
-        await producer.publish(TOPICS.INVOICES, {
-          type: 'invoice.created',
-          tenantId: sub.tenantId,
-          payload: {
-            invoiceId: issued.invoiceId,
-            number,
-            subscriptionId: sub.id,
-            customerId: sub.customerId,
-            amount: issued.amount,
-            currency: issued.currency,
-            // finance's own subscription id (the mirror's metadata), so finance can
-            // issue the AR invoice from its own record instead of guessing by account.
-            financeSubscriptionId: financeSubscriptionIdOf(sub),
-            source: 'subscription.renewal',
-          },
-        });
-      }
-    } catch (err) {
-      log.warn({ err, subscriptionId: sub.id }, 'renewDue: skipping subscription');
-    }
-  }
-  return count;
 }
 
-// ─── Pass 4: cancelAtPeriodEnd ──────────────────────────────────────────────────
-async function cancelAtPeriodEnd(
-  prisma: BillingPrisma,
-  producer: NexusProducer,
-  log: LoggerLike,
-  now: Date,
-  tenantId: string
-): Promise<number> {
+async function cancelAtPeriodEnd(prisma: BillingPrisma, log: LoggerLike, now: Date, tenantId: string) {
   const due = await prisma.subscription.findMany({
-    where: {
-      tenantId,
-      cancelAtPeriodEnd: true,
-      status: { in: ['ACTIVE', 'TRIALING', 'PAST_DUE'] },
-      deletedAt: null,
-      currentPeriodEnd: { lte: now },
-    },
+    where: { tenantId, cancelAtPeriodEnd: true, status: { in: ['ACTIVE','TRIALING','PAST_DUE'] },
+      deletedAt: null, currentPeriodEnd: { lte: now }, stripeSubId: null },
     take: MAX_PER_TICK,
   });
-
   let count = 0;
   for (const sub of due) {
     try {
-      const claim = await prisma.subscription.updateMany({
-        where: { id: sub.id, cancelAtPeriodEnd: true, status: { in: ['ACTIVE', 'TRIALING', 'PAST_DUE'] } },
-        data: { status: 'CANCELLED', cancelledAt: now },
-      });
-      if (claim.count === 0) continue;
-      count += 1;
-      await producer.publish(TOPICS.PAYMENTS, {
-        type: 'subscription.cancelled',
-        tenantId: sub.tenantId,
-        payload: { subscriptionId: sub.id, reason: 'cancel_at_period_end' },
-      });
+      if (await cancelSubscription(prisma, tenantId, sub.id, 'cancel_at_period_end', now)) count++;
     } catch (err) {
-      log.warn({ err, subscriptionId: sub.id }, 'cancelAtPeriodEnd: skipping subscription');
+      log.warn({ err, subscriptionId: sub.id }, 'Unable to cancel expired subscription');
     }
   }
   return count;
@@ -601,17 +424,6 @@ async function runDunning(
         });
         if (recover.count > 0) {
           await producer.publish(TOPICS.PAYMENTS, {
-            type: 'payment.received',
-            tenantId: sub.tenantId,
-            payload: {
-              subscriptionId: sub.id,
-              amount: charge.amountPaid,
-              currency: charge.currency,
-              stripePaymentIntentId: charge.stripePaymentIntentId,
-              source: 'dunning.retry',
-            },
-          });
-          await producer.publish(TOPICS.PAYMENTS, {
             type: 'subscription.dunning',
             tenantId: sub.tenantId,
             payload: {
@@ -663,9 +475,9 @@ async function tick(
 ): Promise<PollerCounts> {
   const now = new Date();
   const pastDue = await detectPastDue(prisma, producer, log, now, tenantId);
-  const trialsConverted = await convertTrials(prisma, producer, log, now, tenantId);
-  const renewed = await renewDue(prisma, producer, log, now, tenantId);
-  const cancelled = await cancelAtPeriodEnd(prisma, producer, log, now, tenantId);
+  const trialsConverted = await billDue(prisma, log, now, tenantId, true);
+  const renewed = await billDue(prisma, log, now, tenantId, false);
+  const cancelled = await cancelAtPeriodEnd(prisma, log, now, tenantId);
   const dunning = await runDunning(prisma, producer, log, now, tenantId);
   return {
     pastDue,

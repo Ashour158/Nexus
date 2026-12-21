@@ -658,6 +658,8 @@ jobs:
       # skipping. A step that passes because its file is missing is worse than no
       # step at all, so until #105 and #107 land this job is red on purpose, and
       # this change should land after them rather than before.
+      - name: Verify communication worker policy and startup evidence
+        run: bash scripts/prod/__tests__/worker-policy.test.sh
       - name: Prod script tests (owner database URLs)
         run: |
           f=scripts/prod/__tests__/owner-db-urls.test.sh

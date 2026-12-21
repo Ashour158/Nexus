@@ -4,7 +4,7 @@ import { EventPublisher, meetingActivityIdFromParents, publishEmailStored } from
 
 export interface RecordResolver {
   /** Resolve an email address to CRM records. Returns null when unknown. */
-  (tenantId: string, email: string): Promise<{ contactId: string | null; dealId: string | null; accountId: string | null } | null>;
+  (tenantId: string, email: string): Promise<{ contactId: string | null; leadId?: string | null; dealId: string | null; accountId: string | null } | null>;
 }
 
 export interface MailSyncDeps {
@@ -39,9 +39,17 @@ export interface MailSyncResult {
  */
 export async function syncMailbox(
   deps: MailSyncDeps,
-  conn: { tenantId: string; userId: string; provider: string; email: string; lastSyncAt?: Date | null }
+  conn: { id?: string; tenantId: string; userId: string; provider: string; email: string; createdAt?: Date; lastSyncAt?: Date | null }
 ): Promise<MailSyncResult> {
   const { prisma, provider, log, resolveRecord, producer } = deps;
+  const generation = {
+    tenantId: conn.tenantId, userId: conn.userId,
+    ...(conn.id && provider.name !== 'stub' && { id: conn.id, createdAt: conn.createdAt, lastSyncAt: conn.lastSyncAt,
+      provider: conn.provider, email: conn.email, syncEnabled: true }),
+  };
+  const current = async () => !conn.id || provider.name === 'stub' ||
+    Boolean(await prisma.emailConnection.findFirst({ where: generation, select: { id: true } }));
+  const started = new Date();
   const ids = await provider.listMessageIds({ since: conn.lastSyncAt ?? null, max: 50 });
   const result: MailSyncResult = { fetched: ids.length, stored: 0, correlated: 0, threads: 0, failures: 0, resolveFailures: 0 };
   const touchedThreads = new Set<string>();
@@ -56,6 +64,7 @@ export async function syncMailbox(
       if (existing) {
         if (provider.deltaCursor && existing.userId === conn.userId && existing.tenantId === conn.tenantId) {
           const { isRead } = await provider.getMessage(id);
+          if (!await current()) throw new Error("Mailbox reconnected during sync");
           if (isRead !== existing.isRead) {
             await prisma.emailMessage.update({ where: { messageId: id }, data: { isRead } });
             await upsertThread(prisma, {
@@ -89,7 +98,7 @@ export async function syncMailbox(
 
       const parents = parentMessageIds({ inReplyTo: msg.inReplyTo, references: msg.references });
       const counterparty = extractEmailAddress(msg.isInbound ? msg.from : msg.to);
-      let links: { contactId: string | null; dealId: string | null; accountId: string | null } | null = null;
+      let links: { contactId: string | null; leadId?: string | null; dealId: string | null; accountId: string | null } | null = null;
       if (resolveRecord && counterparty) {
         // A failed lookup is not "no contact matched". It is logged with the URL
         // the sync was pointed at and counted, because the message is stored
@@ -111,6 +120,7 @@ export async function syncMailbox(
         }
       }
 
+      if (!await current()) throw new Error("Mailbox reconnected during sync");
       const created = await prisma.emailMessage.create({
         data: {
           tenantId: conn.tenantId,
@@ -151,7 +161,13 @@ export async function syncMailbox(
 
       // Events for the CRM timeline and cadence reply-exit. Same rules as the
       // pre-split publisher: linked messages only, fail-open.
+      // Backfill restores history only. A moved or rediscovered message must
+      // not repeat a CRM event or end a cadence that started after the reply.
+      if (provider.name !== 'stub' && conn.createdAt && msg.sentAt < conn.createdAt) continue;
+      const cadenceExecutionId = parents[0]?.match(/^comm-cadence-(c[a-z0-9]+)@[^@\s]+$/i)?.[1];
       await publishEmailStored(producer, log, {
+        cadenceExecutionId, parentMessageId: parents[0], automatic: msg.automatic, leadId: links?.leadId,
+
         tenantId: conn.tenantId,
         messageId: created.id,
         threadId: resolution.threadId,
@@ -174,10 +190,10 @@ export async function syncMailbox(
   }
 
   result.threads = touchedThreads.size;
-  if (!provider.deltaCursor || !result.failures) {
+  if (!result.failures) {
     await prisma.emailConnection.update({
-      where: { userId: conn.userId, tenantId: conn.tenantId, ...(provider.deltaCursor && { provider: conn.provider, email: conn.email }) },
-      data: { lastSyncAt: new Date(), deltaCursor: provider.deltaCursor?.() },
+      where: generation,
+      data: { lastSyncAt: started, deltaCursor: provider.deltaCursor?.() },
     });
   }
   return result;

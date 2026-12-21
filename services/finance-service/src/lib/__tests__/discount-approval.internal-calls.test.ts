@@ -6,6 +6,7 @@
 //   no-policy 404     -> "expected true to be false"          (blocked forever)
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import http from 'node:http';
+import { checkDiscountApproval } from '../discount-approval.js';
 import type { AddressInfo } from 'node:net';
 
 const TENANT = 'tenant-1';
@@ -77,9 +78,8 @@ afterEach(async () => {
 });
 
 async function gate() {
-  const mod = await import('../discount-approval.js');
   // (prisma, tenantId, quoteId, subtotal, discountAmount, requesterId, quoteReference, reasonCode)
-  return mod.checkDiscountApproval(
+  return checkDiscountApproval(
     {} as never,
     TENANT,
     QUOTE,

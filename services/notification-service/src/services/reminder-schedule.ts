@@ -32,7 +32,8 @@ export async function acceptSchedule(db: NotificationPrisma, tenantId: string, i
     INSERT INTO "ReminderSchedule" ("tenantId",source,"sourceId","reminderKey",version,
         "userId","dueAt",variables,"actionUrl","nextCheck")
     VALUES (${tenantId},${m.source},${m.sourceId},${m.reminderKey},${BigInt(m.version)},
-        ${m.userId},${due},${vars}::jsonb,${m.actionUrl},${due ? new Date() : null})
+        ${m.userId},${due}::timestamptz AT TIME ZONE 'UTC',${vars}::jsonb,${m.actionUrl},
+        ${due ? new Date() : null}::timestamptz AT TIME ZONE 'UTC')
     ON CONFLICT ("tenantId",source,"sourceId","reminderKey") DO UPDATE
     SET version=EXCLUDED.version, "userId"=EXCLUDED."userId", "dueAt"=EXCLUDED."dueAt",
         variables=EXCLUDED.variables, "actionUrl"=EXCLUDED."actionUrl", "nextCheck"=EXCLUDED."nextCheck",
@@ -81,13 +82,16 @@ export async function scanTenant(deps: Deps, tenantId: string, now: Date) {
     const claim = new Date(now.getTime() + 5 * minute);
     if ((await update(claim)).count !== 1) continue;
     const variables = Object.fromEntries(Object.entries(row.variables as Record<string, unknown>).map(([k,v]) => [k,String(v ?? '')]));
+    const userGlobalPrefs = await prefs.getEffectivePreferences(tenantId, userId);
+    // A reassignment, reschedule or cancellation can revoke our lease while loading preferences.
+    if (!await db.reminderSchedule.findFirst({ where: { ...where, nextCheck: claim }, select: { version: true } })) continue;
     const result = await policies.dispatchReminder({
       tenantId, userId, reminderKey, entityType: source, entityId: sourceId, actionUrl: row.actionUrl ?? undefined,
       variables: { ...variables, leadTime: String(Math.max(0, Math.ceil((dueAt.getTime() - now.getTime()) / minute))) },
-      userGlobalPrefs: await prefs.getEffectivePreferences(tenantId, userId), dispatcher, now,
+      userGlobalPrefs, dispatcher, now,
       dedupKey: JSON.stringify([source, sourceId, reminderKey, userId, dueAt.getTime(), lastSentAt?.getTime() ?? 0]),
     });
-    const sent = result.delivered.includes('IN_APP');
+    const sent = result.delivered.length > 0;
     await db.reminderSchedule.updateMany({
       where: { ...where, nextCheck: claim },
       data: {

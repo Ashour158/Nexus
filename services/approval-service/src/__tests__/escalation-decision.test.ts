@@ -49,7 +49,7 @@ describe('approval escalation recovery (no dead-end trap)', () => {
       }),
     });
     expect(update).toHaveBeenCalledWith({
-      where: { id: 'req_1' },
+      where: { id: 'req_1', tenantId: 'tenant_1', status: 'PENDING', currentStep: 1 },
       data: { status: 'ESCALATED', currentStep: 2 },
     });
   });
@@ -89,7 +89,7 @@ describe('approval escalation recovery (no dead-end trap)', () => {
     expect(res).toBeTruthy();
     expect(prisma.approvalStep.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'step_2' },
+        where: expect.objectContaining({ id: 'step_2', requestId: 'req_1', status: 'PENDING', approverId: 'vp_1' }),
         data: expect.objectContaining({ status: 'APPROVED' }),
       })
     );
@@ -100,4 +100,31 @@ describe('approval escalation recovery (no dead-end trap)', () => {
       })
     );
   });
+});
+
+it('visits the 101st overdue request once without bypassing required quote votes', async () => {
+  const rows = Array.from({ length: 101 }, (_, i) => ({
+    tenantId: 'tenant', id: String(i).padStart(3, '0'), module: 'quote', currentStep: 1,
+    status: 'PENDING', data: { quoteVersion: 1, requiredApprovalLevel: 2 },
+  }));
+  const db = {
+    approvalStep: { updateMany: vi.fn() },
+    approvalRequest: {
+      findMany: async ({ where, take }: { where: { id?: { gt: string } }; take: number }) =>
+        rows.filter(r => r.status === 'PENDING' && r.id > (where.id?.gt ?? '')).slice(0, take),
+      update: async ({ where }: { where: { id: string; status: string } }) => {
+        const row = rows.find(r => r.id === where.id && r.status === where.status);
+        if (!row) throw Error('already resolved');
+        row.status = 'ESCALATED';
+      },
+    },
+    $transaction: async (fn: (db: unknown) => Promise<void>) => fn(db),
+  };
+  const producer = { publish: vi.fn() };
+  const sweep = () => escalatePendingRequests(db as never, producer as never, new Date());
+  expect(await sweep()).toBe(101);
+  expect(await sweep()).toBe(0);
+  expect(producer.publish).toHaveBeenCalledTimes(101);
+  expect(rows[100]?.status).toBe('ESCALATED');
+  expect(db.approvalStep.updateMany).not.toHaveBeenCalled();
 });

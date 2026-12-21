@@ -1,4 +1,4 @@
-import { Money as Decimal, storable } from '../lib/settlement-engine.js';
+import { Money as Decimal, storable, precision, checkDocumentCurrency } from '../lib/settlement-engine.js';
 import { TOPICS } from '@nexus/kafka';
 import { OutboxWriter } from '@nexus/outbox';
 import { BusinessRuleError, ConflictError, NotFoundError, currentInternalServiceToken } from '@nexus/service-utils';
@@ -21,13 +21,14 @@ interface Cheque extends Tender {
 type Target = 'DEPOSITED' | 'CLEARED' | 'BOUNCED' | 'REPLACED';
 
 export function validateTender(invoice: Invoice, data: Tender) {
+  checkDocumentCurrency(invoice.currency);
   if (!['SENT', 'OVERDUE', 'PARTIAL'].includes(invoice.status)) {
     throw new BusinessRuleError('An issued invoice with a balance is required.');
   }
   if (data.currency !== invoice.currency) throw new BusinessRuleError('Settlement currency must match the invoice');
   const amount = new Decimal(data.amount);
   storable(amount, invoice.currency);
-  if (!amount.isFinite() || amount.lte(0) || amount.dp() > 2 || amount.gt(balances(invoice).outstandingAmount)) {
+  if (!amount.isFinite() || amount.lte(0) || amount.dp() > precision(invoice.currency) || amount.gt(balances(invoice).outstandingAmount)) {
     throw new BusinessRuleError('Amount must be positive, to the cent and within the outstanding balance.');
   }
 }
@@ -183,7 +184,7 @@ export function createSettlementService(prisma: FinancePrisma) {
         const next = deposit ? pending.plus(amount) : pending.minus(amount);
         if (next.lt(0)) throw new BusinessRuleError('Cheque reservation is missing. Reconcile this invoice.');
         const adjusted = await tx.invoice.update({
-          where: { tenantId, id: invoiceId }, data: { pendingChequeAmount: next.toFixed(2) },
+          where: { tenantId, id: invoiceId }, data: { pendingChequeAmount: next.toFixed(precision(invoice.currency)) },
         });
         let paymentId: string | undefined;
         let holdId: string | undefined;

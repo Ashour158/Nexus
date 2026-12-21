@@ -595,6 +595,7 @@ unhealthy_clear() { rm -f "$GRACE_DIR/$1"; }
 # it disappears with the last sweep that uses that role. A red here that names
 # one service and says "printed neither its positive nor its not-started line"
 # is almost always this, and the fix is the table, not the service.
+sweeper_provider_flag() { nexus_compose exec -T comm-service printenv NEXUS_EXTERNAL_PROVIDERS_ENABLED; }
 sweeper_logs() { nexus_compose logs --no-color --tail=2000 "$1" 2>&1; }
 
 # ─── browser-facing rewrites ────────────────────────────────────────────────

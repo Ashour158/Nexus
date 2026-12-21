@@ -8,7 +8,7 @@ import { substituteRecordTokens, substituteInJsonValue } from './token-substitut
 // ─── Enumerations (kept in sync with the zod schemas at the route layer) ──────
 
 export const BUTTON_MODULES = ['lead', 'contact', 'account', 'deal', 'quote', 'ticket'] as const;
-export type ButtonModule = (typeof BUTTON_MODULES)[number];
+export type ButtonModule = (typeof BUTTON_MODULES)[number] | `custom:${string}`;
 
 export const BUTTON_PLACEMENTS = ['RECORD', 'LIST', 'BOTH'] as const;
 export type ButtonPlacement = (typeof BUTTON_PLACEMENTS)[number];

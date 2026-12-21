@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
-import { checkPermission, NexusError, PERMISSIONS, ValidationError, requirePermission } from '@nexus/service-utils';
+import { callInternalService, checkPermission, NexusError, PERMISSIONS, ValidationError, requirePermission } from '@nexus/service-utils';
 import type { ClickHouseClient } from '@clickhouse/client';
 import { createQueryAnalyticsService, QueryExecutionError } from '../services/query.analytics.js';
 import {
@@ -48,6 +48,20 @@ export function requireDatasetAccess(jwt: JwtPayload, spec: Record<string, unkno
   }
 }
 
+export async function requireFieldAccess(tenantId: string, roles: string[], spec: Record<string, unknown>) {
+  if (roles.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN')) return;
+  const mapping: Record<string,string> = { revenue: 'deal', deals: 'deal', leads: 'lead', activities: 'activity', accounts: 'account', contacts: 'contact' };
+  const joins = Array.isArray(spec.joins) ? spec.joins : [];
+  const modules = [spec.dataset, ...joins.map(j => j?.dataset)].map(dataset => mapping[String(dataset)]).filter(Boolean);
+  if (!modules.length) return;
+  if (!roles.length) throw new NexusError('FORBIDDEN', 'Role context required for analytics', 403);
+  const result = await callInternalService<{ data?: { allowed: boolean } }>({
+    service: 'crm-service', baseUrl: process.env.CRM_SERVICE_URL ?? 'http://localhost:3001',
+    path: '/api/v1/internal/reporting/field-access', method: 'POST', tenantId, body: { modules, roles },
+  });
+  if (!result.data?.allowed) throw new NexusError('FORBIDDEN', 'Dataset has restricted fields', 403);
+}
+
 export async function registerQueryAnalyticsRoutes(
   app: FastifyInstance,
   clickhouse: ClickHouseClient
@@ -62,6 +76,7 @@ export async function registerQueryAnalyticsRoutes(
           const jwt = request.user as JwtPayload;
           const body = (request.body ?? {}) as Record<string, unknown>;
           requireDatasetAccess(jwt, body);
+          await requireFieldAccess(jwt.tenantId, jwt.roles ?? [], body);
           try {
             // Smart period-over-period: `compareToPrevious` + `range { field, from, to }`
             // returns current vs prior equal-length window with per-measure deltas.
@@ -96,6 +111,7 @@ export async function registerQueryAnalyticsRoutes(
           const jwt = request.user as JwtPayload;
           const body = (request.body ?? {}) as Record<string, unknown>;
           requireDatasetAccess(jwt, body);
+          await requireFieldAccess(jwt.tenantId, jwt.roles ?? [], body);
           try {
             const result = await svc.runDrillDown(jwt.tenantId, body);
             return reply.send({ success: true, data: result });
@@ -149,6 +165,7 @@ export async function registerQueryAnalyticsRoutes(
           };
           if (!isDataset(body.dataset)) throw new ValidationError('unknown or missing dataset');
           requireDatasetAccess(jwt, { dataset: body.dataset });
+          await requireFieldAccess(jwt.tenantId, jwt.roles ?? [], { dataset: body.dataset });
           try {
             const result = await getTimeSeries(clickhouse, jwt.tenantId, {
               dataset: body.dataset,
@@ -182,6 +199,7 @@ export async function registerQueryAnalyticsRoutes(
           };
           if (!isDataset(q.dataset)) throw new ValidationError('unknown or missing dataset');
           requireDatasetAccess(jwt, { dataset: q.dataset });
+          await requireFieldAccess(jwt.tenantId, jwt.roles ?? [], { dataset: q.dataset });
           const measure: Measure | undefined =
             q.measureField && q.measureAgg ? { field: q.measureField, agg: q.measureAgg } : undefined;
           try {

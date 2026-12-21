@@ -77,7 +77,7 @@ export function DynamicRecordForm({
     const payload: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(values)) {
       const field = fieldByApi.get(key);
-      if (field?.type === 'FORMULA') continue;
+      if (field?.type === 'FORMULA' || field?.type === 'ROLLUP') continue;
       payload[key] = value;
     }
     onSubmit(payload);
@@ -111,7 +111,7 @@ export function DynamicRecordForm({
         control = (
           <Select value={String(value ?? '')} invalid={invalid} onChange={(e) => setValue(apiName, e.target.value)}>
             <option value="">Select…</option>
-            {(field.options ?? []).map((opt) => (
+            {(Array.isArray(field.options) ? field.options : []).map((opt) => (
               <option key={opt} value={opt}>{opt}</option>
             ))}
           </Select>
@@ -126,11 +126,14 @@ export function DynamicRecordForm({
             onChange={(e) => setValue(apiName, Array.from(e.target.selectedOptions).map((o) => o.value))}
             className="flex min-h-[80px] w-full rounded-md border border-border bg-background px-3 py-1 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
-            {(field.options ?? []).map((opt) => (
+            {(Array.isArray(field.options) ? field.options : []).map((opt) => (
               <option key={opt} value={opt}>{opt}</option>
             ))}
           </select>
         );
+        break;
+      case 'ROLLUP':
+        control = <span className="text-sm">Calculated from linked records</span>;
         break;
       case 'FORMULA':
         control = (

@@ -1,5 +1,9 @@
 'use client';
 
+import { useMutation } from '@tanstack/react-query';
+import { apiClients } from '@/lib/api-client';
+import { RecordPicker } from '@/components/crm/record-picker';
+
 import { ExportButton } from '@/components/export/ExportButton';
 
 import { useMemo, useState } from 'react';
@@ -251,16 +255,8 @@ function RulesEditor({ planId, rules }: { planId: string; rules: import('@/hooks
           value={draft.appliesToRole ?? ''}
           onChange={(e) => setDraft((d) => ({ ...d, appliesToRole: e.target.value || undefined }))}
         />
-        <Input
-          placeholder="Owner ID"
-          value={draft.ownerId ?? ''}
-          onChange={(e) => setDraft((d) => ({ ...d, ownerId: e.target.value || undefined }))}
-        />
-        <Input
-          placeholder="Product ID"
-          value={draft.productId ?? ''}
-          onChange={(e) => setDraft((d) => ({ ...d, productId: e.target.value || undefined }))}
-        />
+        <RecordPicker field="ownerId" value={draft.ownerId ?? ''} onChange={value => setDraft(d => ({ ...d, ownerId: value || undefined }))} />
+        <RecordPicker field="productId" value={draft.productId ?? ''} onChange={value => setDraft(d => ({ ...d, productId: value || undefined }))} />
         <Input
           placeholder="Tier min"
           value={draft.tierMinAmount === undefined ? '' : String(draft.tierMinAmount)}
@@ -313,12 +309,26 @@ function StatementsView({
   const { data: statements, isLoading, isError } = useCommissionStatements(filters);
   const approve = useApproveStatement();
   const pay = usePayStatement();
+  const downloadReview = useMutation({
+    mutationFn: () => apiClients.incentive.get('/commission/payroll-reconciliation', { params: filters }),
+    onSuccess: data => {
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'commission-payroll-review.json';
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    },
+  });
 
   return (
     <div className="space-y-4">
       <CRMToolbar>
         <div className="flex flex-wrap items-center gap-3">
         {!isError && !isLoading && <ExportButton module="commissions" filters={filters} />}
+        {canApprove && <Button type="button" variant="secondary" disabled={downloadReview.isPending || isLoading || isError}
+          onClick={() => downloadReview.mutate()}>Download payroll reconciliation</Button>}
+        {downloadReview.isError && <p role="alert">Could not download payroll reconciliation. Narrow the filters and retry.</p>}
         <Select value={status} onChange={(e) => setStatus(e.target.value as CommissionStatementStatus | '')} className="w-44">
           <option value="">All statuses</option>
           <option value="PENDING">Pending</option>

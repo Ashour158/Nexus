@@ -181,7 +181,7 @@ export default function AccountsPage(): ReactElement {
         actions={
           <>
             <ImportButton module="accounts" />
-            <ExportButton module="accounts" />
+            <ExportButton module="accounts" visible={accounts} selectedIds={selectedIds} />
             <SavedViewsControl
               entityType="account"
               currentFilters={{ search, industry, tier, ownerId }}

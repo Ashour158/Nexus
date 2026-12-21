@@ -21,6 +21,7 @@ export type FieldType =
   | 'PHONE'
   | 'CURRENCY'
   | 'FORMULA'
+  | 'ROLLUP'
   | 'LOOKUP';
 
 export const FIELD_TYPES: FieldType[] = [
@@ -35,6 +36,7 @@ export const FIELD_TYPES: FieldType[] = [
   'PHONE',
   'CURRENCY',
   'FORMULA',
+  'ROLLUP',
   'LOOKUP',
 ];
 
@@ -49,6 +51,8 @@ export interface CustomModule {
   updatedAt: string;
 }
 
+export type RollupDefinition = { function: string; childModule: string; linkField: string; childField?: string };
+
 export interface CustomField {
   id: string;
   moduleId: string;
@@ -58,7 +62,7 @@ export interface CustomField {
   required: boolean;
   unique: boolean;
   order: number;
-  options?: string[];
+  options?: string[] | { rollup: RollupDefinition };
   formula?: string;
   lookupModule?: string;
   createdAt: string;
@@ -85,6 +89,7 @@ export interface CustomRecord {
   id: string;
   moduleId: string;
   values: Record<string, unknown>;
+  rollups?: Record<string, { asOf: string; unavailable?: string; currency?: string; count?: number }>;
   createdAt: string;
   updatedAt: string;
 }
@@ -258,18 +263,21 @@ export function useUpdateLayout(moduleId: string) {
 
 export function useModuleRecords(
   moduleId: string | undefined,
-  filters: { page?: number; pageSize?: number; filter?: string } = {}
+  filters: { page?: number; pageSize?: number; filter?: string; archived?: boolean } = {}
 ) {
   const normalized = {
     page: filters.page ?? 1,
     pageSize: filters.pageSize ?? 25,
     filter: filters.filter ?? '',
+    archived: filters.archived ?? false,
   };
   return useQuery<RecordListResult>({
     queryKey: moduleKeys.records(moduleId ?? '', normalized),
     queryFn: () =>
       api.get<RecordListResult>(`/custom-modules/${moduleId}/records`, {
         params: {
+          view: 'register',
+          archived: String(normalized.archived),
           page: normalized.page,
           pageSize: normalized.pageSize,
           ...(normalized.filter ? { filter: normalized.filter } : {}),
@@ -309,8 +317,12 @@ export function useCreateRecord(moduleId: string) {
         throw err;
       }
     },
-    onSuccess: () =>
-      qc.invalidateQueries({ queryKey: [...moduleKeys.all, 'records', moduleId] }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: [...moduleKeys.all, 'records'] }),
+        qc.invalidateQueries({ queryKey: [...moduleKeys.all, 'record'] }),
+      ]);
+    },
   });
 }
 
@@ -326,8 +338,21 @@ export function useUpdateRecord(moduleId: string) {
         throw err;
       }
     },
-    onSuccess: () =>
-      qc.invalidateQueries({ queryKey: [...moduleKeys.all, 'records', moduleId] }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: [...moduleKeys.all, 'records'] }),
+        qc.invalidateQueries({ queryKey: [...moduleKeys.all, 'record'] }),
+      ]);
+    },
+  });
+}
+
+export function useArchiveRecord(moduleId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, archived }: { id: string; archived: boolean }) =>
+      api.post('/custom-modules/' + moduleId + '/records/' + id + '/archive', { archived }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: moduleKeys.all }),
   });
 }
 
@@ -336,8 +361,12 @@ export function useDeleteRecord(moduleId: string) {
   return useMutation({
     mutationFn: (recordId: string) =>
       api.delete<{ deleted: boolean }>(`/custom-modules/${moduleId}/records/${recordId}`),
-    onSuccess: () =>
-      qc.invalidateQueries({ queryKey: [...moduleKeys.all, 'records', moduleId] }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: [...moduleKeys.all, 'records'] }),
+        qc.invalidateQueries({ queryKey: [...moduleKeys.all, 'record'] }),
+      ]);
+    },
   });
 }
 

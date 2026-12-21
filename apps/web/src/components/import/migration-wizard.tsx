@@ -12,6 +12,7 @@ function importHeaders(): HeadersInit {
   return token ? { Authorization: 'Bearer ' + token } : {};
 }
 
+type Review = { row: number; review: { keyHash: string; fields: string[]; updatedAt: string } };
 type MigrationSource = 'salesforce' | 'hubspot' | 'csv';
 type MigrationStep = 'source' | 'upload' | 'mapping' | 'preview' | 'importing' | 'done';
 interface ColumnMapping {
@@ -92,15 +93,20 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
   const [checking, setChecking] = useState(false);
   const [rejections, setRejections] = useState<{ row: number; error: string }[]>([]);
   const [matches, setMatches] = useState<Array<{ row: number; originalRow?: number; reason: string }>>([]);
+  const [updates, setUpdates] = useState<Review[]>([]);
+  const [applyUpdates, setApplyUpdates] = useState(false);
+  const [receipt, setReceipt] = useState<{ row: number; fields: string[]; state: string }[]>([]);
+  const [reversing, setReversing] = useState(false);
   const [skip, setSkip] = useState(true);
-  const nexusFields = targets[entityType];
+  const nexusFields = [...targets[entityType], 'externalId'];
   const invalid = mappingError(entityType, mappings.map(m => m.nexusField));
   const prepared = useMemo(() => restorePhones(csv, mappings.map(m => m.nexusField)), [csv, mappings]);
   const pending = useMemo(() => {
     if (!skip || !matches.length) return prepared;
     const blocked = new Set(matches.map(m => m.row));
+    if (applyUpdates) updates.forEach(change => blocked.delete(change.row));
     return { headers: prepared.headers, rows: prepared.rows.filter((_, i) => !blocked.has(i + 2)) };
-  }, [prepared, matches, skip]);
+  }, [prepared, matches, skip, updates, applyUpdates]);
   const previewRows = pending.rows.slice(0, 3).map(row => Object.fromEntries(csv.headers.map((h, i) => [h, row[i]])));
   const importProgress = job?.totalRows ? Math.round((job.imported + job.failed) * 100 / job.totalRows) : 0;
   const outcome = job && importState(job);
@@ -147,6 +153,9 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
       if (!response.ok || !Array.isArray(body?.data?.duplicates) || body.data.totalRows !== prepared.rows.length) {
         throw new Error(body.error?.message || body.error || 'Could not verify all rows.');
       }
+      setUpdates((body.data.changes ?? []).filter((item: Review) => item.review?.fields?.length));
+      setApplyUpdates(false);
+      setReceipt([]);
       setRejections(body.data.invalid ?? []);
       setMatches(body.data.duplicates);
       setSkip(true);
@@ -156,6 +165,22 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
     } finally { setChecking(false); }
   }
 
+  async function loadChanges(reverse: boolean) {
+    if (reverse && !window.confirm('Restore updated fields? New records remain. Later edits will be preserved.')) return;
+    setReversing(true);
+    try {
+      const res = await fetch('/api/data/imports/' + encodeURIComponent(jobId) + '/changes', {
+        method: reverse ? 'POST' : 'GET', headers: { ...importHeaders(), 'Content-Type': 'application/json' },
+        cache: 'no-store', ...(reverse && { body: JSON.stringify({ reverseUpdates: true }) }),
+      });
+      const body = await res.json();
+      if (!res.ok || !Array.isArray(body.data)) throw new Error();
+      setReceipt(body.data);
+      if (reverse) void qc.invalidateQueries({ queryKey: [entityType] });
+    } catch { setError('Could not verify changes. Reload the receipt before retrying.'); }
+    finally { setReversing(false); }
+  }
+
   const handleStartImport = async () => {
     if (!file || invalid) return;
     setJob(null);
@@ -163,6 +188,7 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
     setStep('importing');
     setError('');
     const formData = uploadBody(file, pending);
+    if (applyUpdates) formData.append('reviews', JSON.stringify(updates.map(change => change.review)));
     try {
       const res = await fetch('/api/data/imports', { method: 'POST', headers: importHeaders(), body: formData });
       const result = await res.json();
@@ -365,7 +391,7 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
         <div>
           <h2 className="mb-1 font-semibold text-on-surface">Map your fields</h2>
           <p className="mb-3 text-sm text-on-surface-variant">
-            You’ll own the imported {entityType}.
+            You’ll own the imported {entityType}. Map externalId to prevent repeat creates. Use a stable source prefix. Review changed fields and choose whether to update matching records.
             {entityType === 'deals' && ' Map name, accountId, amount and currency. Use YYYY-MM-DD for expectedCloseDate. Omit pipelineId and stageId to use the first open stage of the default pipeline.'}
             {(entityType === 'tasks' || entityType === 'activities') &&
               ' Map subject and an existing accountId. Use YYYY-MM-DD (midnight UTC) or a UTC timestamp for dueDate. Priority may be LOW, NORMAL, HIGH or URGENT.'}
@@ -433,11 +459,21 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
                 if (report) downloadCsv(report, entityType + '-invalid.csv');
               }}>Download invalid rows</button>
             </div>}
+            {updates.length > 0 && <div className="mb-4">
+              <label className="flex items-center gap-2 font-semibold">
+                <input type="checkbox" checked={applyUpdates} onChange={e => setApplyUpdates(e.target.checked)} />
+                Apply {updates.length} external ID updates
+              </label>
+              <p>Only the fields below will change. Links and blank cells stay as they are. You can undo these updates from the receipt.</p>
+              <ul className="max-h-40 overflow-auto">
+                {updates.map(change => <li key={change.row}>Row {change.row} · {change.review.fields.join(', ')}</li>)}
+              </ul>
+            </div>}
             <p role="status">{matches.length} possible duplicates</p>
             {matches.length > 0 && <>
               <label className="my-2 flex items-center gap-2">
                 <input type="checkbox" checked={skip} onChange={e => setSkip(e.target.checked)} />
-                Skip flagged rows
+                Skip flagged rows{applyUpdates ? ' except selected updates' : ''}
               </label>
               <ul className="max-h-36 overflow-auto text-xs">
                 {matches.map(match => <li key={match.row} className="py-1">Row {match.row} · {match.reason} · {match.originalRow ?
@@ -516,7 +552,19 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
             {outcome === 'complete' ? 'Import complete' : outcome === 'partial' ? 'Partially imported' : 'Import failed'}
           </h2>
           <p>{job.imported} of {job.totalRows} {entityType} imported · {job.failed} failed</p>
-          {skip && matches.length > 0 && <p>{matches.length} possible duplicates skipped. Errors refer to the submitted rows.</p>}
+          {applyUpdates && <div className="space-y-2">
+            <button className="text-primary underline" disabled={reversing} onClick={() => void loadChanges(false)}>View update receipt</button>
+            {receipt.length > 0 && <>
+              <ul className="max-h-48 overflow-auto">{receipt.map(row => <li key={row.row}>
+                Row {row.row} · {row.fields.join(', ')} · {row.state}
+              </li>)}</ul>
+              {receipt.some(row => row.state === 'APPLIED') && <button disabled={reversing}
+                className="text-primary underline" onClick={() => void loadChanges(true)}>Undo updates</button>}
+              {receipt.some(row => row.state === 'REVIEW' || row.state === 'PENDING') &&
+                <p>Check these rows in the CRM. A later edit or an unconfirmed response requires review.</p>}
+            </>}
+          </div>}
+          {skip && prepared.rows.length > pending.rows.length && <p>{prepared.rows.length - pending.rows.length} possible duplicates skipped. Errors refer to the submitted rows.</p>}
           <p className="text-xs text-on-surface-variant">Job {jobId}</p>
           {job.errors.length > 0 && <ul className="max-h-48 overflow-auto rounded-md border border-outline-variant p-3">
             {job.errors.map(({ row, error }, i) => <li key={i}>{row ? 'Row ' + row + ' · ' : ''}{error}</li>)}

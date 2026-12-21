@@ -1,3 +1,4 @@
+import { resolveUserPermissions } from '../lib/permissions.js';
 import { usageService, commandInput, planInput } from '../services/usage.service.js';
 import { runInTenantScope } from '@nexus/service-utils';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -75,6 +76,32 @@ export async function registerInternalRoutes(
         const id = request.headers['x-tenant-id'];
         return verifyServiceToken(request) && typeof id === 'string' && id.trim() ? id.trim() : null;
       };
+      // Resolve current principals, never a stored bearer or grants captured at scheduling time.
+      r.post('/internal/report-audience', async (request, reply) => {
+        const tenantId = tenant(request);
+        if (!tenantId) return reply.code(403).send({ success: false });
+        const input = z.object({
+          ownerId: z.string().min(1),
+          recipients: z.array(z.string().email()).min(1).max(100),
+        }).safeParse(request.body);
+        if (!input.success) return reply.code(400).send({ success: false });
+        const { ownerId, recipients } = input.data;
+        return runInTenantScope({ tenantId }, async () => {
+          const users = await prisma.user.findMany({
+            where: { tenantId, isActive: true, tenant: { isActive: true },
+              OR: [{ id: ownerId }, { emailVerified: true, email: { in: recipients, mode: 'insensitive' } }] },
+            select: { id: true, email: true, emailVerified: true, userRoles: { select: { role: {
+              select: { tenantId: true, name: true, permissions: true },
+            } } } },
+          });
+          const data = users.map(user => {
+            const { roleNames, permissions } = resolveUserPermissions(user.userRoles.map(link => link.role)
+              .filter(role => role.tenantId === tenantId));
+            return { sub: user.id, email: user.emailVerified ? user.email : null, roles: roleNames, permissions };
+          });
+          return { success: true, data };
+        });
+      });
       r.post('/internal/usage', async (request, reply) => {
         const tenantId = tenant(request);
         if (!tenantId) return reply.code(403).send({ success: false });

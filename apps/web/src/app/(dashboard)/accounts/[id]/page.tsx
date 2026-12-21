@@ -1,5 +1,6 @@
 'use client';
 
+
 import { RecordTab } from '@/components/layout/record-tabs';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -43,6 +44,7 @@ import { FieldHistory } from '@/components/crm/FieldHistory';
 import { DynamicRecordLayout } from '@/components/crm/DynamicRecordLayout';
 import { BuyingCommittee } from '@/components/crm/BuyingCommittee';
 import { api } from '@/lib/api-client';
+import { AccountRelations, loadAccountRelations } from './account-relations';
 import { formatCurrency, formatDate, formatDateTime } from '@/lib/format';
 import { cn } from '@/lib/cn';
 import { useAuthStore } from '@/stores/auth.store';
@@ -117,8 +119,8 @@ function AccountDetailPageContent() {
   const accountQuery = useAccount(accountId);
   const contactsQuery = useAccountContacts(accountId);
   const dealsQuery = useAccountDeals(accountId);
-  const quotesQuery = useAccountQuotes(accountId);
-  const ordersQuery = useAccountOrders(accountId);
+  const quotesQuery = useAccountQuotes(accountId, { enabled: tab === 'quotes' });
+  const ordersQuery = useAccountOrders(accountId, { enabled: tab === 'orders' });
   const healthQuery = useAccountHealth(accountId);
   const usersQuery = useUsers({ limit: 100 });
   const updateAccount = useUpdateAccount();
@@ -159,20 +161,14 @@ function AccountDetailPageContent() {
     queryFn: () => api.get<Record<string, unknown>[]>(`/accounts/${accountId}/duplicates`),
     enabled: Boolean(accountId) && tab === 'duplicates',
   });
-  const contractsQuery = useQuery<PaginatedResult<Record<string, unknown>>>({
+  const contractsQuery = useQuery({
     queryKey: ['accounts', accountId, 'contracts'],
-    queryFn: () =>
-      api.get<PaginatedResult<Record<string, unknown>>>(
-        `/contracts?accountId=${encodeURIComponent(accountId)}&limit=50`
-      ),
+    queryFn: ({ signal }) => loadAccountRelations(accountId, 'contracts', signal),
     enabled: Boolean(accountId) && tab === 'contracts',
   });
-  const ticketsQuery = useQuery<PaginatedResult<Record<string, unknown>>>({
+  const ticketsQuery = useQuery({
     queryKey: ['accounts', accountId, 'tickets'],
-    queryFn: () =>
-      api.get<PaginatedResult<Record<string, unknown>>>(
-        `/tickets?accountId=${encodeURIComponent(accountId)}&limit=50`
-      ),
+    queryFn: ({ signal }) => loadAccountRelations(accountId, 'tickets', signal),
     enabled: Boolean(accountId) && tab === 'tickets',
   });
   const uploadDocument = useMutation({
@@ -212,8 +208,8 @@ function AccountDetailPageContent() {
 
   const ownerFromList = (usersQuery.data?.data ?? []).find((u) => u.id === account.ownerId);
   const ownerName = ownerFromList
-    ? `${ownerFromList.firstName ?? ''} ${ownerFromList.lastName ?? ''}`.trim() || ownerFromList.email || account.ownerId
-    : account.ownerId;
+    ? `${ownerFromList.firstName ?? ''} ${ownerFromList.lastName ?? ''}`.trim() || ownerFromList.email || 'Owner unavailable'
+    : 'Owner unavailable';
 
   const tabs: { id: AccountTab; label: string }[] = [
     { id: 'overview', label: 'Overview' },
@@ -433,10 +429,10 @@ function AccountDetailPageContent() {
               isError={timelineQuery.isError}
             />
           )}
-          {tab === 'quotes' && <CommercialTab icon="quote" rows={quotesQuery.data?.data ?? []} isLoading={quotesQuery.isLoading} empty="No quotes linked to this account." />}
-          {tab === 'orders' && <CommercialTab icon="order" rows={ordersQuery.data?.data ?? []} isLoading={ordersQuery.isLoading} empty="No orders linked to this account." />}
-          {tab === 'contracts' && <RecordsTab rows={contractsQuery.data?.data ?? []} isLoading={contractsQuery.isLoading} title="No contracts linked to this account" icon="CTR" />}
-          {tab === 'tickets' && <RecordsTab rows={ticketsQuery.data?.data ?? []} isLoading={ticketsQuery.isLoading} title="No support tickets linked to this account" icon="TKT" />}
+          {tab === 'quotes' && (quotesQuery.isError ? <button className="p-4 underline" onClick={() => void quotesQuery.refetch()}>Could not load quotes. Retry</button> : <CommercialTab icon="quote" rows={quotesQuery.data?.data ?? []} isLoading={quotesQuery.isLoading} empty="No quotes linked to this account." />)}
+          {tab === 'orders' && (ordersQuery.isError ? <button className="p-4 underline" onClick={() => void ordersQuery.refetch()}>Could not load orders. Retry</button> : <CommercialTab icon="order" rows={ordersQuery.data?.data ?? []} isLoading={ordersQuery.isLoading} empty="No orders linked to this account." />)}
+          {tab === 'contracts' && <AccountRelations kind="contracts" query={contractsQuery} users={usersQuery.data?.data ?? []} />}
+          {tab === 'tickets' && <AccountRelations kind="tickets" query={ticketsQuery} users={usersQuery.data?.data ?? []} />}
           {tab === 'documents' && (
             <DocumentsTab
               rows={documentsQuery.data ?? []}
@@ -450,7 +446,7 @@ function AccountDetailPageContent() {
           {tab === 'contacts' && <ContactsTab data={contactsQuery.data} isLoading={contactsQuery.isLoading} />}
           {tab === 'committee' && <BuyingCommittee accountId={account.id} canUpdate={canUpdate} />}
           {tab === 'deals' && <DealsTab data={dealsQuery.data} isLoading={dealsQuery.isLoading} />}
-          {tab === 'hierarchy' && <HierarchyTab data={hierarchyQuery.data} isLoading={hierarchyQuery.isLoading} currency={account.currency} />}
+          {tab === 'hierarchy' && (hierarchyQuery.isError ? <button className="p-4 underline" onClick={() => void hierarchyQuery.refetch()}>Could not load hierarchy. Retry</button> : <HierarchyTab data={hierarchyQuery.data} isLoading={hierarchyQuery.isLoading} currency={account.currency} />)}
           {tab === 'governance' && <GovernanceTab account={account} />}
           {tab === 'fieldHistory' && <RecordsTab rows={fieldHistoryQuery.data ?? []} isLoading={fieldHistoryQuery.isLoading} title="No field changes" icon="HIST" />}
           {tab === 'audit' && <RecordsTab rows={auditQuery.data ?? []} isLoading={auditQuery.isLoading} title="No audit events" icon="AUD" />}

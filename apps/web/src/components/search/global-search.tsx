@@ -16,7 +16,7 @@ import {
 
 interface SearchResult {
   id: string;
-  type: 'contact' | 'deal' | 'lead' | 'account' | 'note';
+  type: 'contact' | 'deal' | 'lead' | 'account' | 'note' | 'custom';
   title: string;
   subtitle: string;
   href: string;
@@ -27,6 +27,7 @@ const TYPE_CONFIG = {
   deal: { icon: TrendingUp, label: 'Deal', color: 'text-success', bg: 'bg-success-container' },
   lead: { icon: User, label: 'Lead', color: 'text-tertiary', bg: 'bg-tertiary-container' },
   account: { icon: Building2, label: 'Account', color: 'text-primary', bg: 'bg-primary-container' },
+  custom: { icon: FileText, label: 'Custom record', color: 'text-primary', bg: 'bg-primary-container' },
   note: { icon: FileText, label: 'Note', color: 'text-on-surface-variant', bg: 'bg-surface-container-low' },
 } as const;
 
@@ -46,6 +47,7 @@ async function searchAll(q: string, signal: AbortSignal): Promise<SearchResult[]
   return (data.hits ?? []).map((hit) => {
     const t = hit.type ?? 'contact';
     const type: SearchResult['type'] =
+      t === 'custom' ? 'custom' :
       t === 'deal' ? 'deal' :
       t === 'lead' ? 'lead' :
       t === 'account' ? 'account' :

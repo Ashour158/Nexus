@@ -50,6 +50,7 @@ export interface InvoiceRowLike {
   discountAmount?: unknown;
   taxAmount: unknown;
   total: unknown;
+  creditedAmount?: unknown;
   paidAmount?: unknown;
   withholdingAmount?: unknown;
   dueDate?: Date | null;
@@ -158,7 +159,8 @@ export function invoiceDocumentModel(
 ): RevenueDocumentModel {
   const total = asNumber(invoice.total);
   const withheld = toDecimal(String(invoice.withholdingAmount ?? 0));
-  const net = toDecimal(String(invoice.total)).minus(withheld);
+  const credited = toDecimal(String(invoice.creditedAmount ?? 0));
+  const net = toDecimal(String(invoice.total)).minus(withheld).minus(credited);
   const due = net.minus(String(invoice.paidAmount ?? 0));
   const paid = invoice.paidAmount === null || invoice.paidAmount === undefined
     ? undefined
@@ -177,10 +179,11 @@ export function invoiceDocumentModel(
     discountTotal: asNumber(invoice.discountAmount),
     taxTotal: asNumber(invoice.taxAmount),
     total,
+    creditedAmount: credited.gt(0) ? credited.toNumber() : undefined,
     amountPaid: paid,
     withholdingAmount: withheld.gt(0) ? withheld.toNumber() : undefined,
-    amountDue: invoice.status === 'VOID' ? 0 : paid === undefined && withheld.isZero() ? undefined
-      : due.isNegative() ? 0 : due.toDecimalPlaces(2).toNumber(),
+    amountDue: invoice.status === 'VOID' ? 0 : paid === undefined && withheld.isZero() && credited.isZero() ? undefined
+      : due.isNegative() ? 0 : due.toNumber(),
     notes: invoice.notes ?? undefined,
     notice: invoiceNotice(invoice),
     issuedBy: parties.issuedBy,

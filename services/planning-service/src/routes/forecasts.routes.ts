@@ -36,6 +36,7 @@ export async function registerForecastsRoutes(
       const data = await forecasts.submitForecast(user.tenantId, user.sub, body.period, body);
       return reply.code(201).send({ success: true, data });
     } catch (err) {
+      if ((err as Error).message === 'Forecast period is closed or undated') return reply.code(409).send({ success: false, error: 'Period frozen' });
       if ((err as { code?: string }).code !== 'P2002') throw err;
       return reply.code(409).send({ success: false, error: 'Your original forecast is locked. Ask your manager to record an override.' });
     }

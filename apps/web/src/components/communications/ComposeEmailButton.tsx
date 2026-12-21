@@ -18,6 +18,7 @@ interface ComposeEmailButtonProps {
   initialSubject?: string;
   initialBody?: string;
   threadId?: string;
+  cadenceExecutionId?: string;
   /** Pre-filled recipient (e.g. contact.email / account.email). Editable in the dialog. */
   to?: string | null;
   /** Disable when the record has opted out of email. */
@@ -45,6 +46,7 @@ export function ComposeEmailButton({
   entityType,
   entityId,
   threadId,
+  cadenceExecutionId,
   initialSubject = '',
   initialBody = '',
   to,
@@ -59,7 +61,7 @@ export function ComposeEmailButton({
   const close = useCallback(() => setOpen(false), []);
   const userId = useAuthStore(s => s.userId);
   const canUseOutbox = useAuthStore(s => s.hasPermission('settings:update'));
-  const useMailbox = entityType === 'thread' || Boolean(threadId) || !canUseOutbox;
+  const useMailbox = Boolean(cadenceExecutionId) || entityType === 'thread' || Boolean(threadId) || !canUseOutbox;
   const [templateId, setTemplateId] = useState('');
 
   const { data: templates = [] } = useQuery<EmailTemplate[]>({
@@ -85,6 +87,8 @@ export function ComposeEmailButton({
           to: payload.to, subject: payload.subject, body: payload.htmlBody, threadId,
           dealId: entityType === 'deal' ? entityId : undefined,
           contactId: entityType === 'contact' ? entityId : undefined,
+          leadId: entityType === 'lead' ? entityId : undefined,
+          cadenceExecutionId,
         }, { 'x-user-id': userId ?? '' })
       : sendMessageRequest('/api/outbox/send', payload),
     onSuccess: () => {

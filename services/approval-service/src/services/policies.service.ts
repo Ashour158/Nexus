@@ -94,6 +94,18 @@ export function createPoliciesService(prisma: ApprovalPrisma) {
       });
     },
 
+    // Evaluate every candidate in the same order as findMatchingPolicy.
+    // Additional matches indicate overlaps, even though only the first wins.
+    async previewPolicies(tenantId: string, module: string, record: Record<string, unknown>) {
+      const rows = await prisma.approvalPolicy.findMany({
+        where: { tenantId, module, isActive: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { name: true, conditions: true },
+      });
+      return rows.map(row => ({
+        name: row.name, matched: matches((row.conditions ?? {}) as Record<string, unknown>, record),
+      }));
+    },
+
     async findMatchingPolicy(
       tenantId: string,
       module: string,
@@ -101,7 +113,7 @@ export function createPoliciesService(prisma: ApprovalPrisma) {
     ) {
       const policies = await prisma.approvalPolicy.findMany({
         where: { tenantId, module, isActive: true },
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
       for (const policy of policies) {
         const cond = (policy.conditions as Record<string, unknown>) ?? {};

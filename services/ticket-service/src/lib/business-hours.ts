@@ -97,26 +97,10 @@ function nextBusinessDayStart(d: Date, cfg: BusinessHoursConfig): Date {
  */
 export function addBusinessMinutes(start: Date, minutes: number, cfg: BusinessHoursConfig): Date {
   if (cfg.timeZone || cfg.holidays?.length) {
-    // Walk real elapsed hours. A skipped or repeated wall-clock hour during
-    // daylight saving must consume zero or two hours of SLA time respectively.
-    const clock = new Intl.DateTimeFormat('en-GB', {
-      timeZone: cfg.timeZone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-    });
-    const closed = new Set(cfg.holidays);
-    let at = start.getTime();
     let left = Math.max(0, minutes) * MINUTE_MS;
-    for (let i = 0; i < 24 * 366 * 10; i++) {
-      const parts = Object.fromEntries(clock.formatToParts(at).map(({ type, value }) => [type, value]));
-      const date = [parts.year, parts.month, parts.day].join('-');
-      const localHour = Number(parts.hour);
-      const step = (60 - Number(parts.minute)) * MINUTE_MS - new Date(at).getUTCSeconds() * 1000 - new Date(at).getUTCMilliseconds();
-      if (localHour >= cfg.startHour && localHour < cfg.endHour && !closed.has(date)
-          && cfg.businessDays.has(new Date(date).getUTCDay())) {
-        if (left <= step) return new Date(at + left);
-        left -= step;
-      }
-      at += step;
+    for (const { at, step } of businessHours(start, cfg)) {
+      if (left <= step) return new Date(at + left);
+      left -= step;
     }
     throw new RangeError('No SLA deadline within ten years');
   }
@@ -172,4 +156,39 @@ export function computeDueDate(
 ): Date {
   if (!businessHoursOnly) return new Date(start.getTime() + minutes * MINUTE_MS);
   return addBusinessMinutes(start, minutes, cfg);
+}
+
+function* businessHours(start: Date, cfg: BusinessHoursConfig, until = Infinity) {
+    // Walk real elapsed hours. A skipped or repeated wall-clock hour during
+    // daylight saving must consume zero or two hours of SLA time respectively.
+    const clock = new Intl.DateTimeFormat('en-GB', {
+      timeZone: cfg.timeZone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    });
+    const closed = new Set(cfg.holidays);
+    let at = start.getTime();
+    for (let i = 0; at < until && i < 24 * 366 * 10; i++) {
+      const parts = Object.fromEntries(clock.formatToParts(at).map(({ type, value }) => [type, value]));
+      const date = [parts.year, parts.month, parts.day].join('-');
+      const localHour = Number(parts.hour);
+      const step = (60 - Number(parts.minute)) * MINUTE_MS - new Date(at).getUTCSeconds() * 1000 - new Date(at).getUTCMilliseconds();
+      if (localHour >= cfg.startHour && localHour < cfg.endHour && !closed.has(date)
+          && cfg.businessDays.has(new Date(date).getUTCDay())) {
+        yield { at, step };
+      }
+      at += step;
+    }
+}
+
+// Resume the unspent portion of a target. A deadline missed before a wait
+// remains overdue. Weekends and holidays must never be credited twice.
+export function resumeDeadline(pausedAt: Date, original: Date, resumedAt: Date,
+  businessOnly: boolean, calendar: BusinessHoursConfig): Date {
+  if (original <= pausedAt) return original;
+  if (!businessOnly) return new Date(resumedAt.getTime() + original.getTime() - pausedAt.getTime());
+  let remaining = 0;
+  for (const { at, step } of businessHours(pausedAt, calendar, original.getTime())) {
+    remaining += Math.min(step, original.getTime() - at);
+  }
+  return addBusinessMinutes(resumedAt, remaining / MINUTE_MS, calendar);
 }

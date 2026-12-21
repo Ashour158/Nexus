@@ -213,6 +213,9 @@ export const activityCreatedEventSchema = kafkaEventBaseSchema.extend({
     contactId: z.string().nullable().optional(),
     leadId: z.string().nullable().optional(),
     dueDate: z.string().datetime().nullable().optional(),
+    status: z.string().optional(),
+    occurredAt: z.string().datetime().nullable().optional(),
+    startDate: z.string().datetime().nullable().optional(),
   }),
 });
 
@@ -224,6 +227,7 @@ export const activityCompletedEventSchema = kafkaEventBaseSchema.extend({
     ownerId: z.string().min(1),
     dealId: z.string().optional(),
     contactId: z.string().optional(),
+    leadId: z.string().optional(),
     outcome: z.string().optional(),
   }),
 });

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { createTenantScopedClient, runInTenantScope } from '@nexus/service-utils';
 import { PrismaClient } from '../../../../node_modules/.prisma/incentive-client/index.js';
-import { createCommissionService } from '../services/commission.service.js';
+import { createCommissionService, payrollReview } from '../services/commission.service.js';
 
 const url = process.env.NEXUS_TEST_INCENTIVE_APP_DATABASE_URL;
 it.skipIf(!url)('serializes split changes, reversals and paid re-wins across two tenants', async () => {
@@ -60,6 +60,11 @@ it.skipIf(!url)('serializes split changes, reversals and paid re-wins across two
       });
       expect(original.commissionAmount.toFixed(2)).toBe('600.00');
       expect(original.adjustmentDue.toFixed(2)).toBe('-100.00');
+      const report = payrollReview(rows);
+      expect(report.totals).toEqual([{ currency: 'USD', paid: '600.00', adjustmentDue: '-100.00', approved: '0.00' }]);
+      expect(report.statements.find(row => row.ownerId === 'a')).toMatchObject({
+        statementId: original.id, proposedCurrency: 'USD', proposedAmount: '500.00', proposedPeriod: '2026-12',
+      });
       expect(original.splitPercent?.toString()).toBe('60');
       const retired = rows.find(row => row.ownerId === 'b')!;
       expect(retired).toMatchObject({ status: 'PENDING', approvedAt: null, approvedBy: null });
@@ -77,6 +82,11 @@ it.skipIf(!url)('serializes split changes, reversals and paid re-wins across two
         evidence: { dealVersion: 8, proposedAward: { commissionAmount: '1200.00', currency: 'EUR' } },
       });
       expect(fx!.adjustmentDue.toFixed(2)).toBe('-600.00');
+      const afterTransfer = payrollReview([fx!]);
+      expect(afterTransfer.statements[0]).toMatchObject({
+        status: 'PAID', currency: 'USD', adjustmentDue: '-600.00', proposedCurrency: 'EUR', proposedAmount: '1200.00',
+      });
+      expect(afterTransfer.totals).toEqual([{ currency: 'USD', paid: '600.00', approved: '0.00', adjustmentDue: '-600.00' }]);
       expect((await service.refreshStatement(left, fx!.id))?.holdReason).toMatch(/Payroll review/);
       expect(await service.computeForWonDeal(left, { ...first, dealVersion: 8 })).toBeNull();
     });

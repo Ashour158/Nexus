@@ -22,7 +22,7 @@ type Logger = { warn: (obj: unknown, msg?: string) => void };
  * Map a domain event type + payload to the CommandCenter entity it concerns.
  * Returns null when the event carries no identifiable entity id.
  */
-function resolveEntity(
+export function resolveEntity(
   eventType: string,
   payload: Record<string, unknown>
 ): { entityType: string; entityId: string } | null {
@@ -55,6 +55,16 @@ interface EntryTrigger {
   conditions?: unknown[];
   match?: 'all' | 'any';
 }
+
+export const journeyEvents: string[] = [
+    'lead.created',
+    'deal.created',
+    'deal.stage_changed',
+    'deal.won',
+    'deal.lost',
+    'contact.created',
+    'account.created',
+  ];
 
 export async function startJourneyEnrollmentConsumer(
   prisma: WorkflowPrisma,
@@ -99,15 +109,7 @@ export async function startJourneyEnrollmentConsumer(
     }
   };
 
-  for (const t of [
-    'lead.created',
-    'deal.created',
-    'deal.stage_changed',
-    'deal.won',
-    'deal.lost',
-    'contact.created',
-    'account.created',
-  ]) {
+  for (const t of journeyEvents) {
     onWithTenant(consumer, t, onEvent);
   }
 

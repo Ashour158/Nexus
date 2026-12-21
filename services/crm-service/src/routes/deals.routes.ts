@@ -136,7 +136,7 @@ export async function registerDealsRoutes(
     deals: {
       create: (tenantId, data) => deals.createDeal(tenantId, data as never),
       get: (tenantId, id) => deals.getDealById(tenantId, id) as Promise<Record<string, unknown>>,
-      update: (tenantId, id, data, actor, roles) => deals.updateDeal(tenantId, id, data as never, actor, roles),
+      update: (tenantId, id, data, actor, roles, ifMatch) => deals.updateDeal(tenantId, id, data as never, actor, roles, ifMatch),
       archive: (tenantId, id, deletedBy, deletedByName) => deals.deleteDeal(tenantId, id, deletedBy, deletedByName),
       restore: (tenantId, id) => deals.restoreDeal(tenantId, id),
       moveStage: (tenantId, id, stageId, loss) => deals.moveDealToStage(tenantId, id, stageId, loss),
@@ -809,6 +809,7 @@ export async function registerDealsRoutes(
             return reply.code(202).send({ success: true, pendingChangeId: review.pendingChangeId, requiresReview: true });
           }
           const deal = await salesRecords.update(engineContextFromJwt(request.id, jwt), {
+            ifMatch: request.headers['if-match'],
             entityType: 'deal',
             id,
             data: parsed.data as Record<string, unknown>,

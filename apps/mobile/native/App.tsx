@@ -1,5 +1,5 @@
-import { cacheAssigned } from './src/sync';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { cacheAssigned, clearAssignments } from './src/sync';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -86,31 +86,44 @@ function Field({ session, onLogout }: { session: Session; onLogout: (email: stri
   const { userId, workspace } = session;
   const api = useMemo(() => auth.client(), []);
   const scope = useMemo(() => ({ userId, tenantId: workspace.tenantId }), [userId, workspace.tenantId]);
+  const [offline, setOffline] = useState('Checking offline records…');
+  const generation = useRef(0);
+  const cancelRefresh = useCallback(() => { generation.current++; }, []);
+  const refreshRecords = useCallback(async () => {
+    const request = ++generation.current;
+    const current = () => generation.current === request;
+    const results = await cacheAssigned(scope, api, current);
+    if (!current()) return;
+    const summary = results.map((r, index) => r.status === 'fulfilled' ? r.value :
+      ['contacts', 'accounts', 'deals'][index] + ' unavailable').join(' · ');
+    setOffline('Offline refresh at ' + new Date().toLocaleTimeString() + ' · ' + summary);
+  }, [api, scope]);
   const sync = useCallback(async (manual = false) => {
     setSyncing(true);
     try {
       const result = await syncActive(session);
-      if (result.synced) void cacheAssigned(scope, api, () => true);
+      if (result.synced) void refreshRecords();
       if (result.synced || result.conflicts || result.failed) setRevision(v => v + 1);
     } catch (error) {
       if (manual) Alert.alert('Sync paused', message(error) + ' Your pending items are still on this device.');
     } finally { setSyncing(false); }
-  }, [session, scope, api]);
+  }, [session, refreshRecords]);
   useEffect(() => {
     let mounted = true;
     void schedule(true).catch(() => false).then(enabled => {
       if (mounted) { setAuto(enabled); void sync(); }
     });
-    const refreshRecords = () => void cacheAssigned(scope, api, () => mounted);
-    refreshRecords();
+    void refreshRecords();
     // Connectivity failures leave the item due. Resume without requiring
     // another tab change when the connection returns in the foreground.
     const timer = setInterval(() => { if (AppState.currentState === 'active') void sync(); }, 30_000);
     const sub = AppState.addEventListener('change', mode => { if (mode === 'active') { void sync(); refreshRecords(); } });
-    return () => { mounted = false; clearInterval(timer); sub.remove(); };
-  }, [api, scope, sync]);
+    return () => { mounted = false; cancelRefresh(); clearInterval(timer); sub.remove(); };
+  }, [refreshRecords, sync, cancelRefresh]);
   async function leave(switching: boolean) {
     try {
+      generation.current++;
+      await clearAssignments(scope);
       await auth.logout();
       await schedule(false).catch(() => undefined);
       onLogout(switching ? session.email : '');
@@ -148,6 +161,8 @@ function Field({ session, onLogout }: { session: Session; onLogout: (email: stri
         <Text style={s.title}>{workspace.name}</Text><Text style={s.hint}>{session.email}</Text>
         <Text style={s.hint}>{auto ? 'Background sync enabled' : 'Sync when opening Nexus or from the queue'}</Text>
         <Text style={s.hint}>Pending items stay on this device for this account. Switching requires a new sign-in.</Text>
+        <Text style={s.hint}>{offline}. Cached records expire after 24 hours.</Text>
+        <Action subtle label="Refresh offline records" onPress={() => void refreshRecords()} />
         <Action label="Switch workspace" onPress={() => leave(true)} />
         <Action subtle label="Sign out" onPress={() => leave(false)} />
         <Action subtle label="Close" onPress={() => setMenu(false)} />

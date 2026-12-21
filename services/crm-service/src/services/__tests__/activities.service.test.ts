@@ -6,6 +6,8 @@ const TENANT = 'tenant_1';
 
 function makePrisma() {
   return {
+    outboxMessage: { create: vi.fn() },
+    $transaction(run: (tx: unknown) => Promise<unknown>) { return run(this); },
     deal: { findFirst: vi.fn(async () => ({ id: 'deal_1' })) },
     contact: { findFirst: vi.fn(async () => null) },
     lead: { findFirst: vi.fn(async () => null) },
@@ -88,13 +90,13 @@ describe('createActivity', () => {
       priority: 'NORMAL',
       customFields: {},
     });
-    expect(producer.publish).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        type: 'activity.created',
+    expect(producer.publish).not.toHaveBeenCalled();
+    expect(prisma.outboxMessage.create).toHaveBeenCalledWith(
+      { data: expect.objectContaining({
+        topic: expect.any(String), eventType: 'activity.created',
         tenantId: TENANT,
         payload: expect.objectContaining({ dealId: 'deal_1' }),
-      })
+      }) }
     );
   });
 
@@ -150,12 +152,12 @@ describe('completeActivity', () => {
 
   it('publishes activity.completed with dealId in payload', async () => {
     await svc.completeActivity(TENANT, 'act_1', 'Done');
-    expect(producer.publish).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        type: 'activity.completed',
+    expect(producer.publish).not.toHaveBeenCalled();
+    expect(prisma.outboxMessage.create).toHaveBeenCalledWith(
+      { data: expect.objectContaining({
+        topic: expect.any(String), eventType: 'activity.completed',
         payload: expect.objectContaining({ dealId: 'deal_1' }),
-      })
+      }) }
     );
   });
 });

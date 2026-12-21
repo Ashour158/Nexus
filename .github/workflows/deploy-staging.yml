@@ -150,6 +150,11 @@ jobs:
             # instead of leaving a dead worker behind a green run. Without this the
             # positive branch would first run in production.
             echo "Reading the cross-tenant sweeps"
+            sweeper_provider_flag() {
+              docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+                --env-file /etc/nexus/staging.env --profile prod \
+                exec -T comm-service printenv NEXUS_EXTERNAL_PROVIDERS_ENABLED
+            }
             sweeper_logs() {
               docker compose -f docker-compose.yml -f docker-compose.prod.yml \
                 --env-file /etc/nexus/staging.env --profile prod \
@@ -188,6 +193,13 @@ jobs:
         run: |
           test "${{ steps.ssh_deploy.outcome }}" = success
           test "${{ steps.verify.outcome }}" = success
+          {
+            echo "### Staging receipt"
+            echo "- Candidate \`${{ github.event.workflow_run.head_sha }}\`"
+            echo "- Run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "- Deployment, worker state and image verification passed. See Verify for the running image IDs."
+            echo "- Recovery and operator acceptance require separate evidence."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Notify on failure
         if: failure()

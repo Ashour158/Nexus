@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import { PERMISSIONS, ValidationError, requirePermission } from '@nexus/service-utils';
 import {
@@ -17,8 +18,9 @@ export async function registerPlaybooksRoutes(
       r.get(
         '/blueprints/playbooks',
         { preHandler: requirePermission(PERMISSIONS.BLUEPRINTS.READ) },
-        async (_request, reply) => {
-          const rows = await playbooks.list();
+        async (request, reply) => {
+          const { page } = z.object({ page: z.coerce.number().int().positive().max(10000).default(1) }).parse(request.query);
+          const rows = await playbooks.list({ page });
           return reply.send({ success: true, data: rows });
         }
       );

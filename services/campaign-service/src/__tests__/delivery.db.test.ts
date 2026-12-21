@@ -1,3 +1,4 @@
+import { createMembersService } from '../services/members.service.js';
 import { it, expect, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '../../../../node_modules/.prisma/campaign-client/index.js';
@@ -6,6 +7,14 @@ import { createMetricsService } from '../services/metrics.service.js';
 import { createCampaignsService } from '../services/campaigns.service.js';
 
 const url = process.env.NEXUS_TEST_CAMPAIGN_DATABASE_URL;
+if (url) {
+  const target = new URL(url);
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname)
+    || !/^\/(?:qa_[a-z0-9_]+|nexus_suite_campaign_service|nexus_campaign)$/.test(target.pathname)) {
+    throw new Error('Expected a local campaign test database');
+  }
+}
+
 it.skipIf(!url)('queues one intent through a broker outage and credits only the latest confirmed touch once', async () => {
   const db = new PrismaClient({ datasources: { db: { url } } });
   const tenantId = randomUUID();
@@ -25,7 +34,19 @@ it.skipIf(!url)('queues one intent through a broker outage and credits only the 
     const win = () => engagement.handleDealEvent('deal.won', { tenantId, payload: { primaryContactId: 'buyer', dealId: 'win', amountExact: '100.05', currency: 'EGP' } });
     await win();
     expect(await db.campaignEvent.count({ where: { tenantId } })).toBe(0);
-    const results = await Promise.all([service.send(tenantId, first.id), service.send(tenantId, first.id)]);
+    await db.campaign.update({ where: { id: first.id }, data: { status: 'SCHEDULED', scheduledAt: new Date(0) } });
+    const results = [await service.send(tenantId, first.id, new Date()), await service.send(tenantId, first.id)];
+    expect(await service.send(tenantId, first.id, new Date())).toMatchObject({ error: 'INVALID_TRANSITION' });
+    const concurrent = await make('concurrent');
+    const race = await Promise.all([service.send(tenantId, concurrent.id), service.send(tenantId, concurrent.id)]);
+    expect(race.map(r => r.requested).sort()).toEqual([0, 1]);
+    const members = createMembersService(db, producer as never);
+    await expect(members.add(tenantId, first.id, [{ entityType: 'CONTACT', entityId: 'after', email: 'late@example.test' }]))
+      .rejects.toThrow(/locked/);
+    await expect(members.remove(tenantId, first.id, buyer(first))).rejects.toThrow(/locked/);
+    expect(await members.excluded(tenantId, ['NO@example.test', 'buyer@example.test'])).toEqual(['no@example.test']);
+    expect(await db.campaignEvent.findFirst({ where: { tenantId, campaignId: first.id, type: 'queued' } }))
+      .toMatchObject({ data: { memberIds: [buyer(first)], excluded: 1 } });
     expect(results.map(r=>r.requested).sort()).toEqual([0,1]);
     expect(producer.publish).not.toHaveBeenCalled();
     expect((await metrics.metrics(tenantId, first.id))?.delivery).toMatchObject({ requested: 1, accepted: 0 });
@@ -44,6 +65,40 @@ it.skipIf(!url)('queues one intent through a broker outage and credits only the 
     expect((await metrics.metrics(tenantId, first.id))?.attribution).toMatchObject({ sourced: 0, influenced: 1 });
     expect((await metrics.metrics(tenantId, second.id))?.attribution).toMatchObject({ sourced: 1, revenue: { EGP: '100.05' } });
     expect((await metrics.metrics(tenantId, first.id))?.rates.conversionRate).toBe(0);
+  } finally {
+    await db.outboxMessage.deleteMany({ where: { tenantId } });
+    await db.campaign.deleteMany({ where: { tenantId } });
+    await db.$disconnect();
+  }
+}, 30000);
+
+it.skipIf(!url)('reconciles a large audience, frozen eligibility and one scheduled intent per unique address', async () => {
+  const db = new PrismaClient({ datasources: { db: { url } } });
+  const tenantId = randomUUID();
+  const producer = { publish: vi.fn().mockResolvedValue(undefined) };
+  const members = createMembersService(db, producer as never);
+  const service = createCampaignsService(db, producer as never);
+  const metrics = createMetricsService(db);
+  try {
+    const { id } = await db.campaign.create({ data: { tenantId, ownerId: 'rep', name: 'Regional',
+      status: 'SCHEDULED', scheduledAt: new Date(0), subject: 'Offer', contentHtml: 'Body', tags: [] } });
+    const input = Array.from({ length: 1101 }, (_, i) => ({
+      entityType: 'CONTACT' as const, entityId: 'person' + i, email: 'p' + i + '@example.test',
+    }));
+    const repeated = { ...input[0]!, entityId: 'another', email: 'P0@example.test' };
+    expect(await members.add(tenantId, id, [...input, repeated])).toMatchObject({ added: 1101 });
+    expect(await members.add(tenantId, id, input)).toMatchObject({ added: 0 });
+    const [remove, unsubscribe, live] = (await members.list(tenantId, id, undefined, 1, 3)).items;
+    expect(await members.remove(tenantId, id, remove!.id)).toMatchObject({ deleted: true });
+    expect(await members.eligibility(tenantId, live!.id)).toBeNull();
+    const sends = await Promise.all([service.send(tenantId, id, new Date()), service.send(tenantId, id, new Date())]);
+    expect(sends.filter(row => row.requested === 1100)).toHaveLength(1);
+    await members.disposition(tenantId, id, unsubscribe!.id, 'UNSUBSCRIBED');
+    expect(await members.eligibility(tenantId, unsubscribe!.id)).toBeNull();
+    expect(await members.eligibility(tenantId, live!.id)).toMatchObject({ deliveryId: expect.any(String), contentDigest: expect.any(String) });
+    expect(await members.eligibility('other', live!.id)).toBeNull();
+    expect(await metrics.metrics(tenantId, id)).toMatchObject({ total: 1100, delivery: { requested: 1100 },
+      audience: { added: 1101, removed: 1, frozen: true } });
   } finally {
     await db.outboxMessage.deleteMany({ where: { tenantId } });
     await db.campaign.deleteMany({ where: { tenantId } });

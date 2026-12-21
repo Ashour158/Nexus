@@ -38,13 +38,13 @@ async function visibleOwners(user: JwtPayload, auth?: string): Promise<string[] 
 async function forecastCurrency(tenantId: string) {
   const rates = await ratesService.snapshot(tenantId);
   const unresolved: Record<string, number> = {};
-  const convert = async (amount: unknown, currency: unknown) => {
+  const convert = async (amount: unknown, currency: unknown, exclude?: () => void) => {
     const code = String(currency || 'unknown');
     const result = await ratesService.convertToBase(tenantId, Number(amount), code);
-    if (!result.resolved) unresolved[code] = (unresolved[code] ?? 0) + 1;
+    if (!result.resolved) { unresolved[code] = (unresolved[code] ?? 0) + 1; exclude?.(); }
     return result.baseAmount;
   };
-  return { convert, info: { unresolved, baseCurrency: rates.baseCurrency || null,
+  return { convert, info: { unresolved, fxRates: rates.toBase, baseCurrency: rates.baseCurrency || null,
     fxAsOf: rates.fetchedAt ? new Date(rates.fetchedAt).toISOString() : null } };
 }
 
@@ -107,9 +107,15 @@ async function computeRepRows(
   const fx = await forecastCurrency(tenantId);
 
   const baseAmountByDeal = new Map<string, number>();
+  const exclusions = new Map<string, { open: number; won: number }>();
   await Promise.all(
     deals.map(async (d) => {
-      baseAmountByDeal.set(d.id, await fx.convert(d.amount, d.currency));
+      baseAmountByDeal.set(d.id, await fx.convert(d.amount, d.currency, () => {
+        if (d.status !== 'WON' && !isForecastEligible(d)) return;
+        const row = exclusions.get(d.ownerId) ?? { open: 0, won: 0 };
+        row[d.status === 'WON' ? 'won' : 'open']++;
+        exclusions.set(d.ownerId, row);
+      }));
     })
   );
 
@@ -135,7 +141,8 @@ async function computeRepRows(
       profile && `${profile.firstName}${profile.lastName}`.trim()
         ? `${profile.firstName ?? ''} ${profile.lastName ?? ''}`.trim()
         : ownerId.slice(0, 8);
-    return finalizeRep(ownerId, ownerName, bucketsByOwner.get(ownerId)!);
+    return { ...finalizeRep(ownerId, ownerName, bucketsByOwner.get(ownerId)!),
+      excludedFx: exclusions.get(ownerId) ?? { open: 0, won: 0 } };
   });
   rows.sort((a, b) => a.ownerName.localeCompare(b.ownerName));
   return { rows, bucketsByOwner, ...fx.info, rowsById: new Map(rows.map((r) => [r.ownerId, r])) };
@@ -154,8 +161,8 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
         return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
       const { periodKey = 'this_quarter' } = req.query as { periodKey?: string };
       const { start, end } = resolveForecastWindow(periodKey);
-      const { rows, unresolved, baseCurrency, fxAsOf } = await computeRepRows(prisma, tenantId, start, end, owners);
-      return reply.send({ success: true, data: rows, unresolved, baseCurrency, fxAsOf });
+      const { rows, unresolved, baseCurrency, fxAsOf, fxRates } = await computeRepRows(prisma, tenantId, start, end, owners);
+      return reply.send({ success: true, data: rows, unresolved, baseCurrency, fxAsOf, fxRates, scopedOwners: owners, asOf: new Date().toISOString() });
     });
 
     // Tenant-wide forecast summary: category buckets + weighted + AI-weighted +

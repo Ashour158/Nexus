@@ -8,6 +8,7 @@
 // Unpatched failure:
 //   expected 1000 to be 875
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { RatesService } from '../currency.js';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -50,8 +51,7 @@ describe('rates come from the internal surface', () => {
   it('converts EUR into the USD base at the real rate, not 1:1', async () => {
     process.env.FINANCE_SERVICE_URL = baseUrl;
     process.env.INTERNAL_SERVICE_TOKEN = 'mesh-secret';
-    const { RatesService } = await import('../currency.js');
-    const rates = new RatesService();
+    const rates = new RatesService(baseUrl);
 
     const converted = await rates.convertToBase('tenant-1', 1000, 'EUR');
 

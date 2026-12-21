@@ -55,6 +55,8 @@ model ApprovalStep {
   status     StepStatus      @default(PENDING)
   comment    String?
   actionedAt DateTime?
+  delegatedFrom String?
+  delegatedUntil DateTime?
   createdAt  DateTime        @default(now())
   // Quorum config for the level this step belongs to (all steps sharing the
   // same `order` form one parallel level and carry the same values). Defaults

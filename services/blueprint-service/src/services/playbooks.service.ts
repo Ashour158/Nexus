@@ -20,7 +20,7 @@ export function createPlaybooksService(prisma: BlueprintPrisma, producer: NexusP
       return prisma.playbook.findMany({
         where: { isActive: true },
         include: { stages: { orderBy: { position: 'asc' } } },
-        orderBy: { updatedAt: 'desc' },
+        orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
         skip: (page - 1) * limit,
         take: limit,
       });

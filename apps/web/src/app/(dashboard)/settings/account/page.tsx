@@ -559,79 +559,42 @@ function SecurityTab() {
   );
 }
 
-function IntegrationsTab() {
+function useConnectionStatus(calendar: boolean) {
   const accessToken = useAuthStore(s => s.accessToken);
-
-  const { data: emailConn, refetch: refetchEmail } = useQuery({
-    queryKey: ['email-connection'],
+  const userId = useAuthStore(s => s.userId);
+  const url = '/api/email/connection' + (calendar ? '?calendar=1' : '');
+  const headers = { Authorization: `Bearer ${accessToken}`, 'x-user-id': userId ?? '' };
+  const query = useQuery({
+    queryKey: ['integration-connection', userId, calendar],
     queryFn: async () => {
-      const res = await fetch('/api/email/connection', {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
-      if (!res.ok) return { connected: false };
-      return res.json() as Promise<{ connected: boolean }>;
+      const res = await fetch(url, { headers, cache: 'no-store' });
+      if (!res.ok) throw new Error('Unable to check connection');
+      const data = await res.json();
+      if (typeof data.connected !== 'boolean' || (data.connected && typeof data.provider !== 'string')) {
+        throw new Error('Invalid connection information');
+      }
+      return data as { connected: boolean; provider: string | null };
     },
-    enabled: !!accessToken,
-    staleTime: 30_000,
+    enabled: !!accessToken && !!userId,
+    retry: false,
   });
+  const disconnect = async () => {
+    try {
+      const res = await fetch(url, { headers, method: 'DELETE' });
+      if (!res.ok) throw new Error();
+    } catch { notify.error('Could not disconnect. Check your connection and try again.'); }
+    await query.refetch();
+  };
+  return { ...query, disconnect };
+}
 
-  const emailConnected = emailConn?.connected ?? false;
-  // No esign connection state exists to read. There is no /api/esign/connection
-  // route and no connection store behind it: document-service serves esign/send
-  // and nothing else, and the DocuSign callback at
-  // apps/web/src/app/api/esign/docusign/callback/route.ts ignores the OAuth code
-  // and redirects with ?connected=docusign, so it reports success without
-  // connecting anything. Rather than ask a route that is not there, the row says
-  // not connected, which is the truth until someone builds the real flow.
-  const esignConnected = false;
-
-  // Still handle the OAuth callback redirect param.
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const connected = params.get('connected');
-    // The redirect sets the param — the next query refetch will show the real state.
-    // Remove the param from the URL to keep it clean.
-    if (connected) {
-      const url = new URL(window.location.href);
-      url.searchParams.delete('connected');
-      window.history.replaceState({}, '', url.toString());
-    }
-  }, []);
-
+function IntegrationsTab() {
+  const email = useConnectionStatus(false);
+  const calendar = useConnectionStatus(true);
   const integrations = [
-    { name: 'Google Calendar', desc: 'Sync meetings and follow-ups', icon: '📅', connected: true },
-    {
-      name: 'Gmail',
-      desc: 'Sync your Gmail inbox to read and reply from NEXUS',
-      icon: '✉️',
-      connected: emailConnected,
-      onConnect: () => {
-        window.location.href = '/api/email/oauth/gmail/init';
-      },
-      onDisconnect: async () => {
-        await fetch('/api/email/connection', {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${accessToken}` },
-        });
-        void refetchEmail();
-      },
-    },
-    { name: 'Slack', desc: 'Get deal alerts in your channels', icon: '💬', connected: false },
-    { name: 'Microsoft Teams', desc: 'Notifications and deal updates', icon: '🔵', connected: false },
-    { name: 'Outlook / Microsoft 365', desc: 'Email and calendar sync', icon: '📨', connected: false },
-    { name: 'WhatsApp Business', desc: 'Message contacts from NEXUS', icon: '📱', connected: false },
-    {
-      name: 'DocuSign',
-      desc: 'Send contracts for e-signature directly from deals',
-      icon: '📝',
-      connected: esignConnected,
-      onConnect: () => {
-        window.location.href = '/api/esign/docusign/init';
-      },
-    },
-    { name: 'Zapier', desc: 'Connect to 5,000+ apps', icon: '⚡', connected: false },
-    { name: 'HubSpot', desc: 'Import contacts and deals', icon: '🔶', connected: false },
+    { name: 'Google Calendar', desc: 'Sync meetings and follow-ups', icon: '📅', status: calendar, provider: 'google', route: 'gcal' },
+    { name: 'Gmail', desc: 'Read and reply from your inbox', icon: '✉️', status: email, provider: 'gmail', route: 'gmail' },
+    { name: 'Outlook / Microsoft 365', desc: 'Sync email and replies', icon: '📨', status: email, provider: 'outlook', route: 'outlook' },
   ];
 
   return (
@@ -648,22 +611,18 @@ function IntegrationsTab() {
                 </div>
               </div>
               <button
+                disabled={int.status.isFetching || (!int.status.isError && !int.status.data)}
                 onClick={() => {
-                  if (int.connected && int.onDisconnect) {
-                    void int.onDisconnect();
-                    return;
-                  }
-                  if (!int.connected && int.onConnect) {
-                    int.onConnect();
-                  }
+                  if (int.status.isError) { void int.status.refetch(); return; }
+                  if (int.status.data?.provider === int.provider) { void int.status.disconnect(); return; }
+                  if (int.status.data?.connected && !window.confirm('Replace your current connection?')) return;
+                  window.location.href = '/api/email/oauth/' + int.route + '/init';
                 }}
-                className={`text-xs font-medium px-3 py-1.5 rounded-lg transition ${
-                  int.connected
-                    ? 'border border-outline-variant text-on-surface-variant hover:border-error/40 hover:text-error'
-                    : 'bg-primary hover:bg-primary text-white'
-                }`}
+                className="text-xs font-medium px-3 py-1.5 rounded-lg border border-outline-variant disabled:opacity-60"
               >
-                {int.connected ? 'Disconnect' : 'Connect'}
+                {int.status.isFetching ? 'Checking…' : int.status.isError ? 'Status unavailable · Retry'
+                  : !int.status.data ? 'Sign in to check' : int.status.data.provider === int.provider
+                    ? 'Disconnect' : int.status.data.connected ? 'Switch' : 'Connect'}
               </button>
             </div>
           ))}

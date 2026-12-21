@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { BusinessRuleError, callInternalService } from '@nexus/service-utils';
 import type { Quote, Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
 import type { FinancePrisma } from '../prisma.js';
@@ -12,13 +13,18 @@ export function fields(value: unknown): Record<string, unknown> {
 
 type Basis = Parameters<typeof computeQuoteMetrics>[0];
 export async function approvalPolicy(db: FinancePrisma, tenantId: string, basis: Basis, marginRole?: string | null) {
-  const metrics = computeQuoteMetrics(basis);
+  // Match the scale persisted by Quote.marginTotal before evaluating thresholds.
+  const metrics = computeQuoteMetrics({ ...basis,
+    marginTotal: basis.marginTotal == null ? null : new Money(String(basis.marginTotal)).toFixed(precision(String(basis.currency))),
+  });
   const tiers = await db.quoteApprovalTier.findMany({ where: { tenantId, isActive: true }, orderBy: { level: 'asc' } });
+  tiers.sort((a,b) => a.level - b.level || a.id.localeCompare(b.id));
   const matching = tiers.filter(t =>
     (t.minAmount != null || t.minDiscountPercent != null) &&
     (t.minAmount == null || metrics.amount >= Number(t.minAmount)) &&
     (t.minDiscountPercent == null || metrics.discountPct >= Number(t.minDiscountPercent)));
   const matrix = await db.approvalMatrixRule.findMany({ where: { tenantId, object: 'quote', isActive: true } });
+  matrix.sort((a,b) => a.level - b.level || a.id.localeCompare(b.id));
   const steps = evaluateMatrix(matrix, metrics);
   const band = resolveDiscountTier(metrics.discountPct);
   const requiredApprovers = [...new Set([
@@ -27,7 +33,27 @@ export async function approvalPolicy(db: FinancePrisma, tenantId: string, basis:
     marginRole,
   ].filter((a): a is string => !!a))];
   const level = Math.max(band.required ? 1 : 0, ...matching.map(t => t.level), steps.length, requiredApprovers.length);
-  return { metrics, level, requiredApprovers, steps, discountTier: band.tier };
+  const reasons = [
+    ...matching.map(t => 'Approval tier: ' + t.name),
+    ...steps.map(s => 'Approval matrix: ' + s.ruleName),
+    ...(band.required ? ['Discount tier: ' + band.tier] : []),
+  ];
+  const marginRules = await loadTenantMarginRules(db, tenantId);
+  const policyVersion = createHash('sha256').update(JSON.stringify([
+    'quote-policy-v1', tenantId, tiers, matrix, marginRules, band, metrics, marginRole ?? null,
+  ])).digest('hex');
+  return { metrics, level, policyVersion, requiredApprovers, steps, discountTier: band.tier,
+    marginRole: marginRole ?? null, reasons };
+}
+
+export async function currentPolicy(db: FinancePrisma, tenantId: string, quote: Quote) {
+  const snapshot = fields(quote.pricingBreakdown);
+  const policy = await approvalPolicy(db, tenantId, quote,
+    typeof snapshot.marginRole === 'string' ? snapshot.marginRole : null);
+  if (snapshot.policyVersion && snapshot.policyVersion !== policy.policyVersion) {
+    throw new BusinessRuleError('Approval policy or commercial terms changed. Reprice and submit a fresh revision.');
+  }
+  return policy;
 }
 
 // Allocate a document concession across taxable and exempt items. Rounded
@@ -84,11 +110,11 @@ export async function repriceDiscount(db: FinancePrisma, tenantId: string, quote
   const approvalRequired = quote.approvalRequired || policy.level > 0 || margin.floorBreached;
   return {
     ...money, lineItems: lines, marginTotal: margin.marginTotal ?? null,
-    baseTotal: quote.exchangeRate ? quote.exchangeRate.times(money.total).toFixed(2) : null,
+    baseTotal: quote.exchangeRate ? quote.exchangeRate.times(money.total).toFixed(precision(quote.baseCurrency ?? 'USD')) : null,
     approvalRequired, requiredApprovalLevel: Math.max(policy.level, quote.requiredApprovalLevel ?? 0, approvalRequired ? 1 : 0),
     approvalLevel: 0, approvalStatus: null, approvedAt: null, approvedById: null,
     pricingBreakdown: { ...fields(quote.pricingBreakdown), approvalRequestId: null, approvalVersion: null,
-      approvedDecision: null, ...policy, approvalReasons: margin.breachReasons, marginPercent: margin.marginPercent ?? null } as Prisma.InputJsonObject,
+      approvedDecision: null, ...policy, approvalReasons: [...margin.breachReasons, ...policy.reasons], marginPercent: margin.marginPercent ?? null } as Prisma.InputJsonObject,
   };
 }
 
@@ -109,7 +135,7 @@ export async function requestQuoteDecision(tenantId: string, quote: Quote, reque
     path: '/api/v1/internal/approval/requests', method: 'POST', tenantId, timeoutMs: 5000,
     body: { module: 'quote', recordId: quote.id, requestedBy, data: {
       entityType: 'quote', entityId: quote.id, quoteVersion: version, quoteNumber: quote.quoteNumber,
-      ownerId: quote.ownerId,
+      ownerId: quote.ownerId, policyVersion: snapshot.policyVersion,
       discountAmount: quote.discountAmount.toString(), marginTotal: quote.marginTotal?.toString() ?? null,
       ...metrics, discountPercent: metrics.discountPct, amountExact: quote.total.toString(),
       requiredApprovalLevel: Math.max(1, quote.requiredApprovalLevel ?? 0),

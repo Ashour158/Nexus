@@ -32,7 +32,8 @@ export async function startStepRunner(
     for (const tenantId of tenants) {
       const rows = await runInTenantScope({ tenantId }, () =>
         prisma.stepExecution.findMany({
-          where: { status: 'PENDING', scheduledAt: { lte: new Date() } },
+          where: { status: 'PENDING', scheduledAt: { lte: new Date() },
+            enrollment: { tenantId, status: 'ACTIVE', cadence: { isActive: true } } },
           select: { id: true },
           orderBy: { scheduledAt: 'asc' },
           take: 100,

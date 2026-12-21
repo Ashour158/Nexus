@@ -1,3 +1,4 @@
+import { extractEmailAddress } from '../providers/mail.provider.js';
 import { TOPICS } from '@nexus/kafka';
 
 /**
@@ -28,6 +29,12 @@ export interface StoredEmailEvent {
   from: string;
   to: string;
   contactId?: string | null;
+  leadId?: string | null;
+  cadenceExecutionId?: string;
+  automatic?: boolean;
+  ownerId?: string;
+  rfcMessageId?: string | null;
+  parentMessageId?: string;
   dealId?: string | null;
   accountId?: string | null;
   /** Set when the message answers a comm-service meeting email. */
@@ -78,14 +85,21 @@ export async function publishEmailStored(
 ): Promise<{ published: string[] }> {
   const published: string[] = [];
   if (!publisher?.isConnected()) return { published };
-  if (!(input.contactId || input.dealId || input.meetingActivityId)) return { published };
+  if (!(input.contactId || input.leadId || (input.correlated && input.parentMessageId) || input.cadenceExecutionId || input.dealId || input.meetingActivityId)) return { published };
 
+  const automatic = Boolean(input.automatic || /^(?:re:\s*)?(?:automatic reply|auto[ -]?reply|out of (?:the )?office|ooo|delivery status notification|undeliverable)\b/i.test(input.subject.trim()));
+  const signal = {
+    automatic, cadenceExecutionId: input.cadenceExecutionId, sender: extractEmailAddress(input.from),
+    leadId: input.leadId ?? undefined, ownerId: input.ownerId, rfcMessageId: input.rfcMessageId,
+    parentMessageId: input.parentMessageId,
+  };
   const type = input.isInbound ? 'email.received' : 'email.sent';
   await publisher
     .publish(TOPICS.EMAILS, {
       type,
       tenantId: input.tenantId,
       payload: {
+        ...signal,
         messageId: input.messageId,
         threadId: input.threadId,
         direction: input.isInbound ? 'INBOUND' : 'OUTBOUND',
@@ -105,12 +119,15 @@ export async function publishEmailStored(
 
   // A correlated inbound message is a reply: emit the reply signal so cadences
   // can exit. Separate event; independently fail-open.
-  if (input.isInbound && (input.correlated || input.meetingActivityId) && input.contactId) {
+  if (input.isInbound && !automatic && input.isReply !== false &&
+      (input.correlated || input.meetingActivityId || input.cadenceExecutionId) &&
+      (input.contactId || input.leadId || input.cadenceExecutionId)) {
     await publisher
       .publish(TOPICS.EMAILS, {
         type: 'email.replied',
         tenantId: input.tenantId,
         payload: {
+          ...signal, direction: 'INBOUND', isReply: true, occurredAt: input.occurredAt.toISOString(),
           messageId: input.messageId,
           threadId: input.threadId,
           contactId: input.contactId,

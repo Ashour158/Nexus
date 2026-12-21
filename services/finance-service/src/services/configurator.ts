@@ -408,7 +408,7 @@ export function createConfiguratorService(prisma: FinancePrisma) {
         ? (quote.lineItems as unknown as Array<Record<string, unknown>>)
         : [];
       const nextLineItems = [...existingLines, ...addedLineItems];
-      const totals = computeQuoteTotals(nextLineItems);
+      const totals = computeQuoteTotals(nextLineItems, quote.currency);
 
       const nextVersion = Number(quote.version ?? 1) + 1;
 

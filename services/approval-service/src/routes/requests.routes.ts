@@ -25,7 +25,8 @@ const CreateSchema = z.object({
 const CommentSchema = z.object({ comment: z.string().optional() });
 const RejectSchema = z.object({ comment: z.string().min(1) });
 const DelegateSchema = z.object({
-  delegateTo: z.string().min(1),
+  delegateTo: z.string().trim().min(1),
+  until: z.string().datetime({ offset: true }).optional(),
   comment: z.string().optional(),
 });
 
@@ -168,7 +169,8 @@ export async function registerRequestsRoutes(
         id,
         user.sub,
         body.delegateTo,
-        body.comment
+        body.comment,
+        body.until ? new Date(body.until) : undefined
       );
       if ('error' in result && result.error) {
         const code = result.error;

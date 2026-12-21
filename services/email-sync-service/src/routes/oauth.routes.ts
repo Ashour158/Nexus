@@ -1,127 +1,75 @@
+import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { google } from 'googleapis';
-import { ServiceDeps } from './types.js';
+import { externalProvidersEnabled } from '@nexus/service-utils';
+import { fail, selfOnly, tenantOf, type ServiceDeps } from './types.js';
 
-/**
- * OAuth for Gmail and Google Calendar. These two paths are public (the provider
- * redirects the browser here), so the tenant travels in the signed `state`.
- */
 export function registerOauthRoutes(app: FastifyInstance, deps: ServiceDeps, enc?: { encrypt: (v: string) => string }) {
-  const { prisma, log } = deps;
-
-  app.get('/oauth/gmail/init', async (req) => {
-    const oauth2Client = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, process.env.GOOGLE_REDIRECT_URI);
-    const q = req.query as { userId?: string; tenantId?: string };
-    const state = Buffer.from(JSON.stringify({ userId: q.userId ?? '', tenantId: q.tenantId ?? 'default', kind: 'gmail' })).toString('base64url');
-    const url = oauth2Client.generateAuthUrl({
-      access_type: 'offline',
-      scope: ['https://www.googleapis.com/auth/gmail.modify', 'https://www.googleapis.com/auth/gmail.send'],
-      state,
+  const { prisma } = deps;
+  for (const kind of ['gmail', 'gcal']) {
+    const client = () => {
+      const redirect = kind === 'gmail' ? process.env.GOOGLE_REDIRECT_URI : process.env.GOOGLE_CALENDAR_REDIRECT_URI;
+      const mode = kind === 'gmail' ? process.env.MAIL_PROVIDER : process.env.CALENDAR_PROVIDER;
+      if (!externalProvidersEnabled() || mode === 'stub' || !process.env.GOOGLE_CLIENT_ID ||
+        !process.env.GOOGLE_CLIENT_SECRET || !redirect) return null;
+      return new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, redirect);
+    };
+    const hash = (value: string) => createHash('sha256').update(value).digest('base64url');
+    const stateFor = (tenant: string, user: string, verifier: string) => hash(JSON.stringify([tenant, user, kind, verifier]));
+    app.post('/connection/' + kind + '/init', async (req, reply) => {
+      const user = selfOnly(req, reply);
+      if (!user) return reply;
+      const oauth = client();
+      if (!oauth) return fail(reply, 503, 'NOT_CONFIGURED', 'Google OAuth is disabled.');
+      const verifier = randomBytes(32).toString('base64url');
+      const url = new URL(oauth.generateAuthUrl({
+        access_type: 'offline', prompt: 'consent',
+        scope: (kind === 'gmail' ? ['gmail.modify','gmail.send'] : ['calendar.events','calendar.readonly'])
+          .map(permission => 'https://www.googleapis.com/auth/' + permission),
+        state: stateFor(tenantOf(req), user, verifier),
+      }));
+      url.searchParams.set('code_challenge_method', 'S256');
+      url.searchParams.set('code_challenge', hash(verifier));
+      return reply.header('cache-control', 'no-store').send({ url: url.toString(), verifier });
     });
-    return { url };
-  });
-
-  app.get('/oauth/gmail/callback', async (req, reply) => {
-    const { code, state } = req.query as { code?: string; state?: string };
-    if (!code || !state) return reply.redirect('/settings?tab=integrations&error=oauth_failed');
-    let userId: string;
-    let tenantId: string;
-    try {
-      const decoded = JSON.parse(Buffer.from(state, 'base64url').toString('utf-8')) as { userId: string; tenantId: string };
-      userId = decoded.userId;
-      tenantId = decoded.tenantId;
-    } catch {
-      return reply.redirect('/settings?tab=integrations&error=oauth_failed');
-    }
-    const oauth2Client = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, process.env.GOOGLE_REDIRECT_URI);
-    try {
-      const { tokens } = await oauth2Client.getToken(code);
-      const gmail = google.gmail({ version: 'v1', auth: oauth2Client });
-      const profile = await gmail.users.getProfile({ userId: 'me' });
-      const email = profile.data.emailAddress ?? '';
-      const accessToken = tokens.access_token ? (enc ? enc.encrypt(tokens.access_token) : tokens.access_token) : '';
-      const refreshToken = tokens.refresh_token ? (enc ? enc.encrypt(tokens.refresh_token) : tokens.refresh_token) : undefined;
-      await prisma.emailConnection.upsert({
-        where: { userId },
-        update: {
-          accessToken,
-          refreshToken,
-          tokenExpiry: tokens.expiry_date ? new Date(tokens.expiry_date) : undefined,
-          email,
-          provider: 'gmail',
-        },
-        create: {
-          tenantId,
-          userId,
-          provider: 'gmail',
-          email,
-          accessToken,
-          refreshToken,
-          tokenExpiry: tokens.expiry_date ? new Date(tokens.expiry_date) : undefined,
-        },
-      });
-      return reply.redirect('/settings?tab=integrations&connected=gmail');
-    } catch (err: any) {
-      log.error({ err: err?.message }, 'Gmail OAuth callback failed');
-      return reply.redirect('/settings?tab=integrations&error=oauth_failed');
-    }
-  });
-
-  app.get('/oauth/gcal/init', async (req) => {
-    const oauth2Client = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, process.env.GOOGLE_REDIRECT_URI);
-    const q = req.query as { userId?: string; tenantId?: string; calendarId?: string };
-    const state = Buffer.from(
-      JSON.stringify({ userId: q.userId ?? '', tenantId: q.tenantId ?? 'default', calendarId: q.calendarId ?? 'primary', kind: 'gcal' })
-    ).toString('base64url');
-    const url = oauth2Client.generateAuthUrl({
-      access_type: 'offline',
-      scope: ['https://www.googleapis.com/auth/calendar.events', 'https://www.googleapis.com/auth/calendar.readonly'],
-      state,
+    app.post('/connection/' + kind + '/callback', async (req, reply) => {
+      const userId = selfOnly(req, reply);
+      if (!userId) return reply;
+      const tenantId = tenantOf(req);
+      const { code, state, verifier } = (req.body ?? {}) as Record<string, unknown>;
+      if (!code || typeof code !== 'string' || !verifier || typeof verifier !== 'string' ||
+        state !== stateFor(tenantId, userId, verifier)) return fail(reply, 400, 'INVALID_STATE', 'Reconnect Google.');
+      const oauth = client();
+      if (!oauth) return fail(reply, 503, 'NOT_CONFIGURED', 'Google OAuth is disabled.');
+      try {
+        const { tokens } = await oauth.getToken({ code, codeVerifier: verifier });
+        if (!tokens.access_token || !tokens.refresh_token) throw new Error('Incomplete credentials');
+        oauth.setCredentials(tokens);
+        const credentials = {
+          accessToken: enc?.encrypt(tokens.access_token) ?? tokens.access_token,
+          refreshToken: enc?.encrypt(tokens.refresh_token) ?? tokens.refresh_token,
+          tokenExpiry: tokens.expiry_date ? new Date(tokens.expiry_date) : null,
+          createdAt: new Date(), lastSyncAt: null, syncEnabled: true,
+        };
+        if (kind === 'gmail') {
+          const profile = await google.gmail({ version: 'v1', auth: oauth }).users.getProfile({ userId: 'me' });
+          const email = profile.data.emailAddress;
+          if (!email) throw new Error('Missing email');
+          const data = { ...credentials, email, provider: 'gmail', deltaCursor: null };
+          await prisma.emailConnection.upsert({ where: { userId, tenantId }, update: data, create: { tenantId, userId, ...data } });
+        } else {
+          const calendarId = 'primary';
+          const primary = await google.calendar({ version: 'v3', auth: oauth }).calendars.get({ calendarId });
+          const key = { tenantId, userId, provider: 'google', calendarId };
+          const data = { ...credentials, syncToken: null, email: primary.data.id ?? null };
+          await prisma.calendarConnection.upsert({
+            where: { tenantId_userId_provider_calendarId: key }, update: data, create: { ...key, ...data },
+          });
+        }
+        return { success: true };
+      } catch {
+        return fail(reply, 502, 'OAUTH_FAILED', 'Could not connect Google.');
+      }
     });
-    return { url };
-  });
-
-  app.get('/oauth/gcal/callback', async (req, reply) => {
-    const { code, state } = req.query as { code?: string; state?: string };
-    if (!code || !state) return reply.redirect('/settings?tab=integrations&error=oauth_failed');
-    let userId: string;
-    let tenantId: string;
-    let calendarId: string;
-    try {
-      const decoded = JSON.parse(Buffer.from(state, 'base64url').toString('utf-8')) as { userId: string; tenantId: string; calendarId?: string };
-      userId = decoded.userId;
-      tenantId = decoded.tenantId;
-      calendarId = decoded.calendarId ?? 'primary';
-    } catch {
-      return reply.redirect('/settings?tab=integrations&error=oauth_failed');
-    }
-    const oauth2Client = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, process.env.GOOGLE_REDIRECT_URI);
-    try {
-      const { tokens } = await oauth2Client.getToken(code);
-      const cal = google.calendar({ version: 'v3', auth: oauth2Client });
-      const primary = await cal.calendars.get({ calendarId });
-      const accessToken = tokens.access_token ? (enc ? enc.encrypt(tokens.access_token) : tokens.access_token) : '';
-      const refreshToken = tokens.refresh_token ? (enc ? enc.encrypt(tokens.refresh_token) : tokens.refresh_token) : undefined;
-      await prisma.calendarConnection.upsert({
-        where: {
-          tenantId_userId_provider_calendarId: { tenantId, userId, provider: 'google', calendarId },
-        },
-        update: { accessToken, refreshToken, tokenExpiry: tokens.expiry_date ? new Date(tokens.expiry_date) : undefined },
-        create: {
-          tenantId,
-          userId,
-          provider: 'google',
-          calendarId,
-          email: primary.data.id ?? null,
-          accessToken,
-          refreshToken,
-          tokenExpiry: tokens.expiry_date ? new Date(tokens.expiry_date) : undefined,
-        },
-      });
-      return reply.redirect('/settings?tab=integrations&connected=gcal');
-    } catch (err: any) {
-      log.error({ err: err?.message }, 'Calendar OAuth callback failed');
-      return reply.redirect('/settings?tab=integrations&error=oauth_failed');
-    }
-  });
+  }
 }

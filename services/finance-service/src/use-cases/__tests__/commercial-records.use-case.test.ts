@@ -4,6 +4,11 @@ import { BusinessRuleError, ValidationError } from '@nexus/service-utils';
 import { Prisma } from '../../../../../node_modules/.prisma/finance-client/index.js';
 import { createCommercialRecordsUseCase } from '../commercial-records.use-case.js';
 
+vi.mock('@nexus/service-utils', async load => ({
+  ...await load<typeof import('@nexus/service-utils')>(),
+  callInternalService: vi.fn(async () => ({ data: { id: 'contact_1', accountId: 'acct_1', email: 'salma@example.com' } })),
+}));
+
 const ctx = createTestEngineContext({
   audit: {
     actor: {
@@ -45,6 +50,9 @@ function makePricingResult(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const evidence = { documentId: 'doc_1', quoteVersion: 0, amount: '100.00', currency: 'USD', contactId: 'contact_1',
+  checksum: '43cc23fa52b87b4cc1d02b5b114154151d6adddb17c9fddc06b027fa99e24008' };
+
 function makeQuote(overrides: Record<string, unknown> = {}) {
   return {
     id: 'quote_1',
@@ -64,6 +72,7 @@ function makeQuote(overrides: Record<string, unknown> = {}) {
     total: new Prisma.Decimal(100),
     lineItems: [],
     version: 1,
+    customFields: { deliveryPackage: evidence },
     ...overrides,
   };
 }
@@ -107,7 +116,7 @@ function makeUseCase(overrides: Record<string, unknown> = {}) {
     quoteDocument: {
       findMany: vi.fn(async () => []),
       findFirst: vi.fn(async () => ({
-        id: 'doc_1',
+        id: 'doc_1', renderData: evidence, checksum: evidence.checksum,
         contentBase64: Buffer.from('document').toString('base64'),
         contentType: 'text/html',
         fileName: 'quote.html',
@@ -776,9 +785,11 @@ describe('commercial records use case', () => {
   ])('rejects an unreleasable quote before accepting a signature %o', async state => {
     const { useCase, prisma } = makeUseCase({ prisma: {
       quote: { findFirst: vi.fn(async () => makeQuote({ status: 'SENT', ...state })) },
-      quoteESignEnvelope: { findFirst: vi.fn(async () => ({ id: 'env_1', quoteId: 'quote_1', status: 'SENT' })) },
+      quoteESignEnvelope: { findFirst: vi.fn(async () => ({ id: 'env_1', quoteId: 'quote_1', status: 'SENT', recipientEmail: 'salma@example.com' })) },
     } });
-    await expect(useCase.updateQuoteSignature(ctx, 'env_1', { status: 'SIGNED' })).rejects.toThrow(/approval|Expired/);
+    await expect(useCase.updateQuoteSignature({ ...ctx, audit: { ...ctx.audit, source: 'system' } }, 'env_1', { status: 'SIGNED' }, {}, {
+      acceptedBy: 'portal-user:buyer', email: 'salma@example.com', accountId: 'acct_1', contactId: 'contact_1', version: 1,
+    })).rejects.toThrow(/approval|Expired/);
     expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(prisma.outboxMessage.create).not.toHaveBeenCalled();
   });
@@ -792,7 +803,8 @@ describe('commercial records use case', () => {
             status: 'SENT',
             tenantId: 'tenant_1',
             quoteId: 'quote_1',
-            auditTrail: [],
+            documentId: 'doc_1', recipientEmail: 'salma@example.com', provider: 'INTERNAL', expiresAt: new Date(ctx.now.getTime() + 60000),
+            auditTrail: [{ ...evidence, action: 'SENT', recipientEmail: 'salma@example.com' }],
             viewedAt: null,
             signedAt: null,
             declinedAt: null,
@@ -809,7 +821,11 @@ describe('commercial records use case', () => {
       },
     });
 
-    await useCase.updateQuoteSignature(ctx, 'env_1', { status: 'SIGNED' });
+    await expect(useCase.updateQuoteSignature(ctx, 'env_1', { status: 'SIGNED' })).rejects.toThrow(/Buyer portal/);
+    expect(prisma.quote.update).not.toHaveBeenCalled();
+    await useCase.updateQuoteSignature({ ...ctx, audit: { ...ctx.audit, source: 'system' } }, 'env_1', { status: 'SIGNED' }, {}, {
+      acceptedBy: 'portal-user:buyer', email: 'salma@example.com', accountId: 'acct_1', contactId: 'contact_1', version: 1,
+    });
 
     expect(prisma.quote.update).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ id: 'quote_1', tenantId: 'tenant_1', version: 1, status: 'SENT' }),

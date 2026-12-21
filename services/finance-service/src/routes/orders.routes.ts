@@ -63,6 +63,7 @@ const UpdateOrderSchema = z
   .refine((v) => Object.keys(v).length > 0, { message: 'At least one field is required' });
 
 const CancelOrderSchema = z.object({
+  remainderOnly: z.boolean().default(false),
   reason: z.string().min(1),
 });
 
@@ -176,7 +177,7 @@ export async function registerOrdersRoutes(
           const parsed = CancelOrderSchema.safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
-          const order = await commercial.cancelOrder(engineContextFromJwt(request.id, jwt), id, parsed.data.reason);
+          const order = await commercial.cancelOrder(engineContextFromJwt(request.id, jwt), id, parsed.data.reason, parsed.data.remainderOnly);
           return reply.send({ success: true, data: order });
         }
       );

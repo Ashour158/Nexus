@@ -1,7 +1,6 @@
 import { Decimal } from 'decimal.js';
 import { callInternalService } from '@nexus/service-utils';
 
-const FINANCE_SERVICE_URL = process.env.FINANCE_SERVICE_URL ?? 'http://finance-service:3002';
 const CACHE_TTL_MS = Number(process.env.PLANNING_RATES_TTL_MS ?? 10 * 60 * 1000); // 10 min
 const FETCH_TIMEOUT_MS = 5_000;
 
@@ -49,6 +48,7 @@ function warnOnce(key: string, message: string, meta?: Record<string, unknown>):
 }
 
 export class RatesService {
+  constructor(private readonly financeUrl = process.env.FINANCE_SERVICE_URL ?? 'http://finance-service:3002') {}
   private cache = new Map<string, TenantRates>();
   /** de-dupe concurrent fetches for the same tenant */
   private inflight = new Map<string, Promise<TenantRates>>();
@@ -136,7 +136,7 @@ export class RatesService {
     } catch (err) {
       warnOnce(`fetch:${tenantId}`, 'finance-service rates fetch failed; using fallback', {
         tenantId,
-        financeUrl: FINANCE_SERVICE_URL,
+        financeUrl: this.financeUrl,
         error: (err as Error)?.message,
       });
       return fallback;
@@ -149,7 +149,7 @@ export class RatesService {
 
     const body = await callInternalService<{ success?: boolean; data?: T } | T>({
       service: 'finance-service',
-      baseUrl: FINANCE_SERVICE_URL,
+      baseUrl: this.financeUrl,
       path,
       method: 'GET',
       tenantId,

@@ -65,6 +65,45 @@ describe('Outlook', () => {
     expect(await prisma.emailMessage.findFirst({ where: { messageId: 'msg' } })).toMatchObject({ isRead: true, rfcMessageId: 'id' });
   });
 
+  it('keeps a revoked connection unadvanced and stops a stale batch after reconnect', async () => {
+    const prisma = createFakePrisma();
+    await prisma.emailConnection.create({ data: { ...conn, id: 'conn', syncEnabled: true } });
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 400 }));
+    await expect(syncMailbox({ prisma, provider: new OutlookProvider({ ...conn, refreshToken: 'expired' }, save) }, conn))
+      .rejects.toThrow('Reconnect Outlook');
+    const message = { id: 'stale', conversationId: 'thread', from: { emailAddress: { address: 'buyer@example.org' } } };
+    fetcher.mockResolvedValueOnce(page([message], 'a')).mockResolvedValueOnce(page([], 'b'));
+    const result = await syncMailbox({ prisma, provider: new OutlookProvider(conn, save),
+      resolveRecord: async () => {
+        await prisma.emailConnection.update({ where: { userId: conn.userId }, data: { syncEnabled: false } });
+        return null;
+      },
+    }, { ...conn, id: 'conn' });
+    expect(result).toMatchObject({ failures: 1, stored: 0 });
+    expect((await prisma.emailConnection.findFirst({ where: { userId: conn.userId } })).deltaCursor).toBeFalsy();
+  });
+
+  it('refuses unsigned Google account selection, cross-user state and disabled setup', async () => {
+    const ctx = await makeTestApp({ withConnection: false });
+    try {
+      vi.stubEnv('GOOGLE_CLIENT_ID', 'app');
+      vi.stubEnv('GOOGLE_CLIENT_SECRET', 'secret');
+      vi.stubEnv('GOOGLE_REDIRECT_URI', 'https://app.test/api/email/oauth/gmail/callback');
+      vi.stubEnv('MAIL_PROVIDER', 'gmail');
+      expect((await ctx.app.inject('/oauth/gmail/init?userId=somebody')).statusCode).toBeGreaterThanOrEqual(400);
+      const init = () => ctx.app.inject({ method: 'POST', url: '/connection/gmail/init', headers: ctx.auth });
+      const { url, verifier } = (await init()).json();
+      expect(new URL(url).searchParams.get('code_challenge_method')).toBe('S256');
+      const rejected = await ctx.app.inject({ method: 'POST', url: '/connection/gmail/callback', headers: ctx.authFor('other'),
+        payload: { verifier, state: new URL(url).searchParams.get('state'), code: 'test' } });
+      expect(rejected.statusCode).toBe(400);
+      vi.stubEnv('NEXUS_EXTERNAL_PROVIDERS_ENABLED', 'false');
+      expect((await init()).statusCode).toBe(503);
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally { await ctx.close(); }
+  });
+
   it('uses Graph replies and returns the immutable draft ID only after send succeeds', async () => {
     fetcher.mockResolvedValueOnce(Response.json({ id: 'draft' })).mockResolvedValueOnce(new Response(null, { status: 202 }));
     const provider = new OutlookProvider(conn, save);

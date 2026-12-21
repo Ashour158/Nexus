@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { evaluateCreditExposure } from './credit-exposure.js';
 
 const now = new Date('2026-12-17T13:00:00.000Z');
-const policy = { creditLimit: '100.10', currency: 'KWD', maxOverdueDays: 10 };
+const policy = { creditLimit: '108.60', currency: 'KWD', maxOverdueDays: 10 };
 const current = { amount: '0.1', currency: 'KWD' };
 const invoice = {
   id: 'i', orderId: 'o', status: 'PARTIAL', total: '100.00', currency: 'KWD',
@@ -16,11 +16,19 @@ describe('credit exposure', () => {
     const snapshot = evaluateCreditExposure(policy, current, [invoice], [order], [], now);
     expect(snapshot).toMatchObject({
       openArBalance: '80', overdueAmount: '80', maxOverdueDaysObserved: 10, pendingOrdersBalance: '20',
-      projectedExposure: '100.1', breachReasons: [],
+      projectedExposure: '108.6', pendingChequeBalance: '8.5', availableCredit: '0', breachReasons: [],
     });
     expect(evaluateCreditExposure(policy, { ...current, amount: '0.101' }, [
       { ...invoice, dueDate: new Date('2026-12-06T23:59:00Z') },
     ], [order], [], now).breachReasons).toEqual(['CREDIT_LIMIT', 'AR_AGING']);
+  });
+
+  it('does not release credit against an uncleared deposit or count mirrored receivables twice', () => {
+    const request = { ...current, amount: '0.101' };
+    for (const externalOpenArBalance of ['0', '88.5']) {
+      expect(evaluateCreditExposure({ ...policy, externalOpenArBalance }, request, [invoice], [order], [], now))
+        .toMatchObject({ projectedExposure: '108.601', breachReasons: ['CREDIT_LIMIT'] });
+    }
   });
 
   it('replaces only the current milestone and excludes paid amounts without reviving old billing', () => {

@@ -1,3 +1,4 @@
+import type { Actor } from '../lib/report-audience.js';
 import type { FastifyInstance } from 'fastify';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { createReportsService } from '../services/reports.service.js';
@@ -29,12 +30,12 @@ export async function registerExportRoutes(
   const audit = createReportAuditLogger(prisma);
   app.get(
     '/api/v1/reports/:id/export/pdf',
-    { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
+    { preHandler: [requirePermission(PERMISSIONS.SETTINGS.READ), requirePermission(PERMISSIONS.ANALYTICS.EXPORT)] },
     async (request, reply) => {
-      const jwt = (request as unknown as { user: { tenantId: string; sub: string } }).user;
+      const jwt = (request as unknown as { user: Actor & { tenantId: string } }).user;
       const tenantId = jwt.tenantId;
       const reportId = (request.params as { id: string }).id;
-      const result = await reports.runReport(tenantId, reportId, {});
+      const result = await reports.runReport(tenantId, reportId, {}, jwt);
       if (!result) {
         return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Report not found' } });
       }

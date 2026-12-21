@@ -74,3 +74,28 @@ it('records enqueue and mixed import totals in the same transactions as the job 
   expect(db.fieldAuditLog.create.mock.calls.map(([{ data }]) => data.fieldName)).toEqual(['import.queued', 'import.finished']);
   expect(state).toMatchObject({ imported: 1, failed: 1, status: 'COMPLETED' });
 });
+
+it('limits downloaded rows and workbook receipt to the exact permitted selection', async () => {
+  const app = Fastify();
+  app.addHook('onRequest', async req => {
+    Object.assign(req, { user: { sub: 'actor', tenantId, permissions: ['data:export'] } });
+  });
+  const create = vi.fn();
+  await registerExportRoutes(app, { fieldAuditLog: { create } } as never);
+  const source = [{ id: 'a', tenantId, firstName: 'Excluded' }, { id: 'b', tenantId, firstName: 'Included' }];
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ success: true, data: source })));
+  const post = (recordIds: string[]) => app.inject({ url: '/api/v1/export/leads', method: 'POST',
+    headers: { authorization: 'Bearer actor' }, payload: { recordIds, format: 'json', workbook: true } });
+  try {
+    const file = await post(['b']);
+    expect(file.statusCode).toBe(200);
+    expect(file.headers['x-export-rows']).toBe('1');
+    expect(file.json()).toHaveLength(1);
+    expect(file.body).not.toContain('Excluded');
+    expect(JSON.parse(create.mock.calls[0][0].data.newValue)).toMatchObject({ rows: 1, format: 'xlsx' });
+    for (const ids of [[], ['b', 'missing'], ['b', 'b'], Array(5001).fill('b')]) {
+      expect((await post(ids)).statusCode).toBeGreaterThanOrEqual(400);
+    }
+    expect(create).toHaveBeenCalledOnce();
+  } finally { await app.close(); }
+});

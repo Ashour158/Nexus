@@ -1,3 +1,4 @@
+import { checkBillingCurrency } from '../lib/settlement-engine.js';
 import { visibleQuoteData } from '../services/quote-visibility.js';
 import { GraphQLScalarType, Kind } from 'graphql';
 import { assertRateFraction } from '../lib/tax-rate.js';
@@ -260,11 +261,13 @@ export const resolvers = {
     async deleteInvoice() { throw new Error('Use the finance void command'); },
     async createContract(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
       const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
+      checkBillingCurrency(data.currency ?? 'USD');
       const record = await ctx.prisma.contract.create({ data });
       return mapRecord(record);
     },
     async updateContract(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
       const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
+      if (input.currency !== undefined) checkBillingCurrency(input.currency);
       const { count } = await ctx.prisma.contract.updateMany({ where, data: input });
       if (count === 0) throw new Error('NOT_FOUND');
       return mapRecord(await ctx.prisma.contract.findUnique({ where: { id } }));
@@ -277,11 +280,13 @@ export const resolvers = {
     },
     async createSubscription(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
       const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
+      checkBillingCurrency(data.currency ?? 'USD');
       const record = await ctx.prisma.subscription.create({ data });
       return mapRecord(record);
     },
     async updateSubscription(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
       const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
+      if (input.currency !== undefined) checkBillingCurrency(input.currency);
       const { count } = await ctx.prisma.subscription.updateMany({ where, data: input });
       if (count === 0) throw new Error('NOT_FOUND');
       return mapRecord(await ctx.prisma.subscription.findUnique({ where: { id } }));
@@ -292,23 +297,10 @@ export const resolvers = {
       if (count === 0) throw new Error('NOT_FOUND');
       return true;
     },
-    async createPayment(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
-      const record = await ctx.prisma.payment.create({ data });
-      return mapRecord(record);
-    },
-    async updatePayment(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.payment.updateMany({ where, data: input });
-      if (count === 0) throw new Error('NOT_FOUND');
-      return mapRecord(await ctx.prisma.payment.findUnique({ where: { id } }));
-    },
-    async deletePayment(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.payment.deleteMany({ where });
-      if (count === 0) throw new Error('NOT_FOUND');
-      return true;
-    },
+    // Receipts must lock their invoice, reconcile balances and emit an auditable posting.
+    async createPayment() { throw new Error('Use the finance receipt ledger'); },
+    async updatePayment() { throw new Error('Use the finance receipt ledger'); },
+    async deletePayment() { throw new Error('Use the finance receipt ledger'); },
     async createCurrency(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
       const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
       const record = await ctx.prisma.currency.create({ data });

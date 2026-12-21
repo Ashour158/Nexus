@@ -17,8 +17,7 @@ import {
 import { useAuthStore } from '@/stores/auth.store';
 import {
   approvalKeys,
-  useApprovalRequests,
-  useMyApprovals,
+  useApprovalQueue,
   type ApprovalRequest,
   type ApprovalStatus,
 } from '@/hooks/use-approvals';
@@ -131,8 +130,8 @@ export default function ApprovalsPage() {
   const [query, setQuery] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
 
-  const allQuery = useApprovalRequests({ limit: 100 });
-  const mineQuery = useMyApprovals();
+  const allQuery = useApprovalQueue(false);
+  const mineQuery = useApprovalQueue(true);
 
   const isDev = process.env.NODE_ENV === 'development';
   const allError = allQuery.isError && !allQuery.data;

@@ -27,7 +27,7 @@ import { startNoteConsumer } from './consumers/note.consumer.js';
 import { startApprovalConsumer } from './consumers/approval.consumer.js';
 import { startSlaConsumer } from './consumers/sla.consumer.js';
 import { startBlueprintConsumer } from './consumers/blueprint.consumer.js';
-import { startNotificationRequestConsumer } from './consumers/notification-request.consumer.js';
+import { startNotificationRequestConsumer, startReminderStateConsumer } from './consumers/notification-request.consumer.js';
 import { registerNotificationsRoutes } from './routes/notifications.routes.js';
 import { registerPreferencesRoutes } from './routes/preferences.routes.js';
 import { createPreferencesService } from './services/preferences.service.js';
@@ -252,7 +252,11 @@ const consumers = [
   }),
   startConsumerWithRetry({
     name: 'notification-notificationrequest', log: app.log,
-    start: () => startNotificationRequestConsumer({ schedule: (tenantId, body) => acceptSchedule(prisma, tenantId, body), inApp, email, prefs, lookupOwner, log: app.log }),
+    start: () => startNotificationRequestConsumer({ inApp, email, prefs, lookupOwner, log: app.log }),
+  }),
+  startConsumerWithRetry({
+    name: 'notification-reminder-state', log: app.log,
+    start: () => startReminderStateConsumer((tenantId, body) => acceptSchedule(prisma, tenantId, body)),
   }),
   startConsumerWithRetry({
     name: 'notification-lead', log: app.log,

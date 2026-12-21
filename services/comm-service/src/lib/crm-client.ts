@@ -92,10 +92,10 @@ export async function fetchDealForTenant(
   }
 }
 
-export async function fetchDealPrimaryContactEmail(
+export async function fetchDealPrimaryContact(
   tenantId: string,
   dealId: string
-): Promise<string | undefined> {
+): Promise<{ id: string; email: string } | undefined> {
   const base = (process.env.CRM_SERVICE_URL ?? 'http://localhost:3001/api/v1').replace(/\/$/, '');
   try {
     const controller = new AbortController();
@@ -106,13 +106,13 @@ export async function fetchDealPrimaryContactEmail(
     }).finally(() => clearTimeout(t));
     if (!res.ok) return undefined;
     const json = (await res.json()) as {
-      data?: Array<{ contact?: { email?: string | null }; isPrimary?: boolean }>;
+      data?: Array<{ contact?: { id?: string; email?: string | null }; isPrimary?: boolean }>;
     };
     const rows = json.data ?? [];
     const primary = rows.find((r) => r.isPrimary && r.contact?.email);
     const anyRow = rows.find((r) => r.contact?.email);
-    const email = (primary ?? anyRow)?.contact?.email;
-    return email ?? undefined;
+    const contact = (primary ?? anyRow)?.contact;
+    return contact?.id && contact.email ? { id: contact.id, email: contact.email } : undefined;
   } catch {
     return undefined;
   }

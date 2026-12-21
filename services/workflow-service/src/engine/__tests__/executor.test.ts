@@ -27,6 +27,7 @@ function makePrisma() {
   return {
     workflowExecution: {
       findUnique: vi.fn(async () => executionStore),
+      updateMany: vi.fn(async () => ({ count: 1 })),
       findMany: vi.fn(async () => []),
       update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({ ...executionStore, ...data })),
     },
@@ -136,9 +137,11 @@ describe('WorkflowExecutor', () => {
       })
     );
     await executor.resume('ex_1');
-    expect(prisma.workflowExecution.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'RUNNING' }) })
-    );
+    expect(prisma.workflowExecution.updateMany).toHaveBeenCalledWith({
+      where: { id: 'ex_1', tenantId: TENANT, status: 'PAUSED', currentNodeId: null, resumeAt: expect.any(Date) },
+      data: { status: 'RUNNING', resumeAt: null },
+    });
+    expect(prisma.workflowStep.create).toHaveBeenCalledTimes(1);
   });
 
   it('marks execution CANCELLED when cancel() is called on RUNNING execution', async () => {

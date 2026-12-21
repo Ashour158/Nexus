@@ -7,12 +7,21 @@ import { useAuthStore } from '@/stores/auth.store';
 
 interface ExportButtonProps {
   module: string;
+  visible?: ReadonlyArray<{ id: string }>;
+  selectedIds?: readonly string[];
   filters?: Record<string, unknown>;
 }
 
-export function ExportButton({ module, filters }: ExportButtonProps) {
+export function ExportButton({ module, filters, visible, selectedIds }: ExportButtonProps) {
   const [format, setFormat] = useState<'csv' | 'xlsx'>('csv');
   const [loading, setLoading] = useState(false);
+  const [scope, setScope] = useState<'current' | 'filtered' | 'all'>('current');
+  const hasFilter = Object.entries(filters ?? {}).some(([key, value]) =>
+    !['limit', 'page', 'moduleId'].includes(key) && value != null && value !== '' && value !== 'ALL');
+  const current = selectedIds?.length ? selectedIds : visible?.map(row => row.id);
+  const mode = scope === 'current' && !current ? (hasFilter ? 'filtered' : 'all') : scope;
+  const label = mode === 'current' ? selectedIds?.length ? 'Selected rows' : 'Displayed rows'
+    : mode === 'filtered' ? 'Server filters only' : 'All permitted records';
 
   async function onExport(format: 'csv' | 'xlsx') {
     setLoading(true);
@@ -22,9 +31,18 @@ export function ExportButton({ module, filters }: ExportButtonProps) {
       const res = await fetch('/api/export/' + module, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({ filters, format: format === 'xlsx' ? 'json' : format }),
+        body: JSON.stringify({
+          filters: mode === 'filtered' ? filters : { moduleId: filters?.moduleId },
+          recordIds: mode === 'current' ? current : undefined,
+          workbook: format === 'xlsx', format: format === 'xlsx' ? 'json' : format,
+        }),
       });
       if (!res.ok) throw new Error('Check your permissions or narrow the filters.');
+      const count = Number(res.headers.get('x-export-rows'));
+      if (!Number.isSafeInteger(count) || count < 1) throw new Error('No confirmed rows to download.');
+      if (mode === 'current' && current?.length !== count) throw new Error('The selection changed. Refresh and try again.');
+      const warning = mode === 'current' ? '' : ' Local search, tabs and selection do not narrow this file.';
+      if (!window.confirm(label + ' · ' + count.toLocaleString() + ' ' + module + ' · ' + format.toUpperCase() + '.' + warning + ' Download?')) return;
       let blob: Blob;
       if (format === 'xlsx') {
         const rows = await res.json() as Record<string, unknown>[];
@@ -57,13 +75,19 @@ export function ExportButton({ module, filters }: ExportButtonProps) {
 
   return (
     <div className="inline-flex items-center gap-1">
+      <select aria-label="Export scope" className="max-w-44 rounded-md border border-outline-variant bg-surface px-2 py-1.5 text-sm"
+        value={mode} disabled={loading} onChange={event => setScope(event.target.value as typeof scope)}>
+        {current && <option value="current">{selectedIds?.length ? 'Selected' : 'Displayed'} ({current.length})</option>}
+        {(hasFilter || mode === 'filtered') && <option value="filtered">Server filters only</option>}
+        <option value="all">All permitted</option>
+      </select>
       <select aria-label="Export format" className="rounded-md border border-outline-variant bg-surface px-2 py-1.5 text-sm"
         value={format} disabled={loading} onChange={event => setFormat(event.target.value === 'xlsx' ? 'xlsx' : 'csv')}>
         <option value="csv">CSV</option>
         <option value="xlsx">Excel</option>
       </select>
       <button
-        disabled={loading}
+        disabled={loading || (mode === 'current' && (!current?.length || current.length > 5000))}
         type="button" onClick={() => onExport(format)}
         className="inline-flex items-center gap-1.5 rounded-md border border-outline-variant bg-surface px-3 py-1.5 text-sm text-on-surface hover:bg-surface-container-low disabled:opacity-50"
       >

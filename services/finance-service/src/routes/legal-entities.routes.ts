@@ -1,4 +1,4 @@
-import { externalProvidersEnabled } from '../lib/external-providers.js';
+import { jurisdictionEnabled } from '../lib/external-providers.js';
 import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -276,7 +276,7 @@ export async function registerLegalEntitiesRoutes(
           if (!entity) throw new NotFoundError('LegalEntity', id);
 
           const driver = entity.complianceDriver as TaxComplianceDriverType;
-          if (!externalProvidersEnabled()) return reply.code(503).send({ success: false, error: 'External tax providers are disabled' });
+          if (!jurisdictionEnabled(driver, entity.countryCode)) return reply.code(503).send({ success: false, error: 'External tax providers are disabled' });
           const adapter = getTaxComplianceAdapter(driver);
           const issues = adapter.validate({
             invoiceId: 'preflight',

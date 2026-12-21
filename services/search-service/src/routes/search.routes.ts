@@ -146,11 +146,26 @@ export async function registerSearchRoutes(
             )
           );
         };
-        const [deals, contacts, accounts, leads] = await Promise.all([
+        const customSearch = async () => {
+          if (!request.headers.authorization || !checkPermission(perms, PERMISSIONS.DATA.READ)) return null;
+          const base = process.env.METADATA_SERVICE_URL ?? 'http://localhost:3004';
+          const params = new URLSearchParams({ q, limit: String(limit), offset: String(offset) });
+          try {
+            const res = await fetch(base + '/api/v1/custom-modules/search?' + params, {
+              headers: { authorization: request.headers.authorization, 'x-tenant-id': jwt.tenantId },
+              signal: AbortSignal.timeout(3000), redirect: 'error',
+            });
+            if (!res.ok) return { hits: [], total: 0, unavailable: true };
+            const body = await res.json() as { data: { hits: unknown[]; total: number } };
+            return { hits: body.data.hits, total: body.data.total, unavailable: false };
+          } catch { return { hits: [], total: 0, unavailable: true }; }
+        };
+        const [deals, contacts, accounts, leads, custom] = await Promise.all([
           canRead('deals') ? runFor('deals') : empty,
           canRead('contacts') ? runFor('contacts') : empty,
           canRead('accounts') ? runFor('accounts') : empty,
           canRead('leads') ? runFor('leads') : empty,
+          customSearch(),
         ]);
         return reply.send({
           success: true,
@@ -159,11 +174,12 @@ export async function registerSearchRoutes(
             contacts: contacts.hits,
             accounts: accounts.hits,
             leads: leads.hits,
+            ...(custom && { custom: custom.hits, customUnavailable: custom.unavailable }),
             total:
               deals.estimatedTotalHits +
               contacts.estimatedTotalHits +
               accounts.estimatedTotalHits +
-              leads.estimatedTotalHits,
+              leads.estimatedTotalHits + (custom?.total ?? 0),
           },
         });
       }

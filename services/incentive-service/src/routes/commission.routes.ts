@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
-import { STATEMENT_LIMIT, type createCommissionService } from '../services/commission.service.js';
+import { payrollReview, STATEMENT_LIMIT, type createCommissionService } from '../services/commission.service.js';
 
 type CommissionService = ReturnType<typeof createCommissionService>;
 
@@ -116,6 +116,19 @@ export async function registerCommissionRoutes(app: FastifyInstance, commission:
   );
 
   // ── Statements ──────────────────────────────────────────────────────────
+  app.get('/api/v1/commission/payroll-reconciliation', {
+    preHandler: requirePermission(PERMISSIONS.COMMISSION.APPROVE),
+  }, async (request, reply) => {
+    const filter = z.object({
+      ownerId: z.string().min(1).optional(),
+      periodMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
+      status: z.enum(['PENDING', 'APPROVED', 'PAID']).optional(),
+    }).parse(request.query);
+    const rows = await commission.listStatements(tenantOf(request), filter);
+    if (rows.length > STATEMENT_LIMIT) return reply.code(422).send({ success: false, error: 'Narrow the payroll review filters.' });
+    return reply.header('Cache-Control', 'no-store').send({ success: true, data: payrollReview(rows) });
+  });
+
   app.get(
     '/api/v1/commission/statements',
     { preHandler: requirePermission(PERMISSIONS.COMMISSION.READ) },

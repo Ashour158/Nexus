@@ -13,6 +13,10 @@ export const SUPPORTED_CURRENCIES = [
 
 export type CurrencyCode = (typeof SUPPORTED_CURRENCIES)[number]['code'];
 
+export function currencyDigits(currency: string): number {
+  return ['KWD', 'BHD', 'OMR'].includes(currency) ? 3 : ['JPY', 'KRW'].includes(currency) ? 0 : 2;
+}
+
 export function formatCurrency(
   amount: number,
   currency: string = 'USD',
@@ -23,7 +27,7 @@ export function formatCurrency(
       style: 'currency',
       currency,
       minimumFractionDigits: 0,
-      maximumFractionDigits: 2,
+      maximumFractionDigits: currencyDigits(currency),
     }).format(amount);
   } catch {
     const sym = SUPPORTED_CURRENCIES.find((c) => c.code === currency)?.symbol ?? currency;

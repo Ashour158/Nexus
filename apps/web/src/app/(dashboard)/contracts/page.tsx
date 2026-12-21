@@ -1,6 +1,10 @@
 'use client';
 
-import { useMemo, useState, type JSX } from 'react';
+import { Decimal } from 'decimal.js';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { collectPages } from '@/lib/collect-pages';
+import { Suspense, useMemo, useState, type JSX } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 import { Button } from '@/components/ui/button';
@@ -47,13 +51,7 @@ const statusTones: Record<Contract['status'], 'slate' | 'blue' | 'emerald' | 'ro
   RENEWED: 'orange',
 };
 
-interface Paginated<T> {
-  data: T[];
-  total: number;
-  page: number;
-  limit: number;
-  totalPages: number;
-}
+type Paginated<T> = import('@nexus/shared-types').PaginatedResult<T>;
 
 function ownerName(user: UserRef) {
   return `${user.firstName} ${user.lastName}`.trim() || user.email;
@@ -100,6 +98,12 @@ function useContractNames(contracts: Contract[]) {
 }
 
 export default function ContractsPage(): JSX.Element {
+  return <Suspense fallback={<Skeleton className="h-48" />}><ContractsRegister /></Suspense>;
+}
+
+function ContractsRegister(): JSX.Element {
+  const contractId = useSearchParams()?.get('contractId');
+  const tenantId = useAuthStore(s => s.tenantId);
   const qc = useQueryClient();
   const toast = useUiStore((s) => s.pushToast);
   const userId = useAuthStore((s) => s.userId);
@@ -115,11 +119,19 @@ export default function ContractsPage(): JSX.Element {
   });
   const ownerId = form.ownerId ?? userId ?? '';
   const query = useQuery({
-    queryKey: ['contracts', status],
-    queryFn: () =>
-      apiClients.finance.get<Paginated<Contract>>('/contracts', {
-        params: { status: status !== 'ALL' ? status : undefined, page: 1, limit: 100 },
-      }),
+    queryKey: ['contracts', tenantId, userId, contractId, status],
+    queryFn: async ({ signal }) => {
+      if (contractId) {
+        if (!/^[a-z0-9_-]{1,128}$/i.test(contractId)) throw new Error('Invalid contract');
+        const contract = await apiClients.finance.get<Contract>('/contracts/' + contractId, { signal });
+        return [contract];
+      }
+      const result = await collectPages<Contract>(page =>
+        apiClients.finance.get<Paginated<Contract>>('/contracts', {
+          params: { status: status !== 'ALL' ? status : undefined, page, limit: 100 }, signal,
+        }), signal);
+      return result.data;
+    },
   });
   const create = useMutation({
     mutationFn: () =>
@@ -161,13 +173,15 @@ export default function ContractsPage(): JSX.Element {
     },
   });
 
-  const contracts = useMemo(() => query.data?.data ?? [], [query.data]);
+  const contracts = useMemo(() => query.data ?? [], [query.data]);
   const names = useContractNames(contracts);
   const activeContracts = contracts.filter((c) => c.status === 'ACTIVE');
-  const totalValue = activeContracts.reduce(
-    (sum, contract) => sum + Number(contract.totalValue),
-    0
-  );
+  const values = new Map<string, Decimal>();
+  for (const contract of activeContracts) {
+    values.set(contract.currency, (values.get(contract.currency) ?? new Decimal(0)).plus(contract.totalValue));
+  }
+  const totalValue = Array.from(values, ([currency, amount]) =>
+    formatCurrency(amount.toString(), currency)).join(' · ') || '—';
   const expiringSoon = activeContracts.filter((contract) => {
     if (!contract.endDate) return false;
     const days = (new Date(contract.endDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24);
@@ -184,7 +198,7 @@ export default function ContractsPage(): JSX.Element {
         metrics={
           <CRMMetricGrid>
             <CRMMetricCard icon={FileSignature} label="Active Contracts" value={activeContracts.length} tone="blue" />
-            <CRMMetricCard icon={CircleDollarSign} label="Total Value" value={formatCurrency(totalValue)} tone="emerald" />
+            <CRMMetricCard icon={CircleDollarSign} label="Total Value" value={totalValue} tone="emerald" />
             <CRMMetricCard icon={Clock3} label="Expiring Soon" value={expiringSoon} tone="amber" />
           </CRMMetricGrid>
         }
@@ -206,17 +220,19 @@ export default function ContractsPage(): JSX.Element {
       </CRMCard>
 
       <CRMToolbar>
-        <CRMFilterPills
+        {contractId ? <Link className="text-primary underline" href="/contracts">View all contracts</Link> : <CRMFilterPills
           value={status}
           onChange={setStatus}
           options={['ALL', 'DRAFT', 'PENDING_SIGNATURE', 'ACTIVE', 'EXPIRED', 'TERMINATED', 'RENEWED'].map(
             (value) => ({ value: value as 'ALL' | Contract['status'], label: value })
           )}
-        />
+        />}
       </CRMToolbar>
 
       <CRMTableShell>
-        {query.isLoading ? (
+        {query.isError ? (
+          <button className="m-4 underline" onClick={() => void query.refetch()}>Could not load contracts. Retry</button>
+        ) : query.isLoading ? (
           <div className="space-y-2 p-4">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10" />)}</div>
         ) : contracts.length === 0 ? (
           <CRMEmptyState
@@ -240,9 +256,16 @@ export default function ContractsPage(): JSX.Element {
                   <td>{names.account(contract.accountId)}</td>
                   <td>{names.owner(contract.ownerId)}</td>
                   <td><CRMStatusBadge tone={statusTones[contract.status]}>{contract.status}</CRMStatusBadge></td>
-                  <td>{contract.currency} {formatCurrency(Number(contract.totalValue))}</td>
+                  <td>{formatCurrency(contract.totalValue, contract.currency)}</td>
                   <td>{contract.startDate ? formatDate(contract.startDate) : '—'}</td>
-                  <td>{contract.endDate ? formatDate(contract.endDate) : '—'}</td>
+                  <td>{contract.endDate ? formatDate(contract.endDate) : '—'}
+                    {contract.status === 'ACTIVE' && contract.endDate && (
+                      <p className="text-xs text-on-surface-variant">
+                        {contract.renewalDealId ? 'Review renewal deal' : contract.autoRenew ? 'Confirm automatic renewal' : 'Prepare renewal'}
+                        {' by '}{formatDate(new Date(Date.parse(contract.endDate) - (contract.renewalNoticeDays ?? 30) * 86_400_000))}
+                      </p>
+                    )}
+                  </td>
                   <td className="space-y-2 pe-3 text-end">
                     {contract.status === 'DRAFT' ? <Button variant="secondary" onClick={() => sign.mutate(contract.id)} disabled={sign.isPending}>Sign</Button> : null}
                     {contract.status === 'ACTIVE' && <ContractSettlementDialog contract={contract} />}

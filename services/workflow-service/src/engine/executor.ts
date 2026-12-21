@@ -1,3 +1,4 @@
+import { intentWriter } from './notification-intent.js';
 import type { NexusProducer } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
 import type { ExecutionContext, NodeResult, WorkflowEdge, WorkflowNode } from './types.js';
@@ -65,7 +66,7 @@ export class WorkflowExecutor {
   async run(executionId: string): Promise<void> {
     const execution = await this.prisma.workflowExecution.findUnique({
       where: { id: executionId },
-      include: { workflow: true },
+      include: { workflow: true, steps: { where: { status: 'COMPLETED' }, select: { nodeId: true } } },
     });
     if (!execution) return;
 
@@ -88,8 +89,10 @@ export class WorkflowExecutor {
       sla: createSlaService(this.prisma, this.producer),
     };
 
-    const visitedCount = new Map<string, number>();
-    const CYCLE_LIMIT = 100;
+    // A WAIT or approval releases the worker. Resume must still respect
+    // completed nodes, even on a different process after a restart.
+    const visitedCount = new Map<string, number>((execution.steps ?? []).map(step => [step.nodeId, 1]));
+    let runningStepId: string | undefined;
 
     await this.log(
       execution.tenantId,
@@ -118,36 +121,31 @@ export class WorkflowExecutor {
         // Cycle detection — safety cap
         const visits = (visitedCount.get(currentNodeId) ?? 0) + 1;
         visitedCount.set(currentNodeId, visits);
-        if (visits > CYCLE_LIMIT) {
+        if (visits > 1) {
           throw new Error(`Cycle limit exceeded at node ${currentNodeId}`);
         }
-        await this.prisma.workflowStep.create({
+        const running = await this.prisma.workflowStep.create({
           data: {
             executionId: execution.id,
             nodeId: node.id,
             nodeType: node.type,
             status: 'RUNNING',
             input: context.triggerPayload as object,
+            ...(['EMAIL', 'NOTIFY'].includes(node.type) && { output: { intentVersion: execution.workflow.version } }),
             startedAt: new Date(),
           },
         });
 
+        runningStepId = running.id;
         const nodeStartedAt = Date.now();
-        const result = await this.executeNode(node, context, edges);
-        const latestStep = await this.prisma.workflowStep.findFirst({
-          where: { executionId: execution.id, nodeId: node.id },
-          orderBy: { startedAt: 'desc' },
+        const result = await this.executeNode(node, ['EMAIL', 'NOTIFY'].includes(node.type)
+          ? { ...context, producer: intentWriter(this.prisma, execution.tenantId, running.id) }
+          : context, edges);
+        await this.prisma.workflowStep.update({
+          where: { id: running.id },
+          data: { status: 'COMPLETED', output: (result.output ?? {}) as object, completedAt: new Date() },
         });
-        if (latestStep) {
-          await this.prisma.workflowStep.update({
-            where: { id: latestStep.id },
-            data: {
-              status: 'COMPLETED',
-              output: (result.output ?? {}) as object,
-              completedAt: new Date(),
-            },
-          });
-        }
+        runningStepId = undefined;
 
         await this.log(
           execution.tenantId,
@@ -221,6 +219,7 @@ export class WorkflowExecutor {
         where: { id: execution.id },
         data: {
           status: 'FAILED',
+          currentNodeId,
           error: message,
           completedAt: new Date(),
         },
@@ -233,18 +232,10 @@ export class WorkflowExecutor {
         'Execution failed.',
         { error: message }
       );
-      const step = await this.prisma.workflowStep.findFirst({
-        where: { executionId: execution.id },
-        orderBy: { startedAt: 'desc' },
-      });
-      if (step) {
+      if (runningStepId) {
         await this.prisma.workflowStep.update({
-          where: { id: step.id },
-          data: {
-            status: 'FAILED',
-            error: err instanceof Error ? err.message : String(err),
-            completedAt: new Date(),
-          },
+          where: { id: runningStepId },
+          data: { status: 'FAILED', error: message, completedAt: new Date() },
         });
       }
       throw err;
@@ -257,11 +248,12 @@ export class WorkflowExecutor {
     });
     if (!execution || execution.status !== 'PAUSED') return;
     if (!execution.resumeAt || execution.resumeAt.getTime() > Date.now()) return;
-    await this.prisma.workflowExecution.update({
-      where: { id: executionId },
+    const claimed = await this.prisma.workflowExecution.updateMany({
+      where: { id: executionId, tenantId: execution.tenantId, status: 'PAUSED', resumeAt: execution.resumeAt,
+        currentNodeId: execution.currentNodeId },
       data: { status: 'RUNNING', resumeAt: null },
     });
-    await this.run(executionId);
+    if (claimed.count === 1) await this.run(executionId);
   }
 
   /**

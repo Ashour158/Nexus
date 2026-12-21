@@ -1,5 +1,7 @@
-import { assertQuoteRelease } from './quote-release.js';
-import { checkDocumentCurrency } from '../lib/settlement-engine.js';
+import { createHash } from 'node:crypto';
+import { deliveredPackage } from './quote-package.js';
+import { verifyQuoteRelease } from './quote-release.js';
+import { checkDocumentCurrency, check, precision } from '../lib/settlement-engine.js';
 import type { CpqPricingResult, PaginatedResult } from '@nexus/shared-types';
 import type { CpqPricingResultEx } from '../cpq/pricing-engine.js';
 import {
@@ -179,7 +181,7 @@ function toDecimal(value: unknown): Prisma.Decimal {
  * price and tax to every line through repriceDiscount before persistence.
  */
 export function computeQuoteTotals(
-  rawItems: unknown
+  rawItems: unknown, currency = 'USD'
 ): { subtotal: number; discountAmount: number; taxAmount: number; total: number } {
   const items = Array.isArray(rawItems)
     ? (rawItems as Array<Record<string, unknown>>)
@@ -191,18 +193,48 @@ export function computeQuoteTotals(
     const qty = toDecimal(item.quantity);
     const listPrice = toDecimal(item.listPrice);
     const unitPrice = toDecimal(item.unitPrice);
+    if (precision(currency) !== 2) {
+      check([listPrice, unitPrice, toDecimal(item.taxAmount)].every(n => n.isFinite() && n.gte(0) && n.dp() <= precision(currency)),
+        'Quote prices exceed the allowed currency precision.');
+    }
     gross = gross.plus(listPrice.times(qty));
     lineDiscount = lineDiscount.plus(listPrice.minus(unitPrice).times(qty));
     tax = tax.plus(toDecimal(item.taxAmount));
   }
   const discount = lineDiscount;
   const total = gross.minus(discount).plus(tax);
+  if (precision(currency) !== 2) check(total.gte(0) && gross.lt('1000000000000') && total.lt('1000000000000'),
+    'Quote exceeds the safe range for exact minor units.');
   return {
-    subtotal: Number(gross.toFixed(2)),
-    discountAmount: Number(discount.toFixed(2)),
-    taxAmount: Number(tax.toFixed(2)),
-    total: Number(total.toFixed(2)),
+    subtotal: Number(gross.toFixed(precision(currency))),
+    discountAmount: Number(discount.toFixed(precision(currency))),
+    taxAmount: Number(tax.toFixed(precision(currency))),
+    total: Number(total.toFixed(precision(currency))),
   };
+}
+
+export async function evaluateQuotePricing(db: FinancePrisma, tenantId: string, currency: string,
+  pricing: CpqPricingResultEx, items: Array<{ productId: string; quantity: number; manualOverridePrice?: number | string }>) {
+  checkDocumentCurrency(currency);
+  const totals = computeQuoteTotals(pricing.items, currency);
+  const policy = await approvalPolicy(db, tenantId, {
+    ...totals, currency, marginTotal: pricing.marginTotal,
+  }, pricing.marginApproverRole);
+  const approvalRequired = pricing.approvalRequired || policy.level > 0;
+  const approvalReasons = [...new Set([...pricing.approvalReasons, ...policy.reasons])];
+  const discrepancies = (items ?? []).flatMap((item, index) => {
+    const priced = pricing.items[index];
+    if (item.manualOverridePrice == null || !priced || Number(item.manualOverridePrice) === priced.unitPrice) return [];
+    return [{ index, productId: item.productId, quantity: item.quantity, requested: Number(item.manualOverridePrice),
+      calculated: priced.unitPrice, reason: priced.unitPrice < Number(item.manualOverridePrice) ?
+        'A lower calculated price applies after pricing rules and payment terms.' :
+        'The requested price is below the calculated selling price.' }];
+  });
+  const priceReview = discrepancies.length ? createHash('sha256').update(JSON.stringify([
+    tenantId, currency, items.map(i => [i.productId, i.quantity, i.manualOverridePrice]), totals, discrepancies, policy.policyVersion,
+  ])).digest('hex') : null;
+  return { totals, policy, approvalRequired, approvalReasons, discrepancies, priceReview,
+    requiredApprovalLevel: Math.max(policy.level, approvalRequired ? 1 : 0) };
 }
 
 function assertFutureDate(date: Date | null | undefined, label: string) {
@@ -408,6 +440,14 @@ export function createQuotesService(
       if (pricingResult.items.length === 0) {
         throw new BusinessRuleError('Quote must include at least one line item');
       }
+      const review = await evaluateQuotePricing(prisma, tenantId, data.currency, pricingResult, data.items);
+      const supplied = fields(data.customFields);
+      if (review.priceReview && supplied.priceReview !== review.priceReview) {
+        throw new BusinessRuleError('Review and acknowledge the recalculated unit prices before saving.');
+      }
+      if (supplied.policyVersion && supplied.policyVersion !== review.policy.policyVersion) {
+        throw new BusinessRuleError('Pricing or approval policy changed. Recalculate before saving.');
+      }
       const quoteNumber = await generateQuoteNumber(prisma, tenantId);
       const expiry = data.validUntil
         ? new Date(data.validUntil)
@@ -418,16 +458,7 @@ export function createQuotesService(
       // canonical helper so `subtotal` is GROSS and `total = subtotal − discount
       // + tax` holds exactly once (the CPQ engine's own `subtotal` is net-of-
       // discount and must not be stored as-is).
-      const totals = computeQuoteTotals(pricingResult.items);
-
-      // Multi-level approval: does this quote's total / effective discount cross
-      // any active approval tier? Combined with the CPQ engine's own signal.
-      // Effective discount % is measured against the GROSS subtotal (% off list).
-      const policy = await approvalPolicy(prisma, tenantId, {
-        ...totals, currency: data.currency, marginTotal: pricingResult.marginTotal,
-      }, pricingResult.marginApproverRole);
-      const needsApproval = pricingResult.approvalRequired || policy.level > 0;
-      const requiredLevel = Math.max(policy.level, needsApproval ? 1 : 0);
+      const { totals, policy, approvalRequired: needsApproval, requiredApprovalLevel: requiredLevel } = review;
       // Templates: inherit boilerplate terms / payment terms / notes.
       const tpl = await applyTemplateDefaults(prisma, tenantId, data.templateId, {
         terms: data.terms,
@@ -464,7 +495,7 @@ export function createQuotesService(
               priceBookId: pricingResult.priceBookId ?? data.priceBookId ?? null,
               marginTotal:
                 pricingResult.marginTotal !== undefined
-                  ? toPrismaDecimal(pricingResult.marginTotal)
+                  ? toPrismaDecimal(Number(new Prisma.Decimal(pricingResult.marginTotal).toFixed(precision(data.currency))))
                   : null,
               baseCurrency: pricingResult.baseCurrency ?? null,
               exchangeRate:
@@ -484,7 +515,9 @@ export function createQuotesService(
                 ...policy, reason: data.discountRequest?.reasonNotes ?? 'Quote review',
                 appliedRules: pricingResult.appliedRules,
                 floorPriceWarnings: pricingResult.floorPriceWarnings,
-                approvalReasons: pricingResult.approvalReasons,
+                approvalReasons: review.approvalReasons,
+                discrepancies: review.discrepancies, priceReview: review.priceReview,
+                priceReviewedBy: review.priceReview ? data.requestedById ?? data.ownerId : null,
                 // What happened to the base-currency figures, recorded rather than
                 // inferred: a quote whose pair has no rate carries no base total,
                 // and any base-currency total must be able to count it as excluded
@@ -596,7 +629,7 @@ export function createQuotesService(
       assertInStatus(existing, ['DRAFT', 'APPROVED'], 'send');
       checkDocumentCurrency(existing.currency);
       const now = new Date();
-      assertQuoteRelease(existing, now);
+      await verifyQuoteRelease(prisma, tenantId, existing, now);
       const updated = await prisma.quote.update({
         where: { id, tenantId, version: approvedVersion ?? existing.version, status: existing.status },
         data: {
@@ -639,15 +672,21 @@ export function createQuotesService(
     async acceptQuote(tenantId: string, id: string, expectedVersion?: number): Promise<Quote> {
       const existing = await loadOrThrow(tenantId, id);
       assertInStatus(existing, ['SENT', 'VIEWED'], 'accept');
-      assertQuoteRelease(existing, new Date());
+      await verifyQuoteRelease(prisma, tenantId, existing, new Date());
       if (expectedVersion !== undefined && existing.version !== expectedVersion) {
         throw new ConflictError('Quote', 'version');
       }
 
+      const evidence = await deliveredPackage(prisma, tenantId, existing);
+      const pending = await prisma.quoteESignEnvelope.findFirst({ where: {
+        tenantId, quoteId: id, status: { in: ['SENT', 'VIEWED'] },
+      } });
+      if (pending) throw new BusinessRuleError('Complete or void the pending signature request before accepting.');
       const now = new Date();
       const updated = await prisma.quote.update({
         where: { id, tenantId, version: existing.version, status: existing.status },
         data: {
+          customFields: { ...fields(existing.customFields), acceptance: evidence } as Prisma.InputJsonObject,
           status: 'ACCEPTED',
           acceptedAt: now,
           version: { increment: 1 },
@@ -697,6 +736,7 @@ export function createQuotesService(
 
     async duplicateQuote(tenantId: string, id: string): Promise<Quote> {
       const existing = await loadOrThrow(tenantId, id);
+      checkDocumentCurrency(existing.currency);
       const newNumber = await generateQuoteNumber(prisma, tenantId);
       const duplicated = await prisma.quote.create({
         data: {
@@ -726,7 +766,7 @@ export function createQuotesService(
           lineItems: existing.lineItems as Prisma.InputJsonValue,
           pricingBreakdown: { ...fields(existing.pricingBreakdown), approvalRequestId: null,
             approvalVersion: null, approvedDecision: null, discountRequestId: null } as Prisma.InputJsonValue,
-          customFields: existing.customFields as Prisma.InputJsonValue,
+          customFields: { ...fields(existing.customFields), deliveryPackage: null, acceptance: null } as Prisma.InputJsonValue,
           version: 1,
         },
       });
@@ -794,7 +834,7 @@ export function createQuotesService(
       if (existing.archivedAt) return existing;
       const now = new Date();
       const updated = await prisma.quote.update({
-        where: { id },
+        where: { id, tenantId, version: existing.version },
         data: {
           status: 'SUPERSEDED',
           archivedAt: now,
@@ -829,7 +869,7 @@ export function createQuotesService(
           where,
           skip: (page - 1) * limit,
           take: limit,
-          orderBy: { archivedAt: sortDir },
+          orderBy: [{ createdAt: sortDir }, { id: 'asc' }],
         }),
       ]);
       return toPaginatedResult(rows, total, page, limit);
@@ -847,9 +887,16 @@ export function createQuotesService(
         throw new BusinessRuleError('Only archived quotes can be restored');
       }
       const updated = await prisma.quote.update({
-        where: { id },
+        where: { id, tenantId, version: existing.version },
         data: {
           status: 'DRAFT',
+          approvalLevel: 0, approvalStatus: null, approvedAt: null, approvedById: null,
+          sentAt: null, viewedAt: null, acceptedAt: null, rejectedAt: null, rejectionReason: null,
+          pricingBreakdown: { ...fields(existing.pricingBreakdown), approvalRequestId: null,
+            approvalVersion: null, approvedDecision: null, discountRequestId: null } as Prisma.InputJsonValue,
+          customFields: { ...fields(existing.customFields), deliveryPackage: null, acceptance: null } as Prisma.InputJsonValue,
+          eSignEnvelopes: { updateMany: { where: { tenantId, status: { in: ['DRAFT', 'SENT', 'VIEWED'] } },
+            data: { status: 'VOIDED' } } },
           archivedAt: null,
           supersededById: null,
           voidedAt: null,

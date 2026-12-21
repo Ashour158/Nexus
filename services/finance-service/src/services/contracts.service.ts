@@ -1,3 +1,4 @@
+import { checkBillingCurrency } from '../lib/settlement-engine.js';
 import type { PaginatedResult } from '@nexus/shared-types';
 import { BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
 import type {
@@ -77,7 +78,7 @@ export function createContractsService(prisma: FinancePrisma) {
           where,
           skip: (pagination.page - 1) * pagination.limit,
           take: pagination.limit,
-          orderBy: { createdAt: pagination.sortDir },
+          orderBy: [{ createdAt: pagination.sortDir ?? 'desc' }, { id: 'asc' }],
         }),
       ]);
       return toPaginatedResult(rows, total, pagination.page, pagination.limit);
@@ -91,6 +92,7 @@ export function createContractsService(prisma: FinancePrisma) {
       tenantId: string,
       data: CreateContractInput
     ): Promise<Contract> {
+      checkBillingCurrency(data.currency);
       const contractNumber = await generateContractNumber(prisma, tenantId);
       const created = await prisma.contract.create({
         data: {
@@ -129,6 +131,10 @@ export function createContractsService(prisma: FinancePrisma) {
       data: UpdateContractInput
     ): Promise<Contract> {
       const existing = await loadOrThrow(tenantId, id);
+      checkBillingCurrency(data.currency ?? existing.currency);
+      if (existing.status === 'ACTIVE' && data.currency !== undefined && data.currency !== existing.currency) {
+        throw new BusinessRuleError('Currency is fixed on an active contract.');
+      }
       if (existing.status === 'ACTIVE' && data.totalValue !== undefined) {
         throw new BusinessRuleError('Cannot change value of an active contract');
       }
@@ -176,6 +182,7 @@ export function createContractsService(prisma: FinancePrisma) {
       if (existing.status === 'EXPIRED' || existing.status === 'TERMINATED') {
         throw new BusinessRuleError('Cannot sign a closed contract');
       }
+      checkBillingCurrency(existing.currency);
       const signed = await prisma.contract.update({
         where: { id },
         data: {

@@ -1,3 +1,5 @@
+import { recordRevision, revisionFailure } from '../lib/record-revision.js';
+import { requireStageEvidence } from '../lib/stage-evidence.js';
 import { effectiveProbability, deriveForecastCategory, forecastOpenWhere } from '../lib/forecast-rollup.service.js';
 import type { PaginatedResult, TimelineEvent } from '@nexus/shared-types';
 import {
@@ -472,6 +474,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         throw new BusinessRuleError('Stage does not belong to the given pipeline');
       }
 
+      requireStageEvidence(stage.requiredFields, data);
       const uniqueContactIds = [...new Set(data.contactIds ?? [])];
       if (uniqueContactIds.length > 0) {
         const contactRows = await prisma.contact.findMany({
@@ -720,9 +723,11 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       id: string,
       data: UpdateDealInput,
       actor?: { userId: string; userEmail?: string },
-      roles?: string[]
+      roles?: string[],
+      ifMatch?: string
     ): Promise<Deal> {
       const existing = await loadDealOrThrow(tenantId, id);
+      const revision = recordRevision(existing.updatedAt, ifMatch);
 
       if (data.accountId && data.accountId !== existing.accountId) {
         const account = await prisma.account.findFirst({
@@ -762,11 +767,14 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           prisma.activity.findMany({ where: { dealId: id, tenantId } }),
           prisma.stage.findFirst({
             where: { id: data.stageId, tenantId },
-            select: { isWon: true, isLost: true, probability: true },
+            select: { isWon: true, isLost: true, probability: true, requiredFields: true },
           }),
         ]);
         const safeContacts = contacts ?? [];
         const safeActivities = activities ?? [];
+        requireStageEvidence(targetStage?.requiredFields, {
+          ...existing, ...data, contactIds: safeContacts.map(c => c.contactId),
+        });
         await assertValidStageTransition(tenantId, targetPipelineId, existing.stageId, data.stageId, {
           amount: Number(existing.amount),
           name: existing.name,
@@ -908,10 +916,11 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       let updated: Awaited<ReturnType<typeof prisma.deal.update>>;
       try {
         updated = await prisma.deal.update({
-          where: { id, tenantId, version: expectedVersion },
+          where: { id, tenantId, version: expectedVersion, ...revision },
           data: safeUpdateData,
         });
       } catch (error) {
+        if (ifMatch !== undefined) revisionFailure(error, ifMatch);
         if ((error as { code?: string })?.code !== 'P2025') throw error;
         const still = await prisma.deal.findFirst({ where: { id, tenantId }, select: { id: true } });
         if (!still) throw new NotFoundError('Deal', id);
@@ -1205,6 +1214,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       ]);
       const safeContacts = contacts ?? [];
       const safeActivities = activities ?? [];
+      requireStageEvidence(stage.requiredFields, { ...existing, contactIds: safeContacts.map(c => c.contactId) });
       await assertValidStageTransition(tenantId, existing.pipelineId, existing.stageId, stageId, {
         amount: Number(existing.amount),
         name: existing.name,
@@ -1401,6 +1411,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         ]);
         const safeContacts = contacts ?? [];
         const safeActivities = activities ?? [];
+        requireStageEvidence(wonStage.requiredFields, { ...existing, contactIds: safeContacts.map(c => c.contactId) });
         await assertValidStageTransition(
           tenantId,
           existing.pipelineId,
@@ -1518,6 +1529,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         ]);
         const safeContacts = contacts ?? [];
         const safeActivities = activities ?? [];
+        requireStageEvidence(lostStage.requiredFields, { ...existing, contactIds: safeContacts.map(c => c.contactId) });
         await assertValidStageTransition(
           tenantId,
           existing.pipelineId,

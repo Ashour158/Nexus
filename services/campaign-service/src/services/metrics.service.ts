@@ -19,7 +19,7 @@ export function createMetricsService(prisma: CampaignPrisma) {
 
       const total = Object.values(counts).reduce((a, b) => a + b, 0);
       const base = { tenantId, campaignId, sentAt: { not: null }, bouncedAt: null };
-      const [accepted, opened, clicked, bounced, unsubscribed, converted, suppressed, failed, requested] = await Promise.all([
+      const [accepted, opened, clicked, bounced, unsubscribed, converted, suppressed, failed, retained, membership] = await Promise.all([
         prisma.campaignMember.count({ where: base }),
         prisma.campaignMember.count({ where: { ...base, openedAt: { not: null } } }),
         prisma.campaignMember.count({ where: { ...base, clickedAt: { not: null } } }),
@@ -29,7 +29,17 @@ export function createMetricsService(prisma: CampaignPrisma) {
         prisma.campaignEvent.count({ where: { tenantId, campaignId, type: 'delivery.suppressed' } }),
         prisma.campaignEvent.count({ where: { tenantId, campaignId, type: 'delivery.failed' } }),
         prisma.outboxMessage.count({ where: { tenantId, aggregateId: campaignId, eventType: 'campaign.send.requested' } }),
+        prisma.campaignEvent.findMany({ where: { tenantId, campaignId, type: { in: ['audience.added', 'audience.removed', 'queued'] } },
+          select: { type: true, data: true } }),
       ]);
+      const launch = membership.find(event => event.type === 'queued')?.data as { requested?: number; excluded?: number } | undefined;
+      const requested = launch?.requested ?? retained;
+      const audience = {
+        added: membership.filter(event => event.type === 'audience.added').reduce((sum, event) =>
+          sum + Number((event.data as { added?: number })?.added ?? 0), 0),
+        removed: membership.filter(event => event.type === 'audience.removed').length,
+        frozen: Boolean(launch), excluded: launch?.excluded ?? 0,
+      };
       const deals = await prisma.campaignEvent.findMany({
         where: { tenantId, campaignId, type: { in: ['converted', 'influenced'] } },
         select: { type: true, data: true },
@@ -51,7 +61,7 @@ export function createMetricsService(prisma: CampaignPrisma) {
       }
       const rate = (n: number, d: number) => d ? n / d : 0;
       return {
-        campaignId, status: campaign.status, total, counts,
+        campaignId, status: campaign.status, total, counts, audience,
         attribution: { sourced, influenced, unpriced, revenue: Object.fromEntries([...revenue].map(([k,v]) => [k, v.toString()])) },
         delivery: { requested, accepted, bounced, suppressed, failed },
         rates: {

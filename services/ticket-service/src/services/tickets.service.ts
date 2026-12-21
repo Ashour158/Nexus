@@ -2,7 +2,7 @@ import { TOPICS, type NexusProducer } from '@nexus/kafka';
 import { BusinessRuleError, runInTenantScope } from '@nexus/service-utils';
 import type { TicketPrisma } from '../prisma.js';
 import { canTransition, isReopen, type TicketStatus } from '../lib/state-machine.js';
-import { computeDueDate, getBusinessHoursConfig } from '../lib/business-hours.js';
+import { computeDueDate, getBusinessHoursConfig, resumeDeadline } from '../lib/business-hours.js';
 import { resolveRoute, type RoutingDecision } from '../lib/routing.js';
 import { createCsatService } from './csat.service.js';
 
@@ -208,11 +208,13 @@ export function createTicketsService(
   /** True when a ticket has blown a still-open SLA target. */
   function computeBreached(t: {
     status: string;
+    slaPausedAt?: Date | null;
     firstRespondedAt: Date | null;
     firstResponseDueAt: Date | null;
     resolvedAt: Date | null;
     resolutionDueAt: Date | null;
   }): boolean {
+    if (t.slaPausedAt) return false;
     const now = Date.now();
     const frBreached =
       !!t.firstResponseDueAt && !t.firstRespondedAt && t.firstResponseDueAt.getTime() < now;
@@ -246,7 +248,7 @@ export function createTicketsService(
       const [rows, total] = await Promise.all([
         prisma.ticket.findMany({
           where,
-          orderBy: [{ createdAt: 'desc' }],
+          orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
           skip: (f.page - 1) * f.limit,
           take: f.limit,
         }),
@@ -609,6 +611,22 @@ export function createTicketsService(
       const reopen = isReopen(from, to);
       const now = new Date();
       const data: Record<string, unknown> = { status: to as any };
+      // PENDING means waiting on the customer. Internal ON_HOLD still counts.
+      if (to === 'PENDING') data.slaPausedAt = now;
+      if (existing.slaPausedAt && to !== 'PENDING') {
+        const policy = existing.slaPolicyId
+          ? await prisma.slaPolicy.findFirst({ where: { tenantId, id: existing.slaPolicyId } }) : null;
+        const defaults = getBusinessHoursConfig();
+        const calendar = {
+          ...defaults, timeZone: policy?.timeZone ?? undefined, holidays: policy?.holidays,
+          businessDays: policy?.workingDays?.length ? new Set(policy.workingDays) : defaults.businessDays,
+        };
+        const resume = (target: Date) => resumeDeadline(existing.slaPausedAt!, target, now,
+          policy?.businessHoursOnly ?? false, calendar);
+        data.slaPausedAt = null;
+        if (!existing.firstRespondedAt && existing.firstResponseDueAt) data.firstResponseDueAt = resume(existing.firstResponseDueAt);
+        if (!existing.resolvedAt && existing.resolutionDueAt) data.resolutionDueAt = resume(existing.resolutionDueAt);
+      }
       if (reopen) {
         data.reopenCount = { increment: 1 };
         data.resolvedAt = null;
@@ -626,7 +644,7 @@ export function createTicketsService(
       // resolved ticket exists without one, and no separate job to forget.
       let surveyToken: string | null = null;
       const updated = await prisma.$transaction(async (tx) => {
-        const t = await tx.ticket.update({ where: { id }, data });
+        const t = await tx.ticket.update({ where: { id, tenantId, updatedAt: existing.updatedAt }, data });
         await record(tx as any, tenantId, id, 'status_changed', actorId, { from, to, reopen });
         const becameResolved = to === 'RESOLVED' || (to === 'CLOSED' && !existing.resolvedAt);
         if (becameResolved) {
@@ -890,7 +908,7 @@ export function createTicketsService(
                   tenantId,
                   deletedAt: null,
                   slaBreached: false,
-                  status: { notIn: ['RESOLVED' as any, 'CLOSED' as any] },
+                  slaPausedAt: null, status: { notIn: ['RESOLVED' as any, 'CLOSED' as any] },
                   OR: [
                     { firstRespondedAt: null, firstResponseDueAt: { lt: now } },
                     { resolvedAt: null, resolutionDueAt: { lt: now } },
@@ -910,7 +928,7 @@ export function createTicketsService(
                 // Idempotent claim: only the update that flips slaBreached
                 // false->true proceeds, so overlapping sweeps can't double-escalate.
                 const claim = await tx.ticket.updateMany({
-                  where: { id: t.id, tenantId, slaBreached: false },
+                  where: { id: t.id, tenantId, slaBreached: false, slaPausedAt: null, updatedAt: t.updatedAt },
                   data: { slaBreached: true, firstResponseBreached, resolutionBreached },
                 });
                 if (claim.count === 0) continue;
@@ -987,7 +1005,7 @@ export function createTicketsService(
           where: {
             tenantId,
             deletedAt: null,
-            status: { notIn: ['RESOLVED' as any, 'CLOSED' as any] },
+            slaPausedAt: null, status: { notIn: ['RESOLVED' as any, 'CLOSED' as any] },
             OR: [
               { slaBreached: true },
               { firstRespondedAt: null, firstResponseDueAt: { lt: now } },
@@ -1006,7 +1024,7 @@ export function createTicketsService(
           tenantId,
           deletedAt: null,
           slaBreached: false,
-          status: { notIn: ['RESOLVED' as any, 'CLOSED' as any] },
+          slaPausedAt: null, status: { notIn: ['RESOLVED' as any, 'CLOSED' as any] },
           OR: [
             { firstRespondedAt: null, firstResponseDueAt: { gte: now, lte: soon } },
             { resolvedAt: null, resolutionDueAt: { gte: now, lte: soon } },

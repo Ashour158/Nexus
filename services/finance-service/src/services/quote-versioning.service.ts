@@ -11,14 +11,8 @@ import type { EngineContext } from '@nexus/domain-core';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
 import { BusinessRuleError, NotFoundError } from '@nexus/service-utils';
 import { Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
-import { canSubmitQuote, requestQuoteDecision } from './quote-pricing.js';
+import { currentPolicy, canSubmitQuote, requestQuoteDecision } from './quote-pricing.js';
 import type { FinancePrisma } from '../prisma.js';
-import {
-  computeQuoteMetrics,
-  evaluateMatrix,
-  type ApprovalMatrixRuleShape,
-} from '../lib/approval-matrix.js';
-
 function actor(ctx: EngineContext) {
   return ctx.audit.actor;
 }
@@ -126,6 +120,9 @@ export function createQuoteVersioningService(prisma: FinancePrisma, producer: Ne
       const tenantId = actor(ctx).tenantId;
       const quote = await loadQuote(tenantId, quoteId);
       const version = await nextVersion(tenantId, quoteId, Number(quote.version ?? 1));
+      if (['SENT','VIEWED','ACCEPTED','CONVERTED'].includes(quote.status)) {
+        throw new BusinessRuleError('Delivered versions are fixed. Void the outstanding offer and create a new quote.');
+      }
       if (quote.status === 'PENDING_APPROVAL') throw new BusinessRuleError('Wait for a decision before creating a new version.');
       const snapshot = await buildSnapshot(tenantId, quoteId, quote as unknown as Record<string, unknown>, { version });
 
@@ -179,21 +176,10 @@ export function createQuoteVersioningService(prisma: FinancePrisma, producer: Ne
         throw new BusinessRuleError(`Quote cannot be submitted for approval from status ${quote.status}`);
       }
 
-      const metrics = computeQuoteMetrics({
-        subtotal: quote.subtotal,
-        discountAmount: quote.discountAmount,
-        total: quote.total,
-        marginTotal: quote.marginTotal,
-        currency: quote.currency,
-      });
+      const policy = await currentPolicy(prisma, tenantId, quote);
+      const { metrics, steps } = policy;
 
-      const rules = (await prisma.approvalMatrixRule.findMany({
-        where: { tenantId, object: 'quote', isActive: true },
-        orderBy: { level: 'asc' },
-      })) as unknown as ApprovalMatrixRuleShape[];
-      const steps = evaluateMatrix(rules, metrics);
-
-      if (steps.length === 0 && !quote.approvalRequired) {
+      if (policy.level === 0 && !quote.approvalRequired) {
         // Nothing in the matrix applies — no approval gate. Leave the quote as-is
         // so the caller can proceed (e.g. straight to send).
         return { requiresApproval: false, quote, metrics, steps: [], approvalRequests: [] as Array<Record<string, unknown>> };
@@ -203,12 +189,12 @@ export function createQuoteVersioningService(prisma: FinancePrisma, producer: Ne
       const prior = asRecord(quote.pricingBreakdown);
       const requiredApprovers = [...new Set([
         ...(Array.isArray(prior.requiredApprovers) ? prior.requiredApprovers.map(String) : []),
-        ...steps.flatMap(s => s.approverChain.length ? s.approverChain : s.approverRole ? [s.approverRole] : []),
+        ...policy.requiredApprovers,
       ])];
-      const requiredApprovalLevel = Math.max(1, quote.requiredApprovalLevel, steps.length, requiredApprovers.length);
+      const requiredApprovalLevel = Math.max(1, quote.requiredApprovalLevel, policy.level, requiredApprovers.length);
       const approvalRequestId = await requestQuoteDecision(tenantId, {
         ...quote, quoteNumber: quoteReference ?? quote.quoteNumber, requiredApprovalLevel,
-        pricingBreakdown: { ...prior, requiredApprovers } as Prisma.JsonObject,
+        pricingBreakdown: { ...prior, ...policy, approvalReasons: policy.reasons, requiredApprovers } as Prisma.JsonObject,
       }, actor(ctx).userId, version);
       const approvalRequests = [{ approvalRequestId, requiredApprovalLevel, requiredApprovers }];
       const updated = await prisma.$transaction(async (tx) => {
@@ -222,7 +208,7 @@ export function createQuoteVersioningService(prisma: FinancePrisma, producer: Ne
             approvalLevel: 0,
             version,
             pricingBreakdown: {
-              ...prior, approvalRequestId, approvalVersion: version, requiredApprovers,
+              ...prior, ...policy, approvalReasons: policy.reasons, approvalRequestId, approvalVersion: version, requiredApprovers,
               approvalMatrix: { metrics, steps: approvalRequests, submittedAt: ctx.now.toISOString() },
             } as Prisma.InputJsonValue,
           },

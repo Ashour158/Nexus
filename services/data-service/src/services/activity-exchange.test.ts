@@ -67,3 +67,18 @@ it('pins statement filters for representatives and refuses unexpected owners or 
     expect(fetch.mock.calls[i]![0]).toContain('ownerId=actor');
   }
 });
+
+it('exports adjustment, hold and revision only within the authorized commission scope',async () => {
+  const record = {id:'s',ownerId:'rep',adjustmentDue:'35.25',holdReason:'Pending credit',updatedAt:'2026-12-10T00:00:00Z',privateNote:'Hidden'};
+  const fetch = vi.fn(async () => Response.json({data:[record]}));
+  vi.stubGlobal('fetch',fetch);
+  const download = (sub:string, roles:string[]) => service.exportData('tenant','commissions',{ownerId:'rep'},undefined,'csv','Bearer token',{sub,roles});
+  for (const file of [await download('rep',[]),await download('admin',['ADMIN'])]) {
+    expect(file.payload).toContain('adjustmentDue');
+    expect(file.payload).toContain('35.25');
+    expect(file.payload).toContain('Pending credit');
+    expect(file.payload).toContain('2026-12-10');
+    expect(file.payload).not.toContain('Hidden');
+  }
+  await expect(download('other',['SALES_REP'])).rejects.toThrow('complete statement');
+});

@@ -242,6 +242,7 @@ export interface ActivityCompletedEvent extends KafkaEventBase {
     ownerId: string;
     dealId?: string;
     contactId?: string;
+    leadId?: string;
     outcome?: string;
   };
 }
@@ -256,6 +257,9 @@ export interface ActivityCreatedEvent extends KafkaEventBase {
     contactId?: string | null;
     leadId?: string | null;
     dueDate?: string | null;
+    status?: string;
+    occurredAt?: string | null;
+    startDate?: string | null;
   };
 }
 

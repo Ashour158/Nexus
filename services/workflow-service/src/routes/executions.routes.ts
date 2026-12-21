@@ -1,3 +1,5 @@
+import { retryNotification } from '../engine/notification-intent.js';
+import { actorFromJwt } from '../engine/authorization.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -42,6 +44,13 @@ export async function registerExecutionsRoutes(
         const jwt = request.user as JwtPayload;
         const log = await svc.getExecutionLog(jwt.tenantId, id);
         return reply.send({ success: true, data: log });
+      });
+
+      r.post('/executions/:id/steps/:stepId/retry', { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.EXECUTE) }, async (request, reply) => {
+        const { id, stepId } = IdParamSchema.extend({ stepId: z.string().cuid() }).parse(request.params);
+        const jwt = request.user as JwtPayload;
+        const data = await retryNotification(prisma, jwt.tenantId, id, stepId, actorFromJwt(jwt));
+        return reply.send({ success: true, data });
       });
 
       r.post('/executions/:id/cancel', { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.UPDATE) }, async (request, reply) => {

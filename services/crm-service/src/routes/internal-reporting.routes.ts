@@ -1,3 +1,4 @@
+import { outreachPreferences } from '../lib/contact-preferences.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { CrmPrisma } from '../prisma.js';
@@ -162,6 +163,23 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
        * scheduled path could only reach the deals dataset, so every other
        * dataset came back empty and flagged degraded.
        */
+      // BI compiles physical names and joins. Withhold datasets carrying a
+      // field denial rather than letting a calculated measure bypass it.
+      r.post('/internal/reporting/field-access', async (req, reply) => {
+        const tenantId = tenantIdFromRequest(req);
+        if (!tenantId || !verifyServiceToken(req)) return reply.code(403).send({ success: false });
+        const parsed = z.object({
+          modules: z.array(z.string().min(1)).min(1).max(32),
+          roles: z.array(z.string().min(1)).min(1).max(100),
+        }).safeParse(req.body);
+        if (!parsed.success) return reply.code(422).send({ success: false });
+        const denial = await prisma.fieldPermission.findFirst({ where: {
+          tenantId, deletedAt: null, canRead: false,
+          roleName: { in: parsed.data.roles }, module: { in: parsed.data.modules },
+        }, select: { id: true } });
+        return { success: true, data: { allowed: !denial } };
+      });
+
       r.post('/internal/reporting/query', async (req, reply) => {
         if (!verifyServiceToken(req)) {
           return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: req.id } });
@@ -171,7 +189,9 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
           return reply.code(400).send({ success: false, error: { code: 'MISSING_X_TENANT_ID', message: 'Missing X-Tenant-Id header', requestId: req.id } });
         }
         const parsed = z
-          .object({ querySpec: ReportQuerySpecSchema })
+          .object({ querySpec: ReportQuerySpecSchema, audience: z.array(z.object({
+            sub: z.string().min(1), roles: z.array(z.string()), permissions: z.array(z.string()),
+          })).min(1).max(101).optional() })
           .safeParse(req.body ?? {});
         if (!parsed.success) {
           return reply.code(422).send({
@@ -179,7 +199,7 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
             error: { code: 'VALIDATION_ERROR', message: 'Invalid querySpec', details: parsed.error.flatten(), requestId: req.id },
           });
         }
-        const result = await runReportQuery(prisma, tenantId, parsed.data.querySpec);
+        const result = await runReportQuery(prisma, tenantId, parsed.data.querySpec, parsed.data.audience);
         return reply.send({ success: true, data: result });
       });
 
@@ -209,8 +229,11 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
 
         if (objectType === 'CONTACT') {
           const contact = await prisma.contact.findFirst({
-            where: { id: objectId, tenantId, deletedAt: null },
-            select: { id: true, email: true, phone: true, mobile: true, doNotEmail: true, doNotCall: true },
+            where: { id: objectId, tenantId, deletedAt: null, isActive: true },
+            select: {
+              id: true, email: true, phone: true, mobile: true, doNotEmail: true, doNotCall: true,
+              consents: { where: { tenantId }, select: { channel: true, status: true, withdrawnAt: true, expiresAt: true } },
+            },
           });
           if (!contact) {
             return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Contact not found', requestId: req.id } });
@@ -222,15 +245,14 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
               objectId: contact.id,
               email: contact.email,
               phone: contact.phone ?? contact.mobile ?? null,
-              doNotEmail: contact.doNotEmail,
-              doNotCall: contact.doNotCall,
+              ...outreachPreferences(contact),
             },
           });
         }
 
         if (objectType === 'LEAD') {
           const lead = await prisma.lead.findFirst({
-            where: { id: objectId, tenantId, deletedAt: null },
+            where: { id: objectId, tenantId, deletedAt: null, convertedAt: null, status: { not: 'CONVERTED' } },
             select: { id: true, email: true, phone: true, doNotContact: true },
           });
           if (!lead) {
@@ -247,6 +269,8 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
               // never emails or dials a lead who asked not to be contacted.
               doNotEmail: lead.doNotContact,
               doNotCall: lead.doNotContact,
+              doNotSms: lead.doNotContact,
+              doNotWhatsApp: lead.doNotContact,
             },
           });
         }

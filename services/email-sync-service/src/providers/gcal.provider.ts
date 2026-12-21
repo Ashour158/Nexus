@@ -41,15 +41,17 @@ export class GoogleCalendarProvider implements CalendarProvider {
   }
 
   async listEvents(opts: { from: Date; to: Date }): Promise<ProviderEvent[]> {
-    const res = await this.cal.events.list({
-      calendarId: this.calendarId,
-      timeMin: opts.from.toISOString(),
-      timeMax: opts.to.toISOString(),
-      singleEvents: true,
-      maxResults: 250,
-      orderBy: 'startTime',
-    });
-    return (res.data.items ?? []).filter((e: any) => e.status !== 'cancelled').map(toEvent);
+    const result: ProviderEvent[] = [];
+    let pageToken: string | undefined;
+    do {
+      const res = await this.cal.events.list({
+        calendarId: this.calendarId, timeMin: opts.from.toISOString(), timeMax: opts.to.toISOString(),
+        singleEvents: true, showDeleted: true, maxResults: 250, pageToken,
+      });
+      result.push(...(res.data.items ?? []).map(toEvent));
+      pageToken = res.data.nextPageToken;
+    } while (pageToken);
+    return result;
   }
 
   async getEvent(externalId: string): Promise<ProviderEvent | null> {

@@ -35,7 +35,8 @@
 # five are the ones that must appear. One implementation, so the positive and
 # negative verdicts cannot drift apart.
 #
-# The caller supplies two things and nothing else:
+# The caller supplies these helpers and settings:
+#   sweeper_provider_flag     prints the live comm-service provider flag
 #   sweeper_logs <service>   prints that service's log
 #   POSTURE                  the posture the caller installed
 # and ok()/fail() from scripts/prod/lib.sh.
@@ -55,6 +56,27 @@ check_sweeps() {
   while IFS='|' read -r svc positive notstarted applies; do
     [ -n "$svc" ] || continue
     rowmode="$mode"
+    if [ "$svc" = comm-service ]; then
+      # Check the effective policy in the running container. Never infer
+      # "disabled" from silence, nor accept a failed startup as disabled.
+      local provider_mode output expected opposite
+      provider_mode="$(sweeper_provider_flag)" || { fail 'Cannot verify comm-service provider policy'; return 1; }
+      case "$provider_mode" in
+        true) expected="$positive"; opposite='comm-service sequence poller disabled by provider policy' ;;
+        false) expected='comm-service sequence poller disabled by provider policy'; opposite="$positive" ;;
+        *) fail 'Invalid comm-service provider policy'; return 1 ;;
+      esac
+      output="$(sweeper_logs "$svc")" || { fail 'Cannot read comm-service logs'; return 1; }
+      if ! grep -Fq -- "$expected" <<< "$output" ||
+         grep -Fq -- "$opposite" <<< "$output" ||
+         grep -Fq -- "$notstarted" <<< "$output"; then
+        fail "$svc did not uniquely report expected state: $expected"
+        rc=1
+      else
+        ok "$svc: $expected"
+      fi
+      continue
+    fi
     # `any` is for a sweep whose positive line is correct in every posture: it does
     # not depend on the sweeper grants, so asserting the not-started line under
     # role-only would be asserting something that is not true.

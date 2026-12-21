@@ -143,6 +143,7 @@ export default function ContactsPage(): ReactElement {
   const [draft, setDraft] = useState<ContactDraft>(EMPTY_DRAFT);
   const [importOpen, setImportOpen] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [compact, setCompact] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const contactsQuery = useContacts({
@@ -159,6 +160,10 @@ export default function ContactsPage(): ReactElement {
   const deleteContact = useDeleteContact();
 
   const contacts = useMemo(() => contactsQuery.data?.data ?? [], [contactsQuery.data?.data]);
+  const visibleIds = useMemo(() => new Set(contacts.map(row => row.id)), [contacts]);
+  useEffect(() => {
+    setSelectedIds(old => old.every(id => visibleIds.has(id)) ? old : old.filter(id => visibleIds.has(id)));
+  }, [visibleIds]);
   const users = useMemo(() => usersQuery.data?.data ?? [], [usersQuery.data?.data]);
   const accounts = useMemo(() => accountsQuery.data?.data ?? [], [accountsQuery.data?.data]);
   const [validationRules, setValidationRules] = useState<ValidationRule[]>([]);
@@ -401,7 +406,7 @@ export default function ContactsPage(): ReactElement {
               <Upload className="h-4 w-4" />
               Import
             </button>
-            <ExportButton module="contacts" />
+            <ExportButton module="contacts" visible={contacts} selectedIds={selectedIds} />
             {canManageDuplicates && (
               <Link className="rounded-md border border-outline-variant px-3 py-2 text-sm font-medium" href="/contacts/duplicates">
                 Duplicates
@@ -409,12 +414,14 @@ export default function ContactsPage(): ReactElement {
             )}
             <SavedViewsControl
               entityType="contact"
-              currentFilters={{ search, ownerId, sortBy }}
+              currentFilters={{ search, ownerId, sortBy, compact }}
               onApply={(filters) => {
                 setPage(1);
                 setSearch(typeof filters.search === 'string' ? filters.search : '');
                 setOwnerId(typeof filters.ownerId === 'string' ? filters.ownerId : '');
-                if (typeof filters.sortBy === 'string') {
+                setSelectedIds([]);
+                setCompact(filters.compact === true);
+                if (typeof filters.sortBy === 'string' && ['firstName', 'lastName', 'createdAt', 'email'].includes(filters.sortBy)) {
                   setSortBy(filters.sortBy as ContactListFilters['sortBy']);
                 }
               }}
@@ -571,13 +578,19 @@ export default function ContactsPage(): ReactElement {
             />
           ) : (
             <>
-            <table className="w-full min-w-[720px]">
+            <div className="flex items-center justify-between px-4 py-2 text-sm">
+              <span aria-live="polite">{selectedIds.length} of {contacts.length} selected on this page</span>
+              <button type="button" aria-pressed={compact} className="rounded border border-outline-variant px-3 py-1"
+                onClick={() => setCompact(value => !value)}>Compact rows</button>
+            </div>
+            <table className={cn("w-full min-w-[720px] [&_tr>:nth-child(2)]:sticky [&_tr>:nth-child(2)]:left-0 [&_tr>:nth-child(2)]:bg-surface",
+              compact && "[&_td]:!py-1.5 [&_td]:!px-3")}>
               <thead className="border-b border-outline-variant bg-surface-container-low">
                 <tr>
                   <th className="px-6 py-3 text-left w-8">
                     <input
                       type="checkbox"
-                      aria-label="Select all"
+                      aria-label="Select all contacts on this page"
                       className="rounded border-outline-variant"
                       checked={contacts.length > 0 && selectedIds.length === contacts.length}
                       ref={(el) => {
@@ -619,7 +632,7 @@ export default function ContactsPage(): ReactElement {
                           <Link href={`/contacts/${contact.id}`} className="text-sm font-semibold text-on-surface hover:text-primary">
                             {contact.firstName} {contact.lastName}
                           </Link>
-                          <p className="text-xs text-on-surface-variant">{contact.accountId ? accountMap.get(contact.accountId) ?? contact.accountId : 'Unassigned account'}</p>
+                          <p className="text-xs text-on-surface-variant">{contact.accountId ? accountMap.get(contact.accountId) ?? "Linked account" : 'Unassigned account'}</p>
                         </div>
                       </div>
                     </td>

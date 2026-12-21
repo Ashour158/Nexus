@@ -143,6 +143,8 @@ model DealForecastState {
   id        String   @id @default(cuid())
   tenantId  String
   dealId    String
+  sourceVersion Int?
+  sourceTime DateTime?
   ownerId   String
   period    String
   amount    Decimal  @default(0) @db.Decimal(18, 2)
@@ -293,4 +295,28 @@ model OutboxMessage {
   @@index([status, createdAt])
   @@index([aggregateId])
   @@index([tenantId])
+}
+model ForecastFreeze {
+  id String @id @default(cuid())
+  tenantId String
+  period String
+  actorId String
+  createdAt DateTime @default(now())
+  ledger Json
+
+  @@unique([tenantId, period])
+  @@unique([id, tenantId])
+}
+
+model QuotaChange {
+  id String @id @default(cuid())
+  tenantId String
+  quotaId String
+  actorId String
+  createdAt DateTime @default(now())
+  before Json?
+  after Json?
+
+  @@index([tenantId, quotaId, createdAt])
+  @@unique([id, tenantId])
 }

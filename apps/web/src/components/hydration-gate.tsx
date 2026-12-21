@@ -1,7 +1,19 @@
 'use client';
 
 import { useEffect, useState, type ReactNode } from 'react';
+import { z } from 'zod';
+import { deriveDisplayName } from '@/lib/auth-session';
 import { useAuthStore } from '@/stores/auth.store';
+
+const identity = z.object({
+  userId: z.string().min(1),
+  tenantId: z.string().min(1),
+  email: z.string().nullish(),
+  firstName: z.string().nullish(),
+  lastName: z.string().nullish(),
+  roles: z.array(z.string()),
+  permissions: z.array(z.string()),
+});
 
 /**
  * Rehydrates the persisted auth store on the client, then renders children.
@@ -15,10 +27,56 @@ import { useAuthStore } from '@/stores/auth.store';
 export function HydrationGate({ children }: { children: ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
 
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
   useEffect(() => {
-    void useAuthStore.persist.rehydrate();
-    setHydrated(true);
-  }, []);
+    const controller = new AbortController();
+    let active = true;
+    const timer = window.setTimeout(() => controller.abort(), 10000);
+    async function restore() {
+      await useAuthStore.persist.rehydrate();
+      if (!active) return;
+      const state = useAuthStore.getState();
+      // Session storage is per tab. Do not open an empty, permissionless
+      // workspace just because a deep link was opened in a new tab.
+      if ((!state.userId || !state.tenantId) && document.cookie.split(';').some(c => c.trim() === 'nexus_session=1')) {
+        const response = await fetch('/bff/auth/me/session-context', {
+          cache: 'no-store', signal: controller.signal, redirect: 'error',
+        });
+        if (!response.ok) throw new Error('Session unavailable');
+        const data = identity.parse((await response.json()).data);
+        if (!active) return;
+        useAuthStore.setState({
+          userId: data.userId, tenantId: data.tenantId,
+          email: data.email ?? null, displayName: deriveDisplayName(data) ?? null,
+          roles: data.roles, permissions: data.permissions,
+          accessToken: null, refreshToken: null,
+        });
+      }
+      setHydrated(true);
+    }
+    void restore().catch(() => { if (active) setFailed(true); })
+      .finally(() => window.clearTimeout(timer));
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [attempt]);
+
+  if (failed) {
+    return (
+      <main className="flex min-h-screen flex-col items-center justify-center gap-4">
+        <p role="alert">Could not load your workspace.</p>
+        <button type="button" className="btn-primary" onClick={() => {
+          setFailed(false);
+          setAttempt(value => value + 1);
+        }}>Try again</button>
+        <a href="/login" className="underline">Sign in again</a>
+      </main>
+    );
+  }
 
   if (!hydrated) {
     return (

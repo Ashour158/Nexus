@@ -1,3 +1,5 @@
+import { recordRevision, revisionFailure } from '../lib/record-revision.js';
+import { createDedupService } from './dedup.service.js';
 import { canonicalFields, indexPhonePatch } from '../lib/phone.js';
 import type { PaginatedResult, TimelineEvent } from '@nexus/shared-types';
 import { BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
@@ -288,9 +290,11 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
       data: UpdateContactInput,
       changedBy?: string,
       changedByName?: string,
-      roles?: string[]
+      roles?: string[],
+      ifMatch?: string
     ): Promise<Contact> {
       const existing = await loadOrThrow(tenantId, id);
+      const revision = recordRevision(existing.updatedAt, ifMatch);
 
       if (data.accountId && data.accountId !== existing.accountId) {
         const account = await prisma.account.findFirst({
@@ -387,7 +391,9 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
         await validateCustomFields(prisma, tenantId, 'contact', data.customFields);
       }
 
-      const updated = await prisma.contact.update({ where: { id }, data: safeUpdate });
+      const updated = await prisma.contact.update({
+        where: { id, tenantId, ...revision }, data: safeUpdate,
+      }).catch(error => revisionFailure(error, ifMatch));
       if (changedBy) {
         await recordFieldChanges(prisma, tenantId, 'contact', id, oldValues, data as Record<string, unknown>, changedBy, changedByName);
       }
@@ -418,52 +424,11 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
       fieldChoices: Record<string, string>,
       changedBy?: string
     ): Promise<Contact> {
-      const [primary, secondary] = await Promise.all([
-        loadOrThrow(tenantId, primaryId),
-        loadOrThrow(tenantId, secondaryId),
-      ]);
-      const mergedData: Prisma.ContactUpdateInput = {};
-      for (const [field, sourceId] of Object.entries(fieldChoices)) {
-        if (sourceId === primaryId) {
-          (mergedData as Record<string, unknown>)[field] = (primary as Record<string, unknown>)[field];
-        } else if (sourceId === secondaryId) {
-          (mergedData as Record<string, unknown>)[field] = (secondary as Record<string, unknown>)[field];
-        }
-      }
-      // Callback form: on the tenant-scoped client an array of delegate calls
-      // commits each element before the batch is rejected, so a merge that threw
-      // on the last statement would have moved the activities and notes already
-      // (A10).
-      await prisma.$transaction(async (tx) => {
-        await tx.activity.updateMany({ where: { contactId: secondaryId, tenantId }, data: { contactId: primaryId } });
-        await tx.note.updateMany({ where: { contactId: secondaryId, tenantId }, data: { contactId: primaryId } });
-        await tx.dealContact.updateMany({ where: { contactId: secondaryId }, data: { contactId: primaryId } });
-        await tx.contact.update({ where: { id: primaryId }, data: mergedData });
-        await tx.contact.update({ where: { id: secondaryId }, data: { deletedAt: new Date(), isActive: false } });
-      });
-      // Full history: mark the merge on the surviving (primary) record.
-      await recordSingleChange(
-        prisma,
-        tenantId,
-        'contact',
-        primaryId,
-        'merged',
-        null,
-        secondaryId,
-        changedBy ?? primary.ownerId,
-        changedBy ? undefined : 'system'
+      if (primaryId === secondaryId) throw new Error('Cannot merge a contact into itself');
+      const primary = await loadOrThrow(tenantId, primaryId);
+      await createDedupService(prisma, producer).mergeByModule(
+        tenantId, 'contact', primaryId, [secondaryId], fieldChoices, changedBy ?? primary.ownerId
       );
-      await producer
-        .publish(TOPICS.CONTACTS, {
-          type: 'contact.merged',
-          tenantId,
-          payload: {
-            contactId: primaryId,
-            mergedFromId: secondaryId,
-            accountId: primary.accountId ?? undefined,
-          },
-        })
-        .catch(() => undefined);
       return prisma.contact.findFirstOrThrow({ where: { id: primaryId, tenantId } });
     },
 

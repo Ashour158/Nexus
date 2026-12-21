@@ -1,4 +1,5 @@
-import { checkDocumentCurrency } from '../lib/settlement-engine.js';
+import { postLockedCredit } from './invoice-credits.js';
+import { checkDocumentCurrency, precision, check, checkOrderAmounts } from '../lib/settlement-engine.js';
 import { Decimal } from 'decimal.js';
 import type { PaginatedResult } from '@nexus/shared-types';
 import {
@@ -25,7 +26,7 @@ import { allocateDocumentNumber, type SqlRunner } from '../lib/document-sequence
 import { applyLockedReceipt, lockInvoice } from './receipt-ledger.js';
 import { calculateWithholding, balances, taxScope, allocateWithholding } from './withholding.service.js';
 import { withCreditGate } from '../use-cases/credit-gate.js';
-import { roundMoney } from '../lib/money.js';
+import { roundMoney as round } from '../lib/money.js';
 import { assertStatusUpdate, assertTransition } from '../lib/revenue-state.js';
 
 type InvoiceListFilters = Omit<
@@ -47,16 +48,14 @@ interface InvoiceTotals {
   total: Decimal;
 }
 
-function computeTotals(items: InvoiceLineItemInput[]): InvoiceTotals {
+function computeTotals(items: InvoiceLineItemInput[], currency: string): InvoiceTotals {
+  const roundMoney = (value: Decimal) => round(value, currency);
   let subtotal = new Decimal(0);
   let discountTotal = new Decimal(0);
   let taxTotal = new Decimal(0);
 
   for (const item of items) {
-    // Each line is rounded to the currency scale before it is summed, so the
-    // printed lines and the printed totals agree to the cent. Previously the
-    // unrounded fractions were summed and then truncated on write to
-    // `Decimal(18,2)`, which is where a one-cent drift came from.
+    check(new Decimal(item.unitPrice).dp() <= precision(currency), 'Unit price exceeds the currency precision.');
     const lineSubtotal = roundMoney(new Decimal(item.quantity).times(item.unitPrice));
     const lineDiscount = roundMoney(lineSubtotal.times(item.discountPercent).dividedBy(100));
     const afterDiscount = lineSubtotal.minus(lineDiscount);
@@ -81,7 +80,7 @@ function computeTotals(items: InvoiceLineItemInput[]): InvoiceTotals {
 }
 
 function toPrismaDecimal(d: Decimal): Prisma.Decimal {
-  return new Prisma.Decimal(d.toFixed(2));
+  return new Prisma.Decimal(d.toString());
 }
 
 // BL-04: allocate invoice numbers via the atomic DocumentSequence counter
@@ -128,18 +127,18 @@ interface CurrencyBalance {
 export function summarizeInvoices(groups: Array<{
   currency: string;
   status: string;
-  _sum: { withholdingAmount: { toString(): string } | null; pendingChequeAmount: { toString(): string } | null; total: { toString(): string } | null; paidAmount: { toString(): string } | null };
+  _sum: { creditedAmount?: { toString(): string } | null; withholdingAmount: { toString(): string } | null; pendingChequeAmount: { toString(): string } | null; total: { toString(): string } | null; paidAmount: { toString(): string } | null };
 }>): CurrencyBalance[] {
   const balances = new Map<string, CurrencyBalance>();
   for (const { currency, status, _sum } of groups) {
     const balance = balances.get(currency) ?? { currency, outstanding: '0.00', collected: '0.00' };
-    const net = new Decimal(_sum.total?.toString() ?? '0').minus(_sum.withholdingAmount?.toString() ?? 0);
+    const net = new Decimal(_sum.total?.toString() ?? '0').minus(_sum.withholdingAmount?.toString() ?? 0).minus(_sum.creditedAmount?.toString() ?? 0);
     const paid = status === 'PAID' && _sum.paidAmount === null ? net : new Decimal(_sum.paidAmount?.toString() ?? '0');
     if (status !== 'DRAFT') {
-      balance.collected = paid.plus(balance.collected).toFixed(2);
+      balance.collected = paid.plus(balance.collected).toFixed(precision(currency));
     }
     if (['SENT', 'OVERDUE', 'PARTIAL'].includes(status)) {
-      balance.outstanding = net.minus(paid).minus(_sum.pendingChequeAmount?.toString() ?? 0).plus(balance.outstanding).toFixed(2);
+      balance.outstanding = net.minus(paid).minus(_sum.pendingChequeAmount?.toString() ?? 0).plus(balance.outstanding).toFixed(precision(currency));
     }
     balances.set(currency, balance);
   }
@@ -174,6 +173,7 @@ export function createInvoicesService(
   }
 
   async function ensureVoidable(tx: Prisma.TransactionClient, invoice: Invoice) {
+    if (invoice.creditedAmount?.gt(0)) throw new BusinessRuleError('Reverse outstanding credits before voiding.');
     if (invoice.submissionState || invoice.clearedAt) throw new BusinessRuleError('Reconcile the tax submission before correcting this invoice.');
     if (invoice.status === 'PAID') throw new BusinessRuleError('Cannot void a paid invoice');
     assertTransition('invoice', invoice.status, 'VOID');
@@ -229,6 +229,10 @@ export function createInvoicesService(
   const inflightInvoiceByOrder = new Map<string, Promise<Invoice>>();
 
   return {
+    postCredit(tenantId: string, id: string, actor: string, command: Parameters<typeof postLockedCredit>[4]) {
+      return withInvoice(tenantId, id, (tx, invoice) => postLockedCredit(tx, outbox, invoice, actor, command));
+    },
+
     async listInvoices(
       tenantId: string,
       filters: InvoiceListFilters,
@@ -246,12 +250,12 @@ export function createInvoicesService(
         prisma.invoice.groupBy({
           by: ['currency', 'status'],
           where: { ...where, NOT: { status: 'PAID', paidAmount: null } },
-          _sum: { total: true, paidAmount: true, pendingChequeAmount: true, withholdingAmount: true },
+          _sum: { creditedAmount: true, total: true, paidAmount: true, pendingChequeAmount: true, withholdingAmount: true },
         }),
         prisma.invoice.groupBy({
           by: ['currency', 'status'],
           where: { AND: [where, { status: 'PAID', paidAmount: null }] },
-          _sum: { total: true, paidAmount: true, pendingChequeAmount: true, withholdingAmount: true },
+          _sum: { creditedAmount: true, total: true, paidAmount: true, pendingChequeAmount: true, withholdingAmount: true },
         }),
       ]);
       return { ...toPaginatedResult(rows.map(row => ({ ...row, ...balances(row), withholdingAmount: row.withholdingAmount, pendingChequeAmount: row.pendingChequeAmount })), total, pagination.page, pagination.limit), balances: summarizeInvoices([...groups, ...legacyPaid]) };
@@ -273,14 +277,14 @@ export function createInvoicesService(
       if (data.lineItems.length === 0) {
         throw new BusinessRuleError('Invoice must have at least one line item');
       }
-      const totals = computeTotals(data.lineItems);
+      const totals = computeTotals(data.lineItems, data.currency);
 
       // BL-04: allocate the invoice number and insert atomically so concurrent
       // creates never collide and a failed insert never burns a number.
       const { ratePercent, ...wht } = await calculateWithholding(prisma, tenantId, data.customFields, totals.subtotal, totals.discountAmount, data.currency);
       return withCreditGate(prisma, {
         tenantId, accountId: data.accountId, actorId, entityType: 'INVOICE', currency: data.currency,
-        amount: totals.total.minus(wht.withholdingAmount.toString()).toFixed(2),
+        amount: totals.total.minus(wht.withholdingAmount.toString()).toFixed(precision(data.currency)),
       }, async tx => {
         const invoiceNumber = await generateInvoiceNumber(tx, tenantId);
         const invoice = await tx.invoice.create({
@@ -298,7 +302,7 @@ export function createInvoicesService(
             total: toPrismaDecimal(totals.total),
             dueDate: data.dueDate ? new Date(data.dueDate) : null,
             ...wht,
-            lineItems: allocateWithholding(data.lineItems, wht.withholdingAmount, ratePercent),
+            lineItems: allocateWithholding(data.lineItems, wht.withholdingAmount, ratePercent, data.currency),
             notes: data.notes ?? null,
             customFields: data.customFields as Prisma.InputJsonValue,
           },
@@ -336,6 +340,7 @@ export function createInvoicesService(
         if (!order) throw new NotFoundError('SalesOrder', orderId);
 
         checkDocumentCurrency(order.currency);
+        if (precision(order.currency) !== 2) checkOrderAmounts(order);
         const scheduled = await prisma.paymentSchedule.findFirst({
           where: { tenantId, OR: [{ orderId }, ...(order.quoteId ? [{ quoteId: order.quoteId }] : [])] },
         });
@@ -353,7 +358,7 @@ export function createInvoicesService(
         const { ratePercent, ...wht } = await calculateWithholding(prisma, tenantId, order.customFields, order.subtotal, order.discountAmount, order.currency);
         return withCreditGate(prisma, {
           tenantId, accountId: order.accountId, actorId, orderId, entityType: 'INVOICE', currency: order.currency,
-          amount: new Decimal(order.total.toString()).minus(wht.withholdingAmount.toString()).toFixed(2),
+          amount: new Decimal(order.total.toString()).minus(wht.withholdingAmount.toString()).toFixed(precision(order.currency)),
         }, async tx => {
           await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE id = ${orderId} AND "tenantId" = ${tenantId} FOR UPDATE`;
           const current = await tx.salesOrder.findFirst({ where: { id: orderId, tenantId, updatedAt: order.updatedAt } });
@@ -382,7 +387,7 @@ export function createInvoicesService(
               total: order.total,
               dueDate: opts.dueDate ? new Date(opts.dueDate) : null,
               ...wht,
-              lineItems: allocateWithholding(order.lineItems, wht.withholdingAmount, ratePercent),
+              lineItems: allocateWithholding(order.lineItems, wht.withholdingAmount, ratePercent, order.currency),
               notes: opts.notes ?? null,
               customFields: {
                 ...taxScope(order.customFields),
@@ -463,7 +468,7 @@ export function createInvoicesService(
           update.customFields = data.customFields as Prisma.InputJsonValue;
         }
         if (data.lineItems !== undefined) {
-          const totals = computeTotals(data.lineItems);
+          const totals = computeTotals(data.lineItems, existing.currency);
 
           update.subtotal = toPrismaDecimal(totals.subtotal);
           update.discountAmount = toPrismaDecimal(totals.discountAmount);
@@ -471,11 +476,11 @@ export function createInvoicesService(
           update.total = toPrismaDecimal(totals.total);
         }
         if (data.lineItems || scopeChanged) {
-          const totals = data.lineItems ? computeTotals(data.lineItems) : existing;
+          const totals = data.lineItems ? computeTotals(data.lineItems, existing.currency) : existing;
           const { ratePercent, ...wht } = await calculateWithholding(tx, tenantId, data.customFields ?? existing.customFields,
             totals.subtotal, totals.discountAmount, existing.currency);
           Object.assign(update, wht);
-          update.lineItems = allocateWithholding(data.lineItems ?? existing.lineItems, wht.withholdingAmount, ratePercent);
+          update.lineItems = allocateWithholding(data.lineItems ?? existing.lineItems, wht.withholdingAmount, ratePercent, existing.currency);
         }
         return tx.invoice.update({ where: { id, tenantId }, data: update });
       });

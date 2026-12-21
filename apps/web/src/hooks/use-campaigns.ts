@@ -76,6 +76,7 @@ export interface CampaignMember {
 
 export interface CampaignMetrics {
   attribution?: { sourced: number; influenced: number; unpriced: number; revenue: Record<string, string> };
+  audience?: { added: number; removed: number; frozen: boolean; excluded: number };
   delivery?: { requested: number; accepted: number; failed: number; suppressed: number; bounced: number };
   campaignId: string;
   status: CampaignStatus;
@@ -167,12 +168,16 @@ export function useCampaignMembers(id: string, status?: MemberStatus) {
   return useQuery<CampaignMember[]>({
     queryKey: campaignKeys.members(id, status),
     queryFn: () => {
-      const params: Record<string, unknown> = { page: 1, limit: 200 };
-      if (status) params.status = status;
-      return apiClients.campaigns.get<CampaignMember[]>(
-        `/campaigns/${id}/members`,
-        { params }
-      );
+      const load = async () => {
+        const all: CampaignMember[] = [];
+        for (let page = 1; ; page++) {
+          const batch = await apiClients.campaigns.get<CampaignMember[]>(`/campaigns/${id}/members`,
+            { params: { page, limit: 200, status } });
+          all.push(...batch);
+          if (batch.length < 200) return all;
+        }
+      };
+      return load();
     },
     enabled: Boolean(id),
   });
@@ -279,7 +284,7 @@ export function useAddCampaignMembers() {
       qc.invalidateQueries({ queryKey: campaignKeys.membersList(id) });
       qc.invalidateQueries({ queryKey: campaignKeys.metrics(id) });
       qc.invalidateQueries({ queryKey: campaignKeys.detail(id) });
-      notify.success(`${res.added} member(s) added`);
+      notify.success(`${res.added} added · ${res.requested - res.added} unchanged`);
     },
     onError: (err) => notify.error('Failed to add members', err.message),
   });

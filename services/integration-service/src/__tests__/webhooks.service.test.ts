@@ -42,7 +42,8 @@ describe('integration webhooks', () => {
 
     const raw = {
       webhookDelivery: {
-        findMany: vi.fn().mockResolvedValue([{ id: 'd1' }]),
+        findMany: vi.fn().mockResolvedValue([{ id: 'd1', subscriptionId:'s' }]),
+        findFirst: vi.fn().mockResolvedValue({id:'d1'}),
         // Atomic claim: this worker took the row.
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
         findUnique: vi.fn().mockResolvedValue(row),

@@ -19,6 +19,8 @@ import {
 import { formatCurrency } from '@/lib/format';
 import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
+import { currencyDigits } from '@/lib/currency';
+import { InvoiceCredits } from '@/components/finance/InvoiceCredits';
 import { InvoiceRegionalActionsPanel } from '@/components/finance/InvoiceRegionalActionsPanel';
 
 export default function InvoiceDetailPage() {
@@ -80,14 +82,14 @@ export default function InvoiceDetailPage() {
     Decimal.max(0, inv.outstandingAmount ?? net.minus(paid).minus(pending));
   const canPay = hasPermission('invoices:update') && balance.gt(0) &&
     ['SENT', 'OVERDUE', 'PARTIAL'].includes(inv.status);
-  const canVoid = !inv.submissionState && !inv.clearedAt && hasPermission('invoices:void') && paid.isZero() && pending.isZero() &&
+  const canVoid = !Number(inv.creditedAmount) && !inv.submissionState && !inv.clearedAt && hasPermission('invoices:void') && paid.isZero() && pending.isZero() &&
     !['VOID', 'PAID', 'PARTIAL'].includes(inv.status) && paymentsQuery.isSuccess &&
     !payments.some(p => p.status === 'COMPLETED');
 
   function onRecordPayment(e: React.FormEvent) {
     e.preventDefault();
     const amount = new Decimal(paymentForm.amount || 0);
-    if (!canPay || !amount.isPositive() || amount.isZero() || amount.gt(balance)) {
+    if (!canPay || !amount.isPositive() || amount.isZero() || amount.gt(balance) || amount.dp() > currencyDigits(inv.currency)) {
       notify.error('Enter a positive amount up to ' + formatCurrency(balance.toString(), inv.currency));
       return;
     }
@@ -178,7 +180,7 @@ export default function InvoiceDetailPage() {
               <label className="block text-xs text-on-surface-variant">Amount</label>
               <input
                 type="number"
-                step="0.01" max={balance.toString()} aria-label="Payment amount"
+                step={10 ** -currencyDigits(inv.currency)} max={balance.toString()} aria-label="Payment amount"
                 value={paymentForm.amount}
                 onChange={(e) => setPaymentForm((f) => ({ ...f, amount: e.target.value }))}
                 className="mt-1 w-full rounded border border-outline-variant px-3 py-2 text-sm"
@@ -242,6 +244,7 @@ export default function InvoiceDetailPage() {
         <Metric label="Withholding tax" value={formatCurrency(inv.withholdingAmount ?? 0, inv.currency)} />
         <Metric label="Net payable" value={formatCurrency(net.toString(), inv.currency)} />
         <Metric label="Deposited cheques" value={formatCurrency(pending.toString(), inv.currency)} />
+        <Metric label="Credited" value={formatCurrency(inv.creditedAmount ?? '0', inv.currency)} />
         <Metric label="Paid" value={formatCurrency(paid.toString(), inv.currency)} />
         <Metric label="Balance due" value={formatCurrency(balance.toString(), inv.currency)} />
       </section>
@@ -379,6 +382,7 @@ export default function InvoiceDetailPage() {
           </div>
         </aside>
       </section>
+      {inv.status !== 'DRAFT' && <InvoiceCredits invoice={inv} canCorrect={hasPermission('invoices:void')} />}
       {hasPermission('invoices:update') && <InvoiceRegionalActionsPanel
         key={inv.id + '-' + balance}
         invoiceId={inv.id}

@@ -1,3 +1,4 @@
+import { automaticResponse } from './mail.provider.js';
 import { google } from 'googleapis';
 import {
   MailProvider,
@@ -79,6 +80,7 @@ export class GmailProvider implements MailProvider {
       providerThreadId: data.threadId ?? id,
       rfcMessageId: normalizeMessageId(headers['message-id']),
       inReplyTo: normalizeMessageId(headers['in-reply-to']),
+      automatic: automaticResponse(name => headers[name]),
       references: headers['references'] ?? null,
       subject: headers['subject'] ?? '(no subject)',
       from,

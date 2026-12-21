@@ -1,3 +1,4 @@
+import { previewImpact } from '../engine/automation-map.js';
 import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -82,9 +83,12 @@ export async function registerWorkflowsRoutes(
 
       r.post('/workflows/preview', { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.EXECUTE) }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
-        const { payload, ...graph } = CreateWorkflowSchema.merge(TestRunSchema).parse(request.body);
+        const { payload, ...graph } = CreateWorkflowSchema.merge(TestRunSchema).extend({ id: z.string().cuid().optional() }).parse(request.body);
+        await requirePermission(PERMISSIONS.WORKFLOWS.READ)(request, reply);
+        if (reply.sent) return;
         const result = await previewGraph(jwt.tenantId, actorFromJwt(jwt), graph, payload);
-        return reply.send({ success: true, data: result });
+        const impact = await previewImpact(prisma, jwt.tenantId, actorFromJwt(jwt), graph, payload, request.headers.authorization);
+        return reply.send({ success: true, data: { ...result, impact } });
       });
 
       r.post('/workflows/:id/test-run', { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.EXECUTE) }, async (request, reply) => {

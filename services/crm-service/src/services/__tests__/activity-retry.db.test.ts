@@ -1,0 +1,71 @@
+import { randomUUID } from 'node:crypto';
+import Fastify from 'fastify';
+import { expect, it, vi } from 'vitest';
+import { PrismaClient } from '../../../../../node_modules/.prisma/crm-client/index.js';
+import { registerActivitiesRoutes } from '../../routes/activities.routes.js';
+import { createActivitiesService } from '../activities.service.js';
+
+vi.mock('../../lib/access-context.js', () => ({ resolveSubordinateIds: async () => new Set<string>() }));
+
+const url = process.env.NEXUS_TEST_CRM_DATABASE_URL ?? process.env.QA_CRM_DATABASE_URL;
+if (url) {
+  const target = new URL(url);
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname)
+    || !/^\/(?:qa_[a-z0-9_]+|nexus_suite_crm_service|nexus_crm|nexus_verify_crm)$/.test(target.pathname)) {
+    throw new Error('Expected a local crm test database');
+  }
+}
+
+it.skipIf(!url)('recovers a lost call response and counts only readable records before pagination', async () => {
+  const db = new PrismaClient({ datasources: { db: { url } } });
+  const app = Fastify();
+  const tenantId = randomUUID();
+  const ownerId = 'c000000000000000000000001';
+  const producer = { publish: vi.fn().mockRejectedValue(new Error('offline')) };
+  const service = createActivitiesService(db as never, producer as never);
+  app.addHook('preHandler', async req => { Object.assign(req, {
+    user: { tenantId, sub: ownerId, permissions: ['activities:create', 'activities:read:own'], roles: [] },
+  }); });
+  await registerActivitiesRoutes(app, db as never, producer as never);
+  const path = '/api/v1/activities';
+  try {
+    const lead = await db.lead.create({ data: { tenantId, ownerId, firstName: 'L', lastName: 'A', company: 'QA', tags: [] } });
+    const payload = { requestId: randomUUID(), direction: 'OUTBOUND', leadId: lead.id, outcome: 'CONNECTED', durationSeconds: 45 };
+    const submit = () => app.inject({ method: 'POST', url: path + '/call', payload });
+    const [first, retry] = await Promise.all([submit(), submit()]);
+    expect(first.statusCode, first.body).toBe(201);
+    expect(retry.statusCode, retry.body).toBe(201);
+    const id = first.json().data.id;
+    expect(retry.json().data).toMatchObject({ id, customFields: { durationSeconds: 45, outcome: 'CONNECTED' } });
+    const follow = { requestId: payload.requestId, subject: 'Tomorrow', dueDate: '2027-01-01T10:00:00.000Z' };
+    await Promise.all([1, 2].map(() => service.completeActivity(tenantId, id, payload.outcome, follow)));
+    expect(await db.activity.count({ where: { tenantId } })).toBe(2);
+    expect(await db.activity.findFirst({ where: { tenantId, type: 'TASK' } })).toMatchObject({ dueDate: new Date(follow.dueDate) });
+    expect(await db.outboxMessage.count({ where: { tenantId, eventType: 'activity.created' } })).toBe(2);
+    expect(await db.outboxMessage.findFirst({ where: { tenantId, eventType: 'activity.completed' } }))
+      .toMatchObject({ payload: { leadId: lead.id, activityId: id, outcome: payload.outcome } });
+    expect(producer.publish).not.toHaveBeenCalled();
+    const pipeline = await db.pipeline.create({ data: { tenantId, name: 'Test', stages: { create: [
+      { tenantId, name: 'First', order: 0, probability: 50 },
+    ] } }, include: { stages: true } });
+    const account = await db.account.create({ data: { tenantId, ownerId, name: 'QA', tags: [] } });
+    const deal = await db.deal.create({ data: { tenantId, ownerId, accountId: account.id, name: 'Test', pipelineId: pipeline.id,
+      stageId: pipeline.stages[0]!.id, amount: 12, tags: [] } });
+    const dealId = deal.id;
+    await db.activity.createMany({ data: Array.from({ length: 151 }, (_, n) => ({
+      tenantId, dealId, ownerId: n % 2 === 0 ? ownerId : 'other', type: 'TASK' as const, subject: 'Check ' + n,
+    })) });
+    const list = (query: string) => app.inject({ method: 'GET', url: path + '?' + query });
+    expect((await list('dealIds=' + dealId + '&dealId=' + dealId)).statusCode).toBeGreaterThanOrEqual(400);
+    expect((await list('dealIds=' + Array(101).fill(dealId).join(','))).statusCode).toBeGreaterThanOrEqual(400);
+    const page = await list('dealIds=' + dealId + '&status=OPEN&overdue=false&priority=NORMAL&limit=75&page=2');
+    expect(page.statusCode, page.body).toBe(200);
+    expect(page.json().data).toMatchObject({ total: 76, data: [{ ownerId, dealId }] });
+  } finally {
+    await app.close();
+    for (const table of [db.outboxMessage, db.idempotencyKey, db.activity, db.deal, db.stage, db.account, db.pipeline, db.lead]) {
+      await (table as typeof db.activity).deleteMany({ where: { tenantId } });
+    }
+    await db.$disconnect();
+  }
+}, 30000);

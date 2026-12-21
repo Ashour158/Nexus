@@ -1,0 +1,111 @@
+import { randomUUID } from 'node:crypto';
+import { expect, it, vi } from 'vitest';
+import { createTestEngineContext } from '@nexus/domain-core';
+import { createTenantScopedClient, runInTenantScope } from '@nexus/service-utils';
+import { PrismaClient } from '../../../../node_modules/.prisma/finance-client/index.js';
+import type { FinancePrisma } from '../prisma.js';
+import { createQuotesService } from '../services/quotes.service.js';
+import { createInvoicesService } from '../services/invoices.service.js';
+import { createFulfillmentService } from '../services/fulfillment.service.js';
+import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
+import { evaluateCreditExposure } from '../lib/credit-exposure.js';
+import { checkBillingCurrency, Money, precision } from '../lib/settlement-engine.js';
+
+const url = process.env.COMMERCIAL_TEST_FINANCE_URL ?? process.env.FINANCE_TEST_DATABASE_URL ?? process.env.NEXUS_TEST_FINANCE_DATABASE_URL;
+it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
+  'reconciles partial shipment, cash, taxed credit and reversal in %s', async currency => {
+    const target = new URL(url!);
+    if (!['127.0.0.1', 'localhost'].includes(target.hostname) ||
+        !/^\/(qa_|codex_|test_|nexus_suite_finance_service$|nexus_finance$)/.test(target.pathname)) {
+      throw new Error('Expected isolated local database');
+    }
+    const raw = new PrismaClient({ datasources: { db: { url: url! } } });
+    const tenantId = randomUUID(), where = { tenantId }, accountId = randomUUID();
+    const db = createTenantScopedClient(raw, { onMissingTenant: 'throw' }) as FinancePrisma;
+    const actor = { userId: randomUUID(), tenantId, roles: ['admin'], permissions: ['*'] };
+    const ctx = createTestEngineContext({ audit: { actor, source: 'api', requestId: randomUUID() } });
+    const producer = { publish: vi.fn() } as never;
+    const invoices = createInvoicesService(db, producer);
+    const quotes = createQuotesService(db, producer);
+    const delivery = createFulfillmentService(db, producer);
+    const commercial = createCommercialRecordsUseCase({
+      prisma: db, producer, quotes, discountRequests: {} as never, pricingEngine: {} as never, checkDiscountApproval: vi.fn(),
+    });
+    vi.stubEnv('NEXUS_FINANCE_LEDGER_CURRENCIES', currency);
+    const digits = precision(currency);
+    const value = (minor: number) => minor / (10 ** digits);
+    const exact = (minor: number) => new Money(minor).div(10 ** digits).toFixed(digits);
+    try {
+      await runInTenantScope({ tenantId }, async () => {
+        if (digits !== 2) expect(() => checkBillingCurrency(currency)).toThrow();
+        const profile = await db.accountCreditProfile.create({ data: { tenantId, accountId, currency, creditLimit: 1000000 } });
+        const base = { productId: 'same', productName: 'Plan', listPrice: value(12345) };
+        const items = [{ ...base, quantity: 2, unitPrice: value(12340), discountPercent: 5 / 123.45,
+          discountAmount: value(5), taxPercent: 10, taxAmount: value(2468), total: value(24680) },
+          { ...base, quantity: 4, unitPrice: value(12345), discountPercent: 0, discountAmount: 0,
+            taxPercent: 0, taxAmount: 0, total: value(49380) }];
+        const quote = await quotes.createQuote(tenantId, {
+          name: 'Order test', items, currency, dealId: 'deal', accountId, ownerId: actor.userId, customFields: {},
+        } as never, { items, approvalRequired: false, approvalReasons: [] } as never);
+        expect(quote.total.toFixed(digits)).toBe(exact(76528));
+        const persisted = await db.quoteLine.findFirstOrThrow({ where: { tenantId, quoteId: quote.id, sortOrder: 0 } });
+        expect(persisted.listPrice?.toFixed(digits)).toBe(exact(12345));
+        expect(persisted.discountAmount.toFixed(digits)).toBe(exact(10));
+        await db.quote.update({ where: { tenantId, id: quote.id }, data: { status: 'ACCEPTED', version: 2 } });
+        await db.quoteRevision.create({ data: { tenantId, quoteId: quote.id, version: 2, status: 'ACCEPTED', reason: 'accepted', snapshot: {} } });
+        const convert = () => commercial.convertQuoteToOrder(ctx, quote.id, { idempotencyKey: 'sale' });
+        const order = await convert();
+        expect((await convert()).id).toBe(order.id);
+        expect(await db.salesOrder.count({ where })).toBe(1);
+        const deliveredQtyByLine = { 'order-line-0': 1, 'order-line-1': 2 };
+        await delivery.createFulfillment(ctx, order.id, { deliveredQtyByLine });
+        await expect(delivery.createFulfillment(ctx, order.id, { deliveredQtyByLine: { 'order-line-0': 2 } })).rejects.toThrow(/exceeds/);
+        await expect(commercial.cancelOrder(ctx, order.id, 'Whole order')).rejects.toThrow(/deliveries/);
+        const close = () => commercial.cancelOrder(ctx, order.id, 'Buyer reduced quantities', true);
+        const [posted, replay] = await Promise.all([close(), close()]);
+        expect(posted.total.toFixed(digits)).toBe(exact(38264));
+        expect(replay.customFields).toMatchObject({ remainderCancellation: {
+          originalTotal: String(value(76528)), changes: [{ cancelled: '1' }, { cancelled: '2' }],
+        } });
+        await expect(delivery.createFulfillment(ctx, order.id, { deliveredQtyByLine })).rejects.toThrow();
+        expect(await db.outboxMessage.count({ where: { tenantId, eventType: 'order.updated' } })).toBe(1);
+        const invoice = await invoices.createInvoiceFromOrder(tenantId, order.id);
+        expect((await invoices.createInvoiceFromOrder(tenantId, order.id)).id).toBe(invoice.id);
+        expect(invoice.total.toFixed(digits)).toBe(exact(38264));
+        expect(invoice.taxAmount.toFixed(digits)).toBe(exact(1234));
+        await invoices.sendInvoice(tenantId, invoice.id);
+        const receipt = { reference: 'cash', currency, method: 'BANK_TRANSFER' as const, amount: value(12345) };
+        await expect(invoices.recordPayment(tenantId, invoice.id, { ...receipt, amount: value(12345.1) })).rejects.toThrow();
+        await invoices.recordPayment(tenantId, invoice.id, receipt);
+        await invoices.recordPayment(tenantId, invoice.id, receipt);
+        const reconcile = async (outstanding: number) => {
+          const rows = await db.invoice.findMany({ where });
+          const exposure = evaluateCreditExposure(profile, { amount: '0', currency }, rows, [posted], [], ctx.now);
+          expect(exposure.projectedExposure).toBe(String(value(outstanding)));
+          const result = await invoices.listInvoices(tenantId, {}, { page: 1, limit: 5, sortDir: 'desc' });
+          expect(result.balances).toEqual([{ currency, outstanding: exact(outstanding), collected: exact(12345) }]);
+        };
+        await reconcile(25919);
+        const credit = await invoices.postCredit(tenantId, invoice.id, actor.userId, { reference: 'CR', lineIndex: 0, reason: 'Returned' });
+        expect(credit.entry.taxAmount.toFixed(digits)).toBe(exact(1234));
+        await reconcile(12345);
+        await invoices.postCredit(tenantId, invoice.id, actor.userId, { reference: 'REV', reversalOf: credit.entry.id, reason: 'Cancelled return' });
+        await reconcile(25919);
+        expect(await db.payment.count({ where })).toBe(1);
+        expect(await db.invoiceCredit.count({ where })).toBe(2);
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      await raw.invoiceCredit.deleteMany({ where });
+      await raw.payment.deleteMany({ where });
+      await raw.invoice.deleteMany({ where });
+      await raw.salesOrder.deleteMany({ where });
+      await raw.quote.deleteMany({ where });
+      await raw.cpqTransitionLedger.deleteMany({ where });
+      await raw.outboxMessage.deleteMany({ where });
+      await raw.accountCreditProfile.deleteMany({ where });
+      await raw.quoteNumberConfig.deleteMany({ where });
+      await raw.documentSequence.deleteMany({ where });
+      await raw.$disconnect();
+    }
+  }, 30000);

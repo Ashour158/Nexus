@@ -1,3 +1,4 @@
+import { activityEventScope } from './lib/activity-events.js';
 import { PrismaClient } from '../../../node_modules/.prisma/crm-client/index.js';
 import { createPrismaClientWithReplicas } from '@nexus/service-utils/prisma-client';
 import { createTenantScopedClient } from '@nexus/service-utils';
@@ -87,6 +88,7 @@ export async function publishMutationEvent(
   operation: string,
   result: unknown
 ) {
+  if (model === 'Activity' && operation === 'create' && activityEventScope.getStore()) return;
   const topic = MODEL_TOPIC_MAP[model];
   if (!topic) return;
   const eventType = getEventType(model, operation);

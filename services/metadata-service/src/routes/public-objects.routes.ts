@@ -19,8 +19,13 @@ export function registerObjectReads(app: FastifyInstance, prisma: MetadataPrisma
     return runInTenantScope({ tenantId }, async () => {
       const module = await prisma.customModule.findFirst({ where: { tenantId, apiName, isActive: true }, select: { id: true } });
       if (!module) return reply.code(404).send({ success: false });
+      // Public API tokens carry object scopes but no user role context.
+      const restricted = await prisma.fieldPermission.findFirst({
+        where: { tenantId, objectType: { in: [module.id, apiName] } }, select: { id: true },
+      });
+      if (restricted) return reply.code(403).send({ success: false });
       const rows = await prisma.customRecord.findMany({
-        where: { tenantId, moduleId: module.id, ...cursor },
+        where: { tenantId, moduleId: module.id, archivedAt: null, ...cursor },
         select: { id: true, data: true, createdAt: true, updatedAt: true },
         orderBy: { id: 'asc' }, take: id ? 1 : limit,
       });

@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { Decimal } from 'decimal.js';
+import { creditCommand } from '../services/invoice-credits.js';
 import { balances } from '../services/withholding.service.js';
-import { roundMoney } from '../lib/money.js';
+import { roundMoney as round } from '../lib/money.js';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
@@ -134,6 +135,7 @@ export async function registerInvoicesRoutes(
           const lineItemsRaw = Array.isArray(invoice.lineItems)
             ? (invoice.lineItems as unknown[])
             : [];
+          const roundMoney = (value: Decimal) => round(value, invoice.currency);
           const lineItems = lineItemsRaw.map((item) => {
             const it = item as Record<string, unknown>;
             const qty = new Decimal(String(it.quantity ?? it.qty ?? 1));
@@ -192,6 +194,7 @@ export async function registerInvoicesRoutes(
               : 'Upon receipt',
             currency: invoice.currency,
             status: invoice.status,
+            creditedAmount: invoice.creditedAmount?.toString(),
             paidAmount: invoice.paidAmount?.toString(),
             ...balances(invoice),
             discountAmount: String(invoice.discountAmount),
@@ -251,6 +254,26 @@ export async function registerInvoicesRoutes(
           return reply.send({ success: true, data: { ...invoice, ...balances(invoice) } });
         }
       );
+
+      r.get('/invoices/:id/credits', { preHandler: requirePermission(PERMISSIONS.INVOICES.READ) },
+        async (request, reply) => {
+          const { id } = IdParamSchema.parse(request.params);
+          const { tenantId } = request.user as JwtPayload;
+          const data = await prisma.invoiceCredit.findMany({
+            where: { tenantId, invoiceId: id }, orderBy: { createdAt: 'desc' },
+          });
+          return reply.send({ success: true, data });
+        });
+
+      r.post('/invoices/:id/credits', { preHandler: requirePermission(PERMISSIONS.INVOICES.VOID) },
+        async (request, reply) => {
+          const { id } = IdParamSchema.parse(request.params);
+          const { tenantId, sub } = request.user as JwtPayload;
+          const command = creditCommand.safeParse(request.body);
+          if (!command.success) throw new ValidationError('Invalid correction', command.error.flatten());
+          const data = await invoices.postCredit(tenantId, id, sub, command.data);
+          return reply.code(data.replayed ? 200 : 201).send({ success: true, data });
+        });
 
       r.post(
         '/invoices/:id/send',

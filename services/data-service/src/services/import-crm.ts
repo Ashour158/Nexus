@@ -30,7 +30,7 @@ export async function initialStage(job: CrmImport, token?: string): Promise<{ pi
   return { pipelineId: pipeline.id, stageId: stage.id };
 }
 
-function prepareDeal(value: Record<string, unknown>) {
+export function prepareDeal(value: Record<string, unknown>) {
   const amount = String(value.amount ?? '').trim();
   if (!/^\d{1,16}(?:\.\d{1,2})?$/.test(amount)) throw new Error('Use a non-negative deal amount with up to two decimal places.');
   const exact = new Prisma.Decimal(amount);
@@ -79,7 +79,8 @@ export async function createCrmRow(
   value: Record<string, unknown>,
   authorization: string | undefined,
   seen: Set<string>,
-  getStage = () => initialStage(job, authorization)
+  getStage = () => initialStage(job, authorization),
+  reserve?: () => Promise<{ confirm: (id: string) => Promise<unknown>; reject: () => Promise<unknown> }>,
 ) {
   if (!authorization) throw new Error('CRM import needs an authenticated user. Run this job manually.');
   if (job.module === 'leads') value = { ...value, source: 'IMPORT' };
@@ -106,6 +107,9 @@ export async function createCrmRow(
   const key = 'csv-' + createHash('sha256').update(JSON.stringify([job.tenantId, job.module, body])).digest('hex');
   if (seen.has(key)) throw new Error('Identical row already included in this file.');
   seen.add(key);
+  // Reserve only after validation. Retain the reservation for ambiguous network
+  // failures so replay cannot create a duplicate after a lost response.
+  const identity = await reserve?.();
   const res = await fetch(crmBase() + '/' + (activity ? 'activities' : job.module), {
     method: 'POST',
     headers: {
@@ -123,6 +127,8 @@ export async function createCrmRow(
   } | null;
   if (!res.ok || response?.success !== true || !response.data?.id ||
       (response.data.tenantId && response.data.tenantId !== job.tenantId)) {
+    if ([400, 401, 403, 404, 422].includes(res.status) && response?.success === false) await identity?.reject();
     throw new Error(response?.error?.message || 'CRM did not confirm creation (' + res.status + ').');
   }
+  await identity?.confirm(response.data.id);
 }

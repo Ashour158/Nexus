@@ -35,12 +35,8 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     port: opts.port,
     jwtSecret: opts.jwtSecret,
     corsOrigins: opts.corsOrigins,
-    publicPrefixes: ['/oauth/'],
   });
 
-  // Seed the request's tenant for the tenant-scoped client; the shared hook reads the JWT claim
-  // and, for internal routes, requestContext. The OAuth callback prefix is public and carries no
-  // tenant, so it simply never reaches a bound query.
   app.addHook('preHandler', requestTenantScopeHook());
 
   registerHealthRoutes(app, 'email-sync-service', [() => checkDatabase(opts.healthPrisma as any)]);

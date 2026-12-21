@@ -11,7 +11,7 @@ vi.mock('@/stores/auth.store', () => ({
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 function open(module: 'tickets' | 'activities') {
-  const rows = [{ id: 'a', subject: 'Review' }, { id: 'b', subject: 'Follow up' }];
+  const rows = [{ id: 'a', subject: 'Review', updatedAt: '2026-12-18T12:00:00.000Z' }, { id: 'b', subject: 'Follow up' }];
   const ui = render(<QueryClientProvider client={new QueryClient()}><BulkWorkButton module={module} rows={rows} /></QueryClientProvider>);
   const dialog = ui.container.querySelector('dialog')!;
   dialog.showModal = () => dialog.setAttribute('open', '');
@@ -26,9 +26,12 @@ it('requires archive confirmation and shows each unresolved activity', async () 
   expect(screen.getByRole('button', { name: 'Apply to 2' })).toBeDisabled();
   fireEvent.click(screen.getByLabelText('Archive the 2 selected records'));
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Apply to 2' })); });
-  expect(calls.archive.mock.calls).toEqual([['/activities/a'], ['/activities/b']]);
+  expect(calls.archive.mock.calls).toEqual([
+    ['/activities/a', { headers: { 'If-Match': '"2026-12-18T12:00:00.000Z"' } }],
+    ['/activities/b', undefined],
+  ]);
   expect(screen.getByRole('status')).toHaveTextContent('1 of 2 changes confirmed');
-  expect(screen.getByRole('status')).toHaveTextContent('Follow up (b) · Record locked');
+  expect(screen.getByRole('status')).toHaveTextContent('Follow up · Record locked');
 });
 
 it('uses ticket priority values and offers no archive option', async () => {
@@ -37,6 +40,6 @@ it('uses ticket priority values and offers no archive option', async () => {
   expect(screen.queryByRole('option', { name: 'Archive' })).toBeNull();
   fireEvent.change(screen.getByLabelText('Bulk action'), { target: { value: 'MEDIUM' } });
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Apply to 2' })); });
-  expect(calls.ticket).toHaveBeenCalledWith('/tickets/a', { priority: 'MEDIUM' });
+  expect(calls.ticket).toHaveBeenCalledWith('/tickets/a', { priority: 'MEDIUM' }, undefined);
   expect(screen.getByRole('status')).toHaveTextContent('2 of 2 changes confirmed');
 });

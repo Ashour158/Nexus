@@ -61,6 +61,18 @@ describe('Setup permissions', () => {
       expect((await patch({ settings: { workspace: { forged: true } } }, '/api/v1/tenants/me')).statusCode).toBe(200);
       permissions.length = 0;
       expect((await patch(change, url)).statusCode).toBe(403);
+      const context = () => app.inject({ method: 'GET', url: '/api/v1/me/session-context' });
+      db.user.findFirst.mockResolvedValueOnce({ id: 'user', email: 'user@example.test', secret: 'omit' });
+      const restored = await context();
+      expect(restored.headers['cache-control']).toContain('no-store');
+      expect(restored.json()).toEqual({ data: {
+        userId: 'user', tenantId: 'alpha', email: 'user@example.test', roles: [], permissions: [],
+      } });
+      expect(db.user.findFirst).toHaveBeenLastCalledWith(expect.objectContaining({
+        where: { id: 'user', tenantId: 'alpha', isActive: true, tenant: { isActive: true } },
+      }));
+      db.user.findFirst.mockResolvedValueOnce(null);
+      expect((await context()).statusCode).toBe(403);
       const nav = await app.inject({ method: 'GET', url: '/api/v1/me/workspace-navigation' });
       expect(nav.json()).toEqual({ data: change.customization });
       expect(nav.headers['cache-control']).toBe('no-store');

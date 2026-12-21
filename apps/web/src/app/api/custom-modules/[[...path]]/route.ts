@@ -223,7 +223,14 @@ async function proxy(req: NextRequest, segments: string[]): Promise<NextResponse
     const res = await fetch(url, init);
     const text = await res.text();
     try {
-      return NextResponse.json(JSON.parse(text), { status: res.status });
+      const payload = JSON.parse(text);
+      if (res.ok && segments[1] === 'records' && method !== 'DELETE') {
+        const view = (row: { data: unknown }) => ({ ...row, values: row.data });
+        if (payload.pagination === undefined && Array.isArray(payload.data?.data)) return ok(payload.data, res.status);
+        if (Array.isArray(payload.data)) return ok({ data: payload.data.map(view), ...payload.pagination }, res.status);
+        if (payload.data) return ok(view(payload.data), res.status);
+      }
+      return NextResponse.json(payload, { status: res.status });
     } catch {
       return new NextResponse(text, { status: res.status });
     }

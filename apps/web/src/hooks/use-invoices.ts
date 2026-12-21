@@ -45,6 +45,8 @@ export interface Invoice {
   discountAmount: string;
   taxAmount: string;
   total: string;
+  creditedAmount?: string;
+  externalInvoiceId?: string | null;
   paidAmount?: string | null;
   netPayableAmount?: string;
   withholdingAmount?: string;

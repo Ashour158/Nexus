@@ -4,6 +4,7 @@ import { apiClients } from '@/lib/api-client';
 import { useAuthStore } from '@/stores/auth.store';
 import { nextSteps, type RegisterDeal } from './register-data';
 
+import { collectPages } from '@/lib/collect-pages';
 import { lookup } from '@/lib/lookup';
 
 export async function nextActivity(dealId: string, signal: AbortSignal) {
@@ -17,6 +18,23 @@ export async function nextActivity(dealId: string, signal: AbortSignal) {
     if (!result.hasNextPage && page >= (result.totalPages ?? (Math.ceil(result.total / result.limit) || 1))) return best ?? null;
     if (!result.data.length) throw new Error('Incomplete activity list');
   }
+}
+
+export async function nextActivities(dealIds: string[], signal: AbortSignal) {
+  const result: Record<string, Activity | null> = {};
+  for (let i = 0; i < dealIds.length; i += 100) {
+    const batch = dealIds.slice(i, i + 100);
+    const rows = await collectPages<Activity>(page =>
+      apiClients.activities.get<PaginatedResult<Activity>>('/activities', {
+        params: { dealIds: batch.join(','), nextPerDeal: '1', status: 'OPEN', page, limit: 100 }, signal,
+      }), signal);
+    if (rows.data.some(row => !row.dealId || !batch.includes(row.dealId))) {
+      throw new Error('Activity selection changed. Refresh the register.');
+    }
+    const upcoming = nextSteps(rows.data);
+    for (const id of batch) result[id] = upcoming.get(id) ?? null;
+  }
+  return result;
 }
 
 export function useDealContext(deals: RegisterDeal[]) {
@@ -35,7 +53,7 @@ export function useDealContext(deals: RegisterDeal[]) {
   });
   const activities = useQuery({
     queryKey: ['activities', 'list', 'deal-context', tenant, user, dealIds],
-    queryFn: ({ signal }) => lookup(dealIds, id => nextActivity(id, signal), signal),
+    queryFn: ({ signal }) => nextActivities(dealIds, signal),
     enabled: dealIds.length > 0,
     staleTime: 30_000,
   });

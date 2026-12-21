@@ -24,7 +24,7 @@ export function BulkWorkButton({ module, rows }: Props) {
   if (!update && !archive) return null;
 
   function open() {
-    setSnapshot(rows.map(({ id, subject }) => ({ id, subject })));
+    setSnapshot(rows.map(({ id, subject, updatedAt }) => ({ id, subject, updatedAt })));
     setIds([]);
     setAction('');
     setConfirmed(false);
@@ -38,9 +38,12 @@ export function BulkWorkButton({ module, rows }: Props) {
     setBusy(true);
     try {
       const result = await applyWork(snapshot.filter(row => ids.includes(row.id)), action, id => {
+        const version = snapshot.find(row => row.id === id)?.updatedAt;
+        const options = module === 'activities' && version
+          ? { headers: { 'If-Match': '"' + new Date(version).toISOString() + '"' } } : undefined;
         const path = '/' + module + '/' + encodeURIComponent(id);
-        if (action === 'archive') return apiClients.activities.delete<{ id: string; deleted: boolean }>(path);
-        return apiClients[module].patch<{ id: string; priority: string }>(path, { priority: action });
+        if (action === 'archive') return apiClients.activities.delete<{ id: string; deleted: boolean }>(path, options);
+        return apiClients[module].patch<{ id: string; priority: string }>(path, { priority: action }, options);
       });
       setOutcome(result);
       void qc.invalidateQueries({ queryKey: [module] });
@@ -61,22 +64,28 @@ export function BulkWorkButton({ module, rows }: Props) {
         <p>{outcome.changed} of {ids.length} changes confirmed</p>
         <ul className="max-h-[45vh] space-y-2 overflow-auto text-sm">
           {outcome.issues.map(issue => <li key={issue.id}>
-            <strong>{issue.subject}</strong> ({issue.id}) · {issue.reason}
+            <strong>{issue.subject}</strong> · {issue.reason}
           </li>)}
         </ul>
+        {outcome.issues.some(issue => issue.reason === 'Record locked') && <button type="button"
+          className="mt-2 underline" onClick={() => {
+            setIds(outcome.issues.filter(issue => issue.reason === 'Record locked').map(issue => issue.id));
+            setConfirmed(false);
+            setOutcome(undefined);
+          }}>Review locked rows only</button>}
       </div> : <fieldset disabled={busy} className="my-4 space-y-3 text-sm">
         <label className="flex items-center gap-2">
-          <input type="checkbox" checked={ids.length === snapshot.length}
-            onChange={e => { setIds(e.target.checked ? snapshot.map(r => r.id) : []); setConfirmed(false); }} />
-          Select this page ({snapshot.length})
+          <input type="checkbox" checked={ids.length === Math.min(snapshot.length, 100)}
+            onChange={e => { setIds(e.target.checked ? snapshot.slice(0, 100).map(r => r.id) : []); setConfirmed(false); }} />
+          {snapshot.length > 100 ? 'Select the first 100' : 'Select this page (' + snapshot.length + ')'}
         </label>
         <div className="max-h-[36vh] overflow-auto rounded-lg border border-outline-variant p-2">
           {snapshot.map(row => <label key={row.id} className="flex items-center gap-2 py-1">
-            <input type="checkbox" checked={ids.includes(row.id)} onChange={e => {
+            <input type="checkbox" disabled={ids.length >= 100 && !ids.includes(row.id)} checked={ids.includes(row.id)} onChange={e => {
               setIds(e.target.checked ? [...ids, row.id] : ids.filter(id => id !== row.id));
               setConfirmed(false);
             }} />
-            <span>{row.subject} <small className="text-on-surface-variant">{row.id}</small></span>
+            <span>{row.subject}</span>
           </label>)}
         </div>
         <select aria-label="Bulk action" value={action} className="w-full rounded border bg-surface p-2"

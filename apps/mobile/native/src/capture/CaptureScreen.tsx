@@ -11,7 +11,7 @@ import { randomUUID } from 'expo-crypto';
 import { File } from 'expo-file-system';
 import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
-import { assigned, enqueue, MAX_TEXT_LENGTH, type Capture, type Scope } from '../sync';
+import { assigned, pinAssigned, enqueue, MAX_TEXT_LENGTH, type Capture, type Scope } from '../sync';
 import { Action, Options, color, s } from './controls';
 import { checkSize, clearTemp, persistMedia, preparePhoto, type Media } from './media';
 import { captureText, gpsCheckIn, elapsed, kindLabel, recordLabel, type CaptureTarget } from './model';
@@ -233,8 +233,16 @@ function Editor({ scope, target, onSaved, onCancel }: Props) {
               <TextInput style={s.field} value={search} onChangeText={value => { setSearch(value); setEntityId(''); }}
                 placeholder={'Search saved ' + recordLabel[entity].toLowerCase() + 's'} placeholderTextColor={color.muted}
                 accessibilityLabel={'Search ' + recordLabel[entity].toLowerCase() + 's'} autoCorrect={false} editable={!locked} />
-              {selected ? <Action label={selected.name + ' · Change'} unavailable={locked} onPress={() => setEntityId('')} /> :
-                matches.map(row => <Action key={row.id} tone="secondary" label={row.name} unavailable={locked}
+              {selected ? <>
+                <Action label={selected.name + ' · Change'} unavailable={locked} onPress={() => setEntityId('')} />
+                <Action tone="secondary" label={selected.pinned ? 'Unpin from offline list' : 'Pin to top of offline list'}
+                  unavailable={locked} onPress={() => {
+                    if (entity === 'lead') return;
+                    void pinAssigned(scope, entity, selected.id, !selected.pinned).then(setRecords)
+                      .catch(() => Alert.alert('Refresh assigned records before pinning.'));
+                  }} />
+              </> :
+                matches.map(row => <Action key={row.id} tone="secondary" label={row.pinned ? "Pinned · " + row.name : row.name} unavailable={locked}
                   onPress={() => setEntityId(row.id)} />)}
               {!matches.length && <Text style={s.caption}>No saved matches. Open a record while connected to log an activity.</Text>}
             </>}

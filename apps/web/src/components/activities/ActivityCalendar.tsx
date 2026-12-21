@@ -21,6 +21,8 @@ export interface CalendarActivity {
 
 export interface ActivityCalendarProps {
   activities: CalendarActivity[];
+  monthCursor?: Date;
+  onMonthChange?: (date: Date) => void;
   loading?: boolean;
   /** Invoked with an ISO `yyyy-mm-dd` when the user adds on a specific day. */
   onAddOnDay?: (dayIso: string) => void;
@@ -49,11 +51,14 @@ function dayKey(d: Date): string {
 export function ActivityCalendar({
   activities,
   loading = false,
+  monthCursor, onMonthChange,
   onAddOnDay,
   onSelectActivity,
 }: ActivityCalendarProps): JSX.Element {
   const today = new Date();
-  const [cursor, setCursor] = useState<Date>(new Date(today.getFullYear(), today.getMonth(), 1));
+  const [localCursor, setLocalCursor] = useState<Date>(new Date(today.getFullYear(), today.getMonth(), 1));
+  const cursor = monthCursor ?? localCursor;
+  const setCursor = onMonthChange ?? setLocalCursor;
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
 
   const byDay = useMemo(() => {

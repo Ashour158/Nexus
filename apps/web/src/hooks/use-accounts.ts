@@ -18,6 +18,7 @@ import type {
   UpdateAccountInput,
 } from '@nexus/validation';
 import { api, apiClients } from '@/lib/api-client';
+import { collectPages } from '@/lib/collect-pages';
 
 /**
  * React Query hooks for the Accounts domain — Prompt 1.10.
@@ -62,7 +63,7 @@ interface ContactsForAccountFilters {
 interface CommercialForAccountFilters {
   status?: string;
   limit?: number;
-  page?: number;
+  enabled?: boolean;
 }
 
 interface TimelineFilters {
@@ -218,46 +219,30 @@ export function useAccountContacts(
   });
 }
 
-export function useAccountQuotes(
-  id: string,
-  filters: CommercialForAccountFilters = {}
-) {
-  const params = normalizeFilters({
-    page: filters.page ?? 1,
-    limit: filters.limit ?? 50,
-    status: filters.status,
-  });
-  return useQuery<PaginatedResult<Record<string, unknown>>>({
-    queryKey: accountKeys.quotes(id, params),
-    queryFn: () =>
-      api.get<PaginatedResult<Record<string, unknown>>>(`/accounts/${id}/quotes`, {
-        params,
-      }),
-    enabled: Boolean(id),
+type AccountDocument = Record<string, unknown> & { id: string; accountId: string };
+
+function useAccountDocuments(kind: 'orders' | 'quotes', id: string, filters: CommercialForAccountFilters) {
+  const params = normalizeFilters({ limit: filters.limit ?? 50, status: filters.status });
+  return useQuery({
+    queryKey: accountKeys[kind](id, params),
+    queryFn: ({ signal }) => collectPages<AccountDocument>(async page => {
+      const result = await apiClients.finance.get<PaginatedResult<AccountDocument>>('/' + kind, {
+        params: { ...params, accountId: id, page }, signal,
+      });
+      if (result.data.some(row => row.accountId !== id)) throw new Error('Inconsistent account results');
+      return result;
+    }, signal),
+    enabled: Boolean(id) && filters.enabled !== false,
     staleTime: 30_000,
-    placeholderData: (prev) => prev,
   });
 }
 
-export function useAccountOrders(
-  id: string,
-  filters: CommercialForAccountFilters = {}
-) {
-  const params = normalizeFilters({
-    page: filters.page ?? 1,
-    limit: filters.limit ?? 50,
-    status: filters.status,
-  });
-  return useQuery<PaginatedResult<Record<string, unknown>>>({
-    queryKey: accountKeys.orders(id, params),
-    queryFn: () =>
-      api.get<PaginatedResult<Record<string, unknown>>>(`/accounts/${id}/orders`, {
-        params,
-      }),
-    enabled: Boolean(id),
-    staleTime: 30_000,
-    placeholderData: (prev) => prev,
-  });
+export function useAccountQuotes(id: string, filters: CommercialForAccountFilters = {}) {
+  return useAccountDocuments('quotes', id, filters);
+}
+
+export function useAccountOrders(id: string, filters: CommercialForAccountFilters = {}) {
+  return useAccountDocuments('orders', id, filters);
 }
 
 /** Composite account health snapshot (Section 32 / 34.2). */

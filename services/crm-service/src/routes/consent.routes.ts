@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { outreachPreferences } from '../lib/contact-preferences.js';
 import type { CrmPrisma } from '../prisma.js';
 
 const VALID_CHANNELS = ['EMAIL', 'SMS', 'WHATSAPP', 'PHONE', 'PROFILING', 'MARKETING'] as const;
@@ -10,7 +11,7 @@ const VALID_CHANNELS = ['EMAIL', 'SMS', 'WHATSAPP', 'PHONE', 'PROFILING', 'MARKE
 const CreateConsentSchema = z.object({
   channel: z.string().min(1),
   source: z.string().optional(),
-  expiresAt: z.string().optional(),
+  expiresAt: z.string().datetime({ offset: true }).optional(),
   notes: z.string().optional(),
   ipAddress: z.string().optional(),
 });
@@ -23,7 +24,7 @@ export async function registerConsentRoutes(app: FastifyInstance, prisma: CrmPri
       const jwt = request.user as JwtPayload;
       const { contactId } = request.params as { contactId: string };
       const contact = await prisma.contact.findFirst({
-        where: { id: contactId, tenantId: jwt.tenantId },
+        where: { id: contactId, tenantId: jwt.tenantId, deletedAt: null, isActive: true },
       });
       if (!contact)
         return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Contact not found', requestId: request.id } });
@@ -48,7 +49,7 @@ export async function registerConsentRoutes(app: FastifyInstance, prisma: CrmPri
       }
       const body = parsedBody.data;
       const contact = await prisma.contact.findFirst({
-        where: { id: contactId, tenantId: jwt.tenantId },
+        where: { id: contactId, tenantId: jwt.tenantId, deletedAt: null, isActive: true },
       });
       if (!contact)
         return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Contact not found', requestId: request.id } });
@@ -101,9 +102,12 @@ export async function registerConsentRoutes(app: FastifyInstance, prisma: CrmPri
       const jwt = request.user as JwtPayload;
       const userId = jwt.sub;
       const { contactId, channel } = request.params as { contactId: string; channel: string };
+      if (!VALID_CHANNELS.some(value => value === channel)) {
+        return reply.code(400).send({ success: false, error: 'Unsupported consent channel' });
+      }
       const { reason } = (request.body as { reason?: string } | undefined) ?? {};
       const contact = await prisma.contact.findFirst({
-        where: { id: contactId, tenantId: jwt.tenantId },
+        where: { id: contactId, tenantId: jwt.tenantId, deletedAt: null, isActive: true },
       });
       if (!contact)
         return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Contact not found', requestId: request.id } });
@@ -142,17 +146,21 @@ export async function registerConsentRoutes(app: FastifyInstance, prisma: CrmPri
     async (request, reply) => {
       const jwt = request.user as JwtPayload;
       const { contactId, channel } = request.params as { contactId: string; channel: string };
-      const consent = await prisma.consentRecord.findUnique({
-        where: {
-          tenantId_contactId_channel: {
-            tenantId: jwt.tenantId,
-            contactId,
-            channel,
-          },
-        },
+      if (!VALID_CHANNELS.some(value => value === channel)) {
+        return reply.code(400).send({ success: false, error: 'Unsupported consent channel' });
+      }
+      const contact = await prisma.contact.findFirst({
+        where: { id: contactId, tenantId: jwt.tenantId, deletedAt: null, isActive: true },
+        select: { doNotEmail: true, doNotCall: true, consents: { where: { tenantId: jwt.tenantId } } },
       });
+      if (!contact) return reply.code(404).send({ success: false, error: 'Contact not found' });
+      const consent = contact.consents.find(row => row.channel === channel) ?? null;
+      const preference = outreachPreferences(contact);
+      const restricted = (channel === 'EMAIL' && preference.doNotEmail) ||
+        (channel === 'PHONE' && preference.doNotCall) || (channel === 'WHATSAPP' && preference.doNotWhatsApp) ||
+        (channel === 'SMS' && preference.doNotSms);
       const hasConsent =
-        consent?.status === 'GRANTED' &&
+        !restricted && consent?.status === 'GRANTED' && !consent.withdrawnAt &&
         (!consent.expiresAt || consent.expiresAt > new Date());
       return reply.send({ success: true, data: { hasConsent, consent } });
     }
@@ -167,7 +175,7 @@ export async function registerConsentRoutes(app: FastifyInstance, prisma: CrmPri
       const { contactId } = request.params as { contactId: string };
       const body = request.body as { channels: string[]; source?: string; expiresAt?: string };
       const contact = await prisma.contact.findFirst({
-        where: { id: contactId, tenantId: jwt.tenantId },
+        where: { id: contactId, tenantId: jwt.tenantId, deletedAt: null, isActive: true },
       });
       if (!contact)
         return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Contact not found', requestId: request.id } });

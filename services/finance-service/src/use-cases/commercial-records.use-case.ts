@@ -1,5 +1,7 @@
-import { assertQuoteRelease } from '../services/quote-release.js';
-import { checkDocumentCurrency, checkOrderAmounts } from '../lib/settlement-engine.js';
+import { deliveredOrder } from '../services/order-remainder.js';
+import { packageEvidence, deliveredPackage, verifyRecipient } from '../services/quote-package.js';
+import { verifyQuoteRelease } from '../services/quote-release.js';
+import { checkBillingCurrency, checkDocumentCurrency, checkOrderAmounts, precision } from '../lib/settlement-engine.js';
 import { withCreditGate } from './credit-gate.js';
 import { processOrderMilestones } from '../services/payment-schedules.service.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -19,6 +21,7 @@ import {
   type QuoteTemplate,
   type SalesOrder,
 } from '../../../../node_modules/.prisma/finance-client/index.js';
+import { advancePeriod } from '../lib/billing-period.js';
 import type { FinancePrisma } from '../prisma.js';
 import type {
   CpqPricingRequestEx,
@@ -27,7 +30,7 @@ import type {
 import { buildQuoteDocxBuffer } from '../lib/docx-generator.js';
 import { generatePDF } from '../lib/pdf-generator.js';
 import type { DiscountRequestsService } from '../services/discount-requests.service.js';
-import { assertBoundDecision, repriceDiscount, canSubmitQuote, requestQuoteDecision } from '../services/quote-pricing.js';
+import { currentPolicy, assertBoundDecision, repriceDiscount, canSubmitQuote, requestQuoteDecision } from '../services/quote-pricing.js';
 import { replaceQuoteLines } from '../services/quotes.service.js';
 import type { QuotesService } from '../services/quotes.service.js';
 import { allocateDocumentNumber, type SqlRunner } from '../lib/document-sequence.js';
@@ -554,7 +557,7 @@ function escapeHtml(value: unknown) {
 
 function formatMoney(value: unknown, currency: string) {
   const n = Number(value ?? 0);
-  return `${currency} ${new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n)}`;
+  return `${currency} ${new Intl.NumberFormat('en-US', { minimumFractionDigits: precision(currency), maximumFractionDigits: precision(currency) }).format(n)}`;
 }
 
 function quoteLines(quote: { lineItems: unknown }) {
@@ -651,6 +654,23 @@ async function buildQuoteDocumentContent(format: 'HTML' | 'PDF' | 'DOCX', render
   if (format === 'HTML') return Buffer.from(renderedHtml, 'utf8');
   if (format === 'DOCX') return buildQuoteDocxBuffer(quote);
   return generatePDF(renderedHtml);
+}
+
+// Fulfillment maps must distinguish repeated SKUs. Keep the traditional key
+// when unambiguous and persist a stable identifier for every collision.
+export function orderLines(input: unknown): Prisma.InputJsonValue {
+  if (!Array.isArray(input)) throw new BusinessRuleError('Order lines must be an array.');
+  const keys = input.map((line, i) => String(line.id ?? line.lineId ?? line.productId ?? line.sku ?? ('line-' + i)));
+  const unique = new Set(keys);
+  if (unique.size === keys.length) return input;
+  return input.map((line, i) => {
+    const key = keys[i]!;
+    if (keys.indexOf(key) === keys.lastIndexOf(key)) return line;
+    let id = 'order-line-' + i;
+    while (unique.has(id)) id += '-';
+    unique.add(id);
+    return { ...line, id };
+  });
 }
 
 function checksum(buffer: Buffer) {
@@ -750,15 +770,13 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
     if (recurringLines.length === 0) return;
 
     const currency = String(order.currency ?? quote.currency ?? 'USD');
-    // Next billing date defaults to one month out from the order date.
+    checkBillingCurrency(currency);
     const startDate = ctx.now;
-    const nextBillingDate = new Date(startDate);
-    nextBillingDate.setUTCMonth(nextBillingDate.getUTCMonth() + 1);
-
     for (const line of recurringLines) {
-      const lineTotalPerPeriod = line.unitPrice * line.quantity;
-      const mrr = Number((lineTotalPerPeriod * monthlyFactorFor(line.billingPeriod)).toFixed(2));
-      const arr = Number((mrr * 12).toFixed(2));
+      const nextBillingDate = advancePeriod(startDate, line.billingPeriod);
+      const periods = Math.round(monthlyFactorFor(line.billingPeriod) * 12);
+      const arr = new Prisma.Decimal(line.unitPrice).times(line.quantity).times(periods).toDecimalPlaces(2);
+      const mrr = arr.div(12).toDecimalPlaces(2);
 
       // Idempotency: skip if a subscription for this account+product already
       // exists (the schema enforces @@unique([tenantId, accountId, productId])).
@@ -989,7 +1007,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (!['ACCEPTED'].includes(quote.status)) {
         throw new BusinessRuleError('Only accepted/signed quotes can be converted to orders');
       }
-      assertQuoteRelease(quote, ctxDate(command));
+      await verifyQuoteRelease(prisma, command.tenantId, quote, ctxDate(command));
       const latestRevision = await prisma.quoteRevision.findFirst({
         where: { tenantId: command.tenantId, quoteId: quote.id },
         orderBy: { version: 'desc' },
@@ -1121,7 +1139,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (quote.status !== 'APPROVED' && !sendableDraft) {
         throw new BusinessRuleError(`Quote cannot be sent before approval (current: ${quote.status})`);
       }
-      assertQuoteRelease(quote, ctxDate(command));
+      await verifyQuoteRelease(prisma, command.tenantId, quote, ctxDate(command));
       const latestRevision = await prisma.quoteRevision.findFirst({
         where: { tenantId: command.tenantId, quoteId: quote.id },
         orderBy: { version: 'desc' },
@@ -1140,16 +1158,17 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (customFieldsOf(rendered.renderData).quoteVersion !== quote.version || !rendered.contentBase64) {
         throw new BusinessRuleError('Render the current quote version before sending.');
       }
+      packageEvidence(quote, rendered, quote.version);
       return { ...quote, packageId: rendered.id };
     }
 
     if (command.entity === 'quote' && command.action === 'REQUEST_SIGNATURE') {
       const quote = await prisma.quote.findFirst({ where: { id: command.entityId, tenantId: command.tenantId } });
       if (!quote) throw new NotFoundError('Quote', command.entityId);
-      if (!['SENT', 'APPROVED'].includes(quote.status)) {
-        throw new BusinessRuleError(`Quote signature request requires sent or approved status (current: ${quote.status})`);
+      if (!['SENT', 'VIEWED'].includes(quote.status)) {
+        throw new BusinessRuleError(`Quote signature request requires sent or viewed status (current: ${quote.status})`);
       }
-      assertQuoteRelease(quote, ctxDate(command));
+      await verifyQuoteRelease(prisma, command.tenantId, quote, ctxDate(command));
       return quote;
     }
 
@@ -1159,7 +1178,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (!['SENT', 'VIEWED'].includes(quote.status)) {
         throw new BusinessRuleError(`Quote signature completion requires sent/viewed status (current: ${quote.status})`);
       }
-      assertQuoteRelease(quote, ctxDate(command));
+      await verifyQuoteRelease(prisma, command.tenantId, quote, ctxDate(command));
       return quote;
     }
 
@@ -1484,13 +1503,19 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       }) as Awaited<ReturnType<typeof prisma.quote.findFirst>>;
       if (!quote) throw new NotFoundError('Quote', quoteId);
       const version = quote.version + 1;
-      const approvalRequestId = await requestQuoteDecision(tenantId, quote, actor(ctx).userId, version);
+      const policy = await currentPolicy(prisma, tenantId, quote);
+      const snapshot = customFieldsOf(quote.pricingBreakdown);
+      const pricingBreakdown = { ...snapshot, ...policy,
+        approvalReasons: [...new Set([...(Array.isArray(snapshot.approvalReasons) ? snapshot.approvalReasons : []), ...policy.reasons])] };
+      const requiredApprovalLevel = Math.max(1, quote.requiredApprovalLevel ?? 0, policy.level);
+      const approvalRequestId = await requestQuoteDecision(tenantId, { ...quote, requiredApprovalLevel,
+        pricingBreakdown: pricingBreakdown as Prisma.JsonValue }, actor(ctx).userId, version);
       const updated = await prisma.$transaction(async tx => {
         const row = await tx.quote.update({
           where: { id: quote.id, tenantId, version: quote.version, status: quote.status },
           data: {
             status: 'PENDING_APPROVAL', approvalRequired: true, approvalStatus: 'PENDING',
-            pricingBreakdown: { ...customFieldsOf(quote.pricingBreakdown), approvalRequestId,
+            requiredApprovalLevel, pricingBreakdown: { ...pricingBreakdown, approvalRequestId,
               approvalVersion: version } as Prisma.InputJsonValue,
             version,
           },
@@ -1802,6 +1827,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       const legalEntityId = data.legalEntityId ??
         (typeof customFields.legalEntityId === 'string' ? customFields.legalEntityId : undefined);
       if (legalEntityId) customFields.legalEntityId = legalEntityId;
+      checkDocumentCurrency(data.currency);
       const pricing = await pricingEngine.calculate({
         tenantId, legalEntityId,
         dealId: data.dealId,
@@ -1859,14 +1885,20 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           contactId: quote.contactId,
           dealId: quote.dealId,
           status: quote.status,
-          total: Number(quote.total.toFixed(2)),
+          total: Number(quote.total.toFixed(precision(quote.currency))),
           currency: quote.currency,
           approvalRequired: quote.approvalRequired,
           discountRequestId: discountRequest ? (discountRequest as { id?: string }).id : undefined,
         },
       });
 
-      return { quote, pricing, discountRequest };
+      const snapshot = customFieldsOf(quote.pricingBreakdown);
+      return { quote, discountRequest, pricing: {
+        ...pricing, approvalRequired: quote.approvalRequired,
+        approvalReasons: snapshot.approvalReasons ?? pricing.approvalReasons,
+        requiredApprovalLevel: quote.requiredApprovalLevel,
+        requiredApprovers: snapshot.requiredApprovers, policyVersion: snapshot.policyVersion,
+      } };
     },
 
     async getQuote(ctx: EngineContext, id: string) {
@@ -1972,7 +2004,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           contactId: quote.contactId,
           dealId: quote.dealId,
           status: quote.status,
-          total: Number(quote.total.toFixed(2)),
+          total: Number(quote.total.toFixed(precision(quote.currency))),
           currency: quote.currency,
         },
       });
@@ -2019,13 +2051,13 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             quoteId: quote.id,
             quoteVersion: source.version,
             documentId: source.packageId,
-            totalExact: quote.total.toFixed(2),
+            totalExact: quote.total.toFixed(precision(quote.currency)),
             quoteNumber: quote.quoteNumber,
             accountId: quote.accountId,
             contactId: quote.contactId,
             dealId: quote.dealId,
             status: quote.status,
-            total: Number(quote.total.toFixed(2)),
+            total: Number(quote.total.toFixed(precision(quote.currency))),
             currency: quote.currency,
             metadata: transitionMetadata(meta, transitionLedgerId),
           },
@@ -2231,7 +2263,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             contactId: quote.contactId,
             dealId: quote.dealId,
             status: quote.status,
-            total: Number(quote.total.toFixed(2)),
+            total: Number(quote.total.toFixed(precision(quote.currency))),
             currency: quote.currency,
             metadata: transitionMetadata({ ...meta, idempotencyKey: meta.idempotencyKey ?? ctx.audit.requestId }, transitionLedgerId),
           },
@@ -2273,7 +2305,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             contactId: quote.contactId,
             dealId: quote.dealId,
             status: quote.status,
-            total: Number(quote.total.toFixed(2)),
+            total: Number(quote.total.toFixed(precision(quote.currency))),
             currency: quote.currency,
             reason,
             metadata: transitionMetadata({ ...meta, idempotencyKey: meta.idempotencyKey ?? ctx.audit.requestId }, transitionLedgerId),
@@ -2649,7 +2681,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             accountId: rfq.accountId,
             contactId: rfq.contactId,
             dealId: rfq.dealId,
-            total: Number(quote.total.toFixed(2)),
+            total: Number(quote.total.toFixed(precision(quote.currency))),
             currency: quote.currency,
             metadata: transitionMetadata(meta, transitionLedgerId),
           },
@@ -2666,7 +2698,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             accountId: rfq.accountId,
             contactId: rfq.contactId,
             dealId: rfq.dealId,
-            total: Number(quote.total.toFixed(2)),
+            total: Number(quote.total.toFixed(precision(quote.currency))),
             currency: quote.currency,
             metadata: transitionMetadata(meta, transitionLedgerId),
           },
@@ -2697,7 +2729,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           where,
           skip: (q.page - 1) * q.limit,
           take: q.limit,
-          orderBy: { createdAt: q.sortDir },
+          orderBy: [{ createdAt: q.sortDir }, { id: 'asc' }],
         }),
       ]);
       return toPaginatedResult(rows, total, q.page, q.limit);
@@ -2716,6 +2748,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (hasText(data.quoteId)) {
         throw new BusinessRuleError('Quote-derived orders must be created through quote.CONVERT_TO_ORDER');
       }
+      if (data.customFields?.remainderCancellation !== undefined) throw new BusinessRuleError('Reserved order audit field.');
       const sourceType = String(data.sourceType ?? data.customFields?.sourceType ?? 'MANUAL');
       if (sourceType !== 'MANUAL') {
         throw new BusinessRuleError('Manual order creation requires sourceType=MANUAL');
@@ -2749,7 +2782,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             total: new Prisma.Decimal(data.total),
             orderedAt: data.orderedAt ? new Date(data.orderedAt) : null,
             expectedFulfillmentAt: data.expectedFulfillmentAt ? new Date(data.expectedFulfillmentAt) : null,
-            lineItems: data.lineItems as Prisma.InputJsonValue,
+            lineItems: orderLines(data.lineItems),
             customFields: { ...data.customFields, sourceType: 'MANUAL' } as Prisma.InputJsonValue,
           },
         });
@@ -2772,7 +2805,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           dealId: order.dealId,
           quoteId: order.quoteId,
           status: order.status,
-          total: Number(order.total.toFixed(2)),
+          total: Number(order.total.toFixed(precision(order.currency))),
           currency: order.currency,
         },
       });
@@ -2817,6 +2850,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         checkDocumentCurrency(order.currency);
         checkOrderAmounts({ ...order, ...data });
       }
+      if (data.customFields?.remainderCancellation !== undefined) throw new BusinessRuleError('Reserved order audit field.');
       if (data.customFields && ['legalEntityId', 'category', 'taxClassification'].some(key =>
         key in data.customFields! && data.customFields![key] !== customFieldsOf(order.customFields)[key])) {
         throw new BusinessRuleError('Order issuer and tax scope are fixed.');
@@ -2835,7 +2869,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         } as Prisma.InputJsonValue;
       }
       if (wantsAmountEdit) {
-        if (data.lineItems !== undefined) update.lineItems = data.lineItems as Prisma.InputJsonValue;
+        if (data.lineItems !== undefined) update.lineItems = orderLines(data.lineItems);
         if (data.subtotal !== undefined) update.subtotal = new Prisma.Decimal(data.subtotal);
         if (data.taxAmount !== undefined) update.taxAmount = new Prisma.Decimal(data.taxAmount);
         if (data.discountAmount !== undefined) update.discountAmount = new Prisma.Decimal(data.discountAmount);
@@ -2877,7 +2911,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           accountId: updated.accountId,
           previousStatus: current,
           status: updated.status,
-          total: Number(updated.total.toFixed(2)),
+          total: Number(updated.total.toFixed(precision(updated.currency))),
           currency: updated.currency,
         },
       });
@@ -2889,11 +2923,39 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
      * fulfilled/closed; a fulfilled order is a posted commercial record and can
      * no longer be cancelled. Captures the reason and stamps `cancelledAt`.
      */
-    async cancelOrder(ctx: EngineContext, id: string, reason: string) {
+    async cancelOrder(ctx: EngineContext, id: string, reason: string, remainderOnly = false) {
       const tenantId = actor(ctx).tenantId;
       const order = await prisma.salesOrder.findFirst({ where: { id, tenantId } });
       if (!order) throw new NotFoundError('SalesOrder', id);
       const current = order.status as SalesOrderStatus;
+      if (remainderOnly) {
+        if (!hasText(reason)) throw new BusinessRuleError('A reason is required to cancel the remainder.');
+        if ((await resolveRecurringLines(prisma, tenantId, order.lineItems)).length) {
+          throw new BusinessRuleError('Amend the recurring contract before cancelling deliveries.');
+        }
+        return prisma.$transaction(async tx => {
+          await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${id} FOR UPDATE`;
+          const locked = await tx.salesOrder.findFirstOrThrow({ where: { tenantId, id } });
+          const prior = customFieldsOf(locked.customFields);
+          if (locked.status === 'FULFILLED' && prior.remainderCancellation) return locked;
+          const { lines, totals, changes, fulfillmentIds } = await deliveredOrder(tx, locked);
+          const audit = { reason, actorId: actor(ctx).userId, at: ctx.now.toISOString(), changes, fulfillmentIds,
+            originalLines: locked.lineItems, originalSubtotal: locked.subtotal.toString(), originalTotal: locked.total.toString(),
+            originalDiscount: locked.discountAmount.toString(), originalTax: locked.taxAmount.toString() };
+          const posted = await tx.salesOrder.update({
+            where: { id, tenantId, status: 'FULFILLING', updatedAt: locked.updatedAt },
+            data: { ...totals, status: 'FULFILLED', fulfilledAt: ctx.now, lineItems: lines,
+              customFields: { ...prior, remainderCancellation: audit } as Prisma.InputJsonValue },
+          });
+          await emitCommercialEvent(ctx, {
+            type: 'order.updated', aggregateType: 'order', aggregateId: id,
+            payload: { orderId: id, orderNumber: locked.orderNumber, accountId: locked.accountId, quoteId: locked.quoteId,
+              previousStatus: locked.status, status: posted.status, reason, changes, fulfillmentIds,
+              action: 'CANCEL_REMAINDER', total: Number(posted.total), currency: posted.currency },
+          }, tx);
+          return posted;
+        });
+      }
       if (current === 'CANCELLED') return order;
       if (current === 'FULFILLED' || current === 'CLOSED') {
         throw new BusinessRuleError(`A ${current} order cannot be cancelled`);
@@ -2978,6 +3040,12 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           throw new BusinessRuleError('Quote revision changed before conversion');
         }
         checkDocumentCurrency(quote.currency);
+        if (precision(quote.currency) !== 2) {
+          checkOrderAmounts(quote);
+          if ((await resolveRecurringLines(prisma, tenantId, quote.lineItems)).length) {
+            throw new BusinessRuleError('Recurring billing is unavailable in this currency.');
+          }
+        }
         const pendingSignature = await prisma.quoteESignEnvelope.findFirst({
           where: { tenantId, quoteId: quote.id, status: { in: ['SENT', 'VIEWED'] } },
         });
@@ -3015,7 +3083,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
               discountAmount: quote.discountAmount,
               total: quote.total,
               orderedAt: ctx.now,
-              lineItems: quote.lineItems as Prisma.InputJsonValue,
+              lineItems: orderLines(quote.lineItems),
               customFields: {
                 sourceQuoteId: quote.id,
                 sourceQuoteNumber: quote.quoteNumber,
@@ -3049,7 +3117,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
               accountId: created.accountId,
               contactId: created.contactId,
               dealId: created.dealId,
-              total: Number(created.total.toFixed(2)),
+              total: Number(created.total.toFixed(precision(created.currency))),
               currency: created.currency,
               metadata: transitionMetadata({ ...meta, idempotencyKey: key.idempotencyKey }, transition.id),
             },
@@ -3135,6 +3203,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       const renderedHtml = template?.body
         ? replaceTemplateVariables(template.body, quotePayload)
         : renderDefaultQuoteHtml(quotePayload);
+      checkDocumentCurrency(quote.currency);
       const content = await buildQuoteDocumentContent(input.format, renderedHtml, quotePayload);
       const contentChecksum = checksum(content);
       const document = await prisma.quoteDocument.create({
@@ -3153,6 +3222,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           renderData: {
             quoteNumber: quote.quoteNumber,
             quoteVersion: quote.version,
+            amount: quote.total.toFixed(precision(quote.currency)), currency: quote.currency, contactId: quote.contactId,
             templateVersion: template?.version ?? null,
             renderedAs: input.format,
             checksum: contentChecksum,
@@ -3242,11 +3312,20 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       }) as Awaited<ReturnType<typeof prisma.quote.findFirst>>;
       if (!quote) throw new NotFoundError('Quote', quoteId);
 
+      const evidence = await deliveredPackage(prisma, tenantId, quote);
+      if (input.documentId && input.documentId !== evidence.documentId) {
+        throw new BusinessRuleError('Only the delivered quote document can be signed.');
+      }
+      if (input.provider !== 'INTERNAL') throw new BusinessRuleError('External signature provider is not enabled.');
+      const expiry = new Date(Math.min(quote.expiresAt?.getTime() ?? Infinity, quote.validUntil?.getTime() ?? Infinity,
+        ctx.now.getTime() + 14 * 86400000, input.expiresAt ? Date.parse(input.expiresAt) : Infinity));
+      if (!(expiry > ctx.now)) throw new BusinessRuleError('Signature expiry must be in the future.');
+      await verifyRecipient(tenantId, quote, input.recipientEmail);
       const envelope = await prisma.quoteESignEnvelope.create({
         data: {
           tenantId,
           quoteId: quote.id,
-          documentId: input.documentId ?? null,
+          documentId: evidence.documentId,
           provider: input.provider,
           providerEnvelopeId: `env-${quote.quoteNumber}-${ctx.now.getTime()}`,
           status: 'SENT',
@@ -3254,9 +3333,9 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           recipientEmail: input.recipientEmail,
           sentById: actor(ctx).userId,
           sentAt: ctx.now,
-          expiresAt: input.expiresAt ? new Date(input.expiresAt) : quote.expiresAt,
+          expiresAt: expiry,
           auditTrail: [
-            { action: 'SENT', actor: actor(ctx).userId, at: ctx.now.toISOString(), recipientEmail: input.recipientEmail },
+            { ...evidence, action: 'SENT', actor: actor(ctx).userId, at: ctx.now.toISOString(), recipientEmail: input.recipientEmail },
           ] as Prisma.InputJsonValue,
         },
       });
@@ -3280,12 +3359,19 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       });
     },
 
-    async updateQuoteSignature(ctx: EngineContext, envelopeId: string, input: UpdateSignatureInput, meta: CpqTransitionMeta = {}) {
+    async updateQuoteSignature(ctx: EngineContext, envelopeId: string, input: UpdateSignatureInput, meta: CpqTransitionMeta = {},
+      buyer?: { acceptedBy: string; email: string; accountId: string; contactId: string; version: number }) {
       const tenantId = actor(ctx).tenantId;
       const existing = await prisma.quoteESignEnvelope.findFirst({ where: { id: envelopeId, tenantId } });
       if (!existing) throw new NotFoundError('QuoteESignEnvelope', envelopeId);
       const auditTrail = Array.isArray(existing.auditTrail) ? existing.auditTrail : [];
       if (input.status === 'SIGNED') {
+        // Only the authenticated account portal can supply this server-side
+        // identity. A seller cannot complete their own envelope by PATCH.
+        if (!buyer || ctx.audit.source !== 'system' || !buyer.acceptedBy.startsWith('portal-user:') ||
+            buyer.email.toLowerCase() !== existing.recipientEmail.toLowerCase()) {
+          throw new BusinessRuleError('Buyer portal approval is required to record a signature.');
+        }
         return persistCpqTransition(ctx, {
           entity: 'quote',
           entityId: existing.quoteId,
@@ -3306,8 +3392,17 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             payload: { now: ctx.now, envelopeId },
           }) as Awaited<ReturnType<typeof prisma.quote.findFirst>>;
           if (!quote) throw new NotFoundError('Quote', existing.quoteId);
-          if (!['SENT', 'VIEWED'].includes(existing.status) || (existing.expiresAt && existing.expiresAt <= ctx.now)) {
+          if (existing.provider !== 'INTERNAL' || buyer.accountId !== quote.accountId || buyer.contactId !== quote.contactId ||
+              buyer.version !== quote.version || !['SENT', 'VIEWED'].includes(existing.status) ||
+              !existing.expiresAt || existing.expiresAt <= ctx.now) {
             throw new BusinessRuleError('Signature envelope is closed or expired');
+          }
+          await verifyRecipient(tenantId, quote, buyer.email);
+          const evidence = await deliveredPackage(prisma, tenantId, quote);
+          const sent = customFieldsOf(auditTrail.find(row => customFieldsOf(row).action === 'SENT'));
+          if (existing.documentId !== evidence.documentId || sent.recipientEmail !== existing.recipientEmail ||
+              Object.entries(evidence).some(([key, value]) => sent[key] !== value)) {
+            throw new BusinessRuleError('Signature evidence does not match this quote revision and buyer.');
           }
           // Only commit the signature if the same approved quote is still current.
           // The new revision is also the prerequisite for CONVERT_TO_ORDER.
@@ -3321,8 +3416,8 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             });
             await tx.quoteRevision.create({ data: {
               tenantId, quoteId: quote.id, version: quote.version + 1,
-              status: 'ACCEPTED', reason: 'quote.signed', createdById: actor(ctx).userId,
-              snapshot: quoteRevisionSnapshot(accepted as unknown as Record<string, unknown>, { envelopeId }),
+              status: 'ACCEPTED', reason: 'quote.signed', createdById: buyer.acceptedBy,
+              snapshot: quoteRevisionSnapshot(accepted as unknown as Record<string, unknown>, { envelopeId, signature: { ...evidence, recipientEmail: existing.recipientEmail } }),
             } });
             return tx.quoteESignEnvelope.update({
               where: { id: envelopeId, tenantId, quoteId: quote.id, status: existing.status },
@@ -3331,7 +3426,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
                 signedAt: ctx.now,
                 declinedReason: input.declinedReason ?? existing.declinedReason,
                 auditTrail: [
-                  { action: input.status, actor: actor(ctx).userId, at: ctx.now.toISOString(), reason: input.declinedReason ?? null },
+                  { ...evidence, recipientEmail: existing.recipientEmail, action: input.status, actor: buyer.acceptedBy, at: ctx.now.toISOString(), reason: input.declinedReason ?? null },
                   ...auditTrail,
                 ] as Prisma.InputJsonValue,
               },

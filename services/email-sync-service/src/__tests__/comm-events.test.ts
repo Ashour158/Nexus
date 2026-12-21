@@ -239,3 +239,19 @@ describe('email events on nexus.comms.emails', () => {
     expect(afterFailure.published).toEqual([]);
   });
 });
+
+it('correlates the direct cadence parent without a CRM contact and ignores automatic responses', async () => {
+  const ctx = await makeTestApp();
+  try {
+    const cadenceExecutionId = 'c000000000000000000000001';
+    const input = { from: prospect, to: MAILBOX, inReplyTo: 'comm-cadence-' + cadenceExecutionId + '@example.test' };
+    ctx.mail.push({ ...input, subject: 'Out of office' });
+    ctx.mail.push({ ...input, subject: 'Away', automatic: true });
+    ctx.mail.push({ ...input, subject: 'Re: quote' });
+    for (let i = 0; i < 2; i++) await ctx.app.inject({ method: 'POST', url: '/sync/' + MAILBOX_USER, headers: ctx.auth });
+    expect(ctx.producer.byType('email.replied')).toHaveLength(1);
+    expect(ctx.producer.byType('email.replied')[0].payload).toMatchObject({
+      cadenceExecutionId, isReply: true, sender: prospect, automatic: false, direction: 'INBOUND',
+    });
+  } finally { await ctx.close(); }
+});

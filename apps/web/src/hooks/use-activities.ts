@@ -14,6 +14,7 @@ import type {
   CreateActivityInput,
   UpdateActivityInput,
 } from '@nexus/validation';
+import { collectPages } from '@/lib/collect-pages';
 import { api, apiClients } from '@/lib/api-client';
 
 /**
@@ -29,7 +30,10 @@ export interface ActivityListFilters {
   leadId?: string;
   accountId?: string;
   type?: ActivityTypeLiteral;
-  status?: ActivityStatusLiteral;
+  status?: ActivityStatusLiteral | 'OPEN';
+  priority?: Activity['priority'];
+  q?: string;
+  calendar?: boolean;
   overdue?: boolean;
   dueBefore?: string;
   dueAfter?: string;
@@ -48,7 +52,7 @@ export const activityKeys = {
 
 type ActivityListResponse = PaginatedResult<Activity>;
 
-export function useActivities(filters: ActivityListFilters = {}, options: { enabled?: boolean } = {}) {
+export function useActivities(filters: ActivityListFilters = {}, options: { enabled?: boolean; allPages?: boolean } = {}) {
   const normalized: Record<string, unknown> = {
     page: filters.page ?? 1,
     limit: filters.limit ?? 25,
@@ -59,17 +63,23 @@ export function useActivities(filters: ActivityListFilters = {}, options: { enab
     accountId: filters.accountId,
     type: filters.type,
     status: filters.status,
+    priority: filters.priority,
+    q: filters.q,
+    calendar: filters.calendar,
     overdue: filters.overdue || undefined,
     dueBefore: filters.dueBefore,
     dueAfter: filters.dueAfter,
   };
   return useQuery<ActivityListResponse>({
-    queryKey: activityKeys.list(normalized),
+    queryKey: activityKeys.list({ ...normalized, allPages: options.allPages }),
     enabled: options.enabled,
-    queryFn: () =>
-      apiClients.activities.get<ActivityListResponse>('/activities', { params: normalized }),
+    queryFn: ({ signal }) => {
+      const read = (page: number) => apiClients.activities.get<ActivityListResponse>('/activities', {
+        params: { ...normalized, page },
+      });
+      return options.allPages ? collectPages(read, signal) : read(filters.page ?? 1);
+    },
     staleTime: 30_000,
-    placeholderData: (prev) => prev,
   });
 }
 

@@ -123,7 +123,7 @@ export async function registerPortalAccountRoutes(
         contactId: z.string().nullable().optional(),
         email: z.string().email(),
         name: z.string().nullable().optional(),
-        portalRole: z.enum(['customer', 'partner']).optional(),
+        portalRole: z.enum(['customer', 'partner', 'support']).optional(),
         password: z.string().min(8),
       })
       .parse(request.body);
@@ -141,7 +141,7 @@ export async function registerPortalAccountRoutes(
         contactId: z.string().nullable().optional(),
         email: z.string().email(),
         name: z.string().nullable().optional(),
-        portalRole: z.enum(['customer', 'partner']).default('customer'),
+        portalRole: z.enum(['customer', 'partner', 'support']).default('customer'),
       })
       .parse(request.body);
     return reply.code(201).send({ success: true, data: await account.inviteUser(user.tenantId, user.sub, body) });

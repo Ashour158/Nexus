@@ -86,7 +86,7 @@ function TicketRegister() {
         description="Track support cases, SLAs, and customer conversations"
         actions={<>
           <BulkWorkButton module="tickets" rows={rows} />
-            <ExportButton module="tickets" filters={{ status, priority, assigneeId, search }} />
+            <ExportButton module="tickets" visible={rows} filters={{ status, priority, assigneeId, search }} />
           <SavedViewsControl
             entityType="ticket"
             currentFilters={{ status, priority, assigneeId, search }}

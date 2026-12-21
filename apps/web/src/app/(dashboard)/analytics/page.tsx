@@ -57,6 +57,7 @@ interface EventRow {
 }
 
 interface PerformanceReport {
+  source?: string; asOf?: string;
   wonAmount: number | null;
   pipelineValue: number | null;
   weightedPipeline: number | null;
@@ -102,15 +103,17 @@ export default function AnalyticsPage(): ReactElement {
   const [page, setPage] = useState(1);
   const [notice, setNotice] = useState('');
   const { data, isLoading, error, refetch, isFetching } = useQuery<PerformanceReport>({
-    queryKey: ['analytics', 'stitch-performance', useAuthStore((state) => state.tenantId)],
-    queryFn: async () => {
+    queryKey: ['analytics', 'stitch-performance', useAuthStore((state) => state.tenantId), useAuthStore(state => state.userId), useAuthStore(state => state.permissions)],
+    queryFn: async ({signal}) => {
       const { accessToken, tenantId } = useAuthStore.getState();
-      const res = await fetch('/api/reports/performance', { headers: {
+      const res = await fetch('/api/reports/performance', {signal, cache:'no-store', headers: {
         ...(accessToken ? { Authorization: 'Bearer ' + accessToken } : {}),
         ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
       } });
       if (!res.ok) throw new Error('Analytics data is not available');
-      return res.json();
+      const body = await res.json();
+      if (!Array.isArray(body?.performance)) throw Error('Incomplete performance report');
+      return body;
     },
     retry: false,
   });
@@ -137,6 +140,12 @@ export default function AnalyticsPage(): ReactElement {
   const price = (key: 'won' | 'open' | 'weighted') => totals.map(group => formatCurrency(group[key], group.currency)).join(' · ') || '—';
   const won = rows.filter(r => r.status === 'CLOSED WON').length;
   const decided = rows.filter(r => r.status === 'CLOSED WON' || r.status === 'CLOSED LOST').length;
+  const included = totals.reduce((sum,group) => sum+group.count,0);
+  const weightUnknown = rows.some(row => row.status === 'IN PROGRESS' && row.probability == null);
+  const basis = [data?.source ?? 'Sales', dateRange === 'all' ? 'All dates' : dateRange + ' days',
+    data?.asOf ? new Date(data.asOf).toLocaleString() : 'Time unavailable'].join(' · ');
+  const amounts = basis + ' · ' + included + '/' + rows.length + ' rows · Native amounts, 0 FX exclusions' +
+    (included !== rows.length ? ' · Missing amount or currency' : !rows.length ? ' · No rows' : '');
   const pages = Math.max(1, Math.ceil(rows.length / 10));
   const current = Math.min(page, pages);
   const previous = () => setPage(current - 1);
@@ -205,10 +214,10 @@ export default function AnalyticsPage(): ReactElement {
           // deleting information. This is exactly the "leave it bespoke rather
           // than force a bad fit" case.
           <CRMMetricGrid>
-            <SparkMetric label="Won Revenue" value={price('won')} tone="blue" sparkline={data.kpis?.revenueSparkline ?? []} />
-            <SparkMetric label="Win Rate" value={`${(decided ? 100 * won / decided : 0).toFixed(1)}%`} tone="emerald" sparkline={data.kpis?.conversionSparkline ?? []} />
-            <SparkMetric label="Open Pipeline" value={price('open')} tone="amber" sparkline={data.kpis?.activeDealsSparkline ?? []} />
-            <SparkMetric label="Weighted Pipeline" value={price('weighted')} tone="indigo" sparkline={data.kpis?.avgDealSizeSparkline ?? []} />
+            <SparkMetric basis={amounts} label="Won Revenue" value={price('won')} tone="blue" sparkline={data.kpis?.revenueSparkline ?? []} />
+            <SparkMetric basis={basis + ' · ' + decided + '/' + rows.length + ' decided · 0 FX exclusions'} label="Win Rate" value={decided ? (100*won/decided).toFixed(1)+'%' : 'No decisions'} tone="emerald" sparkline={data.kpis?.conversionSparkline ?? []} />
+            <SparkMetric basis={amounts} label="Open Pipeline" value={price('open')} tone="amber" sparkline={data.kpis?.activeDealsSparkline ?? []} />
+            <SparkMetric basis={amounts + (weightUnknown ? ' · Missing probability' : '')} label="Weighted Pipeline" value={weightUnknown ? 'Unavailable' : price('weighted')} tone="indigo" sparkline={data.kpis?.avgDealSizeSparkline ?? []} />
           </CRMMetricGrid>
         }
       />
@@ -420,11 +429,13 @@ function SelectControl({
 }
 
 function SparkMetric({
+  basis,
   label,
   value,
   tone,
   sparkline,
 }: {
+  basis: string;
   label: string;
   value: string;
   tone: 'blue' | 'emerald' | 'amber' | 'indigo';
@@ -443,10 +454,11 @@ function SparkMetric({
     .join(', ');
 
   return (
-    <div className="flex h-32 flex-col justify-between rounded-xl border border-outline-variant bg-surface p-6 shadow-sm">
+    <div className="flex min-h-32 flex-col justify-between rounded-xl border border-outline-variant bg-surface p-6 shadow-sm">
       <div>
         <p className="text-xs font-bold uppercase tracking-wider text-on-surface-variant">{label}</p>
         <h3 className="mt-1 text-2xl font-bold text-on-surface">{value}</h3>
+        <p className="mt-2 text-xs text-on-surface-variant">{basis}</p>
       </div>
       <div className={cn('relative h-8 w-full overflow-hidden rounded', colors.split(' ')[0])}>
         <div

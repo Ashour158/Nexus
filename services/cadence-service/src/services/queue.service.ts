@@ -1,3 +1,4 @@
+import { queuedEmailResult } from './signals.js';
 import { runInTenantScope } from '@nexus/service-utils';
 import { InternalServiceError, callInternalService } from '@nexus/service-utils';
 import { createHash } from 'node:crypto';
@@ -42,6 +43,7 @@ export function createQueueService(
     phone: string | null;
     doNotEmail: boolean;
     doNotCall: boolean;
+    doNotSms?: boolean;
   }
 
   /**
@@ -77,12 +79,15 @@ export function createQueueService(
     }
   }
 
+  type Delivery = { executionId: string; entityType: 'CONTACT' | 'LEAD'; entityId: string };
+
   /** Queue one email through comm-service's outbox (service-token path). */
   async function queueEmail(
     tenantId: string,
     to: string,
     subject: string,
-    htmlBody: string
+    htmlBody: string,
+    cadence: Delivery
   ): Promise<void> {
     await callInternalService({
       service: 'comm-service',
@@ -90,19 +95,19 @@ export function createQueueService(
       path: '/api/v1/internal/outbox/email-broadcast',
       method: 'POST',
       tenantId,
-      body: { tenantId, recipients: [to], subject, htmlBody },
+      body: { tenantId, recipients: [to], subject, htmlBody, cadence },
     });
   }
 
   /** Queue one SMS through comm-service's outbox (service-token path). */
-  async function queueSms(tenantId: string, to: string, body: string): Promise<void> {
+  async function queueSms(tenantId: string, to: string, body: string, cadence: Delivery): Promise<void> {
     await callInternalService({
       service: 'comm-service',
       baseUrl: commBaseUrl(),
       path: '/api/v1/internal/outbox/sms-broadcast',
       method: 'POST',
       tenantId,
-      body: { tenantId, recipients: [to], body },
+      body: { tenantId, recipients: [to], body, cadence },
     });
   }
 
@@ -137,11 +142,13 @@ export function createQueueService(
     for (const { executionId, tenantId } of due) {
       await runInTenantScope({ tenantId }, async () => {
       const execution = await prisma.stepExecution.findFirst({
-        where: { id: executionId },
+        where: { id: executionId, status: 'PENDING', enrollment: { tenantId } },
         include: { enrollment: { include: { cadence: true } } },
       });
       if (!execution) return;
       const enrollment = execution.enrollment;
+      if (enrollment.status === 'PAUSED' || !enrollment.cadence.isActive) return;
+      const delivery = { executionId, entityType: enrollment.objectType, entityId: enrollment.objectId };
       if (enrollment.status !== 'ACTIVE') {
         await prisma.stepExecution.update({
           where: { id: execution.id },
@@ -185,8 +192,9 @@ export function createQueueService(
               enrollment.tenantId,
               email,
               payload.subject ?? 'Cadence email',
-              payload.body ?? ''
+              payload.body ?? '', delivery
             );
+            result = queuedEmailResult(email);
           }
 
           await prisma.stepExecution.update({
@@ -213,7 +221,7 @@ export function createQueueService(
           if (!recipient) {
             status = 'SKIPPED';
             result = `${enrollment.objectType.toLowerCase()} record not found`;
-          } else if (recipient.doNotCall) {
+          } else if (recipient.doNotCall || recipient.doNotSms) {
             status = 'SKIPPED';
             result = 'contact opted out of SMS';
           } else if (!phone) {
@@ -223,7 +231,7 @@ export function createQueueService(
             // Queue through comm-service's SMS outbox, exactly like the EMAIL
             // step. Delivery is env-gated on Twilio in comm-service; a queue
             // failure throws so the step does not advance as if it were sent.
-            await queueSms(enrollment.tenantId, phone, step.body ?? '');
+            await queueSms(enrollment.tenantId, phone, step.body ?? '', delivery);
           }
         }
       } catch (err) {
@@ -269,36 +277,30 @@ export function createQueueService(
         return;
       }
 
-      await prisma.stepExecution.update({
-        where: { id: execution.id },
-        data: { status, executedAt: new Date(), result },
-      });
-
-      const next = await prisma.cadenceStep.findFirst({
-        where: { cadenceId: enrollment.cadenceId, position: execution.stepPosition + 1 },
-      });
-      if (!next) {
-        await prisma.cadenceEnrollment.update({
-          where: { id: enrollment.id },
-          data: { status: 'COMPLETED' },
+      const advanced = await prisma.$transaction(async tx => {
+        const next = await tx.cadenceStep.findFirst({
+          where: { cadenceId: enrollment.cadenceId, position: { gt: execution.stepPosition } },
+          orderBy: { position: 'asc' },
         });
-      } else {
-        await prisma.stepExecution.create({
+        const active = await tx.cadenceEnrollment.updateMany({
+          where: { id: enrollment.id, tenantId, status: 'ACTIVE', currentStep: execution.stepPosition, enrolledAt: enrollment.enrolledAt },
+          data: next ? { currentStep: next.position } : { status: 'COMPLETED' },
+        });
+        if (!active.count) return false;
+        await tx.stepExecution.update({
+          where: { id: execution.id, status: 'PENDING' },
+          data: { status, executedAt: new Date(), result },
+        });
+        if (next) await tx.stepExecution.create({
           data: {
-            enrollmentId: enrollment.id,
-            stepPosition: next.position,
-            stepType: next.type,
-            scheduledAt: new Date(
-              Date.now() + (next.delayDays ?? 0) * 24 * 60 * 60 * 1000 + (next.delayHours ?? 0) * 60 * 60 * 1000
-            ),
+            enrollmentId: enrollment.id, stepPosition: next.position, stepType: next.type,
+            scheduledAt: new Date(Date.now() + next.delayDays * 86400000 + next.delayHours * 3600000),
             status: 'PENDING',
           },
         });
-        await prisma.cadenceEnrollment.update({
-          where: { id: enrollment.id },
-          data: { currentStep: next.position },
-        });
-      }
+        return true;
+      });
+      if (!advanced) return;
       await producer.publish(TOPICS.WORKFLOWS, {
         type: 'cadence.step.processed',
         tenantId: enrollment.tenantId,

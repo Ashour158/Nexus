@@ -5,6 +5,7 @@ import { CreateWebhookSubscriptionSchema } from '@nexus/validation';
 import { apiPrincipal, requireApiToken } from '../api-tokens/plugin.js';
 import { publicWrite } from '../lib/public-write.js';
 import { objectParams, objectServices, pageCursor, pageQuery, publicObjectRequest, readScope, type ObjectName } from '../services/public-objects.js';
+import { publishedPolicy } from '../api-versioning.js';
 import type { PublicApiDeps } from './public-api.routes.js';
 
 const send = z.object({ approvalRequestId: z.string().min(1).max(200) }).strict();
@@ -26,6 +27,29 @@ export async function registerPublicV1(
   const base = '/api/v1/ext/v1';
   const guard = (...scopes: string[]) => ({ preHandler: requireApiToken(scopes, deps.auth) });
   const call = deps.objects ?? publicObjectRequest;
+  app.get(base + '/capabilities', guard(), async req => {
+    const principal = apiPrincipal(req);
+    const operations = [];
+    for (const resource of Object.keys(objectServices) as ObjectName[]) {
+      const path = resource === 'custom-objects' ? resource + '/:apiName' : resource;
+      operations.push(
+        { method:'GET', path, scope:readScope(resource) },
+        { method:'GET', path:path + '/:id', scope:readScope(resource) },
+      );
+    }
+    for (const resource of ['quotes','invoices']) {
+      const scope = 'revenue:' + resource + ':write';
+      operations.push({ method:'POST', path:resource, scope },
+        { method:'POST', path:resource + '/:id/' + (resource === 'quotes' ? 'send' : 'capture'), scope });
+    }
+    operations.push({ method:'GET', path:'webhooks', scope:'webhooks:read' },
+      { method:'POST', path:'webhooks', scope:'webhooks:write' },
+      { method:'POST', path:'webhooks/:id/deliveries/:deliveryId/replay', scope:'webhooks:write' });
+    return { success:true, data:{
+      version:'v1', base, versions:publishedPolicy(), pageLimit:200,
+      operations:operations.map(op => ({ ...op, enabled:principal.scopes.includes(op.scope), idempotencyKey:op.method === 'POST' })),
+    } };
+  });
   app.get(base + '/whoami', guard(), async req => ({ success: true, data: apiPrincipal(req) }));
 
   for (const resource of [...Object.keys(objectServices) as ObjectName[], 'webhooks' as const]) {
@@ -76,6 +100,14 @@ export async function registerPublicV1(
     }
   }
 
+  app.post(base + '/webhooks/:id/deliveries/:deliveryId/replay', guard('webhooks:write'), async (req, reply) => {
+    const { id, deliveryId } = parse(z.object({id:z.string().min(1).max(200),deliveryId:z.string().min(1).max(200)}),req.params);
+    const data = await publicWrite(req,deps.redis,'webhooks/' + id + '/deliveries/' + deliveryId + '/replay',{},async () => {
+      if (!await deps.webhooks.replayDelivery(deliveryId,id)) throw new ValidationError('Only failed deliveries can be replayed.');
+      return { replayed:true };
+    });
+    return reply.code(202).send({success:true,data});
+  });
   app.post(base + '/webhooks', guard('webhooks:write'), async (req, reply) => {
     const input = parse(CreateWebhookSubscriptionSchema.strict(), req.body);
     const data = await publicWrite(req, deps.redis, 'webhooks', input, async () => deps.webhooks.createSubscription(input));

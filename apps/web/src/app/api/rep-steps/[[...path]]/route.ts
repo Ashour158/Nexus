@@ -8,7 +8,7 @@ async function proxy(req: NextRequest, { params }: Context) {
   const auth = req.headers.get('authorization');
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   if (!/^(templates|enroll|[a-z0-9]+\/disposition)?$/.test(path)) return new NextResponse(null, { status: 404 });
-  const response = await fetch(base + '/api/v1/rep-steps' + (path ? '/' + path : ''), {
+  const response = await fetch(base + '/api/v1/rep-steps' + (path ? '/' + path : '') + req.nextUrl.search, {
     method: req.method, headers: { authorization: auth, 'Content-Type': 'application/json' },
     body: req.method === 'POST' ? await req.text() : undefined, cache: 'no-store',
   });

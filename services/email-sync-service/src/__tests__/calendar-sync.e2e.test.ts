@@ -20,6 +20,24 @@ async function calendarCtx() {
  * including on the contact and the deal it belongs to.
  */
 describe('calendar two-way sync', () => {
+  it('preserves a cancelled occurrence and ignores its delayed earlier revision', async () => {
+    const ctx = await calendarCtx();
+    try {
+      const sync = () => ctx.app.inject({ method: 'POST', url: `/calendar/sync/${MAILBOX_USER}`, headers: ctx.auth });
+      const data = { iCalUid: 'recurring-series', subject: 'Demo', startsAt: new Date(), endsAt: new Date(Date.now() + 60000) };
+      const occurrence = ctx.calendar.push(data);
+      ctx.calendar.push({ ...data, startsAt: new Date(Date.now() + 86400000), endsAt: new Date(Date.now() + 86500000) });
+      expect((await sync()).statusCode).toBe(200);
+      ctx.calendar.push({ ...occurrence, subject: '', status: 'CANCELLED', updatedAt: new Date(Date.now() + 30000) });
+      expect((await sync()).statusCode).toBe(200);
+      ctx.calendar.push(occurrence);
+      expect((await sync()).statusCode).toBe(200);
+      const stored = await ctx.prisma.calendarEvent.findMany({ where: { tenantId: TENANT } });
+      expect(stored.map((e: any) => e.status).sort()).toEqual(['CANCELLED','CONFIRMED']);
+      expect(stored.every((e: any) => e.subject === 'Demo')).toBe(true);
+    } finally { await ctx.close(); }
+  });
+
   it('pulls provider events and attaches them to the contact and the deal', async () => {
     const ctx = await calendarCtx();
     const renewal = ctx.calendar.push({

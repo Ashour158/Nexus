@@ -1,3 +1,4 @@
+import type { Actor } from '../lib/report-audience.js';
 import { readSalesPerformance } from '../lib/sales-performance.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -39,7 +40,7 @@ export async function registerReportsRoutes(
   });
 
   app.post('/api/v1/report-definitions', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
-    const user = (request as unknown as { user: { tenantId: string; sub: string } }).user;
+    const user = (request as unknown as { user: Actor & { tenantId: string } }).user;
     const body = ReportBody.parse(request.body);
     return reply.code(201).send({ success: true, data: await reports.saveReport(user.tenantId, user.sub, body) });
   });
@@ -53,7 +54,7 @@ export async function registerReportsRoutes(
   });
 
   app.delete('/api/v1/report-definitions/:id', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
-    const user = (request as unknown as { user: { tenantId: string; sub: string } }).user;
+    const user = (request as unknown as { user: Actor & { tenantId: string } }).user;
     const { id } = Id.parse(request.params);
     const existing = await reports.getReport(user.tenantId, id);
     const data = await reports.deleteReport(user.tenantId, id);
@@ -64,10 +65,10 @@ export async function registerReportsRoutes(
   });
 
   app.post('/api/v1/report-definitions/:id/run', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
-    const user = (request as unknown as { user: { tenantId: string; sub: string } }).user;
+    const user = (request as unknown as { user: Actor & { tenantId: string } }).user;
     const { id } = Id.parse(request.params);
     const params = z.record(z.string(), z.unknown()).default({}).parse(request.body ?? {});
-    const data = await reports.runReport(user.tenantId, id, params);
+    const data = await reports.runReport(user.tenantId, id, params, user);
     if (!data) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Report not found', requestId: request.id } });
     const report = await reports.getReport(user.tenantId, id);
     audit
@@ -76,11 +77,11 @@ export async function registerReportsRoutes(
     return reply.send({ success: true, data });
   });
 
-  app.post('/api/v1/report-definitions/:id/export', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
-    const user = (request as unknown as { user: { tenantId: string; sub: string } }).user;
+  app.post('/api/v1/report-definitions/:id/export', { preHandler: [requirePermission(PERMISSIONS.SETTINGS.READ), requirePermission(PERMISSIONS.ANALYTICS.EXPORT)] }, async (request, reply) => {
+    const user = (request as unknown as { user: Actor & { tenantId: string } }).user;
     const { id } = Id.parse(request.params);
     const params = z.record(z.string(), z.unknown()).default({}).parse(request.body ?? {});
-    const data = await reports.exportXlsx(user.tenantId, id, params);
+    const data = await reports.exportXlsx(user.tenantId, id, params, user);
     if (!data) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Report not found', requestId: request.id } });
     const report = await reports.getReport(user.tenantId, id);
     audit
@@ -96,7 +97,7 @@ export async function registerReportsRoutes(
   });
 
   app.post('/api/v1/report-definitions/:id/schedules', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
-    const user = (request as unknown as { user: { tenantId: string; sub: string } }).user;
+    const user = (request as unknown as { user: Actor & { tenantId: string } }).user;
     const { id } = Id.parse(request.params);
     const body = ScheduleBody.parse(request.body);
     const schedule = await reports.createSchedule(user.tenantId, id, body);
@@ -131,9 +132,20 @@ export async function registerReportsRoutes(
     }
   });
 
-  app.get('/api/v1/reports/manager', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
+  app.get('/api/v1/reports/manager', {
+    preHandler: [requirePermission(PERMISSIONS.REPORTS.READ + ':team'), requirePermission(PERMISSIONS.DEALS.READ + ':team')],
+  }, async (request, reply) => {
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
-    const data = await reports.getManagerReport(tenantId);
-    return reply.send({ success: true, data });
+    const auth = request.headers.authorization;
+    if (!auth) return reply.code(401).send({ success: false });
+    const query = z.object({ period: z.string().regex(/^20\d{2}(?:-(?:Q[1-4]|0[1-9]|1[0-2]))?$/).optional() }).strict().safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ success: false, error: 'Invalid period' });
+    try {
+      const data = await reports.getManagerReport(tenantId, auth, query.data.period);
+      return reply.header('Cache-Control', 'private, no-store').send({ success: true, data });
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      return reply.code(status === 401 || status === 403 ? status : 503).send({ success: false, error: 'Team report unavailable' });
+    }
   });
 }

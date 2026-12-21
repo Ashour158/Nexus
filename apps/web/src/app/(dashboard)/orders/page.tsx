@@ -50,7 +50,7 @@ export default function OrdersPage(): JSX.Element {
         icon={PackageCheck}
         title="Orders"
         description={`${total} total sales orders`}
-        actions={<ExportButton module="orders" filters={{ status: statusFilter }} />}
+        actions={<ExportButton module="orders" visible={orders} filters={{ status: statusFilter }} />}
       />
 
       {/* Filters */}

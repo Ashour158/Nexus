@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { EngineContext } from '@nexus/domain-core';
 import { callInternalService, NexusError, NotFoundError, ValidationError } from '@nexus/service-utils';
 import { RecordPaymentSchema } from '@nexus/validation';
+import { checkBillingCurrency } from '../lib/settlement-engine.js';
 import { evaluateOutbound } from '../lib/outbound-approval.js';
 import type { FinancePrisma } from '../prisma.js';
 import type { createInvoicesService } from '../services/invoices.service.js';
@@ -72,6 +73,7 @@ export async function publicCapture(
   const input = capture.safeParse(body);
   if (!input.success) throw new ValidationError('Invalid payment confirmation');
   const { approvalRequestId, amount, reference, currency, method } = input.data;
+  checkBillingCurrency(currency);
   const value = new Decimal(amount);
   if (!value.gt(0)) throw new ValidationError('Payment must be positive');
   const invoice = await prisma.invoice.findFirst({ where: { tenantId, id } });

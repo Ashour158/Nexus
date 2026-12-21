@@ -35,6 +35,7 @@ export function EnrollmentForm({ selection, onClose }: { selection?: Selection; 
   const [cadenceId, setCadenceId] = useState('');
   const [emails, setEmails] = useState('');
   const [startStep, setStartStep] = useState(1);
+  const [restarts, setRestarts] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const [remaining, setRemaining] = useState<string[]>();
@@ -49,6 +50,8 @@ export function EnrollmentForm({ selection, onClose }: { selection?: Selection; 
     setSaving(true);
     setMessage('');
     const failed = [];
+    const restart: Record<string, string> = {};
+    let already = 0, blocked = 0, enrolled = 0;
     for (const item of items) {
       try {
         let objectId = item;
@@ -61,18 +64,28 @@ export function EnrollmentForm({ selection, onClose }: { selection?: Selection; 
           if (matches.length !== 1) { failed.push(item); continue; }
           objectId = matches[0]!.id;
         }
-        await apiClients.cadence.post('/rep-steps/enroll', { cadenceId: id, objectType, objectId, startStep });
+        const result = await apiClients.cadence.post<{ outcome: string; restartFrom?: string }>('/rep-steps/enroll',
+          { cadenceId: id, objectType, objectId, startStep, ...(restarts[objectId] && { restartFrom: restarts[objectId] }) });
+        if (result.outcome === 'already') already++;
+        else if (result.outcome === 'blocked') blocked++;
+        else if (result.outcome === 'restart' && result.restartFrom) { restart[objectId] = result.restartFrom; failed.push(item); }
+        else if (result.outcome === 'enrolled' || result.outcome === 'restarted') enrolled++;
+        else failed.push(item);
       } catch { failed.push(item); }
     }
     setSaving(false);
     void qc.invalidateQueries({ queryKey: ['cadences'] });
-    if (failed.length) {
-      setMessage((items.length - failed.length) + ' of ' + items.length + ' enrolled. Check unconfirmed records, duplicate enrollments and email matches before retrying.');
-      if (selection) setRemaining(failed);
+    setRestarts(restart);
+    const restartCount = Object.keys(restart).length;
+    const summary = enrolled + ' of ' + items.length + ' enrolled. ' + already + ' already enrolled, ' + blocked + ' blocked, '
+      + restartCount + ' awaiting restart, ' + (failed.length - restartCount) + ' failed.';
+    if (failed.length || blocked) {
+      setMessage(summary + (restartCount ? ' Confirm to restart ended enrollments.' : ' Check the selection before retrying.'));
+      if (selection) setRemaining(failed.length ? failed : undefined);
       else setEmails(failed.join('\n'));
       return;
     }
-    notify.success(items.length + ' enrolled in ' + chosen.name);
+    notify.success(summary);
     setEmails('');
     onClose?.();
     selection?.onDone?.();
@@ -85,24 +98,24 @@ export function EnrollmentForm({ selection, onClose }: { selection?: Selection; 
         !options.length ? <p>No active cadences with outreach steps available.</p> :
         <label className="block">Select cadence
           <select required className="mt-1 w-full rounded-lg border bg-surface p-2" value={chosen?.id ?? ''}
-            onChange={e => { setCadenceId(e.target.value); setStartStep(1); }}>
+            onChange={e => { setCadenceId(e.target.value); setStartStep(1); setRestarts({}); setRemaining(undefined); setMessage(''); }}>
             <option value="">Choose a cadence</option>
             {options.map(t => <option key={t.id} value={t.id}>{t.name} · {t.objectType.toLowerCase()}s</option>)}
           </select>
         </label>}
       {!selection && <label className="block">Email addresses
-        <textarea required rows={4} value={emails} onChange={e => setEmails(e.target.value)}
+        <textarea required rows={4} value={emails} onChange={e => { setEmails(e.target.value); setRestarts({}); }}
           placeholder="Separate addresses with commas or new lines" className="mt-1 w-full rounded-lg border bg-surface p-2" />
       </label>}
       {chosen && <label className="block">Start at step
-        <select className="mt-1 w-full rounded-lg border bg-surface p-2" value={startStep} onChange={e => setStartStep(Number(e.target.value))}>
+        <select className="mt-1 w-full rounded-lg border bg-surface p-2" value={startStep} onChange={e => { setStartStep(Number(e.target.value)); setRestarts({}); }}>
           {chosen.steps.map((step, i) => <option key={i} value={i + 1}
             disabled={!chosen.steps.slice(i).some(s => s.type !== 'WAIT')}>Step {i + 1} · {step.type.replaceAll('_', ' ')}</option>)}
         </select>
       </label>}
       <p className="text-on-surface-variant">You’ll handle these steps in your Due Steps Queue. Emails require your review and send.</p>
       {message && <p role="alert" className="text-error">{message}</p>}
-      <Button type="submit" disabled={!chosen || saving}>{saving ? 'Enrolling…' : selection ? 'Enroll ' + (remaining ?? selection.ids).length + ' selected' : 'Confirm enrollment'}</Button>
+      <Button type="submit" disabled={!chosen || saving}>{saving ? 'Enrolling…' : Object.keys(restarts).length ? 'Confirm restart and retry' : selection ? 'Enroll ' + (remaining ?? selection.ids).length + ' selected' : 'Confirm enrollment'}</Button>
     </fieldset>
   </form>;
   return onClose ? <Modal open onClose={close} title="Enroll in Cadence">{form}</Modal> : form;

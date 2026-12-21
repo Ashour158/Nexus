@@ -15,7 +15,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
-async function harness(scopes: string[] = [...PUBLIC_SCOPES]) {
+async function harness(scopes: string[] = [...PUBLIC_SCOPES], budget = 1000) {
   const app = Fastify();
   const store = createInMemoryApiTokenStore();
   const token = async (tenantId: string) => {
@@ -36,13 +36,34 @@ async function harness(scopes: string[] = [...PUBLIC_SCOPES]) {
     },
     eval: vi.fn(),
   };
-  const webhooks = { createSubscription: vi.fn(async () => ({ signingSecret: 'private-secret' })) };
-  await registerPublicApiRoutes(app, { auth: { store }, finance: {} as never, objects,
+  const webhooks = { replayDelivery: vi.fn(async () => true), createSubscription: vi.fn(async () => ({ signingSecret: 'private-secret' })) };
+  await registerPublicApiRoutes(app, { auth: { store, limiter: async () => ({ limit:budget, remaining:Math.max(0,budget-1), resetSeconds:60, allowed:budget-- > 0 }) }, finance: {} as never, objects,
     webhooks: webhooks as never, redis: redis as never });
   return { app, token, headers, objects, webhooks, cache };
 }
 
 describe('public v1 HTTP contract', () => {
+  it('publishes scoped capability discovery and returns 429 with a retry delay at quota', async () => {
+    const {app,headers} = await harness(['crm:contacts:read'],1);
+    const catalog = (await app.inject({url:base+'capabilities',headers})).json().data;
+    expect(catalog.version).toBe('v1');
+    expect(catalog.operations).toContainEqual({method:'GET',path:'contacts',scope:'crm:contacts:read',enabled:true,idempotencyKey:false});
+    expect(catalog.operations.some((op: {method:string; enabled:boolean}) => op.method==='POST' && op.enabled)).toBe(false);
+    const exhausted = await app.inject({url:base+'contacts',headers});
+    expect(exhausted.statusCode).toBe(429);
+    expect(exhausted.headers['retry-after']).toBe('60');
+    await app.close();
+  });
+  it('replays only the specified subscription delivery once per key', async () => {
+    const {app,headers,webhooks} = await harness(['webhooks:write']);
+    const request = () => app.inject({url:base+'webhooks/sub/deliveries/row/replay',method:'POST',
+      headers:{...headers,'idempotency-key':'retry-one-0001'},payload:{}});
+    expect((await request()).statusCode).toBe(202);
+    expect((await request()).statusCode).toBe(202);
+    expect(webhooks.replayDelivery).toHaveBeenCalledWith('row','sub');
+    expect(webhooks.replayDelivery).toHaveBeenCalledTimes(1);
+    await app.close();
+  });
   it.each(resources)('lists %s, follows a signed keyset cursor, and reads one record', async resource => {
     const { app, token, headers, objects } = await harness();
     const first = await app.inject({ url: base + resource + '?limit=1', headers: { ...headers, 'x-tenant-id': 'spoof' } });

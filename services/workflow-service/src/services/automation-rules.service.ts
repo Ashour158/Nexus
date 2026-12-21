@@ -837,7 +837,8 @@ export function createAutomationRulesService(
             ? true
             : evaluateCondition(c, samplePayload),
       }));
-      const matched = conditionResults.every((c) => c.matched);
+      const matched = conditionResults.every((c) => c.matched)
+        && (rule.triggerType !== 'field_update' || matchesFieldUpdate(rule.triggerConfig, samplePayload));
 
       const actions = Array.isArray(rule.actions) ? (rule.actions as unknown as AutomationAction[]) : [];
       // Build a simulate context: producer intentionally omitted — no publish path.
@@ -939,6 +940,7 @@ export function createAutomationRulesService(
           isActive: true,
         },
         include: { dateTriggers: { where: { isActive: true } } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
       if (rules.length === 0) return; // no rule matched — fine, drop
 

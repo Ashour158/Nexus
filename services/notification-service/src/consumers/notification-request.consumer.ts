@@ -79,8 +79,8 @@ export async function startNotificationRequestConsumer(
   }) => {
     const payload = (event.payload ?? {}) as NotificationRequestedPayload;
     if (payload.channel === 'reminder') {
-      if (!deps.schedule) throw new Error('Reminder scheduler is unavailable');
-      await deps.schedule(event.tenantId, payload);
+      // Scheduling has its own durable consumer. Never replay a generic send.
+      if (deps.schedule) await deps.schedule(event.tenantId, payload);
       return;
     }
     const recipientId = firstString(payload.recipientId, payload.userId);
@@ -143,6 +143,21 @@ export async function startNotificationRequestConsumer(
   }) as never));
 
   await consumer.subscribe([TOPICS.NOTIFICATIONS]);
+  await consumer.start();
+  return consumer;
+}
+
+// A group with no committed offset can miss its first message on reconnection
+// when it starts at the end. Only replay versioned reminder state. The SQL
+// upsert rejects stale versions, including schedules preceding cancellation.
+export async function startReminderStateConsumer(schedule: NonNullable<NotificationRequestDeps['schedule']>) {
+  const consumer = new NexusConsumer('notification-service.reminder-state');
+  consumer.on('notification.requested' as never, tenantBound('notification.requested' as never, (async (event: {
+    tenantId: string; payload?: NotificationRequestedPayload;
+  }) => {
+    if (event.payload?.channel === 'reminder') await schedule(event.tenantId, event.payload);
+  }) as never));
+  await consumer.subscribe([TOPICS.NOTIFICATIONS], true);
   await consumer.start();
   return consumer;
 }

@@ -142,7 +142,7 @@ export function useCreateInvoiceFromOrder() {
   });
 }
 
-type OrderCommand = { action: 'confirm' | 'close' } | { action: 'cancel'; reason: string } |
+type OrderCommand = { action: 'confirm' | 'close' } | { action: 'cancel'; reason: string; remainderOnly?: boolean } |
   { action: 'deliver'; deliveredQtyByLine: Record<string, number> };
 
 interface DeliveryProgress {
@@ -161,7 +161,7 @@ export function useOrderLifecycle(id: string) {
   });
   const command = useMutation<unknown, Error, OrderCommand>({
     mutationFn: input => {
-      if (input.action === 'cancel') return apiClients.finance.post(path + '/cancel', { reason: input.reason });
+      if (input.action === 'cancel') return apiClients.finance.post(path + '/cancel', { reason: input.reason, remainderOnly: input.remainderOnly });
       if (input.action === 'deliver') return apiClients.finance.post(path + '/fulfillments', {
         deliveredQtyByLine: input.deliveredQtyByLine,
       });

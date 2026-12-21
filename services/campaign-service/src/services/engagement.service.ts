@@ -23,14 +23,14 @@ interface EngagementEvent {
 
 export function createEngagementService(prisma: CampaignPrisma) {
   async function record(tenantId: string, memberId: string, type: string, status?: MemberStatus,
-    stamp?: string, sentAt = new Date()) {
+    stamp?: string, sentAt = new Date(), evidence: Record<string, string> = {}) {
     await prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM "CampaignMember" WHERE id=${memberId} AND "tenantId"=${tenantId} FOR UPDATE`;
       const member = await tx.campaignMember.findFirst({ where: { tenantId, id: memberId } });
       if (!member) return;
       const id = createHash('sha256').update(JSON.stringify([tenantId, memberId, type])).digest('hex');
       const result = await tx.campaignEvent.createMany({
-        data: [{ id, tenantId, campaignId: member.campaignId, memberId, type }], skipDuplicates: true,
+        data: [{ id, tenantId, campaignId: member.campaignId, memberId, type, data: evidence }], skipDuplicates: true,
       });
       if (!result.count || !status || !stamp) return;
       await tx.campaignMember.update({ where: { id: memberId, tenantId }, data: {
@@ -41,10 +41,11 @@ export function createEngagementService(prisma: CampaignPrisma) {
 
   return {
     async handleReceipt(event: EngagementEvent) {
-      const p = event.payload as { memberId: string; status: string; occurredAt: string };
+      const p = event.payload as { memberId: string; status: string; occurredAt: string; messageId?: string; actor?: string; reason?: string };
       if (!p?.memberId || !['SUPPRESSED','FAILED','SENT'].includes(p.status)) return;
-      if (p.status === 'SENT') return record(event.tenantId, p.memberId, 'email.sent', 'SENT', 'sentAt', new Date(p.occurredAt));
-      return record(event.tenantId, p.memberId, 'delivery.' + p.status.toLowerCase());
+      const evidence = { messageId: p.messageId ?? '', actor: p.actor ?? 'comm-service', reason: p.reason ?? p.status, occurredAt: p.occurredAt };
+      if (p.status === 'SENT') return record(event.tenantId, p.memberId, 'email.sent', 'SENT', 'sentAt', new Date(p.occurredAt), evidence);
+      return record(event.tenantId, p.memberId, 'delivery.' + p.status.toLowerCase(), undefined, undefined, new Date(p.occurredAt), evidence);
     },
 
     async handleEmailEvent(type: string, event: EngagementEvent) {

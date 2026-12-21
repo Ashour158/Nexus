@@ -1,4 +1,4 @@
-export type WorkRow = { id: string; subject: string };
+export type WorkRow = { id: string; subject: string; updatedAt?: string | Date };
 export type WorkAction = 'archive' | 'LOW' | 'NORMAL' | 'MEDIUM' | 'HIGH' | 'URGENT';
 type Result = { id: string; deleted?: boolean; priority?: string };
 export type WorkIssue = { id: string; subject: string; reason: string };
@@ -17,6 +17,10 @@ export async function applyWork(
       if (result.id === row.id && (action === 'archive' ? result.deleted === true : result.priority === action)) continue;
     } catch (error) {
       const status = (error as { response?: { status?: number } } | null)?.response?.status;
+      if (status === 409 || status === 412) {
+        issues.push({ ...row, reason: 'Record changed. Refresh and review before retrying.' });
+        continue;
+      }
       if (status === 403 || status === 423) {
         issues.push({ ...row, reason: status === 423 ? 'Record locked' : 'No permission' });
         continue;

@@ -1,3 +1,5 @@
+import { resolveRecordScope, NexusError } from '@nexus/service-utils';
+import { resolveTeamMemberIds } from '../lib/team-resolver.js';
 import { z } from 'zod';
 import type { CrmPrisma } from '../prisma.js';
 
@@ -39,7 +41,18 @@ function matchesFilter(
     return filter.value.split(',').map((v) => v.trim()).includes(String(actual));
   if (filter.operator === 'contains')
     return String(actual ?? '').toLowerCase().includes(filter.value.toLowerCase());
-  return true;
+  if (filter.operator === 'neq') return String(actual) !== filter.value;
+  if (filter.operator === 'isNull') return actual == null;
+  if (filter.operator === 'isNotNull') return actual != null;
+  if (actual == null) return false;
+  const a = Number(actual);
+  const b = Number(filter.value);
+  const cmp = Number.isFinite(a) && Number.isFinite(b) ? a - b : String(actual).localeCompare(filter.value);
+  if (filter.operator === 'gt') return cmp > 0;
+  if (filter.operator === 'lt') return cmp < 0;
+  if (filter.operator === 'gte') return cmp >= 0;
+  if (filter.operator === 'lte') return cmp <= 0;
+  throw new NexusError('VALIDATION_ERROR', 'Unsupported report filter', 400);
 }
 
 function groupRows(rows: Record<string, unknown>[], groupBy?: string): Record<string, unknown>[] {
@@ -68,32 +81,56 @@ function groupRows(rows: Record<string, unknown>[], groupBy?: string): Record<st
 export async function runReportQuery(
   prisma: CrmPrisma,
   tenantId: string,
-  querySpec: ReportQuerySpec
+  querySpec: ReportQuerySpec,
+  audience: Array<{ sub: string; roles: string[]; permissions: string[] }> = []
 ): Promise<ReportQueryResult> {
-  const fetchCap = Math.min(
-    5000,
-    Math.max(500, (querySpec.limit ?? 250) + (querySpec.offset ?? 0) + 100)
-  );
-  const where = { tenantId };
+  // Each recipient and the author must be able to see every returned row.
+  // Apply field masks before predicates, grouping, sorting and projection.
+  const blocked = new Set<string>();
+  let allowedOwners: string[] | undefined;
+  for (const actor of audience) {
+    const module = querySpec.entity;
+    const resource = module === 'activity' ? 'activities' : module + 's';
+    const scope = resolveRecordScope(actor.permissions, resource + ':read');
+    if (!scope) throw new NexusError('FORBIDDEN', 'Dataset access required', 403);
+    if (scope !== 'all') {
+      const ids = scope === 'team' ? await resolveTeamMemberIds(actor.sub, undefined, tenantId) : [actor.sub];
+      allowedOwners = allowedOwners ? allowedOwners.filter(id => ids.includes(id)) : ids;
+    }
+    if (actor.roles.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN')) continue;
+    const policy = await prisma.fieldPermission.findMany({
+      where: { tenantId, module, roleName: { in: actor.roles }, deletedAt: null },
+      select: { field: true, canRead: true },
+    });
+    const readable = new Set(policy.filter(p => p.canRead).map(p => p.field));
+    for (const rule of policy) if (!readable.has(rule.field)) blocked.add(rule.field);
+  }
+  if (blocked.has('amount')) blocked.add('sum(amount)');
+  const where = { tenantId, deletedAt: null, ...(allowedOwners && { ownerId: { in: allowedOwners } }) };
   const source =
     querySpec.entity === 'deal'
-      ? await prisma.deal.findMany({ where, take: fetchCap })
+      ? await prisma.deal.findMany({ where, orderBy: { id: 'asc' } })
       : querySpec.entity === 'lead'
-        ? await prisma.lead.findMany({ where, take: fetchCap })
+        ? await prisma.lead.findMany({ where, orderBy: { id: 'asc' } })
         : querySpec.entity === 'activity'
-          ? await prisma.activity.findMany({ where, take: fetchCap })
+          ? await prisma.activity.findMany({ where, orderBy: { id: 'asc' } })
           : querySpec.entity === 'account'
-            ? await prisma.account.findMany({ where, take: fetchCap })
-            : await prisma.contact.findMany({ where, take: fetchCap });
+            ? await prisma.account.findMany({ where, orderBy: { id: 'asc' } })
+            : await prisma.contact.findMany({ where, orderBy: { id: 'asc' } });
 
-  const filtered = (source as Array<Record<string, unknown>>).filter((row) =>
+  const masked = (source as Array<Record<string, unknown>>).map(row =>
+    Object.fromEntries(Object.entries(row).filter(([field]) => !blocked.has(field))));
+  const filtered = masked.filter((row) =>
     (querySpec.filters ?? []).every((filter) => matchesFilter(row, filter))
   );
   const grouped = groupRows(filtered, querySpec.groupBy);
+  const sort = querySpec.sortBy;
+  if (sort) grouped.sort((a,b) => String(a[sort] ?? '').localeCompare(String(b[sort] ?? ''), 'en', { numeric: true }) * (querySpec.sortDir === 'desc' ? -1 : 1));
   const total = grouped.length;
   const limit = querySpec.limit ?? 250;
   const offset = querySpec.offset ?? 0;
   const rows = grouped.slice(offset, offset + limit);
   const columns = querySpec.columns ?? Array.from(new Set(rows.flatMap((row) => Object.keys(row))));
-  return { columns, rows, total };
+  return { columns, total, rows: rows.map(row => Object.fromEntries(columns.map(key =>
+    [key, blocked.has(key) || !Object.hasOwn(row, key) ? null : row[key]]))) };
 }

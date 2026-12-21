@@ -1,3 +1,4 @@
+import { callInternalService } from '@nexus/service-utils';
 import { microsoftConfig } from '../providers/outlook.provider.js';
 import type { FastifyInstance } from 'fastify';
 import { ServiceDeps, fail, selfOnly, tenantOf } from './types.js';
@@ -19,6 +20,8 @@ export interface SendBody {
   replyToMessageId?: string;
   dealId?: string | null;
   contactId?: string | null;
+  leadId?: string | null;
+  cadenceExecutionId?: string;
 }
 
 /**
@@ -90,6 +93,17 @@ export async function sendEmail(deps: ServiceDeps, tenantId: string, input: Send
   const references = inReplyTo ? [priorRefs, `<${inReplyTo}>`].filter(Boolean).join(' ') : null;
 
   const provider = deps.mailProviderFor(conn as any);
+  const contactId = input.contactId ?? parent?.contactId;
+  const recipientId = contactId || input.leadId;
+  if (recipientId && provider.name !== 'stub') {
+    const result = await callInternalService<{ data: { doNotEmail: boolean; email?: string } }>({
+      service: 'crm-service', tenantId, baseUrl: process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001',
+      path: '/api/v1/internal/reporting/recipient/' + (contactId ? 'CONTACT' : 'LEAD') + '/' + encodeURIComponent(recipientId),
+    }).catch(() => null);
+    if (result?.data?.doNotEmail !== false || result.data.email?.trim().toLowerCase() !== input.to.trim().toLowerCase()) {
+      return { error: { status: 409, code: 'RECIPIENT_BLOCKED', message: 'Check recipient details and consent before sending.' } };
+    }
+  }
   const sent = await provider.sendMessage({
     from: conn.email,
     to: input.to,
@@ -133,7 +147,8 @@ export async function sendEmail(deps: ServiceDeps, tenantId: string, input: Send
     subject,
     from: conn.email,
     to: input.to,
-    contactId: stored.contactId,
+    contactId: stored.contactId, leadId: input.leadId, cadenceExecutionId: input.cadenceExecutionId,
+    ownerId: userId, rfcMessageId: sent.rfcMessageId,
     dealId: stored.dealId,
     correlated: Boolean(inReplyTo),
     occurredAt: stored.sentAt,

@@ -1,0 +1,227 @@
+import { Decimal } from 'decimal.js';
+import { resolveRecordScope } from '@nexus/service-utils';
+import type { JwtPayload } from '@nexus/shared-types';
+import type { PlanningPrisma } from '../prisma.js';
+import { fetchOrgChart, findNode, collectSubtree, type OrgNode } from '../lib/org-subtree.js';
+
+export class LedgerError extends Error {
+  constructor(readonly statusCode: number, message: string) { super(message); }
+}
+
+type CrmRow = {
+  ownerId: string; ownerName: string; commitTotal: number; bestCaseTotal: number;
+  pipelineTotal: number; weighted: number; aiWeighted: number; closed: number;
+  excludedFx?: { open: number; won: number };
+};
+type CrmSummary = {
+  data: CrmRow[]; baseCurrency: string | null; fxAsOf: string | null; fxRates?: Record<string,string>;
+  asOf: string; unresolved?: Record<string, number>; scopedOwners?: string[];
+};
+
+export function canonicalPeriod(key: string, now = new Date()) {
+  if (/^20\d\d(?:-(?:Q[1-4]|0[1-9]|1[0-2]))?$/.test(key)) return key;
+  if (/^Q[1-4]-20\d\d$/.test(key)) return key.slice(3) + '-' + key.slice(0,2);
+  if (key === 'this_year') return String(now.getUTCFullYear());
+  if (key === 'this_month') return now.toISOString().slice(0,7);
+  if (key === 'this_quarter' || key === 'next_quarter') {
+    const q = Math.floor(now.getUTCMonth()/3) + Number(key === 'next_quarter');
+    return (now.getUTCFullYear() + Math.floor(q/4)) + '-Q' + (q%4+1);
+  }
+  throw new LedgerError(400, 'Choose a valid month, quarter or year');
+}
+
+// The effective grant is the intersection of report and source access.
+export function ledgerScope(jwt: JwtPayload) {
+  const permissions = jwt.permissions ?? [];
+  const deals = resolveRecordScope(permissions, 'deals:read');
+  const reports = resolveRecordScope(permissions, 'reports:read');
+  if (!deals || !reports || deals === 'own' || reports === 'own') {
+    throw new LedgerError(403, 'Team report and deal access required');
+  }
+  return deals === 'all' && reports === 'all' ? 'all' : 'team';
+}
+
+function scopedChart(roots: OrgNode[], jwt: JwtPayload) {
+  if (ledgerScope(jwt) === 'all') return { chart: roots, owners: null };
+  const root = findNode(roots, jwt.sub);
+  if (!root) throw new LedgerError(503, 'Reporting team unavailable');
+  const owners = new Set<string>();
+  collectSubtree(root, owners);
+  return { chart: [root], owners };
+}
+
+async function readCrm(jwt: JwtPayload, period: string, authorization: string): Promise<CrmSummary> {
+  const base = (process.env.CRM_SERVICE_URL ?? 'http://localhost:3001').replace(/(?:\/api\/v1)?\/?$/, '');
+  try {
+    const response = await fetch(base + '/api/v1/forecast/rep-summary?periodKey=' + period, {
+      headers: { authorization, 'x-tenant-id': jwt.tenantId }, signal: AbortSignal.timeout(10000),
+    });
+    if (response.status === 403 || response.status === 401) throw new LedgerError(response.status, 'No access to team forecast');
+    const body = await response.json() as CrmSummary;
+    if (response.ok && Array.isArray(body?.data)) return body;
+  } catch (error) {
+    if (error instanceof LedgerError) throw error;
+  }
+  throw new LedgerError(503, 'CRM forecast unavailable');
+}
+
+type LedgerDb = Pick<PlanningPrisma, 'quota' | 'quotaPlan' | 'forecastSubmission' | 'forecastOverride'>;
+type Target = { amount: number; currency: string; quotaId: string | null; updatedAt: Date };
+async function targetsFor(prisma: LedgerDb, tenantId: string, period: string, visible: Set<string> | null) {
+  const scope = visible ? { ownerId: { in: [...visible] } } : {};
+  const targets = new Map<string, Target>();
+  // Older plans have no month. A quarter must never stand in for a month.
+  if (!/^\d{4}-\d\d$/.test(period)) {
+    const plan = await prisma.quotaPlan.findFirst({
+      where: { tenantId, year: Number(period.slice(0,4)), quarter: Number(period[6]) || null, type: 'REVENUE', isActive: true },
+      include: { targets: { where: { tenantId, ...scope } } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    });
+    for (const row of plan?.targets ?? []) {
+      targets.set(row.ownerId, { amount: Number(row.targetValue), currency: row.currency ?? plan!.currency, quotaId: null, updatedAt: row.updatedAt });
+    }
+  }
+  const quotas = await prisma.quota.findMany({ where: { tenantId, period, ownerType: 'USER', ...scope } });
+  for (const row of quotas) {
+    targets.set(row.ownerId, { amount: Number(row.targetAmount), currency: row.currency, quotaId: row.id, updatedAt: row.updatedAt });
+  }
+  return targets;
+}
+
+async function liveLedger(prisma: LedgerDb, jwt: JwtPayload, period: string, roots: OrgNode[], crm: CrmSummary | null) {
+  const { tenantId } = jwt;
+  const { chart, owners } = scopedChart(roots, jwt);
+  const degradedReasons: string[] = [];
+  if (!roots.length) degradedReasons.push('Org chart unavailable');
+  if (!crm) degradedReasons.push('CRM unavailable');
+  // A live CRM response should have been assembled during this read. Show
+  // delayed projections explicitly and keep them out of a new frozen ledger.
+  if (crm && (!Number.isFinite(Date.parse(crm.asOf)) || Date.now() - Date.parse(crm.asOf) > 300_000)) {
+    degradedReasons.push('CRM snapshot delayed or missing a source timestamp');
+  }
+  // CRM resolves deal visibility separately. Never manufacture zeroes for owners
+  // that dropped out of that read (org outage or transfer between requests).
+  const crmOwners = crm?.scopedOwners ? new Set(crm.scopedOwners) : null;
+  if (owners && crmOwners && [...owners].some(id => !crmOwners.has(id))) {
+    throw new LedgerError(503, 'Team membership changed. Refresh to reconcile.');
+  }
+  const visible = (id: string) => !owners || owners.has(id);
+  const [targets, submissions, overrides] = await Promise.all([
+    targetsFor(prisma, tenantId, period, owners),
+    prisma.forecastSubmission.findMany({ where: { tenantId, period, ...(owners && { ownerId: { in: [...owners] } }) } }),
+    prisma.forecastOverride.findMany({ where: { tenantId, periodKey: period, scopePipelineId: '', ...(owners && { repId: { in: [...owners] } }) } }),
+  ]);
+  const submitted = new Map(submissions.map(row => [row.ownerId, row]));
+  const adjusted = new Map(overrides.map(row => [row.repId, row]));
+  const deals = new Map<string, CrmRow>();
+  for (const row of crm?.data ?? []) {
+    const id = row.ownerId || '';
+    if (!visible(id)) continue;
+    if (deals.has(id)) throw new LedgerError(503, 'Duplicate forecast owner');
+    deals.set(id, row);
+  }
+  const names = new Map<string,string>();
+  function visit(node: OrgNode) {
+    if (names.has(node.userId)) return;
+    names.set(node.userId, node.name || 'Team member');
+    node.directReports?.forEach(visit);
+  }
+  chart.forEach(visit);
+  const currency = crm?.baseCurrency || null;
+  if (crm && !currency) degradedReasons.push('Base currency unavailable');
+  const ids = new Set([...deals.keys(), ...targets.keys(), ...submitted.keys()]);
+  const allocated = (id: string) => Boolean(id.trim()) && id.toLowerCase() !== 'unassigned';
+  const rows = [...ids].filter(visible).map(id => {
+    const source = deals.get(id);
+    const submission = submitted.get(id);
+    const override = submission && adjusted.get(id);
+    const target = targets.get(id);
+    const quota = target?.amount ?? null;
+    const excluded = source?.excludedFx ?? { open: 0, won: 0 };
+    const complete = crm && currency && !excluded.open;
+    const live = (field: 'pipelineTotal' | 'weighted' | 'commitTotal' | 'bestCaseTotal' | 'aiWeighted') =>
+      !complete ? null : !source ? 0 : Number.isFinite(source[field]) ? source[field] : null;
+    const repCommit = submission ? Number(submission.commitAmount) : live('commitTotal');
+    const managerOverride = override ? Number(override.overrideValue) : null;
+    const actual = !currency || excluded.won ? null : !source ? 0 : Number.isFinite(source.closed) ? source.closed : null;
+    const comparable = target?.currency === currency;
+    const attainment = comparable && actual != null && quota != null && quota > 0
+      ? new Decimal(actual).div(quota).mul(100).toDecimalPlaces(2).toNumber() : null;
+    return {
+      repId: id, repName: !allocated(id) ? 'Unassigned' : names.get(id) ?? source?.ownerName ?? 'Team member',
+      submitted: Boolean(submission), submittedAt: submission?.submittedAt ?? null,
+      repCommit, weightedCommit: repCommit, managerOverride, override: managerOverride,
+      finalForecast: managerOverride ?? repCommit, overrideNote: override?.note ?? null,
+      adjustedBy: override?.managerId ?? null, adjustmentDelta: managerOverride != null && repCommit != null
+        ? new Decimal(managerOverride).minus(repCommit).toNumber() : 0,
+      bestCase: submission ? Number(submission.bestCaseAmount) : live('bestCaseTotal'),
+      pipeline: submission ? Number(submission.pipelineAmount) : live('pipelineTotal'),
+      openPipeline: live('pipelineTotal'), weighted: live('weighted'), aiWeighted: live('aiWeighted'),
+      quota, quotaCurrency: target?.currency ?? null, quotaId: target?.quotaId ?? null,
+      quotaUpdatedAt: target?.updatedAt ?? null, actual, attainment, excludedFx: excluded,
+      reason: !crm ? 'CRM unavailable' : !currency ? 'Base currency unavailable' :
+        excluded.won ? 'Missing FX for won deals' : actual == null ? 'Actual unavailable' :
+        target && !comparable ? 'Quota currency differs from base currency' : null,
+    };
+  });
+  if (rows.some(row => row.excludedFx.open || row.excludedFx.won)) degradedReasons.push('Missing exchange rates');
+  if (rows.some(row => row.reason && row.quota != null)) degradedReasons.push('Some attainment values are unavailable');
+  return {
+    period, chart, baseCurrency: currency, fxAsOf: crm?.fxAsOf ?? null, fxRates: crm?.fxRates ?? {},
+    asOf: crm?.asOf ?? null, readAt: new Date().toISOString(), degradedReasons, crmAvailable: Boolean(crm),
+    reps: rows.filter(row => allocated(row.repId)), unassigned: rows.filter(row => !allocated(row.repId)),
+  };
+}
+
+export type Ledger = Awaited<ReturnType<typeof liveLedger>>;
+export type RepRow = Ledger['reps'][number];
+
+export async function readLedger(prisma: PlanningPrisma, jwt: JwtPayload, key: string, auth: string, partial = false) {
+  const period = canonicalPeriod(key);
+  const tenantId = jwt.tenantId;
+  const scope = ledgerScope(jwt);
+  const freeze = await prisma.forecastFreeze.findFirst({ where: { tenantId, period } });
+  let ledger: Ledger;
+  if (freeze) {
+    ledger = freeze.ledger as unknown as Ledger;
+    if (scope === 'team') {
+      // A former manager cannot retain access after a transfer. A new manager
+      // cannot inherit another manager's historical book either.
+      const current = scopedChart(await fetchOrgChart(tenantId, auth), jwt).owners!;
+      const historical = findNode(ledger.chart, jwt.sub);
+      const allowed = new Set<string>();
+      function prune(node: OrgNode): OrgNode[] {
+        const directReports = node.directReports?.flatMap(prune);
+        if (!current.has(node.userId)) return directReports ?? [];
+        allowed.add(node.userId);
+        return [{ ...node, directReports }];
+      }
+      const chart = historical ? prune(historical) : [];
+      ledger = { ...ledger, chart, reps: ledger.reps.filter(row => allowed.has(row.repId)), unassigned: [] };
+    }
+  } else {
+    const [roots, crm] = await Promise.all([fetchOrgChart(tenantId, auth), readCrm(jwt, period, auth).catch(error => {
+      if (!partial || error.statusCode !== 503) throw error;
+      return null;
+    })]);
+    ledger = await liveLedger(prisma, jwt, period, roots, crm);
+  }
+  const sum = (key: 'repCommit' | 'finalForecast') => ledger.reps.some(row => row[key] == null) ? null :
+    ledger.reps.reduce((total, row) => total.plus(row[key]!), new Decimal(0)).toNumber();
+  return { ...ledger, frozenAt: freeze?.createdAt ?? null,
+    totals: { repTotal: sum('repCommit'), managerTotal: sum('finalForecast') } };
+}
+
+export async function freezeLedger(prisma: PlanningPrisma, jwt: JwtPayload, period: string, auth: string) {
+  if (ledgerScope(jwt) !== 'all' || period !== canonicalPeriod(period)) throw new LedgerError(403, 'A tenant-wide dated forecast is required');
+  const { tenantId } = jwt;
+  const [roots, crm] = await Promise.all([fetchOrgChart(tenantId, auth), readCrm(jwt, period, auth)]);
+  return prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${period}))`;
+    const ledger = await liveLedger(tx, jwt, period, roots, crm);
+    if (ledger.degradedReasons.length || !ledger.asOf || !ledger.fxAsOf) {
+      throw new LedgerError(409, 'Cannot freeze incomplete forecast data');
+    }
+    return tx.forecastFreeze.create({ data: { tenantId, period, actorId: jwt.sub,
+      ledger: JSON.parse(JSON.stringify(ledger)) }, select: { id: true, period: true, createdAt: true } });
+  });
+}

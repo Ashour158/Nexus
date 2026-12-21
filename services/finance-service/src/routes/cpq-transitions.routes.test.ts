@@ -95,7 +95,9 @@ function createMockPrisma(overrides: Record<string, unknown> = {}) {
       create: vi.fn(async ({ data }) => ({ id: 'env_1', ...data })),
     },
     quoteDocument: {
-      findFirst: vi.fn(async () => ({ id: 'doc_1', quoteId: 'quote_1', status: 'RENDERED', renderData: { quoteVersion: 1 }, contentBase64: 'cGRm' })),
+      findFirst: vi.fn(async () => ({ id: 'doc_1', quoteId: 'quote_1', status: 'RENDERED', checksum: 'c35b21d6ca39aa7cc3b79a705d989f1a6e88b99ab43988d74048799e3db926a3',
+        renderData: { quoteVersion: 1, currency: 'USD', amount: '100.00', contactId: 'contact_1',
+          checksum: 'c35b21d6ca39aa7cc3b79a705d989f1a6e88b99ab43988d74048799e3db926a3' }, contentBase64: 'cGRm' })),
     },
     product: {
       findFirst: vi.fn(async () => ({ id: 'prod_1', name: 'Product', sku: 'SKU-1', listPrice: new Prisma.Decimal(100), currency: 'USD', billingType: 'ONE_TIME' })),
@@ -459,9 +461,9 @@ describe('CPQ transition route', () => {
 
 describe('Seller handoff', () => {
   it.each([
-    ['APPROVED', false, ['SEND_TO_CUSTOMER', 'REQUEST_SIGNATURE']],
+    ['APPROVED', false, ['SEND_TO_CUSTOMER']],
     ['SENT', false, ['REQUEST_SIGNATURE']],
-    ['VIEWED', false, []],
+    ['VIEWED', false, ['REQUEST_SIGNATURE']],
     ['ACCEPTED', false, ['CONVERT_TO_ORDER']],
     ['ACCEPTED', true, []],
   ] as const)('uses current transition rules for %s with pending signature %s', async (status, pending, expected) => {

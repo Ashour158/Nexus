@@ -15,6 +15,7 @@ const Create = z.object({
   objectType: z.enum(['CONTACT', 'LEAD']),
   objectId: z.string().min(1),
   ownerId: z.string().cuid(),
+  restartFrom: z.string().datetime().optional(),
 });
 const ExitBody = z.object({ reason: z.string().min(1) });
 const Id = z.object({ id: z.string().cuid() });
@@ -22,6 +23,7 @@ const EnrollByCadence = z.object({
   objectType: z.enum(['CONTACT', 'LEAD']),
   objectId: z.string().min(1),
   ownerId: z.string().cuid(),
+  restartFrom: z.string().datetime().optional(),
 });
 
 export async function registerEnrollmentsRoutes(
@@ -50,7 +52,7 @@ export async function registerEnrollmentsRoutes(
       body.cadenceId,
       body.objectType,
       body.objectId,
-      body.ownerId
+      body.ownerId, body.restartFrom
     );
     return reply.code(201).send({ success: true, data });
   });
@@ -90,7 +92,7 @@ export async function registerEnrollmentsRoutes(
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
     const { id } = Id.parse(request.params);
     const body = EnrollByCadence.parse(request.body);
-    const data = await enrollments.enroll(tenantId, id, body.objectType, body.objectId, body.ownerId);
+    const data = await enrollments.enroll(tenantId, id, body.objectType, body.objectId, body.ownerId, body.restartFrom);
     return reply.code(201).send({ success: true, data });
   });
 }

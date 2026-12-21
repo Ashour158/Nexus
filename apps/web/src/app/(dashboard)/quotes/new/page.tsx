@@ -4,14 +4,15 @@ import { useEffect, useRef, useState, type JSX } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
-import { CurrencySelect } from '@/components/ui/currency-select';
+import { SUPPORTED_CURRENCIES } from '@/lib/currency';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { apiClients } from '@/lib/api-client';
 import { formatCurrency, parseDecimal } from '@/lib/format';
 import { LiveMarginPreviewCard } from '@/components/finance/LiveMarginPreviewCard';
-import { dealQuoteLines, pricingItems, type QuoteDraftLine } from '@/components/finance/deal-quote-lines';
+import { currencyDigits } from '@/lib/currency';
+import { staleDealLines, dealLineExceptions, dealQuoteLines, pricingItems, type QuoteDraftLine } from '@/components/finance/deal-quote-lines';
 import { useDealProducts } from '@/hooks/use-deal-products';
 import { useProducts } from '@/hooks/use-products';
 import { useCpqPrice, useCreateQuote } from '@/hooks/use-quotes';
@@ -95,7 +96,7 @@ export default function NewQuotePage(): JSX.Element {
   const createQuote = useCreateQuote();
   const submitQuote = useMutation({
     mutationFn: async () => {
-      if (!pricingResult) throw new Error('Recalculate pricing before creating this quote.');
+      if (!canNextFrom0 || omissionsPending || !pricingResult || (pricingResult.priceReview && acceptedPrice !== pricingResult.priceReview)) throw new Error('Recalculate pricing before creating this quote.');
       if (!selectedDeal || !selectedContactId) throw new Error('Choose a deal and buyer.');
       const payload: CreateQuoteInput = {
         dealId: selectedDeal.id,
@@ -105,7 +106,12 @@ export default function NewQuotePage(): JSX.Element {
         ...pricingScope,
         templateId: selectedTemplateId || undefined,
         name: quoteName || `Quote for ${selectedDeal.name}`,
-        customFields: pricingScope.legalEntityId ? { legalEntityId: pricingScope.legalEntityId } : {},
+        customFields: {
+          ...(pricingScope.legalEntityId && { legalEntityId: pricingScope.legalEntityId }),
+          policyVersion: pricingResult.policy.policyVersion,
+          ...(pricingResult.priceReview && { priceReview: pricingResult.priceReview }),
+          ...(exceptions.length && { omittedDealLines: exceptions }),
+        },
         currency: selectedCurrency,
         validUntil: expiryDate ? new Date(expiryDate).toISOString() : undefined,
         notes: quoteNotes || undefined,
@@ -113,10 +119,8 @@ export default function NewQuotePage(): JSX.Element {
         appliedPromos,
         discountRequest: pricingResult?.approvalRequired && pricingResult.discountTotal > 0
           ? {
-              requestedDiscountPercent:
-                pricingResult.subtotal > 0
-                  ? (pricingResult.discountTotal / pricingResult.subtotal) * 100
-                  : 0,
+              requestedDiscountPercent: pricingResult.totals.subtotal > 0 ?
+                (pricingResult.totals.discountAmount / pricingResult.totals.subtotal) * 100 : 0,
               reasonCode: discountReasonCode as never,
               reasonNotes: discountReasonNotes || 'Discount approval requested by CPQ pricing policy.',
               winningProbabilityIfApproved: Number(winningProbability),
@@ -141,17 +145,29 @@ export default function NewQuotePage(): JSX.Element {
   });
   const selectedDeal = listed ?? linked.data;
   const options = !listed && selectedDeal ? [selectedDeal, ...results] : results;
-  const seed = useRef(Boolean(preDealId));
-  const [skipped, setSkipped] = useState(0);
-  const products = useDealProducts(selectedDealId === preDealId ? preDealId : '');
+  const seed = useRef<string | null>(null);
+  const [omissionReview, setOmissionReview] = useState('');
+  const [acceptedPrice, setAcceptedPrice] = useState('');
+  const supported = ['USD', 'EUR', 'GBP', 'EGP', 'AED', 'SAR', 'QAR'].includes(selectedCurrency)
+    || (currencyDigits(selectedCurrency) !== 2 && (process.env.NEXT_PUBLIC_NEXUS_FINANCE_LEDGER_CURRENCIES ?? '')
+      .split(',').map(code => code.trim()).includes(selectedCurrency));
+  const products = useDealProducts(selectedDealId);
   useEffect(() => {
-    if (!seed.current || !products.data || !selectedDeal || selectedDeal.id !== preDealId) return;
-    seed.current = false;
-    const lines = dealQuoteLines(products.data, selectedDeal.currency);
-    setLineItems(current => current.length ? current : lines);
-    setSkipped(products.data.length - lines.length);
-  }, [products.data, selectedDeal, preDealId]);
+    if (!products.data || !selectedDeal || selectedDeal.id !== selectedDealId) return;
+    const key = JSON.stringify([selectedDealId, selectedCurrency]);
+    if (seed.current === key) return;
+    seed.current = key;
+    const source = products.data.map(line => ({ ...line, currency: line.currency || selectedDeal.currency }));
+    setLineItems(dealQuoteLines(source, selectedCurrency));
+  }, [products.data, selectedDeal, selectedDealId, selectedCurrency]);
   const currency = selectedCurrency;
+  const dealLines = (products.data ?? []).map(line => ({
+    ...line, currency: line.currency || selectedDeal?.currency || '',
+  }));
+  const stale = staleDealLines(dealLines, currency, lineItems);
+  const exceptions = dealLineExceptions(dealLines, currency, lineItems);
+  const omissionKey = JSON.stringify([selectedDealId, currency, exceptions, dealLines]);
+  const omissionsPending = stale.length > 0 || (exceptions.length > 0 && omissionReview !== omissionKey);
 
   const contactsForAccountQuery = useQuery<{ data: Array<{ id: string; firstName?: string; lastName?: string; email?: string }> }>({
     queryKey: ['quote-builder-contacts', selectedDeal?.accountId],
@@ -232,7 +248,8 @@ export default function NewQuotePage(): JSX.Element {
     setStep((s) => Math.max(0, s - 1));
   }
 
-  const canNextFrom0 = Boolean(selectedDeal && selectedContactId && !(seed.current && products.isLoading));
+  const canNextFrom0 = Boolean(selectedDeal && supported && products.isSuccess &&
+    contactsForAccountQuery.data?.data.some(contact => contact.id === selectedContactId));
   const canNextFrom1 = lineItems.length > 0;
 
   function primaryNext() {
@@ -316,9 +333,10 @@ export default function NewQuotePage(): JSX.Element {
                   value={selectedDealId}
                   onChange={(e) => {
                     if (lineItems.length && !window.confirm('Switch deals and clear these quote lines?')) return;
-                    seed.current = e.target.value === preDealId;
+                    seed.current = null;
+                    setAcceptedPrice('');
                     setLineItems([]);
-                    setSkipped(0);
+                    setOmissionReview('');
                     setSelectedContactId('');
                     setSelectedDealId(e.target.value);
                   }}
@@ -375,17 +393,28 @@ export default function NewQuotePage(): JSX.Element {
           <div className="mt-3 max-w-xs">
             <FormField label="Quote currency">
               {() => (
-                <CurrencySelect
+                <select aria-label="Quote currency"
+                  className="rounded-md border border-outline-variant bg-surface px-3 py-2 text-sm"
                   value={selectedCurrency}
-                  onChange={(value) => {
+                  onChange={(event) => {
+                    const value = event.target.value;
                     if (lineItems.length && value !== selectedCurrency) {
                       if (!window.confirm('Changing currency clears existing prices. Add the products in the new currency?')) return;
                       setLineItems([]);
                     }
-                    if (value !== selectedDeal?.currency) seed.current = false;
+                    if (value !== selectedCurrency) {
+                      setOmissionReview('');
+                      setAcceptedPrice('');
+                    }
                     setSelectedCurrency(value);
                   }}
-                />
+                >
+                  {Array.from(new Set([
+                    ...SUPPORTED_CURRENCIES.map(item => item.code), 'QAR', selectedCurrency,
+                    ...(process.env.NEXT_PUBLIC_NEXUS_FINANCE_LEDGER_CURRENCIES ?? '').split(',')
+                      .map(code => code.trim()).filter(code => currencyDigits(code) !== 2),
+                  ])).map(code => <option key={code} value={code}>{code}</option>)}
+                </select>
               )}
             </FormField>
           </div>
@@ -463,7 +492,7 @@ export default function NewQuotePage(): JSX.Element {
                       <Input
                         type="number"
                         min={0}
-                        step="0.01"
+                        step={10 ** -currencyDigits(currency)}
                         value={line.unitPrice}
                         onChange={(e) =>
                           setLineItems((prev) =>
@@ -590,7 +619,7 @@ export default function NewQuotePage(): JSX.Element {
           <div className="mt-4 rounded-md border border-outline-variant p-3 text-sm">
             <p>
               Subtotal:{' '}
-              {formatCurrency(pricingResult?.subtotal ?? subtotal, currency)}
+              {formatCurrency(pricingResult?.totals.subtotal ?? subtotal, currency)}
             </p>
             <p>
               Discount:{' '}
@@ -705,7 +734,7 @@ export default function NewQuotePage(): JSX.Element {
             </p>
             <p className="mt-1">
               <strong>Lines:</strong> {lineItems.length} ·{' '}
-              <strong>Pre-tax total (preview):</strong>{' '}
+              <strong>Total including tax:</strong>{' '}
               {formatCurrency(pricingResult?.total ?? subtotal, currency)}
             </p>
           </div>
@@ -713,8 +742,36 @@ export default function NewQuotePage(): JSX.Element {
       ) : null}
 
       {linked.isError && !listed && <p role="alert">Could not open this deal. Select another deal or retry.</p>}
-      {selectedDealId === preDealId && products.isError && <p role="alert">Could not load deal products. Add them from the catalog or <button type="button" onClick={() => void products.refetch()}>retry</button>.</p>}
-      {skipped > 0 && <p role="alert">{skipped} deal lines need manual review. Check catalog links, quantities and currency before sending.</p>}
+      {selectedDealId && products.isError && <p role="alert">Could not load deal products. Please <button type="button" onClick={() => void products.refetch()}>retry</button>.</p>}
+      {!supported && <p role="alert">Commercial documents do not support {currency}. Choose another currency to continue.</p>}
+      {stale.length > 0 && <section role="alert" className="rounded-md border border-warning p-3 text-sm">
+        <p>Deal terms changed for {stale.map(line => line.productName).join(', ')}. Refresh deal lines to continue.</p>
+        <button type="button" className="underline" onClick={() => {
+          setLineItems(current => [...dealQuoteLines(dealLines, currency), ...current.filter(line => !line.fromDeal)]);
+          setAcceptedPrice('');
+          setOmissionReview('');
+          setStep(1);
+        }}>Reload deal prices and quantities, keeping manually added products</button>
+      </section>}
+      {exceptions.length > 0 && !stale.length && <section className="rounded-md border border-warning p-3 text-sm">
+        <h3 className="font-semibold">Deal lines excluded from this quote</h3>
+        <ul className="mb-2 list-disc ps-5">{exceptions.map(line =>
+          <li key={line.id}>{line.name} · {line.reason}</li>)}</ul>
+        <label><input type="checkbox" checked={!omissionsPending} onChange={e => setOmissionReview(e.target.checked ? omissionKey : '')} /> I agree to omit these lines.</label>
+      </section>}
+      {step >= 2 && pricingResult?.approvalRequired && <section role="status" className="text-sm">
+        <strong>Approval required · {pricingResult.requiredApprovalLevel} level(s)</strong>
+        <p>{pricingResult.policy.requiredApprovers.join(' → ')}</p>
+        <ul>{pricingResult.approvalReasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
+      </section>}
+      {step >= 2 && pricingResult?.priceReview && <section className="rounded-md border border-warning p-3 text-sm">
+        <h3 className="font-semibold">Review recalculated prices</h3>
+        {pricingResult.discrepancies.map(item => <p className="my-2" key={item.index}>
+          Line {item.index + 1} · {lineItems[item.index]?.productName} · Requested {currency} {item.requested}, calculated {currency} {item.calculated}. {item.reason}
+        </p>)}
+        <label><input type="checkbox" checked={acceptedPrice === pricingResult.priceReview}
+          onChange={e => setAcceptedPrice(e.target.checked ? pricingResult.priceReview ?? '' : '')} /> I accept the calculated unit prices.</label>
+      </section>}
       {step > 0 && selectedDeal && lineItems.length > 0 && (
         <LiveMarginPreviewCard live accountId={selectedDeal.accountId} dealId={selectedDeal.id}
           currency={currency} items={pricedItems} {...pricingScope} paymentTerms={paymentTerms} appliedPromos={appliedPromos} />
@@ -743,7 +800,7 @@ export default function NewQuotePage(): JSX.Element {
               type="button"
               onClick={() => submitQuote.mutate()}
               isLoading={submitQuote?.isPending}
-              disabled={!pricingResult || !selectedDeal || !selectedContactId || lineItems.length === 0}
+              disabled={omissionsPending || !supported || !pricingResult || Boolean(pricingResult.priceReview && pricingResult.priceReview !== acceptedPrice) || !selectedDeal || !selectedContactId || lineItems.length === 0}
             >
               Create quote
             </Button>

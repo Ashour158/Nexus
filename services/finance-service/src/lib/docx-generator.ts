@@ -1,3 +1,4 @@
+import { precision } from './settlement-engine.js';
 type ZipEntry = {
   name: string;
   data: Buffer;
@@ -98,7 +99,7 @@ function xml(value: unknown) {
 
 function money(value: unknown, currency: string) {
   const n = Number(value ?? 0);
-  return `${currency} ${new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n)}`;
+  return `${currency} ${new Intl.NumberFormat('en-US', { minimumFractionDigits: precision(currency), maximumFractionDigits: precision(currency) }).format(n)}`;
 }
 
 function paragraph(text: unknown, style?: string) {

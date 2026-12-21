@@ -4,28 +4,19 @@ import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { CrmPrisma } from '../prisma.js';
 
 /** Nested childAccounts (three levels) with roll-up counts at each node */
-const HIERARCHY_ACCOUNT_INCLUDE = {
-  childAccounts: {
-    include: {
-      childAccounts: {
-        include: {
-          childAccounts: {
-            include: {
-              _count: { select: { deals: true, contacts: true, childAccounts: true } },
-            },
-            _count: { select: { deals: true, contacts: true, childAccounts: true } },
-          },
-          _count: { select: { deals: true, contacts: true, childAccounts: true } },
-        },
-        _count: { select: { deals: true, contacts: true, childAccounts: true } },
-      },
-      _count: { select: { deals: true, contacts: true, childAccounts: true } },
-    },
-    _count: { select: { deals: true, contacts: true, childAccounts: true } },
-  },
-  parentAccount: true,
-  _count: { select: { deals: true, contacts: true, childAccounts: true } },
-} as const;
+function hierarchyInclude(tenantId: string) {
+  const where = { tenantId, deletedAt: null };
+  const counts = {
+    _count: { select: { deals: { where }, contacts: { where }, childAccounts: { where } } },
+  };
+  const leaves = { where, include: counts };
+  const grandchildren = { where, include: { ...counts, childAccounts: leaves } };
+  return {
+    ...counts,
+    parentAccount: { select: { id: true, name: true } },
+    childAccounts: { where, include: { ...counts, childAccounts: grandchildren } },
+  };
+}
 
 /** Max depth guard to prevent runaway recursion on malformed data */
 const MAX_HIERARCHY_DEPTH = 10;
@@ -60,13 +51,16 @@ async function rollupValues(prisma: CrmPrisma, tenantId: string, acctId: string)
   // BFS to collect all descendant account IDs in one pass to avoid recursive N+1
   const allIds: string[] = [acctId];
   const queue: string[] = [acctId];
+  const seen = new Set(queue);
   while (queue.length > 0) {
     const batch = queue.splice(0, queue.length);
     const children = await prisma.account.findMany({
-      where: { tenantId, parentAccountId: { in: batch } },
+      where: { tenantId, deletedAt: null, parentAccountId: { in: batch } },
       select: { id: true },
     });
     for (const c of children) {
+      if (seen.has(c.id)) continue;
+      seen.add(c.id);
       allIds.push(c.id);
       queue.push(c.id);
     }
@@ -76,6 +70,7 @@ async function rollupValues(prisma: CrmPrisma, tenantId: string, acctId: string)
     prisma.deal.aggregate({
       where: {
         tenantId,
+        deletedAt: null,
         accountId: { in: allIds },
         status: { not: 'LOST' },
       },
@@ -84,15 +79,15 @@ async function rollupValues(prisma: CrmPrisma, tenantId: string, acctId: string)
     }),
     // Roll up account-level metrics across the whole subtree (self + descendants)
     prisma.account.aggregate({
-      where: { tenantId, id: { in: allIds } },
+      where: { tenantId, deletedAt: null, id: { in: allIds } },
       _sum: { annualRevenue: true, employeeCount: true },
       _avg: { healthScore: true },
     }),
     prisma.contact.count({
-      where: { tenantId, accountId: { in: allIds } },
+      where: { tenantId, deletedAt: null, accountId: { in: allIds } },
     }),
     prisma.deal.aggregate({
-      where: { tenantId, accountId: acctId, status: { not: 'LOST' } },
+      where: { tenantId, deletedAt: null, accountId: acctId, status: { not: 'LOST' } },
       _sum: { amount: true },
       _count: true,
     }),
@@ -154,8 +149,8 @@ export async function registerAccountHierarchyRoutes(
           const jwt = request.user as JwtPayload;
           const { id } = request.params as { id: string };
           const account = await prisma.account.findFirst({
-            where: { id, tenantId: jwt.tenantId },
-            include: HIERARCHY_ACCOUNT_INCLUDE,
+            where: { id, tenantId: jwt.tenantId, deletedAt: null },
+            include: hierarchyInclude(jwt.tenantId),
           });
 
           if (!account) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: request.id } });

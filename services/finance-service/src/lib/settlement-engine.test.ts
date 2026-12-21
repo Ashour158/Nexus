@@ -70,7 +70,7 @@ describe('Contract amendments', () => {
 });
 
 it('rejects unsupported ledger scales, fractional cents and inconsistent posted totals', () => {
-  for (const currency of ['KWD', 'JPY', 'ZZZ']) expect(() => checkDocumentCurrency(currency)).toThrow();
+  for (const currency of ['KWD', 'BHD', 'OMR', 'JPY', 'KRW', 'ZZZ']) expect(() => checkDocumentCurrency(currency)).toThrow();
   const order = { subtotal: 0.1, taxAmount: 0.2, discountAmount: 0, total: 0.3 };
   expect(() => checkOrderAmounts(order)).not.toThrow();
   expect(() => checkOrderAmounts({ ...order, subtotal: 0.101 })).toThrow('decimal places');

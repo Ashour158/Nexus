@@ -4,6 +4,26 @@
 groups:
   - name: nexus-ops
     rules:
+      - alert: NexusOutboxDelayed
+        expr: nexus_effect_outbox_oldest_pending_age_seconds{service="outbox-relay"} > 300
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Delayed delivery for {{ $labels.engine }}'
+          description: 'The oldest pending event is over five minutes old. Inspect broker availability, pending age and delivery receipts before any manual replay.'
+          runbook: 'docs/runbooks/six-phase-release.md#recover-delayed-events'
+
+      - alert: NexusOutboxStalled
+        expr: nexus_effect_outbox_oldest_pending_age_seconds{service="outbox-relay"} > 1800
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Outbox stalled for {{ $labels.engine }}'
+          description: 'The oldest pending event is over thirty minutes old. Pause outbound effects and reconcile event IDs before releasing queued sends.'
+          runbook: 'docs/runbooks/six-phase-release.md#recover-delayed-events'
+
       # Fires forever by design. Route it to a dead-man's-switch receiver: if the
       # watchdog stops arriving, Prometheus or Alertmanager is down.
       - alert: NexusWatchdog

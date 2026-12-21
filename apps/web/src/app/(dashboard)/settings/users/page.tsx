@@ -131,6 +131,15 @@ export default function SettingsUsersPage(): JSX.Element {
   const resetPassword = useResetUserPassword();
 
   const users = usersQuery.data?.data ?? [];
+  useEffect(() => {
+    const selected = new URLSearchParams(window.location.hash.slice(1)).get('user');
+    if (!selected) return;
+    const match = usersQuery.data?.data.find(row => row.id === selected);
+    if (match) {
+      setSearch(match.email);
+      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+    }
+  }, [usersQuery.data]);
   const roles = useMemo(
     () => rolesQuery.data?.data ?? [],
     [rolesQuery.data]

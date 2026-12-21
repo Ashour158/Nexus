@@ -82,7 +82,9 @@ try {
   const args = [resolve('node_modules/vitest/vitest.mjs'), 'run', '--config', 'vitest.config.ts',
     '--pool=forks', '--maxWorkers=2', '--hookTimeout=30000',
     '--reporter=json', '--outputFile=' + resolve(output)];
-  if (['AUTH', 'CRM', 'REPORTING', 'FINANCE', 'STORAGE'].includes(base)) args.push('--no-file-parallelism');
+  // The portal public-surface suite truncates PortalUser and PortalShare
+  // between cases. A parallel grants suite would lose live invite fixtures.
+  if (['AUTH', 'CRM', 'REPORTING', 'FINANCE', 'STORAGE', 'PORTAL'].includes(base)) args.push('--no-file-parallelism');
   // The cross-service guided import is mandatory in the CRM leg below.
   if (base === 'DATA') args.push('--exclude', 'tests/csv-crm.integration.test.ts');
   if (base === 'REPORTING') args.push('--testTimeout=600000');

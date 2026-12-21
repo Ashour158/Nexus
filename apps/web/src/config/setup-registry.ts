@@ -88,6 +88,7 @@ export const SETUP_CATEGORIES: SetupCategory[] = [
     icon: Settings,
     description: 'Personal, company, localization, modules, and platform basics.',
     items: [
+      { id: 'guided-setup', label: 'Guided Setup', href: '/settings/setup', icon: Compass, description: 'Start from a workspace template for your pipeline and fields.' },
       { id: 'profile', label: 'Personal Settings', href: '/settings/profile', icon: User, description: 'Your profile, preferences, and personal defaults.' },
       { id: 'account', label: 'Account & Security', href: '/settings/account', icon: Shield, description: 'Profile, notifications, MFA/security, and personal API keys.' },
       { id: 'company', label: 'Company Settings', href: '/settings/company', icon: Building2, description: 'Company identity, address, logo, timezone, and localization.' },
@@ -96,11 +97,12 @@ export const SETUP_CATEGORIES: SetupCategory[] = [
       { id: 'legal-entities', label: 'Legal Entities & E-Invoicing', href: '/settings/legal-entities', icon: Building2, description: 'Operating subsidiaries, TRN/VAT IDs, ICV counters, and ZATCA/ETA/PINT AE drivers.', isNew: true },
       { id: 'margin-rules', label: 'CPQ Margin Guardrails', href: '/settings/margin-rules', icon: Percent, description: 'Minimum gross-margin floors by product, category, price book, or legal entity.', isNew: true },
       { id: 'modules', label: 'Modules & Pipelines', href: '/settings/modules', icon: Boxes, description: 'Modules, record models, and Canvas layouts.' },
-      { id: 'pipelines', label: 'Pipelines', href: '/settings/pipelines', icon: Layers, description: 'Pipeline definitions, stages, and default pipeline.' },
+      { id: 'coding-rules', label: 'Record numbering and archive', href: '/settings/coding-rules', icon: Layers, description: 'Manage filing sequences, find source records and restore archived references.' },
+      { id: 'pipelines', label: 'Pipelines', href: '/settings/company/pipelines', icon: Layers, description: 'Pipeline definitions, stages, and default pipeline.' },
       { id: 'customization', label: 'System & Feature Customization', href: '/settings/customization', icon: Palette, description: 'Turn CRM modules & features ON/OFF, customize branding, and rename terminology.', isNew: true },
       { id: 'flags', label: 'Feature Flags', href: '/settings/flags', icon: ToggleLeft, description: 'Runtime feature-flag toggles per tenant/environment.' },
       { id: 'health', label: 'System Health', href: '/settings/health', icon: Activity, description: 'Live per-service health, latency, and queue depth.' },
-      { id: 'tenants', label: 'Tenants', href: '/settings/tenants', icon: Building2, description: 'Tenant management, provisioning, and configuration.' },
+      { id: 'tenants', label: 'Current workspace', href: '/settings/tenants', icon: Building2, description: 'View your tenant ID, status, and workspace settings.' },
       { id: 'territories', label: 'Territories', href: '/settings/territories', icon: Globe2, description: 'Segment and route records by geography, industry, size, or custom rules.', isNew: true },
       { id: 'system', label: 'System Settings', href: '/settings/system', icon: SlidersHorizontal, description: 'Platform-level configuration and defaults.' },
     ],
@@ -185,6 +187,10 @@ export const SETUP_CATEGORIES: SetupCategory[] = [
     items: [
       { id: 'templates', label: 'Templates', href: '/settings/templates', icon: LayoutTemplate, description: 'WYSIWYG email, SMS, and document templates with merge fields and live preview.', isNew: true },
       { id: 'integrations', label: 'Integrations', href: '/settings/integrations', icon: Plug, description: 'Mail, calendar, maps, Slack, Teams, ZATCA, and ERP integrations.' },
+      { id: 'slack', label: 'Slack', href: '/settings/integrations/slack', icon: Plug, description: 'Connect Slack and configure notifications.' },
+      { id: 'teams', label: 'Microsoft Teams', href: '/settings/integrations/teams', icon: Plug, description: 'Manage Teams integration settings.' },
+      { id: 'zatca', label: 'ZATCA', href: '/settings/integrations/zatca', icon: Plug, description: 'Configure Saudi e-invoicing.' },
+      { id: 'integration-webhooks', label: 'Integration Webhooks', href: '/settings/integrations/webhooks', icon: Plug, description: 'Manage integration webhook endpoints.' },
       { id: 'outbound-webhooks', label: 'Outbound Webhooks', href: '/settings/outbound-webhooks', icon: Webhook, description: 'Push CRM events to external endpoints and inspect deliveries.', isNew: true },
       { id: 'mail-accounts', label: 'Email & Mail Accounts', href: '/settings/mail-accounts', icon: Mail, description: 'Shared/team mailboxes and outbound sending domains.' },
       { id: 'api-keys', label: 'API Keys', href: '/settings/api-keys', icon: KeyRound, description: 'Programmatic API keys, scopes, and rotation.' },
@@ -202,3 +208,8 @@ export const SETUP_ITEMS = SETUP_CATEGORIES.flatMap((category) =>
     categoryLabel: category.label,
   }))
 );
+
+export function activeSetupItem(pathname: string) {
+  return SETUP_ITEMS.filter(({ href }) => pathname === href || pathname.startsWith(href + '/'))
+    .sort((a, b) => b.href.length - a.href.length)[0];
+}

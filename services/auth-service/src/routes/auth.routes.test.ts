@@ -102,6 +102,21 @@ describe('auth routes', () => {
     expect(body.data.message).toContain('password reset');
   });
 
+  it('binds password reset fallback delivery to the matched user workspace', async () => {
+    const app = createTestApp(prisma, keyStore);
+    const email = 'test@example.com';
+    prisma.user.findFirst.mockResolvedValue({ id: 'user', tenantId: 'matched', email });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+    try {
+      const res = await app.inject({ method: 'POST', url: '/api/v1/auth/forgot-password',
+        headers: { 'x-tenant-id': 'other' }, payload: { email } });
+      expect(res.statusCode).toBe(200);
+      expect(prisma.outboxMessage.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ tenantId: 'matched', payload: expect.objectContaining({ tenantId: 'matched' }) }),
+      });
+    } finally { vi.unstubAllGlobals(); await app.close(); }
+  });
+
   it('binds the email before the reset lookup that depends on it', async () => {
     const app = createTestApp(prisma, keyStore);
     const res = await app.inject({

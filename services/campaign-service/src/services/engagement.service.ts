@@ -84,6 +84,17 @@ export function createEngagementService(prisma: CampaignPrisma) {
           } }],
         });
         if (!inserted.count) return;
+        // Credit only the last eligible click, atomically with its conversion.
+        if (p.amountExact && p.currency) {
+          await tx.campaignAttribution.createMany({
+            skipDuplicates: true,
+            data: [{
+              tenantId, campaignId: member.campaignId, dealId: p.dealId,
+              contactId: member.entityType === 'CONTACT' ? member.entityId : null,
+              amount: p.amountExact, currency: p.currency,
+            }],
+          });
+        }
         const influenced = new Map(eligible.slice(1).filter(t => t.campaignId !== member.campaignId).map(t => [t.campaignId, t]));
         if (influenced.size) await tx.campaignEvent.createMany({ data: [...influenced.values()].map(t => ({
           tenantId, campaignId: t.campaignId, memberId: t.id, type: 'influenced', data: { dealId: p.dealId },

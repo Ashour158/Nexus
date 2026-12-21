@@ -12,6 +12,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
+import LiveRules from './live-rules';
 import { notify } from '@/lib/toast';
 
 type ValidationRule = {
@@ -57,6 +58,10 @@ const MODULES = [
 ] as const;
 
 export default function AdminValidationRulesPage() {
+  return process.env.NODE_ENV === 'development' ? <PreviewRules /> : <LiveRules />;
+}
+
+function PreviewRules() {
   const [rules, setRules] = useState<ValidationRule[]>([]);
   const [fields, setFields] = useState<ValidationField[]>([]);
   const [selectedModule, setSelectedModule] = useState<string>('contact');

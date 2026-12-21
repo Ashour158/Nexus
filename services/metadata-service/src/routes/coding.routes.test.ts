@@ -1,0 +1,48 @@
+import Fastify from 'fastify';
+import { afterEach, expect, it, vi } from 'vitest';
+import { registerCodingRoutes } from './coding.routes.js';
+import type { MetadataPrisma } from '../prisma.js';
+
+afterEach(()=>vi.unstubAllEnvs());
+
+it('requires service credentials and tenant agreement for automatic registration', async () => {
+  const app=Fastify();
+  const findFirst=vi.fn().mockResolvedValue({code:'DEAL-1',id:'id'});
+  await registerCodingRoutes(app,{codingAllocationLog:{findFirst}} as unknown as MetadataPrisma);
+  const payload={tenantId:'tenant',entityId:'deal',actorId:'user'};
+  const url='/api/v1/internal/codes/DEAL/register';
+  const token='test-register-token';
+  vi.stubEnv('INTERNAL_SERVICE_TOKEN',token);
+  try {
+    expect((await app.inject({method:'POST',url,payload})).statusCode).toBe(401);
+    const headers={'x-tenant-id':'other','x-service-token':token};
+    expect((await app.inject({method:'POST',url,payload,headers})).statusCode).toBeGreaterThanOrEqual(400);
+    expect(findFirst).not.toHaveBeenCalled();
+    headers['x-tenant-id']='tenant';
+    expect((await app.inject({method:'POST',url,payload,headers})).json().data.code).toBe('DEAL-1');
+    expect(findFirst).toHaveBeenCalledTimes(1);
+  } finally { await app.close(); }
+});
+
+it('scopes archive and restore to the admin tenant and requires the expected prior state', async()=>{
+  const app=Fastify();
+  const updateMany=vi.fn().mockResolvedValue({count:1});
+  const permissions=['settings:read'];
+  app.addHook('preHandler',async req=>{
+    Object.assign(req,{user:{tenantId:'tenant',sub:'admin',permissions}});
+  });
+  await registerCodingRoutes(app,{codingAllocationLog:{updateMany}} as unknown as MetadataPrisma);
+  const url='/api/v1/coding-rules/register/records/clqnr8jft0000cq7yr9b3az2b';
+  const move=(archive:boolean)=>app.inject({method:'PATCH',url,payload:{archive}});
+  try {
+    expect((await move(true)).statusCode).toBe(403);
+    expect(updateMany).not.toHaveBeenCalled();
+    permissions.push('settings:update');
+    expect((await move(true)).statusCode).toBe(200);
+    expect(updateMany.mock.calls[0]?.[0]).toMatchObject({where:{tenantId:'tenant',archivedAt:null},data:{archivedBy:'admin'}});
+    expect((await move(false)).statusCode).toBe(200);
+    expect(updateMany.mock.calls[1]?.[0]).toMatchObject({where:{tenantId:'tenant',archivedAt:{not:null}},data:{archivedAt:null,restoredBy:'admin'}});
+    updateMany.mockResolvedValueOnce({count:0});
+    expect((await move(false)).statusCode).toBe(409);
+  } finally {await app.close();}
+});

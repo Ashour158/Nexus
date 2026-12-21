@@ -1,4 +1,5 @@
-import type { FastifyInstance } from 'fastify';
+import { canConfigurePipelines } from '../lib/pipeline-admin.js';
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
@@ -17,6 +18,14 @@ import {
 } from '@nexus/validation';
 import type { CrmPrisma } from '../prisma.js';
 import { createPipelinesService } from '../services/pipelines.service.js';
+
+async function pipelineAdmin(request: FastifyRequest, reply: FastifyReply) {
+  if (!canConfigurePipelines(request.user as JwtPayload)) {
+    return reply.code(403).send({ success: false, error: {
+      code: 'FORBIDDEN', message: 'Only a workspace super administrator can configure pipelines and stages.',
+    } });
+  }
+}
 
 const PipelineStageParamsSchema = z.object({
   id: z.string().cuid(),
@@ -61,7 +70,7 @@ export async function registerPipelinesRoutes(
 
       r.post(
         '/pipelines',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
+        { preHandler: pipelineAdmin },
         async (request, reply) => {
           const parsed = CreatePipelineSchema.safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
@@ -84,7 +93,7 @@ export async function registerPipelinesRoutes(
 
       r.patch(
         '/pipelines/:id',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
+        { preHandler: pipelineAdmin },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const parsed = UpdatePipelineSchema.safeParse(request.body);
@@ -97,7 +106,7 @@ export async function registerPipelinesRoutes(
 
       r.delete(
         '/pipelines/:id',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
+        { preHandler: pipelineAdmin },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
@@ -108,7 +117,7 @@ export async function registerPipelinesRoutes(
 
       r.post(
         '/pipelines/:id/restore',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
+        { preHandler: pipelineAdmin },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
@@ -139,7 +148,7 @@ export async function registerPipelinesRoutes(
 
       r.post(
         '/pipelines/:id/stages',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
+        { preHandler: pipelineAdmin },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const parsed = CreateStageSchema.safeParse(request.body);
@@ -152,7 +161,7 @@ export async function registerPipelinesRoutes(
 
       r.patch(
         '/pipelines/:id/stages/:stageId',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
+        { preHandler: pipelineAdmin },
         async (request, reply) => {
           const { id, stageId } = PipelineStageParamsSchema.parse(request.params);
           const parsed = UpdateStageSchema.safeParse(request.body);
@@ -165,7 +174,7 @@ export async function registerPipelinesRoutes(
 
       r.delete(
         '/pipelines/:id/stages/:stageId',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
+        { preHandler: pipelineAdmin },
         async (request, reply) => {
           const { id, stageId } = PipelineStageParamsSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
@@ -176,7 +185,7 @@ export async function registerPipelinesRoutes(
 
       r.post(
         '/pipelines/:id/stages/:stageId/restore',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
+        { preHandler: pipelineAdmin },
         async (request, reply) => {
           const { id, stageId } = PipelineStageParamsSchema.parse(request.params);
           const jwt = request.user as JwtPayload;

@@ -113,7 +113,17 @@ export async function registerDealsRoutes(
         const fields = ['id','accountId','accountName','name','code','pipelineId','stageId','ownerId',
           'currency','amount','status','version','expectedCloseDate','actualCloseDate','contractEndDate',
           'isRenewal','createdAt','updatedAt','nextStep','probability','forecastCategory'];
-        rows.push(Object.fromEntries(fields.map(key => [key, row[key]])));
+        const projection = Object.fromEntries(fields.map(key => [key, row[key]]));
+        // Use the already masked, ownership-filtered list. Never return the
+        // underlying feature explanations in a portfolio projection.
+        const insights = row.aiInsights;
+        if (typeof row.aiWinProbability === 'number' && row.aiScoredAt &&
+            insights && typeof insights === 'object' && 'lowData' in insights && insights.lowData === false) {
+          projection.aiWinProbability = row.aiWinProbability;
+          projection.aiScoredAt = row.aiScoredAt;
+          projection.aiLowData = false;
+        }
+        rows.push(projection);
       }
       if (page * 100 >= batch.total) break;
       page++;
@@ -679,6 +689,17 @@ export async function registerDealsRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          // Scoring reads sensitive deal signals and can persist a prediction.
+          // Authorize the record before running the model, just as for the snapshot.
+          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization);
+          const row = await prisma.deal.findFirst({
+            where: { ...access.ownershipWhere, tenantId: jwt.tenantId, id, deletedAt: null },
+          });
+          if (!row || !(await canAccessRecord(prisma, jwt.tenantId, jwt, 'deal',
+            row as unknown as Record<string, unknown>, 'read',
+            await resolveSubordinateIds(jwt, request.headers.authorization)))) {
+            return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Deal unavailable', requestId: request.id } });
+          }
           const data = await deals.getDealScoringInsights(jwt.tenantId, id);
           return reply.send({ success: true, data });
         }

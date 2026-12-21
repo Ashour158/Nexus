@@ -551,6 +551,7 @@ export interface ShippingAddress extends Address {
 }
 
 export interface Account {
+  accountKind?: 'ORGANIZATION' | 'INDIVIDUAL';
   id: string;
   tenantId: string;
   ownerId: string;

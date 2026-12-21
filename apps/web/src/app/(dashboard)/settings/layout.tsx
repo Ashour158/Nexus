@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { Menu, Search, X } from 'lucide-react';
-import { SETUP_CATEGORIES, SETUP_ITEMS } from '@/config/setup-registry';
+import { SETUP_CATEGORIES, activeSetupItem } from '@/config/setup-registry';
 import { cn } from '@/lib/cn';
 
 export default function SetupLayout({ children }: { children: React.ReactNode }) {
@@ -27,14 +27,7 @@ export default function SetupLayout({ children }: { children: React.ReactNode })
     })).filter((cat) => cat.items.length > 0);
   }, [q]);
 
-  const isActive = (href: string) =>
-    pathname === href || (href !== '/settings' && pathname.startsWith(`${href}/`));
-
-  const activeItem = useMemo(
-    () => SETUP_ITEMS.find((item) => isActive(item.href)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [pathname]
-  );
+  const activeItem = activeSetupItem(pathname);
 
   const NavContent = (
     <nav className="flex-1 space-y-4 px-3 py-4">
@@ -56,7 +49,7 @@ export default function SetupLayout({ children }: { children: React.ReactNode })
               <div className="space-y-0.5">
                 {category.items.map((item) => {
                   const Icon = item.icon;
-                  const active = isActive(item.href);
+                  const active = activeItem?.href === item.href;
                   return (
                     <Link
                       key={item.id}

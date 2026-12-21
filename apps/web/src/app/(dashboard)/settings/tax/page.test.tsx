@@ -67,10 +67,18 @@ describe('tax settings page rate unit', () => {
 
     const user = userEvent.setup();
     await screen.findByRole('option', { name: 'KSA' });
-    await user.selectOptions(screen.getByRole('combobox'), 'z1');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Tax zone' }), 'z1');
     await user.click(screen.getByRole('button', { name: 'Add Rate' }));
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({ zoneId: 'z1', rate: 0.15 });
+  });
+
+  it('uses a two-letter tax jurisdiction independently of the selected rate zone', async () => {
+    renderPage([]);
+    const country = await screen.findByRole('combobox', { name: 'VAT country' });
+    await userEvent.setup().selectOptions(country, 'EG');
+    expect(country).toHaveValue('EG');
+    expect(screen.getByRole('combobox', { name: 'Tax zone' })).not.toHaveValue('EG');
   });
 
   it('typing 8.25 posts 0.0825', async () => {
@@ -81,7 +89,7 @@ describe('tax settings page rate unit', () => {
     await user.clear(input);
     await user.type(input, '8.25');
     await screen.findByRole('option', { name: 'KSA' });
-    await user.selectOptions(screen.getByRole('combobox'), 'z1');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Tax zone' }), 'z1');
     await user.click(screen.getByRole('button', { name: 'Add Rate' }));
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]?.rate).toBe(0.0825);

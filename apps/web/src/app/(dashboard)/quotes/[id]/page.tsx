@@ -381,11 +381,12 @@ export default function QuoteDetailPage(): JSX.Element {
                 Template
                 <select
                   className="mt-1 h-9 w-full rounded-md border border-outline-variant bg-surface px-3 text-sm normal-case text-on-surface"
+
                   value={templateId}
                   onChange={(e) => setTemplateId(e.target.value)}
                 >
-                  <option value="">Default active template</option>
-                  {(templates.data ?? []).map((template) => (
+                  <option value="">Saved quote template or workspace default</option>
+                  {(templates.data ?? []).filter(t => t.isActive && t.status === 'ACTIVE' && t.contentType !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document').map((template) => (
                     <option key={template.id} value={template.id}>
                       {template.name} v{template.version} {template.isDefault ? '(default)' : ''}
                     </option>
@@ -740,6 +741,12 @@ export default function QuoteDetailPage(): JSX.Element {
               <dd>{(quote.appliedPromos ?? []).join(', ') || '—'}</dd>
             </div>
           </dl>
+          {quote.terms && (
+            <div className="mt-4 border-t border-outline-variant pt-3">
+              <p className="text-xs font-medium uppercase text-on-surface-variant">Terms and conditions</p>
+              <p className="mt-1 whitespace-pre-wrap break-words text-on-surface">{quote.terms}</p>
+            </div>
+          )}
           {quote.notes ? (
             <div className="mt-4 border-t border-outline-variant pt-3">
               <p className="text-xs font-medium uppercase text-on-surface-variant">Notes</p>

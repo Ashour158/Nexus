@@ -6,7 +6,7 @@ import { CompanyMark } from '@/components/deals/record-marks';
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Building2, List, Map as MapIcon, Search, ShieldCheck, TrendingUp, Users } from 'lucide-react';
 import type { Account } from '@nexus/shared-types';
-import { cn } from '@/lib/cn';
+import { useRouter } from 'next/navigation';
 import { formatCurrency, formatDate } from '@/lib/format';
 
 const AccountMapView = dynamic(() => import('./map-view'), { ssr: false, loading: () => <div className="p-10 text-center text-sm text-on-surface-variant">Loading map…</div> });
@@ -20,7 +20,6 @@ import {
   type AccountListFilters,
 } from '@/hooks/use-accounts';
 import { useUsers } from '@/hooks/use-users';
-import { XIcon } from '@/components/ui/icons';
 import { TableSkeleton } from '@/components/ui/skeleton';
 import { ColumnChooser, useColumnVisibility } from '@/components/ui/column-chooser';
 import {
@@ -45,7 +44,7 @@ import { SavedViewsControl } from '@/components/crm/SavedViewsControl';
  * timeline (all wired to the existing `use-accounts` hooks).
  */
 
-type DetailTab = 'info' | 'contacts' | 'deals' | 'timeline';
+
 type ViewMode = 'list' | 'map';
 type AccountWithGeo = Omit<Account, 'status'> & {
   lat?: number | null;
@@ -92,8 +91,7 @@ export default function AccountsPage(): ReactElement {
   const [tier, setTier] = useState<AccountListFilters['tier'] | ''>('');
   const [ownerId, setOwnerId] = useState('');
   const [page, setPage] = useState(1);
-  const [active, setActive] = useState<Account | null>(null);
-  const [tab, setTab] = useState<DetailTab>('info');
+  const router = useRouter();
   const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [mapAccount, setMapAccount] = useState<AccountWithGeo | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -176,10 +174,11 @@ export default function AccountsPage(): ReactElement {
     <CRMModuleShell>
       <CRMPageHeader
         icon={Building2}
-        title="Companies"
+        title="Accounts"
         description="Review account health, ownership and annual revenue."
         actions={
           <>
+            {hasPermission('accounts:create') && <Link href="/accounts/new" className="inline-flex h-9 items-center rounded-lg bg-primary px-4 text-sm font-bold text-on-primary">New account</Link>}
             <ImportButton module="accounts" />
             <ExportButton module="accounts" visible={accounts} selectedIds={selectedIds} />
             <SavedViewsControl
@@ -309,15 +308,15 @@ export default function AccountsPage(): ReactElement {
           <CRMEmptyState
             icon={Building2}
             title="No accounts yet"
-            description="Accounts represent the companies you sell to."
-            action={
+            description="Manage business and individual customers here."
+            action={hasPermission('accounts:create') && (
               <Link
                 href="/accounts/new"
                 className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition hover:opacity-90"
               >
                 Add Account
               </Link>
-            }
+            )}
           />
         </CRMTableShell>
       ) : viewMode === 'map' ? (
@@ -360,10 +359,7 @@ export default function AccountsPage(): ReactElement {
               {accounts.map((a) => (
                 <tr
                   key={a.id}
-                  onClick={() => {
-                    setActive(a);
-                    setTab('info');
-                  }}
+                  onClick={() => router.push(`/accounts/${a.id}`)}
                   className="cursor-pointer hover:bg-surface-container-low"
                 >
                   <td className="px-4 py-2" onClick={(e) => e.stopPropagation()}>
@@ -497,103 +493,6 @@ export default function AccountsPage(): ReactElement {
         </CRMTableShell>
       )}
 
-      {active ? (
-        <div className="fixed inset-0 z-50 flex">
-          <button
-            type="button"
-            aria-label="Close"
-            className="flex-1 bg-inverse-surface/50"
-            onClick={() => setActive(null)}
-          />
-          <aside className="flex w-full max-w-lg flex-col bg-surface shadow-xl">
-            <div className="flex items-center justify-between border-b border-outline-variant px-4 py-3">
-              <div className="min-w-0">
-                <h2 className="truncate text-lg font-semibold text-on-surface">
-                  {active.name}
-                </h2>
-                <p className="truncate text-xs text-on-surface-variant">
-                  {active.industry ?? 'No industry'} · {active.tier}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActive(null)}
-                className="rounded-md p-1.5 text-on-surface-variant hover:bg-surface-container-high"
-              >
-                <XIcon size={16} />
-              </button>
-            </div>
-
-            <div className="flex gap-1 border-b border-outline-variant px-2">
-              {(['info', 'contacts', 'deals', 'timeline'] as DetailTab[]).map(
-                (t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => setTab(t)}
-                    className={cn(
-                      '-mb-px border-b-2 px-3 py-2 text-sm capitalize',
-                      tab === t
-                        ? 'border-outline font-semibold text-on-surface'
-                        : 'border-transparent text-on-surface-variant hover:text-on-surface'
-                    )}
-                  >
-                    {t}
-                  </button>
-                )
-              )}
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-4 text-sm">
-              {tab === 'info' ? (
-                <div className="space-y-1">
-                  <InfoRow label="Website" value={active.website ?? '—'} />
-                  <InfoRow label="Phone" value={active.phone ?? '—'} />
-                  <InfoRow label="Email" value={active.email ?? '—'} />
-                  <InfoRow label="Type" value={active.type} />
-                  <InfoRow label="Status" value={active.status} />
-                  <InfoRow
-                    label="Employees"
-                    value={active.employeeCount?.toString() ?? '—'}
-                  />
-                  <InfoRow
-                    label="Country"
-                    value={[active.city, active.country].filter(Boolean).join(', ') || '—'}
-                  />
-                  <InfoRow
-                    label="Health"
-                    value={
-                      active.healthScore !== null
-                        ? `${active.healthScore}/100`
-                        : '—'
-                    }
-                  />
-                  <InfoRow
-                    label="NPS"
-                    value={active.npsScore !== null ? String(active.npsScore) : '—'}
-                  />
-                  <InfoRow
-                    label="Owner"
-                    value={ownerMap.get(active.ownerId) ?? active.ownerId}
-                  />
-                  <InfoRow label="Created" value={formatDate(active.createdAt)} />
-                  <InfoRow label="Updated" value={formatDate(active.updatedAt)} />
-                </div>
-              ) : (
-                <div className="rounded-md border border-dashed border-outline-variant bg-surface-container-low p-6 text-center text-xs text-on-surface-variant">
-                  The <span className="font-medium">{tab}</span> tab pulls from
-                  <code className="mx-1">
-                    GET /accounts/{active.id}/{tab === 'timeline' ? 'timeline' : tab}
-                  </code>
-                  via the <code>use-accounts</code> hooks. The full surface is
-                  rendered by the Account 360 detail page in the next prompt.
-                </div>
-              )}
-            </div>
-          </aside>
-        </div>
-      ) : null}
-
       <BulkActionBar
         entityType="account"
         selectedIds={selectedIds}
@@ -604,19 +503,3 @@ export default function AccountsPage(): ReactElement {
     </CRMModuleShell>
   );
 }
-
-function InfoRow({
-  label,
-  value,
-}: {
-  label: string;
-  value: string;
-}): ReactElement {
-  return (
-    <div className="flex items-start gap-2 py-1">
-      <div className="w-28 shrink-0 rounded bg-surface-container-low p-1 text-xs text-on-surface-variant">{label}</div>
-      <div className="flex-1 text-sm text-on-surface">{value}</div>
-    </div>
-  );
-}
-

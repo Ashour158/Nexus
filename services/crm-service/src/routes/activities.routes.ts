@@ -21,14 +21,17 @@ import {
   UpcomingActivitiesQuerySchema,
 } from '@nexus/validation';
 import type { CrmPrisma } from '../prisma.js';
+
 import { createActivitiesService } from '../services/activities.service.js';
 import { canAccessRecord, filterReadableRecords, loadRecordForAccess } from '../lib/sharing.js';
 import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
 import { resolveSubordinateIds } from '../lib/access-context.js';
+import { isActiveActivityOwner } from '../lib/activity-owner.js';
 import { guardRecordWrite } from '../lib/record-write-guard.js';
 
 const flag = z.enum(['true', 'false']).transform(v => v === 'true').optional();
 const activityOwner = z.union([z.string().cuid(), z.string().uuid()]);
+const UpdateActivityWithOwnerSchema = UpdateActivitySchema.extend({ ownerId: activityOwner.optional() });
 const ListQuery = ActivityListQuerySchema.extend({
   ownerId: activityOwner.optional(),
   priority: z.enum(['LOW', 'NORMAL', 'HIGH', 'URGENT']).optional(),
@@ -82,12 +85,36 @@ const authClient = createHttpClient({
  * Cross-entity feeds (`/deals/:dealId/activities` etc.) live here so the
  * handlers can share a single `activities` service instance.
  */
+
+/**
+ * Whether the caller may move an activity from one owner to another. Tenant-wide
+ * update scope may assign anyone; team scope may only move work between people in
+ * the caller's own subtree (themselves included); own scope may not reassign.
+ */
+export async function mayReassignActivity(
+  jwt: Pick<JwtPayload, 'sub' | 'permissions'>, from: string, to: string, loadTeam: () => Promise<ReadonlySet<string>>,
+): Promise<boolean> {
+  const scope = resolveRecordScope(jwt.permissions ?? [], PERMISSIONS.ACTIVITIES.UPDATE);
+  if (scope === 'all') return true;
+  if (scope !== 'team') return false;
+  const team = await loadTeam();
+  const inTeam = (id: string) => id === jwt.sub || team.has(id);
+  return inTeam(from) && inTeam(to);
+}
+
 export async function registerActivitiesRoutes(
   app: FastifyInstance,
   prisma: CrmPrisma,
   producer: NexusProducer
 ): Promise<void> {
   const activities = createActivitiesService(prisma, producer);
+  /**
+   * A new owner must be reachable under the caller's update scope: anyone for
+   * `all`, the caller or their reporting team for `team` (both the current and
+   * the new owner), and nobody else for `own`.
+   */
+  const mayReassign = (jwt: JwtPayload, from: string, to: string, token?: string) =>
+    mayReassignActivity(jwt, from, to, () => resolveSubordinateIds(jwt, token));
   async function visibleTo(jwt: JwtPayload, token?: string, ownerId?: string) {
     const team = await resolveSubordinateIds(jwt, token);
     const scope = resolveRecordScope(jwt.permissions ?? [], PERMISSIONS.ACTIVITIES.READ);
@@ -301,17 +328,47 @@ export async function registerActivitiesRoutes(
         { preHandler: requirePermission(PERMISSIONS.ACTIVITIES.UPDATE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
-          const parsed = UpdateActivitySchema.safeParse(request.body);
+          const parsed = UpdateActivityWithOwnerSchema.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          // Pin the record before sharing and team checks, including clients without If-Match.
+          const target = parsed.data.ownerId;
+          const snapshot = target === undefined ? null : await prisma.activity.findFirst({
+            where: { id, tenantId: jwt.tenantId, deletedAt: null }, select: { ownerId: true, updatedAt: true },
+          });
           // Record-level sharing + lock (fail-closed): record lock (423) → sharing (403).
           const guard = await guardRecordWrite(prisma, jwt, 'activity', id, request.headers.authorization);
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }
-          const row = await activities.updateActivity(jwt.tenantId, id, parsed.data, request.headers['if-match']);
+          let version = request.headers['if-match'];
+          if (target !== undefined) {
+            if (!snapshot) return reply.code(404).send({ success: false, error: {
+              code: 'NOT_FOUND', message: 'Activity not found.', requestId: request.id,
+            } });
+            const observed = '"' + snapshot.updatedAt.toISOString() + '"';
+            if (version !== undefined && version !== observed) return reply.code(412).send({ success: false, error: {
+              code: 'STALE_ACTIVITY', message: 'This activity changed. Refresh before editing.', requestId: request.id,
+            } });
+            version = observed;
+            if (snapshot.ownerId !== target) {
+              const token = request.headers.authorization;
+              if (!token || !await mayReassign(jwt, snapshot.ownerId, target, token)) {
+                return reply.code(403).send({ success: false, error: {
+                  code: 'REASSIGN_FORBIDDEN', message: 'You can only assign tasks within your team.', requestId: request.id,
+                } });
+              }
+              // CRM has no user FK. Validate even tenant-wide assignments through Auth.
+              if (!await isActiveActivityOwner(authClient, jwt.tenantId, target, token)) {
+                return reply.code(403).send({ success: false, error: {
+                  code: 'REASSIGN_FORBIDDEN', message: 'Could not verify an active owner for this workspace.', requestId: request.id,
+                } });
+              }
+            }
+          }
+          const row = await activities.updateActivity(jwt.tenantId, id, parsed.data, version);
           return reply.send({ success: true, data: row });
         }
       );

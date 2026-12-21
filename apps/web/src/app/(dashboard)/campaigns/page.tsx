@@ -95,6 +95,9 @@ export default function CampaignsPage() {
         }
         actions={
           <>
+            <Link className="text-sm font-semibold hover:underline" href="/campaigns/segments">Segments</Link>
+            <Link className="text-sm font-semibold hover:underline" href="/campaigns/journeys">Journeys</Link>
+            <Link className="text-sm font-semibold hover:underline" href="/campaigns/attribution">Attribution</Link>
             <ExportButton module="campaigns" />
             <button
               type="button"

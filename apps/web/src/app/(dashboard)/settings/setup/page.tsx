@@ -50,6 +50,7 @@ function authHeaders(): Record<string, string> {
 
 export default function SetupPage() {
   const hasPermission = useAuthStore((s) => s.hasPermission);
+  const canConfigurePipeline = useAuthStore(s => Boolean(s.roles?.includes('SUPER_ADMIN')));
   const canApply = hasPermission('settings:update');
   const [selected, setSelected] = useState<string | null>(null);
   const [result, setResult] = useState<Manifest | null>(null);
@@ -185,9 +186,9 @@ export default function SetupPage() {
             <Button
               onClick={() => applyTemplate.mutate(active.id)}
               isLoading={applyTemplate.isPending}
-              disabled={applyTemplate.isPending}
+              disabled={!canConfigurePipeline || applyTemplate.isPending}
             >
-              {applyTemplate.isPending ? 'Applying…' : 'Apply this template'}
+              {!canConfigurePipeline ? 'Super administrator required' : applyTemplate.isPending ? 'Applying…' : 'Apply this template'}
             </Button>
             <p className="text-xs text-on-surface-variant">
               Adds configuration to this tenant. Existing records are not changed.

@@ -27,6 +27,15 @@ const JSONScalar = new GraphQLScalarType({
   },
 });
 
+// The GraphQL input still carries tenantId for compatibility. Only a verified
+// principal can choose the write scope, including when the DB role bypasses RLS.
+function createTenant(ctx: GraphQLContext, requested: unknown): string {
+  if (!ctx.userId || !ctx.tenantId || (requested !== undefined && requested !== ctx.tenantId)) {
+    throw new ForbiddenError();
+  }
+  return ctx.tenantId;
+}
+
 function mapRecord(record: any): any {
   if (!record) return null;
   const mapped: any = {};
@@ -197,7 +206,7 @@ export const resolvers = {
   },
   Mutation: {
     async createProduct(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
+      const data = { ...input, tenantId: createTenant(ctx, input.tenantId) };
       const record = await ctx.prisma.product.create({ data });
       return mapRecord(record);
     },
@@ -214,7 +223,7 @@ export const resolvers = {
       return true;
     },
     async createPriceTier(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
+      const data = { ...input, tenantId: createTenant(ctx, input.tenantId) };
       const record = await ctx.prisma.priceTier.create({ data });
       return mapRecord(record);
     },
@@ -231,7 +240,7 @@ export const resolvers = {
       return true;
     },
     async createPromoCode(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
+      const data = { ...input, tenantId: createTenant(ctx, input.tenantId) };
       const record = await ctx.prisma.promoCode.create({ data });
       return mapRecord(record);
     },
@@ -268,7 +277,7 @@ export const resolvers = {
     async updateInvoice() { throw new Error('Use the finance invoice commands'); },
     async deleteInvoice() { throw new Error('Use the finance void command'); },
     async createContract(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
+      const data = { ...input, tenantId: createTenant(ctx, input.tenantId) };
       checkBillingCurrency(data.currency ?? 'USD');
       const record = await ctx.prisma.contract.create({ data });
       return mapRecord(record);
@@ -287,7 +296,7 @@ export const resolvers = {
       return true;
     },
     async createSubscription(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
+      const data = { ...input, tenantId: createTenant(ctx, input.tenantId) };
       checkBillingCurrency(data.currency ?? 'USD');
       const record = await ctx.prisma.subscription.create({ data });
       return mapRecord(record);
@@ -310,7 +319,7 @@ export const resolvers = {
     async updatePayment() { throw new Error('Use the finance receipt ledger'); },
     async deletePayment() { throw new Error('Use the finance receipt ledger'); },
     async createCurrency(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
+      const data = { ...input, tenantId: createTenant(ctx, input.tenantId) };
       const record = await ctx.prisma.currency.create({ data });
       return mapRecord(record);
     },
@@ -327,7 +336,7 @@ export const resolvers = {
       return true;
     },
     async createTaxZone(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
+      const data = { ...input, tenantId: createTenant(ctx, input.tenantId) };
       const record = await ctx.prisma.taxZone.create({ data });
       return mapRecord(record);
     },
@@ -345,7 +354,7 @@ export const resolvers = {
     },
     async createTaxRate(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
       assertRateFraction(input.rate);
-      const data = { ...input, tenantId: input.tenantId ?? ctx.tenantId ?? '' };
+      const data = { ...input, tenantId: createTenant(ctx, input.tenantId) };
       const record = await ctx.prisma.taxRate.create({ data });
       return mapRecord(record);
     },

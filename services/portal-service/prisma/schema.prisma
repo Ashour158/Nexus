@@ -191,6 +191,10 @@ model PortalAuditLog {
   action     String
   ipAddress  String?
   userAgent  String?
+  /// Customer-supplied decision evidence: signer name and title, the signing
+  /// time the browser reported, or a rejection reason. createdAt stays the
+  /// server's record of when the decision arrived.
+  attestation Json?
   createdAt  DateTime @default(now())
 
   @@index([tenantId])

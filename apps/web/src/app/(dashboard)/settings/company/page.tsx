@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { countries, currencies, industries, withSaved } from '@/lib/profile-options';
 import { Building2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAuthStore } from '@/stores/auth.store';
@@ -126,6 +128,10 @@ export default function CompanyProfilePage() {
         </div>
       </div>
 
+      <Link href="/settings/company/pipelines" className="mb-5 inline-flex text-sm font-semibold text-primary underline">
+        Sales pipelines and stages
+      </Link>
+
       {banner ? (
         <div
           className={`mb-4 rounded-lg border px-4 py-3 text-sm ${
@@ -210,11 +216,16 @@ export default function CompanyProfilePage() {
                   />
                 </Field>
                 <Field label="Industry">
-                  <input
+                  <select
                     className={inputClass}
                     value={form.industry ?? ''}
                     onChange={(e) => set('industry', e.target.value)}
-                  />
+                  >
+                    <option value="">Select industry</option>
+                    {withSaved(industries, company?.industry).map(option => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
                 </Field>
                 <Field label="Company size">
                   <select
@@ -267,11 +278,16 @@ export default function CompanyProfilePage() {
                   />
                 </Field>
                 <Field label="Country">
-                  <input
+                  <select
                     className={inputClass}
                     value={form.country ?? ''}
                     onChange={(e) => set('country', e.target.value)}
-                  />
+                  >
+                    <option value="">Select country</option>
+                    {withSaved(countries, company?.country).map(option => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
                 </Field>
                 <Field label="Postal code">
                   <input
@@ -295,12 +311,16 @@ export default function CompanyProfilePage() {
                   />
                 </Field>
                 <Field label="Currency">
-                  <input
+                  <select
                     className={inputClass}
                     value={form.currency ?? ''}
                     onChange={(e) => set('currency', e.target.value)}
-                    placeholder="e.g. SAR"
-                  />
+                  >
+                    <option value="">Select currency</option>
+                    {withSaved(currencies, company?.currency).map(option => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
                 </Field>
               </div>
             </section>

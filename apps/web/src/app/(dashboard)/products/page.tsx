@@ -1,7 +1,10 @@
 'use client';
 
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useProducts, useDeleteProduct, type Product } from '@/hooks/use-products';
+import { useQuery } from '@tanstack/react-query';
 import { Boxes, CheckCircle2, Factory, Layers, Package, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth.store';
 import { Button } from '@/components/ui/button';
@@ -21,18 +24,6 @@ import {
   CRMToolbar,
 } from '@/components/ui/crm';
 
-type Product = {
-  id: string;
-  name: string;
-  nameAr?: string | null;
-  sku: string;
-  description?: string | null;
-  category?: string | null;
-  currency: string;
-  listPrice: string | number;
-  isActive?: boolean;
-};
-
 type ProductKit = {
   id: string;
   name: string;
@@ -51,72 +42,24 @@ type Vendor = {
   products?: unknown[];
 };
 
-type ProductFormState = {
-  name: string;
-  nameAr: string;
-  sku: string;
-  description: string;
-  category: string;
-  currency: string;
-  listPrice: string;
-  isActive: boolean;
-};
-
-const EMPTY_FORM: ProductFormState = {
-  name: '',
-  nameAr: '',
-  sku: '',
-  description: '',
-  category: '',
-  currency: 'USD',
-  listPrice: '0',
-  isActive: true,
-};
-
-/** Pulls a product array out of any of the envelope shapes the BFF can return. */
-function extractProducts(data: unknown): Product[] {
-  if (Array.isArray(data)) return data as Product[];
-  const obj = data as Record<string, unknown> | null;
-  if (!obj) return [];
-  if (Array.isArray(obj.products)) return obj.products as Product[];
-  if (Array.isArray(obj.data)) return obj.data as Product[];
-  // Paginated backend: { data: { data: [...], pagination } }
-  const nested = obj.data as Record<string, unknown> | undefined;
-  if (nested && Array.isArray(nested.data)) return nested.data as Product[];
-  if (nested && Array.isArray((nested as { items?: unknown[] }).items)) {
-    return (nested as { items: unknown[] }).items as Product[];
-  }
-  return [];
-}
-
 export default function ProductsPage(): JSX.Element {
+  const router = useRouter();
   const token = useAuthStore((s) => s.accessToken);
   const hasPermission = useAuthStore((s) => s.hasPermission);
-  const queryClient = useQueryClient();
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState('');
   const [tab, setTab] = useState<'products' | 'kits' | 'vendors'>('products');
 
   const canCreate = hasPermission('products:create');
   const canUpdate = hasPermission('products:update');
   const canDelete = hasPermission('products:delete');
 
-  const [formOpen, setFormOpen] = useState(false);
-  const [editing, setEditing] = useState<Product | null>(null);
-  const [form, setForm] = useState<ProductFormState>(EMPTY_FORM);
-  const [formError, setFormError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Product | null>(null);
 
   const authHeaders = (): Record<string, string> =>
     token ? { Authorization: `Bearer ${token}` } : {};
 
-  const productsQuery = useQuery({
-    queryKey: ['products'],
-    queryFn: async () => {
-      const res = await fetch('/api/products', { headers: authHeaders() });
-      if (!res.ok) throw new Error(`Failed to load products (${res.status})`);
-      return extractProducts(await res.json());
-    },
-  });
-
+  const productsQuery = useProducts({ page, search, limit: 25 });
   const kitsQuery = useQuery({
     queryKey: ['product-kits'],
     queryFn: async () => {
@@ -137,101 +80,12 @@ export default function ProductsPage(): JSX.Element {
     },
   });
 
-  const saveMutation = useMutation({
-    mutationFn: async (input: { id?: string; body: Record<string, unknown> }) => {
-      const url = input.id ? `/api/products/${input.id}` : '/api/products';
-      const res = await fetch(url, {
-        method: input.id ? 'PATCH' : 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify(input.body),
-      });
-      if (!res.ok) {
-        const msg = await res
-          .json()
-          .then((j) => j?.error?.message ?? j?.error ?? j?.message)
-          .catch(() => null);
-        throw new Error(typeof msg === 'string' ? msg : `Request failed (${res.status})`);
-      }
-      return res.json();
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['products'] });
-      closeForm();
-    },
-    onError: (err: unknown) => {
-      setFormError(err instanceof Error ? err.message : 'Failed to save product');
-    },
-  });
-
-  const deleteMutation = useMutation({
-    mutationFn: async (id: string) => {
-      const res = await fetch(`/api/products/${id}`, {
-        method: 'DELETE',
-        headers: authHeaders(),
-      });
-      if (!res.ok) throw new Error(`Delete failed (${res.status})`);
-      return res.json();
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['products'] });
-      setDeleting(null);
-    },
-  });
-
-  const products = useMemo(() => productsQuery.data ?? [], [productsQuery.data]);
+  const deleteMutation = useDeleteProduct();
+  const products = useMemo(() => productsQuery.data?.data ?? [], [productsQuery.data]);
   const kits = useMemo(() => kitsQuery.data ?? [], [kitsQuery.data]);
   const vendors = useMemo(() => vendorsQuery.data ?? [], [vendorsQuery.data]);
   const activeProducts = useMemo(() => products.filter((p) => p.isActive ?? true).length, [products]);
 
-  function openCreate() {
-    setEditing(null);
-    setForm(EMPTY_FORM);
-    setFormError(null);
-    setFormOpen(true);
-  }
-
-  function openEdit(p: Product) {
-    setEditing(p);
-    setForm({
-      name: p.name ?? '',
-      nameAr: p.nameAr ?? '',
-      sku: p.sku ?? '',
-      description: p.description ?? '',
-      category: p.category ?? '',
-      currency: p.currency ?? 'USD',
-      listPrice: String(p.listPrice ?? '0'),
-      isActive: p.isActive ?? true,
-    });
-    setFormError(null);
-    setFormOpen(true);
-  }
-
-  function closeForm() {
-    setFormOpen(false);
-    setEditing(null);
-    setFormError(null);
-  }
-
-  function submitForm() {
-    setFormError(null);
-    if (!form.name.trim()) return setFormError('Name is required.');
-    if (!form.sku.trim()) return setFormError('SKU is required.');
-    const price = Number(form.listPrice);
-    if (!Number.isFinite(price) || price < 0) return setFormError('Price must be a non-negative number.');
-    if (!/^[A-Z]{3}$/.test(form.currency.trim().toUpperCase())) return setFormError('Currency must be a 3-letter code.');
-
-    const body: Record<string, unknown> = {
-      name: form.name.trim(),
-      nameAr: form.nameAr.trim() || undefined,
-      sku: form.sku.trim(),
-      description: form.description.trim() || undefined,
-      category: form.category.trim() || undefined,
-      currency: form.currency.trim().toUpperCase(),
-      listPrice: price,
-      isActive: form.isActive,
-    };
-    saveMutation.mutate({ id: editing?.id, body });
-  }
 
   return (
     <CRMModuleShell className="space-y-6">
@@ -244,7 +98,7 @@ export default function ProductsPage(): JSX.Element {
           <>
             {tab === 'products' ? <ExportButton module="products" visible={products} /> : null}
             {tab === 'products' && canCreate ? (
-              <Button onClick={openCreate}>
+              <Button onClick={() => router.push('/products/new')}>
                 <Plus className="h-4 w-4" /> New Product
               </Button>
             ) : null}
@@ -252,8 +106,8 @@ export default function ProductsPage(): JSX.Element {
         }
         metrics={
           <CRMMetricGrid>
-            <CRMMetricCard icon={Boxes} label="Products" value={products.length} note="in catalog" />
-            <CRMMetricCard icon={CheckCircle2} label="Active" value={activeProducts} note="sellable items" tone="emerald" />
+            <CRMMetricCard icon={Boxes} label="Products" value={productsQuery.data?.total ?? 0} note={search ? "matching products" : "in catalog"} />
+            <CRMMetricCard icon={CheckCircle2} label="Active" value={activeProducts} note="on this page" tone="emerald" />
             <CRMMetricCard icon={Layers} label="Kits" value={kits.length} note="bundled offers" tone="orange" />
             <CRMMetricCard icon={Factory} label="Vendors" value={vendors.length} note="supplying partners" tone="amber" />
           </CRMMetricGrid>
@@ -270,6 +124,11 @@ export default function ProductsPage(): JSX.Element {
             { value: 'vendors', label: 'Vendors', icon: Factory },
           ]}
         />
+        {tab === 'products' && (
+          <input type="search" aria-label="Search products" placeholder="Search by name or SKU" value={search}
+            onChange={e => { setSearch(e.target.value); setPage(1); }}
+            className="rounded-md border border-outline-variant bg-surface px-3 py-2 text-sm" />
+        )}
       </CRMToolbar>
 
       {tab === 'products' ? (
@@ -308,7 +167,7 @@ export default function ProductsPage(): JSX.Element {
                   <tr key={p.id} className="border-t border-outline-variant">
                     <td className="px-3 py-2">
                       <div>
-                        <span className="font-medium text-on-surface">{p.name}</span>
+                        <Link className="font-medium text-primary hover:underline" href={'/products/' + p.id}>{p.name}</Link>
                         {p.nameAr ? (
                           <span className="mt-0.5 block text-xs text-on-surface-variant" dir="rtl" lang="ar">
                             {p.nameAr}
@@ -318,7 +177,7 @@ export default function ProductsPage(): JSX.Element {
                     </td>
                     <td className="px-3 py-2">{p.sku}</td>
                     <td className="px-3 py-2">
-                      {p.currency} {Number(p.listPrice ?? 0).toFixed(2)}
+                      {p.currency} {Number(p.listPrice ?? 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 3})}
                     </td>
                     <td className="px-3 py-2">
                       <CRMStatusBadge tone={(p.isActive ?? true) ? 'emerald' : 'slate'}>
@@ -330,7 +189,7 @@ export default function ProductsPage(): JSX.Element {
                         <div className="flex items-center justify-end gap-1">
                           {canUpdate ? (
                             <button
-                              onClick={() => openEdit(p)}
+                              onClick={() => router.push('/products/' + p.id)}
                               aria-label={`Edit ${p.name}`}
                               className="rounded p-1.5 text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"
                             >
@@ -356,11 +215,11 @@ export default function ProductsPage(): JSX.Element {
                     <td colSpan={5}>
                       <CRMEmptyState
                         icon={Package}
-                        title="No products yet"
+                        title={search ? "No matching products" : "No products yet"}
                         description="Build your catalog so quotes and orders can reference priced items."
                         action={
                           canCreate ? (
-                            <Button onClick={openCreate}>
+                            <Button onClick={() => router.push('/products/new')}>
                               <Plus className="h-4 w-4" /> Add your first product
                             </Button>
                           ) : undefined
@@ -374,6 +233,14 @@ export default function ProductsPage(): JSX.Element {
           )}
         </CRMTableShell>
       ) : null}
+
+      {tab === 'products' && (page > 1 || productsQuery.data?.hasNextPage) && (
+        <div className="flex items-center justify-end gap-3 text-sm">
+          <Button variant="secondary" disabled={page === 1 || productsQuery.isFetching} onClick={() => setPage(page - 1)}>Previous</Button>
+          Page {page} of {productsQuery.data?.totalPages}
+          <Button variant="secondary" disabled={!productsQuery.data?.hasNextPage || productsQuery.isFetching} onClick={() => setPage(page + 1)}>Next</Button>
+        </div>
+      )}
 
       {tab === 'kits' ? (
         <CRMCard title="Product kits" description="Bundled offers priced as a single catalog item." padded={false}>
@@ -443,97 +310,6 @@ export default function ProductsPage(): JSX.Element {
       ) : null}
 
       <Modal
-        open={formOpen}
-        onClose={closeForm}
-        title={editing ? 'Edit Product' : 'New Product'}
-        size="lg"
-      >
-        <div className="space-y-3">
-          <FormRow label="Name" required>
-            <input
-              className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm outline-none focus:border-primary"
-              value={form.name}
-              onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-            />
-          </FormRow>
-          <FormRow label="Name (Arabic)">
-            <input
-              className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm outline-none focus:border-primary"
-              dir="rtl"
-              lang="ar"
-              value={form.nameAr}
-              onChange={(e) => setForm((f) => ({ ...f, nameAr: e.target.value }))}
-            />
-          </FormRow>
-          <div className="grid grid-cols-2 gap-3">
-            <FormRow label="SKU" required>
-              <input
-                className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm outline-none focus:border-primary"
-                value={form.sku}
-                onChange={(e) => setForm((f) => ({ ...f, sku: e.target.value }))}
-              />
-            </FormRow>
-            <FormRow label="Category">
-              <input
-                className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm outline-none focus:border-primary"
-                value={form.category}
-                onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
-              />
-            </FormRow>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <FormRow label="List price" required>
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm outline-none focus:border-primary"
-                value={form.listPrice}
-                onChange={(e) => setForm((f) => ({ ...f, listPrice: e.target.value }))}
-              />
-            </FormRow>
-            <FormRow label="Currency" required>
-              <input
-                maxLength={3}
-                className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm uppercase outline-none focus:border-primary"
-                value={form.currency}
-                onChange={(e) => setForm((f) => ({ ...f, currency: e.target.value.toUpperCase() }))}
-              />
-            </FormRow>
-          </div>
-          <FormRow label="Description">
-            <textarea
-              rows={3}
-              className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm outline-none focus:border-primary"
-              value={form.description}
-              onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
-            />
-          </FormRow>
-          <label className="flex items-center gap-2 text-sm text-on-surface">
-            <input
-              type="checkbox"
-              checked={form.isActive}
-              onChange={(e) => setForm((f) => ({ ...f, isActive: e.target.checked }))}
-            />
-            Active
-          </label>
-
-          {formError ? (
-            <p className="rounded-lg bg-error-container px-3 py-2 text-sm text-error">{formError}</p>
-          ) : null}
-
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" onClick={closeForm}>
-              Cancel
-            </Button>
-            <Button onClick={submitForm} isLoading={saveMutation.isPending}>
-              {editing ? 'Save changes' : 'Create product'}
-            </Button>
-          </div>
-        </div>
-      </Modal>
-
-      <Modal
         open={deleting !== null}
         onClose={() => setDeleting(null)}
         title="Delete product"
@@ -556,7 +332,7 @@ export default function ProductsPage(): JSX.Element {
             <Button
               variant="danger"
               isLoading={deleteMutation.isPending}
-              onClick={() => deleting && deleteMutation.mutate(deleting.id)}
+              onClick={() => deleting && deleteMutation.mutate(deleting.id, { onSuccess: () => { setDeleting(null); if (products.length === 1 && page > 1) setPage(page - 1); } })}
             >
               Delete
             </Button>
@@ -564,25 +340,5 @@ export default function ProductsPage(): JSX.Element {
         </div>
       </Modal>
     </CRMModuleShell>
-  );
-}
-
-function FormRow({
-  label,
-  required,
-  children,
-}: {
-  label: string;
-  required?: boolean;
-  children: React.ReactNode;
-}): JSX.Element {
-  return (
-    <label className="block space-y-1">
-      <span className="text-xs font-medium text-on-surface-variant">
-        {label}
-        {required ? <span className="text-error"> *</span> : null}
-      </span>
-      {children}
-    </label>
   );
 }

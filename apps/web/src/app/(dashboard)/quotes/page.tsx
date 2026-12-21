@@ -50,7 +50,7 @@ export default function QuotesPage(): JSX.Element {
   const roles = useAuthStore((s) => s.roles);
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const isAdmin = roles.some((role) => role.toLowerCase() === 'admin');
-  const canUseStandaloneQuoteBuilder = isAdmin || hasPermission('quotes:admin') || hasPermission('admin:*');
+  const canUseStandaloneQuoteBuilder = hasPermission('quotes:create') || isAdmin || hasPermission('quotes:admin') || hasPermission('admin:*');
 
   const activeQuery = useQuotes({
     status: status || undefined,
@@ -137,7 +137,7 @@ export default function QuotesPage(): JSX.Element {
         badges={
           view === 'archived' ? (
             <span className="rounded-lg bg-surface-container-high px-3 py-2 text-xs font-semibold text-on-surface-variant">
-              Viewing archived quotes
+              Archived quotes · Restore resets the quote to draft and clears prior approvals
             </span>
           ) : null
         }
@@ -157,15 +157,11 @@ export default function QuotesPage(): JSX.Element {
                 setPage(1);
               }}
             />
+            {hasPermission('quotes:update') && <Link className="self-center text-sm text-primary underline" href="/settings/quote-automation#templates">Quote templates</Link>}
+            <Link className="self-center text-sm text-primary underline" href="/rfqs">Start from RFQ</Link>
             {canUseStandaloneQuoteBuilder ? (
-              <Link href="/quotes/new">
-                <Button type="button">Admin quote builder</Button>
-              </Link>
-            ) : (
-              <Link href="/rfqs">
-                <Button type="button">Start from RFQ</Button>
-              </Link>
-            )}
+              <Link className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary" href="/quotes/new">New quote</Link>
+            ) : <span className="text-xs">Ask an administrator for quote creation access.</span>}
           </>
         }
         metrics={
@@ -296,7 +292,7 @@ export default function QuotesPage(): JSX.Element {
                     <div className="flex justify-end gap-1">
                       {view === 'archived' ? (
                         hasPermission('quotes:update') && <Button type="button" variant="secondary" onClick={() => restoreQuote.mutate(q.id)} isLoading={restoreQuote.isPending}>
-                          Restore
+                          Restore as draft
                         </Button>
                       ) : (
                         <>
@@ -310,11 +306,11 @@ export default function QuotesPage(): JSX.Element {
                             type="button"
                             variant="destructive"
                             onClick={async () => {
-                              const reason = await prompt('Void reason', 'Void Quote');
+                              const reason = await prompt('Reason for voiding and archiving this quote. Restoring later will create a new draft revision.', 'Void and archive quote');
                               if (reason) voidQuote.mutate({ id: q.id, reason });
                             }}
                           >
-                            Void
+                            Void &amp; archive
                           </Button>}
                         </>
                       )}

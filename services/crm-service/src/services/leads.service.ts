@@ -1,3 +1,4 @@
+import { accountCode } from '../lib/account-code.js';
 import { recordRevision, revisionFailure } from '../lib/record-revision.js';
 import { requireStageEvidence } from '../lib/stage-evidence.js';
 import { deriveForecastCategory, effectiveProbability } from '../lib/forecast-rollup.service.js';
@@ -334,7 +335,9 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         }
       }
       // Enforce active validation rules (fail-open: no rules / eval error => allow).
-      await enforceValidationRules(prisma, tenantId, 'lead', data as Record<string, unknown>);
+      await enforceValidationRules(prisma, tenantId, 'lead', {
+        ...data, status: 'NEW', source: data.source ?? 'MANUAL',
+      });
 
       const score = scoreLead(data as Partial<Lead>);
       const imported = data.source === 'IMPORT';
@@ -872,6 +875,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
                 data: {
                   tenantId,
                   ownerId: lead.ownerId,
+                  code: await accountCode(tx, tenantId, lead),
                   name: input.accountName ?? lead.company ?? `${lead.firstName} ${lead.lastName}`,
                   industry: lead.industry,
                   website: lead.website,

@@ -1,0 +1,51 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import Company from './page';
+import Pipelines from './pipelines/page';
+
+
+const fixture = vi.hoisted(() => ({
+  company: { name: 'Company', industry: 'Specialty', country: 'EG', currency: 'OLD' },
+  save: vi.fn(), roles: ['ADMIN'],
+}));
+vi.mock('@/hooks/use-org', () => ({
+  useCompany: () => ({ data: fixture.company }),
+  useUpsertCompany: () => ({ mutateAsync: fixture.save }),
+}));
+vi.mock('@/hooks/use-pipelines', () => ({
+  usePipelines: () => ({ data: [{ id: 'pipeline', name: 'Direct', currency: 'EGP' }] }),
+  useStages: () => ({ data: [{ id: 'stage', name: 'Discovery', probability: 20, order: 1 }] }),
+  useArchivePipeline: vi.fn(), useCreatePipeline: () => ({}), useUpdatePipeline: vi.fn(),
+  useCreateStage: vi.fn(), useUpdateStage: vi.fn(), useDeleteStage: vi.fn(),
+}));
+
+vi.mock('@/stores/auth.store', () => ({
+  useAuthStore: (select: (state: object) => unknown) =>
+    select({ roles: fixture.roles, hasPermission: () => true }),
+}));
+afterEach(() => { cleanup(); fixture.roles = ['ADMIN']; });
+
+it('keeps saved company values available alongside governed choices', () => {
+  render(<Company />);
+  for (const [label, previous, next] of [
+    ['Industry', 'Specialty', 'Healthcare'], ['Country', 'EG', 'Egypt'], ['Currency', 'OLD', 'KWD'],
+  ]) {
+    const select = screen.getByRole('combobox', { name: label }) as HTMLSelectElement;
+    expect(select.value).toBe(previous);
+    fireEvent.change(select, { target: { value: next } });
+    expect(select.value).toBe(next);
+    fireEvent.change(select, { target: { value: previous } });
+    expect(select.value).toBe(previous);
+  }
+  expect(screen.getByRole('link', { name: 'Sales pipelines and stages' }).getAttribute('href')).toBe('/settings/company/pipelines');
+});
+
+it('preserves read access but limits configuration controls to super administrators', () => {
+  render(<Pipelines />);
+  expect(screen.getByText(/Discovery/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /New Pipeline/ })).toBeNull();
+  cleanup();
+  fixture.roles = ['SUPER_ADMIN'];
+  render(<Pipelines />);
+  expect(screen.getByRole('button', { name: /New Pipeline/ })).toBeTruthy();
+});

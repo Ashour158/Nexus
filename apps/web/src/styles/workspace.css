@@ -37,7 +37,13 @@
 }
 [dir=rtl] .crm-page :where(h1,h2,h3) { letter-spacing: normal; }
 .crm-header { min-width: 0; }
-.crm-header > p { max-width: 78ch; }
+.crm-header > p { max-width: 78ch; line-height: 1.5; color: var(--text-secondary); }
+.crm-module .crm-header .crm-actions { row-gap: 8px; }
+.crm-page .crm-panel { border-radius: 7px; box-shadow: none; }
+.crm-page .crm-panel > :first-child.border-b { padding-block: 11px; }
+.crm-page .crm-panel > :first-child.border-b h2 { font-weight: 600; font-size: 15px; }
+.crm-page .crm-panel > :last-child:has(> .crm-register:only-child) { padding: 0; }
+.crm-page .crm-panel .crm-register:only-child { border-block: 0; border-end-start-radius: 7px; border-end-end-radius: 7px; }
 .crm-header .crm-actions { justify-content: flex-end; min-width: 0; }
 .crm-actions :where(button,a) { font-weight: 500; }
 .crm-object { display: inline-grid; place-items: center; color: var(--accent); }
@@ -81,7 +87,7 @@
   max-width: 100%;
 }
 .crm-page:not(:has(> .sales-register)) table:not([class*="rbc-"]) thead th {
-  padding-block: 10px;
+  padding-block: 9px;
   background: var(--bg-secondary);
   color: var(--text-secondary);
   font-weight: 500;
@@ -90,6 +96,20 @@
   text-transform: none;
 }
 .crm-page:not(:has(> .sales-register)) table tbody td:not([colspan]) { padding-block: 11px; }
+@media (min-width: 768px) and (pointer: fine) {
+  .crm-page:not(:has(> .sales-register)) .crm-register table tbody td:not([colspan]) {
+    padding-block: 8px;
+    line-height: 1.45;
+  }
+}
+.crm-register tbody tr:focus-within { background-color: var(--bg-secondary); }
+.crm-register :where(input[type="checkbox"]) { accent-color: var(--accent); }
+.crm-register tbody tr:has(input[type="checkbox"]:checked) > td:first-child {
+  box-shadow: inset 3px 0 var(--accent);
+}
+[dir=rtl] .crm-register tbody tr:has(input[type="checkbox"]:checked) > td:first-child {
+  box-shadow: inset -3px 0 var(--accent);
+}
 .crm-page :where(td,th) { overflow-wrap: normal; }
 .crm-page :is(th,td).text-left, [dir=rtl] .crm-page thead.text-left { text-align: start; }
 .crm-page :where(table:not([class*="rbc-"]) tbody tr):hover { background-color: var(--bg-secondary); }

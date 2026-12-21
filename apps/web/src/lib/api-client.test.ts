@@ -26,6 +26,19 @@ describe('apiClients', () => {
     vi.restoreAllMocks();
   });
 
+  it('preserves nested API paths when the production image supplies service roots', async () => {
+    vi.stubEnv('NEXT_PUBLIC_COMMS_URL', '/bff/comms');
+    vi.stubEnv('NEXT_PUBLIC_WF_URL', '/bff/workflow/');
+    try {
+      const { BASE_URLS } = await import('./api-client');
+      expect(BASE_URLS.telephony).toBe('/bff/comms/telephony');
+      expect(BASE_URLS.commandCenter).toBe('/bff/workflow/command-center');
+      expect(BASE_URLS.comms).toBe('/bff/comms');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('should unwrap success envelope and return data', async () => {
     server.use(
       http.get('http://localhost:3001/api/v1/test', () =>

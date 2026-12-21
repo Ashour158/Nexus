@@ -185,26 +185,48 @@ export function createCodingService(prisma: MetadataPrisma) {
     entityType: string,
     scopeKey: string
   ): Promise<number> {
-    const result = await prisma.$transaction(async (tx) => {
-      const existing = await tx.codingSequence.findUnique({
-        where: { tenantId_entityType_scopeKey: { tenantId, entityType, scopeKey } },
-      });
-
-      if (existing) {
-        const updated = await tx.codingSequence.update({
-          where: { id: existing.id },
-          data: { nextValue: { increment: 1 } },
-        });
-        return updated.nextValue - 1;
-      }
-
-      await tx.codingSequence.create({
-        data: { tenantId, entityType, scopeKey, nextValue: 2 },
-      });
-      return 1;
+    // Atomic upsert includes the very first two concurrent allocations.
+    const result = await prisma.codingSequence.upsert({
+      where: { tenantId_entityType_scopeKey: { tenantId, entityType, scopeKey } },
+      create: { tenantId, entityType, scopeKey, nextValue: 2 },
+      update: { nextValue: { increment: 1 } },
     });
+    return result.nextValue - 1;
+  }
 
-    return result;
+  async function registerRecord(tenantId: string, entityType: string, entityId: string,
+    actorId: string, sourceCode?: string) {
+    const key = { tenantId, entityType, registrationKey: entityId };
+    const existing = await prisma.codingAllocationLog.findFirst({ where: key });
+    if (existing) return existing;
+
+    // The source document keeps its legal number. The independent filing
+    // reference never updates the underlying financial or customer record.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        let allocation;
+        if (entityType === 'ACCOUNT' && sourceCode && !attempt) {
+          allocation = { code: sourceCode, ruleId: 'source', scopeKey: 'source' };
+        } else {
+          try {
+            allocation = await allocateCode(tenantId, entityType, { tenantId });
+          } catch (error) {
+            if (!(error instanceof Error && error.message.startsWith('NO_CODING_RULE'))) throw error;
+            const next = await allocateNextSequence(tenantId, entityType, 'register');
+            allocation = { code: entityType + '-' + String(next).padStart(6, '0'),
+              ruleId: 'default', scopeKey: 'register' };
+          }
+        }
+        return await prisma.codingAllocationLog.create({
+          data: { ...key, ...allocation, entityId, allocatedBy: actorId, sourceCode: sourceCode || null },
+        });
+      } catch (error) {
+        if ((error as { code?: string }).code !== 'P2002') throw error;
+        const winner = await prisma.codingAllocationLog.findFirst({ where: key });
+        if (winner) return winner;
+      }
+    }
+    throw new Error('CODE_CONFLICT: Cannot register a unique reference');
   }
 
   /* ─── Public API ──────────────────────────────────────────────────────── */
@@ -350,6 +372,7 @@ export function createCodingService(prisma: MetadataPrisma) {
   }
 
   return {
+    registerRecord,
     previewCode,
     allocateCode,
     logAllocation,

@@ -60,12 +60,14 @@ it.skipIf(!url)('queues one intent through a broker outage and credits only the 
     }
     await win();
     await win();
+    expect(await db.campaignAttribution.findMany({ where: { tenantId } })).toMatchObject([{ dealId: 'win', currency: 'EGP' }]);
     expect(await db.campaignEvent.count({ where: { tenantId, type: 'converted' } })).toBe(1);
     expect((await metrics.metrics(tenantId, second.id))?.rates).toMatchObject({ openRate: 0, clickRate: 1, conversionRate: 1 });
     expect((await metrics.metrics(tenantId, first.id))?.attribution).toMatchObject({ sourced: 0, influenced: 1 });
     expect((await metrics.metrics(tenantId, second.id))?.attribution).toMatchObject({ sourced: 1, revenue: { EGP: '100.05' } });
     expect((await metrics.metrics(tenantId, first.id))?.rates.conversionRate).toBe(0);
   } finally {
+    await db.campaignAttribution.deleteMany({ where: { tenantId } });
     await db.outboxMessage.deleteMany({ where: { tenantId } });
     await db.campaign.deleteMany({ where: { tenantId } });
     await db.$disconnect();

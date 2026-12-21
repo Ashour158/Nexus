@@ -1,0 +1,2 @@
+ALTER TABLE "Account" ADD COLUMN "accountKind" TEXT NOT NULL DEFAULT 'ORGANIZATION',
+  ADD CONSTRAINT "Account_kind_check" CHECK ("accountKind" IN ('ORGANIZATION', 'INDIVIDUAL'));

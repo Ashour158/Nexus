@@ -304,6 +304,18 @@ describe('markDealWon', () => {
     );
   });
 
+  it('requires configured evidence on the direct won action before updating or publishing', async () => {
+    ctx.prisma.deal.findFirst.mockResolvedValue(makeDeal());
+    ctx.prisma.validationRule.findMany.mockResolvedValue([{
+      condition: { field: 'status', op: 'eq', value: 'WON' },
+      requirement: { field: 'customFields.approver', rule: 'required' },
+      errorMessage: 'Set the approver first',
+    }]);
+    await expect(ctx.service.markDealWon(TENANT, 'deal_1')).rejects.toThrow('Set the approver first');
+    expect(ctx.prisma.deal.update).not.toHaveBeenCalled();
+    expect(ctx.producer.publish).not.toHaveBeenCalled();
+  });
+
   it('sets status=WON, probability=100, actualCloseDate', async () => {
     ctx.prisma.deal.findFirst.mockResolvedValue(makeDeal());
     ctx.prisma.deal.update.mockResolvedValue(

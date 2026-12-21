@@ -1,3 +1,4 @@
+import { evalPredicate, requirementSatisfied } from '../lib/validation-rules.js';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
@@ -7,83 +8,38 @@ import type { CrmPrisma } from '../prisma.js';
 
 const IdParam = z.object({ id: z.string().cuid() });
 
+const Field = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]*(?:[.][a-zA-Z][a-zA-Z0-9_]*)*$/).max(120);
+const Range = z.object({ min: z.number().finite().optional(), max: z.number().finite().optional() })
+  .strict().refine(r => (r.min != null || r.max != null) && (r.min ?? -Infinity) <= (r.max ?? Infinity));
+function validCondition(raw: unknown, depth = 0): boolean {
+  if (depth > 5 || !raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const c = raw as Record<string, unknown>;
+  if (Object.keys(c).length === 0) return true;
+  for (const group of [c.and, c.or]) {
+    if (Array.isArray(group)) return group.length > 0 && group.length <= 20 && group.every(v => validCondition(v, depth + 1));
+  }
+  if (c.not !== undefined) return validCondition(c.not, depth + 1);
+  if (!Field.safeParse(c.field).success) return false;
+  switch (c.op ?? c.operator) {
+    case 'isNull': case 'isNotNull': return true;
+    case 'exists': return typeof c.value === 'boolean';
+    case 'in': return Array.isArray(c.value);
+    case 'eq': case 'neq': return c.value !== undefined;
+    case 'contains': return typeof c.value === 'string';
+    case 'gt': case 'gte': case 'lt': case 'lte': return Number.isFinite(Number(c.value));
+    default: return false;
+  }
+}
 const CreateRuleBody = z.object({
   objectType: z.string().min(1).max(40),
   name: z.string().min(1).max(200),
-  condition: z.record(z.string(), z.unknown()),
-  requirement: z.record(z.string(), z.unknown()),
+  condition: z.record(z.string(), z.unknown()).refine(value => validCondition(value)),
+  requirement: z.union([
+    z.object({ requiredFields: z.array(Field).min(1).max(30) }).strict(),
+    z.object({ field: Field, rule: z.union([z.literal('required'), Range]).optional() }).strict(),
+  ]),
   errorMessage: z.string().min(1).max(1000),
 });
-
-function getPath(obj: unknown, path: string): unknown {
-  return path.split('.').reduce<unknown>((acc, segment) => {
-    if (acc == null || typeof acc !== 'object') return undefined;
-    return (acc as Record<string, unknown>)[segment];
-  }, obj);
-}
-
-function evalPredicate(cond: unknown, payload: Record<string, unknown>): boolean {
-  if (!cond || typeof cond !== 'object') return true;
-  const c = cond as Record<string, unknown>;
-
-  if (Array.isArray(c.and)) {
-    return c.and.every((x) => evalPredicate(x, payload));
-  }
-  if (Array.isArray(c.or)) {
-    return c.or.some((x) => evalPredicate(x, payload));
-  }
-  if (typeof c.not === 'object' && c.not !== null) {
-    return !evalPredicate(c.not, payload);
-  }
-
-  const field = typeof c.field === 'string' ? c.field : undefined;
-  const op = typeof c.op === 'string' ? c.op : undefined;
-  const value = c.value;
-  if (!field || !op) return true;
-
-  const actual = getPath(payload, field);
-  switch (op) {
-    case 'eq':
-      return actual === value;
-    case 'neq':
-      return actual !== value;
-    case 'gt':
-      return Number(actual) > Number(value);
-    case 'gte':
-      return Number(actual) >= Number(value);
-    case 'lt':
-      return Number(actual) < Number(value);
-    case 'lte':
-      return Number(actual) <= Number(value);
-    case 'in':
-      return Array.isArray(value) ? value.includes(actual) : false;
-    case 'contains':
-      return typeof actual === 'string' && typeof value === 'string'
-        ? actual.toLowerCase().includes(value.toLowerCase())
-        : false;
-    case 'exists':
-      return value ? actual !== undefined && actual !== null : actual == null;
-    default:
-      return true;
-  }
-}
-
-function requirementSatisfied(req: unknown, payload: Record<string, unknown>): boolean {
-  if (!req || typeof req !== 'object') return true;
-  const r = req as Record<string, unknown>;
-  if (Array.isArray(r.requiredFields)) {
-    return r.requiredFields.every((f) => {
-      if (typeof f !== 'string') return true;
-      const v = getPath(payload, f);
-      return !(v === undefined || v === null || v === '');
-    });
-  }
-  if (typeof r.field === 'string') {
-    const v = getPath(payload, r.field);
-    return !(v === undefined || v === null || v === '');
-  }
-  return true;
-}
 
 export async function registerValidationRulesRoutes(app: FastifyInstance, prisma: CrmPrisma): Promise<void> {
   await app.register(
@@ -144,7 +100,7 @@ export async function registerValidationRulesRoutes(app: FastifyInstance, prisma
           }
           const payload = (body.payload ?? {}) as Record<string, unknown>;
           const rules = await prisma.validationRule.findMany({
-            where: { tenantId: jwt.tenantId, objectType: body.objectType, isActive: true },
+            where: { tenantId: jwt.tenantId, objectType: body.objectType, deletedAt: null, isActive: true },
             orderBy: { createdAt: 'asc' },
           });
           const violations = rules
@@ -174,13 +130,15 @@ export async function registerValidationRulesRoutes(app: FastifyInstance, prisma
           const jwt = request.user as JwtPayload;
           const { id } = IdParam.parse(request.params);
           const rule = await prisma.validationRule.findFirst({
-            where: { id, tenantId: jwt.tenantId },
+            where: { id, tenantId: jwt.tenantId, deletedAt: null },
           });
           if (!rule) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: request.id } });
-          const body = request.body as { isActive?: boolean; errorMessage?: string; name?: string };
+          const patch = CreateRuleBody.omit({ objectType: true }).partial()
+            .extend({ isActive: z.boolean().optional() }).strict().safeParse(request.body);
+          if (!patch.success) throw new ValidationError('Invalid rule changes', patch.error.flatten());
           const updated = await prisma.validationRule.update({
-            where: { id },
-            data: body,
+            where: { id, tenantId: jwt.tenantId, deletedAt: null },
+            data: patch.data as Prisma.ValidationRuleUpdateInput,
           });
           return reply.send({ success: true, data: updated });
         }
@@ -193,10 +151,10 @@ export async function registerValidationRulesRoutes(app: FastifyInstance, prisma
           const jwt = request.user as JwtPayload;
           const { id } = IdParam.parse(request.params);
           const rule = await prisma.validationRule.findFirst({
-            where: { id, tenantId: jwt.tenantId },
+            where: { id, tenantId: jwt.tenantId, deletedAt: null },
           });
           if (!rule) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: request.id } });
-          await prisma.validationRule.update({ where: { id }, data: { deletedAt: new Date() } });
+          await prisma.validationRule.update({ where: { id, tenantId: jwt.tenantId, deletedAt: null }, data: { deletedAt: new Date(), isActive: false } });
           return reply.send({ success: true });
         }
       );

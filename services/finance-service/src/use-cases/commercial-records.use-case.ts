@@ -227,26 +227,33 @@ function templateStorageKey(tenantId: string, name: string) {
   return `quote-templates/${tenantId}/${name.toLowerCase().replaceAll(/\s+/g, '-')}`;
 }
 
+// Only inert layout tags and public quote fields can reach the document renderer.
+// Validate stored templates again so legacy data follows the same policy.
+const templateFields = new Set([
+  'quoteNumber', 'name', 'currency', 'subtotal', 'discountAmount', 'taxAmount', 'total',
+  'expiresAt', 'validUntil', 'version', 'terms', 'paymentTerms', 'notes', 'lineItems',
+]);
 function assertTemplateContent(value: QuoteTemplateInput) {
-  const contentType = value.contentType ?? 'text/html';
-  if (contentType === 'text/html' && !String(value.body ?? '').includes('{{quoteNumber}}')) {
-    throw new ValidationError('Invalid body', {
-      fieldErrors: { body: ['HTML quote templates must include {{quoteNumber}}.'] },
-      formErrors: [],
-    });
+  const invalid = (message: string) => new ValidationError(message, {
+    fieldErrors: { body: [message] }, formErrors: [],
+  });
+  if ((value.contentType ?? 'text/html') !== 'text/html' || value.contentBase64 !== undefined) {
+    throw invalid('Import Word documents in the template designer before saving the layout.');
   }
-
-  if (contentType.includes('wordprocessingml')) {
-    const signature = value.contentBase64
-      ? Buffer.from(value.contentBase64, 'base64').subarray(0, 4).toString('hex').toUpperCase()
-      : '';
-    if (signature !== '504B0304') {
-      throw new ValidationError('Invalid body', {
-        fieldErrors: { contentBase64: ['Uploaded DOCX template is invalid or empty.'] },
-        formErrors: [],
-      });
-    }
+  const body = value.body ?? '';
+  if (!body.includes('{{quoteNumber}}') || Buffer.byteLength(body) > 128 * 1024) {
+    throw invalid('Include {{quoteNumber}} and keep the HTML template under 128 KiB.');
   }
+  const text = body.replace(/<\/?(?:h[1-4]|p|div|span|b|i|em|strong|small|table|thead|tbody|tr|th|td|ul|ol|li|hr|br)\s*\/?>/gi, '');
+  if (text.includes('<') || body.includes('\0')) {
+    throw invalid('Use simple headings, paragraphs, lists and tables without attributes, links or scripts.');
+  }
+  let count = 0;
+  const rest = body.replace(/\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g, (_, key: string) => {
+    if (!templateFields.has(key) || ++count > 64) throw invalid('Use up to 64 supported quote fields.');
+    return '';
+  });
+  if (rest.includes('{{') || rest.includes('}}')) throw invalid('Check the template field names and braces.');
 }
 
 function normalizeRfqLineItems(lineItems: unknown) {
@@ -641,18 +648,25 @@ function renderDefaultQuoteHtml(quote: Record<string, unknown>) {
 }
 
 function replaceTemplateVariables(template: string, quote: Record<string, unknown>) {
+  assertTemplateContent({ name: 'Stored template', body: template });
   return template.replaceAll(/\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g, (_match, key: string) => {
-    const value = key.split('.').reduce<unknown>((current, segment) => {
-      if (current && typeof current === 'object') return (current as Record<string, unknown>)[segment];
-      return undefined;
-    }, quote);
-    return escapeHtml(value);
+    if (key === 'lineItems') {
+      return '<ul>' + quoteLines({ lineItems: quote.lineItems }).map(line =>
+        '<li>' + escapeHtml(line.productName ?? line.name ?? line.productId) + ' × ' +
+        escapeHtml(line.quantity) + ' · ' + escapeHtml(formatMoney(line.total ?? Number(line.quantity) * Number(line.unitPrice),
+          String(quote.currency))) + '</li>').join('') + '</ul>';
+    }
+    if (key === 'expiresAt' || key === 'validUntil') {
+      const date = quote[key] ?? quote.validUntil ?? quote.expiresAt;
+      return escapeHtml(date instanceof Date ? date.toISOString().slice(0, 10) : date);
+    }
+    return escapeHtml(quote[key]);
   });
 }
 
-async function buildQuoteDocumentContent(format: 'HTML' | 'PDF' | 'DOCX', renderedHtml: string, quote: Record<string, unknown>) {
+async function buildQuoteDocumentContent(format: 'HTML' | 'PDF' | 'DOCX', renderedHtml: string, quote: Record<string, unknown>, custom: boolean) {
   if (format === 'HTML') return Buffer.from(renderedHtml, 'utf8');
-  if (format === 'DOCX') return buildQuoteDocxBuffer(quote);
+  if (format === 'DOCX') return buildQuoteDocxBuffer(quote, custom ? renderedHtml : undefined);
   return generatePDF(renderedHtml);
 }
 
@@ -3196,20 +3210,23 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         throw new BusinessRuleError('Expired quotes cannot be rendered into customer documents');
       }
 
-      const template = input.templateId
-        ? await prisma.quoteTemplate.findFirst({
-            where: { id: input.templateId, tenantId, isActive: true },
-          })
-        : await prisma.quoteTemplate.findFirst({
-            where: { tenantId, isDefault: true, isActive: true },
-            orderBy: { version: 'desc' },
-          });
+      const templateId = input.templateId ?? quote.templateId;
+      const template = await prisma.quoteTemplate.findFirst({
+        where: {
+          tenantId, isActive: true, status: 'ACTIVE', contentType: 'text/html',
+          ...(templateId ? { id: templateId } : { isDefault: true }),
+        },
+        orderBy: { version: 'desc' },
+      });
+      if (templateId && !template?.body) {
+        throw new BusinessRuleError('The selected template is unavailable. Choose another active template.');
+      }
       const quotePayload = quote as unknown as Record<string, unknown>;
       const renderedHtml = template?.body
         ? replaceTemplateVariables(template.body, quotePayload)
         : renderDefaultQuoteHtml(quotePayload);
       checkDocumentCurrency(quote.currency);
-      const content = await buildQuoteDocumentContent(input.format, renderedHtml, quotePayload);
+      const content = await buildQuoteDocumentContent(input.format, renderedHtml, quotePayload, Boolean(template?.body));
       const contentChecksum = checksum(content);
       const document = await prisma.quoteDocument.create({
         data: {
@@ -3495,27 +3512,29 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
     async createQuoteTemplate(ctx: EngineContext, data: QuoteTemplateInput): Promise<QuoteTemplate> {
       const tenantId = actor(ctx).tenantId;
       assertTemplateContent(data);
-      if (data.isDefault) {
-        await prisma.quoteTemplate.updateMany({
-          where: { tenantId, isDefault: true },
-          data: { isDefault: false },
+      return prisma.$transaction(async tx => {
+        if (data.isDefault) {
+          await tx.quoteTemplate.updateMany({
+            where: { tenantId, isDefault: true },
+            data: { isDefault: false },
+          });
+        }
+        return tx.quoteTemplate.create({
+          data: {
+            tenantId,
+            name: data.name,
+            description: data.description,
+            storageKey: data.storageKey ?? templateStorageKey(tenantId, data.name),
+            version: data.version ?? 1,
+            status: data.status ?? (data.isActive === false ? 'ARCHIVED' : 'ACTIVE'),
+            contentType: data.contentType ?? 'text/html',
+            body: data.body ?? null,
+            variables: jsonSafe(data.variables ?? []),
+            isDefault: data.isDefault ?? false,
+            isActive: data.isActive ?? true,
+            language: data.language ?? 'en',
+          },
         });
-      }
-      return prisma.quoteTemplate.create({
-        data: {
-          tenantId,
-          name: data.name,
-          description: data.description,
-          storageKey: data.storageKey ?? templateStorageKey(tenantId, data.name),
-          version: data.version ?? 1,
-          status: data.status ?? (data.isActive === false ? 'ARCHIVED' : 'ACTIVE'),
-          contentType: data.contentType ?? 'text/html',
-          body: data.body ?? null,
-          variables: jsonSafe(data.variables ?? []),
-          isDefault: data.isDefault ?? false,
-          isActive: data.isActive ?? true,
-          language: data.language ?? 'en',
-        },
       });
     },
 
@@ -3539,14 +3558,14 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       }
 
       return prisma.quoteTemplate.update({
-        where: { id },
+        where: { id, tenantId },
         data: {
           description: data.description,
           storageKey: data.storageKey,
           status: data.status,
           contentType: data.contentType,
           body: data.body,
-          variables: jsonSafe(data.variables),
+          variables: data.variables === undefined ? undefined : jsonSafe(data.variables),
           isDefault: data.isDefault,
           isActive: data.isActive,
         },

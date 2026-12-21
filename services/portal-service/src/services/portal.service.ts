@@ -10,6 +10,18 @@ type EntityType = 'QUOTE' | 'CONTRACT' | 'INVOICE' | 'ACCOUNT';
 // A repeated decision retries the same Finance transition. An opposite decision is never a retry.
 type PortalDecision = 'accepted' | 'rejected';
 
+/**
+ * What the customer states when deciding a quote. The signer fields come with an
+ * acceptance, the reason with a rejection. `clientSignedAt` is the time the
+ * customer's browser reported; the audit row's createdAt is the server's time.
+ */
+export interface PortalAttestation {
+  signerName?: string;
+  signerTitle?: string;
+  clientSignedAt?: string;
+  reason?: string;
+}
+
 export class IllegalPortalTransitionError extends Error {
   constructor(
     public readonly from: PortalDecision,
@@ -342,7 +354,8 @@ export function createPortalService(
       return last ? last.action.endsWith('accepted') ? 'accepted' : 'rejected' : null;
     },
 
-    async decide(token: string, action: PortalDecision, reqCtx: PortalRequestContext, reason?: string, version?: number) {
+    async decide(token: string, action: PortalDecision, reqCtx: PortalRequestContext, reason?: string, version?: number,
+        attestation?: PortalAttestation) {
       const row = await findPortalTokenByToken(pinPrisma, token);
       if (!row || row.expiresAt <= new Date() || row.entityType !== 'QUOTE') return null;
       return runInTenantScope({ tenantId: row.tenantId }, async () => {
@@ -354,6 +367,7 @@ export function createPortalService(
             [quote.expiresAt, quote.validUntil].some(d => d && !(Date.parse(d) > Date.now())))) {
           throw new PortalQuoteChangedError();
         }
+        let decisionReason = reason;
         const reserve = async (final: boolean) => prisma.$transaction(async tx => {
           // Serialize decisions for one token without holding a lock over a network request.
           const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "PortalToken"
@@ -366,6 +380,11 @@ export function createPortalService(
           if (prior) {
             const previous = prior.action.endsWith('accepted') ? 'accepted' : 'rejected';
             if (previous !== action) throw new IllegalPortalTransitionError(previous, action);
+            // A retry cannot replace a signed receipt or change the reason sent to Finance.
+            const original = prior.attestation;
+            if (original && typeof original === 'object' && !Array.isArray(original)) {
+              decisionReason = typeof original.reason === 'string' ? original.reason : undefined;
+            }
             if (!final || prior.action === action) return false;
           } else if (done) {
             return false;
@@ -373,28 +392,32 @@ export function createPortalService(
           await tx.portalAuditLog.create({
             data: { tenantId: row.tenantId, entityType: row.entityType, entityId: row.entityId, token,
               action: final ? action : 'pending_' + action,
-              ipAddress: reqCtx.ipAddress ?? null, userAgent: reqCtx.userAgent ?? null },
+              ipAddress: reqCtx.ipAddress ?? null, userAgent: reqCtx.userAgent ?? null,
+              ...(prior?.attestation != null
+                ? { attestation: prior.attestation }
+                : attestation && Object.keys(attestation).length ? { attestation: { ...attestation } } : {}) },
           });
           return true;
         });
         await reserve(false);
-        const statusFlipped = done || await forwardDecisionToFinance(row.tenantId, quote, action, reason);
+        const statusFlipped = done || await forwardDecisionToFinance(row.tenantId, quote, action, decisionReason);
         if (statusFlipped && await reserve(true)) {
           await emitPortalEngagement(producer, {
-            tenantId: row.tenantId, entityType: row.entityType, entityId: row.entityId, action, token, reason,
+            tenantId: row.tenantId, entityType: row.entityType, entityId: row.entityId, action, token, reason: decisionReason,
           });
         }
         return statusFlipped;
       });
     },
 
-    async accept(token: string, reqCtx: PortalRequestContext = {}, version?: number) {
-      const statusFlipped = await service.decide(token, 'accepted', reqCtx, undefined, version);
+    async accept(token: string, reqCtx: PortalRequestContext = {}, version?: number,
+        signer?: Omit<PortalAttestation, 'reason'>) {
+      const statusFlipped = await service.decide(token, 'accepted', reqCtx, undefined, version, signer);
       return statusFlipped === null ? null : { accepted: statusFlipped, statusFlipped };
     },
 
     async reject(token: string, reason?: string, reqCtx: PortalRequestContext = {}, version?: number) {
-      const statusFlipped = await service.decide(token, 'rejected', reqCtx, reason, version);
+      const statusFlipped = await service.decide(token, 'rejected', reqCtx, reason, version, reason ? { reason } : undefined);
       return statusFlipped === null ? null : { rejected: statusFlipped, statusFlipped };
     },
 

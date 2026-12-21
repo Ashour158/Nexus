@@ -1,5 +1,7 @@
 'use client';
 
+import { LayoutDesigner } from './layout-designer';
+import { importWord } from './quote-layout';
 import { useState, type ChangeEvent, type FormEvent } from 'react';
 import type { ComponentType, ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -24,7 +26,9 @@ type Template = {
   status: string;
   contentType: string;
   isDefault: boolean;
-  sourceFormat?: string;
+  body?: string;
+  language?: string;
+  variables?: Array<{ key: string; value: string }>;
 };
 
 const triggerOptions = [
@@ -49,11 +53,13 @@ export default function QuoteAutomationPage(): JSX.Element {
   const [templateForm, setTemplateForm] = useState({
     name: '',
     version: '1',
+    terms: '',
+    paymentTerms: 'NET_30',
     language: 'en',
     isDefault: false,
-    body: '<h1>{{quoteNumber}}</h1><p>{{name}}</p><p>Total: {{total}}</p><p>Valid until: {{expiresAt}}</p>',
+    body: '<h1>Quote {{quoteNumber}}</h1><h2>{{name}}</h2>{{lineItems}}<p>Total: {{currency}} {{total}}</p><p>Valid until: {{expiresAt}}</p><p>Payment: {{paymentTerms}}</p><p>{{terms}}</p><p>{{notes}}</p>',
     fileName: '',
-    contentBase64: '',
+
     contentType: 'text/html',
   });
 
@@ -75,6 +81,7 @@ export default function QuoteAutomationPage(): JSX.Element {
         headers: { Authorization: `Bearer ${token}` },
       });
       const json = await res.json();
+      if (!res.ok || !json.success) throw new Error('Could not load quote templates');
       return (json.data ?? []) as Template[];
     },
   });
@@ -112,7 +119,7 @@ export default function QuoteAutomationPage(): JSX.Element {
 
   const createTemplate = useMutation({
     mutationFn: async () => {
-      const isDocx = templateForm.contentType.includes('wordprocessingml');
+
       const res = await fetch('/api/finance/quote-templates', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -121,11 +128,15 @@ export default function QuoteAutomationPage(): JSX.Element {
           version: Number(templateForm.version),
           language: templateForm.language,
           isDefault: templateForm.isDefault,
-          status: isDocx ? 'DRAFT' : 'ACTIVE',
+          status: 'ACTIVE',
           contentType: templateForm.contentType,
-          body: isDocx ? null : templateForm.body,
-          contentBase64: templateForm.contentBase64 || undefined,
-          variables: ['quoteNumber', 'name', 'total', 'expiresAt'],
+          body: templateForm.body,
+
+          variables: [
+            ...['quoteNumber', 'name', 'total', 'expiresAt'].map(key => ({ key })),
+            { key: 'terms', value: templateForm.terms.trim() },
+            { key: 'paymentTerms', value: templateForm.paymentTerms },
+          ],
         }),
       });
       const json = await res.json();
@@ -134,8 +145,10 @@ export default function QuoteAutomationPage(): JSX.Element {
     },
     onSuccess: () => {
       notify.success('Template saved');
-      setTemplateForm((s) => ({ ...s, name: '', fileName: '', contentBase64: '', contentType: 'text/html' }));
+      setTemplateForm((s) => ({ ...s, name: '', fileName: '', isDefault: false }));
       qc.invalidateQueries({ queryKey: ['quote-templates-admin'] });
+      qc.invalidateQueries({ queryKey: ['quote-templates-picker'] });
+      qc.invalidateQueries({ queryKey: ['quotes', 'templates'] });
     },
     onError: (error) => notify.error('Template rejected', error.message),
   });
@@ -155,35 +168,21 @@ export default function QuoteAutomationPage(): JSX.Element {
   async function onTemplateFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
-    const isDocx = file.name.toLowerCase().endsWith('.docx');
-    const isHtml = file.name.toLowerCase().endsWith('.html') || file.name.toLowerCase().endsWith('.htm');
-    if (!isDocx && !isHtml) {
-      notify.error('Template rejected', 'Upload an HTML or DOCX template.');
+    event.currentTarget.value = '';
+    const word = /\.docx$/i.test(file.name);
+    if ((!word && !/\.html?$/i.test(file.name)) || !file.size || file.size > (word ? 5_000_000 : 131072)) {
+      notify.error('Template rejected', 'Select a DOCX up to 5 MB or HTML up to 128 KiB.');
       return;
     }
-    const buffer = await file.arrayBuffer();
-    if (buffer.byteLength === 0) {
-      notify.error('Template rejected', 'Uploaded template is empty.');
-      return;
+    try {
+      const buffer = await file.arrayBuffer();
+      const body = word ? await importWord(buffer) : new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+      if (!body.includes('{{quoteNumber}}')) throw new Error('Include {{quoteNumber}}.');
+      setTemplateForm(s => ({ ...s, fileName: file.name, body }));
+    } catch (error) {
+      notify.error('Template rejected', error instanceof Error ? error.message : 'Check the file format.');
     }
-    if (isDocx) {
-      const signature = Array.from(new Uint8Array(buffer.slice(0, 4))).map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-      if (signature !== '504B0304') {
-        notify.error('Template rejected', 'DOCX file failed package validation.');
-        return;
-      }
-      setTemplateForm((s) => ({
-        ...s,
-        fileName: file.name,
-        contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        contentBase64: btoa(String.fromCharCode(...new Uint8Array(buffer))),
-      }));
-      return;
-    }
-    const text = await file.text();
-    setTemplateForm((s) => ({ ...s, fileName: file.name, contentType: 'text/html', body: text, contentBase64: '' }));
   }
-
   function submitRule(event: FormEvent) {
     event.preventDefault();
     createRule.mutate();
@@ -198,7 +197,7 @@ export default function QuoteAutomationPage(): JSX.Element {
     <main className="space-y-6 p-6">
       <header>
         <h1 className="text-2xl font-semibold text-on-surface">Quote Automation & Templates</h1>
-        <p className="mt-1 text-sm text-on-surface-variant">Rules and templates now require complete data before they can enter the CPQ engine.</p>
+        <p className="mt-1 text-sm text-on-surface-variant">Set up repeatable sales actions and reusable customer documents.</p>
       </header>
 
       <section className="grid grid-cols-1 gap-6 xl:grid-cols-2">
@@ -245,10 +244,10 @@ export default function QuoteAutomationPage(): JSX.Element {
           </div>
         </form>
 
-        <form onSubmit={submitTemplate} className="rounded-xl border border-outline-variant bg-surface p-5 shadow-sm">
+        <form id="templates" onSubmit={submitTemplate} className="rounded-xl border border-outline-variant bg-surface p-5 shadow-sm">
           <div className="flex items-center gap-3">
             <UploadCloud className="h-5 w-5 text-primary" />
-            <h2 className="text-lg font-bold text-on-surface">Upload quote template</h2>
+            <h2 className="text-lg font-bold text-on-surface">Create quote template</h2>
           </div>
           <div className="mt-4 grid gap-3">
             <Field label="Template name">
@@ -259,11 +258,36 @@ export default function QuoteAutomationPage(): JSX.Element {
               <Field label="Language"><select value={templateForm.language} onChange={(e) => setTemplateForm((s) => ({ ...s, language: e.target.value }))} className="input"><option value="en">English</option><option value="ar">Arabic</option></select></Field>
               <label className="flex items-end gap-2 text-sm font-semibold text-on-surface"><input type="checkbox" checked={templateForm.isDefault} onChange={(e) => setTemplateForm((s) => ({ ...s, isDefault: e.target.checked }))} /> Default</label>
             </div>
-            <input type="file" accept=".html,.htm,.docx" onChange={onTemplateFile} className="rounded-lg border border-dashed border-outline-variant bg-surface-container-low p-3 text-sm" />
-            {templateForm.fileName ? <p className="text-xs font-semibold text-primary">Validated file: {templateForm.fileName}</p> : null}
-            <Field label="HTML body">
-              <textarea disabled={templateForm.contentType.includes('wordprocessingml')} rows={5} value={templateForm.body} onChange={(e) => setTemplateForm((s) => ({ ...s, body: e.target.value }))} className="input min-h-28" />
+            <Field label="Payment terms">
+              <select className="input" value={templateForm.paymentTerms} onChange={e => setTemplateForm(s => ({ ...s, paymentTerms: e.target.value }))}>
+                {['NET_30', 'NET_60', 'NET_0', 'PREPAID'].map(key => <option key={key}>{key}</option>)}
+              </select>
             </Field>
+            <Field label="Terms and conditions">
+              <textarea className="input min-h-24" maxLength={10000} value={templateForm.terms}
+                onChange={e => setTemplateForm(s => ({ ...s, terms: e.target.value }))} />
+            </Field>
+            <p className="text-sm text-on-surface-variant">
+              The standard layout includes the quote number, products, total, validity, payment terms, conditions and notes.
+              You can adjust the terms before saving each quote.
+            </p>
+            <label className="block text-sm font-semibold">Import Word or HTML layout
+              <input type="file" accept=".docx,.html,.htm" onChange={onTemplateFile} className="mt-2 block max-w-full text-xs" />
+            </label>
+            <p className="text-xs text-on-surface-variant">Import DOCX up to 5 MB or HTML up to 128 KiB. Word imports headings and text from the body.
+              Tables become paragraphs. Images, headers and footers are omitted. Use {'{{lineItems}}'} on its own line for products.
+              Review the layout before saving.</p>
+            {templateForm.fileName && <p role="status" className="text-sm">Imported for review: {templateForm.fileName}</p>}
+            <LayoutDesigner body={templateForm.body} language={templateForm.language} change={body => setTemplateForm(s => ({ ...s, body }))} />
+            <details className="rounded-lg border border-outline-variant p-3 text-sm">
+              <summary className="cursor-pointer font-semibold">Advanced HTML layout</summary>
+              <p className="my-3">Use simple headings, paragraphs, tables or lists without attributes. Word exports simplify lists and tables into paragraphs.</p>
+              <Field label="HTML body">
+                <textarea rows={7} maxLength={131072} value={templateForm.body} onChange={(e) => setTemplateForm((s) => ({ ...s, body: e.target.value }))} className="input min-h-28 font-mono" />
+              </Field>
+              <p className="text-xs">Keep {'{{quoteNumber}}'}. Use {'{{lineItems}}'} for the product list and {'{{terms}}'} for the reviewed conditions.</p>
+            </details>
+            {createTemplate.isError && <p role="alert" className="text-sm text-error">{createTemplate.error.message}</p>}
             <Button type="submit" variant="secondary" isLoading={createTemplate.isPending}>Validate & save template</Button>
           </div>
         </form>
@@ -284,6 +308,8 @@ export default function QuoteAutomationPage(): JSX.Element {
           ))}
         </ListPanel>
         <ListPanel icon={FileText} title="Quote templates">
+          {templates.isError && <p role="alert">Could not load templates. <button className="underline" type="button" onClick={() => void templates.refetch()}>Retry</button></p>}
+          {templates.isSuccess && !templates.data.length && <p>No templates yet. Create one above to reuse your terms.</p>}
           {(templates.data ?? []).map((template) => (
             <div key={template.id} className="rounded-lg border border-outline-variant bg-surface-container-low p-3 text-sm">
               <div className="flex items-center justify-between gap-3">
@@ -291,6 +317,17 @@ export default function QuoteAutomationPage(): JSX.Element {
                   <p className="font-bold text-on-surface">{template.name} v{template.version}</p>
                   <p className="text-xs text-on-surface-variant">{template.contentType} · {template.status}</p>
                 </div>
+                {template.body && <button type="button" className="text-primary underline" onClick={() => {
+                  const field = (key: string) => Array.isArray(template.variables)
+                    ? template.variables.find(v => v?.key === key)?.value : undefined;
+                  const latest = (templates.data ?? []).reduce((version, item) =>
+                    item.name === template.name && item.language === template.language ? Math.max(version, item.version) : version,
+                  template.version);
+                  setTemplateForm(s => ({ ...s, name: template.name, version: String(latest + 1),
+                    language: template.language ?? 'en', body: template.body!, fileName: '', isDefault: false,
+                    terms: field('terms') ?? '', paymentTerms: field('paymentTerms') ?? 'NET_30' }));
+                  document.getElementById('templates')?.scrollIntoView();
+                }}>Edit as new version</button>}
                 {template.isDefault ? <span className="rounded bg-primary-container px-2 py-1 text-xs font-bold text-primary">Default</span> : null}
               </div>
             </div>

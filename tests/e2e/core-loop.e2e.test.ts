@@ -31,6 +31,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import {
   APPROVER_ID,
   OWNER_ID,
+  SETUP_ADMIN_ID,
   TENANT_ID,
   bootAll,
   call,
@@ -137,7 +138,12 @@ afterAll(async () => {
 
 it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> payment', async () => {
   // ── LINK 1: crm lead conversion ────────────────────────────────────────────
+  const denied = await call(services.crm, 'POST', '/api/v1/pipelines', {
+    body: { name: 'Unauthorized pipeline', currency: 'USD', stages: [{ name: 'Draft', order: 0 }] },
+  });
+  expect(denied.status).toBe(403);
   const pipeline = await call(services.crm, 'POST', '/api/v1/pipelines', {
+    sub: SETUP_ADMIN_ID,
     body: {
       name: 'Core Loop',
       currency: 'USD',
@@ -406,8 +412,10 @@ it('retains the rejected proposal as evidence and blocks commercial use', async 
   const productId = await createProduct();
 
   const pipeline = await call(services.crm, 'POST', '/api/v1/pipelines', {
+    sub: SETUP_ADMIN_ID,
     body: { name: 'Rejection path', currency: 'USD', stages: [{ name: 'Qualification', order: 0 }] },
   });
+  expect(pipeline.status, JSON.stringify(pipeline.body)).toBe(201);
   const pipelineId = pipeline.body.data.id;
   const stageId = pipeline.body.data.stages[0].id;
   const lead = await call(services.crm, 'POST', '/api/v1/leads', {

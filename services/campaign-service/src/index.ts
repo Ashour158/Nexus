@@ -1,4 +1,13 @@
 import 'dotenv/config';
+import { caller } from './caller.js';
+import { createSegmentsService } from './services/segments.service.js';
+import { createHttpRecordSource, createMetadataFieldCatalog } from './segmentation/record-source.js';
+import { createJourneysService } from './services/journeys.service.js';
+import { createHttpJourneyEngine } from './journeys/engine-port.js';
+import { createAttributionService } from './services/attribution.service.js';
+import { registerSegmentsRoutes } from './routes/segments.routes.js';
+import { registerJourneysRoutes } from './routes/journeys.routes.js';
+import { registerAttributionRoutes } from './routes/attribution.routes.js';
 import { startTracing } from '@nexus/service-utils/tracing';
 import { activeTenants } from '@nexus/service-utils/prisma-tenant';
 import { externalProvidersEnabled, rawClientOf, runInTenantScope, createService, enterTenantScope, startService, globalErrorHandler, registerHealthRoutes, checkDatabase } from '@nexus/service-utils';
@@ -38,6 +47,14 @@ const members = createMembersService(prisma, producer);
 const metrics = createMetricsService(prisma);
 const engagement = createEngagementService(prisma);
 
+const segments = createSegmentsService(prisma, {
+  addMembers: members.add,
+  records: createHttpRecordSource(),
+  fields: createMetadataFieldCatalog(),
+});
+const journeys = createJourneysService(prisma, { engine: createHttpJourneyEngine() });
+const attribution = createAttributionService(prisma);
+
 await app.register(rateLimit, {
   global: true,
   max: 300,
@@ -64,6 +81,7 @@ app.addHook('preHandler', async (request) => {
   const user = (request as any).user;
   const tenantId = typeof fromContext === 'string' && fromContext ? fromContext : user?.tenantId;
   if (typeof tenantId === 'string' && tenantId) {
+    caller.enterWith(request.headers.authorization);
     enterTenantScope({ tenantId, userId: user?.sub ?? ctx?.get?.('userId') });
   }
 });
@@ -129,4 +147,7 @@ await startService(app, port, async () => {
   await registerCampaignsRoutes(app, campaigns);
   await registerMembersRoutes(app, members);
   await registerMetricsRoutes(app, metrics);
+  await registerSegmentsRoutes(app, segments);
+  await registerJourneysRoutes(app, journeys);
+  await registerAttributionRoutes(app, attribution);
 });

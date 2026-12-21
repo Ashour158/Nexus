@@ -1,5 +1,7 @@
 'use client';
 
+import { countries, industries, currencies, withSaved } from '@/lib/profile-options';
+
 
 import { RecordTab } from '@/components/layout/record-tabs';
 import { useParams, useRouter } from 'next/navigation';
@@ -115,6 +117,7 @@ function AccountDetailPageContent() {
   const [editOpen, setEditOpen] = useState(false);
   const documentInputRef = useRef<HTMLInputElement>(null);
   const queryClient = useQueryClient();
+  const canSeeDelivery = useAuthStore(s => s.isAdmin());
   const canUpdate = useAuthStore((s) => s.hasPermission('accounts:update'));
   const accountQuery = useAccount(accountId);
   const contactsQuery = useAccountContacts(accountId);
@@ -154,7 +157,7 @@ function AccountDetailPageContent() {
   const outboxQuery = useQuery<Record<string, unknown>[]>({
     queryKey: ['accounts', accountId, 'outbox'],
     queryFn: () => api.get<Record<string, unknown>[]>(`/accounts/${accountId}/outbox`),
-    enabled: Boolean(accountId) && tab === 'outbox',
+    enabled: canSeeDelivery && Boolean(accountId) && tab === 'outbox',
   });
   const duplicatesQuery = useQuery<Record<string, unknown>[]>({
     queryKey: ['accounts', accountId, 'duplicates'],
@@ -216,7 +219,7 @@ function AccountDetailPageContent() {
     { id: 'enrichment', label: 'Enrichment' },
     { id: 'customFields', label: 'Custom Fields' },
     { id: 'timeline', label: 'Timeline' },
-    { id: 'quotes', label: 'CPQ Quotes' },
+    { id: 'quotes', label: 'Quotes' },
     { id: 'orders', label: 'Orders' },
     { id: 'contracts', label: 'Contracts' },
     { id: 'tickets', label: 'Support Tickets' },
@@ -229,7 +232,7 @@ function AccountDetailPageContent() {
     { id: 'history', label: 'History' },
     { id: 'fieldHistory', label: 'Field History' },
     { id: 'audit', label: 'Audit' },
-    { id: 'outbox', label: 'Outbox' },
+    ...(canSeeDelivery ? [{ id: 'outbox' as const, label: 'Event delivery' }] : []),
     { id: 'duplicates', label: 'Duplicates' },
   ];
 
@@ -287,7 +290,7 @@ function AccountDetailPageContent() {
         <div className="grid gap-6 p-6 xl:grid-cols-[320px_minmax(0,1fr)]">
           <aside className="space-y-4">
             <div className="rounded-xl border border-outline-variant bg-surface p-5">
-              <p className="font-mono text-xs font-bold uppercase tracking-wider text-primary">{account.code ?? account.id}</p>
+              <p className="font-mono text-xs font-bold uppercase tracking-wider text-primary">{account.code ?? 'Not assigned'}</p>
               <RecordTab title={account.name} />
               <h1 className="mt-2 text-2xl font-semibold text-on-surface">{account.name}</h1>
               <p className="mt-1 text-sm text-on-surface-variant">{account.legalName ?? account.tradeName ?? 'Legal name not captured'}</p>
@@ -319,7 +322,8 @@ function AccountDetailPageContent() {
             {/* Deployed page-layout (progressive enhancement): renders only when
                 a layout is assigned for `account`; otherwise nothing extra. */}
             <DynamicRecordLayout module="account" record={account as unknown as Record<string, unknown>} />
-            {editOpen && (
+            {updateAccount.isError && <p role="alert" className="text-error">{updateAccount.error.message}</p>}
+            {canUpdate && editOpen && (
               <AccountEditPanel
                 account={account}
                 isSaving={updateAccount.isPending}
@@ -335,7 +339,8 @@ function AccountDetailPageContent() {
             <div className="grid gap-4 lg:grid-cols-2">
               <InfoCard title="Account Identity" icon={<Building2 className="h-4 w-4" />}>
                 <DetailItem label="Account name" value={account.name} />
-                <DetailItem label="Code" value={account.code ?? account.id} />
+                <DetailItem label="Customer kind" value={account.accountKind === 'INDIVIDUAL' ? 'Individual' : 'Organization'} />
+                <DetailItem label="Code" value={account.code ?? 'Not assigned'} />
                 <DetailItem label="Industry" value={[account.industry, account.subIndustry].filter(Boolean).join(' / ') || 'Not set'} />
                 <DetailItem label="Lifecycle" value={account.lifecycleStage ?? 'Not set'} />
                 <DetailItem label="Founded" value={account.foundedYear?.toString() ?? 'Not set'} />
@@ -807,16 +812,20 @@ function RecordsTab({ rows, isLoading, title, icon }: { rows: Record<string, unk
         <div key={String(row.id ?? index)} className="rounded-xl border border-outline-variant bg-surface p-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <p className="text-sm font-bold text-on-surface">{String(row.description ?? row.type ?? row.eventType ?? row.fieldName ?? row.name ?? 'Record')}</p>
+              <p className="text-sm font-bold text-on-surface">{String(row.description ?? row.action ?? row.type ?? row.eventType ?? row.fieldName ?? row.name ?? 'Record')}</p>
               <p className="mt-1 text-xs text-on-surface-variant">
-                {String(row.actorName ?? row.changedByName ?? row.status ?? row.score ?? 'System')} · {formatDate(String(row.createdAt ?? row.changedAt ?? row.updatedAt ?? new Date().toISOString()))}
+                {String(row.actorName ?? row.changedByName ?? row.status ?? row.score ?? 'System')} {Boolean(row.createdAt ?? row.changedAt ?? row.updatedAt) && <> · {formatDate(String(row.createdAt ?? row.changedAt ?? row.updatedAt))}</>}
               </p>
             </div>
             {row.score ? <Badge tone={Number(row.score) >= 70 ? 'amber' : 'blue'}>{String(row.score)}%</Badge> : null}
           </div>
-          <pre className="mt-3 max-h-40 overflow-auto rounded-lg bg-surface-container-low p-3 text-xs text-on-surface-variant">
-            {JSON.stringify(row.metadata ?? row.payload ?? row.duplicateSignals ?? row, null, 2)}
-          </pre>
+          <dl className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-sm">
+            {['fieldName', 'oldValue', 'newValue', 'status', 'reason', 'attempts', 'name', 'industry'].map(key => {
+              const value = row[key];
+              if (!['string', 'number', 'boolean'].includes(typeof value) || value === '') return null;
+              return <div key={key}><dt className="text-xs capitalize text-on-surface-variant">{key.replace(/[A-Z]/g, c => ' ' + c.toLowerCase())}</dt><dd className="break-words">{String(value)}</dd></div>;
+            })}
+          </dl>
         </div>
       ))}
     </div>
@@ -844,6 +853,7 @@ function AccountEditPanel({
         const form = new FormData(event.currentTarget);
         const data: UpdateAccountInput = {
           name: text(form, 'name'),
+          accountKind: form.get('accountKind') === 'INDIVIDUAL' ? 'INDIVIDUAL' : 'ORGANIZATION',
           legalName: text(form, 'legalName'),
           tradeName: text(form, 'tradeName'),
           code: text(form, 'code'),
@@ -897,6 +907,11 @@ function AccountEditPanel({
       </div>
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         <EditField label="Account name" name="name" value={account.name} required />
+        <label className="text-sm font-medium">Customer kind
+          <select className="mt-1 block w-full rounded-lg border border-outline-variant bg-surface p-2" name="accountKind" defaultValue={account.accountKind ?? 'ORGANIZATION'}>
+            <option value="ORGANIZATION">Organization</option><option value="INDIVIDUAL">Individual</option>
+          </select>
+        </label>
         <EditField label="Account code" name="code" value={account.code} />
         <EditField label="Legal name" name="legalName" value={account.legalName} />
         <EditField label="Trade name" name="tradeName" value={account.tradeName} />
@@ -940,6 +955,17 @@ function AccountEditPanel({
 }
 
 function EditField({ label, name, value, type = 'text', required = false }: { label: string; name: string; value: unknown; type?: string; required?: boolean }) {
+  const values = name === 'industry' ? industries : name === 'currency' ? currencies
+    : name === 'billingCountry' || name === 'shippingCountry' ? countries : undefined;
+  if (values) {
+    const current = String(value ?? '');
+    return <label className="block text-sm font-medium">{label}
+      <select className="mt-1 block w-full rounded-lg border border-outline-variant bg-surface p-2" name={name} defaultValue={current}>
+        {!current && <option value="">Choose {label.toLowerCase()}</option>}
+        {withSaved(values, current).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select>
+    </label>;
+  }
   return (
     <label className="block">
       <span className="text-xs font-bold uppercase tracking-wider text-on-surface-variant">{label}</span>

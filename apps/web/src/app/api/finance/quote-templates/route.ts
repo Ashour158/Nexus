@@ -3,11 +3,6 @@ import { DEV_PREVIEW_ENABLED, apiError, apiSuccess, createId, getDevPreviewState
 
 const FINANCE_SERVICE_URL = process.env.FINANCE_SERVICE_URL || 'http://localhost:3002';
 
-function isDocxZip(contentBase64: string) {
-  const signature = Buffer.from(contentBase64, 'base64').subarray(0, 4).toString('hex').toUpperCase();
-  return signature === '504B0304';
-}
-
 function validateTemplate(body: Record<string, unknown>) {
   const errors: Record<string, string> = {};
   const name = String(body.name ?? '').trim();
@@ -16,16 +11,12 @@ function validateTemplate(body: Record<string, unknown>) {
   const contentBase64 = typeof body.contentBase64 === 'string' ? body.contentBase64 : '';
 
   if (name.length < 3) errors.name = 'Template name must be at least 3 characters.';
-  if (!['text/html', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'].includes(contentType)) {
-    errors.contentType = 'Template must be HTML or DOCX.';
+  if (contentType !== 'text/html' || body.contentBase64 !== undefined) {
+    errors.contentType = 'Import Word documents in the template designer before saving the layout.';
   }
-  if (contentType === 'text/html' && !htmlBody.includes('{{quoteNumber}}')) {
-    errors.body = 'HTML quote templates must include at least {{quoteNumber}}.';
+  if (!htmlBody.includes('{{quoteNumber}}') || Buffer.byteLength(htmlBody) > 128 * 1024) {
+    errors.body = 'Include {{quoteNumber}} and keep the HTML template under 128 KiB.';
   }
-  if (contentType.includes('wordprocessingml') && (!contentBase64 || !isDocxZip(contentBase64))) {
-    errors.contentBase64 = 'Uploaded DOCX template is invalid or empty.';
-  }
-
   return { valid: Object.keys(errors).length === 0, errors, name, contentType, contentBase64 };
 }
 
@@ -53,7 +44,7 @@ export async function POST(req: NextRequest) {
   const validation = validateTemplate(body);
   if (!validation.valid) {
     return NextResponse.json(
-      { ...apiError('Quote template failed validation', 'VALIDATION_ERROR'), details: validation.errors },
+      { ...apiError(Object.values(validation.errors)[0] ?? 'Quote template failed validation', 'VALIDATION_ERROR'), details: validation.errors },
       { status: 422 }
     );
   }
@@ -72,7 +63,7 @@ export async function POST(req: NextRequest) {
       contentType: validation.contentType,
       body: body.body ?? null,
       contentBase64: validation.contentBase64 || null,
-      sourceFormat: validation.contentType.includes('wordprocessingml') ? 'DOCX' : 'HTML',
+      sourceFormat: 'HTML',
       variables: Array.isArray(body.variables) ? body.variables : [],
       isDefault: Boolean(body.isDefault ?? false),
       isActive: Boolean(body.isActive ?? true),

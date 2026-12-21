@@ -102,6 +102,9 @@ export const PATH_SEGMENT_ALIASES: Readonly<Record<string, string>> = {
   environments: 'settings',
   promotions: 'settings',
   // CRM
+  attribution: 'campaigns',
+  marketing: 'campaigns',
+  segments: 'campaigns',
   companies: 'accounts',
   'account-health': 'accounts',
   'account-contact-relations': 'accounts',

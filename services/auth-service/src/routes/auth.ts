@@ -246,6 +246,7 @@ export async function registerAuthRoutes(
               await runInTenantScope({ tenantId: user.tenantId, userId: user.id }, () =>
                 prisma.outboxMessage.create({
                 data: {
+                  tenantId: user.tenantId,
                   topic: TOPICS.EMAIL_SEND,
                   payload: {
                     to: user.email,

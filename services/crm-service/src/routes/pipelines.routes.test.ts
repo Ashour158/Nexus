@@ -38,10 +38,10 @@ function createMockPrisma() {
   return prisma;
 }
 
-function createTestApp(prisma: ReturnType<typeof createMockPrisma>, permissions = ['*']) {
+function createTestApp(prisma: ReturnType<typeof createMockPrisma>, permissions = ['*'], roles = ['SUPER_ADMIN']) {
   const app = Fastify();
   app.addHook('preHandler', async (request) => {
-    (request as any).user = { tenantId: 'ten_test', sub: 'usr_test', email: 'test@example.com', roles: [], permissions };
+    (request as any).user = { tenantId: 'ten_test', sub: 'usr_test', email: 'test@example.com', roles, permissions };
   });
   registerPipelinesRoutes(app, prisma as any);
   return app;
@@ -52,6 +52,22 @@ describe('pipelines routes', () => {
 
   beforeEach(() => {
     prisma = createMockPrisma();
+  });
+
+  it('keeps pipeline configuration read-only for non-superadmins even with wildcard permissions', async () => {
+    const app = createTestApp(prisma, ['*'], ['ADMIN']);
+    const path = '/api/v1/pipelines';
+    const stage = '/' + PIPELINE_ID + '/stages';
+    for (const [method, suffix] of [
+      ['POST', ''], ['PATCH', '/' + PIPELINE_ID], ['DELETE', '/' + PIPELINE_ID],
+      ['POST', '/' + PIPELINE_ID + '/restore'], ['POST', stage], ['PATCH', stage + '/id'],
+      ['DELETE', stage + '/id'], ['POST', stage + '/id/restore'],
+    ] as const) {
+      const response = await app.inject({ method, url: path + suffix });
+      expect(response.statusCode, method + ' ' + suffix).toBe(403);
+    }
+    expect(prisma.pipeline.create).not.toHaveBeenCalled();
+    await app.close();
   });
 
   it('shows only an active stage picker to sellers and preserves the settings write gate', async () => {

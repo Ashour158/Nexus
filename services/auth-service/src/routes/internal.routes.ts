@@ -79,9 +79,11 @@ export async function registerInternalRoutes(
       r.post('/internal/statement-names', async (request, reply) => {
         const tenantId = tenant(request);
         if (!tenantId) return reply.code(403).send({ success: false });
-        const input = z.object({ ids: z.array(z.string().min(1).max(160)).min(1).max(500), renewalOwnersOnly: z.boolean().optional() }).safeParse(request.body);
+        const input = z.object({ ids: z.array(z.string().min(1).max(160)).min(1).max(500), renewalOwnersOnly: z.boolean().optional(), approvalOwnersOnly: z.boolean().optional() }).safeParse(request.body);
         if (!input.success) return reply.code(400).send({ success: false });
-        if (input.data.renewalOwnersOnly) {
+        if (input.data.renewalOwnersOnly && input.data.approvalOwnersOnly) return reply.code(400).send({ success: false });
+        if (input.data.renewalOwnersOnly || input.data.approvalOwnersOnly) {
+          const required = input.data.approvalOwnersOnly ? PERMISSIONS.SETTINGS.UPDATE : PERMISSIONS.CONTRACTS.READ;
           const candidates = await runInTenantScope({ tenantId }, () => prisma.user.findMany({
             where: { tenantId, isActive: true, tenant: { isActive: true }, id: { in: input.data.ids } },
             select: { id: true, userRoles: { select: { role: {
@@ -91,7 +93,7 @@ export async function registerInternalRoutes(
           const data = candidates.filter(user => {
             const { permissions } = resolveUserPermissions(user.userRoles.map(link => link.role)
               .filter(role => role.tenantId === tenantId));
-            return checkPermission(permissions, PERMISSIONS.CONTRACTS.READ);
+            return checkPermission(permissions, required);
           }).map(({ id }) => ({ id, eligible: true }));
           return { success: true, data };
         }

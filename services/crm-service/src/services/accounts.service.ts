@@ -1,3 +1,4 @@
+import { accountCode } from '../lib/account-code.js';
 import { recordRevision, revisionFailure } from '../lib/record-revision.js';
 import type {
   AccountHealthInsight,
@@ -267,15 +268,19 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
         await assertValidParent(tenantId, data.parentAccountId, null);
       }
       // Enforce active validation rules (fail-open: no rules / eval error => allow).
-      await enforceValidationRules(prisma, tenantId, 'account', data as Record<string, unknown>);
+      await enforceValidationRules(prisma, tenantId, 'account', {
+        ...data, accountKind: data.accountKind ?? 'ORGANIZATION',
+        status: data.status ?? 'ACTIVE', currency: data.currency ?? 'USD',
+      });
       // Low-code governance: validate customFields against CustomFieldDefinition (422 on violation, fail-open).
       await validateCustomFields(prisma, tenantId, 'account', data.customFields);
       const created = await prisma.account.create({
         data: {
           tenantId,
           ownerId: data.ownerId,
+          accountKind: data.accountKind ?? 'ORGANIZATION',
           parentAccountId: data.parentAccountId ?? null,
-          code: data.code ?? null,
+          code: await accountCode(prisma, tenantId, data),
           name: data.name,
           legalName: data.legalName ?? null,
           tradeName: data.tradeName ?? null,
@@ -388,6 +393,7 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
       const update: Prisma.AccountUpdateInput = {};
       if (data.code !== undefined) { update.code = data.code; oldValues.code = existing.code; }
       if (data.name !== undefined) { update.name = data.name; oldValues.name = existing.name; }
+      if (data.accountKind !== undefined) { update.accountKind = data.accountKind; oldValues.accountKind = existing.accountKind; }
       if (data.ownerId !== undefined) { update.ownerId = data.ownerId; oldValues.ownerId = existing.ownerId; }
       if (data.parentAccountId !== undefined) {
         if (data.parentAccountId) {

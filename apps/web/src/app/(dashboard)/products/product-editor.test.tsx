@@ -1,0 +1,36 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import { ProductEditor } from './product-editor';
+
+const create = vi.hoisted(() => vi.fn());
+const update = vi.hoisted(() => vi.fn());
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('@/components/layout/record-tabs', () => ({ RecordTab: () => null }));
+vi.mock('@/stores/auth.store', () => ({ useAuthStore: () => true }));
+vi.mock('@/hooks/use-products', () => ({
+  useCreateProduct: () => ({ mutate: create }),
+  useUpdateProduct: () => ({ mutate: update }),
+}));
+
+it('submits catalog, billing, tax and three-decimal price fields', () => {
+  render(<ProductEditor />);
+  for (const [label, value] of Object.entries({
+    'Name (EN)': 'Care plan', SKU: 'CARE', Category: 'Support', Currency: 'KWD',
+    'Billing type': 'RECURRING', 'Billing period': 'MONTHLY', 'List price': '30.125',
+    'Unit cost': '12.125', 'Tax code': 'TAX',
+  })) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fireEvent.click(screen.getByText('Create product'));
+  expect(create.mock.calls[0]?.[0]).toMatchObject({
+    name: 'Care plan', sku: 'CARE', category: 'Support', currency: 'KWD', billingType: 'RECURRING',
+    billingPeriod: 'MONTHLY', listPrice: 30.125, cost: 12.125, taxCode: 'TAX', taxable: true,
+  });
+});
+
+it('updates without resetting pricing rules, custom fields or price tiers', () => {
+  render(<ProductEditor product={{ id: 'p', name: 'Plan', sku: 'PLAN', currency: 'EGP', listPrice: '450', taxable: false }} />);
+  fireEvent.change(screen.getByLabelText('Unit cost'), { target: { value: '0' } });
+  fireEvent.click(screen.getByText('Save changes'));
+  const change = update.mock.calls[0]?.[0];
+  expect(change).toMatchObject({ id: 'p', data: { currency: 'EGP', listPrice: 450, cost: 0, taxable: false } });
+  for (const key of ['pricingRules', 'customFields', 'priceTiers']) expect(change.data).not.toHaveProperty(key);
+});

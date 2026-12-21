@@ -1,5 +1,6 @@
 'use client';
 
+import { passwordHint, registrationError } from './feedback';
 import { NexusMark } from '@/components/ui/nexus-mark';
 import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
@@ -46,7 +47,7 @@ export default function RegisterPage() {
       const res = await axios.post<{
         success: boolean;
         data: { accessToken: string; refreshToken?: string };
-        error?: string;
+        error?: unknown;
       }>(`${authUrl}/auth/register`, {
         companyName,
         email,
@@ -56,7 +57,7 @@ export default function RegisterPage() {
       });
 
       if (!res.data?.success || !res.data.data?.accessToken) {
-        throw new Error(res.data?.error ?? 'Registration failed');
+        throw new Error(registrationError(res.data?.error));
       }
       const { accessToken, refreshToken } = res.data.data;
       // Same post-auth sequence as /login — see @/lib/auth-session.
@@ -66,7 +67,7 @@ export default function RegisterPage() {
     } catch (err) {
       const message =
         axios.isAxiosError(err) && err.response?.data?.error
-          ? String(err.response.data.error)
+          ? registrationError(err.response.data.error)
           : err instanceof Error
             ? err.message
             : 'Unable to create your workspace right now';
@@ -139,12 +140,14 @@ export default function RegisterPage() {
               />
             )}
           </FormField>
-          <FormField label="Password" required>
-            {({ id }) => (
+          <FormField label="Password" required hint={passwordHint}>
+            {({ id, describedBy }) => (
               <Input
                 id={id}
                 type="password"
                 autoComplete="new-password"
+                aria-describedby={describedBy}
+                minLength={12}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required

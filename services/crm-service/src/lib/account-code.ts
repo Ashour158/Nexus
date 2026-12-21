@@ -17,7 +17,7 @@ export async function accountCode(
 ): Promise<string | null> {
   if (input.code?.trim()) return input.code;
   const baseUrl = process.env.METADATA_SERVICE_URL;
-  if (!baseUrl || !process.env.INTERNAL_SERVICE_TOKEN?.trim()) return null;
+  if (!baseUrl) return null;
   // A legacy/manual account can predate the sequence. Try a bounded number of
   // allocations rather than silently giving that identifier to a second buyer.
   for (let attempt = 0; attempt < 3; attempt++) {

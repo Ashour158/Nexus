@@ -10,6 +10,18 @@ type EntityType = 'QUOTE' | 'CONTRACT' | 'INVOICE' | 'ACCOUNT';
 // A repeated decision retries the same Finance transition. An opposite decision is never a retry.
 type PortalDecision = 'accepted' | 'rejected';
 
+/**
+ * What the customer states when deciding a quote. The signer fields come with an
+ * acceptance, the reason with a rejection. `clientSignedAt` is the time the
+ * customer's browser reported; the audit row's createdAt is the server's time.
+ */
+export interface PortalAttestation {
+  signerName?: string;
+  signerTitle?: string;
+  clientSignedAt?: string;
+  reason?: string;
+}
+
 export class IllegalPortalTransitionError extends Error {
   constructor(
     public readonly from: PortalDecision,
@@ -342,7 +354,8 @@ export function createPortalService(
       return last ? last.action.endsWith('accepted') ? 'accepted' : 'rejected' : null;
     },
 
-    async decide(token: string, action: PortalDecision, reqCtx: PortalRequestContext, reason?: string, version?: number) {
+    async decide(token: string, action: PortalDecision, reqCtx: PortalRequestContext, reason?: string, version?: number,
+        attestation?: PortalAttestation) {
       const row = await findPortalTokenByToken(pinPrisma, token);
       if (!row || row.expiresAt <= new Date() || row.entityType !== 'QUOTE') return null;
       return runInTenantScope({ tenantId: row.tenantId }, async () => {
@@ -373,7 +386,8 @@ export function createPortalService(
           await tx.portalAuditLog.create({
             data: { tenantId: row.tenantId, entityType: row.entityType, entityId: row.entityId, token,
               action: final ? action : 'pending_' + action,
-              ipAddress: reqCtx.ipAddress ?? null, userAgent: reqCtx.userAgent ?? null },
+              ipAddress: reqCtx.ipAddress ?? null, userAgent: reqCtx.userAgent ?? null,
+              ...(attestation && Object.keys(attestation).length ? { attestation: { ...attestation } } : {}) },
           });
           return true;
         });
@@ -388,13 +402,14 @@ export function createPortalService(
       });
     },
 
-    async accept(token: string, reqCtx: PortalRequestContext = {}, version?: number) {
-      const statusFlipped = await service.decide(token, 'accepted', reqCtx, undefined, version);
+    async accept(token: string, reqCtx: PortalRequestContext = {}, version?: number,
+        signer?: Omit<PortalAttestation, 'reason'>) {
+      const statusFlipped = await service.decide(token, 'accepted', reqCtx, undefined, version, signer);
       return statusFlipped === null ? null : { accepted: statusFlipped, statusFlipped };
     },
 
     async reject(token: string, reason?: string, reqCtx: PortalRequestContext = {}, version?: number) {
-      const statusFlipped = await service.decide(token, 'rejected', reqCtx, reason, version);
+      const statusFlipped = await service.decide(token, 'rejected', reqCtx, reason, version, reason ? { reason } : undefined);
       return statusFlipped === null ? null : { rejected: statusFlipped, statusFlipped };
     },
 

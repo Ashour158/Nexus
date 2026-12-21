@@ -282,6 +282,7 @@ export default function TasksPage(): ReactElement {
           ...taskDueChange(draft.dueDate, selectedTask.dueDate),
           priority: draft.priority as never,
           status: draft.status as never,
+          ...(draft.ownerId && draft.ownerId !== selectedTask.ownerId ? { ownerId: draft.ownerId } : {}),
         },
       });
       toast({ variant: 'success', title: 'Task updated' });
@@ -465,7 +466,8 @@ export default function TasksPage(): ReactElement {
               <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
                 <Field label="Assigned To">
                   <select className="form-select h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30" value={draft.ownerId} onChange={(event) => setDraft((prev) => ({ ...prev, ownerId: event.target.value }))}>
-                    <option value="">Unassigned</option>
+                    {/* Every task has an owner; the select only offers someone to hand it to. */}
+                    {!draft.ownerId && <option value="" disabled>Choose an owner</option>}
                     {(usersQuery.data?.data ?? []).map((user) => (
                       <option key={user.id} value={user.id}>{user.firstName} {user.lastName}</option>
                     ))}

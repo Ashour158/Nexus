@@ -304,7 +304,7 @@ export function createActivitiesService(
     async updateActivity(
       tenantId: string,
       id: string,
-      data: UpdateActivityInput,
+      data: UpdateActivityInput & { ownerId?: string },
       ifMatch?: string,
     ): Promise<Activity> {
       const existing = await loadOrThrow(tenantId, id);
@@ -313,7 +313,8 @@ export function createActivitiesService(
       }
 
       if (existing.entityType === 'COACHING' && (data.dealId || data.leadId || data.accountId || data.contactId ||
-          (data.type && data.type !== 'TASK') || data.customFields || data.attendees?.length)) {
+          (data.type && data.type !== 'TASK') || data.customFields || data.attendees?.length ||
+          (data.ownerId !== undefined && data.ownerId !== existing.ownerId))) {
         throw new BusinessRuleError('Coaching tasks cannot be attached to a customer, reassigned or shared.');
       }
       if (data.dealId) await assertDealExists(tenantId, data.dealId);
@@ -340,6 +341,7 @@ export function createActivitiesService(
       if (data.endDate !== undefined)
         updateData.endDate = data.endDate === null ? null : new Date(data.endDate);
       if (data.duration !== undefined) updateData.duration = data.duration;
+      if (data.ownerId !== undefined) updateData.ownerId = data.ownerId;
       if (data.outcome !== undefined) updateData.outcome = data.outcome;
       if (data.location !== undefined) updateData.location = data.location;
       if (data.videoLink !== undefined) updateData.videoLink = data.videoLink;

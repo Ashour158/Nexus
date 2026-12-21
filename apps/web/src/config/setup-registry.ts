@@ -97,7 +97,7 @@ export const SETUP_CATEGORIES: SetupCategory[] = [
       { id: 'legal-entities', label: 'Legal Entities & E-Invoicing', href: '/settings/legal-entities', icon: Building2, description: 'Operating subsidiaries, TRN/VAT IDs, ICV counters, and ZATCA/ETA/PINT AE drivers.', isNew: true },
       { id: 'margin-rules', label: 'CPQ Margin Guardrails', href: '/settings/margin-rules', icon: Percent, description: 'Minimum gross-margin floors by product, category, price book, or legal entity.', isNew: true },
       { id: 'modules', label: 'Modules & Pipelines', href: '/settings/modules', icon: Boxes, description: 'Modules, record models, and Canvas layouts.' },
-      { id: 'coding-rules', label: 'Account numbering', href: '/settings/coding-rules', icon: Layers, description: 'Manage automatic account references and preview the format.' },
+      { id: 'coding-rules', label: 'Record numbering and archive', href: '/settings/coding-rules', icon: Layers, description: 'Manage filing sequences, find source records and restore archived references.' },
       { id: 'pipelines', label: 'Pipelines', href: '/settings/company/pipelines', icon: Layers, description: 'Pipeline definitions, stages, and default pipeline.' },
       { id: 'customization', label: 'System & Feature Customization', href: '/settings/customization', icon: Palette, description: 'Turn CRM modules & features ON/OFF, customize branding, and rename terminology.', isNew: true },
       { id: 'flags', label: 'Feature Flags', href: '/settings/flags', icon: ToggleLeft, description: 'Runtime feature-flag toggles per tenant/environment.' },

@@ -444,6 +444,14 @@ model CodingAllocationLog {
   allocatedBy      String
   allocatedAt      DateTime @default(now())
   isManualOverride Boolean  @default(false)
+  sourceCode       String?
+  registrationKey  String?
+  archivedAt       DateTime?
+  archivedBy       String?
+  restoredAt       DateTime?
+  restoredBy       String?
+
+  @@unique([tenantId, entityType, registrationKey])
 
   @@index([tenantId, entityType, entityId])
   @@index([tenantId, code])

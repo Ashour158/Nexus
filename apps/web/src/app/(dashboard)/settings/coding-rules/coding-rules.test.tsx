@@ -29,7 +29,7 @@ it('previews legacy account patterns without granting write controls', async () 
 });
 
 it('creates only ACCOUNT rules without sending any tenant override', async () => {
-  fixture.get.mockResolvedValue([]);
+  fixture.get.mockImplementation(async (path:string) => path.endsWith('/records') ? {rows:[], more:false} : []);
   fixture.write = true;
   page();
   const save = await screen.findByText('Create rule');
@@ -43,4 +43,16 @@ it('creates only ACCOUNT rules without sending any tenant override', async () =>
     name: 'References', entityType: 'ACCOUNT', pattern: '{PREFIX}{SEQ:6}', isManualOverrideAllowed: true,
   });
   expect(fixture.post.mock.calls[0][1]).not.toHaveProperty('tenantId');
+});
+
+it('shows source links and archives a filing without mutating its source', async () => {
+  fixture.write = true;
+  fixture.get.mockImplementation(async (path:string) => path.endsWith('/records') ? {rows:[{
+    id:'record', entityId:'deal-1', code:'DEAL-012', allocatedAt:'2026-11-10T10:00:00Z',
+  }], more:false} : []);
+  page();
+  fireEvent.change(screen.getByLabelText('Module'), {target:{value:'DEAL'}});
+  expect(await screen.findByText('DEAL-012')).toHaveAttribute('href','/deals/deal-1');
+  fireEvent.click(screen.getByText('Archive'));
+  await waitFor(()=>expect(fixture.patch).toHaveBeenCalledWith('/coding-rules/register/records/record',{archive:true}));
 });

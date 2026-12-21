@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
@@ -20,6 +21,61 @@ export async function registerCodingRoutes(
 
   await app.register(
     async (r) => {
+      const entity = z.string().regex(/^[A-Z][A-Z0-9_]{0,39}$/);
+      const key = z.string().min(1).max(160).regex(/^[a-zA-Z0-9_-]+$/);
+      r.post('/internal/codes/:entityType/register', async (request, reply) => {
+        if (!verifyInternalServiceToken(request.headers['x-service-token'])) {
+          return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Service token required' } });
+        }
+        const params = z.object({ entityType: entity }).safeParse(request.params);
+        const body = z.object({ tenantId: key, entityId: key, actorId: key,
+          sourceCode: z.string().max(200).nullish() }).strict().safeParse(request.body);
+        if (!params.success || !body.success || body.data.tenantId !== request.headers['x-tenant-id']) {
+          throw new ValidationError('Invalid registration or tenant scope');
+        }
+        const { tenantId, entityId, actorId, sourceCode } = body.data;
+        const row = await runInTenantScope({ tenantId }, () => service.registerRecord(
+          tenantId, params.data.entityType, entityId, actorId, sourceCode ?? undefined));
+        return reply.send({ success: true, data: { code: row.code, id: row.id } });
+      });
+
+      r.get('/coding-rules/register/records', {
+        preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE),
+      }, async (request, reply) => {
+        const jwt = request.user as JwtPayload;
+        const query = z.object({ entityType: entity, archived: z.enum(['true','false']),
+          page: z.coerce.number().int().min(1).max(100000), search: z.string().max(100).optional() }).safeParse(request.query);
+        if (!query.success) throw new ValidationError('Invalid register filter');
+        const { entityType, archived, page, search } = query.data;
+        const rows = await prisma.codingAllocationLog.findMany({
+          where: { tenantId: jwt.tenantId, entityType, registrationKey: { not: null },
+            archivedAt: archived === 'true' ? { not: null } : null,
+            ...(search ? { OR: [{ code: { contains: search } }, { sourceCode: { contains: search } }, { entityId: search }] } : {}),
+          },
+          orderBy: [{ allocatedAt: 'desc' }, { id: 'desc' }], skip: (page-1)*25, take: 26,
+          select: { id: true, entityId: true, code: true, sourceCode: true, allocatedAt: true, archivedAt: true, restoredAt: true },
+        });
+        return reply.send({ success: true, data: { rows: rows.slice(0,25), more: rows.length > 25 } });
+      });
+
+      r.patch('/coding-rules/register/records/:id', {
+        preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE),
+      }, async (request, reply) => {
+        const jwt = request.user as JwtPayload;
+        const { id } = IdParamSchema.parse(request.params);
+        const body = z.object({ archive: z.boolean() }).strict().safeParse(request.body);
+        if (!body.success) throw new ValidationError('Select archive or restore');
+        const { archive } = body.data;
+        const result = await prisma.codingAllocationLog.updateMany({
+          where: { id, tenantId: jwt.tenantId, registrationKey: { not: null },
+            archivedAt: archive ? null : { not: null } },
+          data: archive ? { archivedAt: new Date(), archivedBy: jwt.sub } :
+            { archivedAt: null, restoredAt: new Date(), restoredBy: jwt.sub },
+        });
+        if (!result.count) return reply.code(409).send({ success: false, error: { code: 'RECORD_CHANGED', message: 'Refresh the register' } });
+        return reply.send({ success: true, data: { id, archived: archive } });
+      });
+
       // Public admin routes
       r.get(
         '/coding-rules',

@@ -199,7 +199,11 @@ export async function registerDealsRoutes(
           if (!snapshot) return reply.code(409).send({ success: false, error: { message: 'Deals changed. Refresh the dashboard.' } });
           const requested = (request.query as { currency?: string }).currency;
           const currencies = [...new Set(snapshot.rows.map(row => String(row.currency ?? '')).filter(c => /^[A-Z]{3}$/.test(c)))].sort();
-          if (requested && !currencies.includes(requested)) return reply.code(400).send({ success: false, error: 'Unknown currency' });
+          if (requested && !currencies.includes(requested)) {
+            if (!/^[A-Z]{3}$/.test(requested)) return reply.code(400).send({ success: false, error: 'Unknown currency' });
+            // A workspace can use a base currency before its first deal in that unit.
+            currencies.push(requested);
+          }
           const currency = requested || currencies[0] || null;
           const recentDeals = snapshot.rows.filter(row => row.currency === currency);
           if (recentDeals.some(row => row.amount == null || !Number.isFinite(Number(row.amount)))) {

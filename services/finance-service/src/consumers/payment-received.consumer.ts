@@ -1,4 +1,4 @@
-import { checkDocumentCurrency, precision } from '../lib/settlement-engine.js';
+import { checkBillingCurrency, precision } from '../lib/settlement-engine.js';
 /**
  * payment.received -> a Payment in finance, attached to the invoice it paid.
  *
@@ -79,7 +79,7 @@ export async function handlePaymentReceived(
     return 'skipped-no-reference';
   }
 
-  checkDocumentCurrency(event.currency ?? 'USD');
+  checkBillingCurrency(event.currency ?? 'USD');
   const amount = new Decimal(event.amount ?? 0);
   if (!amount.isFinite() || amount.lte(0) || amount.dp() > precision(event.currency)) throw new BusinessRuleError('Invalid received payment amount');
   function verifyReplay(prior: { amount: { toString(): string }; currency: string; invoiceId: string | null }) {
@@ -135,7 +135,7 @@ export async function handlePaymentReceived(
     if (current && (!current.amount.eq(amount.toString()) || current.currency !== locked.currency)) {
       throw new BusinessRuleError('Payment differs from the unapplied receipt');
     }
-    checkDocumentCurrency(locked.currency);
+    checkBillingCurrency(locked.currency);
     if (!['SENT', 'OVERDUE', 'PARTIAL', 'UNCOLLECTIBLE'].includes(locked.status)) {
       throw new BusinessRuleError('Payment requires an issued invoice with an open balance.');
     }

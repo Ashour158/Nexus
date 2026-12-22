@@ -255,7 +255,18 @@ function assertInStatus(quote: Quote, allowed: QuoteStatus[], action: string) {
   }
 }
 
-function quoteSnapshot(quote: Quote): Prisma.InputJsonValue {
+export async function guardDealAcceptance(tx: Pick<Prisma.TransactionClient, '$queryRaw' | 'quote'>, quote: Quote) {
+  if (!quote.dealId) return;
+  await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${quote.tenantId + ':deal-order:' + quote.dealId},0))`;
+  const sibling = await tx.quote.findFirst({
+    where: { tenantId: quote.tenantId, dealId: quote.dealId, id: { not: quote.id },
+      status: { in: ['ACCEPTED', 'SIGNED', 'CONVERTED'] } },
+    select: { id: true },
+  });
+  if (sibling) throw new BusinessRuleError('Another quote has already been accepted for this deal.');
+}
+
+export function quoteSnapshot(quote: Quote): Prisma.InputJsonValue {
   return {
     id: quote.id,
     quoteNumber: quote.quoteNumber,
@@ -575,11 +586,16 @@ export function createQuotesService(
       data: UpdateQuoteInput & { contactId?: string }, requestedBy?: string
     ): Promise<Quote> {
       const existing = await loadOrThrow(tenantId, id);
-      assertInStatus(existing, ['DRAFT'], 'update');
+      assertInStatus(existing, ['DRAFT', 'REJECTED'], 'update');
 
       const updateData: Prisma.QuoteUpdateInput = {
         version: { increment: 1 },
       };
+      if (existing.status === 'REJECTED') {
+        if (!data.name?.trim()) throw new BusinessRuleError('Start a named draft revision before changing rejected pricing.');
+        Object.assign(updateData, { status: 'DRAFT', approvedById: null, approvedAt: null,
+          rejectedAt: null, approvalStatus: null, sentAt: null, viewedAt: null });
+      }
       if (data.contactId && data.contactId !== existing.contactId) {
         const { data: contact } = await callInternalService<{ data?: { id: string; accountId: string } }>({
           service: 'crm-service', tenantId, baseUrl: process.env.CRM_SERVICE_URL ?? 'http://localhost:3001',
@@ -613,7 +629,7 @@ export function createQuotesService(
       if (repriced) Object.assign(updateData, repriced, submit ? { status: 'PENDING_APPROVAL', approvalStatus: 'PENDING' } : {});
       const updated = await prisma.$transaction(async tx => {
         const row = await tx.quote.update({
-          where: { id, tenantId, version: existing.version, status: 'DRAFT' }, data: updateData,
+          where: { id, tenantId, version: existing.version, status: existing.status }, data: updateData,
         });
         if (repriced) await replaceQuoteLines(tx, row);
         await tx.quoteRevision.create({ data: {
@@ -684,18 +700,19 @@ export function createQuotesService(
       } });
       if (pending) throw new BusinessRuleError('Complete or void the pending signature request before accepting.');
       const now = new Date();
-      const updated = await prisma.quote.update({
-        where: { id, tenantId, version: existing.version, status: existing.status },
-        data: {
-          customFields: { ...fields(existing.customFields), acceptance: evidence } as Prisma.InputJsonObject,
-          status: 'ACCEPTED',
-          acceptedAt: now,
-          version: { increment: 1 },
-        },
+      return prisma.$transaction(async tx => {
+        await guardDealAcceptance(tx, existing);
+        const row = await tx.quote.update({
+          where: { id, tenantId, version: existing.version, status: existing.status },
+          data: {
+            customFields: { ...fields(existing.customFields), acceptance: evidence } as Prisma.InputJsonObject,
+            status: 'ACCEPTED', acceptedAt: now, version: { increment: 1 },
+          },
+        });
+        await tx.quoteRevision.create({ data: { tenantId, quoteId:id, version:row.version,
+          status:row.status, reason:'quote.accepted', snapshot:quoteSnapshot(row),createdById:row.ownerId } });
+        return row;
       });
-      await persistQuoteArtifacts(prisma, tenantId, updated, 'quote.accepted');
-
-      return updated;
     },
 
     async rejectQuote(

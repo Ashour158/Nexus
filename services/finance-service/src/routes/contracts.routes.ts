@@ -54,7 +54,7 @@ export async function registerContractsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
-          const contract = await contracts.createContract(jwt.tenantId, parsed.data);
+          const contract = await contracts.createContract(jwt.tenantId, parsed.data, jwt.sub);
           return reply.code(201).send({ success: true, data: contract });
         }
       );
@@ -104,7 +104,7 @@ export async function registerContractsRoutes(
           const contract = await contracts.signContract(
             jwt.tenantId,
             id,
-            parsed.data
+            { ...parsed.data, signedById: jwt.sub }
           );
           return reply.send({ success: true, data: contract });
         }

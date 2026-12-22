@@ -358,6 +358,12 @@ export function createInvoicesService(
           throw new BusinessRuleError('Order must be confirmed before invoicing');
         }
         const { ratePercent, ...wht } = await calculateWithholding(prisma, tenantId, order.customFields, order.subtotal, order.discountAmount, order.currency);
+        const source = order.quoteId && !opts.dueDate
+          ? await prisma.quote.findFirst({ where: { tenantId, id: order.quoteId }, select: { paymentTerms: true } })
+          : null;
+        const terms = source?.paymentTerms?.trim().toUpperCase();
+        const days = terms === 'PREPAID' ? 0 : /^NET_\d{1,3}$/.test(terms ?? '') ? Number(terms?.slice(4)) : null;
+        const dueDate = opts.dueDate ? new Date(opts.dueDate) : days !== null ? new Date(Date.now() + days * 86400000) : null;
         return withCreditGate(prisma, {
           tenantId, accountId: order.accountId, actorId, orderId, entityType: 'INVOICE', currency: order.currency,
           amount: new Decimal(order.total.toString()).minus(wht.withholdingAmount.toString()).toFixed(precision(order.currency)),
@@ -387,7 +393,7 @@ export function createInvoicesService(
               discountAmount: order.discountAmount,
               taxAmount: order.taxAmount,
               total: order.total,
-              dueDate: opts.dueDate ? new Date(opts.dueDate) : null,
+              dueDate,
               ...wht,
               lineItems: allocateWithholding(order.lineItems, wht.withholdingAmount, ratePercent, order.currency),
               notes: opts.notes ?? null,

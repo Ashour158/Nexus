@@ -1,5 +1,6 @@
 'use client';
 
+import { apiClients } from '@/lib/api-client';
 import { Trophy } from 'lucide-react';
 import { RecordTab } from '@/components/layout/record-tabs';
 import { CommercialTab } from '@/components/deals/commercial-tab';
@@ -852,23 +853,17 @@ function ProductsTab({ dealId, currency, canEdit }: { dealId: string; currency: 
   const addProduct = useAddDealProduct(dealId);
   const updateProduct = useUpdateDealProduct(dealId);
   const removeProduct = useRemoveDealProduct(dealId);
-  const { accessToken } = useAuthStore.getState();
+
 
   const [form, setForm] = useState({ name: '', quantity: '1', unitPrice: '0', discountPercent: '0' });
   const [productId, setProductId] = useState<string | undefined>(undefined);
   const [search, setSearch] = useState('');
 
-  // Product picker sourced from the finance pricebook via the /api/products BFF
-  // route (same one ProductLineItems uses). Optional — free entry is the
-  // fallback if the picker is empty or unauthenticated.
   const pickerQuery = useQuery<PickerProduct[]>({
     queryKey: ['deal-product-picker', search],
     queryFn: async () => {
-      const res = await fetch(`/api/products?q=${encodeURIComponent(search)}`, {
-        headers: { Authorization: `Bearer ${accessToken ?? ''}` },
-      });
-      const body = (await res.json()) as { data?: PickerProduct[]; products?: PickerProduct[] };
-      return body.data ?? body.products ?? [];
+      const result = await apiClients.finance.get<{data: PickerProduct[]}>('/products', {params:{search:search.trim(),isActive:true,limit:50}});
+      return result.data;
     },
     enabled: search.trim().length > 0,
     staleTime: 30_000,
@@ -975,13 +970,15 @@ function ProductsTab({ dealId, currency, canEdit }: { dealId: string; currency: 
               placeholder="Search pricebook (optional)…"
               className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm"
             />
+            {pickerQuery.isError && <p role="alert">Could not load the catalog. Check product access and try again.</p>}
+            {pickerQuery.data?.length === 0 && <p>No matching products.</p>}
             {search.trim().length > 0 && (pickerQuery.data?.length ?? 0) > 0 ? (
               <div className="absolute z-10 mt-1 max-h-44 w-full overflow-auto rounded-lg border border-outline-variant bg-surface shadow">
                 {(pickerQuery.data ?? []).map((p) => (
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => pickProduct(p)}
+                    disabled={!!p.currency && p.currency !== currency} onClick={() => pickProduct(p)}
                     className="block w-full px-3 py-2 text-left text-sm hover:bg-surface-container-low"
                   >
                     {p.name} — {p.currency ?? currency} {String(p.price ?? p.listPrice ?? '')}

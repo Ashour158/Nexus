@@ -36,7 +36,7 @@ describe('Payment schedule arithmetic', () => {
     for (const last of ['49.9999', '50.0001']) {
       expect(() => allocateSchedule(percents('50', last), '10', 'USD')).toThrow('100.00');
     }
-    expect(() => allocateSchedule(percents('50', '50'), '1.01', 'KWD')).toThrow('exactly');
+    expect(() => allocateSchedule(percents('50', '50'), '1.0101', 'KWD')).toThrow('exactly');
     expect(() => allocateSchedule({ milestones: [{ ...milestone, amount: '2', percentage: '100' }] }, '2', 'USD')).toThrow('either');
     expect(() => allocateSchedule({ milestones: [{ ...milestone, amount: '2' }] }, '3', 'USD')).toThrow('document total');
     expect(() => allocateSchedule(percents('0', '100'), '5', 'USD')).toThrow('positive');
@@ -70,7 +70,9 @@ describe('Contract amendments', () => {
 });
 
 it('rejects unsupported ledger scales, fractional cents and inconsistent posted totals', () => {
-  for (const currency of ['KWD', 'BHD', 'OMR', 'JPY', 'KRW', 'ZZZ']) expect(() => checkDocumentCurrency(currency)).toThrow();
+  expect(() => checkDocumentCurrency('KWD')).not.toThrow();
+  expect(() => checkOrderAmounts({currency:'KWD',subtotal:1.123,discountAmount:0,taxAmount:0,total:1.123})).not.toThrow();
+  for (const currency of ['BHD', 'OMR', 'JPY', 'KRW', 'ZZZ']) expect(() => checkDocumentCurrency(currency)).toThrow();
   const order = { subtotal: 0.1, taxAmount: 0.2, discountAmount: 0, total: 0.3 };
   expect(() => checkOrderAmounts(order)).not.toThrow();
   expect(() => checkOrderAmounts({ ...order, subtotal: 0.101 })).toThrow('decimal places');

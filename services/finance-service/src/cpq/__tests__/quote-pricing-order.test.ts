@@ -92,7 +92,7 @@ function fakePrisma(seeds: Seed[], account?: { tier: string; country?: string; a
         ].filter((p) => where.code.in.includes(p.code))
       ),
     },
-    // No TaxRate rows: the flat-rate fallback then uses DEFAULT_TAX_RATE (10%).
+    // No tax rows configured.
     taxRate: { findFirst: vi.fn(async () => null) },
     taxZone: { findFirst: vi.fn(async () => null) },
   };
@@ -364,7 +364,7 @@ describe('tax and totals agree with each other', () => {
     expect(result.total).toBe(85.5);
   });
 
-  it('falls back to the tenant flat rate when no provider is configured', async () => {
+  it('does not invent a tax when no provider is configured', async () => {
     const prisma = fakePrisma([{ id: 'p1', listPrice: 100 }], { tier: 'SMB' });
     const e = new CpqPricingEngine(prisma as never);
     const result = await e.calculate({
@@ -373,10 +373,22 @@ describe('tax and totals agree with each other', () => {
       currency: 'EGP',
       items: [{ productId: 'p1', quantity: 1 }],
     });
-    // DEFAULT_TAX_RATE 10% of the post-discount 95.00
+    expect(result.taxWarnings?.[0]).toMatch(/No applicable tax/);
     expect(result.subtotal).toBe(95);
-    expect(result.taxTotal).toBe(9.5);
-    expect(result.total).toBe(104.5);
+    expect(result.taxTotal).toBe(0);
+    expect(result.total).toBe(95);
+  });
+
+  it('uses list price for a new CRM customer and applies the Kuwait rate only to Kuwait', async () => {
+    const prisma = fakePrisma([{id:'p1',listPrice:100}]);
+    const req = {tenantId:TENANT,accountId:'acc_1',currency:'USD',items:[{productId:'p1',quantity:10}]};
+    const e = new CpqPricingEngine(prisma as never);
+    expect((await e.calculate(req)).total).toBe(1000);
+    Object.assign(prisma.account,{ findFirst: async () => ({country:'KW',tier:'SMB'}) });
+    Object.assign(prisma.taxZone,{ findFirst: async () => ({rates:[{rate:0.05}]}) });
+    expect((await e.calculate(req)).taxTotal).toBe(47.5);
+    Object.assign(prisma.product,{ findMany: async () => [{id:'p1',name:'Foreign',currency:'EGP'}] });
+    await expect(e.calculate(req)).rejects.toThrow('priced in EGP');
   });
 
   it('adds free BOGO units without taxing them', async () => {

@@ -7,7 +7,7 @@ import { withEventTenant } from './tenant-binding.js';
 import { CpqPricingEngine } from '../cpq/pricing-engine.js';
 import { checkDiscountApproval } from '../lib/discount-approval.js';
 import { createDiscountRequestsService } from '../services/discount-requests.service.js';
-import { createQuotesService } from '../services/quotes.service.js';
+import { createQuotesService, quoteSnapshot } from '../services/quotes.service.js';
 import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
 
 interface LoggerLike {
@@ -174,6 +174,13 @@ export async function startApprovalConsumer(
 ): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('finance-service.approval');
 
+  consumer.on('approval.request.cancelled', async event =>
+    withEventTenant(event.tenantId, 'approval.request.cancelled', log, async () => {
+      if (event.source !== 'approval-service') return;
+      await releaseCancelledQuote(prisma, {tenantId:event.tenantId, payload:event.payload as Record<string,unknown>});
+    })
+  );
+
   consumer.on('approval.request.approved', async (event) =>
     withEventTenant(event.tenantId, 'approval.request.approved', log, () =>
       handleApprovalApproved(
@@ -199,4 +206,30 @@ export async function startApprovalConsumer(
   await consumer.subscribe([TOPICS.WORKFLOWS]);
   await consumer.start();
   return consumer;
+}
+
+export async function releaseCancelledQuote(db:FinancePrisma, {tenantId,payload}:ApprovalEventLike) {
+  const {module, recordId, requestId, actorId} = payload;
+  if (!tenantId || typeof recordId !== 'string' || typeof requestId !== 'string' ||
+      typeof actorId !== 'string' || (module !== 'quote' && module !== 'quote.discount_request')) return;
+  await db.$transaction(async tx => {
+    const discount = module === 'quote.discount_request' ? await tx.discountRequest.findFirst({
+      where: {tenantId,id:recordId,status:'PENDING',approvalRequestId:requestId},
+    }) : null;
+    if (module !== 'quote' && !discount) return;
+    const quote = await tx.quote.findFirst({ where: {tenantId,id:discount?.quoteId ?? recordId,status:'PENDING_APPROVAL'} });
+    if (!quote) return;
+    const snapshot = quote.pricingBreakdown as Record<string, unknown> | null;
+    if (discount ? snapshot?.discountRequestId !== discount.id :
+      snapshot?.approvalRequestId !== requestId || snapshot?.approvalVersion !== quote.version) return;
+    if (discount) await tx.discountRequest.update({where:{tenantId,id:discount.id,status:'PENDING'},data:{status:'CANCELLED'}});
+    const row = await tx.quote.update({
+      where:{tenantId,id:quote.id,status:'PENDING_APPROVAL',version:quote.version},
+      data:{status:'DRAFT',version:{increment:1},approvalRequired:true,approvalStatus:null,approvalLevel:0,
+        approvedById:null,approvedAt:null,pricingBreakdown:{...snapshot,approvalRequestId:null,approvalVersion:null,
+          approvedDecision:null,discountRequestId:null,cancelledRequestId:requestId}},
+    });
+    await tx.quoteRevision.create({data:{tenantId,quoteId:row.id,version:row.version,status:row.status,
+      reason:'approval.cancelled',createdById:actorId,snapshot:quoteSnapshot(row)}});
+  });
 }

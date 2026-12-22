@@ -17,7 +17,9 @@ it('rechecks recipient, field and owner visibility on a saved report across run,
   const crm = Fastify();
   const reporting = Fastify();
   const queued: { recipients: string[]; htmlBody: string }[] = [];
-  const rows = [{ id: 'A', ownerId: 'owner', name: 'Visible', amount: 145 }, { id: 'B', ownerId: 'other', name: 'Denied', amount: 200 }];
+  // Six digits, so the amount can never match part of the run time in the download link.
+  const amount = 987654;
+  const rows = [{ id: 'A', ownerId: 'owner', name: 'Visible', amount }, { id: 'B', ownerId: 'other', name: 'Denied', amount: 200 }];
   const data = {
     deal: { findMany: async ({ where }: { where: { ownerId: { in: string[] } } }) => rows.filter(row => where.ownerId.in.includes(row.ownerId)) },
     fieldPermission: { findMany: async () => revoked ? [{ field: 'amount', canRead: false }] : [] },
@@ -47,7 +49,7 @@ it('rechecks recipient, field and owner visibility on a saved report across run,
     const headers = { authorization: 'Bearer scoped' };
     const prefix = '/api/v1/saved-reports/r/';
     const run = async () => (await reporting.inject({ method: 'POST', url: prefix + 'run', headers })).json().data;
-    expect((await run()).rows).toEqual([{ id: 'A', value: 145, name: 'Visible' }]);
+    expect((await run()).rows).toEqual([{ id: 'A', value: amount, name: 'Visible' }]);
     revoked = true;
     expect((await run()).rows).toEqual([{ id: 'A', value: null, name: 'Visible' }]);
     const csv = await reporting.inject({ url: prefix + 'export?format=csv', headers });
@@ -71,7 +73,7 @@ it('rechecks recipient, field and owner visibility on a saved report across run,
     recipientActive = false;
     expect((await reporting.inject({ url:url+'xlsx', headers })).statusCode).toBe(403);
     expect((await reporting.inject({ url:url+'csv', headers })).statusCode).toBe(403);
-    expect(queued[0]?.htmlBody).not.toMatch(/Denied|145/);
+    expect(queued[0]?.htmlBody).not.toMatch(/Denied|987,?654/);
   } finally {
     await crm.close();
     await reporting.close();

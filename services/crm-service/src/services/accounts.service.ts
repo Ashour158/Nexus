@@ -725,7 +725,7 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
     async getAccountHealth(tenantId: string, id: string): Promise<AccountHealthInsight> {
       const account = await loadOrThrow(tenantId, id);
       const latest = await prisma.activity.findFirst({
-        where: { accountId: id, tenantId, status: 'COMPLETED' },
+        where: { accountId: id, tenantId, status: 'COMPLETED', type:{in:['CALL','EMAIL','MEETING','DEMO','LUNCH','CONFERENCE','FOLLOW_UP','PROPOSAL','NEGOTIATION']} },
         orderBy: { createdAt: 'desc' },
       });
       const daysSince = latest

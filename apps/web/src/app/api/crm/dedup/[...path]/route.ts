@@ -22,7 +22,7 @@ export async function POST(req: NextRequest, { params: pendingParams }: { params
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   const path = params.path.join('/');
-  const body = await req.text();
+  const body = (await req.text()) || '{}';
   const res = await fetch(`${CRM_URL}/dedup/${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: auth },

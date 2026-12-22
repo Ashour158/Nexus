@@ -84,7 +84,7 @@ export async function registerLeadsRoutes(
 
   async function visibleDuplicates(jwt: JwtPayload, token: string | undefined, matches: Array<{ id: string; matchReason?: unknown }>) {
     if (!matches.length || !checkPermission(jwt.permissions ?? [], PERMISSIONS.LEADS.READ)) return [];
-    const access = await buildReadAccessContext(jwt, 'lead', token);
+    const access = await buildReadAccessContext(jwt, 'lead', token, prisma);
     const records = await prisma.lead.findMany({
       where: { tenantId: jwt.tenantId, id: { in: matches.map(match => match.id) }, AND: [access.ownershipWhere] },
     });
@@ -176,7 +176,7 @@ export async function registerLeadsRoutes(
           }
           const jwt = request.user as JwtPayload;
           const q = parsed.data;
-          const access = await buildReadAccessContext(jwt, 'lead', request.headers.authorization);
+          const access = await buildReadAccessContext(jwt, 'lead', request.headers.authorization, prisma);
           if (q.archived === 'true') {
             if (!checkPermission(jwt.permissions ?? [], PERMISSIONS.LEADS.UPDATE)) {
               return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Lead recovery requires update access.' } });
@@ -570,7 +570,7 @@ export async function registerLeadsRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          const access = await buildReadAccessContext(jwt, 'lead', request.headers.authorization);
+          const access = await buildReadAccessContext(jwt, 'lead', request.headers.authorization, prisma);
           const lead = await leads.getLeadById(jwt.tenantId, id, access);
           // Record-level sharing (fail-closed): deny read if not accessible.
           if (lead) {

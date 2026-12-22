@@ -98,7 +98,16 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
   const [receipt, setReceipt] = useState<{ row: number; fields: string[]; state: string }[]>([]);
   const [reversing, setReversing] = useState(false);
   const [skip, setSkip] = useState(true);
-  const nexusFields = [...targets[entityType], 'externalId'];
+  const [leadFields,setLeadFields]=useState<string[]>([]);
+  useEffect(()=>{
+    if(entityType!=='leads')return;
+    let active=true;
+    void apiClients.leads.get<{apiKey:string}[]>('/custom-fields',{params:{entityType:'lead'}})
+      .then(fields=>{if(active && Array.isArray(fields))setLeadFields(fields.map(field=>'customFields.'+field.apiKey))})
+      .catch(()=>undefined);
+    return ()=>{active=false};
+  },[entityType]);
+  const nexusFields = [...targets[entityType], ...(entityType==='leads'?leadFields:[]), 'externalId'];
   const invalid = mappingError(entityType, mappings.map(m => m.nexusField));
   const prepared = useMemo(() => restorePhones(csv, mappings.map(m => m.nexusField)), [csv, mappings]);
   const pending = useMemo(() => {

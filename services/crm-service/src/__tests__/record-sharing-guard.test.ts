@@ -56,13 +56,13 @@ beforeEach(() => {
 });
 
 describe('the record-sharing guard', () => {
-  it('loads a tenant archived parent exclusively for lead restoration and requires write sharing', async () => {
+  it.each(['account','contact','deal','lead'])('loads an archived %s only on restore and requires write sharing', async (module) => {
     const row = { id: 'row-1', ownerId: 'user-1', tenantId: 'tenant-a' };
     const findFirst = vi.fn().mockResolvedValue(row);
-    const request = Object.assign(fakeRequest('/api/v1/leads/:id/restore'), {method: 'POST'});
+    const request = Object.assign(fakeRequest('/api/v1/'+module+'s/:id/restore'), {method: 'POST'});
     const reply = fakeReply();
     mockedCan.mockResolvedValue(false);
-    await recordSharingGuard({ lead: { findFirst } } as never)(request, reply as never);
+    await recordSharingGuard({ [module]: { findFirst } } as never)(request, reply as never);
     expect(findFirst).toHaveBeenCalledWith({where: { tenantId: 'tenant-a', id: 'row-1', deletedAt: { not: null } }});
     expect(mockedCan.mock.calls[0]?.[5]).toBe('write');
     expect(reply.status).toBe(403);

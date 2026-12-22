@@ -3,11 +3,11 @@ import type { CrmPrisma } from '../prisma.js';
 import { resolveAssignment } from './assignment.js';
 
 // Auth owns membership. Local user replicas may be absent or stale.
-export async function leadDirectory(bearer?: string) {
+export async function leadDirectory(bearer?: string, leadsOnly = true) {
   const ids = new Set<string>();
   if (!bearer) return ids;
   const url = new URL('/api/v1/me/directory', process.env.AUTH_SERVICE_URL ?? 'http://auth-service:3000');
-  url.searchParams.set('forLead','true');
+  if (leadsOnly) url.searchParams.set('forLead','true');
   url.searchParams.set('limit','100');
   const signal = AbortSignal.timeout(5000);
   try {
@@ -23,7 +23,7 @@ export async function leadDirectory(bearer?: string) {
   } catch {
     // Do not use partial pages for a rotation.
   }
-  throw new ValidationError('Could not verify eligible lead owners. Check directory access and retry.');
+  throw new ValidationError('Could not verify eligible owners. Check directory access and retry.');
 }
 
 export async function leadPool(db: CrmPrisma, tenantId: string, directory: ReadonlySet<string>, checkCapacity = true) {

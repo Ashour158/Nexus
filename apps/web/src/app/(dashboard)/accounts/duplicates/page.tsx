@@ -59,7 +59,7 @@ export default function AccountDuplicatesPage() {
 
   const scan = useMutation({
     mutationFn: async () => {
-      const res = await fetch('/api/crm/dedup/scan', { method: 'POST', headers: authHeaders(token) });
+      const res = await fetch('/api/crm/dedup/scan', { method: 'POST', headers: authHeaders(token), body: '{}' });
       if (!res.ok) throw new Error('Scan could not be started');
       return res.json();
     },

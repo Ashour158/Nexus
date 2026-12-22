@@ -8,7 +8,8 @@ import { EnrollInCadence } from '@/components/cadences/EnrollInCadence';
 import { RecordTab } from '@/components/layout/record-tabs';
 import { useParams, useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useLinkedFiles } from '@/hooks/use-documents';
+import { useQuery } from '@tanstack/react-query';
 import type { Activity, Note, PaginatedResult } from '@nexus/shared-types';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -64,7 +65,7 @@ function LeadDetailPageContent() {
   const leadId = params.id as string;
   const [tab, setTab] = useState<LeadTab>('activities');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const queryClient = useQueryClient();
+
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const isDevPreview = process.env.NODE_ENV === 'development';
   const canConvert = isDevPreview || hasPermission('leads:convert') || hasPermission('leads:*');
@@ -115,19 +116,7 @@ function LeadDetailPageContent() {
     enabled: Boolean(leadId) && tab === 'governance',
   });
 
-  const uploadDocument = useMutation({
-    mutationFn: (file: File) =>
-      api.post(`/leads/${leadId}/documents`, {
-        fileName: file.name,
-        fileSize: file.size,
-        mimeType: file.type || 'application/octet-stream',
-        category: 'lead',
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['leads', leadId, 'documents'] });
-      queryClient.invalidateQueries({ queryKey: ['leads', leadId, 'audit'] });
-    },
-  });
+  const {uploadDocument, rows:storedFiles, library} = useLinkedFiles('LEAD', leadId, tab === 'documents');
 
   const lead = leadQuery.data;
 
@@ -315,8 +304,8 @@ function LeadDetailPageContent() {
           {tab === 'score' && <ScoreTab data={scoreQuery.data} isLoading={scoreQuery.isLoading} />}
           {tab === 'documents' && (
             <DocumentsTab
-              rows={unwrapRows<AnyRecord>(documentsQuery.data)}
-              isLoading={documentsQuery.isLoading}
+              rows={[...storedFiles, ...unwrapRows<AnyRecord>(documentsQuery.data)]}
+              isLoading={library.isLoading || documentsQuery.isLoading}
               canUpload={canUpdate}
               isUploading={uploadDocument.isPending}
               onPick={() => fileInputRef.current?.click()}
@@ -470,7 +459,7 @@ function DocumentsTab({ rows, isLoading, canUpload, isUploading, onPick }: { row
           {rows.map((doc, index) => (
             <div key={String(doc.id ?? index)} className="flex items-center justify-between p-4 text-sm">
               <div>
-                <p className="font-medium text-on-surface">{String(doc.fileName ?? doc.name ?? 'Document')}</p>
+                <p className="font-medium text-on-surface">{doc.storageFile === true ? <a className="underline" download href={'/bff/storage/files/'+encodeURIComponent(String(doc.id))+'/content'}>{String(doc.fileName)}</a> : String(doc.fileName ?? doc.name ?? 'Document')}</p>
                 <p className="text-xs text-on-surface-variant">{String(doc.mimeType ?? doc.category ?? 'file')} | {String(doc.fileSize ?? doc.size ?? 0)} bytes</p>
               </div>
               <span className="text-xs text-on-surface-variant">{doc.createdAt ? formatDate(String(doc.createdAt)) : '-'}</span>
@@ -559,8 +548,10 @@ function ConversionTab({
   const [pipelineId, setPipelineId] = useState('');
   const [error, setError] = useState<string | null>(null);
 
-  const [accountId, setAccountId] = useState('');
+  const [chosen, setAccountId] = useState<string>();
   const accounts = useAccounts({ search: accountName.trim() || undefined, limit: 10 });
+  const matches = accounts.isPlaceholderData ? [] : accounts.data?.data.filter(a=>a.name.trim().toLowerCase()===accountName.trim().toLowerCase()) ?? [];
+  const accountId = chosen ?? (matches.length===1 ? matches[0]!.id : '');
   const [stageId, setStageId] = useState('');
   const pipeline = pipelines.find(p => p.id === pipelineId) ?? pipelines.find(p => p.isDefault) ?? pipelines[0];
   const stagesQuery = useStages(createDeal && !converted ? pipeline?.id : null);
@@ -604,6 +595,10 @@ function ConversionTab({
     setError(null);
     if (convert.isPending || !isReady || !canUpdate) return;
     if (createDeal && (!stage || !pipeline)) { setError('Choose an active pipeline with an open stage.'); return; }
+    if (!accountId && (accounts.isFetching || matches.length > 1 && chosen === undefined)) {
+      setError('Wait for company lookup and select the matching company before converting.');
+      return;
+    }
     if (!accountId && !accountName.trim()) {
       setError('An account name is required.');
       return;
@@ -660,7 +655,7 @@ function ConversionTab({
           <input
             className={inputClass}
             value={accountName}
-            onChange={(e) => { setAccountName(e.target.value); setAccountId(''); }}
+            onChange={(e) => { setAccountName(e.target.value); setAccountId(undefined); }}
             placeholder="Find a company or enter a new name"
           />
         </label>

@@ -134,7 +134,7 @@ export async function registerContactsRoutes(
           // cannot read is the same leak as the tab, expressed as a list.
           const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId]], request.headers.authorization);
           if (denied) return reply.code(denied.status).send(denied.body);
-          const access = await buildReadAccessContext(jwt, 'contact', request.headers.authorization);
+          const access = await buildReadAccessContext(jwt, 'contact', request.headers.authorization, prisma);
           const result = await contacts.listContacts(jwt.tenantId, {
             accountId: q.accountId,
             ownerId: q.ownerId,
@@ -474,7 +474,7 @@ export async function registerContactsRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          const access = await buildReadAccessContext(jwt, 'contact', request.headers.authorization);
+          const access = await buildReadAccessContext(jwt, 'contact', request.headers.authorization, prisma);
           const contact = await contacts.getContactById(jwt.tenantId, id, access);
           // Record-level sharing (fail-closed): deny read if not accessible.
           if (contact) {

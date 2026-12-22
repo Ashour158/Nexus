@@ -1,3 +1,4 @@
+import { fileRecycleItem } from '../lib/internal-services.js';
 import type { FastifyInstance } from 'fastify';
 import type { NexusProducer } from '@nexus/kafka';
 import { PERMISSIONS, checkPermission } from '@nexus/service-utils';
@@ -55,15 +56,33 @@ export async function registerBulkRoutes(
   const deals = createDealsService(prisma, producer);
   const leads = createLeadsService(prisma, producer);
 
+  // The bin is only an index. Restore always goes through the owning service.
+  async function file(module: 'contact'|'account'|'deal', tenantId:string, id:string, deletedBy?:string) {
+    if (!deletedBy) throw new Error('Archive actor required');
+    const where = { tenantId,id,deletedAt:null };
+    const snapshot = module==='contact'
+      ? await prisma.contact.findFirst({where,select:{id:true,firstName:true,lastName:true}})
+      : module==='deal' ? await prisma.deal.findFirst({where,select:{id:true,name:true}})
+        : await prisma.account.findFirst({where,select:{id:true,name:true}});
+    if (!snapshot) throw new Error('Record unavailable');
+    await fileRecycleItem({tenantId,module:module+'s',recordId:id,recordSnapshot:snapshot,deletedBy});
+  }
+
   const bulkUseCase = createBulkRecordsUseCase({
     services: {
       contact: {
         update: (tenantId, id, updates, userId) => contacts.updateContact(tenantId, id, updates as any, userId),
-        archive: (tenantId, id, deletedBy, deletedByName) => contacts.deleteContact(tenantId, id, deletedBy, deletedByName),
+        archive: async (tenantId, id, deletedBy, deletedByName) => {
+          await file('contact',tenantId,id,deletedBy);
+          return contacts.deleteContact(tenantId, id, deletedBy, deletedByName);
+        },
       },
       deal: {
         update: (tenantId, id, updates, userId) => deals.updateDeal(tenantId, id, updates as any, userId ? { userId } : undefined),
-        archive: (tenantId, id, deletedBy, deletedByName) => deals.deleteDeal(tenantId, id, deletedBy, deletedByName),
+        archive: async (tenantId, id, deletedBy, deletedByName) => {
+          await file('deal',tenantId,id,deletedBy);
+          return deals.deleteDeal(tenantId, id, deletedBy, deletedByName);
+        },
       },
       lead: {
         update: (tenantId, id, updates, userId) => leads.updateLead(tenantId, id, updates as any, userId),
@@ -71,7 +90,10 @@ export async function registerBulkRoutes(
       },
       account: {
         update: (tenantId, id, updates, userId) => accounts.updateAccount(tenantId, id, updates as any, userId),
-        archive: (tenantId, id, deletedBy, deletedByName) => accounts.deleteAccount(tenantId, id, deletedBy, deletedByName),
+        archive: async (tenantId, id, deletedBy, deletedByName) => {
+          await file('account',tenantId,id,deletedBy);
+          return accounts.deleteAccount(tenantId, id, deletedBy, deletedByName);
+        },
       },
     },
     prisma,

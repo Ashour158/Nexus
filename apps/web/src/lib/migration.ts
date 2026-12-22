@@ -8,7 +8,7 @@ export const targets = {
   leads: ['firstName', 'lastName', 'email', 'phone', 'company', 'jobTitle'],
   contacts: ['firstName', 'lastName', 'email', 'phone', 'accountId'],
   deals: ['name', 'accountId', 'amount', 'currency', 'expectedCloseDate', 'probability', 'pipelineId', 'stageId'],
-  accounts: ['name', 'website', 'industry', 'phone'],
+  accounts: ['name', 'website', 'industry', 'phone','email','legalName','tradeName','subIndustry','country','city','address','zipCode','currency','annualRevenue','employeeCount','description'],
 };
 export type EntityType = keyof typeof targets;
 export type ImportJob = {
@@ -25,7 +25,7 @@ export function mappingError(entity: EntityType, fields: string[]) {
   const required = entity === 'tasks' ? ['subject', 'accountId']
     : entity === 'activities' ? ['type', 'subject', 'accountId']
     : entity === 'leads' ? ['firstName', 'lastName'] : entity === 'deals' ? ['name', 'accountId', 'amount', 'currency'] : entity === 'contacts' ? ['lastName', 'firstName', 'accountId'] : ['name'];
-  if (names.some(field => field !== 'externalId' && !targets[entity].includes(field))) return 'Unsupported destination field.';
+  if (names.some(field => field !== 'externalId' && !targets[entity].includes(field) && !(entity==='leads' && /^customFields\.[a-z][a-z0-9_]{0,63}$/i.test(field)))) return 'Unsupported destination field.';
   const missing = required.filter(field => !names.includes(field));
   if (missing.length) return 'Map ' + missing.join(', ') + ' to continue.';
   if (new Set(names).size !== names.length) return 'Choose each destination field only once.';

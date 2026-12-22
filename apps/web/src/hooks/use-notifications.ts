@@ -36,8 +36,9 @@ export const notificationKeys = {
   unread: () => [...notificationKeys.all, 'unread'] as const,
 };
 
-export function useNotifications(limit = 5, callbacks = false) {
+export function useNotifications(limit = 5, callbacks = false, enabled = true) {
   return useQuery<PaginatedNotifications>({
+    enabled,
     queryKey: [...notificationKeys.list(), limit, callbacks],
     queryFn: () =>
       apiClients.notification.get<PaginatedNotifications>('/notifications', {

@@ -152,6 +152,8 @@ const assert = require('node:assert/strict');
     }
     step = 'First sale';
     await require('./first-sale.cjs')({ actors, b, base, id });
+    step='Marketing and support';
+    await require('./operations.cjs')({actors,base,id});
     // Each isolated browser context exercises the Arabic locale at phone width.
     // Change only the locale cookie, never the tenant or another actor's settings.
     for (const [role, actor] of Object.entries(actors)) {
@@ -180,7 +182,7 @@ const assert = require('node:assert/strict');
     console.log('PASS');
   } catch (e) {
     // Raw Playwright errors can include a buyer's bearer link, PII or the entire DOM.
-    const source = e.stack?.match(/(role-walk|first-sale)\.cjs:\d+/)?.[0];
+    const source = e.stack?.match(/(role-walk|first-sale|operations)\.cjs:\d+/)?.[0];
     console.log('failure', step, e.name, source ?? 'browser action');
     process.exitCode = 1;
   } finally {

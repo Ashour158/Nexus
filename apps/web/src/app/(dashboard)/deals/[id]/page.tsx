@@ -99,6 +99,7 @@ function DealDetailPageContent() {
   const [tab, setTab] = useState<DealTab>('journey');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const queryClient = useQueryClient();
+  const canAudit=useAuthStore(s=>s.hasPermission('settings:read'));
   const canDelete = useAuthStore((s) => s.hasPermission('deals:delete'));
   const removeDeal = useDeleteDeal();
   const canUpdate = useAuthStore((s) => s.hasPermission('deals:update'));
@@ -187,7 +188,7 @@ function DealDetailPageContent() {
     { id: 'orders', label: 'Orders' },
     { id: 'documents', label: 'Documents' },
     { id: 'stakeholders', label: 'Stakeholders' },
-    { id: 'governance', label: 'Governance' },
+    ...(canAudit?[{ id: 'governance' as const, label: 'Governance' }]:[]),
     { id: 'competitors', label: 'Competitors' },
   ];
 
@@ -225,7 +226,7 @@ function DealDetailPageContent() {
             <Button variant="secondary" onClick={() => router.push('/deals')}>Back</Button>
             <FollowButton entityType="deal" entityId={dealId} />
             <CallButton dealId={dealId} accountId={deal.accountId ?? undefined} defaultNumber={typeof accountRecord.phone === 'string' ? accountRecord.phone : null} />
-            <DetailQuickActions dealId={dealId} invalidateKeys={[['deals', 'detail', dealId, 'timeline']]} />
+            <DetailQuickActions dealId={dealId} invalidateKeys={[['deals', 'detail', dealId]]} />
             <ComposeEmailButton entityType="deal" entityId={dealId} to={typeof accountRecord.email === 'string' ? accountRecord.email : null} />
             {canUpdate && !deal.isRenewal ? (
               <ConvertToRenewalButton dealId={dealId} />
@@ -241,7 +242,8 @@ function DealDetailPageContent() {
         <dl className="grid grid-cols-2 gap-3 px-4 py-3 md:grid-cols-3 xl:grid-cols-5">
           <DetailItem label="Account" value={deal.accountId ? <Link className="text-primary hover:underline" href={`/accounts/${deal.accountId}`}>{accountName}</Link> : '—'} />
           <DetailItem label="Amount" value={formatCurrency(deal.amount, deal.currency)} />
-          <DetailItem label="Close date" value={deal.expectedCloseDate ? formatDate(deal.expectedCloseDate) : '—'} />
+          {deal.actualCloseDate&&<DetailItem label="Actual close" value={formatDate(deal.actualCloseDate)}/>}
+<DetailItem label="Expected close" value={deal.expectedCloseDate ? formatDate(deal.expectedCloseDate) : '—'} />
           <DetailItem label="Deal owner" value={ownerName} />
           <DetailItem label="Status" value={<StatusBadge status={deal.status} />} />
         </dl>
@@ -276,7 +278,7 @@ function DealDetailPageContent() {
                   <DetailItem label="Probability" value={`${deal.probability}%`} />
                   <DetailItem label="Owner" value={ownerName} />
                   <DetailItem label="Account" value={<Link href={`/accounts/${deal.accountId}`} className="text-brand-700 hover:underline">{accountName}</Link>} />
-                  <DetailItem label="Close Date" value={deal.expectedCloseDate ? formatDate(deal.expectedCloseDate) : '-'} />
+                  <DetailItem label="Expected close" value={deal.expectedCloseDate ? formatDate(deal.expectedCloseDate) : '-'} />
                   <DetailItem label="Forecast" value={deal.forecastCategory} />
                   <DetailItem label="MEDDIC" value={String(dealRecord.meddicicScore ?? '-')} />
                   <DetailItem label="Created" value={formatDate(deal.createdAt)} />
@@ -637,7 +639,7 @@ function HealthTab({ data, isLoading, isError }: { data: DealScoringInsights | u
   const s = data.signals ?? {};
 
   const signalRows: Array<{ label: string; value: string }> = [
-    { label: 'Stage', value: s.stageName ?? String(s.stageId ?? '-') },
+    { label: 'Stage', value: s.stageName ?? 'Current stage' },
     { label: 'Stage age', value: s.stageAgeDays != null ? `${s.stageAgeDays} days` : '-' },
     { label: 'Rotten limit', value: s.rottenDays != null ? `${s.rottenDays} days` : 'Not set' },
     { label: 'Last activity', value: s.daysSinceLastActivity != null ? `${s.daysSinceLastActivity} days ago` : 'None logged' },

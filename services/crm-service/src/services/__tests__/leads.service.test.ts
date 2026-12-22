@@ -81,6 +81,7 @@ function buildPrismaMock() {
     fieldChangeLog: {
       createMany: vi.fn(),
     },
+    customFieldDefinition: { findMany: vi.fn().mockResolvedValue([]) },
     validationRule: { findMany: vi.fn().mockResolvedValue([]) },
     $transaction: vi.fn(),
   };

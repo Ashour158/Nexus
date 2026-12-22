@@ -16,7 +16,7 @@ import { formatCurrency, parseDecimal } from '@/lib/format';
 import { notify } from '@/lib/toast';
 import { CompanyMark, OwnerMark } from './record-marks';
 import { dealTotals } from './deal-totals';
-import { closeLabel, registerRecord, statusOptions, userName, type RegisterRecord, type RegisterSort } from './register-data';
+import { closeLabel, closeDateFor, registerRecord, statusOptions, userName, type RegisterRecord, type RegisterSort } from './register-data';
 
 const dialColors = ['#b3773b', '#4384d5', '#9862c3', '#17967d'];
 
@@ -110,7 +110,7 @@ function Compare({ records }: { records: RegisterRecord[] }) {
     ['Deal', r => <Link href={'/deals/' + r.id}>{r.name}</Link>],
     ['Stage', r => <StageCell row={r} />],
     ['Value', r => formatCurrency(r.amount, r.currency)],
-    ['Close date', r => closeLabel(r.expectedCloseDate, false).text],
+    ['Close date', r => closeLabel(closeDateFor(r), false).text],
     ['Next step', r => r.step || '—'],
     ['Owner', r => r.rep || '—'],
     ['Status', r => statusOptions[r.status]],
@@ -245,7 +245,7 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
           </thead>
           <tbody>
             {records.map(r => {
-              const date = closeLabel(r.expectedCloseDate, r.status === 'OPEN');
+              const date = closeLabel(closeDateFor(r), r.status === 'OPEN');
               const company = show('account') ? r.company : '';
               const disabled = !editable || busy || update.isPending;
               const patch = (data: Parameters<typeof update.mutate>[0]['data']) => update.mutate({ id: r.id, data: { ...data, version: r.version } });
@@ -275,9 +275,9 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
                     </EditField>
                   </td>}
                   {show('expectedCloseDate') && <td className="reg-date" data-late={date.late > 0}>
-                    <EditField type="date" label={'Close date for ' + r.name} disabled={disabled}
+                    <EditField type="date" label={'Close date for ' + r.name} disabled={disabled||r.status==='WON'||r.status==='LOST'}
                       value={r.expectedCloseDate?.slice(0, 10) ?? ''} save={day => patch({ expectedCloseDate: new Date(day).toISOString() })}>
-                      {date.text}{date.late > 0 && <small>{date.late}d late</small>}
+                      <span title={r.status==='WON'||r.status==='LOST'?'Actual close':'Expected close'}>{date.text}</span>{date.late > 0 && <small>{date.late}d late</small>}
                     </EditField>
                   </td>}
                   {show('nextStep') && <td className="reg-step">{r.step || '—'}</td>}

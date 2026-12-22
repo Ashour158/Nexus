@@ -1,4 +1,5 @@
 'use client';
+import { RecordReference } from '@/components/crm/record-reference';
 
 import Link from 'next/link';
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
@@ -626,7 +627,7 @@ function AssociatedLink({ href, label, value }: { href: string | null; label: st
   return href ? (
     <Link href={href} className="flex items-center gap-2 font-medium text-primary hover:underline">
       <CheckSquare className="h-4 w-4" />
-      {label}: {value}
+      {label} · <RecordReference path={href} label={label}/>
     </Link>
   ) : (
     <span className="flex items-center gap-2 font-medium text-on-surface">

@@ -396,6 +396,9 @@ export const LeadListQuerySchema = PaginationSchema.extend({
 });
 
 export const ConvertLeadSchema = z.object({
+  accountFields:z.record(z.string(),z.unknown()).optional(),
+  contactFields:z.record(z.string(),z.unknown()).optional(),
+  dealFields:z.record(z.string(),z.unknown()).optional(),
   accountName: z.string().min(1).max(200).optional(),
   accountId: z.string().cuid().optional(),
   createDeal: z.boolean().default(false),

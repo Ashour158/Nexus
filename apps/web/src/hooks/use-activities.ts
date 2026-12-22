@@ -129,6 +129,7 @@ export function useCreateActivity() {
       qc.invalidateQueries({ queryKey: activityKeys.lists() });
       if (activity.dealId) {
         qc.invalidateQueries({ queryKey: activityKeys.forDeal(activity.dealId) });
+        qc.invalidateQueries({ queryKey: ['deals','detail',activity.dealId] });
       }
     },
   });

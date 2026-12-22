@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
+import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 import NewAccountPage from './page';
 
 const { save, push } = vi.hoisted(() => ({ save: vi.fn(), push: vi.fn() }));
@@ -7,13 +8,16 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
 vi.mock('@/hooks/use-accounts', () => ({ useCreateAccount: () => ({ mutateAsync: save }) }));
 vi.mock('@/stores/auth.store', () => ({
   useAuthStore: (select: (s: unknown) => unknown) => select({
-    userId: 'clg7f5w6d000008kzjd0d0nks', hasPermission: (p: string) => p === 'accounts:create',
+    tenantId:'test',userId: 'clg7f5w6d000008kzjd0d0nks', hasPermission: (p: string) => p === 'accounts:create',
   }),
 }));
 
 it('saves an individual customer without company-only values and opens its record', async () => {
   save.mockResolvedValue({ id: 'new-id' });
-  render(<NewAccountPage />);
+  const query=new QueryClient({defaultOptions:{queries:{staleTime:Infinity}}});
+  query.setQueryData(['effective-fields','test','account'],[{id:'r',name:'Region',fieldType:'text',required:true,apiKey:'region'}]);
+  render(<QueryClientProvider client={query}><NewAccountPage /></QueryClientProvider>);
+  fireEvent.change(screen.getByLabelText(/Region/),{target:{value:'North'}});
   fireEvent.change(screen.getByLabelText('Industry'), { target: { value: 'Healthcare' } });
   fireEvent.click(screen.getByLabelText('Individual'));
   expect(screen.queryByLabelText('Industry')).toBeNull();
@@ -23,7 +27,7 @@ it('saves an individual customer without company-only values and opens its recor
   fireEvent.click(screen.getByRole('button', { name: 'Save account' }));
   await waitFor(() => expect(push).toHaveBeenCalledWith('/accounts/new-id'));
   expect(save).toHaveBeenCalledWith(expect.objectContaining({
-    name: 'Test Customer', accountKind: 'INDIVIDUAL', type: 'CUSTOMER', currency: 'EGP',
+    name: 'Test Customer', customFields:{region:'North'},accountKind: 'INDIVIDUAL', type: 'CUSTOMER', currency: 'EGP',
   }));
   expect(save.mock.calls[0][0]).not.toHaveProperty('industry');
 });

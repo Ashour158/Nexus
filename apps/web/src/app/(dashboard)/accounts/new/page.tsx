@@ -1,5 +1,6 @@
 'use client';
 
+import { RecordFields } from '@/components/crm/record-fields';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
@@ -19,6 +20,7 @@ export default function NewAccountPage() {
   const ownerId = useAuthStore(s => s.userId);
   const allowed = useAuthStore(s => s.hasPermission('accounts:create'));
   const create = useCreateAccount();
+  const [customFields,setFields]=useState<Record<string,unknown>>({});
   const [person, setPerson] = useState(false);
   const [error, setError] = useState('');
   if (!ownerId || !allowed) return <p role="alert">You need permission to create accounts.</p>;
@@ -28,7 +30,7 @@ export default function NewAccountPage() {
     if (create.isPending) return;
     const entries = Array.from(new FormData(event.currentTarget), ([key, value]) => [key, String(value).trim()]);
     const values = Object.fromEntries(entries.filter(([, value]) => value));
-    const result = CreateAccountSchema.safeParse({ ...values, ownerId, accountKind: person ? 'INDIVIDUAL' : 'ORGANIZATION' });
+    const result = CreateAccountSchema.safeParse({ ...values, customFields, ownerId, accountKind: person ? 'INDIVIDUAL' : 'ORGANIZATION' });
     if (!result.success) {
       const issue = result.error.issues[0];
       setError([issue?.path.join('.'), issue?.message].filter(Boolean).join(' — '));
@@ -77,5 +79,5 @@ export default function NewAccountPage() {
         {!person && <label>VAT number<input name="vatNumber" maxLength={50} className={control} /></label>}
       </fieldset>
     </div>
-  </form>;
+  <RecordFields entity="account" value={customFields} onChange={setFields}/></form>;
 }

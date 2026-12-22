@@ -129,8 +129,8 @@ export function createPageLayoutsService(prisma: MetadataPrisma) {
         (l) => Array.isArray(l.assignedProfiles) && l.assignedProfiles.some((p) => roleSet.has(p))
       );
       if (assigned) return assigned;
-      const dflt = layouts.find((l) => l.isDefault);
-      return dflt ?? layouts[0];
+      const shared=layouts.filter(l=>!l.assignedProfiles?.length);
+      return shared.find(l=>l.isDefault)??shared[0]??null;
     },
 
     // ── Layout Rules ───────────────────────────────────────────────────────────

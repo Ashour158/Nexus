@@ -1,3 +1,5 @@
+import { validateCustomFields } from '../lib/custom-field-validation.js';
+import { grant } from '../lib/outreach-identity.js';
 import { accountCode } from '../lib/account-code.js';
 import { recordRevision, revisionFailure } from '../lib/record-revision.js';
 import { requireStageEvidence } from '../lib/stage-evidence.js';
@@ -320,6 +322,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
     },
 
     async createLead(tenantId: string, data: CreateLeadInput & { assignmentMode?: 'auto' | 'manual'; ruleOwnerId?: string }, force = false): Promise<Lead> {
+      await validateCustomFields(prisma,tenantId,'lead',data.customFields);
       if (!force) {
         const duplicates = await this.findDuplicateLeads(tenantId, {
           email: data.email ?? null,
@@ -621,6 +624,12 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         roles
       );
       const safeUpdate = permResult.update as Prisma.LeadUpdateInput;
+      if(safeUpdate.email!==undefined && String(safeUpdate.email??'').trim().toLowerCase()!==(existing.email??'').trim().toLowerCase()){
+        safeUpdate.gdprConsent=false;
+        safeUpdate.gdprConsentAt=null;
+      }
+      if(safeUpdate.gdprConsent===false)safeUpdate.gdprConsentAt=null;
+      await validateCustomFields(prisma,tenantId,'lead',safeUpdate.customFields===undefined?existing.customFields:safeUpdate.customFields);
       indexPhonePatch(tenantId, existing, safeUpdate as Record<string, unknown>, false);
 
       // Validation rules run against the post-write record (existing + patch).
@@ -831,6 +840,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
             throw new BusinessRuleError('Choose an open stage in an active pipeline.');
           }
           requireStageEvidence(stage.requiredFields, {
+            customFields:input.dealFields,
             ownerId: lead.ownerId, name: input.dealName ?? lead.company ?? lead.lastName, amount: input.dealAmount ?? 0,
             pipelineId: input.pipelineId, stageId: input.stageId, currency: stage.pipeline.currency,
             expectedCloseDate: input.expectedCloseDate,
@@ -866,6 +876,9 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         if (existingContact && existingContact.accountId !== input.accountId) {
           throw new BusinessRuleError('A contact with this email already exists. Select their existing company to reuse the contact.');
         }
+        if(!input.accountId)await validateCustomFields(tx as unknown as CrmPrisma,tenantId,'account',input.accountFields);
+        if(!existingContact)await validateCustomFields(tx as unknown as CrmPrisma,tenantId,'contact',input.contactFields);
+        if(dealStage)await validateCustomFields(tx as unknown as CrmPrisma,tenantId,'deal',input.dealFields);
         const account =
           input.accountId !== undefined
             ? await tx.account.update({
@@ -877,6 +890,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
                   tenantId,
                   ownerId: lead.ownerId,
                   code: await accountCode(tx, tenantId, lead),
+                  customFields:(input.accountFields??{}) as Prisma.InputJsonValue,
                   name: input.accountName ?? lead.company ?? `${lead.firstName} ${lead.lastName}`,
                   industry: lead.industry,
                   website: lead.website,
@@ -897,6 +911,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
             tenantId,
             ownerId: lead.ownerId,
             accountId: account.id,
+            customFields:(input.contactFields??{}) as Prisma.InputJsonValue,
             firstName: lead.firstName,
             lastName: lead.lastName,
             email: lead.email,
@@ -908,8 +923,12 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
             country: lead.country,
             city: lead.city,
             address: lead.address,
-            gdprConsent: lead.gdprConsent,
+            gdprConsent: !lead.doNotContact && lead.gdprConsent,
+            doNotCall:lead.doNotContact,doNotEmail:lead.doNotContact,
             gdprConsentAt: lead.gdprConsentAt,
+            ...(!lead.doNotContact && lead.gdprConsent && lead.gdprConsentAt
+              ? { consents: { create: grant(tenantId, 'LEAD_CONVERSION', lead.gdprConsentAt) } }
+              : {}),
             tags: lead.tags,
           },
         });
@@ -927,6 +946,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
               amount: new Prisma.Decimal(input.dealAmount ?? 0),
               expectedCloseDate: input.expectedCloseDate ? new Date(input.expectedCloseDate) : undefined,
               currency: dealStage.pipeline.currency,
+              customFields:(input.dealFields??{}) as Prisma.InputJsonValue,
               probability: effectiveProbability({ stage: dealStage }),
               forecastCategory: deriveForecastCategory(dealStage.probability),
               contacts: { create: [{ tenantId, contactId: contact.id, isPrimary: true }] },

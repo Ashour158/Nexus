@@ -417,6 +417,8 @@ model Deal {
   campaignId        String?
   customFields      Json              @default("{}")
   tags              String[]
+  /// Set by internal workspace provisioner only. User-editable tags are not evidence.
+  isWorkspaceSample Boolean @default(false)
   version           Int               @default(1)
   deletedAt         DateTime?
   deletedBy         String?

@@ -106,6 +106,7 @@ export async function registerDealsRoutes(
       const visible = await filterReadableRecords(prisma, jwt.tenantId, jwt, 'deal',
         batch.data as unknown as Record<string, unknown>[], subordinates);
       for (const row of visible) {
+        if (row.isWorkspaceSample === true) continue;
         const currency = String(row.currency ?? '');
         if (row.status === 'OPEN' && currency && row.amount != null) {
           totals.set(currency, (totals.get(currency) ?? new Prisma.Decimal(0)).plus(String(row.amount)));
@@ -307,7 +308,7 @@ export async function registerDealsRoutes(
           const q = parsed.data;
           // Record-level sharing: a list filtered by a parent record the caller
           // cannot read is the same leak as the tab, expressed as a list.
-          const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId]]);
+          const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId]], request.headers.authorization);
           if (denied) return reply.code(denied.status).send(denied.body);
           const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization);
           // Complete dashboard source. Reuse ownership, field masking and sharing

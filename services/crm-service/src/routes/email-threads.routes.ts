@@ -24,7 +24,7 @@ export async function registerEmailThreadsRoutes(app: FastifyInstance, prisma: C
           const jwt = request.user as JwtPayload;
           // Record-level sharing: a list filtered by a parent record the caller
           // cannot read is the same leak as the tab, expressed as a list.
-          const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId], ['contact', q.contactId]]);
+          const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId], ['contact', q.contactId]], request.headers.authorization);
           if (denied) return reply.code(denied.status).send(denied.body);
           const where = {
             tenantId: jwt.tenantId,

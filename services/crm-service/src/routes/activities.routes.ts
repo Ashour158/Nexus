@@ -169,7 +169,7 @@ export async function registerActivitiesRoutes(
           const q = parsed.data;
           // Record-level sharing: a list filtered by a parent record the caller
           // cannot read is the same leak as the tab, expressed as a list.
-          const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId], ['contact', q.contactId], ['deal', q.dealId], ['lead', q.leadId]]);
+          const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId], ['contact', q.contactId], ['deal', q.dealId], ['lead', q.leadId]], request.headers.authorization);
           if (denied) return reply.code(denied.status).send(denied.body);
           if (q.dealIds) {
             const ids = [...new Set(q.dealIds)];
@@ -247,7 +247,7 @@ export async function registerActivitiesRoutes(
           const jwt = request.user as JwtPayload;
           const { accountId, contactId, dealId, leadId } = parsed.data;
           const denied = await parentSharingRefusal(prisma, jwt, request.id,
-            [['account', accountId], ['contact', contactId], ['deal', dealId], ['lead', leadId]]);
+            [['account', accountId], ['contact', contactId], ['deal', dealId], ['lead', leadId]], request.headers.authorization);
           if (denied) return reply.code(denied.status).send(denied.body);
           const activity = await activities.createActivity(
             jwt.tenantId,
@@ -262,7 +262,7 @@ export async function registerActivitiesRoutes(
         const body = CallBody.parse(request.body);
         const { contactId, leadId, dealId, accountId, direction, durationSeconds, outcome, recordingUrl, notes } = body;
         const denied = await parentSharingRefusal(prisma, jwt, request.id,
-          [['account', accountId], ['contact', contactId], ['deal', dealId], ['lead', leadId]]);
+          [['account', accountId], ['contact', contactId], ['deal', dealId], ['lead', leadId]], request.headers.authorization);
         if (denied) return reply.code(denied.status).send(denied.body);
         const activity = await activities.createActivity(jwt.tenantId, {
           ownerId: jwt.sub, type: 'CALL', priority: 'NORMAL', contactId, leadId, accountId, dealId,
@@ -279,7 +279,7 @@ export async function registerActivitiesRoutes(
           offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(50),
         }).parse(request.query);
         const denied = await parentSharingRefusal(prisma, jwt, request.id,
-          [['account', accountId], ['contact', contactId], ['deal', dealId], ['lead', leadId]]);
+          [['account', accountId], ['contact', contactId], ['deal', dealId], ['lead', leadId]], request.headers.authorization);
         if (denied) return reply.code(denied.status).send(denied.body);
         const { data: rows, total } = await activities.listActivities(jwt.tenantId,
           { contactId, leadId, dealId, accountId, type: 'CALL' }, { limit, page: 1, sortDir: 'desc' },

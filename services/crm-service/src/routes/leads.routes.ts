@@ -1,3 +1,4 @@
+import { eligibleLeadOwner } from '../lib/lead-assignee.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -190,12 +191,8 @@ export async function registerLeadsRoutes(
             if (assignee) {
               createData.ruleOwnerId = assignee;
             }
-          } else if (parsed.data.assignmentMode === 'manual' && parsed.data.ownerId !== jwt.sub) {
-            const target = await prisma.user.findFirst({
-              where: { tenantId: jwt.tenantId, id: parsed.data.ownerId, isActive: true },
-              select: { id: true },
-            });
-            if (!target) throw new ValidationError('Choose an active owner from this workspace.');
+          } else if (!(await eligibleLeadOwner(parsed.data.ownerId, jwt.sub, request.headers.authorization))) {
+            throw new ValidationError('Cannot verify that owner. Choose an active workspace member or retry.');
           }
           try {
             // ConflictError (duplicate) propagates OUT of withIdempotency and is
@@ -418,10 +415,7 @@ export async function registerLeadsRoutes(
             if (!jwt.roles?.some(role => ['manager', 'admin', 'sales_manager', 'super_admin'].includes(role.toLowerCase()))) {
               return reply.code(403).send({ success: false, error: 'Manager permission required.' });
             }
-            const target = await prisma.user.findFirst({
-              where: { tenantId: jwt.tenantId, id: body.data.ownerId, isActive: true }, select: { id: true },
-            });
-            if (!target) return reply.code(400).send({ success: false, error: 'Invalid owner.' });
+            if (!(await eligibleLeadOwner(body.data.ownerId, jwt.sub, request.headers.authorization))) return reply.code(400).send({ success: false, error: 'Invalid owner.' });
           }
           const data = await massChange(jwt, body.ids, request.headers.authorization, id =>
             salesRecords.massUpdate(engineContextFromJwt(request.id, jwt), { entityType: 'lead', ids: [id], data: body.data }));
@@ -593,6 +587,9 @@ export async function registerLeadsRoutes(
           const guard = await guardRecordWrite(prisma, jwt, 'lead', id, request.headers.authorization);
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
+          if (parsed.data.ownerId && !(await eligibleLeadOwner(parsed.data.ownerId, jwt.sub, request.headers.authorization))) {
+            throw new ValidationError('Cannot verify that owner. Choose an active workspace member or retry.');
           }
           const lead = await salesRecords.update(engineContextFromJwt(request.id, jwt), {
             ifMatch: request.headers['if-match'],

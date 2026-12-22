@@ -833,6 +833,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
           requireStageEvidence(stage.requiredFields, {
             ownerId: lead.ownerId, name: input.dealName ?? lead.company ?? lead.lastName, amount: input.dealAmount ?? 0,
             pipelineId: input.pipelineId, stageId: input.stageId, currency: stage.pipeline.currency,
+            expectedCloseDate: input.expectedCloseDate,
             // The transaction always creates or reuses both relationships.
             accountId: input.accountId ?? true, contactIds: [true],
           });
@@ -924,6 +925,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
               stageId: input.stageId as string,
               name: input.dealName ?? `${account.name} Opportunity`,
               amount: new Prisma.Decimal(input.dealAmount ?? 0),
+              expectedCloseDate: input.expectedCloseDate ? new Date(input.expectedCloseDate) : undefined,
               currency: dealStage.pipeline.currency,
               probability: effectiveProbability({ stage: dealStage }),
               forecastCategory: deriveForecastCategory(dealStage.probability),
@@ -950,6 +952,13 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       });
 
       if (result.replay) return result;
+
+      // Conversion uses tx.deal.create directly, bypassing the normal deal
+      // creation snapshot. Keep the first amount, stage and deadline visible.
+      if (result.deal) {
+        await recordCreateSnapshot(prisma, tenantId, 'deal', result.deal.id,
+          result.deal as unknown as Record<string, unknown>, result.lead.ownerId, 'Lead conversion');
+      }
 
       // Publish explicit conversion event for downstream listeners
       await producer

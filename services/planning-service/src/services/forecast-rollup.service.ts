@@ -107,6 +107,15 @@ export function normalizeDealEvent(
   payload: Record<string, unknown>,
   eventTimestamp?: string
 ): NormalizedDealEvent | null {
+  if (payload.isWorkspaceSample === true) return null;
+  // A replay retains the original producer timestamp. Do not let user-editable
+  // names, labels or amounts on new business suppress legitimate revenue.
+  if (type === 'deal.created' && eventTimestamp && Date.parse(eventTimestamp) < Date.UTC(2026, 11, 22, 12) &&
+      payload.source === 'nexus:sample' && Array.isArray(payload.tags) && payload.tags.includes('nexus:sample') &&
+      payload.currency === 'USD' && payload.status === 'OPEN' &&
+      ((payload.name === 'Northwind renewal' && Number(payload.amount) === 48000) ||
+       (payload.name === 'Northwind expansion' && Number(payload.amount) === 9000) ||
+       (payload.name === 'Cedar rollout' && Number(payload.amount) === 12500))) return null;
   const dealId = String(payload.dealId ?? payload.id ?? '');
   const ownerId = String(payload.ownerId ?? '');
   if (!tenantId || !dealId || !ownerId) return null;

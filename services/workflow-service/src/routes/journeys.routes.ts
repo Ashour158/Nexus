@@ -37,10 +37,22 @@ export async function registerJourneysRoutes(
 
   await app.register(
     async (r) => {
-      r.get('/journeys', { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.READ) }, async (request, reply) => {
+      // A campaign picker needs active names only. Do not expose nodes or configuration.
+      const isPicker = (query: unknown) => (query as { picker?: unknown })?.picker === 'campaign';
+      r.get('/journeys', { preHandler: async (request, reply) => requirePermission(
+        isPicker(request.query) ? PERMISSIONS.CAMPAIGNS.READ : PERMISSIONS.WORKFLOWS.READ,
+      )(request, reply) }, async (request, reply) => {
         const parsed = ListQuerySchema.safeParse(request.query);
         if (!parsed.success) throw new ValidationError('Invalid query', parsed.error.flatten());
         const jwt = request.user as JwtPayload;
+        if (isPicker(request.query)) {
+          const items = await prisma.journey.findMany({
+            where: { tenantId: jwt.tenantId, status: 'ACTIVE' },
+            select: { id: true, name: true }, orderBy: [{ name: 'asc' }, { id: 'asc' }],
+            skip: (parsed.data.page - 1) * parsed.data.limit, take: parsed.data.limit,
+          });
+          return reply.send({ success: true, data: items });
+        }
         const result = await journeys.listJourneys(jwt.tenantId, parsed.data.page, parsed.data.limit);
         return reply.send({ success: true, data: result });
       });
@@ -132,6 +144,8 @@ export async function registerJourneysRoutes(
         const body = request.body as { contactId?: string; metadata?: Record<string, unknown> };
         if (!body.contactId) throw new ValidationError('contactId is required');
         const jwt = request.user as JwtPayload;
+        const target = await journeys.getJourneyOrThrow(jwt.tenantId, id);
+        if (target.status !== 'ACTIVE') throw new ValidationError('Activate the journey before enrolling a contact.');
         const row = await journeys.enrollContact(jwt.tenantId, id, body.contactId, body.metadata);
         return reply.code(201).send({ success: true, data: row });
       });

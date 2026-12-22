@@ -1,5 +1,9 @@
 'use client';
 
+import { useQuery } from '@tanstack/react-query';
+import { apiClients } from '@/lib/api-client';
+import { useCampaigns } from '@/hooks/use-campaigns';
+import { usePreviewSegment, useSegments } from '@/hooks/use-marketing';
 import { useState } from 'react';
 import { Play, RefreshCw, Route, Users } from 'lucide-react';
 import {
@@ -36,6 +40,14 @@ const ENROLLMENT_TONE: Record<string, 'emerald' | 'amber' | 'rose' | 'slate'> = 
 
 export default function JourneysPage() {
   const journeys = useJourneys();
+  const campaigns = useCampaigns({limit: 100});
+  const segments = useSegments();
+  const preview = usePreviewSegment();
+  const workflows = useQuery({
+    queryKey: ['campaign-journey-picker'],
+    queryFn: () => apiClients.workflow.get<Array<{id:string;name:string}>>('/journeys', {params:{picker:'campaign',limit:100}}),
+    retry: false,
+  });
   const [selected, setSelected] = useState<string | null>(null);
   const enrollments = useJourneyEnrollments(selected);
   const launch = useLaunchJourney();
@@ -47,6 +59,7 @@ export default function JourneysPage() {
   const [workflowJourneyId, setWorkflowJourneyId] = useState('');
   const [segmentId, setSegmentId] = useState('');
 
+  const selectedSegment = segments.data?.find(s=>s.id===segmentId);
   const totalEnrolled = (journeys.data ?? []).reduce((sum, j) => sum + (j.enrolledCount ?? 0), 0);
   const active = (journeys.data ?? []).filter((j) => j.status === 'ACTIVE').length;
 
@@ -78,35 +91,27 @@ export default function JourneysPage() {
               />
             </div>
             <div>
-              <label className="text-xs text-slate-500">Campaign id</label>
-              <input
-                className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-sm font-mono text-xs"
-                value={campaignId}
-                onChange={(e) => setCampaignId(e.target.value)}
-                placeholder="camp_..."
-              />
-            </div>
-            <div>
-              <label className="text-xs text-slate-500">Workflow journey id</label>
-              <input
-                className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-sm font-mono text-xs"
-                value={workflowJourneyId}
-                onChange={(e) => setWorkflowJourneyId(e.target.value)}
-                placeholder="the journey in the workflow engine"
-              />
-            </div>
-            <div>
-              <label className="text-xs text-slate-500">Segment id (the audience)</label>
-              <input
-                className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-sm font-mono text-xs"
-                value={segmentId}
-                onChange={(e) => setSegmentId(e.target.value)}
-                placeholder="seg_..."
-              />
+              {campaigns.isError || segments.isError || workflows.isError ? <p role="alert">Some choices are unavailable. Ask your administrator to check marketing and journey access.</p> : null}
+              {[
+                {label:'Campaign', value:campaignId, set:setCampaignId, options:campaigns.data},
+                {label:'Active workflow journey', value:workflowJourneyId, set:setWorkflowJourneyId, options:workflows.data},
+                {label:'Audience segment', value:segmentId, set:setSegmentId, options:segments.data?.filter(s=>s.status!=='ARCHIVED' && s.module==='CONTACT')},
+              ].map(({label,value,set,options})=><label key={label} className="mb-3 block text-sm">{label}
+                <select className="mt-1 w-full rounded-md border bg-surface p-2" value={value} onChange={e=>{preview.reset();set(e.target.value)}}>
+                  <option value="">{options?.length === 0?'No available choices':'Select…'}</option>
+                  {options?.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}
+                </select>
+              </label>)}
+              {selectedSegment && <div className="rounded border p-3 text-sm">
+                <p>{selectedSegment.lastEvaluatedAt ? selectedSegment.lastMemberCount+' saved members' : 'Evaluate this segment before launch.'}</p>
+                <button type="button" className="underline" disabled={preview.isPending} onClick={()=>preview.mutate(selectedSegment.definition)}>Preview audience without enrolling</button>
+                {preview.data && <p role="status">{preview.data.matched} of {preview.data.candidates} match the current criteria. Delivery eligibility is checked separately.</p>}
+                {preview.error && <p role="alert">Audience preview unavailable. Check the segment and retry.</p>}
+              </div>}
             </div>
             <button
               className="rounded-md bg-slate-900 px-3 py-2 text-sm text-white disabled:opacity-50"
-              disabled={!name.trim() || !campaignId.trim() || !workflowJourneyId.trim() || create.isPending}
+              disabled={!name.trim() || !campaignId || !workflowJourneyId || !selectedSegment || !campaigns.data?.some(c=>c.id===campaignId) || !workflows.data?.some(w=>w.id===workflowJourneyId) || create.isPending}
               onClick={() =>
                 create.mutate(
                   {
@@ -138,7 +143,7 @@ export default function JourneysPage() {
                   <div>
                     <p className="font-medium text-slate-900">{journey.name}</p>
                     <p className="text-xs text-slate-500">
-                      campaign {journey.campaignId} · engine journey {journey.workflowJourneyId}
+                      {campaigns.data?.find(c=>c.id===journey.campaignId)?.name ?? 'Campaign unavailable'} · {workflows.data?.find(w=>w.id===journey.workflowJourneyId)?.name ?? 'Workflow unavailable'}
                     </p>
                   </div>
                   <CRMStatusBadge tone={STATUS_TONE[journey.status] ?? 'slate'}>{journey.status}</CRMStatusBadge>

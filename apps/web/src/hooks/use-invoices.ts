@@ -33,6 +33,7 @@ export interface InvoiceLineItem {
 }
 
 export interface Invoice {
+  enabledProviders?: string[];
   id: string;
   tenantId: string;
   invoiceNumber: string;

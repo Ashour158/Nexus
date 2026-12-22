@@ -135,6 +135,7 @@ export async function requestQuoteDecision(tenantId: string, quote: Quote, reque
     path: '/api/v1/internal/approval/requests', method: 'POST', tenantId, timeoutMs: 5000,
     body: { module: 'quote', recordId: quote.id, requestedBy, data: {
       entityType: 'quote', entityId: quote.id, quoteVersion: version, quoteNumber: quote.quoteNumber,
+      quoteName: quote.name, accountId: quote.accountId, subtotal: quote.subtotal.toString(),
       ownerId: quote.ownerId, policyVersion: snapshot.policyVersion,
       discountAmount: quote.discountAmount.toString(), marginTotal: quote.marginTotal?.toString() ?? null,
       ...metrics, discountPercent: metrics.discountPct, amountExact: quote.total.toString(),

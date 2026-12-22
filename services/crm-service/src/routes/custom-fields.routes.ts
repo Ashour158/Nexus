@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { PERMISSIONS, requirePermission, requireAnyPermission, ValidationError } from '@nexus/service-utils';
 import type { CrmPrisma } from '../prisma.js';
 
 const CreateCustomFieldSchema = z.object({
@@ -34,16 +34,21 @@ export async function registerCustomFieldsRoutes(app: FastifyInstance, prisma: C
   // List definitions (optionally filtered by entityType).
   app.get(
     '/api/v1/custom-fields',
-    { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
+    { preHandler: async(req,reply)=>{
+      const key=(req.query as {entityType?:string}).entityType;
+      const scope=new Map([['deal',PERMISSIONS.DEALS.READ],['lead',PERMISSIONS.LEADS.READ],['account',PERMISSIONS.ACCOUNTS.READ],['contact',PERMISSIONS.CONTACTS.READ]]).get(key??'');
+      return requireAnyPermission([PERMISSIONS.SETTINGS.READ,...(scope?[scope]:[])])(req,reply);
+    } },
     async (req, reply) => {
       const jwt = (req as { user: JwtPayload }).user;
       const { entityType } = req.query as { entityType?: string };
       const data = await p.customFieldDefinition.findMany({
         where: {
           tenantId: jwt.tenantId,
-          isActive: true,
+          isActive: true, deletedAt:null,
           ...(entityType ? { entityType } : {}),
         },
+        select:{id:true,name:true,entityType:true,apiKey:true,fieldType:true,options:true,required:true,position:true,showOnCard:true},
         orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
       });
       return reply.send({ success: true, data });

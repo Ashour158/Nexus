@@ -12,6 +12,7 @@ export interface JourneyInput {
 
 export interface JourneysDeps {
   engine: JourneyEnginePort;
+  eligible?: (tenantId: string, contactId: string) => Promise<boolean>;
   now?: () => Date;
 }
 
@@ -103,6 +104,9 @@ export function createJourneysService(prisma: CampaignPrisma, deps: JourneysDeps
       let failed = 0;
       for (const member of members) {
         try {
+          if (deps.eligible && !(await deps.eligible(tenantId, member.entityId))) {
+            throw new BusinessRuleError('No verified email permission for this audience member.');
+          }
           const { enrollmentId } = await deps.engine.enroll(tenantId, journey.workflowJourneyId, member.entityId, {
             campaignId: journey.campaignId,
             journeyId: journey.id,

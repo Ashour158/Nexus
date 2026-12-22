@@ -40,6 +40,7 @@ function makeContact(overrides: Partial<Record<string, unknown>> = {}) {
 
 function buildPrismaMock() {
   return {
+    lead: { findMany: vi.fn().mockResolvedValue([]) },
     account: { findFirst: vi.fn() },
     contact: {
       findFirst: vi.fn(),
@@ -50,6 +51,7 @@ function buildPrismaMock() {
       findFirstOrThrow: vi.fn(),
     },
     fieldChangeLog: { createMany: vi.fn() },
+    customFieldDefinition: { findMany: vi.fn().mockResolvedValue([]) },
     validationRule: { findMany: vi.fn().mockResolvedValue([]) },
   };
 }
@@ -136,6 +138,20 @@ describe('contacts service hardening', () => {
     }));
   });
 
+  it('inherits suppression across lead and contact even when the form asserts a grant', async () => {
+    ctx.prisma.lead.findMany.mockResolvedValue([{ id: 'other', email: ' SALMA@example.com ' }]);
+    ctx.prisma.account.findFirst.mockResolvedValue({ id: 'account_1', tenantId: TENANT });
+    ctx.prisma.contact.create.mockResolvedValue(makeContact());
+    ctx.prisma.contact.findUnique.mockResolvedValue(makeContact());
+    await ctx.service.createContact(TENANT, {
+      firstName: 'Salma', lastName: 'Farid', ownerId: 'user_1',
+      accountId: 'account_1', email: 'salma@example.com', gdprConsent: true, tags: [],
+    } as never);
+    const data = ctx.prisma.contact.create.mock.calls[0][0].data;
+    expect(data).toMatchObject({ gdprConsent: false, gdprConsentAt: null, doNotEmail: true, doNotCall: true });
+    expect(data.consents).toBeUndefined();
+  });
+
   it('creates primary email records and publishes contact.created', async () => {
     const created = makeContact();
     ctx.prisma.account.findFirst.mockResolvedValue({ id: 'account_1', tenantId: TENANT });
@@ -158,6 +174,7 @@ describe('contacts service hardening', () => {
       expect.objectContaining({
         data: expect.objectContaining({
           accountId: 'account_1',
+          gdprConsent: false, gdprConsentAt: null,
           emails: {
             create: [expect.objectContaining({ email: 'salma@example.com', isPrimary: true })],
           },

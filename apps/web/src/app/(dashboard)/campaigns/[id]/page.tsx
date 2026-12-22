@@ -1,5 +1,7 @@
 'use client';
 
+import { useAuthStore } from '@/stores/auth.store';
+import { useUsers } from '@/hooks/use-users';
 import { AudienceBuilder } from '@/components/campaigns/AudienceBuilder';
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
@@ -18,6 +20,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import {
   useCampaign,
+  useUpdateCampaign,
+  type Campaign,
   useCampaignMembers,
   useCampaignMetrics,
   useChangeCampaignStatus,
@@ -56,6 +60,8 @@ export default function CampaignDetailPage() {
   const [tab, setTab] = useState<Tab>('overview');
 
   const { data: campaign, isLoading, isError, refetch } = useCampaign(id);
+  const hasPermission = useAuthStore(s=>s.hasPermission);
+  const [editing, setEditing] = useState(false);
   const changeStatus = useChangeCampaignStatus();
   const send = useSendCampaign();
   const remove = useDeleteCampaign();
@@ -99,6 +105,13 @@ export default function CampaignDetailPage() {
   }
 
   const nextStates = STATUS_TRANSITIONS[campaign.status] ?? [];
+  const missing = [
+    campaign.type !== 'EMAIL' && 'email channel',
+    !campaign.subject?.trim() && 'subject',
+    !campaign.contentHtml?.trim() && 'message body',
+    !campaign.memberCount && 'audience',
+  ].filter(Boolean);
+  const ready = !editing && missing.length === 0 && hasPermission('campaigns:send');
   const canSend =
     campaign.status === 'DRAFT' ||
     campaign.status === 'SCHEDULED' ||
@@ -130,22 +143,26 @@ export default function CampaignDetailPage() {
               <ArrowLeft className="h-4 w-4" />
               Back
             </Link>
-            {nextStates.map((to) => (
+            {campaign.status === 'DRAFT' && hasPermission('campaigns:update') && !editing &&
+              <button type="button" className="rounded-lg border px-3 py-2 font-semibold" onClick={()=>setEditing(true)}>Edit draft</button>}
+            {nextStates.filter(to=>to!=='RUNNING' && hasPermission('campaigns:update')).map((to) => (
               <button
                 key={to}
                 type="button"
-                disabled={changeStatus.isPending}
+                disabled={changeStatus.isPending || editing || (to==='SCHEDULED' && (!ready || !campaign.scheduledAt || Date.parse(campaign.scheduledAt)<=Date.now()))}
                 onClick={() => changeStatus.mutate({ id, status: to as CampaignStatus })}
                 className="inline-flex h-10 items-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface hover:bg-surface-container-low disabled:opacity-50"
               >
                 {to}
               </button>
             ))}
-            {canSend ? (
+            {canSend && hasPermission('campaigns:send') ? (
               <button
                 type="button"
-                disabled={send.isPending}
-                onClick={() => send.mutate(id)}
+                disabled={!ready || send.isPending}
+                onClick={async () => {
+                  if(await confirm({title:'Send campaign?', description:'Queue this email for eligible members of the saved audience now?', confirmLabel:'Send'})) send.mutate(id);
+                }}
                 className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#4f46e5] px-4 text-sm font-bold text-white hover:bg-[#4f46e5] disabled:opacity-50"
               >
                 <Send className="h-4 w-4" />
@@ -154,7 +171,8 @@ export default function CampaignDetailPage() {
             ) : null}
             <button
               type="button"
-              disabled={remove.isPending}
+              hidden={!hasPermission('campaigns:delete')}
+              disabled={remove.isPending || editing}
               onClick={async () => {
                 const ok = await confirm({
                   title: 'Delete campaign',
@@ -173,6 +191,8 @@ export default function CampaignDetailPage() {
         }
       />
 
+      {editing && <CampaignEditor campaign={campaign} close={()=>setEditing(false)} />}
+      {canSend && <p className="text-sm" role="status">{missing.length ? 'Before sending, add ' + missing.join(', ') + '.' : 'Delivery eligibility is checked again when sending.'} Scheduling requires a future date.</p>}
       <CRMSegmentedControl<Tab>
         value={tab}
         onChange={setTab}
@@ -193,11 +213,40 @@ export default function CampaignDetailPage() {
 
 // ─── Overview ───────────────────────────────────────────────────────────────
 
+function CampaignEditor({campaign,close}:{campaign:Campaign;close:()=>void}){
+  const update=useUpdateCampaign();
+  const [name,setName]=useState(campaign.name);
+  const [subject,setSubject]=useState(campaign.subject??'');
+  const [html,setHtml]=useState(campaign.contentHtml??'');
+  const [sender,setSender]=useState(campaign.fromEmail??'');
+  const initial=campaign.scheduledAt?new Date(campaign.scheduledAt):null;
+  const [schedule,setSchedule]=useState(initial?new Date(initial.getTime()-initial.getTimezoneOffset()*60000).toISOString().slice(0,16):'');
+  const style="mt-1 block w-full rounded border bg-surface p-2";
+  return <CRMCard title="Edit draft">
+    <form className="grid gap-4 text-sm" onSubmit={e=>{
+      e.preventDefault();
+      update.mutate({id:campaign.id,data:{name:name.trim(),subject:subject.trim(),contentHtml:html,fromEmail:sender.trim()||undefined,scheduledAt:schedule?new Date(schedule).toISOString():undefined}},{onSuccess:close});
+    }}>
+      <label>Campaign name<input required className={style} value={name} onChange={e=>setName(e.target.value)}/></label>
+      <label>Subject<input className={style} value={subject} onChange={e=>setSubject(e.target.value)}/></label>
+      <label>Sender email<input type="email" required={!!campaign.fromEmail} className={style} value={sender} onChange={e=>setSender(e.target.value)}/></label>
+      <label>Local schedule<input type="datetime-local" required={!!campaign.scheduledAt} className={style} value={schedule} onChange={e=>setSchedule(e.target.value)}/></label>
+      <label>Message body<textarea className={style} rows={6} value={html} onChange={e=>setHtml(e.target.value)}/></label>
+      <h3 className="font-semibold">Draft preview</h3>
+      <iframe title="Draft preview" sandbox="" className="w-full rounded border" srcDoc={'<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;">'+sanitizeHtml(html)}/>
+      <div className="flex gap-4"><button className="rounded bg-primary px-3 py-2 text-white" disabled={update.isPending||!name.trim()}>Save draft</button>
+        <button type="button" onClick={close}>Cancel</button></div>
+    </form>
+  </CRMCard>
+}
+
 function OverviewTab({
   campaign,
 }: {
   campaign: NonNullable<ReturnType<typeof useCampaign>['data']>;
 }) {
+  const users = useUsers({limit:100});
+  const owner = users.data?.data?.find(user=>user.id===campaign.ownerId);
   const rows: Array<{ label: string; value: string }> = [
     { label: 'Type', value: campaign.type },
     { label: 'Status', value: campaign.status },
@@ -216,7 +265,7 @@ function OverviewTab({
       label: 'Completed at',
       value: campaign.completedAt ? new Date(campaign.completedAt).toLocaleString() : '—',
     },
-    { label: 'Owner', value: campaign.ownerId },
+    { label: 'Owner', value: owner ? [owner.firstName,owner.lastName].join(' ') : 'Owner unavailable' },
     { label: 'Created', value: new Date(campaign.createdAt).toLocaleString() },
   ];
 

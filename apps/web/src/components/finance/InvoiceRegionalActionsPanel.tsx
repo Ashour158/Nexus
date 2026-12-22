@@ -1,5 +1,6 @@
 'use client';
 
+import { useConfirm } from '@/hooks/use-confirm';
 import { useState } from 'react';
 import { CreditCard, ExternalLink, FileCheck2, QrCode } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -11,6 +12,8 @@ export interface InvoiceRegionalActionsPanelProps {
   invoiceNumber: string;
   currency: string;
   status: string;
+  enabledProviders?: string[];
+  submitted?: boolean;
 }
 
 type PaymentLinkData = {
@@ -40,7 +43,10 @@ export function InvoiceRegionalActionsPanel({
   invoiceNumber,
   currency,
   status,
+  enabledProviders = [],
+  submitted = false,
 }: InvoiceRegionalActionsPanelProps) {
+  const { confirm, ConfirmDialog } = useConfirm();
   const token = useAuthStore((s) => s.accessToken);
   const [provider, setProvider] = useState<'MOYASAR' | 'TAP'>('MOYASAR');
   const [driver, setDriver] = useState<'ZATCA_SA_V2' | 'ETA_EG_V1' | 'FTA_AE_PEPPOL'>('ZATCA_SA_V2');
@@ -49,9 +55,11 @@ export function InvoiceRegionalActionsPanel({
   const [paymentLink, setPaymentLink] = useState<PaymentLinkData | null>(null);
   const [compliance, setCompliance] = useState<ComplianceResultData | null>(null);
 
-  const canPay = ['SENT', 'OVERDUE', 'PARTIAL'].includes(status);
+  const canSubmit = enabledProviders.includes(driver) && !submitted && status !== 'VOID';
+  const canPay = enabledProviders.includes(provider) && ['SENT', 'OVERDUE', 'PARTIAL'].includes(status);
 
   async function generatePaymentLink() {
+    if (!canPay) return;
     setCreatingLink(true);
     try {
       const res = await fetch(`/api/finance/invoices/${encodeURIComponent(invoiceId)}/payment-link`, {
@@ -76,6 +84,7 @@ export function InvoiceRegionalActionsPanel({
   }
 
   async function submitTaxClearance() {
+    if (!canSubmit || !await confirm('Submit ' + invoiceNumber + ' to ' + driver + ' for clearance? This can issue the invoice and lock editing.', 'Submit for clearance')) return;
     setSubmittingTax(true);
     try {
       const res = await fetch(
@@ -106,12 +115,14 @@ export function InvoiceRegionalActionsPanel({
 
   return (
     <div className="grid gap-4 md:grid-cols-2">
+      {ConfirmDialog}
       <section className="rounded-xl border border-outline-variant bg-surface p-4">
         <div className="mb-3 flex items-center gap-2">
           <CreditCard className="h-4 w-4 text-primary" />
           <h3 className="text-sm font-semibold text-on-surface">MENA Payment Link (Moyasar / Tap)</h3>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {!canPay && <p className="w-full text-sm">{enabledProviders.includes(provider) ? 'Payment links require an issued, unpaid invoice.' : 'Payment provider disabled. Ask an administrator to verify setup.'} <a className="underline" href="/settings/health">Provider status</a></p>}
           <label htmlFor={`pay-provider-${invoiceId}`} className="sr-only">
             Payment gateway provider
           </label>
@@ -158,6 +169,7 @@ export function InvoiceRegionalActionsPanel({
           <h3 className="text-sm font-semibold text-on-surface">Regional E-Invoicing Clearance</h3>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {!canSubmit && <p className="w-full text-sm">{enabledProviders.includes(driver) ? 'A void or previously submitted invoice cannot be submitted.' : 'Tax provider disabled. Ask an administrator to verify setup.'} <a className="underline" href="/settings/health">Provider status</a></p>}
           <label htmlFor={`tax-driver-${invoiceId}`} className="sr-only">
             Tax compliance driver
           </label>
@@ -176,7 +188,7 @@ export function InvoiceRegionalActionsPanel({
           <Button
             type="button"
             variant="secondary"
-            disabled={submittingTax}
+            disabled={!canSubmit || submittingTax}
             onClick={() => void submitTaxClearance()}
           >
             {submittingTax ? 'Submitting...' : 'Submit for Clearance'}

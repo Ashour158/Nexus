@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { approvedAddress, checkAudience } from './services/eligibility.js';
 import { caller } from './caller.js';
 import { createSegmentsService } from './services/segments.service.js';
 import { createHttpRecordSource, createMetadataFieldCatalog } from './segmentation/record-source.js';
@@ -43,7 +44,7 @@ const prisma = getPrisma();
 const producer = new NexusProducer('campaign-service');
 
 const campaigns = createCampaignsService(prisma, producer);
-const members = createMembersService(prisma, producer);
+const members = createMembersService(prisma, producer, checkAudience);
 const metrics = createMetricsService(prisma);
 const engagement = createEngagementService(prisma);
 
@@ -52,7 +53,13 @@ const segments = createSegmentsService(prisma, {
   records: createHttpRecordSource(),
   fields: createMetadataFieldCatalog(),
 });
-const journeys = createJourneysService(prisma, { engine: createHttpJourneyEngine() });
+const journeys = createJourneysService(prisma, {
+  engine: createHttpJourneyEngine(),
+  eligible: async (tenantId, id) => {
+    const email = await approvedAddress(tenantId, 'CONTACT', id);
+    return !!email && !(await members.excluded(tenantId, [email])).length;
+  },
+});
 const attribution = createAttributionService(prisma);
 
 await app.register(rateLimit, {

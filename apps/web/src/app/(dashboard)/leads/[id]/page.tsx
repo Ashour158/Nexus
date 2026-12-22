@@ -1,4 +1,5 @@
 'use client';
+import {RecordFields} from '@/components/crm/record-fields';
 
 import { CallButton } from '@/components/crm/call-button';
 import { DetailQuickActions } from '@/components/crm/DetailQuickActions';
@@ -156,7 +157,7 @@ function LeadDetailPageContent() {
     { id: 'score', label: 'Score' },
     { id: 'documents', label: 'Documents' },
     { id: 'duplicates', label: 'Duplicates' },
-    { id: 'governance', label: 'Governance' },
+    ...(hasPermission('settings:read')?[{ id: 'governance' as const, label: 'Governance' }]:[]),
     { id: 'conversion', label: 'Conversion' },
   ];
   const leadRecord = lead as unknown as AnyRecord;
@@ -551,6 +552,9 @@ function ConversionTab({
   const [createDeal, setCreateDeal] = useState(true);
   const [dealName, setDealName] = useState(defaultAccount ? `${defaultAccount} Opportunity` : 'New Opportunity');
   const [expectedCloseDate, setExpectedCloseDate] = useState('');
+  const [accountFields,setAccountFields]=useState<Record<string,unknown>>({});
+  const [contactFields,setContactFields]=useState<Record<string,unknown>>({});
+  const [dealFields,setDealFields]=useState<Record<string,unknown>>({});
   const [dealAmount, setDealAmount] = useState('');
   const [pipelineId, setPipelineId] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -608,6 +612,7 @@ function ConversionTab({
       const result = await convert.mutateAsync({
         id: leadId,
         accountId: accountId || undefined,
+        accountFields:accountId?undefined:accountFields,contactFields,dealFields:createDeal?dealFields:undefined,
         accountName: accountId ? undefined : accountName.trim(),
         createDeal,
         dealName: createDeal ? dealName.trim() || `${accountName.trim()} Opportunity` : undefined,
@@ -715,6 +720,9 @@ function ConversionTab({
             )}
           </div>
         ) : null}
+        {!accountId&&<RecordFields entity="account" value={accountFields} onChange={setAccountFields}/>}
+        <RecordFields entity="contact" value={contactFields} onChange={setContactFields}/>
+        {createDeal&&<RecordFields entity="deal" value={dealFields} onChange={setDealFields}/>}
       </fieldset>
 
       <div className="mt-6 flex items-center justify-end">

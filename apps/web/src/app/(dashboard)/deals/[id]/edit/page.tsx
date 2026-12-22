@@ -1,4 +1,6 @@
 'use client';
+import {RecordFields} from '@/components/crm/record-fields';
+import {currencies} from '@/lib/profile-options';
 
 import type { Deal } from '@nexus/shared-types';
 import { StageRequirements, type EvidenceDraft } from '@/components/deals/stage-requirements';
@@ -26,6 +28,7 @@ export default function DealEditPage() {
   const usersQuery = useUsers({ limit: 200 });
   const updateDeal = useUpdateDeal();
 
+  const [custom,setCustom]=useState<Record<string,unknown>>({});
   const [name, setName] = useState('');
   const [amount, setAmount] = useState('');
   const [currency, setCurrency] = useState('USD');
@@ -55,6 +58,7 @@ export default function DealEditPage() {
       setSnapshot(deal);
       setEvidence({});
       setName(deal.name);
+      setCustom(deal.customFields??{});
       setAmount(String(deal.amount ?? ''));
       setCurrency(deal.currency ?? 'USD');
       setExpectedCloseDate(deal.expectedCloseDate ? deal.expectedCloseDate.slice(0, 10) : '');
@@ -85,6 +89,7 @@ export default function DealEditPage() {
         id: dealId,
         data: {
           ...evidence,
+          customFields:{...custom,...evidence.customFields},
           name: name.trim(),
           amount: amount ? Number(amount) : undefined,
           currency: currency.trim() || undefined,
@@ -155,7 +160,8 @@ export default function DealEditPage() {
           </div>
           <div>
             <label className="block text-xs font-medium text-on-surface-variant">Currency</label>
-            <Input id="evidence-currency" value={currency} onChange={(e) => setCurrency(e.target.value)} className="mt-1" maxLength={3} />
+            <select id="evidence-currency" value={currency} onChange={e=>setCurrency(e.target.value)} className="block w-full rounded border bg-surface p-2">{currencies.map(c=><option key={c.value} value={c.value}>{c.value}</option>)}</select>
+            {currency!==deal.currency&&<label key={currency}><input type="checkbox" required/> Confirm new currency. Amounts are not converted.</label>}
           </div>
         </div>
 
@@ -259,6 +265,7 @@ export default function DealEditPage() {
 
         {pipelinesQuery.isError && <button type="button" onClick={() => void pipelinesQuery.refetch()}>Unable to load pipelines. Retry</button>}
         {stagesQuery.isError && <button type="button" onClick={() => void stagesQuery.refetch()}>Unable to load stage requirements. Retry</button>}
+        <RecordFields entity="deal" value={custom} onChange={setCustom}/>
         {destination && destination.id !== deal.stageId && <StageRequirements stage={destination}
           record={{ ...deal, name, amount, currency, expectedCloseDate, ownerId, pipelineId, stageId }}
           draft={evidence} change={setEvidence} />}

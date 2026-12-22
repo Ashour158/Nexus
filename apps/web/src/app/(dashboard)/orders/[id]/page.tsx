@@ -1,5 +1,6 @@
 'use client';
 
+import { Decimal } from 'decimal.js';
 import { useAuthStore } from '@/stores/auth.store';
 import { RecordTab } from '@/components/layout/record-tabs';
 import { useState, type JSX } from 'react';
@@ -250,6 +251,7 @@ export default function OrderDetailPage(): JSX.Element {
           <section className="ml-auto w-full max-w-xs space-y-1 rounded-lg border border-outline-variant bg-surface p-4 text-sm">
             <Row label="Gross subtotal (before discount)" value={formatCurrency(order.subtotal, order.currency)} />
             <Row label="Line discounts" value={`- ${formatCurrency(order.discountAmount, order.currency)}`} />
+            <Row label="Net order before tax" value={formatCurrency(new Decimal(order.subtotal).minus(order.discountAmount ?? 0).toString(), order.currency)} />
             <Row label="Tax on net" value={formatCurrency(order.taxAmount, order.currency)} />
             <div className="mt-2 border-t border-outline-variant pt-2">
               <Row label="Total" value={formatCurrency(order.total, order.currency)} bold />

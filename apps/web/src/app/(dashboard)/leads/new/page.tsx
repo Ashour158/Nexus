@@ -1,4 +1,5 @@
 'use client';
+import { RecordFields } from '@/components/crm/record-fields';
 
 import { DuplicateWarning } from '@/components/crm/DuplicateWarning';
 
@@ -108,6 +109,7 @@ export default function NewLeadPage() {
   const users = useUsers();
   const currentUserId = useAuthStore((s) => s.userId);
   const [matches, setMatches] = useState<Array<{ id: string; firstName: string; lastName: string; matchReason: string }>>([]);
+  const [custom,setCustom]=useState<Record<string,unknown>>({});
   const [draft, setDraft] = useState<LeadDraft>(initialDraft);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -174,7 +176,7 @@ export default function NewLeadPage() {
         .split(',')
         .map((tag) => tag.trim())
         .filter(Boolean),
-      customFields: draft.notes.trim() ? { notes: draft.notes.trim() } : {},
+      customFields: draft.notes.trim() ? { ...custom,notes: draft.notes.trim() } : custom,
       gdprConsent: draft.gdprConsent,
       doNotContact: draft.doNotContact,
     };
@@ -286,7 +288,7 @@ export default function NewLeadPage() {
                 <CheckboxField label="Do not contact" checked={draft.doNotContact} onChange={(value) => update('doNotContact', value)} />
               </div>
             </CRMFieldGrid>
-            <TextareaField label="Notes" value={draft.notes} onChange={(value) => update('notes', value)} />
+            <RecordFields entity="lead" value={custom} onChange={setCustom}/><TextareaField label="Notes" value={draft.notes} onChange={(value) => update('notes', value)} />
           </CRMFormSection>
         </div>
 

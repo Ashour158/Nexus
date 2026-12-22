@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Modal } from '@/components/ui/modal';
 import { Button } from '@/components/ui/button';
+import { useAccounts } from '@/hooks/use-accounts';
 import { useUsers } from '@/hooks/use-users';
 import {
   useCreateTicket,
@@ -26,6 +27,19 @@ const fieldStyle = { borderColor: 'var(--border-color)', color: 'var(--text-prim
 const labelClass = 'mb-1 block text-xs font-medium';
 const labelStyle = { color: 'var(--text-muted)' } as const;
 
+function AccountChoice({search,setSearch,accountId,setAccountId}:{
+  search:string; setSearch:(value:string)=>void; accountId:string; setAccountId:(value:string)=>void;
+}){
+  const accounts=useAccounts({search:search.trim()||undefined,limit:50});
+  return <>
+    <input id="ticket-account" className={fieldClass} placeholder="Search accounts" value={search} onChange={e=>{setSearch(e.target.value);setAccountId('')}}/>
+    <select aria-label="Matching accounts" className={fieldClass} disabled={accounts.isFetching || accounts.isError} value={accountId} onChange={e=>setAccountId(e.target.value)}>
+      <option value="">{accounts.isError?'Accounts unavailable':'No linked account'}</option>
+      {accounts.data?.data?.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
+    </select>
+  </>;
+}
+
 export function CreateTicketModal({ open, onClose, navigateOnCreate = true }: CreateTicketModalProps) {
   const router = useRouter();
   const createTicket = useCreateTicket();
@@ -37,10 +51,12 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true }: Cr
   const [priority, setPriority] = useState<TicketPriority>('MEDIUM');
   const [channel, setChannel] = useState<TicketChannel>('WEB');
   const [requesterEmail, setRequesterEmail] = useState('');
+  const [search,setSearch] = useState('');
   const [accountId, setAccountId] = useState('');
   const [assigneeId, setAssigneeId] = useState('');
 
   const reset = () => {
+    setSearch('');
     setSubject('');
     setDescription('');
     setPriority('MEDIUM');
@@ -159,16 +175,9 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true }: Cr
           </div>
           <div>
             <label className={labelClass} style={labelStyle} htmlFor="ticket-account">
-              Account ID
+              Account
             </label>
-            <input
-              id="ticket-account"
-              className={fieldClass}
-              style={fieldStyle}
-              value={accountId}
-              onChange={(e) => setAccountId(e.target.value)}
-              placeholder="Optional account reference"
-            />
+            {open && <AccountChoice {...{search,setSearch,accountId,setAccountId}} />}
           </div>
           <div className="sm:col-span-2">
             <label className={labelClass} style={labelStyle} htmlFor="ticket-assignee">
@@ -184,7 +193,7 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true }: Cr
               <option value="">Unassigned</option>
               {users.map((u) => (
                 <option key={u.id} value={u.id}>
-                  {u.firstName} {u.lastName}
+                  {u.firstName} {u.lastName}{u.email ? ' · '+u.email : ''}
                 </option>
               ))}
             </select>

@@ -185,12 +185,12 @@ function Performance({ records, owners, currency, today }: Omit<TeamProps, 'acti
   const max = Math.max(1, ...revenue.map((m) => m.value));
   return (
     <details className="border-t border-outline-variant p-5">
-      <summary className="cursor-pointer font-semibold">Won revenue and top wins · {currency} {amount(total(wins))}</summary>
+      <summary className="cursor-pointer font-semibold">Won deal value and top wins · {currency} {amount(total(wins))}</summary>
       <p className="my-3 text-on-surface-variant">
         {closed ? Math.round(100 * wins.length / closed) + '% win rate on closed deals' : 'No closed deals'}
         {wins.length > 0 && ' · Average win ' + currency + ' ' + amount(total(wins) / wins.length)}
       </p>
-      <h2>Won revenue by close month</h2>
+      <h2>Won deal value by close month</h2>
       {revenue.map((m) => (
         <div className="ln py-1" key={m.key}>
           <span>{m.key}</span>

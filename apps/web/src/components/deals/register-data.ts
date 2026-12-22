@@ -44,8 +44,12 @@ export function registerRecord(
 
 export type RegisterRecord = ReturnType<typeof registerRecord>;
 
-export function matchesCloseDate(deal: Pick<Deal, 'expectedCloseDate'>, from: string, to: string, missing: boolean) {
-  const date = deal.expectedCloseDate?.slice(0, 10);
+type CloseFields=Pick<Deal,'expectedCloseDate'>&Partial<Pick<Deal,'status'|'actualCloseDate'>>;
+export function closeDateFor(deal:CloseFields){
+ return deal.status==='WON'||deal.status==='LOST'?deal.actualCloseDate??null:deal.expectedCloseDate;
+}
+export function matchesCloseDate(deal: CloseFields, from: string, to: string, missing: boolean) {
+  const date = closeDateFor(deal)?.slice(0, 10);
   if (missing) return !date;
   if (!from && !to) return true;
   return Boolean(date && (!from || from <= date) && (!to || date <= to));
@@ -53,7 +57,7 @@ export function matchesCloseDate(deal: Pick<Deal, 'expectedCloseDate'>, from: st
 
 export function sortDeals(rows: Deal[], key: RegisterSort, ascending: boolean) {
   return rows.slice().sort((a, b) => {
-    if (key === 'expectedCloseDate' && (!a[key] || !b[key])) return Number(!a[key]) - Number(!b[key]);
+    if(key==='expectedCloseDate'){const x=closeDateFor(a),y=closeDateFor(b);return x&&y?x.localeCompare(y)*(ascending?1:-1): Number(!x)-Number(!y);}
     const diff = key === 'amount' ? parseDecimal(a.amount) - parseDecimal(b.amount) : String(a[key]).localeCompare(String(b[key]));
     return ascending ? diff : -diff;
   });

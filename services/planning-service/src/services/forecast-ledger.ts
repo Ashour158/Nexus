@@ -176,15 +176,10 @@ type FreezeException = { key: string; repId: string; reason: string; actorId: st
 export type Ledger = Awaited<ReturnType<typeof liveLedger>>;
 export type RepRow = Ledger['reps'][number];
 
-// The org chart has no seller flag. Include every individual contributor, even
-// without a deal or quota, plus anyone carrying sales figures in this period.
+// Only quota holders, submitters and owners of live sales figures participate.
+// A leaf in the org chart can also be an auditor or a support specialist.
 export function checkCoverage(ledger: Ledger) {
   const expected = new Map<string, string>();
-  function collectExpectedSellers(node: OrgNode) {
-    if (!node.directReports?.length) expected.set(node.userId, node.name || node.userId);
-    node.directReports?.forEach(collectExpectedSellers);
-  }
-  ledger.chart.forEach(collectExpectedSellers);
   const byId = new Map(ledger.reps.map(row => [row.repId, row]));
   ledger.reps.forEach(row => expected.set(row.repId, row.repName));
   const missing = [...expected].flatMap(([repId, repName]) => {

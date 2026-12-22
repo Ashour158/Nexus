@@ -1,7 +1,7 @@
 import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { PERMISSIONS, requireAnyPermission, checkPermission, requirePermission, ValidationError } from '@nexus/service-utils';
 import { z } from 'zod';
 import { IdParamSchema } from '@nexus/validation';
 import type { MetadataPrisma } from '../prisma.js';
@@ -62,8 +62,12 @@ export async function registerLayoutsRoutes(app: FastifyInstance, prisma: Metada
         return reply.send({ success: true, data: await service.getMeta(jwt.tenantId) });
       });
 
+      const effectiveRead=(module:string)=>{
+        const allowed=new Map([['account',PERMISSIONS.ACCOUNTS.READ],['contact',PERMISSIONS.CONTACTS.READ],['lead',PERMISSIONS.LEADS.READ],['deal',PERMISSIONS.DEALS.READ]]).get(module);
+        return requireAnyPermission([PERMISSIONS.SETTINGS.READ,...(allowed?[allowed]:[])]);
+      };
       // Resolve the layout for the caller's role for a given module.
-      r.get('/layouts/resolve', READ, async (request, reply) => {
+      r.get('/layouts/resolve', {preHandler:async(req,reply)=>effectiveRead((req.query as {module:string}).module)(req,reply)}, async (request, reply) => {
         const q = request.query as Record<string, string | undefined>;
         if (!q.module) throw new ValidationError('module query param is required', {});
         const jwt = request.user as JwtPayload;
@@ -103,7 +107,15 @@ export async function registerLayoutsRoutes(app: FastifyInstance, prisma: Metada
       });
 
       // ── Evaluate (apply rules to a record → UI directives) ────────────────────
-      r.post('/layouts/:layoutId/evaluate', READ, async (request, reply) => {
+      r.post('/layouts/:layoutId/evaluate', {preHandler:async(req,reply)=>{
+        const jwt=req.user as JwtPayload;
+        if(checkPermission(jwt.permissions??[],PERMISSIONS.SETTINGS.READ))return;
+        const {layoutId}=LayoutParam.parse(req.params);
+        const layout=await service.getLayout(jwt.tenantId,layoutId);
+        const selected=await service.resolveLayout(jwt.tenantId,layout.module,jwt.roles??[]);
+        if(selected?.id!==layoutId)return reply.code(403).send({success:false,error:{code:'FORBIDDEN'}});
+        return effectiveRead(layout.module)(req,reply);
+      }}, async (request, reply) => {
         const { layoutId } = LayoutParam.parse(request.params);
         const parsed = EvaluateBody.safeParse(request.body ?? {});
         if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());

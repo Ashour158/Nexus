@@ -272,7 +272,7 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
         ...data, accountKind: data.accountKind ?? 'ORGANIZATION',
         status: data.status ?? 'ACTIVE', currency: data.currency ?? 'USD',
       });
-      // Low-code governance: validate customFields against CustomFieldDefinition (422 on violation, fail-open).
+      // Low-code governance: validate customFields against CustomFieldDefinition (422 on violation).
       await validateCustomFields(prisma, tenantId, 'account', data.customFields);
       const created = await prisma.account.create({
         data: {
@@ -486,10 +486,7 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
         mergeForValidation(existing as Record<string, unknown>, safeUpdate as Record<string, unknown>)
       );
 
-      // Low-code governance: validate incoming customFields (422 on violation, fail-open).
-      if (data.customFields !== undefined) {
-        await validateCustomFields(prisma, tenantId, 'account', data.customFields);
-      }
+      await validateCustomFields(prisma,tenantId,'account',safeUpdate.customFields===undefined?existing.customFields:safeUpdate.customFields);
 
       const updated = await prisma.account.update({
         where: { id, tenantId, ...revision }, data: safeUpdate,

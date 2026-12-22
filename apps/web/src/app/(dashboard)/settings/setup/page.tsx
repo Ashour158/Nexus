@@ -1,5 +1,6 @@
 'use client';
 
+import { ReadinessPreview } from '@/components/settings/readiness-preview';
 import Link from 'next/link';
 
 import { useMemo, useState } from 'react';
@@ -115,6 +116,7 @@ export default function SetupPage() {
           trade actually uses, so the first screen you open has your data model in it.
         </p>
       </header>
+      {canApply&&<ReadinessPreview/>}
 
       {templatesQuery.isLoading ? (
         <div className="grid gap-3 sm:grid-cols-3" aria-busy="true">

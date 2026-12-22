@@ -116,6 +116,7 @@ function buildPrismaMock() {
     note: { findMany: vi.fn() },
     quote: { count: vi.fn(), findMany: vi.fn() },
     fieldPermission: { findMany: vi.fn().mockResolvedValue([]) },
+    customFieldDefinition: { findMany: vi.fn().mockResolvedValue([]) },
     validationRule: { findMany: vi.fn().mockResolvedValue([]) },
     $transaction: vi.fn(async (ops: unknown[]) => Promise.all(ops as Promise<unknown>[])),
   };

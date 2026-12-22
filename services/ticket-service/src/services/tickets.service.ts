@@ -597,7 +597,8 @@ export function createTicketsService(
       return csat.getSurveyForTicket(tenantId, id);
     },
 
-    async transition(tenantId: string, id: string, actorId: string | undefined, to: TicketStatus) {
+    async transition(tenantId: string, id: string, actorId: string | undefined, to: TicketStatus,
+      disposition?: 'ANSWERED' | 'DUPLICATE' | 'INVALID' | 'SELF_SERVICE', resolution?: string) {
       const existing = await prisma.ticket.findFirst({ where: { tenantId, id, deletedAt: null } });
       if (!existing) return null;
       const from = existing.status as TicketStatus;
@@ -608,6 +609,16 @@ export function createTicketsService(
         });
       }
 
+      const completing = to === 'RESOLVED' || (to === 'CLOSED' && !existing.resolvedAt);
+      if (completing) {
+        if (!actorId || !existing.assigneeId?.trim()) throw new BusinessRuleError('Assign a resolver first.');
+        if (!disposition || !resolution?.trim() || resolution.trim().length < 5) {
+          throw new BusinessRuleError('Record the outcome and a resolution note.');
+        }
+        if (disposition === 'ANSWERED' && !existing.firstRespondedAt) {
+          throw new BusinessRuleError('Save a public reply before resolving an answered request.');
+        }
+      }
       const reopen = isReopen(from, to);
       const now = new Date();
       const data: Record<string, unknown> = { status: to as any };
@@ -639,15 +650,14 @@ export function createTicketsService(
         }
       }
 
-      // A ticket that becomes resolved gets its satisfaction survey in the same
-      // transaction as the status change: there is no window in which a
-      // resolved ticket exists without one, and no separate job to forget.
+      // Only a serviced request is eligible for a satisfaction survey.
       let surveyToken: string | null = null;
       const updated = await prisma.$transaction(async (tx) => {
         const t = await tx.ticket.update({ where: { id, tenantId, updatedAt: existing.updatedAt }, data });
-        await record(tx as any, tenantId, id, 'status_changed', actorId, { from, to, reopen });
-        const becameResolved = to === 'RESOLVED' || (to === 'CLOSED' && !existing.resolvedAt);
-        if (becameResolved) {
+        await record(tx as any, tenantId, id, 'status_changed', actorId, { from, to, reopen,
+          ...(completing ? { disposition, resolution, resolverId: actorId, assigneeId: existing.assigneeId } : {}),
+        });
+        if (completing && disposition === 'ANSWERED' && existing.firstRespondedAt) {
           const survey = await csat.createSurveyForResolvedTicket(
             tx as unknown as TicketPrisma,
             tenantId,

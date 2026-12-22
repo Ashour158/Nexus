@@ -218,6 +218,9 @@ export function useConvertLead() {
     accountId?: string;
     createDeal?: boolean;
     dealName?: string;
+    accountFields?:Record<string,unknown>;
+    contactFields?:Record<string,unknown>;
+    dealFields?:Record<string,unknown>;
     dealAmount?: number;
     expectedCloseDate?: string;
     pipelineId?: string;

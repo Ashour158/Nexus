@@ -57,7 +57,8 @@ export async function pickFromRule(
   prisma: CrmPrisma,
   tenantId: string,
   module: AssignmentModule,
-  rule: { id: string; strategy: string; assigneePool: string[]; cursor: number }
+  rule: { id: string; strategy: string; assigneePool: string[]; cursor: number },
+  preview=false
 ): Promise<string | null> {
   const pool = rule.assigneePool ?? [];
   if (pool.length === 0) return null;
@@ -74,6 +75,7 @@ export async function pickFromRule(
   // ROUND_ROBIN (and CRITERIA once its criteria matched): advance cursor mod pool.
   const index = ((rule.cursor % pool.length) + pool.length) % pool.length;
   const picked = pool[index] ?? null;
+  if(preview)return picked;
   try {
     await prisma.assignmentRule.update({
       where: { id: rule.id },
@@ -99,7 +101,8 @@ export async function resolveAssignment(
   prisma: CrmPrisma,
   tenantId: string,
   module: AssignmentModule,
-  recordData: Record<string, unknown>
+  recordData: Record<string, unknown>,
+  preview=false
 ): Promise<ResolvedAssignment | null> {
   try {
     const rules = await prisma.assignmentRule.findMany({
@@ -113,19 +116,20 @@ export async function resolveAssignment(
     for (const rule of rules) {
       if (rule.strategy !== 'CRITERIA') continue;
       if (!criteriaMatches(rule.criteria, recordData)) continue;
-      const userId = await pickFromRule(prisma, tenantId, module, rule);
+      const userId = await pickFromRule(prisma, tenantId, module, rule,preview);
       if (userId) return { userId, ruleId: rule.id };
     }
 
     // Then the first non-criteria active rule.
     for (const rule of rules) {
       if (rule.strategy === 'CRITERIA') continue;
-      const userId = await pickFromRule(prisma, tenantId, module, rule);
+      const userId = await pickFromRule(prisma, tenantId, module, rule,preview);
       if (userId) return { userId, ruleId: rule.id };
     }
 
     return null;
   } catch (err) {
+    if(preview)throw err;
     // eslint-disable-next-line no-console
     console.warn(`[assignment] resolveAssignment failed for ${module}; keeping caller owner (fail-open)`, err);
     return null;

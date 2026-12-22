@@ -20,6 +20,7 @@ import {
   type ApprovalStep,
   type StepStatus,
 } from '@/hooks/use-approvals';
+import { useAccount } from '@/hooks/use-accounts';
 import { useUsers } from '@/hooks/use-users';
 import { useAuthStore } from '@/stores/auth.store';
 import { cn } from '@/lib/cn';
@@ -82,6 +83,8 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
   }, [onClose]);
 
   const request = detail.data;
+  const account = useAccount(typeof request?.data?.accountId === 'string' && hasPermission('accounts:read') ? request.data.accountId : '');
+  const eligible = useUsers({ isActive: true, forApproval: hasPermission('approvals:delegate') }).data?.data ?? [];
   const steps = request?.steps ?? [];
   const acting = approve.isPending || reject.isPending || delegate.isPending || cancel.isPending;
 
@@ -178,11 +181,12 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
             <>
               <dl className="grid grid-cols-2 gap-3 text-sm">
                 <Meta label="Status" value={request.status} />
-                <Meta label="Current level" value={`L${request.currentStep}`} />
+                <Meta label="Current level" value={String(request.currentStep + 1)} />
                 <Meta label="Requested by" value={person(request.requestedBy)} />
-                {Object.entries({ quoteReference: 'Quote', customerName: 'Customer', amount: 'Amount', currency: 'Currency',
+                {Boolean(request.data?.accountId) && <Meta label="Customer" value={account.data?.name ?? 'Unavailable in your scope'} />}
+                {Object.entries({ quoteReference: 'Quote', quoteNumber: 'Quote number', quoteName: 'Name', customerName: 'Customer', amount: 'Amount', currency: 'Currency',
                   subtotal: 'Subtotal', total: 'Total', discountAmount: 'Discount', discountPercent: 'Discount (%)',
-                  marginPercent: 'Margin (%)', quoteVersion: 'Revision', reason: 'Reason' }).map(([key, label]) => {
+                  marginPct: 'Margin (%)', marginTotal: 'Margin', marginPercent: 'Margin (%)', quoteVersion: 'Revision', reason: 'Reason' }).map(([key, label]) => {
                   const value = request.data?.[key];
                   return typeof value === 'string' || typeof value === 'number'
                     ? <Meta key={key} label={label} value={String(value)} /> : null;
@@ -290,13 +294,14 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
                         <select aria-label="Delegate for one day" value={delegateTo} onChange={e => setDelegateTo(e.target.value)}
                           className="h-9 flex-1 rounded-lg border border-outline-variant px-3 text-sm">
                           <option value="">Delegate for one day</option>
-                          {directory.filter(u => u.id !== request.requestedBy && u.id !== currentUserId)
-                            .map(u => <option key={u.id} value={u.id}>{person(u.id)}</option>)}
+                          {eligible.filter(u => u.id !== request.requestedBy && u.id !== currentUserId &&
+                            u.id !== request.data?.ownerId && !steps.some(step => step.approverId === u.id))
+                            .map(u => <option key={u.id} value={u.id}>{u.firstName} {u.lastName}</option>)}
                         </select>
                         <button
                           type="button"
                           onClick={doDelegate}
-                          disabled={acting}
+                          disabled={acting || !delegateTo}
                           className="rounded-lg border border-primary/40 bg-surface px-3 py-2 text-sm font-bold text-primary transition hover:bg-primary-container disabled:opacity-50"
                         >
                           <UserCog className="mr-1 inline h-4 w-4" /> Delegate

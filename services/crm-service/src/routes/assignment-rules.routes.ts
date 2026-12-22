@@ -4,7 +4,7 @@ import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-
 import { NexusProducer, TOPICS } from '@nexus/kafka';
 import { z } from 'zod';
 import type { CrmPrisma } from '../prisma.js';
-import { assignForRule, type AssignmentModule } from '../lib/assignment.js';
+import { resolveAssignment, assignForRule, type AssignmentModule } from '../lib/assignment.js';
 import { loadRecordForAccess, type SharingModule } from '../lib/sharing.js';
 
 const IdParam = z.object({ id: z.string().cuid() });
@@ -84,6 +84,11 @@ export async function registerAssignmentRulesRoutes(
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const { module } = request.query as { module?: string };
+          if((request.query as {preview?:string}).preview==='lead'){
+            const {country,industry}=z.object({country:z.string().max(100).optional(),industry:z.string().max(100).optional()}).parse(request.query);
+            const route=await resolveAssignment(prisma,jwt.tenantId,'lead',{country,industry},true);
+            return reply.header('Cache-Control','no-store').send({success:true,data:{owner:route?.userId??null}});
+          }
           const rows = await prisma.assignmentRule.findMany({
             where: { tenantId: jwt.tenantId, ...(module ? { module } : {}) },
             orderBy: [{ module: 'asc' }, { createdAt: 'asc' }],

@@ -40,6 +40,7 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
         priority: 'HIGH',
         channel: 'EMAIL',
         requesterEmail: 'customer@example.com',
+        assigneeId: 'rep',
         ...overrides,
       },
     });
@@ -48,11 +49,16 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
   }
 
   async function resolve(ticketId: string) {
+    const reply = await ctx.app.inject({
+      method: 'POST', url: `/api/v1/tickets/${ticketId}/comments`, headers: authHeader(ctx.app),
+      payload: { body: 'Your printer is now connected.', isInternal: false },
+    });
+    expect(reply.statusCode).toBe(201);
     const response = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/tickets/${ticketId}/transition`,
       headers: authHeader(ctx.app),
-      payload: { status: 'RESOLVED' },
+      payload: { status: 'RESOLVED', disposition: 'ANSWERED', resolution: 'Reconnected printer' },
     });
     expect(response.statusCode).toBe(200);
     return response.json().data;
@@ -206,15 +212,21 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
     expect(surveys).toHaveLength(1);
   });
 
-  it('does not create a survey for tickets that are merely closed from NEW', async () => {
-    // CLOSED straight from NEW also resolves the ticket, so a survey is right.
-    const ticket = await createTicket({ requesterEmail: undefined });
-    await ctx.app.inject({
-      method: 'POST',
-      url: `/api/v1/tickets/${ticket.id}/transition`,
-      headers: authHeader(ctx.app),
-      payload: { status: 'RESOLVED' },
+  it('blocks unanswered closure and audits exceptions without CSAT', async () => {
+    const ticket = await createTicket();
+    const finish = (disposition: string) => ctx.app.inject({
+      method: 'POST', url: `/api/v1/tickets/${ticket.id}/transition`, headers: authHeader(ctx.app),
+      payload: { status: 'CLOSED', disposition, resolution: 'Duplicate request' },
     });
+    expect((await finish('ANSWERED')).statusCode).toBe(422);
+    expect((await finish('DUPLICATE')).statusCode).toBe(200);
+    expect(ctx.producer.eventsOfType('ticket.csat.requested')).toHaveLength(0);
+    expect(await ctx.prisma.csatSurvey.count({ where: { ticketId: ticket.id } })).toBe(0);
+  });
+
+  it('keeps a survey pending for answered tickets without an address', async () => {
+    const ticket = await createTicket({ requesterEmail: undefined });
+    await resolve(ticket.id);
     const survey = await ctx.prisma.csatSurvey.findFirst({ where: { ticketId: ticket.id } });
     expect(survey).toBeTruthy();
     // No requester email: the survey exists but is not marked delivered, so the

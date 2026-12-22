@@ -1,3 +1,4 @@
+import { weeklySampler } from './lib/weekly-pipeline.js';
 import { createService, globalErrorHandler, registerHealthRoutes, requireEnv, optionalEnv, checkDatabase } from '@nexus/service-utils';
 import { PrismaClient } from '../../../node_modules/.prisma/crm-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
@@ -138,7 +139,9 @@ export async function buildServer(): Promise<{ app: FastifyInstance; prismaHealt
     app.log.warn({ err }, 'Stale-enrichment poller failed to start; continuing without scheduled enrichment');
   }
 
+  const stopWeeklySampler = weeklySampler(scopedPrisma, prisma);
   app.addHook('onClose', async () => {
+    stopWeeklySampler();
     try { await producer.disconnect(); } catch { /* ignore */ }
     try { await scoringConsumer?.disconnect(); } catch { /* ignore */ }
     try { await gdprConsumer?.disconnect(); } catch { /* ignore */ }

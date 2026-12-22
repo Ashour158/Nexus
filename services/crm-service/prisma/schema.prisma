@@ -1628,3 +1628,21 @@ model IdempotencyKey {
   @@unique([tenantId, key])
   @@index([tenantId, createdAt])
 }
+
+/// First actual observation for a deal in each UTC week. Never backdated.
+model DealWeeklySnapshot {
+  tenantId          String
+  dealId            String
+  weekStart         DateTime @db.Date
+  observedAt        DateTime @default(now())
+  stageId           String
+  stageName         String
+  amount            Decimal @db.Decimal(18, 2)
+  currency          String
+  expectedCloseDate DateTime?
+  probability       Int
+  status            DealStatus
+
+  @@id([tenantId, dealId, weekStart])
+  @@index([tenantId, weekStart])
+}

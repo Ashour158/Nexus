@@ -479,7 +479,23 @@ export async function registerDealsRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          await deals.getDealById(jwt.tenantId, id);
+          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization);
+          const current = await deals.getDealById(jwt.tenantId, id, access);
+          if ((request.query as { view?: string }).view === 'weekly') {
+            const rows = await prisma.dealWeeklySnapshot.findMany({
+              where: {tenantId: jwt.tenantId, dealId: id}, orderBy: { weekStart: 'desc' }, take: 53,
+              select: { weekStart:true, observedAt:true, stageName:true, amount:true, currency:true, expectedCloseDate:true },
+            });
+            // Only return values visible on the current scoped deal.
+            const data = rows.map(row => ({
+              observedAt: row.observedAt, weekStart: row.weekStart,
+              stageName: current.stageId ? row.stageName : null,
+              amount: current.amount != null ? row.amount : null,
+              currency: current.currency ? row.currency : null,
+              expectedCloseDate: current.expectedCloseDate ? row.expectedCloseDate : null,
+            }));
+            return reply.send({ success:true, data });
+          }
           const data = await getFieldHistory(prisma, jwt.tenantId, 'deal', id);
           return reply.send({ success: true, data });
         }

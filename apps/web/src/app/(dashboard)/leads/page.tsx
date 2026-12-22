@@ -362,17 +362,32 @@ export default function LeadsPage(): ReactElement {
     }
   }
 
+  async function rateSelected(rating: string) {
+    if (!canUpdate || !rating || !selectedIds.length) return;
+    if (!await confirm(`Replace the rating on ${selectedIds.length} selected leads with ${rating}? All other fields stay unchanged.`, 'Update rating')) return;
+    try {
+      const result = await api.patch<{ count: number; skipped: { id: string }[] }>('/leads/mass-update', { ids: selectedIds, data: { rating } });
+      setSelectedIds(result.skipped.map(row => row.id));
+      if (result.skipped.length) notify.error(`${result.count} updated. Review the remaining selection.`);
+      else notify.success(`Rated ${result.count} leads ${rating}`);
+      await qc.invalidateQueries({ queryKey: ['leads'] });
+    } catch (err) {
+      notify.error('Rating update failed', err instanceof Error ? err.message : undefined);
+    }
+  }
+
   async function runMassDelete() {
     if (selectedIds.length === 0) return;
-    if (!await confirm(`Delete ${selectedIds.length} leads?`, 'Delete Leads')) return;
+    if (!await confirm(`Archive ${selectedIds.length} leads? You can restore them in Recycle Bin.`, 'Archive leads')) return;
     try {
-      const result = await api.delete<{ count: number }>('/leads/mass-delete', { data: { ids: selectedIds } });
-      setSelectedIds([]);
+      const result = await api.delete<{ count: number; skipped: { id: string }[] }>('/leads/mass-delete', { data: { ids: selectedIds } });
+      setSelectedIds(result.skipped.map(row => row.id));
+      await qc.invalidateQueries({ queryKey: ['recycle-bin'] });
       if (result.count === selectedIds.length) notify.success('Leads archived');
       else notify.error((result.count ?? 0) + ' archives confirmed. Review the remaining leads.');
       await qc.invalidateQueries({ queryKey: ['leads'] });
     } catch (err) {
-      notify.error('Failed to delete leads', err instanceof Error ? err.message : undefined);
+      notify.error('Failed to archive leads', err instanceof Error ? err.message : undefined);
     }
   }
 
@@ -576,6 +591,7 @@ export default function LeadsPage(): ReactElement {
               users={users.data?.data ?? []}
               onMassOwnerChange={runMassOwnerChange}
               onMassDelete={runMassDelete}
+              onRate={rateSelected}
               visibleColumns={leadCols.visibleKeys}
               updateLead={(id, update) => updateLead.mutate({ id, data: update })}
               canConvert={canConvert}
@@ -631,6 +647,7 @@ function LeadTable({
   users,
   onMassOwnerChange,
   onMassDelete,
+  onRate,
   visibleColumns,
   updateLead,
   canConvert,
@@ -645,17 +662,25 @@ function LeadTable({
   users: Array<{ id: string; firstName: string; lastName: string }>;
   onMassOwnerChange: () => Promise<void>;
   onMassDelete: () => Promise<void>;
+  onRate: (rating: string) => Promise<void>;
   visibleColumns: string[];
   updateLead: (id: string, update: UpdateLeadInput) => void;
   canConvert: boolean;
   setConvertTarget: (lead: Lead) => void;
 }) {
+  const canRate = useAuthStore(s => s.hasPermission('leads:update'));
+  const canArchive = useAuthStore(s => s.hasPermission('leads:delete'));
   return (
     <div className="space-y-3">
       {selectedIds.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-primary/20 bg-primary-container p-3 text-sm shadow-card">
           <span className="font-bold text-primary">{selectedIds.length} selected</span>
           <EnrollInCadence objectType="LEAD" ids={selectedIds} onDone={() => setSelectedIds([])} />
+          {canRate && <>
+          <select aria-label="Update lead rating" value="" onChange={event => void onRate(event.target.value)} className="h-9 rounded-lg bg-surface px-3 text-xs">
+            <option value="">Change rating…</option>
+            {['HOT','WARM','COLD'].map(rating => <option key={rating}>{rating}</option>)}
+          </select>
           <select
             className="h-9 rounded-lg border border-primary/20 bg-surface px-3 text-xs text-on-surface outline-none"
             value={massOwnerId}
@@ -670,10 +695,10 @@ function LeadTable({
           </select>
           <button type="button" className="rounded-lg bg-surface px-3 py-2 text-xs font-bold text-on-surface" onClick={() => void onMassOwnerChange()}>
             Change Owner
-          </button>
-          <button type="button" className="rounded-lg bg-surface px-3 py-2 text-xs font-bold text-error" onClick={() => void onMassDelete()}>
-            Delete
-          </button>
+          </button></>}
+          {canArchive && <button type="button" className="rounded-lg bg-surface px-3 py-2 text-xs font-bold text-error" onClick={() => void onMassDelete()}>
+            Archive
+          </button>}
           <button type="button" className="rounded-lg bg-surface px-3 py-2 text-xs font-bold text-on-surface-variant" onClick={() => setSelectedIds([])}>
             Clear
           </button>

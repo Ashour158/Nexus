@@ -411,7 +411,7 @@ export default function AccountsPage(): ReactElement {
                   ) : null}
                   {accountCols.visibleKeys.includes('tier') ? (
                     <td className="px-4 py-2">
-                      <EditableSelectCell
+                      {a.accountKind === 'INDIVIDUAL' ? 'Individual' : <EditableSelectCell
                         value={a.tier}
                         options={[
                           { label: 'SMB', value: 'SMB' },
@@ -423,7 +423,7 @@ export default function AccountsPage(): ReactElement {
                         disabled={!canUpdate}
                       >
                         <CRMStatusBadge tone={tierTone(a.tier)}>{a.tier || '—'}</CRMStatusBadge>
-                      </EditableSelectCell>
+                      </EditableSelectCell>}
                     </td>
                   ) : null}
                   {accountCols.visibleKeys.includes('owner') ? (

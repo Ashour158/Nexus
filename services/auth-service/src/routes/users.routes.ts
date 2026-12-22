@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { resolveUserPermissions } from '../lib/permissions.js';
+import { checkPermission, PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
 import {
   AssignRolesSchema,
   IdParamSchema,
@@ -30,15 +31,28 @@ export async function registerUsersRoutes(
       // Authenticated, tenant-only display names for owner pickers. This is not
       // permission to administer users or reassign a record.
       r.get('/me/directory', async (request, reply) => {
-        const { tenantId, sub } = request.user as JwtPayload;
+        const { tenantId, sub, permissions } = request.user as JwtPayload;
         if (!tenantId || !sub) return reply.code(401).send({ success: false });
-        const { page, limit, search, userId } = UserListQuerySchema.extend({ userId: z.string().cuid().optional() }).parse(request.query);
+        const { page, limit, search, userId, forApproval } = UserListQuerySchema.extend({ forApproval: z.literal('true').optional(), userId: z.string().cuid().optional() }).parse(request.query);
         const where = {
           tenantId, isActive: true, ...(userId ? { id: userId } : {}),
           ...(search ? { OR: ['firstName', 'lastName'].map(field => ({
             [field]: { contains: search, mode: 'insensitive' as const },
           })) } : {}),
         };
+        if (forApproval) {
+          if (!checkPermission(permissions ?? [], PERMISSIONS.APPROVALS.DELEGATE)) return reply.code(403).send({ success: false });
+          const candidates = await prisma.user.findMany({
+            where, orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }, { id: 'asc' }],
+            select: { id: true, firstName: true, lastName: true, isActive: true,
+              userRoles: { select: { role: { select: { tenantId: true, name: true, permissions: true } } } } },
+          });
+          const eligible = candidates.filter(user => checkPermission(resolveUserPermissions(
+            user.userRoles.map(link => link.role).filter(role => role.tenantId === tenantId)
+          ).permissions, PERMISSIONS.APPROVALS.DECIDE)).map(({id, firstName, lastName, isActive}) => ({ id, firstName, lastName, isActive }));
+          const total = eligible.length;
+          return reply.send({ success: true, data: { data: eligible.slice((page-1)*limit, page*limit), total, page, limit, totalPages: Math.ceil(total / limit) } });
+        }
         const [rows, total] = await Promise.all([
           prisma.user.findMany({
             where, select: { id: true, firstName: true, lastName: true, isActive: true },

@@ -53,6 +53,7 @@ export const userKeys = {
 };
 
 export interface UserListFilters {
+  forApproval?: boolean;
   search?: string;
   limit?: number;
   page?: number;
@@ -62,8 +63,10 @@ export interface UserListFilters {
 
 export function useUsers(filters: UserListFilters = {}) {
   const tenant = useAuthStore(s => s.tenantId);
-  const directory = useAuthStore(s => Boolean(s.userId) && !s.hasPermission('users:read'));
+  const restricted = useAuthStore(s => Boolean(s.userId) && !s.hasPermission('users:read'));
+  const directory = restricted || Boolean(filters.forApproval);
   const normalized = {
+    ...(filters.forApproval && { forApproval: 'true' }),
     search: filters.search?.trim() || undefined,
     page: filters.page ?? 1,
     // auth-service caps list `limit` at 100 (>100 → 422/400). Several callers

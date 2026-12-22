@@ -239,6 +239,7 @@ export default function InvoiceDetailPage() {
       <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
         <Metric label="Gross subtotal (before discount)" value={formatCurrency(Number(inv.subtotal), inv.currency)} />
         <Metric label="Line discounts" value={formatCurrency(Number(inv.discountAmount ?? 0), inv.currency)} />
+        <Metric label="Net before tax" value={formatCurrency(new Decimal(inv.subtotal).minus(inv.discountAmount ?? 0).toString(), inv.currency)} />
         <Metric label="Tax on net" value={formatCurrency(Number(inv.taxAmount ?? 0), inv.currency)} />
         <Metric label="Total" value={formatCurrency(Number(inv.total), inv.currency)} />
         <Metric label="Withholding tax" value={formatCurrency(inv.withholdingAmount ?? 0, inv.currency)} />
@@ -386,6 +387,8 @@ export default function InvoiceDetailPage() {
       {hasPermission('invoices:update') && <InvoiceRegionalActionsPanel
         key={inv.id + '-' + balance}
         invoiceId={inv.id}
+        enabledProviders={inv.enabledProviders}
+        submitted={Boolean(inv.clearedAt || inv.submissionState)}
         invoiceNumber={inv.invoiceNumber}
         currency={inv.currency}
         status={inv.status}

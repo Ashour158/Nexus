@@ -29,7 +29,7 @@ export function AnalyticsForecastSection() {
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-lg font-semibold text-on-surface">
-            Weighted pipeline (analytics service)
+            Workspace pipeline across all months
           </h2>
           <p className="mt-1 text-sm text-on-surface-variant">
             {data?.baseCurrency ? 'Rates as of ' + data.fxAsOf?.slice(0,10) + ' · ' + data.baseCurrency : 'Rates unavailable'}
@@ -37,7 +37,7 @@ export function AnalyticsForecastSection() {
           </p>
         </div>
         <span className="rounded-full bg-primary-container px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-primary">
-          analytics-service
+          All teams
         </span>
       </div>
 

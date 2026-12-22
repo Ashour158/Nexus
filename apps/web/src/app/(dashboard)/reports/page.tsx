@@ -94,10 +94,11 @@ export default function ReportsPage() {
         <input type="search" aria-label="Search deals" placeholder="Search deals…" value={search} onChange={e=>{setSearch(e.target.value);setPage(1)}} className="max-w-full rounded-md border border-outline-variant bg-surface px-3 py-2"/>
         {canExport && <button className="inline-flex items-center gap-2 rounded-md border border-outline-variant px-3 py-2 disabled:opacity-50" disabled={dirty||!rows.length||query.isFetching} onClick={download}><Download size={16}/> Export</button>}
       </>}/>
+    <p className="my-2 text-sm">Opportunity amounts reflect deal values. Use approved orders for net bookings and invoices for tax, billed amounts and collections.</p>
     {dirty && <p className="my-2 text-sm" role="status">Filters changed. Generate the report to update the results.</p>}
     {query.isPending ? <p role="status">Loading sales performance…</p> : query.error ?
       <div role="alert" className="p-4">{query.error.message} <button className="text-primary underline" onClick={()=>void query.refetch()}>Retry</button></div>
-    : !rows.length ? <CRMEmptyState icon={BarChart3} title="No sales performance records" description="Try a wider date range or clear the filters."/> :
+    : !rows.length ? <CRMEmptyState icon={BarChart3} title="No sales performance records" description="Check filters, team assignments and your record visibility."/> :
     <>
       <div className="my-4 grid gap-3 xl:grid-cols-2">
         {summary.map(s=><CRMCard key={s.currency} title={s.currency+' · '+s.count+(s.count===1?' deal':' deals')}>
@@ -106,7 +107,7 @@ export default function ReportsPage() {
             {' '}· {s.count}/{rows.length} rows in {s.currency} · Native amounts, 0 FX exclusions
           </p>
           <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
-            <div>Won revenue<strong className="block text-lg tabular-nums">{formatCurrency(s.won,s.currency)}</strong></div>
+            <div>Won deal value<strong className="block text-lg tabular-nums">{formatCurrency(s.won,s.currency)}</strong></div>
             <div>Open pipeline<strong className="block text-lg tabular-nums">{formatCurrency(s.open,s.currency)}</strong></div>
           </div>
           <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-surface-container-high" aria-hidden="true">

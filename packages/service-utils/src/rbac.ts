@@ -230,7 +230,6 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'notes:read',
     'notes:create',
     'reports:read:own',
-    'commission:read',
     'commission:dispute',
     'blueprints:read',
     'blueprints:transition',

@@ -70,7 +70,6 @@ export async function registerProfileRoutes(app: FastifyInstance, prisma: AuthPr
       locale: z.string().max(10).optional(),
       timezone: z.string().max(50).optional(),
       avatarUrl: z.string().url().max(2048).optional(),
-      isActive: z.boolean().optional(),
       notificationPrefs: z.record(z.string(), z.unknown()).optional(),
       dashboardLayout: z.record(z.string(), z.unknown()).optional(),
     }).strict();
@@ -107,7 +106,7 @@ export async function registerProfileRoutes(app: FastifyInstance, prisma: AuthPr
       if (!isAdmin(jwt)) return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Forbidden', requestId: req.id } });
       const { id } = req.params as { id: string };
       const body = AdminProfileUpdateSchema.parse(req.body);
-      const userFields = ['firstName', 'lastName', 'phone', 'locale', 'timezone', 'avatarUrl', 'isActive'];
+      const userFields = ['firstName', 'lastName', 'phone', 'locale', 'timezone', 'avatarUrl'];
       const userUpdates: Record<string, unknown> = {};
       const profileUpdates: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(body)) {

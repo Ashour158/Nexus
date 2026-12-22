@@ -1,12 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Controller,
-  useForm,
-  type Resolver,
-  type SubmitHandler,
-} from 'react-hook-form';
+import { Controller, useForm, type Resolver, type SubmitHandler } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import type { Deal } from '@nexus/shared-types';
 import {
@@ -22,19 +17,16 @@ import { usePipelines, useStages } from '@/hooks/use-pipelines';
 import { useUsers } from '@/hooks/use-users';
 import { useAuthStore } from '@/stores/auth.store';
 import { Button } from '@/components/ui/button';
-import {
-  Combobox,
-  type ComboboxOption,
-} from '@/components/ui/combobox';
+import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
-import {
-  MultiSelect,
-  type MultiSelectOption,
-} from '@/components/ui/multi-select';
+import { MultiSelect, type MultiSelectOption } from '@/components/ui/multi-select';
 import { Select } from '@/components/ui/select';
 import { TagInput } from '@/components/ui/tag-input';
-import { Textarea } from '@/components/ui/textarea';
+import { currencies } from '@/lib/profile-options';
+import { currencyDigits } from '@/lib/currency';
+import { RecordFields } from '@/components/crm/record-fields';
+import { useDealTerms } from '@/hooks/use-terms';
 import { QuickCreateContact } from '@/components/deals/QuickCreateContact';
 import { UserPlus } from 'lucide-react';
 import { notify } from '@/lib/toast';
@@ -62,27 +54,11 @@ export interface DealFormProps {
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
-const SUPPORTED_CURRENCIES = [
-  'USD',
-  'EUR',
-  'GBP',
-  'CAD',
-  'AUD',
-  'JPY',
-  'CNY',
-  'INR',
-  'BRL',
-  'MXN',
-  'SGD',
-  'AED',
-  'SAR',
-] as const;
+const SUPPORTED_CURRENCIES = currencies.map((c) => c.value);
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
-function pickResolver(
-  mode: 'create' | 'edit'
-): Resolver<DealFormValues> {
+function pickResolver(mode: 'create' | 'edit'): Resolver<DealFormValues> {
   const schema = mode === 'create' ? CreateDealSchema : UpdateDealSchema;
   return zodResolver(schema) as unknown as Resolver<DealFormValues>;
 }
@@ -101,13 +77,7 @@ function inputValueToIsoDate(value: string): string | undefined {
   return parsed.toISOString();
 }
 
-function stringifyCustomFields(value: Record<string, unknown>): string {
-  return Object.keys(value).length === 0 ? '' : JSON.stringify(value, null, 2);
-}
-
-function buildDefaultValues(
-  seed: Partial<DealFormValues> | undefined
-): DealFormValues {
+function buildDefaultValues(seed: Partial<DealFormValues> | undefined): DealFormValues {
   return {
     name: seed?.name ?? '',
     accountId: seed?.accountId ?? '',
@@ -148,12 +118,11 @@ export function DealForm({
   const createMutation = useCreateDeal();
   const updateMutation = useUpdateDeal();
   const mutationPending =
-    (mode === 'create' && createMutation.isPending) ||
-    (mode === 'edit' && updateMutation.isPending);
+    (mode === 'create' && createMutation.isPending) || (mode === 'edit' && updateMutation.isPending);
 
   // ── Permission gate ──────────────────────────────────────────────────────
-  const requiredPermission =
-    mode === 'create' ? 'deals:create' : 'deals:update';
+  const requiredPermission = mode === 'create' ? 'deals:create' : 'deals:update';
+  const currentUser = useAuthStore((s) => s.userId);
   const canSubmit = useAuthStore((s) => s.hasPermission(requiredPermission));
 
   // ── Reference-data queries ──────────────────────────────────────────────
@@ -177,12 +146,12 @@ export function DealForm({
     watch,
     setValue,
     setError,
-    clearErrors,
+    setFocus,
     reset,
     formState: { errors, isSubmitting },
   } = useForm<DealFormValues>({
     resolver,
-    defaultValues: buildDefaultValues(initialValues),
+    defaultValues: buildDefaultValues({ ownerId: currentUser ?? undefined, ...initialValues }),
     mode: 'onBlur',
   });
 
@@ -199,33 +168,11 @@ export function DealForm({
   // ── Reset stageId when pipelineId changes ───────────────────────────────
   const previousPipelineIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (
-      previousPipelineIdRef.current !== pipelineId &&
-      previousPipelineIdRef.current !== undefined
-    ) {
+    if (previousPipelineIdRef.current !== pipelineId && previousPipelineIdRef.current !== undefined) {
       setValue('stageId', '', { shouldValidate: false, shouldDirty: true });
     }
     previousPipelineIdRef.current = pipelineId;
   }, [pipelineId, setValue]);
-
-  // ── Custom-fields JSON draft state ──────────────────────────────────────
-  const initialCustomJson = stringifyCustomFields(
-    (initialValues?.customFields ?? {}) as Record<string, unknown>
-  );
-  const [customFieldsDraft, setCustomFieldsDraft] =
-    useState<string>(initialCustomJson);
-  const [customFieldsError, setCustomFieldsError] = useState<string | null>(
-    null
-  );
-
-  useEffect(() => {
-    setCustomFieldsDraft(
-      stringifyCustomFields(
-        (initialValues?.customFields ?? {}) as Record<string, unknown>
-      )
-    );
-    setCustomFieldsError(null);
-  }, [initialValues]);
 
   // ── Derived option lists ────────────────────────────────────────────────
   const accountOptions: ComboboxOption[] = useMemo(
@@ -235,7 +182,7 @@ export function DealForm({
         label: a.name,
         sublabel: a.industry ?? a.website ?? undefined,
       })),
-    [accountsQuery.data]
+    [accountsQuery.data],
   );
 
   const contactOptions: MultiSelectOption[] = useMemo(
@@ -245,7 +192,7 @@ export function DealForm({
         label: `${c.firstName} ${c.lastName}`.trim() || c.email || c.id,
         sublabel: c.email ?? c.jobTitle ?? undefined,
       })),
-    [contactsQuery.data]
+    [contactsQuery.data],
   );
 
   const userOptions = useMemo(
@@ -255,12 +202,33 @@ export function DealForm({
         label: `${u.firstName} ${u.lastName}`.trim() || u.email,
         email: u.email,
       })),
-    [usersQuery.data]
+    [usersQuery.data],
   );
 
   const stages = stagesQuery.data ?? [];
   const selectedStageId = watch('stageId');
-  const pipelines = pipelinesQuery.data ?? [];
+  const pipelines = (pipelinesQuery.data ?? []).filter((p) => p.isActive !== false || p.id === pipelineId);
+  const sole = pipelines.length === 1 ? pipelines[0] : undefined;
+  const { singular } = useDealTerms();
+  const accountId = watch('accountId');
+  const currency = watch('currency');
+  const pipelineCurrency = pipelines.find((p) => p.id === pipelineId)?.currency;
+  const accountCurrency = accountsQuery.data?.data?.find((a) => a.id === accountId)?.currency;
+  const [chosen, setChosen] = useState<{ id: string; currency?: string | null }>();
+  const customerCurrency = accountCurrency ?? (chosen?.id === accountId ? chosen.currency : null);
+  const mismatch = Boolean(
+    (customerCurrency && customerCurrency !== currency) ||
+      (pipelineCurrency && pipelineCurrency !== currency),
+  );
+  const fields = stagesQuery.data?.find((stage) => stage.id === selectedStageId)?.requiredFields;
+  const needsDate = Array.isArray(fields) && fields.includes('expectedCloseDate');
+  useEffect(() => {
+    if (mode === 'create' && !pipelineId && sole) {
+      setValue('pipelineId', sole.id);
+      if (sole.currency && !initialValues?.currency && !accountId && !watch('amount'))
+        setValue('currency', sole.currency);
+    }
+  }, [mode, pipelineId, sole, initialValues?.currency, accountId, setValue, watch]);
 
   // ── Reference-data error surfacing ──────────────────────────────────────
   const referenceErrors: string[] = [];
@@ -272,7 +240,11 @@ export function DealForm({
 
   // ── Submit ──────────────────────────────────────────────────────────────
   const onSubmit: SubmitHandler<DealFormValues> = async (values) => {
-    if (customFieldsError) return;
+    if (needsDate && !values.expectedCloseDate) {
+      setError('expectedCloseDate', { message: 'Choose an expected close date for this stage.' });
+      setFocus('expectedCloseDate');
+      return;
+    }
 
     try {
       if (mode === 'create') {
@@ -304,48 +276,21 @@ export function DealForm({
     }
   };
 
-  // ── Custom fields blur handler ──────────────────────────────────────────
-  const applyCustomFields = (raw: string): void => {
-    if (raw.trim() === '') {
-      setCustomFieldsError(null);
-      setValue('customFields', {}, { shouldDirty: true });
-      return;
-    }
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (
-        typeof parsed !== 'object' ||
-        parsed === null ||
-        Array.isArray(parsed)
-      ) {
-        setCustomFieldsError('Custom fields must be a JSON object.');
-        return;
-      }
-      setCustomFieldsError(null);
-      setValue('customFields', parsed as Record<string, unknown>, {
-        shouldDirty: true,
-      });
-    } catch {
-      setCustomFieldsError('Invalid JSON.');
-    }
-  };
-
-  // ── Render ──────────────────────────────────────────────────────────────
   const resolvedTitle = title ?? (mode === 'create' ? 'New Deal' : 'Edit Deal');
-  const submitLabel = mode === 'create' ? 'Create Deal' : 'Save Changes';
+  const submitLabel =
+    mode === 'create' ? (singular === 'deal' ? 'Create Deal' : 'Create ' + singular) : 'Save Changes';
 
   return (
     <form
       onSubmit={handleSubmit(onSubmit)}
-      noValidate
       data-testid="deal-form"
       className="surface-card flex flex-col gap-4 p-4 sm:p-5"
     >
-      {resolvedTitle && <header className="mb-1">
-        <h2 className="text-lg font-semibold text-foreground">
-          {resolvedTitle}
-        </h2>
-      </header>}
+      {resolvedTitle && (
+        <header className="mb-1">
+          <h2 className="text-lg font-semibold text-foreground">{resolvedTitle}</h2>
+        </header>
+      )}
 
       {/* Root-level server error */}
       {errors.root && (
@@ -364,8 +309,7 @@ export function DealForm({
           data-testid="deal-form-reference-error"
           className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-sm text-warning dark:text-warning"
         >
-          Failed to load: {referenceErrors.join(', ')}. Some fields may be
-          empty — please retry or refresh.
+          Failed to load: {referenceErrors.join(', ')}. Some fields may be empty — please retry or refresh.
         </div>
       )}
 
@@ -376,19 +320,14 @@ export function DealForm({
           data-testid="deal-form-permission-denied"
           className="rounded-md border border-border bg-muted/30 px-3 py-2 text-sm text-muted-foreground"
         >
-          You don&apos;t have permission to {mode === 'create' ? 'create' : 'edit'}{' '}
-          deals. Contact an administrator if you believe this is a mistake.
+          You don&apos;t have permission to {mode === 'create' ? 'create' : 'edit'} deals. Contact an
+          administrator if you believe this is a mistake.
         </div>
       )}
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {/* Name */}
-        <FormField
-          label="Deal name"
-          required
-          error={errors.name?.message}
-          className="md:col-span-2"
-        >
+        <FormField label="Deal name" required error={errors.name?.message} className="md:col-span-2">
           {({ id, describedBy }) => (
             <Input
               id={id}
@@ -401,11 +340,7 @@ export function DealForm({
         </FormField>
 
         {/* Account combobox */}
-        <FormField
-          label="Account"
-          required
-          error={errors.accountId?.message}
-        >
+        <FormField label="Account" required error={errors.accountId?.message}>
           {({ id, describedBy }) => (
             <Controller
               control={control}
@@ -415,7 +350,13 @@ export function DealForm({
                   id={id}
                   describedBy={describedBy}
                   value={field.value || null}
-                  onChange={(v) => field.onChange(v ?? '')}
+                  onChange={(v) => {
+                    const selected = accountsQuery.data?.data?.find((a) => a.id === v);
+                    setChosen(selected ? { id: selected.id, currency: selected.currency } : undefined);
+                    if (mode === 'create' && selected?.currency && !watch('amount'))
+                      setValue('currency', selected.currency);
+                    field.onChange(v ?? '');
+                  }}
                   options={accountOptions}
                   onSearchChange={setAccountSearch}
                   placeholder="Search accounts…"
@@ -455,11 +396,7 @@ export function DealForm({
         </FormField>
 
         {/* Pipeline */}
-        <FormField
-          label="Pipeline"
-          required
-          error={errors.pipelineId?.message}
-        >
+        <FormField label="Pipeline" required error={errors.pipelineId?.message}>
           {({ id, describedBy }) => (
             <Select
               id={id}
@@ -517,7 +454,7 @@ export function DealForm({
                 id={id}
                 type="number"
                 min={0}
-                step="0.01"
+                step={10 ** -currencyDigits(currency)}
                 inputMode="decimal"
                 aria-describedby={describedBy}
                 invalid={Boolean(errors.amount)}
@@ -529,11 +466,7 @@ export function DealForm({
         </FormField>
 
         {/* Currency */}
-        <FormField
-          label="Currency"
-          required
-          error={errors.currency?.message}
-        >
+        <FormField label="Currency" required error={errors.currency?.message}>
           {({ id, describedBy }) => (
             <Select
               id={id}
@@ -550,26 +483,30 @@ export function DealForm({
           )}
         </FormField>
 
+        {mismatch && (
+          <label
+            key={[accountId, pipelineId, customerCurrency, currency].join('/')}
+            className="col-span-full rounded-md bg-warning-container p-3"
+          >
+            <input type="checkbox" required /> Use {currency} for this transaction (account{' '}
+            {customerCurrency || 'unspecified'}, pipeline {pipelineCurrency || 'unspecified'}). The amount
+            entered will not be converted.
+          </label>
+        )}
         {/* Probability */}
-        <FormField
-          label="Probability (%)"
-          hint="Set by the selected stage."
-        >
+        <FormField label="Probability (%)" hint="Set by the selected stage.">
           {({ id, describedBy }) => (
             <Input
               id={id}
               readOnly
-              value={stages.find(stage => stage.id === selectedStageId)?.probability ?? ''}
+              value={stages.find((stage) => stage.id === selectedStageId)?.probability ?? ''}
               aria-describedby={describedBy}
             />
           )}
         </FormField>
 
         {/* Expected close date */}
-        <FormField
-          label="Expected close date"
-          error={errors.expectedCloseDate?.message}
-        >
+        <FormField label="Expected close date" required={needsDate} error={errors.expectedCloseDate?.message}>
           {({ id, describedBy }) => (
             <Controller
               control={control}
@@ -578,12 +515,12 @@ export function DealForm({
                 <Input
                   id={id}
                   type="date"
+                  required={needsDate}
+                  ref={field.ref}
                   aria-describedby={describedBy}
                   invalid={Boolean(errors.expectedCloseDate)}
                   value={isoDateToInputValue(field.value ?? null)}
-                  onChange={(e) =>
-                    field.onChange(inputValueToIsoDate(e.target.value))
-                  }
+                  onChange={(e) => field.onChange(inputValueToIsoDate(e.target.value))}
                   onBlur={field.onBlur}
                 />
               )}
@@ -600,19 +537,14 @@ export function DealForm({
               invalid={Boolean(errors.source)}
               placeholder="Inbound, Referral, …"
               {...register('source', {
-                setValueAs: (v: unknown) =>
-                  typeof v === 'string' && v.trim() === '' ? undefined : v,
+                setValueAs: (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
               })}
             />
           )}
         </FormField>
 
         {/* Contacts — multi-select */}
-        <FormField
-          label="Contacts"
-          error={errors.contactIds?.message}
-          className="md:col-span-2"
-        >
+        <FormField label="Contacts" error={errors.contactIds?.message} className="md:col-span-2">
           {({ id, describedBy }) => (
             <Controller
               control={control}
@@ -679,34 +611,11 @@ export function DealForm({
           )}
         </FormField>
 
-        {/* Custom fields JSON */}
-        <FormField
-          label="Custom fields (JSON)"
-          error={
-            customFieldsError ??
-            (typeof errors.customFields?.message === 'string'
-              ? errors.customFields.message
-              : undefined)
-          }
-          className="md:col-span-2"
-          hint='Object, e.g. {"industry":"SaaS","renewalYear":2027}'
-        >
-          {({ id, describedBy }) => (
-            <Textarea
-              id={id}
-              aria-describedby={describedBy}
-              invalid={Boolean(customFieldsError) || Boolean(errors.customFields)}
-              value={customFieldsDraft}
-              onChange={(e) => {
-                setCustomFieldsDraft(e.target.value);
-                if (customFieldsError) clearErrors('customFields');
-              }}
-              onBlur={(e) => applyCustomFields(e.target.value)}
-              rows={4}
-              placeholder="{}"
-            />
-          )}
-        </FormField>
+        <RecordFields
+          entity="deal"
+          value={watch('customFields') ?? {}}
+          onChange={(v) => setValue('customFields', v, { shouldDirty: true })}
+        />
       </div>
 
       <footer className="mt-2 flex items-center justify-end gap-2 border-t border-border pt-4">
@@ -724,12 +633,8 @@ export function DealForm({
           type="submit"
           variant="primary"
           isLoading={mutationPending || isSubmitting}
-          disabled={Boolean(customFieldsError) || !canSubmit}
-          title={
-            !canSubmit
-              ? `Requires permission: ${requiredPermission}`
-              : undefined
-          }
+          disabled={!canSubmit}
+          title={!canSubmit ? `Requires permission: ${requiredPermission}` : undefined}
         >
           {submitLabel}
         </Button>

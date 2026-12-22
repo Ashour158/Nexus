@@ -1,3 +1,4 @@
+import { weeklySampler } from './lib/weekly-pipeline.js';
 import { createService, globalErrorHandler, registerHealthRoutes, requireEnv, optionalEnv, checkDatabase } from '@nexus/service-utils';
 import { PrismaClient } from '../../../node_modules/.prisma/crm-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
@@ -69,7 +70,7 @@ export async function buildServer(): Promise<{ app: FastifyInstance; prismaHealt
     app.log.warn({ err }, 'GDPR consumer failed to start; continuing without GDPR stream');
     return null;
   });
-  const financeTimelineConsumer = await startFinanceTimelineConsumer(consumerPrisma).catch((err) => {
+  const financeTimelineConsumer = await startFinanceTimelineConsumer(consumerPrisma, producer).catch((err) => {
     app.log.warn({ err }, 'Finance timeline consumer failed to start; continuing without finance timeline projection');
     return null;
   });
@@ -138,7 +139,9 @@ export async function buildServer(): Promise<{ app: FastifyInstance; prismaHealt
     app.log.warn({ err }, 'Stale-enrichment poller failed to start; continuing without scheduled enrichment');
   }
 
+  const stopWeeklySampler = weeklySampler(scopedPrisma, prisma);
   app.addHook('onClose', async () => {
+    stopWeeklySampler();
     try { await producer.disconnect(); } catch { /* ignore */ }
     try { await scoringConsumer?.disconnect(); } catch { /* ignore */ }
     try { await gdprConsumer?.disconnect(); } catch { /* ignore */ }

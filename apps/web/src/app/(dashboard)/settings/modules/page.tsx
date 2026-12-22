@@ -13,6 +13,7 @@ import { useConfirm } from '@/hooks/use-confirm';
 import { notify } from '@/lib/toast';
 import {
   useCustomModules,
+  useModuleCapacity,
   useCreateModule,
   useDeleteModule,
 } from '@/hooks/use-custom-modules';
@@ -27,6 +28,8 @@ function slugify(value: string) {
 
 export default function ModuleBuilderPage() {
   const { data: modules, isLoading } = useCustomModules();
+  const capacity = useModuleCapacity();
+  const available = capacity.data?.allowed === true;
   const createModule = useCreateModule();
   const deleteModule = useDeleteModule();
   const { confirm, ConfirmDialog } = useConfirm();
@@ -52,8 +55,9 @@ export default function ModuleBuilderPage() {
       notify.success('Module created');
       setOpen(false);
       resetForm();
-    } catch (err) {
-      notify.error('Could not create module', err instanceof Error ? err.message : undefined);
+    } catch {
+      // Refresh after a concurrent reservation. The API client already reports the cause.
+      void capacity.refetch();
     }
   };
 
@@ -83,12 +87,17 @@ export default function ModuleBuilderPage() {
             Design low-code modules: define fields, layouts, and record data models.
           </p>
         </div>
-        <Button onClick={() => setOpen(true)}>
+        <Button disabled={!available} onClick={() => setOpen(true)}>
           <Plus className="h-4 w-4" />
           New module
         </Button>
       </div>
 
+      {!available && <p role="status" className="mb-4 text-sm text-on-surface-variant">
+        {capacity.isError ? 'Unable to check your plan.' : !capacity.data ? 'Checking plan…' :
+          `Active modules: ${capacity.data.used} of ${capacity.data.limit}. Free capacity or ask your billing admin to change the plan.`}
+        <button className="ml-2 underline" onClick={() => void capacity.refetch()}>Check again</button>
+      </p>}
       {isLoading ? (
         <TableSkeleton rows={4} cols={3} />
       ) : !modules || modules.length === 0 ? (
@@ -96,7 +105,7 @@ export default function ModuleBuilderPage() {
           icon="Puzzle"
           title="No custom modules yet"
           description="Create your first module to start building a custom data model."
-          cta={{ label: 'New module', onClick: () => setOpen(true) }}
+          cta={available ? { label: 'New module', onClick: () => setOpen(true) } : undefined}
         />
       ) : (
         <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface">
@@ -175,7 +184,7 @@ export default function ModuleBuilderPage() {
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="secondary" onClick={() => setOpen(false)}>Cancel</Button>
-            <Button onClick={handleCreate} isLoading={createModule.isPending}>Create module</Button>
+            <Button disabled={!available} onClick={handleCreate} isLoading={createModule.isPending}>Create module</Button>
           </div>
         </div>
       </Modal>

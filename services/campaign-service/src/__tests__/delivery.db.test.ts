@@ -1,3 +1,4 @@
+import { createAttributionService } from '../services/attribution.service.js';
 import { createMembersService } from '../services/members.service.js';
 import { it, expect, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
@@ -62,6 +63,11 @@ it.skipIf(!url)('queues one intent through a broker outage and credits only the 
     await win();
     expect(await db.campaignAttribution.findMany({ where: { tenantId } })).toMatchObject([{ dealId: 'win', currency: 'EGP' }]);
     expect(await db.campaignEvent.count({ where: { tenantId, type: 'converted' } })).toBe(1);
+    const attribution = createAttributionService(db);
+    expect(await attribution.summary(tenantId, second.id)).toMatchObject({ deals: 1, revenue: 100.05, currency: 'EGP' });
+    // Old manual edits could overwrite an automatic allocation without changing its source.
+    await db.campaignAttribution.updateMany({ where: { tenantId, dealId: 'win' }, data: { amount: 9999, currency: 'USD' } });
+    expect(await attribution.summary(tenantId, second.id)).toMatchObject({ deals: 1, revenue: 100.05, currency: 'EGP' });
     expect((await metrics.metrics(tenantId, second.id))?.rates).toMatchObject({ openRate: 0, clickRate: 1, conversionRate: 1 });
     expect((await metrics.metrics(tenantId, first.id))?.attribution).toMatchObject({ sourced: 0, influenced: 1 });
     expect((await metrics.metrics(tenantId, second.id))?.attribution).toMatchObject({ sourced: 1, revenue: { EGP: '100.05' } });

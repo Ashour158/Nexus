@@ -80,7 +80,7 @@ export function AnalyticsReadModelSection() {
 
       {!isLoading && !isError && revenue.data ? (
         <p className="text-xs text-on-surface-variant">
-          Won revenue {revenue.data.baseCurrency ? formatCurrency(revenue.data.totalRevenue, revenue.data.baseCurrency) : 'unavailable'} across{' '}
+          Won deal value {revenue.data.baseCurrency ? formatCurrency(revenue.data.totalRevenue, revenue.data.baseCurrency) : 'unavailable'} across{' '}
           {revenue.data.wonDeals} won / {revenue.data.lostDeals} lost deals in {currentYear}.
           {revenue.data.excludedCount ? ' Pending FX ' + revenue.data.excludedCount + ' · ' + revenue.data.missingCurrencies?.join(', ') : ''}
         </p>

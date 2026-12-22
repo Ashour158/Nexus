@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { emailKey, suppressedLeads } from '../lib/outreach-identity.js';
 import { outreachPreferences } from '../lib/contact-preferences.js';
 import type { CrmPrisma } from '../prisma.js';
 
@@ -61,6 +62,9 @@ export async function registerConsentRoutes(app: FastifyInstance, prisma: CrmPri
         });
       }
 
+      if ((await suppressedLeads(prisma, jwt.tenantId, [emailKey(contact.email)])).size) {
+        return reply.code(409).send({ success: false, error: 'Review the matching suppression before recording permission.' });
+      }
       const consent = await prisma.consentRecord.upsert({
         where: {
           tenantId_contactId_channel: {
@@ -151,12 +155,13 @@ export async function registerConsentRoutes(app: FastifyInstance, prisma: CrmPri
       }
       const contact = await prisma.contact.findFirst({
         where: { id: contactId, tenantId: jwt.tenantId, deletedAt: null, isActive: true },
-        select: { doNotEmail: true, doNotCall: true, consents: { where: { tenantId: jwt.tenantId } } },
+        select: { email: true, doNotEmail: true, doNotCall: true, consents: { where: { tenantId: jwt.tenantId } } },
       });
       if (!contact) return reply.code(404).send({ success: false, error: 'Contact not found' });
       const consent = contact.consents.find(row => row.channel === channel) ?? null;
       const preference = outreachPreferences(contact);
-      const restricted = (channel === 'EMAIL' && preference.doNotEmail) ||
+      const restricted = (await suppressedLeads(prisma, jwt.tenantId, [emailKey(contact.email)])).size > 0 ||
+        (channel === 'EMAIL' && preference.doNotEmail) ||
         (channel === 'PHONE' && preference.doNotCall) || (channel === 'WHATSAPP' && preference.doNotWhatsApp) ||
         (channel === 'SMS' && preference.doNotSms);
       const hasConsent =

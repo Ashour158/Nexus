@@ -153,11 +153,9 @@ export function createDiscountRequestsService(
       const customFields = data.customFields && typeof data.customFields === 'object'
         ? data.customFields as Record<string, unknown>
         : {};
-      const hierarchy = customFields.approverHierarchy;
-      if (!Array.isArray(hierarchy) || hierarchy.length === 0) {
-        throw new BusinessRuleError('Discount request requires at least one approver level');
-      }
-
+      // Routing is chosen by the approval service, never by the requester.
+      const fields = {...customFields};
+      delete fields.approverHierarchy;
       const requestedById = fallbackRequesterId;
       if (data.quoteRevisionId && !await prisma.quoteRevision.findFirst({
         where: { id: data.quoteRevisionId, tenantId, quoteId: quote.id, version: quote.version },
@@ -178,12 +176,15 @@ export function createDiscountRequestsService(
       const pending = await prisma.discountRequest.findFirst({
         where: { tenantId, quoteId: quote.id, status: 'PENDING' },
       });
-      if (pending) return pending;
+      if (pending) {
+        if (!pending.approvalRequestId) throw new BusinessRuleError('A prior discount request has no reviewer. Ask an administrator to reconcile it before retrying.');
+        return pending;
+      }
 
       const reasonLabel =
         DISCOUNT_REASON_LABELS[data.reasonCode] ?? data.reasonCode;
 
-      const created = await prisma.$transaction(async (tx) => {
+      const withApproval = await prisma.$transaction(async (tx) => {
         const request = await tx.discountRequest.create({
           data: {
             tenantId,
@@ -200,7 +201,7 @@ export function createDiscountRequestsService(
             businessImpact: data.businessImpact ?? null,
             competitorName: data.competitorName ?? null,
             expiresAt: data.expiresAt ? new Date(data.expiresAt) : null,
-            customFields: { ...customFields, quoteRevisionId: data.quoteRevisionId } as Prisma.InputJsonValue,
+            customFields: { ...fields, quoteRevisionId: data.quoteRevisionId } as Prisma.InputJsonValue,
           },
         });
         await tx.quote.update({
@@ -220,40 +221,41 @@ export function createDiscountRequestsService(
             // This request references the current priced revision. Only applying it advances the version.
           },
         });
-        return request;
-      });
-
-      const approvalRequestId = await createApprovalRequest({
-        tenantId,
-        discountRequestId: created.id,
-        quoteId: quote.id,
-        requestedById,
-        data: {
+        const approvalRequestId = await createApprovalRequest({
+          tenantId,
+          discountRequestId: request.id,
           quoteId: quote.id,
-          quoteNumber: quote.quoteNumber, quoteVersion: quote.version, ownerId: quote.ownerId,
-          accountId: quote.accountId,
-          contactId: quote.contactId,
-          dealId: quote.dealId,
-          currency: quote.currency,
-          subtotal: quote.subtotal.toString(),
-          currentDiscountPercent: currentPercent,
-          requestedDiscountPercent: data.requestedDiscountPercent,
-          requestedDiscountAmount: requestedDiscountAmount.toString(),
-          reasonCode: data.reasonCode,
-          reasonLabel,
-          reasonNotes: data.reasonNotes,
-          winningProbabilityIfApproved: data.winningProbabilityIfApproved,
-          businessImpact: data.businessImpact,
-          competitorName: data.competitorName,
-        },
-      });
+          requestedById,
+          data: {
+            quoteId: quote.id,
+            quoteNumber: quote.quoteNumber, quoteVersion: quote.version, ownerId: quote.ownerId,
+            accountId: quote.accountId,
+            contactId: quote.contactId,
+            dealId: quote.dealId,
+            currency: quote.currency,
+            subtotal: quote.subtotal.toString(),
+            currentDiscountPercent: currentPercent,
+            discountPercent: data.requestedDiscountPercent,
+            discountAmount: requestedDiscountAmount.toString(),
+            reason: data.reasonNotes ?? reasonLabel,
+            amount: Number(quote.subtotal.minus(requestedDiscountAmount)),
+            amountExact: quote.subtotal.minus(requestedDiscountAmount).toString(),
+            requestedDiscountPercent: data.requestedDiscountPercent,
+            requestedDiscountAmount: requestedDiscountAmount.toString(),
+            reasonCode: data.reasonCode,
+            reasonLabel,
+            reasonNotes: data.reasonNotes,
+            winningProbabilityIfApproved: data.winningProbabilityIfApproved,
+            businessImpact: data.businessImpact,
+            competitorName: data.competitorName,
+          },
+        });
 
-      const withApproval = approvalRequestId
-        ? await prisma.discountRequest.update({
-            where: { id: created.id },
-            data: { approvalRequestId },
-          })
-        : created;
+        if (!approvalRequestId) {
+          throw new BusinessRuleError('Could not route this discount. Ask an administrator to check the active discount policy and eligible sales manager, then retry.');
+        }
+        return tx.discountRequest.update({where:{id:request.id,tenantId},data:{approvalRequestId}});
+      }, {timeout:10000});
 
       await producer
         .publish(TOPICS.QUOTES, {
@@ -261,7 +263,7 @@ export function createDiscountRequestsService(
           tenantId,
           payload: {
             discountRequestId: withApproval.id,
-            approvalRequestId,
+            approvalRequestId: withApproval.approvalRequestId,
             quoteId: quote.id,
             accountId: quote.accountId,
             contactId: quote.contactId,

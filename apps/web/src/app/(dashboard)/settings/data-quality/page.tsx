@@ -62,6 +62,8 @@ export default function DataQualityPage() {
           </div>
           <Skeleton className="h-64" />
         </div>
+      ) : summary?.totalRecords === 0 ? (
+        <EmptyState icon="BarChart3" title="No records to score" description={`Add or import a first ${entityType} to measure field completeness.`} />
       ) : !summary ? (
         <div className="rounded-lg border border-outline-variant bg-surface">
           <EmptyState

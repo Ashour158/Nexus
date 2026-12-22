@@ -224,15 +224,16 @@ function levelOrders(steps: LevelStep[]): number[] {
 async function resolveStepApprover(
   step: PolicyStep,
   tenantId: string,
-  requestedBy: string
+  requestedBy: string,
+  ownerId?: string
 ): Promise<string> {
   try {
     const type = step.approverType ?? 'USER';
     if (type === 'ROLE' && step.role) {
-      const resolved = await resolveRoleApprover(tenantId, step.role);
+      const resolved = await resolveRoleApprover(tenantId, step.role, ownerId ? [requestedBy, ownerId] : [requestedBy], ownerId);
       if (resolved) return resolved;
     } else if (type === 'MANAGER') {
-      const resolved = await resolveManager(tenantId, requestedBy);
+      const resolved = await resolveManager(tenantId, ownerId ?? requestedBy);
       if (resolved) return resolved;
     }
   } catch {
@@ -254,6 +255,19 @@ function getRequestInternal(prisma: ApprovalPrisma, tenantId: string, id: string
   });
 }
 
+export function participantFilter(actorId?: string) {
+  if (actorId === undefined) return {};
+  return { OR: [
+    { requestedBy: actorId },
+    { steps: { some: { OR: [
+      { approverId: actorId, delegatedUntil: null },
+      { approverId: actorId, delegatedUntil: { gt: new Date() } },
+      { delegatedFrom: actorId },
+      { approverId: actorId, status: { in: ['APPROVED' as const, 'REJECTED' as const] } },
+    ] } } },
+  ] };
+}
+
 export function createRequestsService(prisma: ApprovalPrisma, producer: NexusProducer) {
   return {
     async createRequest(
@@ -265,7 +279,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
       data: Record<string, unknown>
     ) {
       const policy = await prisma.approvalPolicy.findFirst({
-        where: { id: policyId, tenantId, isActive: true },
+        where: { id: policyId, tenantId, module, isActive: true },
       });
       if (!policy) return null;
       const steps = ((policy.steps as unknown[]) ?? []) as PolicyStep[];
@@ -273,7 +287,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
       // Falls back to step.approverId ?? requestedBy when resolution fails so
       // the existing path is never broken.
       const resolvedApprovers = await Promise.all(
-        steps.map((step) => resolveStepApprover(step, tenantId, requestedBy))
+        steps.map((step) => resolveStepApprover(step, tenantId, requestedBy, typeof data.ownerId === 'string' ? data.ownerId : undefined))
       );
 
       // Approver integrity (Agent 5 hardening). A policy whose ROLE/MANAGER step
@@ -382,7 +396,8 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
       return this.getRequest(tenantId, created.id);
     },
 
-    async getRequest(tenantId: string, id: string) {
+    async getRequest(tenantId: string, id: string, actorId?: string) {
+      if (actorId) return prisma.approvalRequest.findFirst({ where: { tenantId, id, ...participantFilter(actorId) }, include: { steps: { orderBy: { order: 'asc' } }, policy: true } });
       return getRequestInternal(prisma, tenantId, id);
     },
 
@@ -392,9 +407,10 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
       recordId: string | undefined,
       status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'ESCALATED' | 'CANCELLED' | undefined,
       page: number,
-      limit: number
+      limit: number,
+      actorId?: string
     ) {
-      const where = { tenantId, module, recordId, status };
+      const where = { tenantId, module, recordId, status, ...participantFilter(actorId) };
       const [data, total] = await Promise.all([
         prisma.approvalRequest.findMany({
           where,

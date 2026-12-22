@@ -72,6 +72,7 @@ await app.register(rateLimit, {
   max: 300,
   timeWindow: '1 minute',
   errorResponseBuilder: (_req, context) => ({
+    statusCode: 429,
     success: false,
     error: 'RATE_LIMIT_EXCEEDED',
     message: `Too many requests. Retry after ${context.after}.`,

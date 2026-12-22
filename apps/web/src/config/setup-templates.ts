@@ -40,10 +40,10 @@ export interface TemplateStage {
 
 export interface TemplateReport {
   name: string;
-  entity: 'deals' | 'activities' | 'quotes' | 'custom';
+  entity: 'deals' | 'activities' | 'custom';
   description: string;
-  groupBy?: string;
-  metric?: string;
+  groupBy: string;
+  metric: 'count' | 'sum(amount)';
 }
 
 export interface SetupTemplate {
@@ -94,14 +94,14 @@ const SERVICES_TEMPLATE: SetupTemplate = {
     {
       name: 'Pipeline by stage',
       entity: 'deals',
-      description: 'Open value by stage, the first question every services owner asks.',
+      description: 'Total deal value at each stage.',
       groupBy: 'stage',
       metric: 'sum(amount)',
     },
     {
-      name: 'Engagements ending this quarter',
+      name: 'Engagements by end date',
       entity: 'custom',
-      description: 'Renewal risk: engagements whose end date falls inside the quarter.',
+      description: 'Count engagements by end date to review upcoming renewals.',
       groupBy: 'end_date',
       metric: 'count',
     },
@@ -141,17 +141,17 @@ const PRODUCT_TEMPLATE: SetupTemplate = {
   ],
   reports: [
     {
-      name: 'Won value by month',
+      name: 'Pipeline value by expected close date',
       entity: 'deals',
-      description: 'Booked revenue by month, for the monthly review.',
+      description: 'Total deal value by expected close date.',
       groupBy: 'closeDate',
       metric: 'sum(amount)',
     },
     {
-      name: 'Open quotes by product',
-      entity: 'quotes',
-      description: 'Quotes still open, grouped by product, to spot slow lines.',
-      groupBy: 'product',
+      name: 'Requests by SKU',
+      entity: 'custom',
+      description: 'Count of requested lines by SKU.',
+      groupBy: 'sku',
       metric: 'count',
     },
   ],
@@ -192,17 +192,17 @@ const REGULATED_TEMPLATE: SetupTemplate = {
   ],
   reports: [
     {
-      name: 'Deals awaiting compliance',
-      entity: 'deals',
-      description: 'Deals sitting in a review stage, the number a risk officer asks for.',
-      groupBy: 'stage',
+      name: 'Compliance reviews by outcome',
+      entity: 'custom',
+      description: 'Count pending, cleared, conditional and rejected reviews.',
+      groupBy: 'outcome',
       metric: 'count',
     },
     {
-      name: 'Audit trail by deal',
+      name: 'Activity count by deal',
       entity: 'activities',
-      description: 'Activity and field history per deal, for the examiner.',
-      groupBy: 'deal',
+      description: 'Count recorded activities linked to each deal.',
+      groupBy: 'dealId',
       metric: 'count',
     },
   ],

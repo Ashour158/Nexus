@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { useAuthStore } from '@/stores/auth.store';
 import { Upload } from 'lucide-react';
 import { CsvImportDialog } from '../import/csv-import-dialog';
 import type { EntityType } from '@/lib/migration';
@@ -12,6 +13,8 @@ interface ImportButtonProps {
 
 export function ImportButton({ module, onImported }: ImportButtonProps) {
   const [open, setOpen] = useState(false);
+  const canImport=useAuthStore(s=>s.hasPermission('data:import') && s.hasPermission(module+':create'));
+  if (!canImport) return null;
   return (
     <>
       <button type="button" onClick={() => setOpen(true)}

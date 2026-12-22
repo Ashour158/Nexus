@@ -79,10 +79,11 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     '/accounts': terms.termAccounts, '/leads': terms.termLeads, '/tickets': terms.termTickets,
   };
   const visible = (href: string) => navigationVisible(href, current?.flags);
+  const catalogAllowed = useAuthStore(s=>s.hasPermission?.('settings:read') || s.hasPermission?.('data:read'));
   const [custom, setCustom] = useState<Destination[]>([]);
   useEffect(() => {
     setCustom([]);
-    if (!tenantId || !userId) return;
+    if (!catalogAllowed || !tenantId || !userId) return;
     const controller = new AbortController();
     void fetch('/bff/metadata/custom-modules', { signal: controller.signal })
       .then(response => response.ok ? response.json() : null)
@@ -93,7 +94,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           .map(row => ['/modules/' + encodeURIComponent(row.apiName), row.pluralLabel || row.label || row.apiName, LayoutGrid]));
       }).catch(() => { /* Keep the static directory usable when metadata is offline. */ });
     return () => controller.abort();
-  }, [tenantId, userId]);
+  }, [tenantId, userId, catalogAllowed]);
   const roles = useAuthStore(s => s.roles);
   const can = useAuthStore(s => s.hasPermission);
   const role = assigned(roles ?? [])[0]!;

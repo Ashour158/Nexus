@@ -68,13 +68,8 @@ export type ProvisionOutcome =
 /**
  * What a brand-new workspace starts with.
  *
- * One sales pipeline with five stages, each carrying the fields a deal must have
- * before it may enter that stage, plus a handful of sample records so the product
- * shows something on the first screen instead of an empty table. The samples are
- * tagged with {@link SAMPLE_TAG} and can be removed in one call
- * (`/internal/workspace-provision/samples/remove`), so turning them on is the
- * reversible choice; a workspace with no data is not a product a person can
- * evaluate.
+ * One sales pipeline with six stages, each carrying the fields a deal must have
+ * before it may enter that stage. Samples are opt-in through an explicit spec. Live signups must not post invented revenue.
  *
  * This is a default, not a template system. A caller that wants something else
  * sends its own spec; auth-service, at signup, sends none and gets this.
@@ -86,26 +81,12 @@ export const DEFAULT_WORKSPACE_SPEC: Omit<ProvisionSpec, 'ownerId'> = {
     currency: 'USD',
     description: 'The pipeline a new workspace starts with. Rename it, or edit its stages, in Settings -> Pipelines.',
     stages: [
-      { name: 'Qualification', order: 0, probability: 10, rottenDays: 14, color: '#94a3b8', requiredFields: ['amount', 'closeDate'] },
-      { name: 'Needs Analysis', order: 1, probability: 25, rottenDays: 14, color: '#60a5fa', requiredFields: ['amount', 'closeDate', 'accountId'] },
-      { name: 'Proposal', order: 2, probability: 50, rottenDays: 10, color: '#a78bfa', requiredFields: ['amount', 'closeDate', 'accountId'] },
-      { name: 'Negotiation', order: 3, probability: 75, rottenDays: 7, color: '#fbbf24', requiredFields: ['amount', 'closeDate', 'accountId'] },
+      { name: 'Qualification', order: 0, probability: 10, rottenDays: 14, color: '#94a3b8', requiredFields: ['amount', 'expectedCloseDate'] },
+      { name: 'Needs Analysis', order: 1, probability: 25, rottenDays: 14, color: '#60a5fa', requiredFields: ['amount', 'expectedCloseDate', 'accountId'] },
+      { name: 'Proposal', order: 2, probability: 50, rottenDays: 10, color: '#a78bfa', requiredFields: ['amount', 'expectedCloseDate', 'accountId'] },
+      { name: 'Negotiation', order: 3, probability: 75, rottenDays: 7, color: '#fbbf24', requiredFields: ['amount', 'expectedCloseDate', 'accountId'] },
       { name: 'Closed Won', order: 4, probability: 100, rottenDays: 0, color: '#34d399', requiredFields: ['amount'], isWon: true },
-    ],
-  },
-  samples: {
-    accounts: [
-      { name: 'Northwind Trading', industry: 'Distribution' },
-      { name: 'Cedar & Co', industry: 'Retail' },
-    ],
-    contacts: [
-      { firstName: 'Layla', lastName: 'Hassan', email: 'layla.hassan@northwind.example', accountIndex: 0 },
-      { firstName: 'Omar', lastName: 'Farouk', email: 'omar.farouk@cedar.example', accountIndex: 1 },
-    ],
-    deals: [
-      { name: 'Northwind renewal', amount: 48000, accountIndex: 0, stageIndex: 2 },
-      { name: 'Cedar rollout', amount: 12500, accountIndex: 1, stageIndex: 1 },
-      { name: 'Northwind expansion', amount: 9000, accountIndex: 0, stageIndex: 0 },
+      { name: 'Closed Lost', order: 5, probability: 0, rottenDays: 0, color: '#dc5963', requiredFields: [], isLost: true },
     ],
   },
 };
@@ -184,7 +165,7 @@ export function createWorkspaceProvisionService(prisma: CrmPrisma) {
       const stage = stageRows[deal.stageIndex];
       if (!accountId || !stage) continue;
       const found = await prisma.deal.findFirst({
-        where: { tenantId, name: deal.name, source: SAMPLE_TAG },
+        where: { tenantId, name: deal.name, source: SAMPLE_TAG, isWorkspaceSample: true },
         select: { id: true },
       });
       if (!found) {
@@ -199,6 +180,7 @@ export function createWorkspaceProvisionService(prisma: CrmPrisma) {
             amount: deal.amount,
             currency: spec.pipeline.currency ?? 'USD',
             source: SAMPLE_TAG,
+            isWorkspaceSample: true,
             tags: [SAMPLE_TAG],
           },
         });
@@ -271,7 +253,7 @@ export function createWorkspaceProvisionService(prisma: CrmPrisma) {
      * product keeps its structure and loses only the demo rows.
      */
     async removeSamples(tenantId: string): Promise<{ deals: number; contacts: number; accounts: number }> {
-      const deals = await prisma.deal.deleteMany({ where: { tenantId, tags: { has: SAMPLE_TAG } } });
+      const deals = await prisma.deal.deleteMany({ where: { tenantId, isWorkspaceSample: true, tags: { has: SAMPLE_TAG } } });
       const contacts = await prisma.contact.deleteMany({ where: { tenantId, tags: { has: SAMPLE_TAG } } });
       const accounts = await prisma.account.deleteMany({ where: { tenantId, tags: { has: SAMPLE_TAG } } });
       return { deals: deals.count, contacts: contacts.count, accounts: accounts.count };

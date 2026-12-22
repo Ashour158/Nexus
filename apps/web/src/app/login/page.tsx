@@ -57,6 +57,7 @@ export default function LoginPage() {
     router.replace(searchParams.get('redirect') ?? '/');
   }, [router, searchParams, setSession]);
 
+  const [resetToken, setResetToken] = useState('');
   const authUrl = '/api/auth/public';
 
   /** POST /auth/login (optionally scoped to a workspace) and run the shared
@@ -64,7 +65,7 @@ export default function LoginPage() {
   const doLogin = async (workspaceSlug?: string) => {
     const res = await axios.post<{
       success: boolean;
-      data: { accessToken: string; refreshToken?: string };
+      data: { accessToken: string; refreshToken?: string; mustChangePassword?: boolean };
     }>(`${authUrl}/auth/login`, {
       email,
       password,
@@ -75,6 +76,10 @@ export default function LoginPage() {
       throw new Error('Authentication failed');
     }
     const { accessToken, refreshToken } = res.data.data;
+    if (res.data.data.mustChangePassword) {
+      setResetToken(accessToken);
+      return;
+    }
     await establishSession({ accessToken, refreshToken }, setSession);
     const redirect = searchParams.get('redirect');
     router.push(redirect ?? '/deals');
@@ -132,6 +137,36 @@ export default function LoginPage() {
   };
 
   const multiWorkspace = workspaces.length > 1;
+
+  if (resetToken) return (
+    <main className="mx-auto max-w-md p-8">
+      <h1 className="text-xl font-bold">Replace your temporary password</h1>
+      <form className="my-6 grid gap-4" onSubmit={async event => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        const newPassword = String(data.get('password'));
+        if (newPassword !== data.get('confirm') || newPassword === password) {
+          setError('Choose a different password and confirm it exactly.');
+          return;
+        }
+        setSubmitting(true);
+        try {
+          await axios.post('/bff/auth/auth/change-password', { currentPassword: password, newPassword },
+            { headers: { Authorization: 'Bearer ' + resetToken } });
+          setPassword('');
+          setResetToken('');
+          setError('Password updated. Sign in again with your new password.');
+        } catch {
+          setError('Password update failed. Check your password policy or sign in again.');
+        } finally { setSubmitting(false); }
+      }}>
+        <label>New password<input name="password" type="password" autoComplete="new-password" required minLength={12} className="input" /></label>
+        <label>Confirm password<input name="confirm" type="password" autoComplete="new-password" required minLength={12} className="input" /></label>
+        {error && <p role="alert">{error}</p>}
+        <Button type="submit" disabled={submitting}>Change password</Button>
+      </form>
+    </main>
+  );
 
   return (
     <main className="access-page">

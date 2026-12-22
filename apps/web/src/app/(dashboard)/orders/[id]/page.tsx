@@ -1,5 +1,11 @@
 'use client';
 
+import { useAccount } from '@/hooks/use-accounts';
+import { useContact } from '@/hooks/use-contacts';
+import { useDeal } from '@/hooks/use-deals';
+import { useProduct } from '@/hooks/use-products';
+import { useQuote } from '@/hooks/use-quotes';
+import { Decimal } from 'decimal.js';
 import { useAuthStore } from '@/stores/auth.store';
 import { RecordTab } from '@/components/layout/record-tabs';
 import { useState, type JSX } from 'react';
@@ -32,7 +38,15 @@ const STATUS_STYLES: Record<string, string> = {
 const INVOICEABLE = new Set(['CONFIRMED', 'FULFILLING', 'FULFILLED', 'CLOSED']);
 
 function lineLabel(item: OrderLineItem, i: number): string {
-  return item.description || (item.productId ? `Product ${item.productId}` : `Line ${i + 1}`);
+  return [item.description, item.productName, item.name, item.sku].find((name): name is string =>
+    typeof name === 'string' && Boolean(name.trim()) && !name.includes(item.productId ?? '\0')) ?? `Line ${i + 1}`;
+}
+
+function ProductLabel({item,index}:{item:OrderLineItem;index:number}) {
+  const label = lineLabel(item,index);
+  const canRead = useAuthStore(s => s.hasPermission('products:read'));
+  const product = useProduct(canRead && label === `Line ${index+1}` ? item.productId ?? '' : '');
+  return <>{product.data?.name || label}</>;
 }
 
 function OrderActions({ order }: { order: SalesOrder }) {
@@ -109,6 +123,12 @@ export default function OrderDetailPage(): JSX.Element {
   const [createdInvoiceId, setCreatedInvoiceId] = useState<string | null>(null);
 
   const order = orderQuery.data;
+  const allowed = useAuthStore(s=>s.hasPermission);
+  const account = useAccount(allowed('accounts:read') ? order?.accountId ?? '' : '');
+  const contact = useContact(allowed('contacts:read') ? order?.contactId ?? '' : '');
+  const deal = useDeal(allowed('deals:read') ? order?.dealId ?? '' : '');
+  const quote = useQuote(allowed('quotes:read') ? order?.quoteId ?? '' : '');
+  const unavailable = 'Unavailable in your scope';
   const schedule = usePaymentSchedule('orders', order?.id ?? '');
 
   function handleCreateInvoice() {
@@ -151,7 +171,8 @@ export default function OrderDetailPage(): JSX.Element {
               </p>
             </div>
             <div className="flex flex-col items-end gap-2">
-              {canInvoice && <Button
+              {order.invoice && <Link className="text-primary underline" href={`/invoices/${order.invoice.id}`}>Open invoice · {order.invoice.invoiceNumber}</Link>}
+              {canInvoice && !order.invoice && <Button
                 variant="primary"
                 onClick={handleCreateInvoice}
                 disabled={createInvoice.isPending || !INVOICEABLE.has(order.status) || schedule.data !== null || schedule.isError}
@@ -182,14 +203,14 @@ export default function OrderDetailPage(): JSX.Element {
           {/* Links */}
           <section className="grid grid-cols-2 gap-4 sm:grid-cols-4">
             {[
-              { label: 'Account', value: order.accountId, href: `/accounts/${order.accountId}` },
-              order.dealId ? { label: 'Deal', value: order.dealId, href: `/deals/${order.dealId}` } : null,
-              order.quoteId ? { label: 'Quote', value: order.quoteId, href: `/quotes/${order.quoteId}` } : null,
-              order.contactId ? { label: 'Contact', value: order.contactId, href: `/contacts/${order.contactId}` } : null,
+              { label: 'Account', value: account.data?.name || unavailable, href: `/accounts/${order.accountId}` },
+              order.dealId ? { label: 'Deal', value: deal.data?.name || unavailable, href: `/deals/${order.dealId}` } : null,
+              order.quoteId ? { label: 'Quote', value: quote.data?.quoteNumber || unavailable, href: `/quotes/${order.quoteId}` } : null,
+              order.contactId ? { label: 'Contact', value: [contact.data?.firstName, contact.data?.lastName].filter(Boolean).join(' ') || unavailable, href: `/contacts/${order.contactId}` } : null,
             ]
               .filter((x): x is { label: string; value: string; href: string } => Boolean(x))
               .map((link) => (
-                <Link
+                link.value === unavailable ? <div key={link.label} className="rounded-lg border border-outline-variant p-3 text-sm">{link.label} · {unavailable}</div> : <Link
                   key={link.label}
                   href={link.href}
                   className="rounded-lg border border-outline-variant bg-surface p-3 hover:border-outline-variant"
@@ -224,7 +245,7 @@ export default function OrderDetailPage(): JSX.Element {
                     const pricing = orderLinePricing(item);
                     return (
                     <tr key={item.id ?? i}>
-                      <td className="px-4 py-2 text-on-surface">{lineLabel(item, i)}</td>
+                      <td className="px-4 py-2 text-on-surface"><ProductLabel item={item} index={i} /></td>
                       <td className="px-4 py-2 text-right text-on-surface-variant">{item.quantity ?? '—'}</td>
                       <td className="px-4 py-2 text-right text-on-surface-variant">
                         {formatCurrency(pricing.listPrice, order.currency)}
@@ -250,6 +271,7 @@ export default function OrderDetailPage(): JSX.Element {
           <section className="ml-auto w-full max-w-xs space-y-1 rounded-lg border border-outline-variant bg-surface p-4 text-sm">
             <Row label="Gross subtotal (before discount)" value={formatCurrency(order.subtotal, order.currency)} />
             <Row label="Line discounts" value={`- ${formatCurrency(order.discountAmount, order.currency)}`} />
+            <Row label="Net order before tax" value={formatCurrency(new Decimal(order.subtotal).minus(order.discountAmount ?? 0).toString(), order.currency)} />
             <Row label="Tax on net" value={formatCurrency(order.taxAmount, order.currency)} />
             <div className="mt-2 border-t border-outline-variant pt-2">
               <Row label="Total" value={formatCurrency(order.total, order.currency)} bold />

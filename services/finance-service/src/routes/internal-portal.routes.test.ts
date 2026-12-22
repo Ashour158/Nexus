@@ -16,6 +16,21 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it('pins owner-restricted portal shares to both tenant and sender without projecting the owner', async () => {
+  const app = Fastify();
+  vi.stubEnv('INTERNAL_SERVICE_TOKEN', 'fixture');
+  const findFirst = vi.fn().mockResolvedValue(null);
+  await registerInternalPortalRoutes(app, { quote: { findFirst } } as unknown as FinancePrisma, {} as NexusProducer);
+  const response = await app.inject({
+    method: 'GET', url: '/api/v1/internal/quotes/q?ownedBy=sender',
+    headers: { 'x-service-token': 'fixture', 'x-tenant-id': 'tenant-1' },
+  });
+  expect(response.statusCode).toBe(404);
+  expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'q', tenantId: 'tenant-1', ownerId: 'sender' } }));
+  expect(findFirst.mock.calls[0]?.[0].select.ownerId).toBeUndefined();
+  await app.close();
+});
+
 it('keeps shared quote decisions scoped to the current version and separate from conversion', async () => {
   const app = Fastify();
   vi.stubEnv('INTERNAL_SERVICE_TOKEN', 'fixture');

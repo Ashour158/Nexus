@@ -17,7 +17,7 @@ import { rawClientOf, runInTenantScope, type UnscopedClient } from '@nexus/servi
 import { activeTenants } from '@nexus/service-utils/prisma-tenant';
 import type { CrmPrisma } from '../../prisma.js';
 import type { NexusProducer } from '@nexus/kafka';
-import { scoreDeal, scoreLead, detectAtRiskDeal } from './scoring.service.js';
+import { retrainModel, scoreDeal, scoreLead, detectAtRiskDeal } from './scoring.service.js';
 
 const DEFAULT_INTERVAL_MS = 6 * 60 * 60 * 1000; // every 6h
 const MAX_PER_TICK = 300;
@@ -37,7 +37,7 @@ async function scoreBatch(
 ): Promise<{ deals: number; leads: number; atRisk: number }> {
   // Oldest-scored first (nulls first) so we always make progress on the backlog.
   const deals = await prisma.deal.findMany({
-    where: { tenantId, status: 'OPEN' },
+    where: { tenantId, deletedAt: null, isWorkspaceSample: false, status: 'OPEN' },
     select: { id: true, tenantId: true },
     orderBy: [{ aiScoredAt: { sort: 'asc', nulls: 'first' } }],
     take: MAX_PER_TICK,
@@ -53,7 +53,7 @@ async function scoreBatch(
   }
 
   const leads = await prisma.lead.findMany({
-    where: { tenantId, status: { in: ['NEW', 'ASSIGNED', 'WORKING', 'QUALIFIED'] } },
+    where: { tenantId, deletedAt: null, status: { in: ['NEW', 'ASSIGNED', 'WORKING', 'QUALIFIED'] } },
     select: { id: true, tenantId: true },
     orderBy: [{ aiScoredAt: { sort: 'asc', nulls: 'first' } }],
     take: MAX_PER_TICK,
@@ -74,9 +74,20 @@ export function startAiScoringPoller(
 ): AiScoringPoller {
   const intervalMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS;
 
+  // Bound the negative cache so tenants below the sample threshold are
+  // evaluated once per day, not on every scoring tick.
+  const reviewAt = new Map<string, number>();
   const runOnce = async (tenantId: string): Promise<{ deals: number; leads: number; atRisk: number }> => {
     try {
-      return await scoreBatch(prisma, producer, tenantId);
+      const scores = await scoreBatch(prisma, producer, tenantId);
+      if ((reviewAt.get(tenantId) ?? 0) <= Date.now()) {
+        if (reviewAt.size >= 10000) reviewAt.delete(reviewAt.keys().next().value!);
+        reviewAt.set(tenantId, Date.now() + 86_400_000);
+        for (const kind of ['lead_conversion', 'deal_win'] as const) {
+          await retrainModel(prisma, tenantId, kind, 'candidate');
+        }
+      }
+      return scores;
     } catch (err) {
       console.warn(`[ai-scoring] poller tick failed for tenant ${tenantId}; continuing`, err);
       return { deals: 0, leads: 0, atRisk: 0 };

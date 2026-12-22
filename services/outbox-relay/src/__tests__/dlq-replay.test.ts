@@ -198,11 +198,14 @@ describe('DLQReplay', () => {
       intervalMs: 60000,
     });
 
+    mockKafka._admin.fetchOffsets.mockResolvedValue([{
+      topic: 'deal.created.dlq', partitions: [{ partition: 0, offset: '3', metadata: '' }],
+    }]);
     const stats = await replay.getStats();
 
     expect(stats).toEqual([
       { topic: 'contact.updated.dlq', depth: 5 },
-      { topic: 'deal.created.dlq', depth: 5 },
+      { topic: 'deal.created.dlq', depth: 2 },
     ]);
     expect(mockKafka._admin.listTopics).toHaveBeenCalled();
     expect(mockKafka._admin.fetchTopicOffsets).toHaveBeenCalledWith('deal.created.dlq');

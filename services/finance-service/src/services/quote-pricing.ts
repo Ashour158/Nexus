@@ -135,6 +135,7 @@ export async function requestQuoteDecision(tenantId: string, quote: Quote, reque
     path: '/api/v1/internal/approval/requests', method: 'POST', tenantId, timeoutMs: 5000,
     body: { module: 'quote', recordId: quote.id, requestedBy, data: {
       entityType: 'quote', entityId: quote.id, quoteVersion: version, quoteNumber: quote.quoteNumber,
+      quoteName: quote.name, accountId: quote.accountId, subtotal: quote.subtotal.toString(),
       ownerId: quote.ownerId, policyVersion: snapshot.policyVersion,
       discountAmount: quote.discountAmount.toString(), marginTotal: quote.marginTotal?.toString() ?? null,
       ...metrics, discountPercent: metrics.discountPct, amountExact: quote.total.toString(),
@@ -142,6 +143,14 @@ export async function requestQuoteDecision(tenantId: string, quote: Quote, reque
       requiredApprovers: snapshot.requiredApprovers ?? [], discountTier: snapshot.discountTier,
       reasons: snapshot.approvalReasons ?? [], reason: snapshot.reason ?? 'Quote review',
     } },
+  }).catch((err: unknown) => {
+    if (err instanceof Error && err.message.includes('APPROVER_UNRESOLVED')) {
+      throw new BusinessRuleError('No eligible approver. Ask your administrator to check the manager or role assignment.');
+    }
+    if ((err as { status?: number })?.status === 404) {
+      throw new BusinessRuleError('No matching approval workflow. Configure a quote policy and retry.');
+    }
+    throw err;
   });
   if (!response.data?.id) throw new BusinessRuleError('No matching approval workflow. Configure a quote policy and retry.');
   return response.data.id;

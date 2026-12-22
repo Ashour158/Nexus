@@ -136,6 +136,7 @@ export async function loginWithKeycloak(
     },
   }));
 
+  if (!user.isActive) throw new UnauthorizedError('Account suspended');
   // Check MFA
   return runInTenantScope({ tenantId: tenant.id }, () => finalizeSession(keyStore, prisma, user, meta));
 }
@@ -450,6 +451,7 @@ async function finalizeSession(
     where: { id: user.id },
     include: { userRoles: { include: { role: true } } },
   });
+  if (withRoles?.isActive === false) throw new UnauthorizedError('Account suspended');
   if (!withRoles) throw new NotFoundError('User', user.id);
 
   let roles = withRoles.userRoles.map((ur: { role: { name: string; permissions: unknown } }) => ur.role);
@@ -478,11 +480,12 @@ async function finalizeSession(
     sub: user.id,
     tenantId: user.tenantId,
     email: user.email,
-    roles: roleNames,
-    permissions,
+    roles: user.mustChangePassword ? [] : roleNames,
+    permissions: user.mustChangePassword ? [] : permissions,
+    ...(user.mustChangePassword ? { passwordChangeOnly: true } : {}),
   };
 
-  const accessToken = await keyStore.sign({ ...payload } as Record<string, unknown>, {
+  const accessToken = await keyStore.sign({ ...payload, accessVersion: withRoles.accessVersion ?? 0 } as Record<string, unknown>, {
     expiresIn: accessExpiresIn(),
   });
 
@@ -577,11 +580,11 @@ export async function refreshTokens(
     const member = await prisma.user.findUnique({
       where: { id: account.id, tenantId: account.tenantId },
       select: {
-        isActive: true, email: true,
+        isActive: true, email: true, accessVersion: true, mustChangePassword: true,
         userRoles: { select: { role: { select: { name: true, permissions: true } } } },
       },
     });
-    const accountUsable = account.isActive && member?.isActive && tenant?.isActive;
+    const accountUsable = account.isActive && member?.isActive && !member.mustChangePassword && tenant?.isActive;
     if (!accountUsable) {
       // Deactivated user or suspended workspace: drop this session and every
       // sibling, so the account cannot keep refreshing on another device.
@@ -613,7 +616,7 @@ export async function refreshTokens(
       permissions,
     };
 
-    const accessToken = await keyStore.sign({ ...payload } as Record<string, unknown>, {
+    const accessToken = await keyStore.sign({ ...payload, accessVersion: member.accessVersion ?? 0 } as Record<string, unknown>, {
       expiresIn: accessExpiresIn(),
     });
 

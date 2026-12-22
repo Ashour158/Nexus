@@ -39,6 +39,8 @@ model User {
   locale          String        @default("en")
   timezone        String        @default("UTC")
   isActive        Boolean       @default(true)
+  accessVersion Int @default(0)
+  identitySyncPending Boolean @default(false)
   lastLoginAt     DateTime?
   ssoProvider     String?
   bookingToken    String?       @unique

@@ -56,6 +56,18 @@ beforeEach(() => {
 });
 
 describe('the record-sharing guard', () => {
+  it('loads a tenant archived parent exclusively for lead restoration and requires write sharing', async () => {
+    const row = { id: 'row-1', ownerId: 'user-1', tenantId: 'tenant-a' };
+    const findFirst = vi.fn().mockResolvedValue(row);
+    const request = Object.assign(fakeRequest('/api/v1/leads/:id/restore'), {method: 'POST'});
+    const reply = fakeReply();
+    mockedCan.mockResolvedValue(false);
+    await recordSharingGuard({ lead: { findFirst } } as never)(request, reply as never);
+    expect(findFirst).toHaveBeenCalledWith({where: { tenantId: 'tenant-a', id: 'row-1', deletedAt: { not: null } }});
+    expect(mockedCan.mock.calls[0]?.[5]).toBe('write');
+    expect(reply.status).toBe(403);
+    expect(mockedLoad).not.toHaveBeenCalled();
+  });
   it('refuses a sub-route whose parent the caller cannot read: 403 with the record wording', async () => {
     mockedLoad.mockResolvedValue({ id: 'row-1', tenantId: 'tenant-a', ownerId: 'someone-else' });
     mockedCan.mockResolvedValue(false);

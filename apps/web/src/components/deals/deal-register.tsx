@@ -5,6 +5,7 @@ import Link from 'next/link';
 import type { Deal, Stage } from '@nexus/shared-types';
 import { ArrowRightLeft, Columns2, Pencil, Rows3, Trash2, X } from 'lucide-react';
 import { useDealContext } from './use-deal-context';
+import { useDealTerms, useTerm } from '@/hooks/use-terms';
 import { useDeleteDeal, useMoveDeal, useQuickUpdateDeal } from '@/hooks/use-deals';
 import { useStages } from '@/hooks/use-pipelines';
 import { evidenceLabel, requirements } from './stage-requirements';
@@ -16,7 +17,7 @@ import { formatCurrency, parseDecimal } from '@/lib/format';
 import { notify } from '@/lib/toast';
 import { CompanyMark, OwnerMark } from './record-marks';
 import { dealTotals } from './deal-totals';
-import { closeLabel, registerRecord, statusOptions, userName, type RegisterRecord, type RegisterSort } from './register-data';
+import { closeLabel, closeDateFor, registerRecord, statusOptions, userName, type RegisterRecord, type RegisterSort } from './register-data';
 
 const dialColors = ['#b3773b', '#4384d5', '#9862c3', '#17967d'];
 
@@ -110,7 +111,7 @@ function Compare({ records }: { records: RegisterRecord[] }) {
     ['Deal', r => <Link href={'/deals/' + r.id}>{r.name}</Link>],
     ['Stage', r => <StageCell row={r} />],
     ['Value', r => formatCurrency(r.amount, r.currency)],
-    ['Close date', r => closeLabel(r.expectedCloseDate, false).text],
+    ['Close date', r => closeLabel(closeDateFor(r), false).text],
     ['Next step', r => r.step || '—'],
     ['Owner', r => r.rep || '—'],
     ['Status', r => statusOptions[r.status]],
@@ -128,6 +129,9 @@ function Compare({ records }: { records: RegisterRecord[] }) {
 
 export function DealRegister({ deals, allMatches, owners, visible, editable, sortBy, ascending, sort, showStatus,
   page, setPage, total, pageSize, compact, setCompact }: Props) {
+  const { plural, singular } = useDealTerms();
+  const many = plural.toLowerCase();
+  const account = useTerm('termAccounts', 'Accounts').replace(/s$/i, '');
   const [ids, setIds] = useState<Set<string>>(new Set());
   const [compare, setCompare] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -164,7 +168,7 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
   async function bulk(stage?: Stage, loss?: { reason: string; detail?: string }) {
     const changes = stage ? selected.filter(row => row.stageId !== stage.id) : selected;
     if (!changes.length) return;
-    const qty = changes.length + (changes.length === 1 ? ' deal' : ' deals');
+    const qty = changes.length + (changes.length === 1 ? ' ' + singular : ' ' + many);
     if (stage?.isLost && !loss) {
       lossPrompt.request(stage, changes.length, value => void bulk(stage, value));
       return;
@@ -204,12 +208,12 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
           <strong aria-live="polite">{count} selected · {dealTotals(selected)}</strong>
           <div className="reg-spacer" />
           {deletable && (
-            <button type="button" className="reg-tool text-error" disabled={busy} onClick={() => void bulk()} aria-label="Delete selected deals" title="Delete selected deals">
+            <button type="button" className="reg-tool text-error" disabled={busy} onClick={() => void bulk()} aria-label={'Delete selected ' + many} title={'Delete selected ' + many}>
               <Trash2 size={15} />
             </button>
           )}
           {editable && (samePipeline ? (
-            <Picker value="" label="Move selected deals" disabled={busy}
+            <Picker value="" label={'Move selected ' + many} disabled={busy}
               options={targets.map(s => ({ value: s.id, label: s.name }))}
               onChange={id => { const target = targets.find(s => s.id === id); if (target) void bulk(target); }}>
               <ArrowRightLeft size={15} /> Move stage
@@ -217,7 +221,7 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
           ) : <small>Move deals within one pipeline</small>)}
           {count === 2 && (
             <button className="reg-primary" type="button" onClick={() => setCompare(!compare)}>
-              <Columns2 size={15} /> {comparing ? 'Back to deals' : 'Compare'}
+              <Columns2 size={15} /> {comparing ? 'Back to ' + many : 'Compare'}
             </button>
           )}
         </div>
@@ -230,7 +234,7 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
                 checked={count === records.length && count > 0} disabled={busy || !records.length}
                 ref={node => { if (node) node.indeterminate = count > 0 && count < records.length; }}
                 onChange={e => setIds(new Set(e.target.checked ? records.map(d => d.id) : []))} /></th>
-              <th className="reg-account" scope="col">{show('account') ? 'Account / deal' : 'Deal'}</th>
+              <th className="reg-account" scope="col">{show('account') ? account + ' / ' + singular : singular[0]?.toUpperCase() + singular.slice(1)}</th>
               {show('stage') && <th className="reg-stage" scope="col">Stage</th>}
               {show('amount') && <th className="reg-value" scope="col" aria-sort={sorted('amount')}>
                 <button onClick={() => sort('amount')}>Value{money ? ' (' + money + ')' : ''}{arrow('amount')}</button>
@@ -245,7 +249,7 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
           </thead>
           <tbody>
             {records.map(r => {
-              const date = closeLabel(r.expectedCloseDate, r.status === 'OPEN');
+              const date = closeLabel(closeDateFor(r), r.status === 'OPEN');
               const company = show('account') ? r.company : '';
               const disabled = !editable || busy || update.isPending;
               const patch = (data: Parameters<typeof update.mutate>[0]['data']) => update.mutate({ id: r.id, data: { ...data, version: r.version } });
@@ -275,9 +279,9 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
                     </EditField>
                   </td>}
                   {show('expectedCloseDate') && <td className="reg-date" data-late={date.late > 0}>
-                    <EditField type="date" label={'Close date for ' + r.name} disabled={disabled}
+                    <EditField type="date" label={'Close date for ' + r.name} disabled={disabled||r.status==='WON'||r.status==='LOST'}
                       value={r.expectedCloseDate?.slice(0, 10) ?? ''} save={day => patch({ expectedCloseDate: new Date(day).toISOString() })}>
-                      {date.text}{date.late > 0 && <small>{date.late}d late</small>}
+                      <span title={r.status==='WON'||r.status==='LOST'?'Actual close':'Expected close'}>{date.text}</span>{date.late > 0 && <small>{date.late}d late</small>}
                     </EditField>
                   </td>}
                   {show('nextStep') && <td className="reg-step">{r.step || '—'}</td>}
@@ -301,7 +305,7 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
         </table>
       )}
       <footer className="reg-footer">
-        <span>{comparing ? '2 deals' : (pageCount > 1 ? records.length + ' of ' : '') + total + (total === 1 ? ' deal' : ' deals')} · {dealTotals(comparing ? selected : allMatches ?? records)}{!comparing && pageCount > 1 && (allMatches ? ' across all pages' : ' on this page')}</span>
+        <span>{comparing ? '2 ' + many : (pageCount > 1 ? records.length + ' of ' : '') + total + (total === 1 ? ' ' + singular : ' ' + many)} · {dealTotals(comparing ? selected : allMatches ?? records)}{!comparing && pageCount > 1 && (allMatches ? ' across all pages' : ' on this page')}</span>
         <div className="reg-spacer" />
         {!comparing && pageCount > 1 && <>
           <button className="reg-tool" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>

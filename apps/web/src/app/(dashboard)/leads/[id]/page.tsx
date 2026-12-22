@@ -1,4 +1,5 @@
 'use client';
+import {RecordFields} from '@/components/crm/record-fields';
 
 import { CallButton } from '@/components/crm/call-button';
 import { DetailQuickActions } from '@/components/crm/DetailQuickActions';
@@ -12,7 +13,7 @@ import type { Activity, Note, PaginatedResult } from '@nexus/shared-types';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
-import { useLead, useLeadAiPrediction, useConvertLead } from '@/hooks/use-leads';
+import { useLead, useLeadAiPrediction, useConvertLead, useUpdateLead } from '@/hooks/use-leads';
 import { AiPredictionPanel } from '@/components/crm/AiPredictionPanel';
 import { DynamicRecordLayout } from '@/components/crm/DynamicRecordLayout';
 import { useLeadNotes } from '@/hooks/use-notes';
@@ -70,6 +71,8 @@ function LeadDetailPageContent() {
   const canUpdate = isDevPreview || hasPermission('leads:update') || hasPermission('leads:*');
   const leadQuery = useLead(leadId);
   const { data: assignees } = useUsers({ limit: 100 });
+  const assign = useUpdateLead();
+  const [selectedOwner, setSelectedOwner] = useState('');
   const me = useAuthStore(s => s.userId);
   const notesQuery = useLeadNotes(leadId);
   const activitiesQuery = useActivities({ leadId, limit: 50 });
@@ -154,7 +157,7 @@ function LeadDetailPageContent() {
     { id: 'score', label: 'Score' },
     { id: 'documents', label: 'Documents' },
     { id: 'duplicates', label: 'Duplicates' },
-    { id: 'governance', label: 'Governance' },
+    ...(hasPermission('settings:read')?[{ id: 'governance' as const, label: 'Governance' }]:[]),
     { id: 'conversion', label: 'Conversion' },
   ];
   const leadRecord = lead as unknown as AnyRecord;
@@ -167,7 +170,7 @@ function LeadDetailPageContent() {
     identity: Boolean(lead.email || lead.phone),
     companyFit: Boolean(lead.company && leadRecord.industry),
     routing: Boolean(lead.ownerId && !leadRecord.needsAssignment),
-    consent: !leadRecord.doNotContact,
+    consent: leadRecord.gdprConsent === true && !leadRecord.doNotContact,
   };
   const isReady = readiness.identity && readiness.routing && readiness.consent;
 
@@ -230,6 +233,26 @@ function LeadDetailPageContent() {
                   <DetailItem label="Company" value={lead.company ?? '-'} />
                   <DetailItem label="Industry" value={String(leadRecord.industry ?? '-')} />
                   <DetailItem label="Website" value={String(leadRecord.website ?? '-')} />
+                  {canUpdate && !alreadyConverted && (
+                    <div className="space-y-2">
+                      <label className="block text-sm">Assign lead to
+                        <select className="mt-1 block w-full rounded border p-2 bg-surface" value={selectedOwner}
+                          onChange={e => setSelectedOwner(e.target.value)}>
+                          <option value="">Choose an owner</option>
+                          {me && <option value={me}>Myself</option>}
+                          {(assignees?.data ?? []).filter(person => person.id !== me && person.isActive !== false).map(person =>
+                            <option key={person.id} value={person.id}>{person.firstName} {person.lastName}</option>)}
+                        </select>
+                      </label>
+                      <Button type="button" disabled={!selectedOwner || assign.isPending}
+                        onClick={() => assign.mutate({ id: leadId, data: { ownerId: selectedOwner } }, {
+                          onSuccess: () => {
+                            setSelectedOwner('');
+                            if (selectedOwner !== me) router.push('/leads');
+                          },
+                        })}>Assign owner</Button>
+                    </div>
+                  )}
                   <DetailItem label={leadRecord.needsAssignment ? 'Custodian' : 'Owner'} value={ownerLabel} />
                   {route ? <>
                     <DetailItem label="Territory" value={route.territory} />
@@ -528,6 +551,10 @@ function ConversionTab({
   const [accountName, setAccountName] = useState(defaultAccount);
   const [createDeal, setCreateDeal] = useState(true);
   const [dealName, setDealName] = useState(defaultAccount ? `${defaultAccount} Opportunity` : 'New Opportunity');
+  const [expectedCloseDate, setExpectedCloseDate] = useState('');
+  const [accountFields,setAccountFields]=useState<Record<string,unknown>>({});
+  const [contactFields,setContactFields]=useState<Record<string,unknown>>({});
+  const [dealFields,setDealFields]=useState<Record<string,unknown>>({});
   const [dealAmount, setDealAmount] = useState('');
   const [pipelineId, setPipelineId] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -585,9 +612,11 @@ function ConversionTab({
       const result = await convert.mutateAsync({
         id: leadId,
         accountId: accountId || undefined,
+        accountFields:accountId?undefined:accountFields,contactFields,dealFields:createDeal?dealFields:undefined,
         accountName: accountId ? undefined : accountName.trim(),
         createDeal,
         dealName: createDeal ? dealName.trim() || `${accountName.trim()} Opportunity` : undefined,
+        expectedCloseDate: createDeal && expectedCloseDate ? new Date(expectedCloseDate).toISOString() : undefined,
         dealAmount: createDeal && dealAmount ? Number(dealAmount) : undefined,
         pipelineId: createDeal ? pipeline?.id : undefined,
         stageId: createDeal ? stage?.id : undefined,
@@ -652,6 +681,11 @@ function ConversionTab({
         {createDeal ? (
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block">
+              <span>Expected close date</span>
+              <input className={inputClass} type="date" value={expectedCloseDate} required
+                onChange={e => setExpectedCloseDate(e.target.value)} />
+            </label>
+            <label className="block">
               <span className="mb-1 block text-xs font-medium text-on-surface-variant">Deal name</span>
               <input className={inputClass} value={dealName} onChange={(e) => setDealName(e.target.value)} />
             </label>
@@ -686,6 +720,9 @@ function ConversionTab({
             )}
           </div>
         ) : null}
+        {!accountId&&<RecordFields entity="account" value={accountFields} onChange={setAccountFields}/>}
+        <RecordFields entity="contact" value={contactFields} onChange={setContactFields}/>
+        {createDeal&&<RecordFields entity="deal" value={dealFields} onChange={setDealFields}/>}
       </fieldset>
 
       <div className="mt-6 flex items-center justify-end">

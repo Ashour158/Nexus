@@ -101,6 +101,7 @@ export interface ReportSpec {
   dataset: Dataset;
   /** Aggregate a single business record per id. Omit to query event history. */
   perRecord?: boolean;
+  nativeCurrency?: string;
   joins?: JoinClause[];
   measures: Measure[];
   dimensions: Dimension[];
@@ -168,6 +169,10 @@ export function validateReportSpec(input: unknown): ValidationResult {
     errors.push(`dataset must be one of: ${DATASETS.join(', ')}`);
   }
 
+  if (input.nativeCurrency !== undefined && (dataset !== 'deals' || typeof input.nativeCurrency !== 'string' ||
+      !/^[A-Z]{3}$/.test(input.nativeCurrency) || (Array.isArray(input.joins) && input.joins.length))) {
+    errors.push('Native reports require a single deal currency without joins');
+  }
   if (input.perRecord !== undefined && typeof input.perRecord !== 'boolean') {
     errors.push('perRecord must be boolean');
   }
@@ -373,7 +378,8 @@ export function validateReportSpec(input: unknown): ValidationResult {
     errors: [],
     spec: {
       dataset: dataset as Dataset,
-      ...(input.perRecord ? { perRecord: true } : {}),
+      ...(typeof input.perRecord === 'boolean' ? { perRecord: input.perRecord } : {}),
+      ...(typeof input.nativeCurrency === 'string' ? { nativeCurrency: input.nativeCurrency } : {}),
       ...(joins !== undefined && joins.length > 0 ? { joins } : {}),
       measures,
       dimensions,

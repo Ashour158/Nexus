@@ -66,7 +66,7 @@ function buildPrismaMock() {
   return {
     lead: {
       count: vi.fn(),
-      findMany: vi.fn(),
+      findMany: vi.fn().mockResolvedValue([]),
       findFirst: vi.fn(),
       findFirstOrThrow: vi.fn(),
       create: vi.fn(),
@@ -81,6 +81,7 @@ function buildPrismaMock() {
     fieldChangeLog: {
       createMany: vi.fn(),
     },
+    customFieldDefinition: { findMany: vi.fn().mockResolvedValue([]) },
     validationRule: { findMany: vi.fn().mockResolvedValue([]) },
     $transaction: vi.fn(),
   };
@@ -108,6 +109,37 @@ describe('leads service hardening', () => {
     ctx = makeService();
   });
 
+  it('round robins across two eligible members and never spends a turn on a failed insert', async () => {
+    let cursor = 0;
+    const update = vi.fn(async () => { cursor++; });
+    Object.assign(ctx.prisma, {
+      $queryRaw: vi.fn(),
+      salesRep: { findMany: async () => [], findFirst: async () => null },
+      assignmentRule: {
+        findMany: async () => [{id: 'rule', strategy: 'ROUND_ROBIN', assigneePool: ['one','inactive','two'], cursor}],
+        update,
+      },
+    });
+    const create = () => ctx.service.createLead(TENANT, {
+      ...makeLead(), assignmentMode: 'auto', directory: new Set(['one','two']),
+    } as never, true);
+    ctx.prisma.lead.create.mockRejectedValueOnce(new Error('insert failed'));
+    await expect(create()).rejects.toThrow('insert failed');
+    expect(update).not.toHaveBeenCalled();
+    ctx.prisma.lead.create.mockImplementation(async ({data}) => makeLead(data));
+    const owners: string[] = [];
+    for (let i = 0; i < 6; i++) owners.push((await create()).ownerId);
+    expect(owners).toEqual(['one','two','one','two','one','two']);
+    expect(cursor).toBe(6);
+  });
+
+  it('loads archived opt-outs when displaying a case-variant email', async () => {
+    ctx.prisma.lead.findFirst.mockResolvedValue(makeLead({gdprConsent: true}));
+    ctx.prisma.lead.findMany.mockResolvedValue([{ id:'archived', email:'MARIAM@EXAMPLE.COM' }]);
+    const lead = await ctx.service.getLeadById(TENANT, 'lead_1');
+    expect(lead).toMatchObject({doNotContact:true,gdprConsent:false});
+  });
+
   it('detects duplicate leads by exact phone without matching a shared suffix', async () => {
     ctx.prisma.lead.findFirst.mockResolvedValue(makeLead());
     const matches = await ctx.service.findDuplicateLeads(TENANT, { phone: '010 1234 5678', country: 'EG' });
@@ -118,7 +150,7 @@ describe('leads service hardening', () => {
   });
 
   it('rejects duplicate leads by email unless force is enabled', async () => {
-    ctx.prisma.lead.findFirst.mockResolvedValueOnce(makeLead());
+    ctx.prisma.lead.findMany.mockResolvedValueOnce([makeLead({ email: 'MARIAM@EXAMPLE.COM' })]);
 
     await expect(
       ctx.service.createLead(TENANT, {
@@ -206,7 +238,12 @@ describe('leads service hardening', () => {
     ctx.prisma.lead.findFirstOrThrow.mockResolvedValue(makeLead());
 
     await ctx.service.deleteLead(TENANT, 'lead_1');
-    const restored = await ctx.service.restoreLead(TENANT, 'lead_1');
+    ctx.prisma.lead.update.mockResolvedValue(makeLead());
+    const restored = await ctx.service.restoreLead(TENANT, 'lead_1', 'user_1');
+    expect(ctx.prisma.lead.update).toHaveBeenLastCalledWith({
+      where: { id: 'lead_1', tenantId: TENANT, ownerId: 'user_1', deletedAt: { not: null } },
+      data: { deletedAt: null, deletedBy: null, deletedByName: null },
+    });
 
     expect(restored.id).toBe('lead_1');
     expect(ctx.prisma.lead.update).toHaveBeenCalledWith(
@@ -329,7 +366,7 @@ describe('leads service hardening', () => {
   });
 
   it('throws NotFoundError when restoring a non-archived or missing lead', async () => {
-    ctx.prisma.lead.updateMany.mockResolvedValue({ count: 0 });
+    ctx.prisma.lead.update.mockRejectedValue({ code: 'P2025' });
 
     await expect(ctx.service.restoreLead(TENANT, 'missing')).rejects.toBeInstanceOf(NotFoundError);
   });

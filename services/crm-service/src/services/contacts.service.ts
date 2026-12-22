@@ -9,6 +9,7 @@ import type {
   UpdateContactInput,
 } from '@nexus/validation';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
+import { contactDecision, emailKey, evidence, grant, suppressedLeads } from '../lib/outreach-identity.js';
 import { computeBlindIndex } from '@nexus/security';
 import { Prisma } from '../../../../node_modules/.prisma/crm-client/index.js';
 import type { Contact, Deal } from '../../../../node_modules/.prisma/crm-client/index.js';
@@ -86,8 +87,25 @@ function resolveSortField(
 }
 
 export function createContactsService(prisma: CrmPrisma, producer: NexusProducer) {
-  async function loadOrThrow(tenantId: string, id: string): Promise<Contact> {
-    const row = await prisma.contact.findFirst({ where: { id, tenantId } });
+  async function projectPreferences<T extends Contact & { consents?: Parameters<typeof contactDecision>[0]['consents'] }>(
+    tenantId: string, rows: T[]
+  ) {
+    const blocked = await suppressedLeads(prisma, tenantId, rows.map(row => emailKey(row.email)));
+    for (const row of rows) {
+      const suppressed = blocked.has(emailKey(row.email));
+      const current = contactDecision(row, suppressed);
+      row.gdprConsent = current.gdprConsent;
+      if (!current.gdprConsent) row.gdprConsentAt = null;
+      if (suppressed) row.doNotCall = row.doNotEmail = true;
+      delete row.consents;
+    }
+  }
+
+  async function loadOrThrow(tenantId: string, id: string) {
+    const row = await prisma.contact.findFirst({
+      where: { id, tenantId },
+      include: { consents: { where: { tenantId }, select: evidence } },
+    });
     if (!row) throw new NotFoundError('Contact', id);
     return row;
   }
@@ -122,6 +140,7 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
           if (q || encryptedSort) {
             const all = await prisma.contact.findMany({
               where,
+              include: { consents: { where: { tenantId }, select: evidence } },
               take: DECRYPT_SEARCH_CAP,
               orderBy: { createdAt: 'desc' },
             });
@@ -141,6 +160,7 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
               (pagination.page - 1) * pagination.limit,
               pagination.page * pagination.limit
             );
+            await projectPreferences(tenantId, page as unknown as Contact[]);
             const masked = (await maskFieldPermissions(
               prisma,
               tenantId,
@@ -155,11 +175,13 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
             prisma.contact.count({ where }),
             prisma.contact.findMany({
               where,
+              include: { consents: { where: { tenantId }, select: evidence } },
               skip: (pagination.page - 1) * pagination.limit,
               take: pagination.limit,
               orderBy,
             }),
           ]);
+          await projectPreferences(tenantId, rows);
           const masked = (await maskFieldPermissions(
             prisma,
             tenantId,
@@ -175,9 +197,10 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
     async getContactById(tenantId: string, id: string, access?: ReadAccessContext): Promise<Contact & { emails: unknown[]; addresses: unknown[] }> {
       const contact = await prisma.contact.findFirst({
         where: { id, tenantId },
-        include: { emails: true, addresses: true },
+        include: { emails: true, addresses: true, consents: { where: { tenantId }, select: evidence } },
       });
       if (!contact) throw new NotFoundError('Contact', id);
+      await projectPreferences(tenantId, [contact]);
       return (await maskFieldPermissions(
         prisma,
         tenantId,
@@ -207,13 +230,15 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
 
       // Enforce active validation rules (fail-open: no rules / eval error => allow).
       await enforceValidationRules(prisma, tenantId, 'contact', data as Record<string, unknown>);
-      // Low-code governance: validate customFields against CustomFieldDefinition (422 on violation, fail-open).
+      // Low-code governance: validate customFields against CustomFieldDefinition (422 on violation).
       await validateCustomFields(prisma, tenantId, 'contact', data.customFields);
 
       const emails = data.emails && data.emails.length > 0 ? data.emails : (data.email ? [{ email: data.email, label: 'work', isPrimary: true }] : []);
       const hasPrimary = emails.some((e) => e.isPrimary);
       if (emails.length > 0 && !hasPrimary) emails[0].isPrimary = true;
 
+      const suppressed = (await suppressedLeads(prisma, tenantId, [emailKey(data.email)])).size > 0;
+      const affirmative = !suppressed && data.gdprConsent === true;
       const created = await prisma.contact.create({
         data: {
           tenantId,
@@ -235,10 +260,11 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
           address: data.address ?? null,
           timezone: data.timezone ?? null,
           preferredChannel: data.preferredChannel ?? null,
-          doNotEmail: data.doNotEmail ?? false,
-          doNotCall: data.doNotCall ?? false,
-          gdprConsent: data.gdprConsent ?? false,
-          gdprConsentAt: data.gdprConsent ? new Date() : null,
+          doNotEmail: suppressed || !!data.doNotEmail,
+          doNotCall: suppressed || !!data.doNotCall,
+          gdprConsent: affirmative,
+          gdprConsentAt: affirmative ? new Date() : null,
+          ...(affirmative ? { consents: { create: grant(tenantId, 'CONTACT_FORM') } } : {}),
           customFields: data.customFields as Prisma.InputJsonValue,
           tags: data.tags,
           emails: { create: emails.map((e) => ({ email: e.email, label: e.label ?? 'work', isPrimary: e.isPrimary ?? false })) },
@@ -386,11 +412,30 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
         mergeForValidation(existing as Record<string, unknown>, safeUpdate as Record<string, unknown>)
       );
 
-      // Low-code governance: validate incoming customFields (422 on violation, fail-open).
-      if (data.customFields !== undefined) {
-        await validateCustomFields(prisma, tenantId, 'contact', data.customFields);
-      }
+      await validateCustomFields(prisma,tenantId,'contact',safeUpdate.customFields===undefined?existing.customFields:safeUpdate.customFields);
 
+      const changedAddress = safeUpdate.email !== undefined &&
+        emailKey(safeUpdate.email as string | null) !== emailKey(existing.email);
+      const target = changedAddress ? safeUpdate.email as string | null : existing.email;
+      const suppressed = (await suppressedLeads(prisma, tenantId, [emailKey(target)])).size > 0;
+      if (suppressed) safeUpdate.doNotEmail = safeUpdate.doNotCall = true;
+      if (changedAddress || suppressed || safeUpdate.gdprConsent === false) {
+        safeUpdate.gdprConsent = false;
+        safeUpdate.gdprConsentAt = null;
+        safeUpdate.consents = { updateMany: {
+          where: { tenantId, status: 'GRANTED', channel: { in: ['MARKETING', 'EMAIL'] } },
+          data: { withdrawnAt: new Date(), status: 'WITHDRAWN' },
+        } };
+      } else if (safeUpdate.gdprConsent === true && contactDecision(existing, false).gdprConsent) {
+        // Full-form edits must not replace evidence or extend its original expiry.
+        safeUpdate.gdprConsentAt = existing.gdprConsentAt;
+      } else if (safeUpdate.gdprConsent === true) {
+        const proof = { ...grant(tenantId, 'CONTACT_FORM'), recordedBy: changedBy };
+        safeUpdate.consents = { upsert: {
+          where: { tenantId_contactId_channel: { tenantId, contactId: id, channel: 'MARKETING' } },
+          create: proof, update: { ...proof, withdrawnAt: null, expiresAt: null },
+        } };
+      }
       const updated = await prisma.contact.update({
         where: { id, tenantId, ...revision }, data: safeUpdate,
       }).catch(error => revisionFailure(error, ifMatch));

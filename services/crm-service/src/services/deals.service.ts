@@ -1,3 +1,4 @@
+import { validateCustomFields } from '../lib/custom-field-validation.js';
 import { recordRevision, revisionFailure } from '../lib/record-revision.js';
 import { requireStageEvidence } from '../lib/stage-evidence.js';
 import { effectiveProbability, deriveForecastCategory, forecastOpenWhere } from '../lib/forecast-rollup.service.js';
@@ -169,7 +170,7 @@ function buildDealListWhere(
   tenantId: string,
   filters: DealListFilters
 ): Prisma.DealWhereInput {
-  const where: Prisma.DealWhereInput = { tenantId };
+  const where: Prisma.DealWhereInput = { tenantId, ...(filters.forecastWindow ? { isWorkspaceSample: false } : {}) };
 
   if (filters.status) {
     where.status = filters.status;
@@ -259,7 +260,9 @@ function deriveRecurringRevenue(
 function dealSnapshotForHistory(d: Deal): Record<string, unknown> {
   return {
     name: d.name,
-    amount: d.amount.toFixed(2),
+    amount: d.amount.toString(),
+    currency: d.currency,
+    forecastCategory: d.forecastCategory,
     stageId: d.stageId,
     pipelineId: d.pipelineId,
     probability: d.probability,
@@ -475,6 +478,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       }
 
       requireStageEvidence(stage.requiredFields, data);
+      await validateCustomFields(prisma,tenantId,'deal',data.customFields);
       const uniqueContactIds = [...new Set(data.contactIds ?? [])];
       if (uniqueContactIds.length > 0) {
         const contactRows = await prisma.contact.findMany({
@@ -854,6 +858,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         roles
       );
       const safeUpdateData = permResult.update as Prisma.DealUpdateInput;
+      await validateCustomFields(prisma,tenantId,'deal',safeUpdateData.customFields===undefined?existing.customFields:safeUpdateData.customFields);
 
       // Validation rules run against the post-write record. Build the candidate
       // from the raw scalar patch merged onto the existing row, dropping any

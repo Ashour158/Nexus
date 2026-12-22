@@ -7,6 +7,7 @@ import { processOrderMilestones } from '../services/payment-schedules.service.js
 import { createHash, randomUUID } from 'node:crypto';
 import { toPaginatedResult } from '@nexus/shared-types';
 import type { EngineContext } from '@nexus/domain-core';
+import { policyFor } from '../services/commercial-policy.js';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
 import { BusinessRuleError, NexusError, NotFoundError, ValidationError } from '@nexus/service-utils';
 import type {
@@ -1480,6 +1481,9 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         payload: {
           quoteId: quote.id,
           approvalRequestId: input.approvalRequestId,
+          dealId: quote.dealId,
+          quoteNumber: quote.quoteNumber,
+          total: Number(quote.total.toFixed(precision(quote.currency))),
           previousStatus: quote.status,
           status: 'REJECTED',
           reason,
@@ -2269,12 +2273,15 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           idempotencyKey: meta.idempotencyKey ?? ctx.audit.requestId,
           payload: { now: ctx.now },
         });
+        const milestones = await policyFor(prisma, actor(ctx).tenantId);
         const quote = await quotes.acceptQuote(actor(ctx).tenantId, id, meta.expectedQuoteVersion);
         await emitCommercialEvent(ctx, {
           type: 'quote.accepted',
           aggregateType: 'quote',
           aggregateId: quote.id,
           payload: {
+            milestones,
+            acceptedVersion: quote.version,
             quoteId: quote.id,
             quoteNumber: quote.quoteNumber,
             accountId: quote.accountId,
@@ -2817,6 +2824,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         aggregateType: 'order',
         aggregateId: order.id,
         payload: {
+          draftInvoice: (await policyFor(prisma, order.tenantId)).draftInvoice,
           orderId: order.id,
           orderNumber: order.orderNumber,
           accountId: order.accountId,
@@ -2930,6 +2938,8 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           accountId: updated.accountId,
           previousStatus: current,
           status: updated.status,
+          draftInvoice: current !== 'CONFIRMED' && updated.status === 'CONFIRMED' &&
+            (await policyFor(prisma, tenantId)).draftInvoice,
           total: Number(updated.total.toFixed(precision(updated.currency))),
           currency: updated.currency,
         },
@@ -3113,13 +3123,18 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
               },
             },
           });
-          await tx.quote.update({
+          const converted = await tx.quote.update({
             where: {
               id: quote.id, tenantId, status: quote.status, version: quote.version,
               approvalRequired: quote.approvalRequired, approvalStatus: quote.approvalStatus,
             },
             data: { status: 'CONVERTED', version: { increment: 1 } },
           });
+          await tx.quoteRevision.create({ data: {
+            tenantId, quoteId: quote.id, version:converted.version, status:converted.status,
+            reason:'quote.converted_to_order', createdById:actor(ctx).userId,
+            snapshot:jsonSafe({...converted, orderNumber:created.orderNumber}),
+          }});
           // RR-H9: consume promo redemptions atomically as part of the commit. A
           // capped promo throws here and rolls the whole conversion back.
           await commitPromoRedemptions(tx as unknown as SqlRunner, tenantId, quote.appliedPromos);
@@ -3129,6 +3144,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             aggregateType: 'quote',
             aggregateId: quote.id,
             payload: {
+              draftInvoice: (await policyFor(tx as FinancePrisma, tenantId)).draftInvoice,
               quoteId: quote.id,
               quoteNumber: quote.quoteNumber,
               orderId: created.id,

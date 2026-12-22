@@ -15,6 +15,10 @@ describe('what middleware lets through without a session', () => {
     expect(isPublicPath('/customer')).toBe(true);
     expect(isPublicPath('/customer/settings')).toBe(false);
     expect(isPublicPath(TOKEN)).toBe(true);
+    const link = '/portal/' + crypto.randomUUID();
+    expect(isPublicPath(link)).toBe(true);
+    expect(isPublicPath(link + '/settings')).toBe(false);
+    expect(isPublicPath(link + 'x')).toBe(false);
     expect(isPublicPath(`${TOKEN}/`)).toBe(true);
   });
 

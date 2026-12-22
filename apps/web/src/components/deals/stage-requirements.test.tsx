@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import DealEditPage from '@/app/(dashboard)/deals/[id]/edit/page';
 
 const source = vi.hoisted(() => ({
@@ -20,12 +21,14 @@ vi.mock('@/hooks/use-pipelines', () => ({
 vi.mock('@/hooks/use-deals', () => ({
   useDeal: () => ({ data: { ...source.deal } }), useUpdateDeal: () => ({ mutate: source.mutate }),
 }));
-vi.mock('@/stores/auth.store', () => ({ useAuthStore: () => () => true }));
+vi.mock('@/stores/auth.store', () => ({ useAuthStore: (select: (s:unknown)=>unknown) => select({tenantId:'tenant',hasPermission:()=>true}) }));
 
 afterEach(cleanup);
 
 it('previews required evidence, preserves unsaved changes and sends the original revision', async () => {
-  const { rerender } = render(<DealEditPage />);
+  const client = new QueryClient({defaultOptions:{queries:{staleTime: Infinity}}});
+  client.setQueryData(['effective-fields','tenant','deal'],[]);
+  const { rerender } = render(<DealEditPage />, {wrapper:({children})=><QueryClientProvider client={client}>{children}</QueryClientProvider>});
   fireEvent.change(await screen.findByLabelText('Stage'), { target: { value: 'target' } });
   expect(screen.getByRole('link', { name: 'Economic Buyer name' })).toHaveAttribute('href', '#evidence-meddicicData.economicBuyer.name');
   expect(screen.getByText(/Only a pipeline administrator/)).toBeVisible();

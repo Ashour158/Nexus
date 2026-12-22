@@ -116,6 +116,7 @@ function buildPrismaMock() {
     note: { findMany: vi.fn() },
     quote: { count: vi.fn(), findMany: vi.fn() },
     fieldPermission: { findMany: vi.fn().mockResolvedValue([]) },
+    customFieldDefinition: { findMany: vi.fn().mockResolvedValue([]) },
     validationRule: { findMany: vi.fn().mockResolvedValue([]) },
     $transaction: vi.fn(async (ops: unknown[]) => Promise.all(ops as Promise<unknown>[])),
   };
@@ -628,7 +629,7 @@ it('intersects owner selection with a team grant and applies the forecast window
   expect(result.data[0].probability).toBe(0);
   expect(result.data[0]).not.toHaveProperty('stage');
   expect(prisma.deal.findMany).toHaveBeenCalledWith(expect.objectContaining({
-    skip: 3, take: 3, where: { tenantId: TENANT, ownerId: 'other', AND: [ownershipWhere],
+    skip: 3, take: 3, where: { tenantId: TENANT, isWorkspaceSample: false, ownerId: 'other', AND: [ownershipWhere],
       status: 'OPEN', deletedAt: null, forecastCategory: { in: ['PIPELINE', 'BEST_CASE', 'COMMIT'] },
       expectedCloseDate: { gte: start, lte: end } },
   }));

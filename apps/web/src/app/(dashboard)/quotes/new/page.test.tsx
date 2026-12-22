@@ -50,6 +50,8 @@ it('prices using template terms and sends the reviewed terms on creation', async
   fireEvent.click(screen.getByRole('button', { name: /Care plan/ }));
   fireEvent.click(screen.getByText('Next step'));
   expect(screen.getByLabelText('Payment terms')).toHaveValue('NET_60');
+  expect(screen.getByText(/Run CPQ to calculate discounts/)).toBeInTheDocument();
+  expect(screen.queryByText(/Total:/)).toBeNull();
   fireEvent.click(screen.getByText('Run CPQ & continue'));
   const terms = await screen.findByLabelText('Terms and conditions');
   expect(terms).toHaveValue('Annual renewal');

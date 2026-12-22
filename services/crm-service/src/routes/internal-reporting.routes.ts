@@ -1,3 +1,5 @@
+import { computeBlindIndex } from '@nexus/security';
+import { contactDecision, emailKey, evidence, suppressedLeads } from '../lib/outreach-identity.js';
 import { outreachPreferences } from '../lib/contact-preferences.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -19,6 +21,20 @@ function tenantIdFromRequest(req: FastifyRequest): string | null {
 export async function registerInternalReportingRoutes(app: FastifyInstance, prisma: CrmPrisma): Promise<void> {
   await app.register(
     async (r) => {
+      // Internal projection deliberately exposes only the current salesperson's id.
+      r.get('/internal/deals/:id/owner', async (req, reply) => {
+        if (!verifyServiceToken(req)) return reply.code(401).send({ success: false });
+        const tenantId = tenantIdFromRequest(req);
+        const { id } = req.params as { id: string };
+        if (!tenantId || !id) return reply.code(400).send({ success: false });
+        const data = await prisma.deal.findFirst({
+          where: { tenantId, id, deletedAt: null },
+          select: { ownerId: true },
+        });
+        if (!data) return reply.code(404).send({ success: false });
+        return reply.send({ success: true, data });
+      });
+
       /** Deal rows for funnel, snapshots, — filter by tenant + dates. */
       r.get('/internal/reporting/deals', async (req, reply) => {
         if (!verifyServiceToken(req)) return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: req.id } });
@@ -232,12 +248,14 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
             where: { id: objectId, tenantId, deletedAt: null, isActive: true },
             select: {
               id: true, email: true, phone: true, mobile: true, doNotEmail: true, doNotCall: true,
-              consents: { where: { tenantId }, select: { channel: true, status: true, withdrawnAt: true, expiresAt: true } },
+              consents: { where: { tenantId }, select: evidence },
             },
           });
           if (!contact) {
             return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Contact not found', requestId: req.id } });
           }
+          const blocked = await suppressedLeads(prisma, tenantId, [emailKey(contact.email)]);
+          const decision = contactDecision(contact, blocked.size > 0);
           return reply.send({
             success: true,
             data: {
@@ -245,7 +263,10 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
               objectId: contact.id,
               email: contact.email,
               phone: contact.phone ?? contact.mobile ?? null,
-              ...outreachPreferences(contact),
+              doNotEmail: decision.doNotEmail,
+              doNotCall: decision.doNotCall,
+              doNotSms: decision.doNotSms,
+              doNotWhatsApp: decision.doNotWhatsApp,
             },
           });
         }
@@ -253,11 +274,23 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
         if (objectType === 'LEAD') {
           const lead = await prisma.lead.findFirst({
             where: { id: objectId, tenantId, deletedAt: null, convertedAt: null, status: { not: 'CONVERTED' } },
-            select: { id: true, email: true, phone: true, doNotContact: true },
+            select: { id: true, email: true, phone: true, doNotContact: true, gdprConsent: true, gdprConsentAt: true },
           });
           if (!lead) {
             return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Lead not found', requestId: req.id } });
           }
+          const address = emailKey(lead.email);
+          const blocked = await suppressedLeads(prisma, tenantId, [address]);
+          const matched = address ? await prisma.contact.findMany({
+            where: { tenantId, deletedAt: {}, OR: [{ emailHash: computeBlindIndex(address) }, { emailHash: null }] },
+            select: {
+              email: true, doNotEmail: true, doNotCall: true,
+              consents: { where: { tenantId }, select: evidence },
+            },
+          }) : [];
+          const restrictions = matched.filter(row => emailKey(row.email) === address)
+            .map(row => outreachPreferences(row));
+          const suppressed = lead.doNotContact || blocked.size > 0;
           return reply.send({
             success: true,
             data: {
@@ -267,10 +300,10 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
               phone: lead.phone,
               // Lead carries one opt-out flag; report it as both so a caller
               // never emails or dials a lead who asked not to be contacted.
-              doNotEmail: lead.doNotContact,
-              doNotCall: lead.doNotContact,
-              doNotSms: lead.doNotContact,
-              doNotWhatsApp: lead.doNotContact,
+              doNotEmail: suppressed || !lead.gdprConsent || !lead.gdprConsentAt || restrictions.some(row => row.doNotEmail),
+              doNotCall: suppressed || restrictions.some(row => row.doNotCall),
+              doNotSms: suppressed || restrictions.some(row => row.doNotSms),
+              doNotWhatsApp: suppressed || restrictions.some(row => row.doNotWhatsApp),
             },
           });
         }

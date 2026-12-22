@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { randomUUID } from 'crypto';
 import type { NexusProducer } from '@nexus/kafka';
 import type { Prisma } from '../../../../node_modules/.prisma/chatbot-client/index.js';
-import { runInTenantScope } from '@nexus/service-utils';
+import { checkCommercialAccess, runInTenantScope } from '@nexus/service-utils';
 import type { ChatbotPrisma } from '../prisma.js';
 import { findWebConversationBySessionToken } from '../lib/pinned-lookup.js';
 import { processMessage } from '../services/conversation.service.js';
@@ -145,6 +145,7 @@ export async function registerChatRoutes(
       });
     }
     const tenantId = resolution.tenantId;
+    await checkCommercialAccess(tenantId, 'chatbot-service');
 
     const externalId = `web:${randomUUID()}`;
     const sessionToken = randomUUID();
@@ -225,6 +226,7 @@ export async function registerChatRoutes(
     }
     const conv = pinned;
 
+    await checkCommercialAccess(conv.tenantId, 'chatbot-service');
     return runInTenantScope({ tenantId: conv.tenantId }, async () => {
       await prisma.conversationMessage.create({
         data: { conversationId: conv.id, direction: 'INBOUND', body: text },
@@ -302,6 +304,7 @@ export async function registerChatRoutes(
     }
     const conv = pinned;
 
+    await checkCommercialAccess(conv.tenantId, 'chatbot-service');
     return runInTenantScope({ tenantId: conv.tenantId }, async () => {
       const messages = await prisma.conversationMessage.findMany({
         where: { conversationId: conv.id },

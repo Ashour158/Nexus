@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2, GripVertical, Settings2 } from 'lucide-react';
+import { api } from '@/lib/api-client';
 import { notify } from '@/lib/toast';
 
 type EntityType = 'contact' | 'deal' | 'lead' | 'account';
@@ -44,19 +45,11 @@ export default function CustomFieldsSettingsPage() {
 
   const { data: fields = [], isLoading } = useQuery<FieldDef[]>({
     queryKey: ['custom-field-defs', entityType],
-    queryFn: () => fetch(`/api/custom-fields?entityType=${entityType}`).then((r) => r.json()),
+    queryFn: () => api.get<FieldDef[]>('/custom-fields',{params:{entityType}}),
   });
 
   const createMutation = useMutation({
-    mutationFn: (body: object) =>
-      fetch('/api/custom-fields', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }).then((r) => {
-        if (!r.ok) throw new Error('Create failed');
-        return r.json();
-      }),
+    mutationFn: (body: object) => api.post('/custom-fields',body),
     onSuccess: () => {
       notify.success('Field created');
       setShowAddForm(false);
@@ -67,7 +60,7 @@ export default function CustomFieldsSettingsPage() {
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => fetch(`/api/custom-fields/${id}`, { method: 'DELETE' }),
+    mutationFn: (id: string) => api.delete(`/custom-fields/${id}`),
     onSuccess: () => {
       notify.success('Field removed');
       void qc.invalidateQueries({ queryKey: ['custom-field-defs', entityType] });

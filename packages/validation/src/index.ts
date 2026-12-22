@@ -396,11 +396,15 @@ export const LeadListQuerySchema = PaginationSchema.extend({
 });
 
 export const ConvertLeadSchema = z.object({
+  accountFields:z.record(z.string(),z.unknown()).optional(),
+  contactFields:z.record(z.string(),z.unknown()).optional(),
+  dealFields:z.record(z.string(),z.unknown()).optional(),
   accountName: z.string().min(1).max(200).optional(),
   accountId: z.string().cuid().optional(),
   createDeal: z.boolean().default(false),
   dealName: z.string().min(1).max(200).optional(),
   dealAmount: z.number().min(0).optional(),
+  expectedCloseDate: z.string().datetime({ offset: true }).optional(),
   pipelineId: z.string().cuid().optional(),
   stageId: z.string().cuid().optional(),
 });

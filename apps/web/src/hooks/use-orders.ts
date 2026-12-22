@@ -59,6 +59,7 @@ export interface SalesOrder {
   quoteId?: string | null;
   ownerId: string;
   orderNumber: string;
+  invoice?: { id: string; invoiceNumber: string } | null;
   name: string;
   status: SalesOrderStatus;
   currency: string;
@@ -130,13 +131,13 @@ export function useOrder(id: string) {
 /** Create an invoice FROM a confirmed order — the commercial-chain terminus. */
 export function useCreateInvoiceFromOrder() {
   const qc = useQueryClient();
-  return useMutation<Invoice, Error, { id: string; data?: CreateInvoiceFromOrderInput }>({
+  return useMutation<Invoice & { reused?: boolean }, Error, { id: string; data?: CreateInvoiceFromOrderInput }>({
     mutationFn: ({ id, data }) => apiClients.finance.post<Invoice>(`/orders/${id}/invoice`, data ?? {}),
     onSuccess: (_inv, { id }) => {
       qc.invalidateQueries({ queryKey: orderKeys.detail(id) });
       qc.invalidateQueries({ queryKey: orderKeys.lists() });
       qc.invalidateQueries({ queryKey: invoiceKeys.lists() });
-      notify.success('Invoice created from order');
+      notify.success(_inv.reused ? 'Opened existing invoice' : 'Invoice created from order');
     },
     onError: (err) => notify.error('Failed to create invoice', err.message),
   });

@@ -1,3 +1,5 @@
+import { checkUserAccess } from './user-access.js';
+import { checkCommercialAccess } from './commercial-access.js';
 import { createdReference, recordSources, registerReference } from './record-reference.js';
 import Fastify, { type FastifyInstance, type RawServerDefault } from 'fastify';
 import fastifyJwt from '@fastify/jwt';
@@ -489,10 +491,27 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
 
     try {
       await request.jwtVerify();
-      const payload = request.user as { tenantId: string; sub: string };
+      const payload = request.user as { tenantId: string; sub: string; passwordChangeOnly?: boolean };
+      if (payload.passwordChangeOnly && !(config.name === 'auth-service' && request.method === 'POST' && path === '/api/v1/auth/change-password')) {
+        return reply.code(403).send({ success: false, error: {
+          code: 'PASSWORD_CHANGE_REQUIRED', message: 'Change your temporary password before continuing.', requestId: request.id,
+        }});
+      }
       const ctx = request.requestContext as { set: (key: string, value: string) => void };
       ctx.set('tenantId', payload.tenantId);
       ctx.set('userId', payload.sub);
+      // Only the auth-service signs user grants, now carrying accessVersion.
+      // JWKS also accepts prior RS256 sessions until their access token expires.
+      // Legacy HMAC service principals have no membership at auth-service.
+      if (config.name !== 'auth-service' && (jwksUrl || 'accessVersion' in payload || 'type' in payload)) {
+        try {
+          if (!(await checkUserAccess(payload, request.headers.authorization))) {
+            return reply.code(401).send({success:false,error:{code:'SESSION_REVOKED',message:'Please sign in again.',requestId:request.id}});
+          }
+        } catch {
+          return reply.code(503).send({success:false,error:{code:'SERVICE_UNAVAILABLE',message:'Account status unavailable.',requestId:request.id}});
+        }
+      }
     } catch {
       return reply.code(401).send({
         success: false,
@@ -583,6 +602,14 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
 
   // ─── Audit trail on mutating requests ──────────────────────────────────────
   //
+  // Only the verified JWT principal supplies the tenant. No body, query or
+  // user-supplied tenant header can select a different subscription.
+  app.addHook('preHandler', async (request) => {
+    const principal = request.user as { tenantId?: string } | undefined;
+    if (!principal) return; // public callbacks and trusted service maintenance
+    await checkCommercialAccess(principal.tenantId ?? '', config.name, request.routeOptions.url ?? '');
+  });
+
   // Register only committed creates. A metadata outage cannot roll back a legal document.
   if (process.env.METADATA_SERVICE_URL && recordSources.has(config.name)) {
     const baseUrl = process.env.METADATA_SERVICE_URL;

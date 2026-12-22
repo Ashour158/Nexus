@@ -62,6 +62,7 @@ export interface Ticket {
   assigneeId?: string | null;
   teamId?: string | null;
   slaPolicyId?: string | null;
+  slaPausedAt?: string | null;
   firstResponseDueAt?: string | null;
   resolutionDueAt?: string | null;
   firstRespondedAt?: string | null;
@@ -316,9 +317,9 @@ export function useAssignTicket() {
 
 export function useTransitionTicket() {
   const qc = useQueryClient();
-  return useMutation<Ticket, Error, { id: string; status: TicketStatus }>({
-    mutationFn: ({ id, status }) =>
-      apiClients.tickets.post<Ticket>(`/tickets/${id}/transition`, { status }),
+  return useMutation<Ticket, Error, { id: string; status: TicketStatus; disposition?: string; resolution?: string }>({
+    mutationFn: ({ id, status, disposition, resolution }) =>
+      apiClients.tickets.post<Ticket>(`/tickets/${id}/transition`, { status, disposition, resolution }),
     onSuccess: (_t, { id }) => {
       qc.invalidateQueries({ queryKey: ticketKeys.detail(id) });
       qc.invalidateQueries({ queryKey: ticketKeys.lists() });

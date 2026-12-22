@@ -71,6 +71,7 @@ export interface ReportSpec {
   dataset: Dataset;
   /** Aggregate a single business record per id. Omit to query event history. */
   perRecord?: boolean;
+  nativeCurrency?: string;
   joins?: ReportSpecJoin[];
   measures: ReportSpecMeasure[];
   dimensions: ReportSpecDimension[];
@@ -88,6 +89,7 @@ export interface DrillPoint {
 export interface DrillDownSpec {
   dataset: Dataset;
   perRecord?: boolean;
+  nativeCurrency?: string;
   joins?: ReportSpecJoin[];
   filters?: ReportSpecFilter[];
   at?: DrillPoint[];

@@ -37,6 +37,7 @@ import { timelineMeta } from '@/lib/timeline-icons';
 import { useContact, useContactDeals } from '@/hooks/use-contacts';
 import { useRelatedAccounts, type RelatedAccount } from '@/hooks/use-account-relations';
 import { activityKeys, useActivities } from '@/hooks/use-activities';
+import { RecordReference } from '@/components/crm/record-reference';
 import { useUsers } from '@/hooks/use-users';
 import { EnrichmentPanel } from '@/components/crm/EnrichmentPanel';
 import { CustomFieldsSection } from '@/components/crm/CustomFieldsSection';
@@ -217,8 +218,8 @@ function ContactDetailPageContent() {
 
   const ownerFromList = (usersQuery.data?.data ?? []).find((u) => u.id === contact.ownerId);
   const ownerName = ownerFromList
-    ? `${ownerFromList.firstName ?? ''} ${ownerFromList.lastName ?? ''}`.trim() || ownerFromList.email || contact.ownerId
-    : contact.ownerId;
+    ? `${ownerFromList.firstName ?? ''} ${ownerFromList.lastName ?? ''}`.trim() || ownerFromList.email || 'Assigned teammate'
+    : contact.ownerId?'Assigned teammate':'Unassigned';
 
   const tabs: { id: ContactTab; label: string }[] = [
     { id: 'overview', label: 'Overview' },
@@ -286,7 +287,7 @@ function ContactDetailPageContent() {
                 entityType="contact"
                 entityId={contactId}
                 to={contact.email}
-                disabled={contact.doNotEmail}
+                disabled={contact.doNotEmail || !contact.gdprConsent}
                 disabledReason="Contact has opted out of email"
               />
               <Link href={`/contacts/${contactId}/portal`}>
@@ -353,14 +354,14 @@ function ContactDetailPageContent() {
                   value={
                     contact.accountId ? (
                       <Link href={`/accounts/${contact.accountId}`} className="font-semibold text-primary hover:underline">
-                        {contact.accountId}
+                        <RecordReference path={'/accounts/'+contact.accountId} label="Account"/>
                       </Link>
                     ) : (
                       'Unassigned'
                     )
                   }
                 />
-                <DetailItem label="Owner" value={contact.ownerId} />
+                <DetailItem label="Owner" value={ownerName} />
                 <DetailItem label="Department" value={contact.department ?? 'None'} />
                 <DetailItem label="Preferred channel" value={contact.preferredChannel ?? 'Email'} />
               </InfoCard>
@@ -580,7 +581,7 @@ function ContactOverviewTab({
         <DetailItem label="Twitter / X" value={contact.twitterHandle ?? 'Not set'} />
         <DetailItem label="Address" value={[contact.address, contact.city, contact.country].filter(Boolean).join(', ') || 'Not set'} />
         <DetailItem label="Timezone" value={contact.timezone ?? 'Not set'} />
-        <DetailItem label="Account" value={contact.accountId ? <Link href={`/accounts/${contact.accountId}`} className="font-semibold text-primary hover:underline">{contact.accountId}</Link> : 'Unassigned'} />
+        <DetailItem label="Account" value={contact.accountId ? <Link href={`/accounts/${contact.accountId}`} className="font-semibold text-primary hover:underline"><RecordReference path={'/accounts/'+contact.accountId} label="Account"/></Link> : 'Unassigned'} />
       </InfoCard>
 
       <InfoCard title="Consent & controls" icon={<ShieldCheck className="h-4 w-4" />}>

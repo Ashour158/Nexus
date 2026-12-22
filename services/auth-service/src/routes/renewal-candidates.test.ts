@@ -4,7 +4,7 @@ import { registerInternalRoutes } from './internal.routes.js';
 
 it.each([
   ['renewalOwnersOnly', 'contracts:read'],
-  ['approvalOwnersOnly', 'settings:update'],
+  ['approvalOwnersOnly', 'approvals:decide'],
 ])('limits %s to active users with local %s grants', async (flag, permission) => {
   vi.stubEnv('INTERNAL_SERVICE_TOKEN', 'fixture-only');
   const app = Fastify();

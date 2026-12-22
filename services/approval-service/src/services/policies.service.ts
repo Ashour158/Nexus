@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Prisma } from '../../../../node_modules/.prisma/approval-client/index.js';
 import type { ApprovalPrisma } from '../prisma.js';
 
@@ -106,6 +107,19 @@ export function createPoliciesService(prisma: ApprovalPrisma) {
       }));
     },
 
+    // Internal Finance callers may bootstrap a managed policy once. Never
+    // bypass a disabled policy or an administrator's conditional policies.
+    async quotePolicy(tenantId: string, module: string) {
+      if (!['quote', 'quote.discount_request'].includes(module)) return null;
+      if (await prisma.approvalPolicy.findFirst({ where: { tenantId, module } })) return null;
+      const id = starterId(tenantId, module);
+      await prisma.approvalPolicy.createMany({ skipDuplicates: true, data: [{
+        id, tenantId, module, name: 'Standard sales manager review',
+        conditions: {}, steps: [{ order: 0, approverType: 'ROLE', role: 'SALES_MANAGER', canDelegate: true }],
+      }] });
+      return prisma.approvalPolicy.findFirst({ where: { id, tenantId, module, isActive: true } });
+    },
+
     async findMatchingPolicy(
       tenantId: string,
       module: string,
@@ -115,11 +129,17 @@ export function createPoliciesService(prisma: ApprovalPrisma) {
         where: { tenantId, module, isActive: true },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
+      const starter = starterId(tenantId, module);
       for (const policy of policies) {
+        if (policy.id === starter && policies.length > 1) continue;
         const cond = (policy.conditions as Record<string, unknown>) ?? {};
         if (matches(cond, recordData)) return policy;
       }
       return null;
     },
   };
+}
+
+function starterId(tenantId: string, module: string) {
+  return 'c' + createHash('sha256').update(JSON.stringify([tenantId, module, 'sales-manager-v1'])).digest('hex').slice(0, 24);
 }

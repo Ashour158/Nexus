@@ -140,6 +140,22 @@ export function createFilesService(
       });
     },
 
+    async metadata(tenantId: string, fileId: string) {
+      const row = await prisma.fileAttachment.findFirst({
+        where: { id: fileId, tenantId },
+        select: { id:true, filename:true, mimeType:true, sizeBytes:true, createdAt:true,
+          uploadedBy:true, entityType:true, entityId:true }
+      });
+      if (!row) throw new NotFoundError('FileAttachment', fileId);
+      return row;
+    },
+
+    async download(tenantId: string, fileId: string) {
+      const row = await prisma.fileAttachment.findFirst({where:{id:fileId, tenantId}});
+      if (!row) throw new NotFoundError('FileAttachment', fileId);
+      return {filename: row.filename, stream: await minio.getObject(bucket, row.storedKey)};
+    },
+
     async getDownloadUrl(
       tenantId: string,
       fileId: string,

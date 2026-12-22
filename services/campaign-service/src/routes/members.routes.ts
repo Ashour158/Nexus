@@ -1,3 +1,4 @@
+import { ineligibleAddresses } from '../services/eligibility.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { enterTenantScope, verifyInternalServiceToken, PERMISSIONS, requirePermission } from '@nexus/service-utils';
@@ -46,6 +47,13 @@ export async function registerMembersRoutes(
 
   app.post('/api/v1/campaigns/:id/members/exclusions', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.UPDATE) }, async request => {
     CampaignId.parse(request.params);
+    if ((request.body as {members?: unknown})?.members) {
+      const { members: candidates } = AddBody.parse(request.body);
+      const tenant = tenantOf(request);
+      const blocked = await ineligibleAddresses(tenant, candidates);
+      const suppressed = await members.excluded(tenant, candidates.map(member => member.email));
+      return { success: true, data: { denied: blocked, suppressed } };
+    }
     const emails = z.array(z.string().email()).max(5000).parse((request.body as { emails?: unknown })?.emails);
     return { success: true, data: await members.excluded(tenantOf(request), emails) };
   });

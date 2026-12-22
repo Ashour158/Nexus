@@ -100,7 +100,7 @@ export function registerInternalWorkspaceProvisionRoutes(app: FastifyInstance, p
 
     // The spec is optional. auth-service, at signup, sends none and gets the
     // default workspace (one sales pipeline, five stages with their required
-    // fields, and the tagged sample records); a caller that wants something else
+    // fields and no sample revenue); a caller that wants something else
     // sends its own. A supplied spec is still validated, because a caller that
     // takes the trouble to describe a workspace should hear about a malformed one
     // rather than silently get the default.

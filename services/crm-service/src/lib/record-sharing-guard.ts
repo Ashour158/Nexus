@@ -25,6 +25,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import type { CrmPrisma } from '../prisma.js';
+import { resolveTeamMemberIds } from './team-resolver.js';
 import { canAccessRecord, loadRecordForAccess, type SharingModule } from './sharing.js';
 
 /**
@@ -115,7 +116,12 @@ export function recordSharingGuard(prisma: CrmPrisma) {
     // A missing parent is a 404 in the same shape the record routes answer, and a
     // load failure is a 500 - never an allow. This is the branch where a guard
     // quietly becomes decoration.
-    const record = await loadRecordForAccess(prisma, jwt.tenantId, module as never, id);
+    // Only the restore command must read an archived parent. Keep the same
+    // tenant/sharing checks and leave all other subresources active-only.
+    const restoringLead = request.method === 'POST' && /^(?:\/api\/v1)?\/leads\/:id\/restore\/?$/.test(pattern);
+    const record = restoringLead
+      ? await prisma.lead.findFirst({ where: { tenantId: jwt.tenantId, id, deletedAt: { not: null } } })
+      : await loadRecordForAccess(prisma, jwt.tenantId, module as never, id);
     if (!record) {
       void reply.code(404).send({
         success: false,
@@ -130,7 +136,10 @@ export function recordSharingGuard(prisma: CrmPrisma) {
       jwt,
       module as never,
       record as unknown as Record<string, unknown>,
-      'read'
+      restoringLead ? 'write' : 'read',
+      record.ownerId && record.ownerId !== jwt.sub
+        ? new Set(await resolveTeamMemberIds(jwt.sub, request.headers?.authorization, jwt.tenantId))
+        : undefined
     );
     if (!allowed) {
       void reply.code(403).send({
@@ -160,7 +169,8 @@ export async function parentSharingRefusal(
   prisma: CrmPrisma,
   jwt: JwtPayload,
   requestId: string,
-  refs: ReadonlyArray<readonly [string, string | undefined | null]>
+  refs: ReadonlyArray<readonly [string, string | undefined | null]>,
+  authorization?: string
 ): Promise<{ status: number; body: unknown } | null> {
   for (const [module, id] of refs) {
     if (!id) continue;
@@ -180,7 +190,10 @@ export async function parentSharingRefusal(
       jwt,
       module as never,
       record as unknown as Record<string, unknown>,
-      'read'
+      'read',
+      record.ownerId && record.ownerId !== jwt.sub
+        ? new Set(await resolveTeamMemberIds(jwt.sub, authorization, jwt.tenantId))
+        : undefined
     );
     if (!allowed) {
       return {

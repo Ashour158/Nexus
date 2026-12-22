@@ -8,15 +8,13 @@ import type { CrmPrisma } from '../prisma.js';
  * Contract:
  *  - Only keys that have an active definition are validated. Unknown keys pass
  *    through untouched (lenient — the UI may send transient/legacy keys).
- *  - `required` fields must be present and non-empty **when a customFields object
- *    is supplied**. (We do not force a customFields object to exist at all.)
+ *  - Required fields are checked against the candidate record.
  *  - `fieldType` is coerced/checked: text/textarea/string → string; number →
  *    finite number; boolean/checkbox → boolean; date → ISO-parseable;
  *    picklist/select → must be one of `options`; multiselect → array whose
  *    members are all in `options`.
  *  - Invalid input throws `ValidationError` (HTTP 422).
- *  - FAIL-OPEN: if the definitions query throws (DB hiccup, missing table on an
- *    un-migrated tenant), validation is skipped and the write proceeds.
+ *  - Propagate definition lookup errors to stop unvalidated writes.
  */
 
 type FieldDef = {
@@ -49,13 +47,13 @@ function toOptionList(options: unknown): string[] {
 }
 
 function isEmpty(v: unknown): boolean {
-  return v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
+  return v === undefined || v === null || (typeof v==='string'&&!v.trim()) || (Array.isArray(v) && v.length === 0);
 }
 
 export async function validateCustomFields(
   prisma: CrmPrisma,
   tenantId: string,
-  entityType: 'account' | 'contact',
+  entityType: 'account' | 'contact' | 'deal' | 'lead',
   customFields: unknown
 ): Promise<void> {
   // Only an object payload is meaningful; anything else (undefined/null) is a no-op.
@@ -64,9 +62,7 @@ export async function validateCustomFields(
       ? (customFields as Record<string, unknown>)
       : undefined;
 
-  let defs: FieldDef[];
-  try {
-    defs = (await (prisma as unknown as {
+  const defs = (await (prisma as unknown as {
       customFieldDefinition: {
         findMany: (a: unknown) => Promise<FieldDef[]>;
       };
@@ -74,10 +70,7 @@ export async function validateCustomFields(
       where: { tenantId, entityType, isActive: true, deletedAt: null },
       select: { apiKey: true, fieldType: true, required: true, options: true },
     })) as FieldDef[];
-  } catch {
-    // Fail-open: never block a write because governance metadata was unreadable.
-    return;
-  }
+
 
   if (!defs || defs.length === 0) return;
 

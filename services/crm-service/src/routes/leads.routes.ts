@@ -1,7 +1,9 @@
+import { eligibleLeadOwner } from '../lib/lead-assignee.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
+  checkPermission,
   ConflictError,
   PERMISSIONS,
   requirePermission,
@@ -23,9 +25,10 @@ import { getFieldHistory } from '../lib/field-history.js';
 import { uploadToStorage } from '../lib/storage.js';
 import { createSalesRecordsUseCase } from '../use-cases/sales-records.use-case.js';
 import { buildReadAccessContext, resolveSubordinateIds } from '../lib/access-context.js';
-import { canAccessRecord } from '../lib/sharing.js';
+import { canAccessRecord, filterReadableRecords } from '../lib/sharing.js';
+import { maskFieldPermissions } from '../lib/write-guards.js';
 import { guardRecordWrite } from '../lib/record-write-guard.js';
-import { resolveAssignee } from '../lib/assignment.js';
+import { leadDirectory } from '../lib/lead-routing.js';
 import { withIdempotency } from '../lib/idempotency.js';
 import type { EngineContext } from '@nexus/domain-core';
 import { fileRecycleItem } from '../lib/internal-services.js';
@@ -71,6 +74,25 @@ export async function registerLeadsRoutes(
 ): Promise<void> {
   const leads = createLeadsService(prisma, producer);
   const attachments = createAttachmentsService(prisma);
+
+  // Archived leads are their own recovery records. Never require a second
+  // service's snapshot, which can be missing or stale after bulk operations.
+  function archiveScope(jwt: JwtPayload) {
+    const admin = jwt.roles?.some(role => role === 'SUPER_ADMIN' || role === 'ADMIN');
+    return { tenantId: jwt.tenantId, deletedAt: { not: null }, ...(admin ? {} : { ownerId: jwt.sub }) };
+  }
+
+  async function visibleDuplicates(jwt: JwtPayload, token: string | undefined, matches: Array<{ id: string; matchReason?: unknown }>) {
+    if (!matches.length || !checkPermission(jwt.permissions ?? [], PERMISSIONS.LEADS.READ)) return [];
+    const access = await buildReadAccessContext(jwt, 'lead', token);
+    const records = await prisma.lead.findMany({
+      where: { tenantId: jwt.tenantId, id: { in: matches.map(match => match.id) }, AND: [access.ownershipWhere] },
+    });
+    const visible = await filterReadableRecords(prisma, jwt.tenantId, jwt, 'lead', records, await resolveSubordinateIds(jwt, token));
+    return maskFieldPermissions(prisma, jwt.tenantId, 'lead', visible.map(({id,firstName,lastName,email}) => ({
+      id, firstName, lastName, email, matchReason: matches.find(match => match.id === id)?.matchReason,
+    })), access.roles);
+  }
 
   async function massChange(jwt: JwtPayload, ids: string[], authorization: string | undefined,
     change: (id: string) => Promise<{ count: number }>) {
@@ -148,13 +170,20 @@ export async function registerLeadsRoutes(
         '/leads',
         { preHandler: requirePermission(PERMISSIONS.LEADS.READ) },
         async (request, reply) => {
-          const parsed = LeadListQuerySchema.extend({ sla: z.enum(['true','false']).optional(), queue: z.enum(['unassigned','overdue']).optional() }).safeParse(request.query);
+          const parsed = LeadListQuerySchema.extend({ archived: z.enum(['true','false']).optional(), sla: z.enum(['true','false']).optional(), queue: z.enum(['unassigned','overdue']).optional() }).safeParse(request.query);
           if (!parsed.success) {
             throw new ValidationError('Invalid query', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
           const q = parsed.data;
           const access = await buildReadAccessContext(jwt, 'lead', request.headers.authorization);
+          if (q.archived === 'true') {
+            if (!checkPermission(jwt.permissions ?? [], PERMISSIONS.LEADS.UPDATE)) {
+              return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Lead recovery requires update access.' } });
+            }
+            const data = await leads.archivedLeads(archiveScope(jwt), access, q.page, q.limit);
+            return reply.header('Cache-Control','no-store').send({ success: true, data });
+          }
           const result = await leads.listLeads(
             jwt.tenantId,
             {
@@ -185,22 +214,16 @@ export async function registerLeadsRoutes(
           }
           const force = (request.query as Record<string, string>)?.force === 'true';
           const createData = parsed.data as Record<string, unknown>;
-          if (parsed.data.assignmentMode === 'auto') {
-            const assignee = await resolveAssignee(prisma, jwt.tenantId, 'lead', createData);
-            if (assignee) {
-              createData.ruleOwnerId = assignee;
-            }
-          } else if (parsed.data.assignmentMode === 'manual' && parsed.data.ownerId !== jwt.sub) {
-            const target = await prisma.user.findFirst({
-              where: { tenantId: jwt.tenantId, id: parsed.data.ownerId, isActive: true },
-              select: { id: true },
-            });
-            if (!target) throw new ValidationError('Choose an active owner from this workspace.');
+          if (parsed.data.assignmentMode !== 'auto' && !(await eligibleLeadOwner(parsed.data.ownerId, jwt.sub, request.headers.authorization))) {
+            throw new ValidationError('Cannot verify that owner. Choose an active workspace member or retry.');
           }
           try {
             // ConflictError (duplicate) propagates OUT of withIdempotency and is
             // handled below — it is never persisted, so a later retry re-runs.
             const { statusCode, body } = await withIdempotency(prisma, request, jwt.tenantId, async () => {
+              if (parsed.data.assignmentMode === 'auto' && await prisma.assignmentRule.findFirst({
+                where: { tenantId: jwt.tenantId, module: 'lead', isActive: true }, select: { id: true },
+              })) createData.directory = await leadDirectory(request.headers.authorization);
               const lead = await salesRecords.create(engineContextFromJwt(request.id, jwt), {
                 entityType: 'lead',
                 data: createData,
@@ -216,7 +239,7 @@ export async function registerLeadsRoutes(
                 error: {
                   code: 'DUPLICATE',
                   message: 'Possible duplicates found',
-                  details: { duplicates: (err as any).duplicates },
+                  details: { duplicates: await visibleDuplicates(jwt, request.headers.authorization, (err as any).duplicates) },
                 },
               });
             }
@@ -391,7 +414,8 @@ export async function registerLeadsRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          const data = await salesRecords.checkLeadDuplicates(engineContextFromJwt(request.id, jwt), { leadId: id });
+          const matches = await salesRecords.checkLeadDuplicates(engineContextFromJwt(request.id, jwt), { leadId: id });
+          const data = await visibleDuplicates(jwt, request.headers.authorization, matches);
           return reply.send({ success: true, data });
         }
       );
@@ -418,10 +442,7 @@ export async function registerLeadsRoutes(
             if (!jwt.roles?.some(role => ['manager', 'admin', 'sales_manager', 'super_admin'].includes(role.toLowerCase()))) {
               return reply.code(403).send({ success: false, error: 'Manager permission required.' });
             }
-            const target = await prisma.user.findFirst({
-              where: { tenantId: jwt.tenantId, id: body.data.ownerId, isActive: true }, select: { id: true },
-            });
-            if (!target) return reply.code(400).send({ success: false, error: 'Invalid owner.' });
+            if (!(await eligibleLeadOwner(body.data.ownerId, jwt.sub, request.headers.authorization))) return reply.code(400).send({ success: false, error: 'Invalid owner.' });
           }
           const data = await massChange(jwt, body.ids, request.headers.authorization, id =>
             salesRecords.massUpdate(engineContextFromJwt(request.id, jwt), { entityType: 'lead', ids: [id], data: body.data }));
@@ -436,7 +457,7 @@ export async function registerLeadsRoutes(
           const body = MassIdsSchema.parse(request.body);
           const jwt = request.user as JwtPayload;
           const data = await massChange(jwt, body.ids, request.headers.authorization, id =>
-            salesRecords.massArchive(engineContextFromJwt(request.id, jwt), { entityType: 'lead', ids: [id] }));
+            leads.deleteLead(jwt.tenantId, id, jwt.sub, jwt.email).then(() => ({ count: 1 })));
           return reply.send({ success: true, data });
         }
       );
@@ -594,6 +615,9 @@ export async function registerLeadsRoutes(
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }
+          if (parsed.data.ownerId && !(await eligibleLeadOwner(parsed.data.ownerId, jwt.sub, request.headers.authorization))) {
+            throw new ValidationError('Cannot verify that owner. Choose an active workspace member or retry.');
+          }
           const lead = await salesRecords.update(engineContextFromJwt(request.id, jwt), {
             ifMatch: request.headers['if-match'],
             entityType: 'lead',
@@ -615,7 +639,8 @@ export async function registerLeadsRoutes(
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }
-          const data = await salesRecords.archive(engineContextFromJwt(request.id, jwt), { entityType: 'lead', id });
+          await leads.deleteLead(jwt.tenantId, id, jwt.sub, jwt.email);
+          const data = { id, deleted: true };
           return reply.send({ success: true, data });
         }
       );
@@ -631,8 +656,11 @@ export async function registerLeadsRoutes(
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }
-          const lead = await salesRecords.restore(engineContextFromJwt(request.id, jwt), { entityType: 'lead', id });
-          return reply.send({ success: true, data: lead });
+          if (!checkPermission(jwt.permissions ?? [], PERMISSIONS.LEADS.READ)) {
+            return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Lead recovery requires read access.' } });
+          }
+          const lead = await leads.restoreLead(jwt.tenantId, id, archiveScope(jwt).ownerId);
+          return reply.send({ success: true, data: { id: lead.id } });
         }
       );
     },

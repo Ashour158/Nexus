@@ -49,6 +49,35 @@ describe('users routes', () => {
     prisma = createMockPrisma();
   });
 
+  it('limits the delegation picker to eligible local approvers without exposing grants', async () => {
+    const app = await createTestApp(prisma);
+    prisma.user.findMany.mockResolvedValue(['approver','reader','foreign'].map(id => ({
+      id, firstName: id, lastName: 'Tester', isActive: true,
+      userRoles: [{ role: { name: 'Custom', tenantId: id === 'foreign' ? 'other' : 'ten_test',
+        permissions: [id === 'reader' ? 'approvals:read' : 'approvals:decide'] } }],
+    })));
+    const response = await app.inject('/api/v1/me/directory?forApproval=true');
+    expect(response.statusCode).toBe(200);
+    expect(response.json().data.data).toEqual([{ id: 'approver', firstName: 'approver', lastName: 'Tester', isActive: true }]);
+    expect(prisma.user.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { tenantId: 'ten_test', isActive: true },
+    }));
+    await app.close();
+  });
+
+  it('only includes active local lead readers with update access in routing', async () => {
+    const app = await createTestApp(prisma);
+    prisma.user.findMany.mockResolvedValue(['seller','reader','foreign'].map(id => ({
+      id, firstName: id, lastName: 'Tester', isActive: true,
+      userRoles: [{ role: { name: 'Custom', tenantId: id === 'foreign' ? 'other' : 'ten_test',
+        permissions: id === 'reader' ? ['leads:read'] : ['leads:read','leads:update'] } }],
+    })));
+    const response = await app.inject('/api/v1/me/directory?forLead=true');
+    expect(response.statusCode).toBe(200);
+    expect(response.json().data.data).toEqual([{ id: 'seller', firstName: 'seller', lastName: 'Tester', isActive: true }]);
+    await app.close();
+  });
+
   it('GET /api/v1/users returns paginated list', async () => {
     const app = await createTestApp(prisma);
     prisma.user.count.mockResolvedValue(0);

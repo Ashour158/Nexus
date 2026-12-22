@@ -1,3 +1,4 @@
+import { useAuthStore } from '@/stores/auth.store';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PaginatedResult } from '@nexus/shared-types';
 import { apiClients } from '@/lib/api-client';
@@ -14,6 +15,7 @@ export interface UserRef {
   lastName: string;
   email: string;
   isActive: boolean;
+  identitySyncPending?: boolean;
   /**
    * Flattened role list for UI gating/display. The auth service returns roles
    * as `userRoles: [{ role: { id, name } }]`; `useUsers` normalizes that into
@@ -35,7 +37,7 @@ function normalizeUserRoles(user: UserRef): UserRef {
   const flat = (user.userRoles ?? [])
     .map((ur) => ur?.role)
     .filter((r): r is { id: string; name: string } => Boolean(r && r.id));
-  return { ...user, roles: flat };
+  return { ...user, email: user.email ?? '', roles: flat };
 }
 
 export interface RoleRef {
@@ -52,6 +54,7 @@ export const userKeys = {
 };
 
 export interface UserListFilters {
+  forApproval?: boolean;
   search?: string;
   limit?: number;
   page?: number;
@@ -60,7 +63,11 @@ export interface UserListFilters {
 }
 
 export function useUsers(filters: UserListFilters = {}) {
+  const tenant = useAuthStore(s => s.tenantId);
+  const restricted = useAuthStore(s => Boolean(s.userId) && !s.hasPermission('users:read'));
+  const directory = restricted || Boolean(filters.forApproval);
   const normalized = {
+    ...(filters.forApproval && { forApproval: 'true' }),
     search: filters.search?.trim() || undefined,
     page: filters.page ?? 1,
     // auth-service caps list `limit` at 100 (>100 → 422/400). Several callers
@@ -70,13 +77,13 @@ export function useUsers(filters: UserListFilters = {}) {
     roleId: filters.roleId,
   };
   return useQuery<PaginatedResult<UserRef>>({
-    queryKey: userKeys.list(normalized),
+    queryKey: userKeys.list({ ...normalized, tenant, directory }),
     queryFn: () =>
-      apiClients.auth.get<PaginatedResult<UserRef>>('/users', {
+      apiClients.auth.get<PaginatedResult<UserRef>>(directory ? '/me/directory' : '/users', {
         params: normalized,
       }),
     staleTime: 60_000,
-    placeholderData: (prev) => prev,
+
     // Flatten `userRoles` → `roles` so the users table + account page can read
     // roles off each record without knowing the API's nested relation shape.
     select: (result) => ({

@@ -100,6 +100,7 @@ export default function ForecastPage() {
   const [teamError, setTeamError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [teamLoading, setTeamLoading] = useState(false);
+  const canReadAll = useAuthStore(s => s.hasPermission('reports:read:all') && s.hasPermission('deals:read:all'));
   const canRead = useAuthStore(s => s.hasPermission('reports:read:team') && s.hasPermission('deals:read:team'));
   const { confirm, ConfirmDialog } = useConfirm();
   const canFreeze = useAuthStore(s => s.hasPermission('settings:update') && s.hasPermission('reports:read:all')
@@ -331,11 +332,17 @@ export default function ForecastPage() {
             <CRMMetricCard icon={CircleDollarSign} label="Pipeline" value={fmt(data.pipeline)} tone="slate" />
             <CRMMetricCard icon={Gauge} label="Weighted" value={fmt(data.weighted)} tone="blue" />
             <CRMMetricCard icon={BadgeCheck} label="Committed" value={fmt(data.committed)} tone="orange" />
-            <CRMMetricCard icon={Trophy} label="Closed Won" value={fmt(data.closed)} tone="emerald" />
+            <CRMMetricCard icon={Trophy} label="Won deal value" value={fmt(data.closed)} tone="emerald" />
           </CRMMetricGrid>
         ) : undefined}
       />
 
+      {canRead && teamData && !teamLoading && !reps.some(rep => rep.repId !== userId) && (
+        <p role="status" className="mb-4 rounded-lg border border-outline-variant p-3 text-sm">
+          No other contributors in your reporting scope for this period. Check team assignments and active quotas.
+          {' '}<a href="/org-chart" className="underline">Review reporting lines</a>
+        </p>
+      )}
       {loading ? (
         <div className="mb-6 grid grid-cols-4 gap-4">
           {[1, 2, 3, 4].map((i) => (
@@ -417,7 +424,7 @@ export default function ForecastPage() {
             <>
               <section className="mt-4 space-y-2 text-sm" aria-label="Forecast coverage">
                 <h3 className="font-medium">Submission and quota check</h3>
-                {teamData.coverageCheck ? <p>{teamData.coverageCheck.expected} expected · {gaps.length} with missing data · Includes all individual contributors and owners with sales figures.</p>
+                {teamData.coverageCheck ? <p>{teamData.coverageCheck.expected} expected · {gaps.length} with missing data · Includes quota holders, submitters and owners with sales figures.</p>
                   : <p role="alert">Coverage unavailable. Refresh before freezing.</p>}
                 {teamData.degradedReasons?.length ? <p role="alert">{teamData.degradedReasons.join(' · ')}</p> : null}
                 {gaps.map(item => {
@@ -622,7 +629,7 @@ export default function ForecastPage() {
         </CRMCard>
       ) : null}
 
-      <AnalyticsForecastSection />
+      {canReadAll && <AnalyticsForecastSection />}
     </CRMModuleShell>
   );
 }

@@ -1,3 +1,4 @@
+import { providerEnabled } from '../lib/external-providers.js';
 import { guardOrderRecord } from '../lib/order-access.js';
 import type { FastifyInstance } from 'fastify';
 import { Decimal } from 'decimal.js';
@@ -29,6 +30,9 @@ export async function registerInvoicesRoutes(
   prisma: FinancePrisma,
   producer: NexusProducer
 ): Promise<void> {
+  const enabledProviders = () => ['MOYASAR', 'TAP', 'ZATCA_SA_V2', 'ETA_EG_V1', 'FTA_AE_PEPPOL'].filter(provider =>
+    providerEnabled(provider) && (!['MOYASAR', 'TAP'].includes(provider) || Boolean(process.env[provider + '_SECRET_KEY']?.trim()))
+  );
   const invoices = createInvoicesService(prisma, producer);
 
   await app.register(
@@ -68,7 +72,7 @@ export async function registerInvoicesRoutes(
           }
           const jwt = request.user as JwtPayload;
           const invoice = await invoices.createInvoice(jwt.tenantId, parsed.data, jwt.sub);
-          return reply.code(201).send({ success: true, data: { ...invoice, ...balances(invoice) } });
+          return reply.code(201).send({ success: true, data: { ...invoice, ...balances(invoice), enabledProviders: enabledProviders() } });
         }
       );
 
@@ -91,13 +95,15 @@ export async function registerInvoicesRoutes(
           }
           const jwt = request.user as JwtPayload;
           await guardOrderRecord(prisma, jwt, id, PERMISSIONS.INVOICES.CREATE);
+          let created = false;
           const invoice = await invoices.createInvoiceFromOrder(
             jwt.tenantId,
             id,
             parsed.data,
-            jwt.sub
+            jwt.sub,
+            () => {created = true;}
           );
-          return reply.code(201).send({ success: true, data: { ...invoice, ...balances(invoice) } });
+          return reply.code(created ? 201 : 200).send({success:true,data:{...invoice,...balances(invoice),reused:!created,enabledProviders:enabledProviders()}});
         }
       );
 
@@ -114,7 +120,7 @@ export async function registerInvoicesRoutes(
               error: { code: 'NOT_FOUND', message: 'Invoice not found' },
             });
           }
-          return reply.send({ success: true, data: { ...invoice, ...balances(invoice) } });
+          return reply.send({ success: true, data: { ...invoice, ...balances(invoice), enabledProviders: enabledProviders() } });
         }
       );
 
@@ -253,7 +259,7 @@ export async function registerInvoicesRoutes(
             id,
             parsed.data
           );
-          return reply.send({ success: true, data: { ...invoice, ...balances(invoice) } });
+          return reply.send({ success: true, data: { ...invoice, ...balances(invoice), enabledProviders: enabledProviders() } });
         }
       );
 
@@ -284,7 +290,7 @@ export async function registerInvoicesRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           const invoice = await invoices.sendInvoice(jwt.tenantId, id, jwt.sub);
-          return reply.send({ success: true, data: { ...invoice, ...balances(invoice) } });
+          return reply.send({ success: true, data: { ...invoice, ...balances(invoice), enabledProviders: enabledProviders() } });
         }
       );
 
@@ -295,7 +301,7 @@ export async function registerInvoicesRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           const invoice = await invoices.markPaid(jwt.tenantId, id, jwt.sub);
-          return reply.send({ success: true, data: { ...invoice, ...balances(invoice) } });
+          return reply.send({ success: true, data: { ...invoice, ...balances(invoice), enabledProviders: enabledProviders() } });
         }
       );
 
@@ -306,7 +312,7 @@ export async function registerInvoicesRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           const invoice = await invoices.voidInvoice(jwt.tenantId, id);
-          return reply.send({ success: true, data: { ...invoice, ...balances(invoice) } });
+          return reply.send({ success: true, data: { ...invoice, ...balances(invoice), enabledProviders: enabledProviders() } });
         }
       );
 

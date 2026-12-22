@@ -18,6 +18,7 @@ interface ServiceHealth {
 }
 
 interface HealthResponse {
+  providerPolicy?: 'disabled' | 'unverified';
   checkedAt: string;
   status: Status;
   summary: { total: number; healthy: number; degraded: number; down: number };
@@ -157,6 +158,16 @@ export default function SystemHealthPage() {
         </div>
       ) : null}
 
+      {data && <section className="my-4 border-y border-outline-variant py-4">
+        <h2 className="font-semibold">Commercial readiness</h2>
+        <p className="text-sm">Service health does not verify live transactions. Verify each required provider before launch.</p>
+        <ul className="mt-3 divide-y divide-outline-variant">
+          {['Email delivery', 'Payment gateways', 'E-invoicing clearance', 'Company enrichment'].map(name =>
+            <li key={name} className="flex justify-between gap-4 py-2 text-sm"><span>{name}</span>
+              <strong>{data.providerPolicy === 'disabled' ? 'Disabled by policy' : 'Live verification required'}</strong></li>)}
+        </ul>
+        <a href="/settings/currencies" className="text-primary underline">Review base currency and rates</a>
+      </section>}
       {loading && !data ? (
         <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {Array.from({ length: 8 }).map((_, i) => (

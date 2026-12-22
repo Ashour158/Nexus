@@ -125,6 +125,9 @@ it.skipIf(!url)('allows one order and one conversion for competing requests on a
       expect(orders).toHaveLength(1);
       expect(order.id).toBe(orders[0]?.id);
       expect(await db.quote.findFirst({ where: { tenantId, id: quote.id } })).toMatchObject({ status: 'CONVERTED', version: 5 });
+      expect(await db.quoteRevision.findFirst({where:{tenantId, quoteId:quote.id,version:5}})).toMatchObject({
+        status:'CONVERTED', reason:'quote.converted_to_order', snapshot:{orderNumber:order.orderNumber},
+      });
       expect(await db.outboxMessage.count({ where: { tenantId, eventType: 'quote.converted_to_order' } })).toBe(1);
       const ctx = createTestEngineContext({ audit: { actor, source: 'api', requestId: 'cancel' } });
       await Promise.all(['Reissue with a new accepted revision', 'Retry'].map(reason =>

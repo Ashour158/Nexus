@@ -6,6 +6,8 @@ export type TrackedObject = 'deal' | 'contact' | 'lead' | 'account';
 export const TRACKED_FIELDS: Record<TrackedObject, string[]> = {
   deal: [
     'name',
+    'currency',
+    'forecastCategory',
     'amount',
     'stageId',
     'pipelineId',

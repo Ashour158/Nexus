@@ -373,7 +373,7 @@ export default function DashboardPage() {
             Sales Overview
           </h1>
           <p className="mt-2 text-base text-on-surface-variant">
-            Welcome back, {greetingName} — live pipeline &amp; revenue insights
+            Welcome back, {greetingName} — live pipeline &amp; closed-won insights
           </p>
         </div>
         {stats?.currencies?.length ? (
@@ -411,7 +411,7 @@ export default function DashboardPage() {
           ) : (
             <>
               <StatTile
-                label="Total Revenue"
+                label="Won deal value"
                 value={unit ? formatCurrency(totalRevenue, unit) : '—'}
                 delta={revenueDelta}
                 icon={DollarSign}
@@ -448,11 +448,11 @@ export default function DashboardPage() {
 
         {/* Main chart */}
         <Panel
-          title="Revenue Performance"
+          title="Closed-won performance"
           subtitle={
             hasRealTarget
-              ? 'Monthly closed-won revenue vs active quota target (last 6 months)'
-              : 'Monthly closed-won revenue (last 6 months — set an active quota in Planning to compare targets)'
+              ? 'Monthly closed-won deal value vs active quota target (last 6 months)'
+              : 'Monthly closed-won deal value (last 6 months — set an active quota in Planning to compare targets)'
           }
           className="min-h-[420px] md:col-span-8"
         >
@@ -462,7 +462,7 @@ export default function DashboardPage() {
             </div>
           ) : statsError || !stats ? (
             <div className="flex h-72 items-center justify-center text-sm text-error">
-              Revenue chart unavailable — executive summary request failed.
+              Closed-won chart unavailable — executive summary request failed.
             </div>
           ) : (
             <div className="h-72 flex-1">

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
+import { checkPermission, PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { FastifyRequest } from 'fastify';
 import { createPortalService, IllegalPortalTransitionError, PortalQuoteChangedError } from '../services/portal.service.js';
 
@@ -127,8 +127,12 @@ export async function registerPortalRoutes(
     return reply.header('cache-control', 'private, no-store').header('content-type', 'application/pdf').send(Buffer.from(await res.arrayBuffer()));
   });
 
-  app.post('/api/v1/portal/tokens', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
-    const user = (request as unknown as { user: { tenantId: string; sub: string } }).user;
+  app.post('/api/v1/portal/tokens', async (request, reply) => {
+    const user = (request as unknown as { user: { tenantId: string; sub: string; permissions?: string[] } }).user;
+    const admin = checkPermission(user.permissions ?? [], PERMISSIONS.SETTINGS.UPDATE);
+    if (!admin && (!user.sub || !checkPermission(user.permissions ?? [], PERMISSIONS.QUOTES.SEND))) {
+      return reply.code(403).send({ success: false, error: 'Quote sharing permission required' });
+    }
     const body = z
       .object({
         entityType: z.literal('QUOTE'),
@@ -138,7 +142,7 @@ export async function registerPortalRoutes(
       .parse(request.body);
     return reply.code(201).send({
       success: true,
-      data: await portal.createToken(user.tenantId, body.entityType, body.entityId, user.sub, body.expiresInDays),
+      data: await portal.createToken(user.tenantId, body.entityType, body.entityId, user.sub, body.expiresInDays, !admin),
     });
   });
 

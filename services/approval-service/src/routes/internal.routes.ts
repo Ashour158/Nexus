@@ -91,7 +91,8 @@ export async function registerInternalApprovalRoutes(
         // whatever the caller named and nothing is invented when it names none.
         const outcome = await runInTenantScope({ tenantId }, async () => {
           const policyId =
-            body.policyId ?? (await policies.findMatchingPolicy(tenantId, body.module, body.data))?.id;
+            body.policyId ?? (await policies.findMatchingPolicy(tenantId, body.module, body.data))?.id ??
+            (body.requestedBy ? (await policies.quotePolicy(tenantId, body.module))?.id : undefined);
           if (!policyId) return { kind: 'no-matching-policy' as const };
           const data = await requests.createRequest(
             tenantId,

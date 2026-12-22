@@ -1,4 +1,6 @@
 'use client';
+import { useTerm } from '@/hooks/use-terms';
+import { RecordFields } from '@/components/crm/record-fields';
 
 import Link from 'next/link';
 import { useEffect, useMemo, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
@@ -62,6 +64,7 @@ import {
 } from '@/components/ui/crm';
 
 interface ContactDraft {
+  extra?:Record<string,unknown>;
   firstName: string;
   lastName: string;
   email: string;
@@ -114,7 +117,7 @@ const EMPTY_DRAFT: ContactDraft = {
   tags: '',
   productTags: '',
   industryTags: '',
-  gdprConsent: true,
+  gdprConsent: false,
   doNotEmail: false,
   doNotCall: false,
 };
@@ -130,6 +133,7 @@ type ValidationRule = {
 const ownerColors = ['bg-primary-container text-primary', 'bg-tertiary-container text-tertiary', 'bg-warning-container text-warning'];
 
 export default function ContactsPage(): ReactElement {
+  const pluralName = useTerm('termContacts', 'Contacts');
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const currentUserId = useAuthStore((s) => s.userId);
   const { confirm, ConfirmDialog } = useConfirm();
@@ -169,6 +173,7 @@ export default function ContactsPage(): ReactElement {
   const [validationRules, setValidationRules] = useState<ValidationRule[]>([]);
 
   useEffect(() => {
+    if(!hasPermission('settings:read'))return;
     let mounted = true;
     fetch('/api/crm/validation-rules?objectType=contact', { cache: 'no-store' })
       .then((res) => res.json())
@@ -179,7 +184,7 @@ export default function ContactsPage(): ReactElement {
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [hasPermission]);
 
   const ownerMap = useMemo(() => {
     const owners = new Map<string, string>();
@@ -260,6 +265,7 @@ export default function ContactsPage(): ReactElement {
 
   function openEdit(contact: Contact) {
     setDraft({
+      extra:contact.customFields??{},
       firstName: contact.firstName,
       lastName: contact.lastName,
       email: contact.email ?? '',
@@ -354,6 +360,7 @@ export default function ContactsPage(): ReactElement {
       ownerId,
       tags: splitTags(draft.tags),
       customFields: {
+        ...draft.extra,
         photoUrl: payload.photoUrl,
         whatsapp: payload.whatsapp,
         secondPhone: payload.secondPhone,
@@ -394,7 +401,7 @@ export default function ContactsPage(): ReactElement {
       <CRMPageHeader
         eyebrow="Relationships"
         icon={Users}
-        title="Contacts"
+        title={pluralName}
         description="Manage contact details, ownership and communication preferences."
         actions={
           <>
@@ -433,7 +440,7 @@ export default function ContactsPage(): ReactElement {
                 className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition active:scale-95"
               >
                 <Plus className="h-4 w-4" />
-                Create New Contact
+                Create New {pluralName.replace(/s$/i, '')}
               </button>
             ) : null}
           </>
@@ -571,7 +578,7 @@ export default function ContactsPage(): ReactElement {
                     className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition active:scale-95"
                   >
                     <Plus className="h-4 w-4" />
-                    Create New Contact
+                    Create New {pluralName.replace(/s$/i, '')}
                   </button>
                 ) : undefined
               }
@@ -704,8 +711,8 @@ export default function ContactsPage(): ReactElement {
       {active ? (
         <ContactPanel
           contact={active}
-          owner={ownerMap.get(active.ownerId) ?? active.ownerId}
-          account={active.accountId ? accountMap.get(active.accountId) ?? active.accountId : 'Unassigned'}
+          owner={ownerMap.get(active.ownerId) ?? 'Assigned teammate'}
+          account={active.accountId ? accountMap.get(active.accountId) ?? 'Linked company' : 'Unassigned'}
           canUpdate={canUpdate}
           canDelete={canDelete}
           onClose={() => setActive(null)}
@@ -803,7 +810,7 @@ function ContactPanel({
           <DetailRow icon={<Users className="h-4 w-4" />} label="Owner" value={owner} />
           <DetailRow icon={<Globe2 className="h-4 w-4" />} label="Social" value={[contact.linkedInUrl, contact.twitterHandle].filter(Boolean).join(' - ') || 'No social profile'} />
           <DetailRow icon={<MapPin className="h-4 w-4" />} label="Address" value={[contact.address, contact.city, contact.country].filter(Boolean).join(', ') || 'No address'} />
-          <DetailRow icon={<ShieldCheck className="h-4 w-4" />} label="GDPR" value={contact.gdprConsent ? 'Consent captured' : 'No consent'} />
+          <DetailRow icon={<ShieldCheck className="h-4 w-4" />} label="GDPR" value={contact.gdprConsent ? 'Consent captured' : 'Unverified or restricted'} />
           <DetailRow icon={<Clock className="h-4 w-4" />} label="Created" value={formatDate(contact.createdAt)} />
           <TagList title="Tags" values={contact.tags} />
           <TagList title="Product interests" values={customStringArray(contact, 'productTags')} />
@@ -952,10 +959,7 @@ function ContactFormPanel({
           </button>
         </div>
         <div className="flex-1 space-y-4 overflow-y-auto p-6">
-          <div className="rounded-lg border border-primary/30 bg-primary-container px-4 py-3 text-xs leading-5 text-primary">
-            Account linking is enforced through the low-code validation policy. Admins can change required fields under
-            Settings / Validation Rules.
-          </div>
+          <RecordFields entity="contact" value={draft.extra??{}} onChange={extra=>onDraftChange({...draft,extra})}/>
           <div className="grid grid-cols-2 gap-3">
             <Field label="First name" value={draft.firstName} error={fieldErrors.firstName} onChange={(value) => onDraftChange({ ...draft, firstName: value })} required={requiredFields.has('firstName')} />
             <Field label="Last name" value={draft.lastName} error={fieldErrors.lastName} onChange={(value) => onDraftChange({ ...draft, lastName: value })} required={requiredFields.has('lastName')} />
@@ -1019,7 +1023,7 @@ function ContactFormPanel({
             <Field label="Industry tags" value={draft.industryTags} error={fieldErrors.industryTags} onChange={(value) => onDraftChange({ ...draft, industryTags: value })} />
           </div>
           <div className="grid gap-2 rounded-lg border border-outline-variant p-3 text-sm">
-            <CheckboxField label="Consent captured" checked={draft.gdprConsent} onChange={(value) => onDraftChange({ ...draft, gdprConsent: value })} />
+            <CheckboxField label="I verified marketing consent for this address" checked={draft.gdprConsent} onChange={(value) => onDraftChange({ ...draft, gdprConsent: value })} />
             <CheckboxField label="Do not email" checked={draft.doNotEmail} onChange={(value) => onDraftChange({ ...draft, doNotEmail: value })} />
             <CheckboxField label="Do not call" checked={draft.doNotCall} onChange={(value) => onDraftChange({ ...draft, doNotCall: value })} />
           </div>

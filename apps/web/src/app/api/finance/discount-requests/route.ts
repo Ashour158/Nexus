@@ -61,7 +61,6 @@ export async function POST(req: NextRequest) {
   const reasonCode = String(body.reasonCode ?? '');
   const requestedDiscountPercent = Number(body.requestedDiscountPercent);
   const winningProbabilityIfApproved = Number(body.winningProbabilityIfApproved);
-  const hierarchy = Array.isArray(body.approverHierarchy) ? body.approverHierarchy : body.customFields?.approverHierarchy;
   if (!body.quoteId) errors.quoteId = 'Quote is required.';
   if (!REASON_LABELS[reasonCode]) errors.reasonCode = 'Choose a prevalidated discount reason.';
   if (!Number.isFinite(requestedDiscountPercent) || requestedDiscountPercent <= 0 || requestedDiscountPercent > 80) {
@@ -71,7 +70,6 @@ export async function POST(req: NextRequest) {
     errors.winningProbabilityIfApproved = 'Winning probability must be between 1 and 100.';
   }
   if (String(body.reasonNotes ?? '').trim().length < 10) errors.reasonNotes = 'Business reason must be at least 10 characters.';
-  if (!Array.isArray(hierarchy) || hierarchy.length === 0) errors.approverHierarchy = 'At least one approver level is required.';
   if (Object.keys(errors).length > 0) {
     return NextResponse.json({ ...apiError('Discount request failed validation', 'VALIDATION_ERROR'), details: errors }, { status: 422 });
   }
@@ -111,7 +109,7 @@ export async function POST(req: NextRequest) {
       competitorName: body.competitorName ?? null,
       expiresAt: body.expiresAt ?? null,
       customFields: body.customFields ?? {},
-      approverHierarchy: hierarchy,
+      approverHierarchy: [{ level: 1, role: 'SALES_MANAGER' }],
       createdAt: now,
       updatedAt: now,
     };

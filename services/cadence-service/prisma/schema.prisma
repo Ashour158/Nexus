@@ -15,6 +15,7 @@ model CadenceTemplate {
   description   String?
   objectType    ObjectType          @default(CONTACT)
   isActive      Boolean             @default(true)
+  archivedAt    DateTime?
   exitOnReply   Boolean             @default(true)
   exitOnMeeting Boolean             @default(true)
   // Optional rule-based auto-enroll trigger (e.g. 'lead.created',

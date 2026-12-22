@@ -41,6 +41,7 @@ export default function QuoteDetailPage(): JSX.Element {
   const quoteId = params?.id ?? '';
   const [isHydrated, setIsHydrated] = useState(false);
   const hasPermission = useAuthStore((s) => s.hasPermission);
+  const viewer = useAuthStore((s) => s.userId);
   const roles = useAuthStore((s) => s.roles);
   const canRead = hasPermission('quotes:read');
   const canManageQuotePackages =
@@ -200,7 +201,11 @@ export default function QuoteDetailPage(): JSX.Element {
       notify.error('Discount request blocked', 'A current quote revision is required before requesting a discount.');
       return;
     }
-    const notes = discountNotes.trim() || 'Discount approval requested from quote detail.';
+    const notes = discountNotes.trim();
+    if (notes.length < 10) {
+      notify.error('Discount request blocked','Enter a business reason of at least 10 characters.');
+      return;
+    }
     createDiscountRequest.mutate({
       quoteId: quote.id,
       quoteRevisionId: latestRevision.id,
@@ -228,7 +233,8 @@ export default function QuoteDetailPage(): JSX.Element {
   const canVoid = canEdit && ['DRAFT', 'SENT', 'VIEWED'].includes(quote.status);
   const canConvert = canEdit && actions.allowed.includes('CONVERT_TO_ORDER');
   const customerVisible = ['SENT', 'VIEWED', 'ACCEPTED', 'CONVERTED'].includes(quote.status);
-  const canShare = customerVisible && hasPermission('settings:update');
+  const canShare = ['SENT', 'VIEWED'].includes(quote.status) &&
+    (hasPermission('settings:update') || (hasPermission('quotes:send') && !!viewer && quote.ownerId === viewer));
   const canMessage = customerVisible && hasPermission('contacts:update');
 
   return (
@@ -373,7 +379,7 @@ export default function QuoteDetailPage(): JSX.Element {
         <div className="rounded-lg border border-outline-variant bg-surface p-4">
           <h2 className="text-sm font-semibold text-on-surface">Quote package</h2>
           <p className="mt-1 text-xs text-on-surface-variant">
-            The current revision needs a rendered package before sending.
+            Package files identify the quote version at rendering. Later status changes add record revisions without rewriting the customer’s file.
           </p>
           {canManageQuotePackages ? (
             <div className="mt-3 grid gap-3">

@@ -75,7 +75,7 @@ function specFor(label: string): ProvisionSpec {
       currency: 'USD',
       stages: [
         { name: 'New', order: 0, probability: 10 },
-        { name: 'Qualified', order: 1, probability: 40, requiredFields: ['amount', 'closeDate'] },
+        { name: 'Qualified', order: 1, probability: 40, requiredFields: ['amount', 'expectedCloseDate'] },
         { name: 'Won', order: 2, probability: 100, isWon: true },
       ],
     },
@@ -211,7 +211,7 @@ describeWithDb('internal workspace provisioning (real HTTP)', CRM_DB_URL, () => 
     expect(pipeline.name).toBe('Sales a');
     expect(pipeline.isDefault).toBe(true);
     expect(pipeline.stages.map((s) => s.name)).toEqual(['New', 'Qualified', 'Won']);
-    expect(pipeline.stages[1].requiredFields).toEqual(['amount', 'closeDate']);
+    expect(pipeline.stages[1].requiredFields).toEqual(['amount', 'expectedCloseDate']);
 
     const asB = await fetch(`${base}/api/v1/pipelines`, { headers: { authorization: `Bearer ${tokenFor(app, { tenantId: TENANT_B })}` } });
     const pipelinesB = (await asB.json()) as { data: Array<{ name: string }> };
@@ -241,7 +241,7 @@ describeWithDb('internal workspace provisioning (real HTTP)', CRM_DB_URL, () => 
     );
     expect(res.status).toBe(201);
     const body = (await res.json()) as { data: { status: string; accounts: number; contacts: number; deals: number } };
-    expect(body.data).toMatchObject({ status: 'provisioned', accounts: 2, contacts: 2, deals: 3 });
+    expect(body.data).toMatchObject({ status: 'provisioned', accounts: 0, contacts: 0, deals: 0 });
 
     const asC = await fetch(`${base}/api/v1/pipelines`, {
       headers: { authorization: `Bearer ${tokenFor(app, { tenantId: TENANT_C })}` },
@@ -260,13 +260,15 @@ describeWithDb('internal workspace provisioning (real HTTP)', CRM_DB_URL, () => 
       'Proposal',
       'Negotiation',
       'Closed Won',
+      'Closed Lost',
     ]);
     // The stages are ordered and carry the fields a deal must have to enter them.
-    expect(pipeline.stages.map((s) => s.order)).toEqual([0, 1, 2, 3, 4]);
-    expect(pipeline.stages[0].requiredFields).toEqual(['amount', 'closeDate']);
+    expect(pipeline.stages.map((s) => s.order)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(pipeline.stages[0].requiredFields).toEqual(['amount', 'expectedCloseDate']);
     expect(pipeline.stages[4].requiredFields).toEqual(['amount']);
+    expect(pipeline.stages[5]).toMatchObject({ name: 'Closed Lost', isLost: true, probability: 0 });
 
-    expect(await counts(TENANT_C)).toEqual({ pipelines: 1, stages: 5, accounts: 2, contacts: 2, deals: 3 });
+    expect(await counts(TENANT_C)).toEqual({ pipelines: 1, stages: 6, accounts: 0, contacts: 0, deals: 0 });
   }, 60_000);
 
   it('converges on a retry that arrives after the pipeline but before the samples', async () => {

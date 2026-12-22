@@ -15,6 +15,7 @@ import { NexusProducer, startConsumerWithRetry } from '@nexus/kafka';
 import { PrismaClient } from '../../../node_modules/.prisma/finance-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
 import { createFinancePrisma } from './prisma.js';
+import { startMilestones } from './consumers/commercial-milestones.consumer.js';
 import { startSettlementWorker } from './workers/settlement.worker.js';
 import { registerAllRoutes } from './routes/index.js';
 import { registerGraphQL } from './graphql/index.js';
@@ -138,6 +139,9 @@ const billingInvoiceIssuerConsumer = await startConsumerWithRetry({
 // there was no reader for payment.received at all, so payments a customer made
 // through Stripe were invisible in finance (docs/EVENTS.md carried it as an
 // allowlisted gap).
+const milestones = await startConsumerWithRetry({
+  name: 'Commercial milestone consumer', start: () => startMilestones(prisma, producer), log: app.log,
+});
 const paymentReceivedConsumer = await startConsumerWithRetry({
   name: 'Payment received consumer',
   start: () => startPaymentReceivedConsumer(prisma, app.log, producer),
@@ -146,6 +150,7 @@ const paymentReceivedConsumer = await startConsumerWithRetry({
 
 app.addHook('onClose', async () => {
   try { await producer.disconnect(); } catch { /* ignore */ }
+  await milestones.stop();
   await autoQuoteConsumer.stop();
   await paymentReceivedConsumer.stop();
   await billingInvoiceIssuerConsumer.stop();

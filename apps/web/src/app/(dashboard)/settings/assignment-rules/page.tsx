@@ -39,7 +39,7 @@ const STRATEGIES = [
 
 function userLabel(u: UserRef): string {
   const name = [u.firstName, u.lastName].filter(Boolean).join(' ').trim();
-  return name || u.email || u.id;
+  return name && u.email ? `${name} (${u.email})` : name || u.email || 'Unavailable user';
 }
 
 export default function AssignmentRulesPage() {

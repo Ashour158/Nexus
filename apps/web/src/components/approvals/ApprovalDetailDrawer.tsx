@@ -20,6 +20,9 @@ import {
   type ApprovalStep,
   type StepStatus,
 } from '@/hooks/use-approvals';
+import { useAccount } from '@/hooks/use-accounts';
+import { useUsers } from '@/hooks/use-users';
+import { useAuthStore } from '@/stores/auth.store';
 import { cn } from '@/lib/cn';
 
 function stepTone(status: StepStatus): string {
@@ -55,6 +58,12 @@ interface Props {
 }
 
 export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmin }: Props) {
+  const directory = useUsers({ isActive: true }).data?.data ?? [];
+  const hasPermission = useAuthStore(s => s.hasPermission);
+  const person = (id: string) => {
+    const user = directory.find(item => item.id === id);
+    return user ? [user.firstName, user.lastName].join(' ') : 'Workspace member';
+  };
   const detail = useApprovalRequest(requestId);
   const approve = useApproveRequest();
   const reject = useRejectRequest();
@@ -74,15 +83,19 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
   }, [onClose]);
 
   const request = detail.data;
+  const account = useAccount(typeof request?.data?.accountId === 'string' && hasPermission('accounts:read') ? request.data.accountId : '');
+  const eligible = useUsers({ isActive: true, forApproval: hasPermission('approvals:delegate') }).data?.data ?? [];
   const steps = request?.steps ?? [];
   const acting = approve.isPending || reject.isPending || delegate.isPending || cancel.isPending;
 
   const myPendingStep = steps.find(
-    (s) => s.status === 'PENDING' && s.approverId === currentUserId
+    (s) => s.status === 'PENDING' &&
+      (s.delegatedUntil && Date.parse(s.delegatedUntil) <= Date.now() ? s.delegatedFrom : s.approverId) === currentUserId &&
+      !steps.some(other => other.order < s.order && other.status === 'PENDING')
   );
   const canDecide =
     (request?.status === 'PENDING' || request?.status === 'ESCALATED') &&
-    Boolean(myPendingStep);
+    Boolean(myPendingStep) && hasPermission('approvals:decide') && currentUserId !== request.requestedBy;
   const canCancel =
     (request?.status === 'PENDING' || request?.status === 'ESCALATED') &&
     (isAdmin || request?.requestedBy === currentUserId);
@@ -104,7 +117,7 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
   };
   const doDelegate = () => {
     if (!delegateTo.trim()) {
-      setError('Enter a delegate (user id or email) first.');
+      setError('Select another approver first.');
       return;
     }
     setError(null);
@@ -141,7 +154,7 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
               <h2 className="text-lg font-bold text-on-surface">
                 {request?.module ?? 'Approval'} request
               </h2>
-              <p className="font-mono text-xs text-on-surface-variant">{request?.recordId ?? requestId}</p>
+              <p className="font-mono text-xs text-on-surface-variant">{String(request?.data?.quoteReference ?? request?.module ?? 'Review')}</p>
             </div>
           </div>
           <button
@@ -168,8 +181,16 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
             <>
               <dl className="grid grid-cols-2 gap-3 text-sm">
                 <Meta label="Status" value={request.status} />
-                <Meta label="Current level" value={`L${request.currentStep}`} />
-                <Meta label="Requested by" value={request.requestedBy} />
+                <Meta label="Current level" value={String(request.currentStep + 1)} />
+                <Meta label="Requested by" value={person(request.requestedBy)} />
+                {Boolean(request.data?.accountId) && <Meta label="Customer" value={account.data?.name ?? 'Unavailable in your scope'} />}
+                {Object.entries({ quoteReference: 'Quote', quoteNumber: 'Quote number', quoteName: 'Name', customerName: 'Customer', amount: request.module === 'quote.discount_request' ? 'Requested net before tax' : 'Amount', currency: 'Currency',
+                  subtotal: 'Subtotal', total: 'Total', discountAmount: 'Discount', discountPercent: 'Discount (%)',
+                  marginPct: 'Margin (%)', marginTotal: 'Margin', marginPercent: 'Margin (%)', quoteVersion: 'Revision', reason: 'Reason' }).map(([key, label]) => {
+                  const value = request.data?.[key];
+                  return typeof value === 'string' || typeof value === 'number'
+                    ? <Meta key={key} label={label} value={String(value)} /> : null;
+                })}
                 <Meta label="Opened" value={formatWhen(request.createdAt)} />
                 {request.policy?.name ? <Meta label="Policy" value={request.policy.name} /> : null}
               </dl>
@@ -191,7 +212,7 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
                     return (
                       <li key={order} className="rounded-lg border border-outline-variant p-3">
                         <div className="mb-2 flex items-center justify-between">
-                          <span className="text-sm font-bold text-on-surface">Level {order}</span>
+                          <span className="text-sm font-bold text-on-surface">Level {order + 1}</span>
                           <span className="rounded bg-surface-container-high px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-on-surface-variant">
                             {quorumLabel}
                           </span>
@@ -201,7 +222,7 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
                             <div key={step.id} className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
                                 <p className="truncate text-sm font-medium text-on-surface">
-                                  {step.approverId}
+                                  {person(step.approverId)}
                                   {step.approverId === currentUserId ? (
                                     <span className="ml-1 text-[10px] font-bold text-[#4f46e5]">(you)</span>
                                   ) : null}
@@ -269,22 +290,23 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
                           <XCircle className="mr-1 inline h-4 w-4" /> Reject
                         </button>
                       </div>
-                      <div className="flex gap-2">
-                        <input
-                          value={delegateTo}
-                          onChange={(e) => setDelegateTo(e.target.value)}
-                          placeholder="Delegate to (user id / email)"
-                          className="h-9 flex-1 rounded-lg border border-outline-variant px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/30"
-                        />
+                      {hasPermission('approvals:delegate') && !myPendingStep?.delegatedFrom && <div className="flex gap-2">
+                        <select aria-label="Delegate for one day" value={delegateTo} onChange={e => setDelegateTo(e.target.value)}
+                          className="h-9 flex-1 rounded-lg border border-outline-variant px-3 text-sm">
+                          <option value="">Delegate for one day</option>
+                          {eligible.filter(u => u.id !== request.requestedBy && u.id !== currentUserId &&
+                            u.id !== request.data?.ownerId && !steps.some(step => step.approverId === u.id))
+                            .map(u => <option key={u.id} value={u.id}>{u.firstName} {u.lastName}</option>)}
+                        </select>
                         <button
                           type="button"
                           onClick={doDelegate}
-                          disabled={acting}
+                          disabled={acting || !delegateTo}
                           className="rounded-lg border border-primary/40 bg-surface px-3 py-2 text-sm font-bold text-primary transition hover:bg-primary-container disabled:opacity-50"
                         >
                           <UserCog className="mr-1 inline h-4 w-4" /> Delegate
                         </button>
-                      </div>
+                      </div>}
                     </>
                   ) : null}
                   {canCancel ? (

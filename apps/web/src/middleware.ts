@@ -159,10 +159,12 @@ const DEV_AUTH_BYPASS = process.env.NEXT_PUBLIC_DEV_AUTH_BYPASS === 'true';
  * Prisma schema, so changing the token format reds the test instead of quietly
  * opening a page.
  */
-const PUBLIC_PORTAL_TOKEN = /^\/portal\/c[0-9a-z]{24}\/?$/;
+// createToken explicitly mints UUIDv4 strings; older records retain the schema's cuid.
+const PUBLIC_PORTAL_TOKEN = /^\/portal\/(?:c[0-9a-z]{24}|[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})\/?$/;
 
 /** True when a path may be served without a session. Exported so it can be tested. */
 export function isPublicPath(pathname: string): boolean {
+  if (/^\/accept-invitation\/?$/.test(pathname)) return true;
   if (pathname === '/customer' || pathname === '/customer/' || PUBLIC_PORTAL_TOKEN.test(pathname)) return true;
   if (/^\/(?:deal-room|schedule|book)\/[^/]+\/?$/.test(pathname) ||
       /^\/legal\/(?:privacy|terms)\/?$/.test(pathname)) return true;

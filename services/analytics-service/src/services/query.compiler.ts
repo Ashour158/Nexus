@@ -75,6 +75,7 @@ export interface ReportSpec {
   dataset: Dataset;
   /** Aggregate a single business record per id. Omit to query event history. */
   perRecord?: boolean;
+  nativeCurrency?: string;
   joins?: Join[];
   measures: Measure[];
   dimensions: Dimension[];
@@ -438,6 +439,7 @@ export interface CompiledColumn {
   type: FieldType;
 }
 export interface CompiledQuery {
+  nativeCurrency?: string;
   sql: string;
   params: Record<string, unknown>;
   columns: CompiledColumn[];
@@ -668,6 +670,17 @@ function createSpecContext(
  * ties consistently even when delivery is out of order or repeated. The UUID
  * generated on insert is deliberately absent from the ordering.
  */
+// A native amount is only meaningful inside one bound currency and one table.
+function nativeScope(spec: Record<string, unknown>, params: Record<string,unknown>, where: string[]) {
+  if (spec.nativeCurrency === undefined) return;
+  if (spec.dataset !== 'deals' || typeof spec.nativeCurrency !== 'string' ||
+      !/^[A-Z]{3}$/.test(spec.nativeCurrency) || (Array.isArray(spec.joins) && spec.joins.length)) {
+    throw new SpecError('Native reports require a single deal currency without joins');
+  }
+  params.nativeCurrency = spec.nativeCurrency;
+  where.push('currency = {nativeCurrency:String}');
+}
+
 function reportSource(dataset: Dataset, perRecord: unknown): string {
   const def = CATALOG[dataset];
   if (perRecord === undefined || perRecord === false) {
@@ -861,6 +874,7 @@ export function compileReportSpec(spec: unknown, tenantId: string): CompiledQuer
   // WHERE — tenant scope + fixed base predicate + user filters (all parameterized)
   const whereParts: string[] = [`tenant_id = {tenantId:String}`];
   if (def.baseWhere) whereParts.push(def.baseWhere);
+  nativeScope(s, params, whereParts);
 
   for (const f of filtersIn) {
     if (!f || typeof f !== 'object') throw new SpecError('each filter must be an object');
@@ -903,6 +917,9 @@ export function compileReportSpec(spec: unknown, tenantId: string): CompiledQuer
     .filter(Boolean)
     .join('\n');
 
+  if (params.nativeCurrency) {
+    return { sql: sql.split(DEAL_MONEY).join('amount'), params, columns, nativeCurrency: String(params.nativeCurrency) };
+  }
   return { sql, params, columns };
 }
 
@@ -926,6 +943,7 @@ export interface DrillPoint {
 export interface DrillDownSpec {
   dataset: Dataset;
   perRecord?: boolean;
+  nativeCurrency?: string;
   joins?: Join[];
   /** The originating report's filters, so the drill-down respects its scope. */
   filters?: Filter[];
@@ -991,6 +1009,7 @@ export function compileDrillDown(spec: unknown, tenantId: string): CompiledQuery
   // ── WHERE — tenant scope, base predicate, report filters, clicked point ───
   const whereParts: string[] = [`tenant_id = {tenantId:String}`];
   if (def.baseWhere) whereParts.push(def.baseWhere);
+  nativeScope(s, params, whereParts);
 
   for (const f of filtersIn) {
     if (!f || typeof f !== 'object') throw new SpecError('each filter must be an object');
@@ -1054,6 +1073,9 @@ export function compileDrillDown(spec: unknown, tenantId: string): CompiledQuery
     .filter(Boolean)
     .join('\n');
 
+  if (params.nativeCurrency) {
+    return { sql: sql.split(DEAL_MONEY).join('amount'), params, columns, nativeCurrency: String(params.nativeCurrency) };
+  }
   return { sql, params, columns };
 }
 

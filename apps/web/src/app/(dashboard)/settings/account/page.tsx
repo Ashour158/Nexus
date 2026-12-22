@@ -214,7 +214,7 @@ function TeamTab() {
       { email, ...(inviteRoleId ? { roleIds: [inviteRoleId] } : {}) },
       {
         onSuccess: () => {
-          notify.success(`Invitation sent to ${email}`);
+          notify.success(`Invitation queued for ${email}`);
           setInviteEmail('');
           setInviteRoleId('');
         },

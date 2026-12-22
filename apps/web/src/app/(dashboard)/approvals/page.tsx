@@ -14,11 +14,11 @@ import {
   SlidersHorizontal,
   TimerReset,
 } from 'lucide-react';
+import { useQuoteRevisions } from '@/hooks/use-quotes';
 import { useAuthStore } from '@/stores/auth.store';
 import {
   approvalKeys,
   useApprovalQueue,
-  type ApprovalRequest,
   type ApprovalStatus,
 } from '@/hooks/use-approvals';
 import { ApprovalDetailDrawer } from '@/components/approvals/ApprovalDetailDrawer';
@@ -53,36 +53,6 @@ const SCOPES: Array<{ value: Scope; label: string }> = [
   { value: 'REJECTED', label: 'Rejected' },
 ];
 
-// Dev-only fallback so the shell renders when approval-service 404s in mock mode.
-const PREVIEW_APPROVALS: ApprovalRequest[] = [
-  {
-    id: 'approval-preview-001',
-    tenantId: 'preview',
-    policyId: 'policy-preview',
-    module: 'Quote',
-    recordId: 'QUO-2026-000148',
-    requestedBy: 'Sara Manager',
-    status: 'PENDING',
-    currentStep: 1,
-    data: { dealValue: 185000, requestedDiscountPercent: 18 },
-    createdAt: new Date(Date.now() - 1000 * 60 * 42).toISOString(),
-    updatedAt: new Date().toISOString(),
-  },
-  {
-    id: 'approval-preview-002',
-    tenantId: 'preview',
-    policyId: 'policy-preview',
-    module: 'Deal',
-    recordId: 'OPP-2026-000093',
-    requestedBy: 'Sales Rep',
-    status: 'ESCALATED',
-    currentStep: 2,
-    data: { dealValue: 76000, requestedDiscountPercent: 22 },
-    createdAt: new Date(Date.now() - 1000 * 60 * 60 * 8).toISOString(),
-    updatedAt: new Date().toISOString(),
-  },
-];
-
 type BadgeTone = 'blue' | 'emerald' | 'amber' | 'orange' | 'rose' | 'slate';
 
 function statusTone(status: ApprovalStatus): BadgeTone {
@@ -93,9 +63,9 @@ function statusTone(status: ApprovalStatus): BadgeTone {
   return 'rose';
 }
 
-function money(value: unknown): string {
+function money(value: unknown, currency: unknown): string {
   const amount = Number(value ?? 0);
-  return amount ? `$${amount.toLocaleString()}` : '—';
+  return amount ? `${currency ?? ''} ${amount.toLocaleString()}` : '—';
 }
 function discount(value: unknown): string {
   const v = Number(value ?? 0);
@@ -118,7 +88,20 @@ function initials(value: string | undefined): string {
     .join('');
 }
 
+import { useUsers } from '@/hooks/use-users';
+import { PermissionDenied } from '@/components/ui/permission-denied';
+
 export default function ApprovalsPage() {
+  const allowed = useAuthStore(s => s.hasPermission('approvals:read'));
+  return allowed ? <ApprovalWorkspace /> : <PermissionDenied permission="approvals:read" />;
+}
+
+function ApprovalWorkspace() {
+  const directory = useUsers().data?.data ?? [];
+  const person = (id: string) => {
+    const member = directory.find(item => item.id === id);
+    return member ? [member.firstName, member.lastName].join(' ') : 'Workspace member';
+  };
   const qc = useQueryClient();
   const userId = useAuthStore((s) => s.userId);
   const hasPermission = useAuthStore((s) => s.hasPermission);
@@ -126,26 +109,16 @@ export default function ApprovalsPage() {
   const isAdmin = roles.some((r) => r.toLowerCase() === 'admin') || hasPermission('settings:update');
 
   const [view, setView] = useState<View>('inbox');
-  const [scope, setScope] = useState<Scope>('MINE');
+  const [scope, setScope] = useState<Scope>(hasPermission('approvals:decide') ? 'MINE' : 'ALL');
   const [query, setQuery] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
 
   const allQuery = useApprovalQueue(false);
   const mineQuery = useApprovalQueue(true);
 
-  const isDev = process.env.NODE_ENV === 'development';
   const allError = allQuery.isError && !allQuery.data;
-  const usingPreview = allError && isDev;
-
-  const allRows = useMemo(
-    () => allQuery.data?.data ?? (usingPreview ? PREVIEW_APPROVALS : []),
-    [allQuery.data?.data, usingPreview]
-  );
-  const mineRows = useMemo(
-    () => mineQuery.data?.data ?? (mineQuery.isError && isDev ? PREVIEW_APPROVALS.slice(0, 1) : []),
-    [mineQuery.data?.data, mineQuery.isError, isDev]
-  );
-
+  const allRows = useMemo(() => allQuery.data?.data ?? [], [allQuery.data]);
+  const mineRows = useMemo(() => mineQuery.data?.data ?? [], [mineQuery.data]);
   const scopedRows = useMemo(() => {
     if (scope === 'MINE') return mineRows;
     if (scope === 'ALL') return allRows;
@@ -156,7 +129,7 @@ export default function ApprovalsPage() {
     const needle = query.trim().toLowerCase();
     if (!needle) return scopedRows;
     return scopedRows.filter((r) =>
-      [r.module, r.recordId, r.requestedBy, r.status]
+      [r.module, r.recordId, r.requestedBy, r.status, r.data?.quoteNumber, r.data?.quoteName, r.data?.customerName]
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(needle))
     );
@@ -164,7 +137,6 @@ export default function ApprovalsPage() {
 
   const stats = useMemo(
     () => ({
-      all: allRows.length,
       pending: allRows.filter((r) => r.status === 'PENDING').length,
       escalated: allRows.filter((r) => r.status === 'ESCALATED').length,
       approved: allRows.filter((r) => r.status === 'APPROVED').length,
@@ -201,7 +173,7 @@ export default function ApprovalsPage() {
             <CRMMetricCard icon={Clock3} label="Pending" value={stats.pending} tone="amber" />
             <CRMMetricCard icon={AlertCircle} label="Escalated" value={stats.escalated} tone="orange" />
             <CRMMetricCard icon={CheckCircle2} label="Approved" value={stats.approved} tone="emerald" />
-            <CRMMetricCard icon={FileCheck2} label="In view" value={stats.all} tone="blue" />
+            <CRMMetricCard icon={FileCheck2} label="In view" value={rows.length} tone="blue" />
           </CRMMetricGrid>
         }
       />
@@ -247,13 +219,7 @@ export default function ApprovalsPage() {
               }
               className="overflow-hidden"
             >
-              {usingPreview ? (
-                <div className="border-b border-warning/30 bg-warning-container px-5 py-3 text-sm font-medium text-on-warning-container">
-                  Approval service is offline — showing development preview records.
-                </div>
-              ) : null}
-
-              {allError && !usingPreview && scope !== 'MINE' ? (
+              {allError && scope !== 'MINE' ? (
                 <div className="p-5">
                   <CRMErrorState
                     title="Approval service is unavailable"
@@ -286,16 +252,16 @@ export default function ApprovalsPage() {
                                 </div>
                                 <div className="min-w-0">
                                   <p className="truncate font-bold text-on-surface">{row.module}</p>
-                                  <p className="mt-0.5 font-mono text-xs text-on-surface-variant">{row.recordId}</p>
+                                  <p className="mt-0.5 font-mono text-xs text-on-surface-variant">{String(row.data?.quoteReference ?? row.data?.quoteNumber ?? row.module)}</p>
                                 </div>
                               </div>
                             </td>
                             <td className="px-5 py-4">
-                              <p className="font-bold text-on-surface">{money(data.dealValue)}</p>
-                              <p className="text-xs text-on-surface-variant">Discount {discount(data.requestedDiscountPercent)}</p>
+                              <p className="font-bold text-on-surface">{money(data.amountExact ?? data.amount ?? data.dealValue, data.currency)}</p>
+                              <p className="text-xs text-on-surface-variant">Discount {discount(data.discountPercent ?? data.requestedDiscountPercent)}</p>
                             </td>
-                            <td className="px-5 py-4 font-medium text-on-surface">{row.requestedBy}</td>
-                            <td className="px-5 py-4 text-on-surface-variant">L{row.currentStep}</td>
+                            <td className="px-5 py-4 font-medium text-on-surface">{person(row.requestedBy)}</td>
+                            <td className="px-5 py-4 text-on-surface-variant">Step {row.currentStep + 1}</td>
                             <td className="px-5 py-4 text-on-surface-variant">{formatDate(row.createdAt)}</td>
                             <td className="px-5 py-4">
                               <CRMStatusBadge tone={statusTone(row.status)}>{row.status}</CRMStatusBadge>
@@ -339,7 +305,7 @@ export default function ApprovalsPage() {
 
             <CRMSidePanel title="Awaiting my decision" description="Requests routed to you right now.">
               <div className="space-y-3">
-                {mineQuery.isError && !isDev ? (
+                {mineQuery.isError ? (
                   <CRMErrorState title="Could not load your queue" description="Retry when the approval service is reachable." />
                 ) : null}
                 {mineRows.map((row) => (
@@ -352,7 +318,7 @@ export default function ApprovalsPage() {
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <p className="truncate font-bold text-on-surface">{row.module}</p>
-                        <p className="mt-1 truncate font-mono text-xs text-on-surface-variant">{row.recordId}</p>
+                        <p className="mt-1 truncate font-mono text-xs text-on-surface-variant">{String(row.data?.quoteReference ?? row.data?.quoteNumber ?? row.module)}</p>
                       </div>
                       <CRMStatusBadge tone={statusTone(row.status)} className="shrink-0 text-[10px]">
                         {row.status}
@@ -400,32 +366,45 @@ export default function ApprovalsPage() {
 
 function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
   const [form, setForm] = useState({
-    quoteId: 'quote-nova-cpq-v1',
+    quoteId: '',
     requestedDiscountPercent: '12',
     reasonCode: 'STRATEGIC_ACCOUNT',
     winningProbabilityIfApproved: '72',
     reasonNotes: '',
-    level1: 'Finance Manager',
-    level2: 'Sales Director',
-    level3: '',
   });
 
   const [quoteOptions, setQuoteOptions] = useState<QuoteOption[]>([]);
   const [reasons, setReasons] = useState<DiscountReason[]>([]);
 
-  // Best-effort option loads; failures degrade to free-text defaults.
+  const revisionQuery = useQuoteRevisions(form.quoteId);
+  const revision = revisionQuery.data?.[0];
+  const [attempt,retry] = useState(0);
+  const [quoteMessage, setQuoteMessage] = useState('Loading available quotes...');
   useEffect(() => {
-    void fetch('/api/quotes?limit=50', { cache: 'no-store' })
-      .then((r) => r.json())
+    const controller = new AbortController();
+    let disposed = false;
+    const options = { cache: 'no-store' as const, credentials:'same-origin' as const, signal: controller.signal };
+    setQuoteMessage('Loading available quotes...');
+    const timer = window.setTimeout(() => controller.abort(), 12000);
+    void fetch('/api/quotes?limit=50&status=DRAFT', options)
+      .then((r) => {
+        if (!r.ok) throw new Error(r.status === 403 ? 'Quote access required' : 'Quotes unavailable');
+        return r.json();
+      })
       .then((j) => {
         const list = (j.data?.data ?? j.data ?? []) as QuoteOption[];
+        if (!Array.isArray(list)) throw new Error('Quotes unavailable');
         setQuoteOptions(list);
-        if (list.length > 0) {
-          setForm((s) => (list.some((q) => q.id === s.quoteId) ? s : { ...s, quoteId: list[0].id }));
-        }
+        setQuoteMessage('No draft quotes available');
+
       })
-      .catch(() => setQuoteOptions([]));
-    void fetch('/api/finance/discount-requests/reasons', { cache: 'no-store' })
+      .catch(error => {
+        if (disposed) return;
+        if (controller.signal.aborted) {setQuoteMessage('Quote search timed out'); return;}
+        setQuoteOptions([]);
+        setQuoteMessage(error.message === 'Quote access required' ? error.message : 'Quotes unavailable');
+      });
+    void fetch('/api/finance/discount-requests/reasons', options)
       .then((r) => r.json())
       .then((j) => {
         const list = (j.data ?? []) as DiscountReason[];
@@ -434,14 +413,13 @@ function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
           setForm((s) => (list.some((r) => r.code === s.reasonCode) ? s : { ...s, reasonCode: list[0].code }));
         }
       })
-      .catch(() => setReasons([]));
-  }, []);
+      .catch(() => { if (!controller.signal.aborted) setReasons([]); });
+    return () => {disposed=true;window.clearTimeout(timer);controller.abort()};
+  }, [attempt]);
 
   const createDrq = useMutation({
     mutationFn: async () => {
-      const hierarchy = [form.level1, form.level2, form.level3]
-        .map((approver, index) => ({ level: index + 1, approver: approver.trim() }))
-        .filter((item) => item.approver);
+      if (!revision || !quoteOptions.some(q => q.id === form.quoteId)) throw new Error('Select an available quote');
       const res = await fetch('/api/finance/discount-requests', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -452,8 +430,7 @@ function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
           reasonNotes: form.reasonNotes,
           businessImpact: form.reasonNotes,
           winningProbabilityIfApproved: Number(form.winningProbabilityIfApproved),
-          approverHierarchy: hierarchy,
-          customFields: { approverHierarchy: hierarchy, workflow: 'DRQ_STANDARD_HIERARCHY' },
+          quoteRevisionId: revision.id,
         }),
       });
       const json = await res.json();
@@ -465,7 +442,9 @@ function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
     },
     onSuccess: () => {
       onCreated();
-      setForm((s) => ({ ...s, reasonNotes: '' }));
+      setForm((s) => ({ ...s, quoteId:'', reasonNotes: '' }));
+      setQuoteOptions([]);
+      retry(n=>n+1);
     },
   });
 
@@ -479,13 +458,14 @@ function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
             onChange={(e) => setForm((s) => ({ ...s, quoteId: e.target.value }))}
             className="mt-1 h-10 w-full rounded-lg border border-outline-variant bg-surface px-3 text-sm font-medium normal-case text-on-surface outline-none focus:border-primary focus:ring-2 focus:ring-primary/30"
           >
+            {quoteOptions.length > 0 && <option value="">Select a draft quote</option>}
             {quoteOptions.map((quote) => (
               <option key={quote.id} value={quote.id}>
-                {quote.quoteNumber ?? quote.id} · {quote.name}
+                {quote.quoteNumber ?? 'Draft'} · {quote.name}
               </option>
             ))}
             {quoteOptions.length === 0 ? (
-              <option value="quote-nova-cpq-v1">Q-2026-000003 · Nova Retail</option>
+              <option value="">{quoteMessage}</option>
             ) : null}
           </select>
         </label>
@@ -538,17 +518,9 @@ function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
           placeholder="Business reason, customer context, competitive pressure..."
           className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/30"
         />
-        <div className="grid gap-2">
-          {[1, 2, 3].map((level) => (
-            <input
-              key={level}
-              value={form[`level${level}` as 'level1']}
-              onChange={(e) => setForm((s) => ({ ...s, [`level${level}`]: e.target.value }))}
-              placeholder={`Approval level ${level}${level === 3 ? ' (optional)' : ''}`}
-              className="h-9 rounded-lg border border-outline-variant px-3 text-sm"
-            />
-          ))}
-        </div>
+        <p className="text-xs">Approval follows your workspace policy.
+          {form.quoteId && !revision && !revisionQuery.isLoading && ' No priced revision available. Reopen the quote and confirm pricing.'}</p>
+        {!quoteOptions.length && <button type="button" onClick={()=>retry(n=>n+1)}>Reload draft quotes</button>}
         {createDrq.isError ? (
           <p className="rounded-lg bg-error-container p-2 text-xs font-semibold text-on-error-container">{createDrq.error.message}</p>
         ) : null}
@@ -560,7 +532,7 @@ function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
         <button
           type="button"
           onClick={() => createDrq.mutate()}
-          disabled={createDrq.isPending}
+          disabled={!revision || !quoteOptions.some(q => q.id === form.quoteId) || createDrq.isPending}
           className="w-full rounded-lg bg-primary px-4 py-2 text-sm font-bold text-on-primary transition hover:bg-primary/90 disabled:opacity-60"
         >
           {createDrq.isPending ? 'Validating...' : 'Create DRQ workflow'}

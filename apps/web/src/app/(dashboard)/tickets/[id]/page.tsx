@@ -1,7 +1,7 @@
 'use client';
 
 import { RecordTab } from '@/components/layout/record-tabs';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { ArrowLeft, Lock, MessageSquare, History as HistoryIcon } from 'lucide-react';
@@ -54,13 +54,26 @@ function TicketDetailPageContent() {
   const userName = (id?: string | null) => {
     if (!id) return '—';
     const u = users.find((x) => x.id === id);
-    return u ? `${u.firstName} ${u.lastName}` : id;
+    return u ? `${u.firstName} ${u.lastName}` : 'Team member';
   };
 
   const transition = useTransitionTicket();
+  const [finish, setFinish] = useState<TicketStatus | null>(null);
+  const [disposition, setDisposition] = useState('ANSWERED');
+  const [resolution, setResolution] = useState('');
   const assign = useAssignTicket();
 
   const ticket = ticketQuery.data;
+  const [clock, setClock] = useState(Date.now);
+  useEffect(() => {
+    if (!ticket || ticket.slaPausedAt || ticket.resolvedAt) return;
+    const timer = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [ticket]);
+
+  const overdue = !!ticket && !ticket.resolvedAt && !ticket.slaPausedAt &&
+    ((!ticket.firstRespondedAt && !!ticket.firstResponseDueAt && Date.parse(ticket.firstResponseDueAt) < clock) ||
+     (!!ticket.resolutionDueAt && Date.parse(ticket.resolutionDueAt) < clock));
 
   if (ticketQuery.isLoading) {
     return (
@@ -121,7 +134,7 @@ function TicketDetailPageContent() {
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <TicketStatusPill status={ticket.status} />
               <TicketPriorityPill priority={ticket.priority} />
-              <SlaBreachBadge breached={ticket.slaBreached} />
+              <SlaBreachBadge breached={ticket.slaBreached || overdue} />
             </div>
           </div>
 
@@ -138,6 +151,8 @@ function TicketDetailPageContent() {
                 disabled={transition.isPending || nextStatuses.length === 0}
                 onChange={(e) => {
                   const to = e.target.value as TicketStatus;
+                  if (to === 'RESOLVED' || (to === 'CLOSED' && !ticket.resolvedAt)) { setFinish(to); return; }
+                  setFinish(null);
                   if (to) transition.mutate({ id: ticket.id, status: to });
                 }}
               >
@@ -149,6 +164,29 @@ function TicketDetailPageContent() {
                   </option>
                 ))}
               </select>
+            </div>}
+            {canUpdate && finish && <div className="grid w-full gap-2 rounded-lg border p-3 text-sm">
+              <label>Outcome
+                <select className="ml-2 rounded border p-2" value={disposition} onChange={e => setDisposition(e.target.value)}>
+                  <option value="ANSWERED">Answered</option>
+                  <option value="DUPLICATE">Duplicate</option>
+                  <option value="INVALID">Invalid request</option>
+                  <option value="SELF_SERVICE">Self-service</option>
+                </select>
+              </label>
+              <label>Resolution note
+                <textarea className="w-full rounded border p-2" maxLength={1000} value={resolution} onChange={e=>setResolution(e.target.value)} placeholder="Describe the outcome in at least five characters" />
+              </label>
+              {!ticket.assigneeId && <p>Assign a resolver first.</p>}
+              {disposition === 'ANSWERED' ? !ticket.firstRespondedAt && <p>Save a public reply before marking this answered.</p> : <p>Exception recorded in history. No new satisfaction survey will be requested.</p>}
+              <div className="flex gap-4">
+                <button type="button" className="rounded bg-primary px-3 py-2 text-white disabled:opacity-50"
+                  disabled={!ticket.assigneeId || (disposition === 'ANSWERED' && !ticket.firstRespondedAt) || resolution.trim().length < 5 || transition.isPending}
+                  onClick={()=>transition.mutate({id: ticket.id, status: finish, disposition, resolution: resolution.trim()}, {onSuccess:()=>{setFinish(null);setDisposition('ANSWERED');setResolution('');}})}>
+                  {finish === 'CLOSED' ? 'Close ticket' : 'Resolve ticket'}
+                </button>
+                <button type="button" onClick={()=>setFinish(null)}>Cancel</button>
+              </div>
             </div>}
             {canAssign && <div className="flex items-center gap-2">
               <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }} htmlFor="assignee-select">
@@ -169,7 +207,7 @@ function TicketDetailPageContent() {
                 <option value="">Unassigned</option>
                 {users.map((u) => (
                   <option key={u.id} value={u.id}>
-                    {u.firstName} {u.lastName}
+                    {u.firstName} {u.lastName}{u.email ? ' · '+u.email : ''}
                   </option>
                 ))}
               </select>
@@ -250,7 +288,10 @@ function TicketDetailPageContent() {
             <InfoRow label="Resolved" value={formatDateTime(ticket.resolvedAt)} />
             <InfoRow
               label="Status"
-              value={ticket.slaBreached ? <SlaBreachBadge breached /> : <span className="text-success">On track</span>}
+              value={!ticket.firstResponseDueAt && !ticket.resolutionDueAt ? 'No policy applied'
+                : ticket.slaBreached ? <SlaBreachBadge breached />
+                : ticket.resolvedAt ? 'Completed' : ticket.slaPausedAt ? 'Paused'
+                : overdue ? 'Overdue' : <span className="text-success">On track</span>}
             />
           </InfoCard>
 
@@ -426,6 +467,7 @@ function CommentsTab({
 // ─── History tab ─────────────────────────────────────────────────────────────
 
 const EVENT_LABEL: Record<string, string> = {
+  csat_requested: 'Satisfaction survey requested',
   created: 'Ticket created',
   updated: 'Ticket updated',
   status_changed: 'Status changed',
@@ -439,7 +481,7 @@ const EVENT_LABEL: Record<string, string> = {
 function describe(e: TicketEvent): string {
   const d = e.data ?? {};
   if (e.type === 'status_changed' && d.from && d.to) {
-    return `${String(d.from)} → ${String(d.to)}${d.reopen ? ' (reopen)' : ''}`;
+    return `${String(d.from)} → ${String(d.to)}${d.reopen ? ' (reopen)' : ''}${d.disposition ? ' · ' + String(d.disposition).replace('_', ' ') + ' · ' + String(d.resolution) : ''}`;
   }
   if (e.type === 'comment_added') return d.isInternal ? 'Internal note' : 'Public reply';
   if (e.type === 'updated' && Array.isArray(d.fields)) return `Fields: ${(d.fields as string[]).join(', ')}`;

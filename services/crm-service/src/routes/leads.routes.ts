@@ -1,3 +1,4 @@
+import { RecordLeadPatch } from '../lib/record-patch.js';
 import { eligibleLeadOwner } from '../lib/lead-assignee.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -16,7 +17,6 @@ import {
   IdParamSchema,
   LeadListQuerySchema,
   PaginationSchema,
-  UpdateLeadSchema,
 } from '@nexus/validation';
 import type { CrmPrisma } from '../prisma.js';
 import { createLeadsService, type LeadConversionResult } from '../services/leads.service.js';
@@ -606,7 +606,7 @@ export async function registerLeadsRoutes(
         { preHandler: requirePermission(PERMISSIONS.LEADS.UPDATE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
-          const parsed = UpdateLeadSchema.safeParse(request.body);
+          const parsed = RecordLeadPatch.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }

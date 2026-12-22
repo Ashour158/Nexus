@@ -1,3 +1,4 @@
+import { RecordAccountPatch } from '../lib/record-patch.js';
 import { readableDuplicates } from '../lib/readable-duplicates.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -13,7 +14,6 @@ import {
   CreateAccountSchema,
   IdParamSchema,
   PaginationSchema,
-  UpdateAccountSchema,
 } from '@nexus/validation';
 import type { CrmPrisma } from '../prisma.js';
 import { createAccountsService } from '../services/accounts.service.js';
@@ -410,7 +410,7 @@ export async function registerAccountsRoutes(
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.UPDATE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
-          const parsed = UpdateAccountSchema.safeParse(request.body);
+          const parsed = RecordAccountPatch.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }

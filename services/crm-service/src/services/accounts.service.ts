@@ -442,7 +442,7 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
       if (data.status !== undefined) { update.status = data.status; oldValues.status = existing.status; }
       if (data.lifecycleStage !== undefined) { update.lifecycleStage = data.lifecycleStage; oldValues.lifecycleStage = existing.lifecycleStage; }
       if (data.annualRevenue !== undefined) {
-        update.annualRevenue = new Prisma.Decimal(data.annualRevenue);
+        update.annualRevenue = data.annualRevenue === null ? null : new Prisma.Decimal(data.annualRevenue);
         oldValues.annualRevenue = existing.annualRevenue;
       }
       if (data.employeeCount !== undefined) { update.employeeCount = data.employeeCount; oldValues.employeeCount = existing.employeeCount; }

@@ -151,7 +151,12 @@ it.skipIf(!url)('releases one assignment across conversion retries, reassignment
     await check(0, 1);
     await service.deleteLead(tenantId, second.id);
     await check(0, 0);
-    await service.restoreLead(tenantId, second.id);
+    const archived = await service.archivedLeads({ tenantId, deletedAt: { not: null } }, { roles: ['ADMIN'] }, 1, 100);
+    expect(archived).toMatchObject({ total: 1, data: [{ id: second.id }] });
+    await expect(service.restoreLead(randomUUID(), second.id)).rejects.toThrow();
+    await expect(service.restoreLead(tenantId, second.id, reps[0].userId)).rejects.toThrow();
+    const recovered = await service.restoreLead(tenantId, second.id, reps[1].userId);
+    expect(recovered).toMatchObject({ ownerId: reps[1].userId, deletedAt: null });
     await check(0, 1);
     await service.updateLead(tenantId, second.id, { status: 'UNQUALIFIED' });
     await check(0, 0);

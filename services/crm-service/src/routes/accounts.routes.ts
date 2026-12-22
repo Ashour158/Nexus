@@ -125,6 +125,8 @@ export async function registerAccountsRoutes(
           const jwt = request.user as JwtPayload;
           const q = parsed.data;
           const access = await buildReadAccessContext(jwt, 'account', request.headers.authorization);
+          const team = await resolveSubordinateIds(jwt, request.headers.authorization);
+          const admin = jwt.roles?.some(role => role === 'SUPER_ADMIN' || role === 'ADMIN');
           const result = await accounts.listAccounts(jwt.tenantId, {
             ownerId: q.ownerId,
             type: q.type,
@@ -137,17 +139,8 @@ export async function registerAccountsRoutes(
             limit: q.limit,
             sortBy: q.sortBy,
             sortDir: q.sortDir,
-          }, access);
-          // Record-level sharing (fail-closed): drop rows the caller cannot read.
-          const filtered = await filterReadableRecords(
-            prisma,
-            jwt.tenantId,
-            jwt,
-            'account',
-            result.data as unknown as Record<string, unknown>[],
-            await resolveSubordinateIds(jwt, request.headers.authorization)
-          );
-          return reply.send({ success: true, data: { ...result, data: filtered } });
+          }, access, admin ? undefined : rows => filterReadableRecords(prisma, jwt.tenantId, jwt, 'account', rows, team));
+          return reply.send({ success: true, data: result });
         }
       );
 

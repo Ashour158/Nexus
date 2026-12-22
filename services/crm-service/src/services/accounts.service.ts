@@ -124,7 +124,7 @@ function computeHealth(
 
   score = Math.max(0, Math.min(100, Math.round(score)));
   const status: AccountHealthInsight['status'] =
-    score >= 75 ? 'HEALTHY' : score >= 50 ? 'AT_RISK' : score >= 25 ? 'CHURNING' : 'UNKNOWN';
+    factors.length === 0 ? 'UNKNOWN' : score >= 75 ? 'HEALTHY' : score >= 50 ? 'AT_RISK' : score >= 25 ? 'CHURNING' : 'UNKNOWN';
 
   return {
     accountId: account.id,
@@ -212,17 +212,40 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
       tenantId: string,
       filters: AccountListFilters,
       pagination: ListPagination,
-      access?: ReadAccessContext
+      access?: ReadAccessContext,
+      readable?: (rows: Account[]) => Promise<Account[]>
     ): Promise<PaginatedResult<Account>> {
       // Ownership scope is intersected into the tenant+filter where (additive).
       const where = {
-        ...buildWhere(tenantId, filters),
-        ...(access?.ownershipWhere ?? {}),
+        tenantId,
+        AND: [buildWhere(tenantId, filters), access?.ownershipWhere ?? {}],
       } as Prisma.AccountWhereInput;
       const sortField = resolveSortField(pagination.sortBy);
       const orderBy: Prisma.AccountOrderByWithRelationInput = {
         [sortField]: pagination.sortDir,
       };
+      if (readable) {
+        // Sharing rules can inspect arbitrary fields. Apply them before counting
+        // or offsetting and retain only the requested page. Never cache across users.
+        const page: Account[] = [];
+        const offset = (pagination.page - 1) * pagination.limit;
+        let total = 0;
+        let cursor: string | undefined;
+        for (;;) {
+          const batch: Account[] = await prisma.account.findMany({
+            where, orderBy: [orderBy, { id: pagination.sortDir }], take: 500,
+            ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+          });
+          for (const row of await readable(batch)) {
+            if (total >= offset && page.length < pagination.limit) page.push(row);
+            total++;
+          }
+          if (batch.length < 500) break;
+          cursor = batch[batch.length - 1]!.id;
+        }
+        const masked = await maskFieldPermissions(prisma, tenantId, 'account', page, access?.roles);
+        return toPaginatedResult(masked as Account[], total, pagination.page, pagination.limit);
+      }
       // RR-H13: cache-aside; key folds tenant + filters + pagination + ownership
       // scope + roles so RBAC-scoped / field-masked results never leak.
       return cachedListRead(

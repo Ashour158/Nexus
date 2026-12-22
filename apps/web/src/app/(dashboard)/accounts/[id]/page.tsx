@@ -293,10 +293,10 @@ function AccountDetailPageContent() {
               <p className="font-mono text-xs font-bold uppercase tracking-wider text-primary">{account.code ?? 'Not assigned'}</p>
               <RecordTab title={account.name} />
               <h1 className="mt-2 text-2xl font-semibold text-on-surface">{account.name}</h1>
-              <p className="mt-1 text-sm text-on-surface-variant">{account.legalName ?? account.tradeName ?? 'Legal name not captured'}</p>
+              <p className="mt-1 text-sm text-on-surface-variant">{account.accountKind === 'INDIVIDUAL' ? 'Individual customer' : account.legalName ?? account.tradeName ?? 'Legal name not captured'}</p>
               <div className="mt-4 flex flex-wrap gap-2">
                 <Badge>{account.type}</Badge>
-                <Badge>{account.tier}</Badge>
+                {account.accountKind !== 'INDIVIDUAL' && <Badge>{account.tier}</Badge>}
                 <Badge tone={account.status === 'AT_RISK' ? 'amber' : account.status === 'CHURNED' ? 'rose' : 'emerald'}>{account.status}</Badge>
               </div>
             </div>
@@ -466,13 +466,13 @@ function AccountDetailPageContent() {
 function OverviewTab({ account, health, ownerName }: { account: Account; health: AccountHealthInsight | undefined; ownerName: string }) {
   return (
     <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
-      <InfoCard title="Firmographics" icon={<Building2 className="h-4 w-4" />}>
+      {account.accountKind !== 'INDIVIDUAL' && <InfoCard title="Firmographics" icon={<Building2 className="h-4 w-4" />}>
         <DetailItem label="Industry" value={[account.industry, account.subIndustry].filter(Boolean).join(' / ') || 'Not set'} />
         <DetailItem label="Annual revenue" value={money(account.annualRevenue, account.currency)} />
         <DetailItem label="Employees" value={account.employeeCount?.toString() ?? 'Not set'} />
         <DetailItem label="Founded" value={account.foundedYear?.toString() ?? 'Not set'} />
         <DetailItem label="Lifecycle" value={account.lifecycleStage ?? 'Not set'} />
-      </InfoCard>
+      </InfoCard>}
 
       <InfoCard title="Web presence" icon={<Globe2 className="h-4 w-4" />}>
         <DetailItem label="Website" value={link(account.website)} />
@@ -483,10 +483,10 @@ function OverviewTab({ account, health, ownerName }: { account: Account; health:
 
       <InfoCard title="Ownership & risk" icon={<ShieldCheck className="h-4 w-4" />}>
         <DetailItem label="Owner" value={ownerName} />
-        <DetailItem label="Health score" value={(health?.score ?? account.healthScore ?? 0).toString()} />
+        <DetailItem label="Health score" value={health && !health.factors?.length ? 'Unknown' : (health?.score ?? account.healthScore)?.toString() ?? 'Unknown'} />
         <DetailItem label="Risk level" value={account.riskLevel ?? 'Not set'} />
         <DetailItem label="Status" value={account.status} />
-        <DetailItem label="Tier" value={account.tier} />
+        {account.accountKind !== 'INDIVIDUAL' && <DetailItem label="Tier" value={account.tier} />}
         <DetailItem label="Last activity" value={account.lastActivityAt ? formatDate(account.lastActivityAt) : 'Not set'} />
       </InfoCard>
 
@@ -541,6 +541,7 @@ function Badge({ children, tone = 'blue' }: { children: ReactNode; tone?: 'blue'
 }
 
 function HealthBlock({ health, fallbackScore }: { health: AccountHealthInsight | undefined; fallbackScore: number | null }) {
+  if (health ? !health.factors?.length : fallbackScore == null) return <p>Unknown · No customer signals yet</p>;
   const score = health?.score ?? fallbackScore ?? 0;
   return (
     <div className="space-y-3">

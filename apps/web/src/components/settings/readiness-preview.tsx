@@ -46,7 +46,7 @@ export function ReadinessPreview() {
         !owner.ok
           ? 'Routing unavailable. Check assignment access.'
           : !owner.data?.owner
-            ? 'No automatic assignment matched. Choose an owner manually.'
+            ? 'No eligible owner matched. Check active membership, lead read and update access, criteria and remaining sales capacity.'
             : person
               ? 'Proposed owner · ' +
                 [person.firstName, person.lastName, person.email].filter(Boolean).join(' ')

@@ -1,5 +1,6 @@
 import { validateCustomFields } from '../lib/custom-field-validation.js';
-import { grant } from '../lib/outreach-identity.js';
+import { previewLeadRoute } from '../lib/lead-routing.js';
+import { grant, suppressedLeads, emailKey } from '../lib/outreach-identity.js';
 import { accountCode } from '../lib/account-code.js';
 import { recordRevision, revisionFailure } from '../lib/record-revision.js';
 import { requireStageEvidence } from '../lib/stage-evidence.js';
@@ -137,6 +138,15 @@ function scoreLead(data: Partial<Lead>): number {
 }
 
 export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
+  async function enforceSuppression(tenantId: string, rows: Lead[]) {
+    const blocked = await suppressedLeads(prisma, tenantId, rows.map(row => emailKey(row.email)));
+    for (const row of rows) if (blocked.has(emailKey(row.email))) {
+      row.doNotContact = true;
+      row.gdprConsent = false;
+      row.gdprConsentAt = null;
+    }
+  }
+
   async function loadOrThrow(tenantId: string, id: string): Promise<Lead> {
     const row = await prisma.lead.findFirst({ where: { id, tenantId } });
     if (!row) throw new NotFoundError('Lead', id);
@@ -247,6 +257,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
             .slice(offset, offset + pagination.limit);
         }
       }
+      await enforceSuppression(tenantId, page);
       const { touched, responses } = await outreach(page, false);
       return {
         ...toPaginatedResult(page.map(row => {
@@ -265,6 +276,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
 
     async getLeadById(tenantId: string, id: string, access?: ReadAccessContext): Promise<Lead> {
       const row = await loadOrThrow(tenantId, id);
+      await enforceSuppression(tenantId, [row]);
       const receipt = row.convertedAt ? await prisma.idempotencyKey.findFirst({
         where: { tenantId, key: conversionKey(id) }, select: { response: true },
       }) : null;
@@ -288,11 +300,23 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
     ): Promise<Array<{ id: string; firstName: string; lastName: string; email: string | null; matchReason: string }>> {
       const duplicates: Array<{ id: string; firstName: string; lastName: string; email: string | null; matchReason: string }> = [];
       if (data.email) {
-        const byEmail = await prisma.lead.findFirst({
-          where: { tenantId, email: data.email, deletedAt: null },
-        });
-        if (byEmail) {
-          duplicates.push({ id: byEmail.id, firstName: byEmail.firstName, lastName: byEmail.lastName, email: byEmail.email, matchReason: 'email' });
+        // Randomized ciphertext must be compared after tenant-scoped decryption.
+        let after: string | undefined;
+        const key = emailKey(data.email);
+        while (key) {
+          const rows: Pick<Lead, 'email' | 'id' | 'firstName' | 'lastName'>[] = await prisma.lead.findMany({
+            where: { tenantId, email: { not: null }, deletedAt: null,
+              id: { ...(data.excludeId ? { not: data.excludeId } : {}), ...(after ? { gt: after } : {}) } },
+            orderBy: { id: 'asc' }, take: 500,
+            select: { id: true, email: true, firstName: true, lastName: true },
+          });
+          const byEmail = rows.find(row => emailKey(row.email) === key);
+          if (byEmail) {
+            duplicates.push({ id: byEmail.id, firstName: byEmail.firstName, lastName: byEmail.lastName, email: byEmail.email, matchReason: 'email' });
+            break;
+          }
+          if (rows.length < 500) break;
+          after = rows[rows.length - 1]!.id;
         }
       }
       const hash = canonicalFields(tenantId, data, false).phoneHash;
@@ -311,6 +335,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
             firstName: { equals: data.firstName, mode: 'insensitive' },
             lastName: { equals: data.lastName, mode: 'insensitive' },
             company: { equals: data.company, mode: 'insensitive' },
+            ...(data.excludeId ? { id: { not: data.excludeId } } : {}),
             deletedAt: null,
           },
         });
@@ -321,7 +346,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       return duplicates;
     },
 
-    async createLead(tenantId: string, data: CreateLeadInput & { assignmentMode?: 'auto' | 'manual'; ruleOwnerId?: string }, force = false): Promise<Lead> {
+    async createLead(tenantId: string, data: CreateLeadInput & { assignmentMode?: 'auto' | 'manual'; directory?: ReadonlySet<string> }, force = false): Promise<Lead> {
       await validateCustomFields(prisma,tenantId,'lead',data.customFields);
       if (!force) {
         const duplicates = await this.findDuplicateLeads(tenantId, {
@@ -343,6 +368,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       });
 
       const score = scoreLead(data as Partial<Lead>);
+      const blocked = data.doNotContact || (await suppressedLeads(prisma, tenantId, [emailKey(data.email)])).has(emailKey(data.email));
       const imported = data.source === 'IMPORT';
       const manual = imported || data.assignmentMode === 'manual';
       const createdAt = new Date();
@@ -364,7 +390,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
           industry: data.industry ?? null,
           website: data.website ?? null,
           annualRevenue:
-            data.annualRevenue !== undefined ? new Prisma.Decimal(data.annualRevenue) : null,
+            data.annualRevenue != null ? new Prisma.Decimal(data.annualRevenue) : null,
           employeeCount: data.employeeCount ?? null,
           country: data.country ?? null,
           city: data.city ?? null,
@@ -376,18 +402,20 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
           utmCampaign: data.utmCampaign ?? null,
           utmContent: data.utmContent ?? null,
           utmTerm: data.utmTerm ?? null,
-          doNotContact: data.doNotContact ?? false,
-          gdprConsent: data.gdprConsent ?? false,
-          gdprConsentAt: data.gdprConsent ? new Date() : null,
+          doNotContact: blocked,
+          gdprConsent: !blocked && !!data.gdprConsent,
+          gdprConsentAt: !blocked && data.gdprConsent ? new Date() : null,
           customFields: data.customFields as Prisma.InputJsonValue,
           tags: data.tags,
           score,
       };
-      const created = manual || data.ruleOwnerId ? await prisma.$transaction(async tx => {
-        const ownerId = manual ? data.ownerId : data.ruleOwnerId!;
-        if (!manual && !await tx.user.findFirst({ where: { id: ownerId, tenantId, isActive: true } })) {
-          return tx.lead.create({ data: initial });
-        }
+      const created = manual || data.directory ? await prisma.$transaction(async tx => {
+        // Acquire in a stable order. The cursor and lead must commit together.
+        if (!manual) await tx.$queryRaw`SELECT id FROM "AssignmentRule" WHERE "tenantId" = ${tenantId}
+          AND module = 'lead' AND "isActive" = true ORDER BY id FOR UPDATE`;
+        const route = manual ? null : await previewLeadRoute(tx as unknown as CrmPrisma, tenantId, data, data.directory!);
+        if (!manual && !route) return tx.lead.create({ data: initial });
+        const ownerId = route?.userId ?? data.ownerId;
         const rep = await tx.salesRep.findFirst({ where: { tenantId, userId: ownerId, deletedAt: null } });
         if (rep && !manual) {
           await syncCapacity(tx, tenantId, rep.id);
@@ -403,6 +431,9 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
             assignedTo: rep?.isActive ? rep.id : null, territoryId: rep?.isActive ? rep.territoryId : null,
           },
         });
+        if (route && route.strategy !== 'LOAD_BALANCED') {
+          await tx.assignmentRule.update({ where: { id: route.ruleId, tenantId }, data: { cursor: { increment: 1 } } });
+        }
         await syncCapacity(tx, tenantId, row.assignedTo);
         return row;
       }) : await prisma.lead.create({ data: initial });
@@ -427,7 +458,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
 
       // Territory assignment (synchronous for immediate UX)
       // A guided import preserves its assigned owner and cannot enroll recipients.
-      const ruleApplied = !manual && !!data.ruleOwnerId && !created.needsAssignment;
+      const ruleApplied = !manual && !!data.directory && !created.needsAssignment;
       const assignment = manual || ruleApplied ? null : await assignLeadToTerritory(prisma, tenantId, created);
       if (assignment) {
         Object.assign(created, {
@@ -773,14 +804,27 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         .catch(() => undefined);
     },
 
-    async restoreLead(tenantId: string, id: string): Promise<Lead> {
+    async archivedLeads(where: Prisma.LeadWhereInput & { tenantId: string }, access: ReadAccessContext, page: number, limit: number) {
+      const [rows, total] = await Promise.all([
+        prisma.lead.findMany({
+          where, orderBy: [{ deletedAt: 'desc' }, { id: 'asc' }], skip: (page - 1) * limit, take: limit,
+          select: { id: true, firstName: true, lastName: true, deletedByName: true, deletedAt: true },
+        }),
+        prisma.lead.count({ where }),
+      ]);
+      const data = await maskFieldPermissions(prisma, where.tenantId, 'lead', rows, access.roles);
+      return { data, total };
+    },
+
+    async restoreLead(tenantId: string, id: string, ownerId?: string): Promise<Lead> {
       const restored = await prisma.$transaction(async tx => {
-        const result = await tx.lead.updateMany({
-          where: { id, tenantId, deletedAt: { not: null } },
+        const row = await tx.lead.update({
+          where: { id, tenantId, deletedAt: { not: null }, ...(ownerId !== undefined ? { ownerId } : {}) },
           data: { deletedAt: null, deletedBy: null, deletedByName: null },
+        }).catch((err: unknown) => {
+          if ((err as { code?: string })?.code === 'P2025') throw new NotFoundError('Lead', id);
+          throw err;
         });
-        if (result.count === 0) throw new NotFoundError('Lead', id);
-        const row = await tx.lead.findFirstOrThrow({ where: { id, tenantId } });
         await syncCapacity(tx, tenantId, row.assignedTo);
         return row;
       });
@@ -809,6 +853,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       input: ConvertLeadInput
     ): Promise<LeadConversionResult> {
       const lead = await loadOrThrow(tenantId, id);
+      await enforceSuppression(tenantId, [lead]);
       const key = conversionKey(id);
       // Validate before opening the transaction. The creation outbox uses a
       // separate connection, so account/contact events could survive rollback.

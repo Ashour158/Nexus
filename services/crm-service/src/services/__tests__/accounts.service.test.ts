@@ -77,6 +77,7 @@ function makeAccount(overrides: Partial<Record<string, unknown>> = {}) {
 function buildPrismaMock() {
   return {
     account: {
+      findMany: vi.fn(),
       findFirst: vi.fn(),
       findUnique: vi.fn(),
       create: vi.fn(),
@@ -108,6 +109,14 @@ describe('accounts service hardening', () => {
 
   beforeEach(() => {
     ctx = makeService();
+  });
+
+  it('counts accessible accounts before applying page boundaries', async () => {
+    ctx.prisma.account.findMany.mockResolvedValue(['hidden','first','second'].map(id => makeAccount({id})));
+    const page = await ctx.service.listAccounts(TENANT, {}, { page: 2, limit: 1, sortDir: 'asc' },
+      undefined, async rows => rows.filter(row => row.id !== 'hidden'));
+    expect(page.total).toBe(2);
+    expect(page.data.map(row => row.id)).toEqual(['second']);
   });
 
   it('persists deep account master data and publishes account.created', async () => {

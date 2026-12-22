@@ -18,6 +18,14 @@ async function calendarCtx(options: Parameters<typeof makeTestApp>[0] = {}) {
  * meeting" is the activity timeline the CRM is judged on.
  */
 describe('calendar events link to their CRM activity', () => {
+  // The provider lookback is relative to now. Anchor only Date to the week
+  // exercised by these fixtures so network and teardown timers remain real.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-14T00:00:00Z'));
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
   it('attaches a pulled provider event to the activity and reads it back from the activity', async () => {
     const ctx = await calendarCtx({
       resolveActivity: async (_tenantId, event) => (event.externalId === 'stub-evt-1' ? 'activity-5' : null),

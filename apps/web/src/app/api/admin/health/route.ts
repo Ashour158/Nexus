@@ -231,6 +231,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(
     {
       checkedAt: new Date().toISOString(),
+      providerPolicy: process.env.NEXUS_EXTERNAL_PROVIDERS_ENABLED === 'false' ? 'disabled' : 'unverified',
       status,
       summary,
       thresholds: { timeoutMs: PROBE_TIMEOUT_MS, degradedLatencyMs: DEGRADED_LATENCY_MS },

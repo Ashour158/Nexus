@@ -21,7 +21,7 @@ export interface ReplayResult {
 
 export interface DLQTopicStats {
   topic: string;
-  /** Current retained backlog depth derived from Kafka low/high offsets. */
+  /** Unresolved messages after the replay group cursor, bounded by retained offsets. */
   depth: number;
 }
 
@@ -136,12 +136,14 @@ export class DLQReplay {
           commitOffsetsIfNecessary,
           heartbeat,
         }) => {
+          let next: string | undefined;
           for (const message of batch.messages) {
             if (processedCount >= limit) break;
 
             try {
               await this.processMessage(topic, message, result);
               resolveOffset(message.offset);
+              next = String(BigInt(message.offset) + 1n);
             } catch (err) {
               result.failed++;
               this.metrics.totalFailed++;
@@ -152,13 +154,18 @@ export class DLQReplay {
                 { err, topic, offset: message.offset, partition: batch.partition },
                 'DLQ replay failed for individual message; leaving in DLQ'
               );
+              // Do not commit across a failed message in this partition.
+              processedCount++;
+              break;
             }
 
             processedCount++;
             await heartbeat();
           }
 
-          await commitOffsetsIfNecessary();
+          if (next !== undefined) await commitOffsetsIfNecessary({
+            topics: [{ topic, partitions: [{ partition: batch.partition, offset: next }] }],
+          });
         },
       });
 
@@ -256,13 +263,19 @@ export class DLQReplay {
       for (const topic of dlqTopics) {
         try {
           const offsets = await admin.fetchTopicOffsets(topic);
-          const depth = offsets.reduce(
-            (sum, o) => sum + (parseInt(o.high, 10) - parseInt(o.low, 10)),
-            0
-          );
+          const groups = await admin.fetchOffsets({ groupId: 'dlq-replay-' + topic, topics: [topic] });
+          const committed = groups.find(g => g.topic === topic)?.partitions ?? [];
+          const depth = offsets.reduce((sum, o) => {
+            const cursor = BigInt(committed.find(p => p.partition === o.partition)?.offset ?? '-1');
+            const low = BigInt(o.low);
+            const high = BigInt(o.high);
+            const start = cursor < low || cursor > high ? low : cursor;
+            return sum + Number(high - start);
+          }, 0);
           stats.push({ topic, depth });
         } catch (err) {
           this.log.warn({ err, topic }, 'Failed to fetch DLQ topic offsets');
+          throw err;
         }
       }
 

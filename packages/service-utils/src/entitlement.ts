@@ -36,6 +36,7 @@
  *   plan include X". They compose — run both.
  */
 
+import { checkCommercialAccess } from './commercial-access.js';
 import { createHash } from 'node:crypto';
 import { callInternalService } from './internal-client.js';
 import { NexusError } from './errors.js';
@@ -210,6 +211,12 @@ export class EntitlementGuard {
 
   async check(tenantId: string, metric: UsageMetric, key: string, operation: UsageCommand['operation'] = 'reserve') {
     if (!tenantId?.trim() || !key?.trim()) throw new NexusError('ENTITLEMENT_UNAVAILABLE', 'Missing usage identity', 503);
+    // Non-HTTP workers must honor the same plan. Never block compensation.
+    if (operation === 'reserve') {
+      if (metric === 'workflow_runs') await checkCommercialAccess(tenantId, 'workflow-service');
+      if (metric === 'ai_agent_runs') await checkCommercialAccess(tenantId, 'chatbot-service');
+      if (metric === 'e_invoices') await checkCommercialAccess(tenantId, 'finance-service');
+    }
     let result: UsageDecision;
     try {
       result = await this.transport(tenantId, { metric, operation, key: createHash('sha256').update(key).digest('hex') });

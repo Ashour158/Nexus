@@ -401,6 +401,7 @@ export const ConvertLeadSchema = z.object({
   createDeal: z.boolean().default(false),
   dealName: z.string().min(1).max(200).optional(),
   dealAmount: z.number().min(0).optional(),
+  expectedCloseDate: z.string().datetime({ offset: true }).optional(),
   pipelineId: z.string().cuid().optional(),
   stageId: z.string().cuid().optional(),
 });

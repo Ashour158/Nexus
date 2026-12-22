@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
-import { NexusConsumer, TOPICS } from '@nexus/kafka';
+import { createDealsService } from '../services/deals.service.js';
+import { NexusConsumer, TOPICS, type NexusProducer } from '@nexus/kafka';
 import type { CrmPrisma } from '../prisma.js';
 import { tenantBound } from './tenant-bound.js';
 
@@ -721,13 +722,27 @@ export async function projectFinanceTimelineEvent(
   }
 }
 
-export async function startFinanceTimelineConsumer(prisma: CrmPrisma): Promise<NexusConsumer> {
+export async function startFinanceTimelineConsumer(prisma: CrmPrisma, producer?: NexusProducer): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('crm-service.finance-timeline');
   await consumer.subscribe([TOPICS.QUOTES]);
 
   for (const eventType of LIVE_FINANCE_EVENTS) {
     consumer.on(eventType, tenantBound(async (event) => {
       await projectFinanceTimelineEvent(prisma, event as FinanceTimelineEvent);
+      const data = event.payload as { milestones?: { winDeal?: boolean }; dealId?: string; accountId?: string };
+      if (eventType === 'quote.accepted' && event.source === 'finance-service' && data?.milestones?.winDeal === true) {
+        if (!producer || !event.tenantId || !data.dealId || !data.accountId) throw new Error('Missing accepted quote anchors');
+        const deal = await prisma.deal.findFirst({ where: {
+          tenantId: event.tenantId, id: data.dealId, accountId: data.accountId, deletedAt: null,
+        }, select: { id: true, stageEnteredAt: true, status: true } });
+        if (!deal) throw new Error('Accepted quote does not match an active deal');
+        if (deal.status === 'WON') return;
+        const when = Date.parse((event.payload as { occurredAt?: string }).occurredAt ?? '');
+        if (!Number.isFinite(when) || (deal.stageEnteredAt && deal.stageEnteredAt.getTime() > when)) {
+          throw new Error('Deal stage changed since acceptance. Review the current deal.');
+        }
+        await createDealsService(prisma, producer).markDealWon(event.tenantId, deal.id);
+      }
     }));
   }
 

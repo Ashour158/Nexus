@@ -219,6 +219,7 @@ export function useConvertLead() {
     createDeal?: boolean;
     dealName?: string;
     dealAmount?: number;
+    expectedCloseDate?: string;
     pipelineId?: string;
     stageId?: string;
   }

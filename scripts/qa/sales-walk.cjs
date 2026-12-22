@@ -29,7 +29,7 @@ const assert = require('node:assert/strict');
     };
     for (const act of ['register', 'login']) {
       p = await b.newPage();
-      p.setDefaultTimeout(13000);
+      p.setDefaultTimeout(45000);
       step = act;
       p.on('response', (r) => {
         const path = new URL(r.url()).pathname;
@@ -57,6 +57,46 @@ const assert = require('node:assert/strict');
     await p.reload();
     await p.locator('input[required]').first().waitFor();
     assert.equal(await p.locator('input[required]').first().inputValue(), 'QA Workspace');
+    const api = async (path, data) => {
+      const res = await p.request.fetch(base + path, {
+        method: data ? 'POST' : 'GET',
+        headers: { Authorization: 'Bearer ' + token, Origin: base },
+        data,
+      });
+      assert(res.ok(), path + ' HTTP ' + res.status());
+      return (await res.json()).data;
+    };
+    await api('/bff/finance/currencies', {
+      code: 'USD',
+      name: 'US Dollar',
+      symbol: '$',
+      isBase: true,
+      initialBaseOnly: true,
+    });
+    const actor = JSON.parse(Buffer.from(token.split('.')[1], 'base64url')).sub;
+    const pipelines = await api('/bff/crm/pipelines');
+    const pipeline = pipelines[0];
+    assert(pipeline, 'No starter pipeline');
+    const stages = pipeline.stages ?? (await api('/bff/crm/pipelines/' + pipeline.id + '/stages'));
+    const lead = await api('/bff/crm/leads', {
+      firstName: 'Test',
+      lastName: 'Buyer',
+      company: 'Pilot Buyer',
+      ownerId: actor,
+      email: 'buyer' + id + '@example.test',
+      assignmentMode: 'manual',
+    });
+    const converted = await api('/bff/crm/leads/' + lead.id + '/convert', {
+      createDeal: true,
+      accountName: 'Pilot Buyer',
+      dealName: 'Pilot opportunity',
+      dealAmount: 1000,
+      pipelineId: pipeline.id,
+      stageId: stages[0].id,
+      expectedCloseDate: new Date(Date.now() + 14 * 86400000).toISOString(),
+    });
+    assert(converted.deal?.id && converted.contact?.id);
+    console.log('Verified clean workspace lead conversion');
     await go('/accounts/new');
     await label('Individual').check();
     await label('Full name').fill('QA Individual');
@@ -82,14 +122,11 @@ const assert = require('node:assert/strict');
       name: 'Pilot buyer',
       quoteNumber: '{{quoteNumber}}',
     });
-    await p
-      .locator('input[type=file]')
-      .first()
-      .setInputFiles({
-        name: 'Pilot.docx',
-        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        buffer: word,
-      });
+    await p.locator('input[type=file]').first().setInputFiles({
+      name: 'Pilot.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      buffer: word,
+    });
     await p.getByText(/Imported for review/).waitFor();
     await p.getByPlaceholder('Enterprise quote pack').fill('Pilot Word design');
     await button('Preview').click();

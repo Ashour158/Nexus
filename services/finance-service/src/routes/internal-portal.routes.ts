@@ -422,7 +422,7 @@ export async function registerInternalPortalRoutes(
         if (!id) return badRequest(reply, req.id, 'quote id is required');
 
         const quote = await prisma.quote.findFirst({
-          where: { id, tenantId },
+          where: { id, tenantId, ownerId: z.object({ ownedBy: z.string().min(1).optional() }).parse(req.query).ownedBy },
           select: QUOTE_SAFE_SELECT,
         });
         if (!quote) return notFound(reply, req.id, 'Quote');

@@ -106,6 +106,7 @@ export async function registerDealsRoutes(
       const visible = await filterReadableRecords(prisma, jwt.tenantId, jwt, 'deal',
         batch.data as unknown as Record<string, unknown>[], subordinates);
       for (const row of visible) {
+        if (row.isWorkspaceSample === true) continue;
         const currency = String(row.currency ?? '');
         if (row.status === 'OPEN' && currency && row.amount != null) {
           totals.set(currency, (totals.get(currency) ?? new Prisma.Decimal(0)).plus(String(row.amount)));
@@ -307,7 +308,7 @@ export async function registerDealsRoutes(
           const q = parsed.data;
           // Record-level sharing: a list filtered by a parent record the caller
           // cannot read is the same leak as the tab, expressed as a list.
-          const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId]]);
+          const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId]], request.headers.authorization);
           if (denied) return reply.code(denied.status).send(denied.body);
           const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization);
           // Complete dashboard source. Reuse ownership, field masking and sharing
@@ -478,7 +479,23 @@ export async function registerDealsRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          await deals.getDealById(jwt.tenantId, id);
+          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization);
+          const current = await deals.getDealById(jwt.tenantId, id, access);
+          if ((request.query as { view?: string }).view === 'weekly') {
+            const rows = await prisma.dealWeeklySnapshot.findMany({
+              where: {tenantId: jwt.tenantId, dealId: id}, orderBy: { weekStart: 'desc' }, take: 53,
+              select: { weekStart:true, observedAt:true, stageName:true, amount:true, currency:true, expectedCloseDate:true },
+            });
+            // Only return values visible on the current scoped deal.
+            const data = rows.map(row => ({
+              observedAt: row.observedAt, weekStart: row.weekStart,
+              stageName: current.stageId ? row.stageName : null,
+              amount: current.amount != null ? row.amount : null,
+              currency: current.currency ? row.currency : null,
+              expectedCloseDate: current.expectedCloseDate ? row.expectedCloseDate : null,
+            }));
+            return reply.send({ success:true, data });
+          }
           const data = await getFieldHistory(prisma, jwt.tenantId, 'deal', id);
           return reply.send({ success: true, data });
         }

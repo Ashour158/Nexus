@@ -1,8 +1,8 @@
 /**
  * Boot helpers for the core-loop walk.
  *
- * Three real services are booted in this process against three real PostgreSQL
- * databases: approval-service, finance-service and crm-service. Each one gets
+ * Four real services are booted in this process against four real PostgreSQL
+ * databases: approval-service, finance-service, portal-service and crm-service. Each one gets
  * the bootstrap its own index.ts/server.ts gives it in production - the real
  * createService, the real route registration, the real Prisma clients, the real
  * consumer units. Nothing here re-implements a route or a handler.
@@ -14,7 +14,7 @@
  *      ones; only the wire is in-process. See that file for what it does and
  *      does not prove.
  *
- *   2. ONE PROCESS, THREE SERVICES. Each service reads its database URL from an
+ *   2. ONE PROCESS, FOUR SERVICES. Each service reads its database URL from an
  *      environment variable at boot, and in production each has its own process.
  *      Here the variable is set immediately before the service that needs it is
  *      booted, and every Prisma client keeps the URL it was constructed with, so
@@ -37,6 +37,8 @@ import { PrismaClient as ApprovalClient } from '../../../node_modules/.prisma/ap
 export const JWT_SECRET = 'test-secret-value-that-is-long-enough-32';
 export const INTERNAL_SERVICE_TOKEN = 'e2e-internal-service-token';
 export const TENANT_ID = 'tenant-core-loop';
+import { ROLE_PERMISSIONS } from '../../../packages/service-utils/src/rbac.js';
+export const FINANCE_ID = 'clh3q2x0b0003abcdefghijk4';
 export const SETUP_ADMIN_ID = 'clh3q2x0b0002abcdefghijk3';
 export const OWNER_ID = 'clh3q2x0b0000abcdefghijk1';
 export const APPROVER_ID = 'clh3q2x0b0001abcdefghijk2';
@@ -45,6 +47,7 @@ const ADMIN_URL =
   process.env.NEXUS_E2E_ADMIN_DATABASE_URL ?? 'postgresql://postgres@127.0.0.1:55432/postgres';
 
 export const DATABASES = {
+  portal: swapDb(ADMIN_URL, 'nexus_e2e_portal'),
   crm: process.env.NEXUS_E2E_CRM_DATABASE_URL ?? swapDb(ADMIN_URL, 'nexus_e2e_crm'),
   finance: process.env.NEXUS_E2E_FINANCE_DATABASE_URL ?? swapDb(ADMIN_URL, 'nexus_e2e_finance'),
   approval: process.env.NEXUS_E2E_APPROVAL_DATABASE_URL ?? swapDb(ADMIN_URL, 'nexus_e2e_approval'),
@@ -62,11 +65,12 @@ export interface ServiceUnderTest {
 }
 
 export interface BootedServices {
+  portal: ServiceUnderTest;
   crm: ServiceUnderTest;
   finance: ServiceUnderTest;
   approval: ServiceUnderTest;
   /**
-   * Plain Prisma clients over the same three databases, used only for
+   * Plain Prisma clients over the same four databases, used only for
    * assertions and for the outbox relay. Reads that the walk asserts on go
    * through the database, not through the service that wrote them, so a service
    * that reports success while writing nothing cannot pass.
@@ -82,12 +86,14 @@ export interface BootedServices {
 
 export function tokenFor(app: FastifyInstance, sub: string = OWNER_ID): string {
   const signer = (app as unknown as { jwt: { sign: (p: Record<string, unknown>) => string } }).jwt;
+  const role = sub === SETUP_ADMIN_ID ? 'SUPER_ADMIN' : sub === APPROVER_ID ? 'SALES_MANAGER' :
+    sub === FINANCE_ID ? 'FINANCE' : 'SALES_REP';
   return signer.sign({
     sub,
     tenantId: TENANT_ID,
     email: `${sub}@example.com`,
-    roles: [sub === SETUP_ADMIN_ID ? 'SUPER_ADMIN' : 'ADMIN'],
-    permissions: ['*'],
+    roles: [role],
+    permissions: ROLE_PERMISSIONS[role],
   });
 }
 
@@ -146,6 +152,7 @@ export async function resetDatabases(_services?: BootedServices): Promise<void> 
   await truncateAll(DATABASES.crm);
   await truncateAll(DATABASES.finance);
   await truncateAll(DATABASES.approval);
+  await truncateAll(DATABASES.portal);
 }
 
 /**
@@ -241,6 +248,7 @@ async function bootFinance(): Promise<ServiceUnderTest> {
   const decisions = await startApprovalConsumer(prisma, app.log);
   await registerAllRoutes(app, prisma as any, producer as any);
   await app.ready();
+  process.env.FINANCE_SERVICE_URL = await app.listen({ port: 0, host: '127.0.0.1' });
   return {
     name: 'finance-service',
     app,
@@ -274,6 +282,30 @@ async function bootCrm(): Promise<ServiceUnderTest> {
  * the outbox and its consumers start immediately; nothing in the walk depends on
  * that order, but a stable order keeps a failure reproducible.
  */
+async function bootPortal(): Promise<ServiceUnderTest> {
+  process.env.PORTAL_DATABASE_URL = DATABASES.portal;
+  const { createService, enterTenantScope, globalErrorHandler } = await import('../../../packages/service-utils/dist/index.js');
+  const { getPrisma, getScopedPrisma } = await import('../../../services/portal-service/src/prisma.js');
+  const { createPortalService } = await import('../../../services/portal-service/src/services/portal.service.js');
+  const { registerPortalRoutes } = await import('../../../services/portal-service/src/routes/portal.routes.js');
+  const { NexusProducer } = await import('../../../packages/kafka/dist/index.js');
+  const app = await createService({
+    name: 'portal-service', port: 0, jwtSecret: JWT_SECRET,
+    corsOrigins: ['http://localhost:3000'], publicPrefixes: ['/portal/'],
+  });
+  app.setErrorHandler(globalErrorHandler);
+  bindRequestTenant(app, enterTenantScope);
+  const prisma = getPrisma();
+  const producer = new NexusProducer('portal-service');
+  await registerPortalRoutes(app, createPortalService(getScopedPrisma(), prisma, producer as any));
+  await app.ready();
+  return { name: 'portal-service', app, prisma, close: async () => {
+    await app.close();
+    await producer.disconnect();
+    await prisma.$disconnect();
+  } };
+}
+
 export async function bootAll(): Promise<BootedServices> {
   // Before anything boots: the cache layer reads REDIS_URL when its first
   // command is issued, and a cache with nowhere to connect leaks transactions.
@@ -292,11 +324,13 @@ export async function bootAll(): Promise<BootedServices> {
   const approval = await bootApproval();
   const finance = await bootFinance();
   const crm = await bootCrm();
-  return { approval, finance, crm, clients, redis };
+  const portal = await bootPortal();
+  return { approval, finance, crm, portal, clients, redis };
 }
 
 export async function closeAll(services: BootedServices | undefined): Promise<void> {
   if (!services) return;
+  await services.portal.close();
   await services.crm.close();
   await services.finance.close();
   await services.approval.close();

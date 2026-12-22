@@ -14,7 +14,8 @@
  *   3  the discount gate refuses a discount over the auto tier and opens an
  *      approval request in approval-service (real internal HTTP call)
  *   4  Finance consumes the approval event for the exact proposed revision
- *   5  the accepted quote reaches crm-service's quote read model through the
+ *   5  a buyer opens the portal with a token, signs, and retries anonymously
+ *      the accepted quote reaches crm-service's quote read model through the
  *      outbox relay and the quotes topic (crm-service.quote-projections)
  *   6  quote -> order carries the quote's money and anchors
  *   7  order -> invoice derives its totals from the order, never the client
@@ -31,6 +32,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import {
   APPROVER_ID,
   OWNER_ID,
+  FINANCE_ID,
   SETUP_ADMIN_ID,
   TENANT_ID,
   bootAll,
@@ -86,6 +88,7 @@ let productSequence = 0;
 async function createProduct(): Promise<string> {
   productSequence += 1;
   const res = await call(services.finance, 'POST', '/api/v1/products', {
+    sub: FINANCE_ID,
     body: {
       sku: `NEXUS-PLATFORM-ANNUAL-${productSequence}`,
       name: 'Nexus Platform (annual)',
@@ -109,7 +112,7 @@ async function expectLockedQuote(quoteId: string, status: 'PENDING_APPROVAL' | '
   });
   expect(Number(read.body.data.discountAmount)).toBe(discount);
   for (const action of ['approve', 'send', 'accept', 'convert-order']) {
-    const result = await call(services.finance, 'POST', base + '/' + action, { body: {}, sub: APPROVER });
+    const result = await call(services.finance, 'POST', base + '/' + action, { body: {}, sub: FINANCE_ID });
     expect(result.status, 'LINK quote->approval: ' + status + ' must block ' + action + ' ' + JSON.stringify(result.body)).toBe(422);
   }
   expect(await services.clients.finance.salesOrder.count({ where: { tenantId: TENANT_ID, quoteId } })).toBe(0);
@@ -124,6 +127,7 @@ beforeAll(async () => {
   await resetDatabases(services);
   inProcessBroker.reset();
   const policy = await call(services.approval, 'POST', '/api/v1/approval/policies', {
+    sub: SETUP_ADMIN_ID,
     body: {
       name: 'Discount over 15%', module: 'quote', conditions: {},
       steps: [{ approverId: APPROVER, approverType: 'USER', order: 0 }],
@@ -295,14 +299,47 @@ it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> paym
   const sent = await call(services.finance, 'POST', `/api/v1/quotes/${quoteId}/send`, { body: {} });
   expect(sent.status, `quote send failed (${sent.status}): ${JSON.stringify(sent.body)}`).toBe(200);
 
-  const accepted = await call(services.finance, 'POST', `/api/v1/quotes/${quoteId}/accept`, {
-    body: {},
+  const unrelated = await call(services.portal, 'POST', '/api/v1/portal/tokens', {
+    sub: 'clh3q2x0b0004abcdefghijk5', body: { entityType: 'QUOTE', entityId: quoteId },
   });
-  expect(
-    accepted.status,
-    `quote accept failed (${accepted.status}): ${JSON.stringify(accepted.body)}`
-  ).toBe(200);
-  expect(accepted.body.data.status).toBe('ACCEPTED');
+  expect([403, 404, 422], 'Another rep cannot share a colleague’s quote').toContain(unrelated.status);
+  const share = await call(services.portal, 'POST', '/api/v1/portal/tokens', {
+    body: { entityType: 'QUOTE', entityId: quoteId },
+  });
+  expect(share.status, 'AE must be able to share their sent quote: ' + JSON.stringify(share.body.error)).toBe(201);
+  const token = share.body.data.token;
+  expect(token).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  // Buyer has the link alone. No call() helper here: it injects an employee JWT.
+  const link = '/portal/' + token;
+  const invalid = await services.portal.app.inject({ method: 'GET', url: link + 'x' });
+  expect(invalid.statusCode).toBe(404);
+  const view = await services.portal.app.inject({ method: 'GET', url: link });
+  expect(view.statusCode, 'Anonymous buyer must see the sent version').toBe(200);
+  const buyerQuote = view.json().data.entityData;
+  expect(buyerQuote.id).toBe(quoteId);
+  expect(buyerQuote).not.toHaveProperty('marginTotal');
+  const stale = await services.portal.app.inject({
+    method: 'POST', url: link + '/accept', payload: { version: buyerQuote.version + 1 },
+  });
+  expect(stale.statusCode, 'A different quote revision must not be accepted').toBe(409);
+  const accepted = await services.portal.app.inject({
+    method: 'POST', url: link + '/accept',
+    payload: { version: buyerQuote.version, signerName: 'Pilot Buyer', signerTitle: 'Purchasing' },
+  });
+  expect(accepted.statusCode, 'Portal acceptance failed: ' + accepted.payload).toBe(200);
+  expect(accepted.json().data.accepted).toBe(true);
+  const duplicate = await services.portal.app.inject({
+    method: 'POST', url: link + '/accept',
+    payload: { version: buyerQuote.version, signerName: 'Replacement' },
+  });
+  expect(duplicate.statusCode).toBe(200);
+  const signatures = await services.portal.prisma.portalAuditLog.findMany({
+    where: { tenantId: TENANT_ID, token, entityId: quoteId, action: 'accepted' },
+    select: { attestation: true },
+  });
+  expect(signatures).toEqual([{ attestation: { signerName: 'Pilot Buyer', signerTitle: 'Purchasing' } }]);
+  const acceptedQuote = await services.clients.finance.quote.findFirstOrThrow({ where: { tenantId: TENANT_ID, id: quoteId } });
+  expect(acceptedQuote.status).toBe('ACCEPTED');
 
   expect(
     inProcessBroker.groupsFor('nexus.finance.quotes'),
@@ -329,6 +366,7 @@ it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> paym
 
   // ── LINK 6: quote -> order ─────────────────────────────────────────────────
   const order = await call(services.finance, 'POST', `/api/v1/quotes/${quoteId}/convert-order`, {
+    sub: FINANCE_ID,
     body: {},
   });
   expect(
@@ -347,6 +385,7 @@ it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> paym
 
   // ── LINK 7: order -> invoice ───────────────────────────────────────────────
   const invoice = await call(services.finance, 'POST', `/api/v1/orders/${orderId}/invoice`, {
+    sub: FINANCE_ID,
     body: {},
   });
   expect(
@@ -365,11 +404,12 @@ it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> paym
   expect(invoice.body.data.status).toBe('DRAFT');
 
   // ── LINK 8: payment ────────────────────────────────────────────────────────
-  const issued = await call(services.finance, 'POST', `/api/v1/invoices/${invoiceId}/send`, { body: {} });
+  const issued = await call(services.finance, 'POST', `/api/v1/invoices/${invoiceId}/send`, { sub: FINANCE_ID, body: {} });
   expect(issued.status, JSON.stringify(issued.body)).toBe(200);
   expect(issued.body.data.status).toBe('SENT');
   const total = Number(invoice.body.data.total);
   const payment = await call(services.finance, 'POST', `/api/v1/invoices/${invoiceId}/payments`, {
+    sub: FINANCE_ID,
     body: {
       amount: total,
       currency: 'USD',
@@ -382,7 +422,7 @@ it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> paym
     `LINK invoice->payment: recording the payment failed (${payment.status}): ${JSON.stringify(payment.body)}`
   ).toBe(201);
 
-  const paidInvoice = await call(services.finance, 'GET', `/api/v1/invoices/${invoiceId}`);
+  const paidInvoice = await call(services.finance, 'GET', `/api/v1/invoices/${invoiceId}`, { sub: FINANCE_ID });
   expect(
     paidInvoice.body.data.status,
     `LINK invoice->payment: invoice ${paidInvoice.body.data.invoiceNumber} still reads ${paidInvoice.body.data.status} ` +

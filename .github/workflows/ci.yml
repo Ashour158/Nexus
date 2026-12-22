@@ -599,8 +599,8 @@ jobs:
           retention-days: 14
 
       # The core loop, walked end to end: lead -> deal -> quote -> discount
-      # approval -> order -> invoice -> payment, against three real services on
-      # three real databases.
+      # approval -> buyer portal -> order -> invoice -> payment, against four real
+      # services on four real databases.
       #
       # The suite has existed since #170 and has run nowhere. It is not in
       # vitest.config.ts (that `e2e` project collects csv-import and
@@ -616,14 +616,14 @@ jobs:
           PGPASSWORD: postgres
         run: |
           set -euo pipefail
-          for db in nexus_e2e_crm nexus_e2e_finance nexus_e2e_approval; do
+          for db in nexus_e2e_crm nexus_e2e_finance nexus_e2e_approval nexus_e2e_portal; do
             psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db" || true
           done
           # The tenant session functions go in before any service migration, the
           # same file and the same order scripts/migrate-all.sh uses. approval's
           # migration chain writes a policy that names both of them, so without this
           # the walk dies at 42883 on a fresh database - which is exactly what it did.
-          for db in nexus_e2e_crm nexus_e2e_finance nexus_e2e_approval; do
+          for db in nexus_e2e_crm nexus_e2e_finance nexus_e2e_approval nexus_e2e_portal; do
             psql -v ON_ERROR_STOP=1 -d "$db" \
               -f infrastructure/postgres/migrations/20261210110000_tenant_functions.sql >/dev/null
           done
@@ -635,7 +635,9 @@ jobs:
             pnpm --filter @nexus/finance-service exec prisma migrate deploy
           APPROVAL_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_e2e_approval" \
             pnpm --filter @nexus/approval-service exec prisma migrate deploy
-          # Every name the three services read is set explicitly for the walk.
+          PORTAL_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_e2e_portal" \
+            pnpm --filter @nexus/portal-service exec prisma migrate deploy
+          # Every name the four services read is set explicitly for the walk.
           # CRM_DATABASE_URL in particular is already set for this whole job to
           # nexus_crm, and crm-service prefers it over DATABASE_URL: inheriting it
           # would point the walk at another suite's database and then truncate
@@ -644,6 +646,7 @@ jobs:
           CRM_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_e2e_crm" \
           FINANCE_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_e2e_finance" \
           APPROVAL_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_e2e_approval" \
+          PORTAL_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_e2e_portal" \
           DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_e2e_crm" \
             pnpm test:core-loop
       # The verification script is a gate only if something runs it. Its output

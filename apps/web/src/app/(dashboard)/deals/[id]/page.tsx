@@ -53,6 +53,7 @@ import { DealRoomPanel } from '@/components/crm/DealRoomPanel';
 import { DynamicRecordLayout } from '@/components/crm/DynamicRecordLayout';
 import { RecordTimeline } from '@/components/crm/RecordTimeline';
 import { StakeholdersTab } from './StakeholdersTab';
+import { WeeklyHistory } from './weekly-history';
 import { api } from '@/lib/api-client';
 import { formatCurrency, formatDate, formatDateTime } from '@/lib/format';
 import { cn } from '@/lib/cn';
@@ -391,12 +392,15 @@ function DealDetailPageContent() {
           )}
           {tab === 'stakeholders' && <StakeholdersTab key={dealId} dealId={dealId} canUpdate={canUpdate} />}
           {tab === 'governance' && (
+            <div className="space-y-5">
+            <WeeklyHistory dealId={dealId} />
             <GovernanceTab
               fieldHistory={unwrapRows<AnyRecord>(fieldHistoryQuery.data)}
               audit={unwrapRows<AnyRecord>(auditQuery.data)}
               outbox={unwrapRows<AnyRecord>(outboxQuery.data)}
               isLoading={fieldHistoryQuery.isLoading || auditQuery.isLoading || outboxQuery.isLoading}
             />
+            </div>
           )}
           {tab === 'competitors' && <CompetitorsTab data={competitorsQuery.data} isLoading={competitorsQuery.isLoading} />}
         </div>

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { PERMISSIONS, requireAnyPermission, ValidationError } from '@nexus/service-utils';
 import { z } from 'zod';
 import type { MailAccountsService } from '../services/mail-accounts.service.js';
 
@@ -56,7 +56,7 @@ export async function registerMailAccountsRoutes(
       // List mine
       r.get(
         '/mail-accounts',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
+        { preHandler: requireAnyPermission([PERMISSIONS.SETTINGS.READ, 'mailboxes:manage']) },
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const data = await service.listMine(jwt.tenantId, jwt.sub);
@@ -67,7 +67,7 @@ export async function registerMailAccountsRoutes(
       // Get one (mine)
       r.get(
         '/mail-accounts/:id',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
+        { preHandler: requireAnyPermission([PERMISSIONS.SETTINGS.READ, 'mailboxes:manage']) },
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const { id } = request.params as { id: string };
@@ -79,7 +79,7 @@ export async function registerMailAccountsRoutes(
       // Register a new account
       r.post(
         '/mail-accounts',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
+        { preHandler: requireAnyPermission([PERMISSIONS.SETTINGS.UPDATE, 'mailboxes:manage']) },
         async (request, reply) => {
           const parsed = CreateSchema.safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
@@ -92,7 +92,7 @@ export async function registerMailAccountsRoutes(
       // Update / rotate secrets
       r.patch(
         '/mail-accounts/:id',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
+        { preHandler: requireAnyPermission([PERMISSIONS.SETTINGS.UPDATE, 'mailboxes:manage']) },
         async (request, reply) => {
           const parsed = UpdateSchema.safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
@@ -106,7 +106,7 @@ export async function registerMailAccountsRoutes(
       // Delete
       r.delete(
         '/mail-accounts/:id',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
+        { preHandler: requireAnyPermission([PERMISSIONS.SETTINGS.UPDATE, 'mailboxes:manage']) },
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const { id } = request.params as { id: string };
@@ -118,7 +118,7 @@ export async function registerMailAccountsRoutes(
       // Set default
       r.post(
         '/mail-accounts/:id/set-default',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
+        { preHandler: requireAnyPermission([PERMISSIONS.SETTINGS.UPDATE, 'mailboxes:manage']) },
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const { id } = request.params as { id: string };
@@ -130,7 +130,7 @@ export async function registerMailAccountsRoutes(
       // Verify (test connection)
       r.post(
         '/mail-accounts/:id/verify',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
+        { preHandler: requireAnyPermission([PERMISSIONS.SETTINGS.UPDATE, 'mailboxes:manage']) },
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const { id } = request.params as { id: string };

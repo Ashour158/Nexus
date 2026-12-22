@@ -76,6 +76,39 @@ export async function registerInternalRoutes(
         const id = request.headers['x-tenant-id'];
         return verifyServiceToken(request) && typeof id === 'string' && id.trim() ? id.trim() : null;
       };
+      async function eligible(tenantId: string, criteria: { role?: string; managerId?: string }) {
+        const candidates = await prisma.user.findMany({
+          where: { tenantId, isActive: true, tenant: { isActive: true },
+            ...(criteria.role ? { userRoles: { some: { role: { tenantId, name: criteria.role } } } }
+              : { id: criteria.managerId }) },
+          orderBy: { id: 'asc' },
+          select: { id: true, userRoles: { select: { role: {
+            select: { tenantId: true, name: true, permissions: true },
+          } } } },
+        });
+        return candidates.filter(user => checkPermission(resolveUserPermissions(user.userRoles
+          .map(link => link.role).filter(role => role.tenantId === tenantId)).permissions,
+          PERMISSIONS.APPROVALS.DECIDE)).map(user => user.id);
+      }
+      r.get('/internal/users/by-role', async (req, reply) => {
+        const tenantId = tenant(req);
+        if (!tenantId) return reply.code(403).send({ success: false });
+        const { role } = z.object({ role: z.string().trim().min(1).max(160) }).parse(req.query);
+        const userIds = await runInTenantScope({ tenantId }, () => eligible(tenantId, { role }));
+        return { success: true, data: { userIds } };
+      });
+      r.get('/internal/users/:id/manager', async (req, reply) => {
+        const tenantId = tenant(req);
+        if (!tenantId) return reply.code(403).send({ success: false });
+        const { id } = IdParam.parse(req.params);
+        const managerId = await runInTenantScope({ tenantId }, async () => {
+          const profile = await prisma.userProfile.findFirst({ where: { tenantId, userId: id }, select: { managerId: true } });
+          if (!profile?.managerId || profile.managerId === id) return null;
+          return (await eligible(tenantId, { managerId: profile.managerId }))[0] ?? null;
+        });
+        return { success: true, data: { managerId } };
+      });
+
       r.post('/internal/statement-names', async (request, reply) => {
         const tenantId = tenant(request);
         if (!tenantId) return reply.code(403).send({ success: false });
@@ -83,7 +116,7 @@ export async function registerInternalRoutes(
         if (!input.success) return reply.code(400).send({ success: false });
         if (input.data.renewalOwnersOnly && input.data.approvalOwnersOnly) return reply.code(400).send({ success: false });
         if (input.data.renewalOwnersOnly || input.data.approvalOwnersOnly) {
-          const required = input.data.approvalOwnersOnly ? PERMISSIONS.SETTINGS.UPDATE : PERMISSIONS.CONTRACTS.READ;
+          const required = input.data.approvalOwnersOnly ? PERMISSIONS.APPROVALS.DECIDE : PERMISSIONS.CONTRACTS.READ;
           const candidates = await runInTenantScope({ tenantId }, () => prisma.user.findMany({
             where: { tenantId, isActive: true, tenant: { isActive: true }, id: { in: input.data.ids } },
             select: { id: true, userRoles: { select: { role: {

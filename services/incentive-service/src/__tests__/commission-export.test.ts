@@ -7,17 +7,23 @@ import { createCommissionService } from '../services/commission.service.js';
 it('separates seller disputes, reviewer decisions and payroll confirmations over HTTP', async () => {
   const app = Fastify();
   const id = 'clp0000000000000000000001';
+  const listPlans = vi.fn(async () => [{ id }]);
+  const getPlan = vi.fn(async () => ({ id }));
   const recordDispute = vi.fn(async () => ({ id }));
   const payStatement = vi.fn(async () => ({ id }));
   const listStatements = vi.fn(async () => []);
   let user = { tenantId: 't', sub: 'rep', permissions: ROLE_PERMISSIONS.SALES_REP! };
   app.addHook('preHandler', async request => { Object.assign(request, { user }); });
-  await registerCommissionRoutes(app, { recordDispute, payStatement, listStatements } as never);
+  await registerCommissionRoutes(app, { recordDispute, payStatement, listStatements, listPlans, getPlan } as never);
   const post = (action: string, payload: Record<string, string>) => app.inject({
     method: 'POST', url: '/api/v1/commission/statements/' + id + '/' + action, payload,
   });
   try {
-    expect((await app.inject('/api/v1/commission/plans')).statusCode).toBe(403);
+    const plans = '/api/v1/commission/plans';
+    expect((await app.inject(plans)).statusCode).toBe(403);
+    expect((await app.inject(plans + '/' + id)).statusCode).toBe(403);
+    expect(listPlans).not.toHaveBeenCalled();
+    expect(getPlan).not.toHaveBeenCalled();
     expect((await app.inject('/api/v1/commission/statements?ownerId=other')).statusCode).toBe(200);
     expect(listStatements).toHaveBeenCalledWith('t', { ownerId: 'rep' });
     expect((await post('dispute', { note: 'Check split' })).statusCode).toBe(200);
@@ -30,6 +36,11 @@ it('separates seller disputes, reviewer decisions and payroll confirmations over
     expect((await post('pay', {})).statusCode).toBe(400);
     expect((await post('pay', { ...receipt, paidBy: 'spoof' })).statusCode).toBe(200);
     expect(payStatement).toHaveBeenCalledExactlyOnceWith('t', id, 'finance', receipt);
+    user = { ...user, sub: 'ops', permissions: [PERMISSIONS.COMMISSION.MANAGE] };
+    expect((await app.inject(plans)).statusCode).toBe(200);
+    expect((await app.inject(plans + '/' + id)).statusCode).toBe(200);
+    expect(listPlans).toHaveBeenCalledExactlyOnceWith('t');
+    expect(getPlan).toHaveBeenCalledExactlyOnceWith('t', id);
   } finally { await app.close(); }
 });
 

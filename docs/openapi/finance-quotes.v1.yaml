@@ -15,6 +15,31 @@ x-nexus-undocumented: []
 security:
   - bearerAuth: []
 paths:
+  /api/v1/quotes/config/acceptance:
+    get:
+      operationId: finance_get_quote_acceptance_policy
+      summary: Read the current tenant commercial milestones
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      operationId: finance_replace_quote_acceptance_policy
+      summary: Configure post-acceptance actions for future quotes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [winDeal, createOrder, draftInvoice]
+              properties:
+                winDeal: { type: boolean }
+                createOrder: { type: boolean }
+                draftInvoice: { type: boolean }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        default: { $ref: '#/components/responses/Error' }
   /api/v1/deals/{dealId}/commission:
     parameters:
       - $ref: '#/components/parameters/dealId'

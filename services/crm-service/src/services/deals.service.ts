@@ -169,7 +169,7 @@ function buildDealListWhere(
   tenantId: string,
   filters: DealListFilters
 ): Prisma.DealWhereInput {
-  const where: Prisma.DealWhereInput = { tenantId };
+  const where: Prisma.DealWhereInput = { tenantId, ...(filters.forecastWindow ? { isWorkspaceSample: false } : {}) };
 
   if (filters.status) {
     where.status = filters.status;
@@ -259,7 +259,9 @@ function deriveRecurringRevenue(
 function dealSnapshotForHistory(d: Deal): Record<string, unknown> {
   return {
     name: d.name,
-    amount: d.amount.toFixed(2),
+    amount: d.amount.toString(),
+    currency: d.currency,
+    forecastCategory: d.forecastCategory,
     stageId: d.stageId,
     pipelineId: d.pipelineId,
     probability: d.probability,

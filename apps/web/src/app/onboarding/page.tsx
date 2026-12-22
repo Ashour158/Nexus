@@ -18,8 +18,11 @@ import {
 
 import { Button } from '@/components/ui/button';
 import { useCompany, useUpsertCompany, type CompanyUpsert } from '@/hooks/use-org';
-import { useCreatePipeline } from '@/hooks/use-pipelines';
-import { useInviteUser, useRoles } from '@/hooks/use-users';
+import { currencies } from '@/lib/profile-options';
+import { apiClients } from '@/lib/api-client';
+import { useAuthStore } from '@/stores/auth.store';
+import { usePipelines, useCreatePipeline } from '@/hooks/use-pipelines';
+import { useSendInvitation, useRoles } from '@/hooks/use-users';
 import { HydrationGate } from '@/components/hydration-gate';
 import { useOnboarding, useUpdateOnboarding } from '@/hooks/use-onboarding';
 
@@ -29,7 +32,7 @@ import { useOnboarding, useUpdateOnboarding } from '@/hooks/use-onboarding';
  * A 5-step stepper that reuses existing hooks/endpoints:
  *  1. Company profile     → useUpsertCompany (auth-service PUT /company)
  *  2. First pipeline      → useCreatePipeline (crm BFF POST /api/crm/pipelines)
- *  3. Invite team         → useInviteUser (auth-service POST /users/invite) — skippable
+ *  3. Invite team         → useSendInvitation (auth-service POST /invitations) — skippable
  *  4. Import data         → links to /settings/migration CSV wizard — skippable
  *  5. Done                → marks onboarding complete, links into the app
  *
@@ -73,7 +76,19 @@ function Banner({ kind, text }: { kind: 'ok' | 'err'; text: string }) {
 }
 
 export default function OnboardingPage() {
-  return <HydrationGate><SetupWizard /></HydrationGate>;
+  return <HydrationGate><RoleStart /></HydrationGate>;
+}
+
+function RoleStart() {
+  const admin = useAuthStore(s => s.isAdmin());
+  const router = useRouter();
+  useEffect(() => {
+    if (!admin) {
+      document.cookie = 'nexus_onboarding_seen=1; path=/; SameSite=Lax';
+      router.replace('/dashboard');
+    }
+  }, [admin, router]);
+  return admin ? <SetupWizard /> : <p role="status">Opening your workspace…</p>;
 }
 
 function SetupWizard() {
@@ -350,9 +365,11 @@ function CompanyForm({ initial, onSaved }: { initial?: CompanyUpsert | null; onS
 /* -------------------------------------------------------------------------- */
 
 function PipelineStep({ onCreated, onBack }: { onCreated: () => void; onBack: () => void }) {
+  const existing = usePipelines();
   const createPipeline = useCreatePipeline();
   const [name, setName] = useState('Sales Pipeline');
-  const [currency, setCurrency] = useState('USD');
+  const [currency, setCurrency] = useState('');
+  const [checking, setChecking] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   async function onSubmit(e: React.FormEvent) {
@@ -362,12 +379,27 @@ function PipelineStep({ onCreated, onBack }: { onCreated: () => void; onBack: ()
       return;
     }
     setBanner(null);
-    // Normalise + validate the ISO-4217-style code; fall back to USD when the
-    // input isn't exactly three letters so we never send a malformed currency.
-    const normalizedCurrency = currency.trim().toUpperCase();
-    const safeCurrency = /^[A-Z]{3}$/.test(normalizedCurrency) ? normalizedCurrency : 'USD';
+    if (!currencies.some(option => option.value === currency)) return;
+    setChecking(true);
     try {
-      await createPipeline.mutateAsync({ name: name.trim(), currency: safeCurrency });
+      const rows = await apiClients.finance.get<{code:string; isBase:boolean; isActive:boolean}[]>('/currencies');
+      const base = rows.find(row => row.isBase && row.isActive);
+      if (base && base.code !== currency) {
+        setBanner({ kind: 'err', text: 'Your existing base currency is ' + base.code + '. Select it here or change it in Currency settings.' });
+        return;
+      }
+      if (!base) {
+        await apiClients.finance.post('/currencies', {
+          code: currency, name: new Intl.DisplayNames(['en'], { type: 'currency' }).of(currency) ?? currency,
+          symbol: currency, isBase: true, isActive: true, initialBaseOnly: true,
+          decimalPlaces: new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits,
+        });
+      }
+      const pipelines = await existing.refetch();
+      if (pipelines.isError || !pipelines.data) throw new Error('Could not check your existing pipelines. Try again.');
+      if (!pipelines.data.some(p => p.name.trim().toLowerCase() === name.trim().toLowerCase())) {
+        await createPipeline.mutateAsync({ name: name.trim(), currency });
+      }
       onCreated();
     } catch (err) {
       setBanner({ kind: 'err', text: err instanceof Error ? err.message : 'Could not create pipeline.' });
@@ -375,32 +407,29 @@ function PipelineStep({ onCreated, onBack }: { onCreated: () => void; onBack: ()
   }
 
   return (
-    <form onSubmit={onSubmit}>
-      <h2 className="mb-1 text-lg font-semibold text-on-surface">Create your first pipeline</h2>
+    <form onSubmit={async e => { try { await onSubmit(e); } finally { setChecking(false); } }}>
+      <h2 className="mb-1 text-lg font-semibold text-on-surface">Choose your sales pipeline</h2>
       <p className="mb-5 text-sm text-on-surface-variant">
-        We&apos;ll create a pipeline with a starter stage. Add and rename stages any time in Settings.
+        {existing.data?.some(p => p.name === name.trim()) ? 'Continue with the existing pipeline and keep its stages.' : 'Use a unique name to create a new pipeline.'}
       </p>
       {banner ? <Banner kind={banner.kind} text={banner.text} /> : null}
       <div className="space-y-4">
         <Field label="Pipeline name *">
           <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} autoFocus />
         </Field>
-        <Field label="Currency">
-          <input
-            className={inputClass}
-            value={currency}
-            onChange={(e) => setCurrency(e.target.value.toUpperCase())}
-            placeholder="USD"
-            maxLength={8}
-          />
+        <Field label="Company base currency *">
+          <select required className={inputClass} value={currency} onChange={e => setCurrency(e.target.value)}>
+            <option value="">Choose your reporting currency</option>
+            {currencies.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
         </Field>
       </div>
       <div className="mt-6 flex items-center justify-between">
         <Button type="button" variant="ghost" onClick={onBack}>
           <ArrowLeft className="h-4 w-4" /> Back
         </Button>
-        <Button type="submit" isLoading={createPipeline.isPending} className="bg-primary hover:bg-primary/90">
-          Create &amp; continue <ArrowRight className="h-4 w-4" />
+        <Button type="submit" isLoading={checking || createPipeline.isPending} className="bg-primary hover:bg-primary/90">
+          Confirm &amp; continue <ArrowRight className="h-4 w-4" />
         </Button>
       </div>
     </form>
@@ -408,7 +437,7 @@ function PipelineStep({ onCreated, onBack }: { onCreated: () => void; onBack: ()
 }
 
 /* -------------------------------------------------------------------------- */
-/* Step 3 — Invite team (reuses useInviteUser + useRoles). Skippable.          */
+/* Step 3 — Invite team (reuses useSendInvitation + useRoles). Skippable.          */
 /* -------------------------------------------------------------------------- */
 
 function TeamStep({
@@ -420,11 +449,11 @@ function TeamStep({
   onNext: () => void;
   onBack: () => void;
 }) {
-  const invite = useInviteUser();
+  const invite = useSendInvitation();
   const { data: rolesResult } = useRoles();
   const roles = useMemo(() => rolesResult?.data ?? [], [rolesResult]);
   const defaultRoleId = useMemo(
-    () => roles.find((r) => /member|user|sales/i.test(r.name))?.id ?? roles[0]?.id ?? '',
+    () => roles.find((r) => r.name === 'SALES_REP')?.id ?? '',
     [roles]
   );
 
@@ -448,13 +477,12 @@ function TeamStep({
       await invite.mutateAsync({
         email: email.trim(),
         firstName: firstName.trim() || email.split('@')[0],
-        lastName: lastName.trim() || '',
+        lastName: lastName.trim() || undefined,
         roleIds: effectiveRole ? [effectiveRole] : [],
-        sendEmail: true,
       });
       setInvited(true);
       onInvited();
-      setBanner({ kind: 'ok', text: `Invitation sent to ${email.trim()}.` });
+      setBanner({ kind: 'ok', text: `Invitation queued for ${email.trim()}.` });
       setEmail('');
       setFirstName('');
       setLastName('');

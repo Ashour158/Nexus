@@ -41,6 +41,7 @@ export default function QuoteDetailPage(): JSX.Element {
   const quoteId = params?.id ?? '';
   const [isHydrated, setIsHydrated] = useState(false);
   const hasPermission = useAuthStore((s) => s.hasPermission);
+  const viewer = useAuthStore((s) => s.userId);
   const roles = useAuthStore((s) => s.roles);
   const canRead = hasPermission('quotes:read');
   const canManageQuotePackages =
@@ -228,7 +229,8 @@ export default function QuoteDetailPage(): JSX.Element {
   const canVoid = canEdit && ['DRAFT', 'SENT', 'VIEWED'].includes(quote.status);
   const canConvert = canEdit && actions.allowed.includes('CONVERT_TO_ORDER');
   const customerVisible = ['SENT', 'VIEWED', 'ACCEPTED', 'CONVERTED'].includes(quote.status);
-  const canShare = customerVisible && hasPermission('settings:update');
+  const canShare = ['SENT', 'VIEWED'].includes(quote.status) &&
+    (hasPermission('settings:update') || (hasPermission('quotes:send') && !!viewer && quote.ownerId === viewer));
   const canMessage = customerVisible && hasPermission('contacts:update');
 
   return (

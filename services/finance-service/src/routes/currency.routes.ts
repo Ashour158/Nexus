@@ -39,16 +39,25 @@ export async function registerCurrencyRoutes(
 
       r.post('/currencies', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
-        const parsed = CurrencySchema.parse(request.body);
-        if (parsed.isBase) {
-          await prisma.currency.updateMany({
-            where: { tenantId: jwt.tenantId, isBase: true },
-            data: { isBase: false },
-          });
-        }
-        const row = await prisma.currency.create({
-          data: { tenantId: jwt.tenantId, ...parsed },
+        const { initialBaseOnly, ...parsed } = CurrencySchema.extend({ initialBaseOnly: z.boolean().optional() }).parse(request.body);
+        const tenantId = jwt.tenantId;
+        if (parsed.isBase && parsed.isActive === false) return reply.code(422).send({ success:false, error:{message:'The base currency must be active.'} });
+        const row = await prisma.$transaction(async tx => {
+          if (parsed.isBase) {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('currency'), hashtext(${tenantId}))`;
+            if (initialBaseOnly) {
+              const current = await tx.currency.findFirst({where:{tenantId, isBase:true, isActive:true}});
+              if (current) return current.code === parsed.code ? current : null;
+            }
+            await tx.currency.updateMany({ where: { tenantId, isBase:true }, data: { isBase:false } });
+            if (initialBaseOnly) {
+              const found = await tx.currency.findFirst({where:{tenantId,code:parsed.code}});
+              if (found) return tx.currency.update({where:{id:found.id,tenantId},data:{isBase:true,isActive:true}});
+            }
+          }
+          return tx.currency.create({ data: { tenantId, ...parsed } });
         });
+        if (!row) return reply.code(409).send({success:false,error:{message:'Base currency changed. Refresh setup.'}});
         return reply.code(201).send({ success: true, data: row });
       });
 
@@ -56,22 +65,24 @@ export async function registerCurrencyRoutes(
         const jwt = request.user as JwtPayload;
         const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
         const parsed = CurrencySchema.partial().parse(request.body);
-        if (parsed.isBase) {
-          await prisma.currency.updateMany({
-            where: { tenantId: jwt.tenantId, isBase: true },
-            data: { isBase: false },
-          });
-        }
-        const row = await prisma.currency.update({
-          where: { id },
-          data: parsed,
+        const tenantId = jwt.tenantId;
+        const row = await prisma.$transaction(async tx => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('currency'), hashtext(${tenantId}))`;
+          const current = await tx.currency.findFirstOrThrow({where:{id,tenantId}});
+          if ((current.isBase && (parsed.isBase === false || parsed.isActive === false)) ||
+              (parsed.isBase && !(parsed.isActive ?? current.isActive))) return null;
+          if (parsed.isBase) await tx.currency.updateMany({where:{tenantId,isBase:true},data:{isBase:false}});
+          return tx.currency.update({where:{id,tenantId},data:parsed});
         });
+        if (!row) return reply.code(409).send({success:false,error:{message:'Choose another active base currency first.'}});
         return reply.send({ success: true, data: row });
       });
 
       r.delete('/currencies/:id', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
         const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
-        await prisma.currency.delete({ where: { id } });
+        const tenantId = (request.user as JwtPayload).tenantId;
+        const deleted = await prisma.currency.deleteMany({ where: { id, tenantId, isBase:false } });
+        if (!deleted.count) return reply.code(409).send({success:false,error:{message:'Only an existing non-base currency can be deleted.'}});
         return reply.send({ success: true, data: { id, deleted: true } });
       });
 

@@ -571,7 +571,8 @@ export interface RetrainResult {
 export async function retrainModel(
   prisma: CrmPrisma,
   tenantId: string,
-  kind: ModelKind
+  kind: ModelKind,
+  mode: 'manual' | 'candidate' = 'manual'
 ): Promise<RetrainResult> {
   const fail = (reason: string): RetrainResult => ({
     trained: false,
@@ -582,12 +583,19 @@ export async function retrainModel(
     metrics: null,
   });
   try {
+    const last = await prisma.aiModel.findFirst({
+      where: { tenantId, kind }, orderBy: { version: 'desc' }, select: { version: true, trainedAt: true },
+    });
+    if (mode === 'candidate' && last && Date.now() - last.trainedAt.getTime() < 7 * DAY_MS) {
+      return fail('Model refreshed within the past week.');
+    }
     const rows: Array<Record<string, number>> = [];
     const labels: number[] = [];
 
     if (kind === 'deal_win') {
       const deals = await prisma.deal.findMany({
-        where: { tenantId, status: { in: ['WON', 'LOST'] } },
+        where: { tenantId, deletedAt: null, isWorkspaceSample: false, status: { in: ['WON', 'LOST'] } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         include: { stage: true },
         take: 5000,
       });
@@ -628,7 +636,8 @@ export async function retrainModel(
     } else {
       // lead_conversion: labelled = CONVERTED (1) vs UNQUALIFIED (0).
       const leads = await prisma.lead.findMany({
-        where: { tenantId, status: { in: ['CONVERTED', 'UNQUALIFIED'] } },
+        where: { tenantId, deletedAt: null, status: { in: ['CONVERTED', 'UNQUALIFIED'] } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: 5000,
       });
       for (const lead of leads) {
@@ -663,33 +672,47 @@ export async function retrainModel(
 
     const featureNames = kind === 'deal_win' ? [...DEAL_FEATURES] : [...LEAD_FEATURES];
     const priors = priorsFor(kind);
-    const result = train(rows, labels, featureNames, { priors });
-
-    // Activate a new version: deactivate old, insert the new active row.
-    const last = await prisma.aiModel.findFirst({
-      where: { tenantId, kind },
-      orderBy: { version: 'desc' },
-      select: { version: true },
-    });
+    // Newest creation cohort is withheld. Closed-stage probabilities expose
+    // the label, so candidates must not learn from them. Retrospective
+    // metrics are diagnostics only; point-in-time evidence is needed to ship.
+    const holdout = mode === 'candidate' ? Math.floor(rows.length / 5) : 0;
+    const trainingLabels = labels.slice(holdout);
+    if (trainingLabels.length < MIN_TRAIN_SAMPLES || new Set(trainingLabels).size < 2) {
+      return fail('Insufficient mixed training outcomes after holdout.');
+    }
+    const columns = holdout ? featureNames.filter(name => name !== 'stageProbability') : featureNames;
+    const result = train(rows.slice(holdout), trainingLabels, columns, { priors });
+    let correct = 0;
+    let squaredError = 0;
+    for (let i = 0; i < holdout; i++) {
+      const prediction = predict(rows[i]!, result.coefficients, result.standardizer);
+      if (Number(prediction.probability >= 0.5) === labels[i]) correct++;
+      squaredError += (prediction.probability - labels[i]!) ** 2;
+    }
+    const metrics = holdout ? {
+      ...result.metrics, mode, holdout, holdoutAccuracy: correct / holdout,
+      holdoutBrier: squaredError / holdout, cohort: 'latest_created',
+    } : result.metrics;
     const version = (last?.version ?? 0) + 1;
-
-    await prisma.aiModel.updateMany({
-      where: { tenantId, kind, isActive: true },
-      data: { isActive: false },
-    });
-    await prisma.aiModel.create({
-      data: {
-        tenantId,
-        kind,
-        version,
-        coefficients: result.coefficients as unknown as object,
-        featureMeans: result.standardizer.means as unknown as object,
-        featureStds: result.standardizer.stds as unknown as object,
-        sampleSize: result.sampleSize,
-        metrics: result.metrics as unknown as object,
-        isActive: true,
-        trainedAt: new Date(),
-      },
+    await prisma.$transaction(async tx => {
+      if (mode === 'manual') await tx.aiModel.updateMany({
+        where: { tenantId, kind, isActive: true },
+        data: { isActive: false },
+      });
+      await tx.aiModel.create({
+        data: {
+          tenantId,
+          kind,
+          version,
+          coefficients: result.coefficients as unknown as object,
+          featureMeans: result.standardizer.means as unknown as object,
+          featureStds: result.standardizer.stds as unknown as object,
+          sampleSize: result.sampleSize,
+          metrics: metrics as unknown as object,
+          isActive: mode === 'manual',
+          trainedAt: new Date(),
+        },
+      });
     });
 
     return {

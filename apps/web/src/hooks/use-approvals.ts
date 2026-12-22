@@ -29,6 +29,8 @@ export type QuorumMode = 'ALL' | 'ANY' | 'N_OF_M';
 export type ApproverType = 'USER' | 'ROLE' | 'MANAGER';
 
 export interface ApprovalStep {
+  delegatedUntil?: string | null;
+  delegatedFrom?: string | null;
   id: string;
   requestId: string;
   order: number;

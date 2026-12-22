@@ -274,6 +274,7 @@ services:
     ports:
       - '127.0.0.1:3001:3001'
     environment:
+      NEXUS_COMMERCIAL_POLICY_JSON: ${NEXUS_COMMERCIAL_POLICY_JSON:-}
       <<: *proxy-trust
       CRM_SALES_CALENDARS: ${CRM_SALES_CALENDARS:-}
       CRM_FIRST_TOUCH_MINUTES: ${CRM_FIRST_TOUCH_MINUTES:-}
@@ -325,6 +326,7 @@ services:
     ports:
       - '127.0.0.1:3002:3002'
     environment:
+      NEXUS_COMMERCIAL_POLICY_JSON: ${NEXUS_COMMERCIAL_POLICY_JSON:-}
       METADATA_SERVICE_URL: http://metadata-service:3004
       <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
@@ -494,6 +496,8 @@ services:
     ports:
       - '127.0.0.1:3003:3003'
     environment:
+      CRM_SERVICE_URL: http://crm-service:3001
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_notification
@@ -576,6 +580,7 @@ services:
     ports:
       - '127.0.0.1:3007:3007'
     environment:
+      NEXUS_COMMERCIAL_POLICY_JSON: ${NEXUS_COMMERCIAL_POLICY_JSON:-}
       METADATA_SERVICE_URL: http://metadata-service:3004
       <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
@@ -848,6 +853,7 @@ services:
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       NEXUS_TENANT_ENFORCEMENT: ${NEXUS_TENANT_ENFORCEMENT:-on}
       ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
+      AUTH_SERVICE_URL: http://auth-service:3000
       PORT: '3014'
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_approval
       # No SWEEPER_DATABASE_URL here, and it should not come back: this service's
@@ -936,6 +942,8 @@ services:
     ports:
       - '127.0.0.1:3017:3017'
     environment:
+      NEXUS_COMMERCIAL_POLICY_JSON: ${NEXUS_COMMERCIAL_POLICY_JSON:-}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       AUTH_SERVICE_URL: http://auth-service:3000
       <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}

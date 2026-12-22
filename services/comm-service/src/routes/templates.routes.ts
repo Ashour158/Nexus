@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { PERMISSIONS, requireAnyPermission, requirePermission, ValidationError } from '@nexus/service-utils';
 import { z } from 'zod';
 import type { createTemplatesService } from '../services/templates.service.js';
 import { TEMPLATE_TYPES } from '../services/templates.service.js';
@@ -71,7 +71,7 @@ export async function registerTemplatesRoutes(
     async (r) => {
       r.get(
         '/templates/email',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
+        { preHandler: requireAnyPermission([PERMISSIONS.SETTINGS.READ, 'templates:read']) },
         async (request, reply) => {
           const q = ListQuery.safeParse(request.query);
           if (!q.success) throw new ValidationError('Invalid query', q.error.flatten());
@@ -83,7 +83,7 @@ export async function registerTemplatesRoutes(
 
       r.get(
         '/templates/email/:id',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
+        { preHandler: requireAnyPermission([PERMISSIONS.SETTINGS.READ, 'templates:read']) },
         async (request, reply) => {
           const { id } = z.object({ id: z.string() }).parse(request.params);
           const jwt = request.user as JwtPayload;

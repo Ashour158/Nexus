@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAILBOX_USER, TENANT, makeTestApp } from '../test/helpers.js';
 
 const prospect = 'dana@client.test';
@@ -20,6 +20,14 @@ async function calendarCtx() {
  * including on the contact and the deal it belongs to.
  */
 describe('calendar two-way sync', () => {
+  // The provider lookback is relative to now. Anchor only Date to the week
+  // exercised by these fixtures so network and teardown timers remain real.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-14T00:00:00Z'));
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
   it('preserves a cancelled occurrence and ignores its delayed earlier revision', async () => {
     const ctx = await calendarCtx();
     try {

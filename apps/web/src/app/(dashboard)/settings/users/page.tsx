@@ -7,7 +7,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import {
   useAssignUserRoles,
   useDeactivateUser,
-  useInviteUser,
+  useSendInvitation,
   useResetUserPassword,
   useRoles,
   useUpdateUser,
@@ -124,7 +124,8 @@ export default function SettingsUsersPage(): JSX.Element {
 
   const usersQuery = useUsers({ search, limit: 100 });
   const rolesQuery = useRoles();
-  const inviteUser = useInviteUser();
+  const [invitationNotice, setInvitationNotice] = useState('');
+  const inviteUser = useSendInvitation();
   const assignRoles = useAssignUserRoles();
   const updateUser = useUpdateUser();
   const deactivateUser = useDeactivateUser();
@@ -144,7 +145,7 @@ export default function SettingsUsersPage(): JSX.Element {
     () => rolesQuery.data?.data ?? [],
     [rolesQuery.data]
   );
-  const defaultRoleId = useMemo(() => roles[0]?.id ?? '', [roles]);
+  const defaultRoleId = useMemo(() => roles.find(role => role.name === 'SALES_REP')?.id ?? '', [roles]);
 
   return (
     <main className="space-y-4 px-6 py-6">
@@ -299,10 +300,12 @@ export default function SettingsUsersPage(): JSX.Element {
         </div>
       ) : null}
 
+      {invitationNotice && <p role="status">{invitationNotice}</p>}
       {inviteOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-inverse-surface/50 p-4">
           <div className="w-full max-w-md rounded-lg bg-surface p-4 shadow-xl">
             <h2 className="text-lg font-semibold text-on-surface">Invite User</h2>
+            {inviteUser.isError && <p role="alert">Invitation failed. Check the email address, existing membership and role.</p>}
             <div className="mt-3 space-y-3">
               <Input placeholder="First name" value={inviteFirst} onChange={(e) => setInviteFirst(e.target.value)} />
               <Input placeholder="Last name" value={inviteLast} onChange={(e) => setInviteLast(e.target.value)} />
@@ -326,15 +329,20 @@ export default function SettingsUsersPage(): JSX.Element {
               </Button>
               <Button
                 type="button"
+                disabled={!inviteEmail.trim() || !(inviteRoleId || defaultRoleId)}
                 isLoading={inviteUser.isPending}
                 onClick={async () => {
-                  await inviteUser.mutateAsync({
-                    firstName: inviteFirst.trim(),
-                    lastName: inviteLast.trim(),
+                  try {
+                    await inviteUser.mutateAsync({
+                    firstName: inviteFirst.trim() || undefined,
+                    lastName: inviteLast.trim() || undefined,
                     email: inviteEmail.trim(),
                     roleIds: [inviteRoleId || defaultRoleId].filter(Boolean),
-                    sendEmail: true,
-                  });
+                    });
+                  } catch {
+                    return;
+                  }
+                  setInvitationNotice('Invitation queued for ' + inviteEmail.trim() + '. Delivery depends on your mail connection.');
                   setInviteOpen(false);
                   setInviteFirst('');
                   setInviteLast('');

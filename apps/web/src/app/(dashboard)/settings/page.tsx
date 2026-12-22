@@ -2,23 +2,26 @@
 
 import Link from 'next/link';
 import { ArrowUpRight } from 'lucide-react';
-import { SETUP_CATEGORIES } from '@/config/setup-registry';
+import { setupAccess } from '@/config/setup-access';
+import { useAuthStore } from '@/stores/auth.store';
 import { SetupChecklist } from '@/components/settings/setup-checklist';
 
 export default function SetupLandingPage() {
+  const session = useAuthStore();
+  const { categories } = setupAccess(session.roles, session.isAdmin(), session.hasPermission);
   return (
     <div className="space-y-3">
       <header className="crm-header">
         <h1 className="text-2xl font-semibold text-on-surface">Setup</h1>
         <p className="mt-1 text-sm text-on-surface-variant">
-          Manage users, modules, integrations and workspace preferences.
+          {session.isAdmin() ? 'Manage users, modules, integrations and workspace preferences.' : 'Manage your profile and personal preferences.'}
         </p>
       </header>
 
-      <SetupChecklist />
+      {session.isAdmin() && <SetupChecklist />}
 
       <div className="grid gap-x-6 gap-y-4 md:grid-cols-2 2xl:grid-cols-3">
-        {SETUP_CATEGORIES.map((category) => {
+        {categories.map((category) => {
           const CatIcon = category.icon;
           return (
             <section

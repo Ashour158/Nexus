@@ -154,6 +154,7 @@ export function DealForm({
   // ── Permission gate ──────────────────────────────────────────────────────
   const requiredPermission =
     mode === 'create' ? 'deals:create' : 'deals:update';
+  const currentUser = useAuthStore(s => s.userId);
   const canSubmit = useAuthStore((s) => s.hasPermission(requiredPermission));
 
   // ── Reference-data queries ──────────────────────────────────────────────
@@ -182,7 +183,7 @@ export function DealForm({
     formState: { errors, isSubmitting },
   } = useForm<DealFormValues>({
     resolver,
-    defaultValues: buildDefaultValues(initialValues),
+    defaultValues: buildDefaultValues({ ownerId: currentUser ?? undefined, ...initialValues }),
     mode: 'onBlur',
   });
 

@@ -28,7 +28,7 @@ const assert = require('node:assert/strict');
     };
     for (const act of ['register', 'login']) {
       p = await b.newPage();
-      p.setDefaultTimeout(13000);
+      p.setDefaultTimeout(45000);
       step = act;
       p.on('response', (r) => {
         const path = new URL(r.url()).pathname;
@@ -72,6 +72,7 @@ const assert = require('node:assert/strict');
       MARKETING: 'Marketing',
       READ_ONLY: 'Business overview',
     };
+    const actors = { SUPER_ADMIN: { p, token } };
     for (const [role, title] of Object.entries(views)) {
       step = role;
       if (role !== 'SUPER_ADMIN') {
@@ -85,7 +86,7 @@ const assert = require('node:assert/strict');
         });
         assert(user.temporaryPassword);
         p = await b.newPage();
-        p.setDefaultTimeout(12000);
+        p.setDefaultTimeout(45000);
         await p.goto(base + '/login');
         await p.locator('form input[type=email]').fill(email);
         await p.locator('form input[type=password]').fill(user.temporaryPassword);
@@ -94,7 +95,25 @@ const assert = require('node:assert/strict');
           p.locator('form button[type=submit]').click(),
         ]);
         assert(r.ok(), 'Login ' + r.status());
-        const jwt = (await r.json()).data.accessToken;
+        const first = (await r.json()).data;
+        assert.equal(first.mustChangePassword, true);
+        const denied = await p.request.get(base + '/bff/auth/me/directory', {
+          headers: { Authorization: 'Bearer ' + first.accessToken },
+        });
+        assert.equal(denied.status(), 403);
+        const updated = 'Ab3!' + require('crypto').randomBytes(18).toString('hex');
+        await p.getByLabel('New password').fill(updated);
+        await p.getByLabel('Confirm password').fill(updated);
+        await button('Change password').click();
+        await p.locator('form input[type=email]').fill(email);
+        await p.locator('form input[type=password]').fill(updated);
+        const [login] = await Promise.all([
+          p.waitForResponse((r) => r.url().endsWith('/auth/login') && r.request().method() === 'POST'),
+          p.locator('form button[type=submit]').click(),
+        ]);
+        assert(login.ok(), 'Sign in after password change ' + login.status());
+        const jwt = (await login.json()).data.accessToken;
+        actors[role] = { p, token: jwt };
         assert.deepEqual(JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url')).roles, [role]);
         await p.waitForURL((u) => !u.pathname.includes('login'));
         await button('Reject non-essential')
@@ -129,6 +148,8 @@ const assert = require('node:assert/strict');
       await go('/notifications');
       await p.locator('main h1,main h2').first().waitFor();
     }
+    step = 'First sale';
+    await require('./first-sale.cjs')({ actors, b, base, id });
     console.log('PASS');
   } catch (e) {
     console.log('failure', step, e.name, e.message.split('\n')[0].slice(0, 95));

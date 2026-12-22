@@ -164,6 +164,7 @@ const PUBLIC_PORTAL_TOKEN = /^\/portal\/(?:c[0-9a-z]{24}|[a-f0-9]{8}-[a-f0-9]{4}
 
 /** True when a path may be served without a session. Exported so it can be tested. */
 export function isPublicPath(pathname: string): boolean {
+  if (/^\/accept-invitation\/?$/.test(pathname)) return true;
   if (pathname === '/customer' || pathname === '/customer/' || PUBLIC_PORTAL_TOKEN.test(pathname)) return true;
   if (/^\/(?:deal-room|schedule|book)\/[^/]+\/?$/.test(pathname) ||
       /^\/legal\/(?:privacy|terms)\/?$/.test(pathname)) return true;

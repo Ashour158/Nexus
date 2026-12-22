@@ -4,7 +4,9 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { Menu, Search, X } from 'lucide-react';
-import { SETUP_CATEGORIES, activeSetupItem } from '@/config/setup-registry';
+import { useAuthStore } from '@/stores/auth.store';
+import { setupAccess } from '@/config/setup-access';
+import { activeSetupItem } from '@/config/setup-registry';
 import { cn } from '@/lib/cn';
 
 export default function SetupLayout({ children }: { children: React.ReactNode }) {
@@ -12,11 +14,13 @@ export default function SetupLayout({ children }: { children: React.ReactNode })
   const [query, setQuery] = useState('');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
+  const session = useAuthStore();
+  const access = useMemo(() => setupAccess(session.roles, session.isAdmin(), session.hasPermission), [session]);
   const q = query.trim().toLowerCase();
 
   const categories = useMemo(() => {
-    if (!q) return SETUP_CATEGORIES;
-    return SETUP_CATEGORIES.map((cat) => ({
+    if (!q) return access.categories;
+    return access.categories.map((cat) => ({
       ...cat,
       items: cat.items.filter(
         (item) =>
@@ -25,8 +29,15 @@ export default function SetupLayout({ children }: { children: React.ReactNode })
           cat.label.toLowerCase().includes(q)
       ),
     })).filter((cat) => cat.items.length > 0);
-  }, [q]);
+  }, [q, access]);
 
+  if (!access.allowed(pathname)) return (
+    <section role="alert" className="p-6">
+      <h1 className="text-xl font-semibold">Restricted settings</h1>
+      <p>Ask your workspace administrator for access.</p>
+      <Link className="text-primary underline" href="/settings">Open my settings</Link>
+    </section>
+  );
   const activeItem = activeSetupItem(pathname);
 
   const NavContent = (

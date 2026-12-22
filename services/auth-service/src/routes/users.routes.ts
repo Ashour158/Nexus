@@ -27,6 +27,29 @@ export async function registerUsersRoutes(
 
   await app.register(
     async (r) => {
+      // Authenticated, tenant-only display names for owner pickers. This is not
+      // permission to administer users or reassign a record.
+      r.get('/me/directory', async (request, reply) => {
+        const { tenantId, sub } = request.user as JwtPayload;
+        if (!tenantId || !sub) return reply.code(401).send({ success: false });
+        const { page, limit, search, userId } = UserListQuerySchema.extend({ userId: z.string().cuid().optional() }).parse(request.query);
+        const where = {
+          tenantId, isActive: true, ...(userId ? { id: userId } : {}),
+          ...(search ? { OR: ['firstName', 'lastName'].map(field => ({
+            [field]: { contains: search, mode: 'insensitive' as const },
+          })) } : {}),
+        };
+        const [rows, total] = await Promise.all([
+          prisma.user.findMany({
+            where, select: { id: true, firstName: true, lastName: true, isActive: true },
+            orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }, { id: 'asc' }],
+            skip: (page - 1) * limit, take: limit,
+          }),
+          prisma.user.count({ where }),
+        ]);
+        return reply.send({ success: true, data: { data: rows, total, page, limit, totalPages: Math.ceil(total / limit) } });
+      });
+
       r.get(
         '/users',
         { preHandler: requirePermission(PERMISSIONS.USERS.READ) },
